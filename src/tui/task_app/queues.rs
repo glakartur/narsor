@@ -1,4 +1,4 @@
-//! The application's part of the queues view (U12, U9): `O` opens it; the
+//! The application's part of the queues view (U12, U9): `A` opens it; the
 //! keys and the reads. The state and the drawing are
 //! [`crate::tui::queues`].
 //!

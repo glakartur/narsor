@@ -475,10 +475,11 @@ fn render_empty(frame: &mut Frame, area: Rect, app: &TaskApp, styles: &Styles) {
     );
 }
 
-/// The bottom bar: the keys on the left; on the right the notification while
-/// it is up, otherwise the usage limits, otherwise nothing (R13, R14). The
-/// right side takes the room it needs up to the whole row; the keys get what
-/// is left but one column, and drop from the end. Public so a test can draw
+/// The bottom bar: the `? help` hint on the left, except while a notification
+/// is up, which takes the place of every shortcut. On the right the
+/// notification while it is up, otherwise the usage limits, otherwise nothing.
+/// The right side takes the room it needs up to the whole row; the hint gets
+/// what is left but one column. Public so a test can draw
 /// it into an area that does not start at the corner of the screen.
 pub fn render_bar(
     frame: &mut Frame,
@@ -512,12 +513,12 @@ pub fn render_bar(
     let right = bar_right(app, styles, now, now_utc, room);
     let right_width = right.width().min(room);
     let hints_width = room.saturating_sub(right_width + 1);
-    let hints =
-        if app.active_agent_transcript_mode() == Some(crate::tui::transcript::DisplayMode::Raw) {
-            keymap::raw_conversation_hint_line(app.key_context(), styles, hints_width)
-        } else {
-            keymap::hint_line(app.key_context(), styles, hints_width)
-        };
+    // A notification takes the place of every shortcut, `?` included.
+    let hints = if app.notifier().span(styles, now).is_some() {
+        Line::default()
+    } else {
+        keymap::hint_line(app.key_context(), styles, hints_width)
+    };
     frame.render_widget(Paragraph::new(hints), area);
     if right_width > 0 {
         let width = u16::try_from(right_width).unwrap_or(area.width);

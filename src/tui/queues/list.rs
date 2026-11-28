@@ -105,7 +105,7 @@ fn problem_lines(queues: &Queues, styles: &Styles) -> Vec<Line<'static>> {
 /// are, and in it the list and the description (or the empty state), with
 /// the catalogue files that failed to load under them.
 pub fn render(frame: &mut Frame, area: Rect, queues: &mut Queues, styles: &Styles, focused: bool) {
-    let mut title = format!(" Queues ({})", queues.queues().len());
+    let mut title = format!(" Automations ({})", queues.queues().len());
     match queues.problems().len() {
         0 => {}
         1 => title.push_str(" · 1 file not loaded"),

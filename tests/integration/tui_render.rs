@@ -714,27 +714,32 @@ mod shortcut_bar_and_help {
     }
 
     #[test]
-    fn the_panel_bar_shows_its_keys_with_key_caps() {
+    fn the_bar_names_only_the_help_key_and_a_form_has_none() {
         let styles = Styles::new(false);
-        let line = keymap::hint_line(Context::Panel, &styles, 120);
-        let text = line_text(&line);
-        for expected in ["Tab", "Enter", "Ctrl+J", "Esc"] {
-            assert!(text.contains(expected), "{expected}: {text}");
+        for context in [
+            Context::List,
+            Context::Details,
+            Context::Panel,
+            Context::History,
+        ] {
+            let line = keymap::hint_line(context, &styles, 120);
+            assert_eq!(line_text(&line).trim(), "? help", "{context:?}");
+            let caps = line
+                .spans
+                .iter()
+                .filter(|span| span.style == styles.key_cap())
+                .count();
+            assert_eq!(caps, 1, "the key sits on a cap");
         }
-        let caps = line
-            .spans
-            .iter()
-            .filter(|span| span.style == styles.key_cap())
-            .count();
-        assert!(caps >= 4, "every key sits on a cap");
+        // `?` is text in a form, so the bar does not promise it there.
+        let form = keymap::hint_line(Context::Form, &styles, 120);
+        assert_eq!(line_text(&form).trim(), "");
     }
 
     #[test]
-    fn a_narrow_bar_drops_hints_from_the_end_not_the_start() {
-        let wide = line_text(&keymap::hint_line(Context::List, &Styles::new(true), 200));
-        let narrow = line_text(&keymap::hint_line(Context::List, &Styles::new(true), 30));
-        assert!(narrow.chars().count() <= 30, "{narrow:?}");
-        assert!(wide.starts_with(narrow.trim_end()));
+    fn a_bar_too_narrow_for_the_hint_shows_nothing_of_it() {
+        let narrow = keymap::hint_line(Context::List, &Styles::new(true), 4);
+        assert_eq!(line_text(&narrow), "");
     }
 }
 
@@ -1058,11 +1063,7 @@ mod task_app_render {
         );
 
         let bar = rows(&buffer).last().cloned().unwrap();
-        let _ = bar;
-        assert!(
-            screen.contains("następny czekający"),
-            "the bar shows the list keys:\n{screen}"
-        );
+        assert_eq!(bar.trim(), "? help", "the bar names only help");
         assert!(
             screen.contains("Przebieg") && screen.contains("Zdarzenia"),
             "the details have their tabs:\n{screen}"
@@ -1178,10 +1179,10 @@ mod task_app_render {
         assert_frame(&buffer, 0, 59, ROUNDED, Color::Cyan);
         press(&mut app, KeyCode::Char('?'));
         let buffer = render(60, 20, &mut app, &Styles::new(false));
-        let help = row_of(&buffer, "Pomoc");
+        let help = row_of(&buffer, "Help");
         assert!(help >= 1, "the help leaves the header alone");
         let bar = rows(&buffer).last().cloned().unwrap();
-        assert!(!bar.contains("Pomoc"), "{bar}");
+        assert!(!bar.contains("Help"), "{bar}");
     }
 
     /// AE1: the help window and the other views draw no square or thick
@@ -1200,7 +1201,7 @@ mod task_app_render {
         }
         press(&mut app, KeyCode::Char('?'));
         let buffer = render(120, 30, &mut app, &Styles::new(false));
-        let help = row_of(&buffer, "Pomoc");
+        let help = row_of(&buffer, "Help");
         assert!(rows(&buffer)[help].contains('╭'), "{}", screen(&buffer));
         assert!(!screen(&buffer).contains(OLD), "{}", screen(&buffer));
         let mut chooser = review_chooser();
@@ -1221,10 +1222,11 @@ mod task_app_render {
         let details = render(90, 30, &mut app, &Styles::new(false));
         assert!(screen(&details).contains("Przebieg"));
         assert!(!screen(&details).contains("NAR-17"));
-        assert!(
-            screen(&details).contains("lista"),
-            "the bar offers the way back"
-        );
+        let bar = rows(&render(90, 30, &mut app, &Styles::new(false)))
+            .last()
+            .cloned()
+            .unwrap();
+        assert_eq!(bar.trim(), "? help");
     }
 
     #[test]
@@ -1491,9 +1493,11 @@ mod task_app_render {
             list_row(&buffer, "NAR-17") < list_row(&buffer, "NAR-16"),
             "the preview put NAR-16 after NAR-17"
         );
+        press(&mut app, KeyCode::Char('?'));
+        let help = super::screen(&render(120, 40, &mut app, &Styles::new(true)));
         assert!(
-            screen.contains("zatwierdź") && screen.contains("anuluj"),
-            "{screen}"
+            help.contains("zatwierdź") && help.contains("anuluj"),
+            "the keys of the move mode are in help:\n{help}"
         );
     }
 
@@ -1503,8 +1507,11 @@ mod task_app_render {
         press(&mut app, KeyCode::Char('?'));
         let buffer = render(120, 40, &mut app, &Styles::new(false));
         let screen = screen(&buffer);
-        assert!(screen.contains("Pomoc"));
-        assert!(screen.contains("następne zadanie, które czeka"));
+        assert!(screen.contains("Help"));
+        for section in ["View", "Task", "Task management", "Other"] {
+            assert!(screen.contains(section), "{section}:\n{screen}");
+        }
+        assert!(screen.contains("select the next task that waits for you"));
         press(&mut app, KeyCode::Char('x'));
         assert!(!app.is_help_open(), "any key closes it");
     }
@@ -1523,10 +1530,22 @@ mod task_app_render {
         assert!(
             rows(&buffer)
                 .iter()
-                .any(|row| row.contains("zadanie nie jest w kolejce")),
+                .any(|row| row.contains("move: the task is not queued")),
             "{}",
             screen(&buffer)
         );
+        // The notification takes the place of `? help` and gives it back when it ends.
+        let bar = rows(&buffer).last().cloned().unwrap();
+        assert!(!bar.contains('?'), "{bar}");
+        let later = draw(120, 30, |frame| {
+            layout::render(
+                frame,
+                &mut app,
+                &Styles::new(false),
+                Instant::now() + std::time::Duration::from_secs(7),
+            )
+        });
+        assert_eq!(rows(&later).last().unwrap().trim(), "? help");
     }
 
     #[test]
@@ -5386,12 +5405,12 @@ mod task_app_waiting_render {
     fn focus_changes_the_global_hint_line_and_survives_without_colour() {
         let mut app = opened(with_pending(running(), gate()));
         let panel = draw_app(&mut app, 120, 40, false);
-        assert!(panel.lines().last().unwrap().contains("szczegóły"));
+        assert_eq!(panel.lines().last().unwrap().trim(), "? help");
 
         press(&mut app, KeyCode::Tab);
         assert!(!app.panel_focused());
         let details = draw_app(&mut app, 120, 40, false);
-        assert!(details.lines().last().unwrap().contains("panel"));
+        assert_eq!(details.lines().last().unwrap().trim(), "? help");
 
         press(&mut app, KeyCode::BackTab);
         let buffer = draw_buffer(&mut app, 120, 40, true);
@@ -5990,20 +6009,19 @@ mod task_app_actions_render {
     }
 
     #[test]
-    fn the_bar_shows_the_keys_of_the_menu_and_of_the_confirmation() {
+    fn the_bar_names_only_help_while_the_menu_is_open_and_is_empty_while_a_step_asks() {
         let mut app = opened(running(), ".");
         let menu = draw_app(&mut app, 120, 40, false);
-        assert!(
-            menu.contains("wykonaj") && menu.contains("zamknij"),
-            "{menu}"
-        );
+        assert_eq!(menu.lines().last().unwrap().trim(), "? help", "{menu}");
         press(&mut app, KeyCode::Char('2'));
         press(&mut app, KeyCode::Enter);
         let asking = draw_app(&mut app, 120, 40, false);
+        // The window shows its own keys; `?` is text there, so the bar is empty.
         assert!(
             asking.contains("Enter wyślij") && asking.contains("Esc wróć"),
             "{asking}"
         );
+        assert_eq!(asking.lines().last().unwrap().trim(), "", "{asking}");
     }
 
     #[test]
@@ -6791,13 +6809,10 @@ mod task_app_create_render {
                 "{width}x{height}\n{screen}"
             );
         }
-        // The bar offers the window's keys and no others.
+        // `?` is text in the form, so the bar offers nothing.
         let screen = draw_app(&mut app, 120, 34, false);
         let bar = screen.lines().last().unwrap();
-        assert!(
-            bar.contains("Enter wyślij") && bar.contains("Esc wróć"),
-            "{bar}"
-        );
+        assert_eq!(bar.trim(), "", "{bar}");
         assert!(!bar.contains("wyjście"), "no global keys in the bar: {bar}");
         // `q` and `?` are not commands while the window is open, and not text.
         app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
@@ -7448,9 +7463,10 @@ mod task_app_create_render {
         press(&mut app, KeyCode::Enter);
         let details = draw_app(&mut app, 80, 24, false);
         assert!(details.contains("Przebieg"), "{details}");
-        assert!(
-            details.contains("lista"),
-            "the way back is on the bar:\n{details}"
+        assert_eq!(
+            details.lines().last().unwrap().trim(),
+            "? help",
+            "{details}"
         );
     }
 
@@ -7471,8 +7487,6 @@ mod task_app_create_render {
             "github",
             "gałąź main",
             "Zadania",
-            "dodaj",
-            "usuń",
         ] {
             assert!(list.contains(expected), "{expected}:\n{list}");
         }
@@ -7642,15 +7656,22 @@ mod task_app_harness_render {
     }
 
     #[test]
-    fn the_list_bar_offers_h() {
+    fn the_list_help_offers_h_and_the_bar_only_help() {
         let mut app = app(None);
         let buffer = draw(160, 24, |frame| {
             layout::render(frame, &mut app, &Styles::new(true), Instant::now())
         });
+        assert_eq!(rows(&buffer).last().unwrap().trim(), "? help");
+        app.on_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Char('?'),
+        ));
+        let buffer = draw(160, 50, |frame| {
+            layout::render(frame, &mut app, &Styles::new(true), Instant::now())
+        });
         assert!(
-            rows(&buffer).last().unwrap().contains("h harness"),
+            screen(&buffer).contains("default agent harness"),
             "{}",
-            rows(&buffer).last().unwrap()
+            screen(&buffer)
         );
     }
 }
@@ -9802,7 +9823,7 @@ mod popup_padding {
     fn every_popup_keeps_a_blank_column_inside_both_sides_of_its_frame() {
         let cases: [(&str, fn() -> TaskApp, &str); 6] = [
             ("send confirmation", send_confirmation, "Potwierdzenie"),
-            ("help", || after_keys("?"), "Pomoc"),
+            ("help", || after_keys("?"), "Help"),
             ("quit confirmation", || after_keys("q"), "Wyjść z TUI?"),
             ("action menu", || after_keys("."), "Akcje ·"),
             ("harness list", harness_list, "Domyślny harness"),

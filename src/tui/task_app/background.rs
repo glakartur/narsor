@@ -85,7 +85,7 @@ impl OpeningKind {
             Self::History => " Historia ",
             Self::Repositories => " Repozytoria ",
             Self::Harness => " Domyślny harness ",
-            Self::Queues => " Queues ",
+            Self::Queues => " Automations ",
         }
     }
 }
@@ -196,7 +196,7 @@ impl JobKey {
             Self::Reload(kind) => format!("reload {}", kind.title().trim()),
             Self::Branches(repository) => format!("Nowe zadanie — branches of {repository}"),
             Self::Limit => "task limit".to_string(),
-            Self::Queue(queue) => format!("Queues — queue {queue}"),
+            Self::Queue(queue) => format!("Automations — queue {queue}"),
             Self::Usage => "harness usage".to_string(),
             Self::Dump => "problem log dump".to_string(),
         }

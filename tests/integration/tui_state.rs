@@ -564,7 +564,7 @@ mod foundations {
 
     use narsor::tui::keymap::{
         self, bind, check_consistency, help_entries, hints, lookup, Action, Binding, Context, Key,
-        Stack,
+        Section, Stack,
     };
 
     fn press(code: KeyCode) -> KeyEvent {
@@ -575,8 +575,9 @@ mod foundations {
         use super::*;
 
         /// The keys origin §3 gives the list context, plus the global ones.
-        const LIST_KEYS: [&str; 13] = [
-            "?", "q", "j", "k", "g", "G", "Space", "Enter", ".", "n", "z", "H", "R",
+        const LIST_KEYS: [&str; 21] = [
+            "?", "q", "j", "k", "g", "G", "Space", "Enter", ".", "N", "z", "H", "R", "A", "/", "f",
+            "+", "-", "D", "h", "L",
         ];
 
         fn help_keys(context: Context) -> Vec<String> {
@@ -644,6 +645,49 @@ mod foundations {
         }
 
         #[test]
+        fn the_new_list_keys_work_with_or_without_the_shift_flag_and_the_old_ones_still_do() {
+            let shifted = |character| KeyEvent::new(KeyCode::Char(character), KeyModifiers::SHIFT);
+            let ctrl = |code| KeyEvent::new(code, KeyModifiers::CONTROL);
+            for (event, action) in [
+                (shifted('N'), Action::NewTask),
+                (press(KeyCode::Char('N')), Action::NewTask),
+                (press(KeyCode::Char('n')), Action::NewTask),
+                (shifted('A'), Action::Queues),
+                (press(KeyCode::Char('O')), Action::Queues),
+                (press(KeyCode::Char('+')), Action::MoveUp),
+                (press(KeyCode::Char('-')), Action::MoveDown),
+                (ctrl(KeyCode::Up), Action::MoveUp),
+                (ctrl(KeyCode::Down), Action::MoveDown),
+                (press(KeyCode::Char('f')), Action::FollowTask),
+            ] {
+                assert_eq!(lookup(Context::List, &event), Some(action), "{event:?}");
+            }
+        }
+
+        #[test]
+        fn list_help_has_four_sections_and_no_alias() {
+            let entries = help_entries(Context::List);
+            let section_of = |keys: &str| {
+                entries
+                    .iter()
+                    .find(|entry| entry.keys == keys)
+                    .unwrap_or_else(|| panic!("{keys} is not in the help: {entries:?}"))
+                    .section()
+            };
+            assert_eq!(section_of("+"), Section::TaskManagement);
+            assert_eq!(section_of("-"), Section::TaskManagement);
+            assert_eq!(section_of("H"), Section::View);
+            assert_eq!(section_of("Enter"), Section::Task);
+            assert_eq!(section_of("?"), Section::Other);
+            for alias in ["n", "O", "Ctrl+↑", "Ctrl+↓"] {
+                assert!(
+                    !help_keys(Context::List).contains(&alias.to_string()),
+                    "{alias} is only an alias"
+                );
+            }
+        }
+
+        #[test]
         fn the_panel_bar_offers_tab_enter_ctrl_j_and_esc() {
             let bar: Vec<String> = hints(Context::Panel)
                 .into_iter()
@@ -668,9 +712,11 @@ mod foundations {
                     binding.context.name(),
                     binding.key.display()
                 );
-                assert!(
+                // An alias works but help does not list it.
+                assert_eq!(
                     help_keys(binding.context).contains(&binding.key.display()),
-                    "({}, {}) must be in the help",
+                    !binding.hidden,
+                    "({}, {}) must be in the help unless it is an alias",
                     binding.context.name(),
                     binding.key.display()
                 );
@@ -827,18 +873,17 @@ mod foundations {
                 step_conversation(),
                 Stack::layered(Context::AgentConversation, Context::Details),
             ] {
-                let hints = keymap::raw_conversation_hints(stack);
-                assert!(
-                    hints.iter().any(|(_, label)| *label == "widok"),
-                    "{hints:?}"
-                );
-                assert!(
-                    hints.iter().all(|(_, label)| {
-                        !matches!(*label, "rozwiń" | "źródło" | "surowy całości")
-                    }),
-                    "{hints:?}"
-                );
                 let entries = keymap::raw_conversation_help_entries(stack);
+                assert!(
+                    entries.iter().any(|entry| entry.label == "widok"),
+                    "{entries:?}"
+                );
+                assert!(
+                    entries.iter().all(|entry| {
+                        !matches!(entry.label, "rozwiń" | "źródło" | "surowy całości")
+                    }),
+                    "{entries:?}"
+                );
                 assert!(
                     entries.iter().all(|entry| {
                         !matches!(
@@ -2679,6 +2724,55 @@ mod task_app_list {
         }
     }
 
+    mod following {
+        use super::*;
+
+        fn running(id: &str) -> narsor_protocol::controller::TaskSummary {
+            with_runner(
+                with_controller(task(id, "local", "running", 1)),
+                ExecutionStatus::Running,
+                "review",
+            )
+        }
+
+        fn follows(app: &TaskApp, id: &str) -> bool {
+            app.detail()
+                .view(id)
+                .is_some_and(|view| view.progress().follows())
+        }
+
+        #[test]
+        fn f_opens_a_running_task_on_progress_with_the_follow_on_even_after_it_was_turned_off() {
+            let mut app = app();
+            app.load(listing(vec![queued("a", 1), running("b")], "c"));
+            ch(&mut app, 'j');
+            app.detail_mut().set_tab(DetailTab::Info);
+            assert_eq!(ch(&mut app, 'f'), Request::None);
+            assert_eq!(app.focus(), Focus::Details);
+            assert_eq!(app.detail().tab(), DetailTab::Progress);
+            assert!(follows(&app, "b"));
+            // On the timeline `f` toggles; the list's `f` sets, never toggles.
+            ch(&mut app, 'f');
+            assert!(!follows(&app, "b"));
+            press(&mut app, KeyCode::Esc);
+            ch(&mut app, 'f');
+            assert!(follows(&app, "b"));
+        }
+
+        #[test]
+        fn f_on_a_task_with_no_running_step_warns_and_opens_nothing() {
+            let mut app = app();
+            app.load(listing(vec![queued("a", 1), running("b")], "c"));
+            app.detail_mut().set_tab(DetailTab::Info);
+            assert_eq!(ch(&mut app, 'f'), Request::None);
+            assert_eq!(app.focus(), Focus::List);
+            assert_eq!(app.detail().tab(), DetailTab::Info);
+            let note = app.notifier().latest().expect("a notification");
+            assert_eq!(note.severity, Severity::Warning);
+            assert!(note.text.contains("no running step"), "{}", note.text);
+        }
+    }
+
     mod moving {
         use super::*;
 
@@ -2697,7 +2791,22 @@ mod task_app_list {
         }
 
         #[test]
-        fn ctrl_up_and_down_ask_to_go_before_the_row_above_and_after_the_row_below() {
+        fn plus_and_minus_ask_to_go_before_the_row_above_and_after_the_row_below() {
+            let mut app = app();
+            app.load(listing(
+                vec![queued("a", 1), queued("b", 2), queued("c", 3)],
+                "c",
+            ));
+            ch(&mut app, 'j');
+            let up = expect_move(ch(&mut app, '+'));
+            assert_eq!(up.target, MoveTaskTarget::Before("a".into()));
+            let down = expect_move(ch(&mut app, '-'));
+            assert_eq!(down.target, MoveTaskTarget::After("c".into()));
+            assert_eq!(down.generation, 1);
+        }
+
+        #[test]
+        fn the_old_ctrl_arrows_still_move_the_task_without_being_listed_in_help() {
             let mut app = app();
             app.load(listing(
                 vec![queued("a", 1), queued("b", 2), queued("c", 3)],
@@ -2708,30 +2817,38 @@ mod task_app_list {
             assert_eq!(up.target, MoveTaskTarget::Before("a".into()));
             let down = expect_move(ctrl_key(&mut app, KeyCode::Down));
             assert_eq!(down.target, MoveTaskTarget::After("c".into()));
-            assert_eq!(down.generation, 1);
+            let keys = narsor::tui::keymap::help_entries(narsor::tui::keymap::Context::List)
+                .into_iter()
+                .map(|entry| entry.keys)
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(
+                !keys.contains("Ctrl+↑") && !keys.contains("Ctrl+↓"),
+                "{keys}"
+            );
         }
 
         #[test]
-        fn ctrl_up_on_the_first_row_and_ctrl_down_on_the_last_say_there_is_nowhere_to_go() {
+        fn plus_on_the_first_row_and_minus_on_the_last_say_there_is_nowhere_to_go() {
             let mut app = app();
             app.load(listing(vec![queued("a", 1), queued("b", 2)], "c"));
-            assert_eq!(ctrl_key(&mut app, KeyCode::Up), Request::None);
-            assert!(note(&app).contains("pierwsze"), "{}", note(&app));
+            assert_eq!(ch(&mut app, '+'), Request::None);
+            assert!(note(&app).contains("first"), "{}", note(&app));
             ch(&mut app, 'G');
-            assert_eq!(ctrl_key(&mut app, KeyCode::Down), Request::None);
-            assert!(note(&app).contains("ostatnie"), "{}", note(&app));
+            assert_eq!(ch(&mut app, '-'), Request::None);
+            assert!(note(&app).contains("last"), "{}", note(&app));
         }
 
         #[test]
-        fn ctrl_up_on_a_running_task_says_so_and_sends_nothing() {
+        fn minus_on_a_running_task_says_so_and_sends_nothing() {
             let mut app = app();
             app.load(listing(
                 vec![queued("a", 1), controlled("b", "local", "running", 2)],
                 "c",
             ));
             ch(&mut app, 'j');
-            assert_eq!(ctrl_key(&mut app, KeyCode::Up), Request::None);
-            assert_eq!(note(&app), "przesuń: zadanie nie jest w kolejce");
+            assert_eq!(ch(&mut app, '-'), Request::None);
+            assert_eq!(note(&app), "move: the task is not queued");
             assert_eq!(app.notifier().latest().unwrap().severity, Severity::Warning);
             assert_eq!(ch(&mut app, 'm'), Request::None);
             assert!(
@@ -5252,7 +5369,7 @@ mod task_app_detail {
         fn the_bar_of_the_axis_offers_the_step_conversation() {
             let mut app = progress_app();
             let screen = screen(&mut app, 120, 30);
-            assert!(screen.contains("Enter/→ rozmowa kroku"), "{screen}");
+            assert_eq!(screen.lines().last().unwrap().trim(), "? help", "{screen}");
             assert!(!screen.contains("rozwiń"), "{screen}");
         }
 
@@ -7548,7 +7665,7 @@ mod task_app_actions {
             for word in ["running", "paused", "interrupted", "provisioning"] {
                 assert_eq!(
                     unavailable(&runner_state(word), TaskAction::Move),
-                    "zadanie nie jest w kolejce",
+                    "the task is not queued",
                     "{word}"
                 );
             }
@@ -7677,7 +7794,7 @@ mod task_app_actions {
             // Moving and opening a link are the client's own.
             assert_eq!(
                 unavailable(&task, TaskAction::Move),
-                "zadanie nie jest w kolejce"
+                "the task is not queued"
             );
             let mut app = app();
             app.load(listing(vec![titled_as_served(task)], "c"));
@@ -8013,7 +8130,7 @@ mod task_app_actions {
             let text = screen(&mut app, 80, 24);
             assert!(text.contains("Pauza"), "{text}");
             let last = text.lines().last().unwrap_or_default();
-            assert!(last.contains("zamknij"), "the bar stays: {text}");
+            assert_eq!(last.trim(), "? help", "the bar stays: {text}");
         }
     }
 
@@ -12805,8 +12922,6 @@ mod task_app_create {
                 "docs",
                 "narsor",
                 "git@github.com:acme/docs.git",
-                "a dodaj",
-                "d usuń",
             ] {
                 assert!(screen.contains(expected), "{expected}:\n{screen}");
             }
@@ -13077,9 +13192,9 @@ mod task_app_harness {
         );
         for context in [Context::List, Context::Details, Context::Repositories] {
             assert!(
-                keymap::help_entries(context).iter().any(
-                    |entry| entry.keys == "h" && entry.description.contains("domyślny harness")
-                ),
+                keymap::help_entries(context)
+                    .iter()
+                    .any(|entry| entry.keys == "h" && entry.description.contains("harness")),
                 "{context:?}"
             );
         }

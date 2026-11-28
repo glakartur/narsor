@@ -379,7 +379,7 @@ pub enum View {
     History(Box<History>),
     /// The registered repositories, over the details.
     Repositories(Box<Repositories>),
-    /// The queues (read only), over the details (`O`).
+    /// The queues (read only), over the details (`A`).
     Queues(Box<super::queues::Queues>),
     /// A view whose read has not come back: the details area shows the
     /// loading marker, `Esc` gives the list back and the answer opens the view.
@@ -414,7 +414,7 @@ pub enum Request {
     OpenHistory,
     /// `R`: read the registry and open the repositories.
     OpenRepositories,
-    /// `O`: read the queues and open them (read only).
+    /// `A`: read the queues and open them (read only).
     OpenQueues,
     /// Send the task being created under this id (the first attempt, or by
     /// hand once it was not sent).
@@ -458,7 +458,7 @@ impl Request {
             Self::OpenNewTask => "open Nowe zadanie".to_string(),
             Self::OpenHistory => "open Historia".to_string(),
             Self::OpenRepositories => "open Repozytoria".to_string(),
-            Self::OpenQueues => "open Queues".to_string(),
+            Self::OpenQueues => "open Automations".to_string(),
             Self::SendTask(id) => format!("send new task {id}"),
             Self::ValidatePath(_) => "Nowe zadanie — check the workflow path".to_string(),
             Self::AddRepository(_) => "Repozytoria — add a repository".to_string(),
@@ -897,7 +897,7 @@ impl TaskApp {
             View::NewTask(_) => "Nowe zadanie".to_string(),
             View::History(_) => "Historia".to_string(),
             View::Repositories(_) => "Repozytoria".to_string(),
-            View::Queues(_) => "Queues".to_string(),
+            View::Queues(_) => "Automations".to_string(),
             View::Opening(kind) => format!("open {}", kind.title().trim()),
         }
     }
@@ -1020,7 +1020,7 @@ impl TaskApp {
             {
                 self.notify(
                     Severity::Warning,
-                    "zakończ bieżący formularz przed zmianą widoku",
+                    "finish the current form before changing the view",
                 );
             }
             Action::Down | Action::Up | Action::Top | Action::Bottom => {
@@ -1058,6 +1058,7 @@ impl TaskApp {
                 }
             }
             Action::Open => self.open_selected(),
+            Action::FollowTask => self.follow_selected(),
             Action::SwitchFocus if context == Context::Details => self.focus_panel(),
             Action::SwitchFocus if context == Context::List => {
                 self.focus = Focus::Details;
@@ -1091,6 +1092,22 @@ impl TaskApp {
             }
         }
         Request::None
+    }
+
+    /// `f` on the list: the running task opens on *Przebieg* with the follow
+    /// on. A task with no running step opens nothing and says so.
+    fn follow_selected(&mut self) {
+        let Some(task) = self.list.selected() else {
+            return;
+        };
+        if task.state != TaskState::Running {
+            self.notify(Severity::Warning, "follow: the task has no running step");
+            return;
+        }
+        let id = task.task_id.to_string();
+        self.open_selected();
+        self.detail.tab = DetailTab::Progress;
+        self.detail.view_mut(&id).follow_running_step();
     }
 
     /// `P`: the mouse on or off. Off, a plain drag selects text again.
@@ -1253,16 +1270,16 @@ impl TaskApp {
         self.mutation_allowed()
     }
 
-    /// `Ctrl+↑` / `Ctrl+↓`: one place up or down, relative to the neighbouring row.
+    /// `+` / `-`: one place up or down, relative to the neighbouring row.
     fn step_move(&mut self, up: bool) -> Request {
         if !self.movable_selection() {
             return Request::None;
         }
         let Some(neighbour) = self.list.neighbour(up) else {
-            let which = if up { "pierwsze" } else { "ostatnie" };
+            let which = if up { "first" } else { "last" };
             self.notify(
                 Severity::Warning,
-                format!("przesuń: to zadanie jest już {which} w kolejce"),
+                format!("move: the task is already {which} in the queue"),
             );
             return Request::None;
         };
@@ -1295,7 +1312,7 @@ impl TaskApp {
     /// Enters the move mode on the selected task, which must be movable.
     fn begin_move(&mut self) {
         if !self.list.start_move() {
-            self.notify(Severity::Warning, "przesuń: zadanie nie jest na liście");
+            self.notify(Severity::Warning, "move: the task is not on the list");
         }
     }
 
@@ -1452,10 +1469,10 @@ impl TaskApp {
         match self.client.control_move_task(&request.task_id, &body).await {
             Ok(_) => {
                 let how = match &request.target {
-                    MoveTaskTarget::Before(_) => "przed",
-                    MoveTaskTarget::After(_) => "za",
-                    MoveTaskTarget::Top => "na początek",
-                    MoveTaskTarget::Bottom => "na koniec",
+                    MoveTaskTarget::Before(_) => "before",
+                    MoveTaskTarget::After(_) => "after",
+                    MoveTaskTarget::Top => "to the top",
+                    MoveTaskTarget::Bottom => "to the bottom",
                 };
                 let anchor = match &request.target {
                     MoveTaskTarget::Before(_) | MoveTaskTarget::After(_) => {
@@ -1465,19 +1482,15 @@ impl TaskApp {
                 };
                 self.notify(
                     Severity::Success,
-                    format!("{}: przesunięto {how}{anchor}", request.title),
+                    format!("{}: moved {how}{anchor}", request.title),
                 );
             }
             Err(error) => {
                 self.note_transport(&error);
                 let reloaded = !is_transport(&error);
-                let tail = if reloaded {
-                    "; lista wczytana na nowo"
-                } else {
-                    ""
-                };
+                let tail = if reloaded { "; list reloaded" } else { "" };
                 let text = format!(
-                    "{}: przesunięcie odrzucone — {}{tail}",
+                    "{}: move rejected — {}{tail}",
                     request.title,
                     failure_reason(&error)
                 );

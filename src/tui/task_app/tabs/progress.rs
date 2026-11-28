@@ -356,6 +356,12 @@ impl Progress {
         }
     }
 
+    /// Turns the follow on (not a toggle) and jumps to the running step.
+    pub fn follow_running(&mut self) {
+        self.follow = true;
+        self.selected = self.current_label().map(str::to_string);
+    }
+
     /// Moves the selection `by` steps. A selection that really moves ends the
     /// following.
     pub fn step(&mut self, by: isize) {

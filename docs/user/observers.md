@@ -564,7 +564,7 @@ catalogue, the files that cannot be used, and from the state the entries,
 the runs and the errors. To change a queue or an automation, change its
 file in the catalogue.
 
-- **TUI**: press `O` on the task list. The list shows each queue with its
+- **TUI**: press `A` on the task list. The list shows each queue with its
   number of entries and a mark on a queue that does not run, and under it
   the catalogue files that cannot be used. `Enter` opens a queue: its
   automations (description, scripts, state, last and next run, errors,

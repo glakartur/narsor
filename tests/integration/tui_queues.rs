@@ -164,15 +164,16 @@ fn mr_review() -> ObserverQueueView {
 
 /// The list of `app`, open, with `mr-review` shown.
 fn open_mr_review(app: &mut TaskApp) {
-    assert_eq!(key(app, 'O'), Request::OpenQueues);
+    assert_eq!(key(app, 'A'), Request::OpenQueues);
     app.open_queues(listing_with_problems());
     app.show_queue(mr_review());
 }
 
 #[test]
-fn o_opens_the_queues_and_the_keys_table_stays_consistent() {
+fn a_opens_the_automations_and_the_old_o_still_does() {
     let mut app = app();
     assert_eq!(key(&mut app, 'O'), Request::OpenQueues);
+    assert_eq!(key(&mut app, 'A'), Request::OpenQueues);
     assert!(keymap::check_consistency(keymap::BINDINGS).is_ok());
 
     app.open_queues(listing_with_problems());
@@ -192,7 +193,7 @@ fn the_queue_list_shows_each_queue_its_schedule_and_the_files_that_failed_to_loa
         assert_shows(
             &screen,
             &[
-                "Queues (2) · 2 files not loaded",
+                "Automations (2) · 2 files not loaded",
                 "mr-review · 1 entry",
                 "! triage · 4 entries",
                 "mode: on_episodes",
@@ -231,7 +232,7 @@ fn no_queue_shows_the_empty_state_with_the_catalogue_and_cli_hint() {
         assert_shows(
             &screen,
             &[
-                "Queues (0)",
+                "Automations (0)",
                 "No queues.",
                 "queues/NAME.yaml",
                 "narsor-cli queue list",
