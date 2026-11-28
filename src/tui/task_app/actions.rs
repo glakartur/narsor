@@ -1293,7 +1293,7 @@ impl TaskApp {
                 // Work for a task without a slot resumes it, and the resume
                 // waits when the backend is full.
                 if let Some(sent) = conductor {
-                    self.conductor_command_sent(&task_id, sent, command.status);
+                    self.conductor_command_sent(&task_id, &sent, command.status);
                 }
                 let (severity, text) = match command.status {
                     OperatorCommandStatus::Queued => (Severity::Success, summary),
@@ -1318,6 +1318,9 @@ impl TaskApp {
                 let retryable = is_transport(&error);
                 if !retryable {
                     self.action_keys.remove(&signature);
+                    if let Some(sent) = &conductor {
+                        self.conductor_command_refused(&task_id, sent);
+                    }
                 }
                 self.note_transport(&error);
                 let (severity, text) = refusal_notice(&title, &verb, &error);
@@ -1368,8 +1371,12 @@ impl TaskApp {
 
     /// Tells the verdict of an operator command on the bar.
     pub(super) fn notify_resolved(&mut self, resolved: &CommandResolved) {
-        if resolved.command.as_ref().and_then(conductor_kind).is_some() {
-            self.conductor_command_settled(&resolved.task_id);
+        if let Some(command) = resolved
+            .command
+            .as_ref()
+            .filter(|command| conductor_kind(command).is_some())
+        {
+            self.conductor_command_settled(&resolved.task_id, command, resolved.status);
         }
         let (severity, text) = resolved_notice(resolved);
         self.notify(severity, text);
@@ -1398,10 +1405,10 @@ pub fn environment_refresh_notice(outcome: &EnvironmentRefreshResult) -> String 
 pub(super) const QUEUED_FOR_SLOT: &str = " — w kolejce, czeka na slot";
 
 /// What the *Dyrygent* tab sent through the shared path of operator commands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ConductorSent {
-    /// A message to the conductor.
-    Chat,
+    /// A message to the conductor; `starts` names the thread it starts.
+    Chat { starts: Option<String> },
     /// An undone decision.
     Undo,
 }
@@ -1410,7 +1417,13 @@ pub(super) enum ConductorSent {
 /// the tab sends.
 fn conductor_kind(command: &OperatorCommand) -> Option<ConductorSent> {
     match command {
-        OperatorCommand::ConductorChat { .. } => Some(ConductorSent::Chat),
+        OperatorCommand::ConductorChat {
+            thread_id,
+            new_thread,
+            ..
+        } => Some(ConductorSent::Chat {
+            starts: thread_id.clone().filter(|_| *new_thread),
+        }),
         OperatorCommand::UndoDecision { .. } => Some(ConductorSent::Undo),
         _ => None,
     }

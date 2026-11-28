@@ -10361,7 +10361,8 @@ mod task_app_conductor {
             let again = act(press(&mut app, KeyCode::Enter));
             assert_eq!(again.send, request.send);
             assert_eq!(again.key, request.key);
-            // Another message goes to that thread and does not start it again.
+            // Not taken yet, so other text still starts that thread, under a
+            // key of its own.
             typed(&mut app, " i testy");
             let next = act(press(&mut app, KeyCode::Enter));
             assert_eq!(
@@ -10369,9 +10370,141 @@ mod task_app_conductor {
                 ActionSend::Operator(OperatorCommand::ConductorChat {
                     text: "Plan wydania i testy".to_string(),
                     thread_id: Some(id.clone()),
-                    new_thread: false,
+                    new_thread: true,
                 })
             );
+            assert_ne!(next.key, request.key);
+        }
+
+        /// How a message that starts a thread is refused.
+        #[derive(Debug, Clone, Copy)]
+        enum Refusal {
+            /// The control plane answers `400`.
+            ControlPlane,
+            /// The control plane queues it; the runner rejects it.
+            Runner,
+        }
+
+        /// A control plane that answers every operator command as `refusal`
+        /// says: with `400 invalid_thread_id`, or queued as `command-1`.
+        async fn served_commands(refusal: Refusal) -> std::net::SocketAddr {
+            use axum::response::IntoResponse;
+            use narsor_protocol::controller::{
+                OperatorCommandStatus, OperatorCommandView, SubmitOperatorCommandRequest,
+                SubmitOperatorCommandResponse,
+            };
+            let app = axum::Router::new().route(
+                "/control/v1/tasks/a/operator-commands",
+                axum::routing::post(
+                    move |axum::Json(request): axum::Json<SubmitOperatorCommandRequest>| async move {
+                        if let Refusal::ControlPlane = refusal {
+                            return (
+                                axum::http::StatusCode::BAD_REQUEST,
+                                axum::Json(json!({
+                                    "code": "invalid_thread_id",
+                                    "message": "a chat thread id is 1 to 64 letters",
+                                })),
+                            )
+                                .into_response();
+                        }
+                        axum::Json(SubmitOperatorCommandResponse {
+                            command: OperatorCommandView {
+                                command_id: "command-1".to_string(),
+                                command: request.command,
+                                status: OperatorCommandStatus::Queued,
+                                submitted_at: super::super::task_app_support::at(),
+                                updated_at: super::super::task_app_support::at(),
+                                detail: None,
+                            },
+                            replayed: false,
+                        })
+                        .into_response()
+                    },
+                ),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            address
+        }
+
+        #[tokio::test]
+        async fn a_refused_new_chat_goes_back_to_new_chat_with_its_text_and_starts_a_thread_again()
+        {
+            for refusal in [Refusal::ControlPlane, Refusal::Runner] {
+                let mut app = TaskApp::new(
+                    ApiClient::new(served_commands(refusal).await, "token"),
+                    "local",
+                    None,
+                );
+                app.load(listing(vec![titled(running("a", 1), "NAR-12")], "c"));
+                press(&mut app, KeyCode::Enter);
+                app.detail_mut().set_tab(DetailTab::Conductor);
+                read(
+                    &mut app,
+                    conductor_view(vec![], json!({ "threads": threads() })),
+                );
+                press(&mut app, KeyCode::Left);
+                ch(&mut app, 'c');
+                typed(&mut app, "Plan wydania");
+                let start = press(&mut app, KeyCode::Enter);
+                let first = act(start.clone()).send;
+                app.perform(start).await;
+
+                if let Refusal::Runner = refusal {
+                    // Taken: the text left the box, and a message to the
+                    // thread no longer starts it.
+                    assert_eq!(conductor(&app).draft(), "", "{refusal:?}");
+                    typed(&mut app, "x");
+                    let ActionSend::Operator(OperatorCommand::ConductorChat { new_thread, .. }) =
+                        act(press(&mut app, KeyCode::Enter)).send
+                    else {
+                        panic!("a chat message");
+                    };
+                    assert!(!new_thread, "{refusal:?}");
+                    press(&mut app, KeyCode::Backspace);
+                    app.on_stream(event(
+                        "d",
+                        "a",
+                        2,
+                        RunnerState::Running,
+                        TaskEventKind::OperatorCommandResolved {
+                            command_id: "command-1".to_string(),
+                            status: narsor_protocol::controller::OperatorCommandStatus::Rejected,
+                            detail: Some("the thread could not be started".to_string()),
+                        },
+                    ));
+                }
+
+                assert_eq!(conductor(&app).selected_thread(), None, "{refusal:?}");
+                assert_eq!(conductor(&app).draft(), "Plan wydania", "{refusal:?}");
+                let screen = screen(&mut app, 120, 30);
+                assert!(
+                    screen.contains("nowy czat · główny · Wydanie"),
+                    "{refusal:?}: the refused thread is off the list: {screen}"
+                );
+                let ActionSend::Operator(OperatorCommand::ConductorChat {
+                    thread_id: Some(id),
+                    new_thread: true,
+                    ..
+                }) = act(press(&mut app, KeyCode::Enter)).send
+                else {
+                    panic!("{refusal:?}: the message starts a thread again");
+                };
+                let ActionSend::Operator(OperatorCommand::ConductorChat {
+                    thread_id: Some(refused),
+                    ..
+                }) = first
+                else {
+                    panic!("a message that starts a thread");
+                };
+                assert_ne!(
+                    id, refused,
+                    "{refusal:?}: a new thread, not the refused one"
+                );
+            }
         }
 
         #[test]

@@ -61,7 +61,9 @@ use crate::tui::form::events::{Direction, Growth};
 use crate::tui::keymap::{key_of, Action, Context};
 use crate::tui::style::{Role, Styles};
 use crate::tui::transcript::{DisplayMode, TranscriptId, TranscriptState};
-use narsor_protocol::controller::{OperatorCommand, OperatorCommandStatus};
+use narsor_protocol::controller::{
+    thread_title, OperatorCommand, OperatorCommandStatus, MAIN_THREAD_ID,
+};
 
 use super::super::super::scroll::one_line;
 use super::super::actions::{ActionSend, ConductorSent, Confirmation, Confirmed, Overlay};
@@ -85,12 +87,17 @@ pub const POLL: Duration = Duration::from_secs(2);
 /// The name of the one field of the text box.
 const MESSAGE: &str = "wiadomość";
 
-/// The id of the main chat thread, which every conductor has.
-const MAIN_THREAD: &str = "main";
-
-/// How many characters of its first message a thread's title keeps, as the
-/// runner titles it.
-const THREAD_TITLE_CHARS: usize = 40;
+/// A thread a message from this tab started, while the conductor's view
+/// does not list it yet.
+#[derive(Debug, Clone)]
+struct Started {
+    id: String,
+    /// Its title, as the runner gives it.
+    title: String,
+    /// Whether the control plane took the message that starts it. Until it
+    /// did, every message to the thread still starts it.
+    taken: bool,
+}
 
 /// What the tab can say of the conductor right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,10 +135,9 @@ pub struct Conductor {
     task_id: String,
     /// The chat thread shown, by its id; none while "nowy czat" is selected.
     thread: Option<String>,
-    /// A thread a message from this tab started, with its title and the text
-    /// of the message that started it, while the conductor's view does not
-    /// list it yet.
-    started: Option<(String, String, String)>,
+    /// A thread a message from this tab started, while the conductor's view
+    /// does not list it yet.
+    started: Option<Started>,
 }
 
 impl Conductor {
@@ -139,7 +145,7 @@ impl Conductor {
     pub fn new(task_id: &str) -> Self {
         Self {
             task_id: task_id.to_string(),
-            thread: Some(MAIN_THREAD.to_string()),
+            thread: Some(MAIN_THREAD_ID.to_string()),
             started: None,
             entries: Vec::new(),
             items: Vec::new(),
@@ -298,15 +304,15 @@ impl Conductor {
         };
         let mut list = vec![
             (None, "nowy czat".to_string()),
-            (Some(MAIN_THREAD), "główny".to_string()),
+            (Some(MAIN_THREAD_ID), "główny".to_string()),
         ];
-        if let Some((id, title, _)) = &self.started {
-            list.push((Some(id.as_str()), title.clone()));
+        if let Some(started) = &self.started {
+            list.push((Some(started.id.as_str()), started.title.clone()));
         }
         list.extend(
             view.threads
                 .iter()
-                .filter(|thread| thread.id != MAIN_THREAD)
+                .filter(|thread| thread.id != MAIN_THREAD_ID)
                 .map(|thread| (Some(thread.id.as_str()), one_line(&thread.title))),
         );
         list
@@ -352,7 +358,7 @@ impl Conductor {
     fn is_started(&self, id: &str) -> bool {
         self.started
             .as_ref()
-            .is_some_and(|(started, ..)| started == id)
+            .is_some_and(|started| started.id == id)
     }
 
     /// The thread the chat is read from. None without a chat list (the one
@@ -376,33 +382,60 @@ impl Conductor {
 
     /// Where a message of `text` goes: `(thread_id, new_thread)`. Without a
     /// chat list, to the one chat. On "nowy czat" it starts a thread under an
-    /// id chosen here, which the list then selects. Sending that message again
-    /// before the view lists the thread repeats the same command, so the
-    /// control plane takes it once. Any other message goes to the thread as to
-    /// any other: the runner applies a task's commands in order, so the thread
-    /// exists when it gets there, and it refuses to start a thread twice.
+    /// id chosen here, which the list then selects. Until the control plane
+    /// took that message, a message to the thread still starts it: the same
+    /// text again is the same command under the same key, so the control
+    /// plane takes it once. Once it took it, a message goes to the thread as
+    /// to any other: the runner applies a task's commands in order, so the
+    /// thread exists when it gets there, and it refuses to start a thread
+    /// twice. A start that is refused takes the tab back to "nowy czat"
+    /// ([`Self::start_refused`]).
     fn send_target(&mut self, text: &str) -> (Option<String>, bool) {
         if !self.shows_chat_list() {
             return (None, false);
         }
         let Some(id) = self.thread.clone() else {
             let id = uuid::Uuid::new_v4().to_string();
-            let title = one_line(text)
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(THREAD_TITLE_CHARS)
-                .collect::<String>();
-            self.started = Some((id.clone(), title.trim_end().to_string(), text.to_string()));
+            self.started = Some(Started {
+                id: id.clone(),
+                title: one_line(&thread_title(text)),
+                taken: false,
+            });
             self.show_thread(Some(id.clone()));
             return (Some(id), true);
         };
-        let resent = self
+        let starts = self
             .started
             .as_ref()
-            .is_some_and(|(started, _, first)| *started == id && first == text);
-        (Some(id), resent)
+            .is_some_and(|started| started.id == id && !started.taken);
+        (Some(id), starts)
+    }
+
+    /// The control plane took the message that starts `thread_id`.
+    fn start_taken(&mut self, thread_id: &str) {
+        if let Some(started) = self
+            .started
+            .as_mut()
+            .filter(|started| started.id == thread_id)
+        {
+            started.taken = true;
+        }
+    }
+
+    /// The control plane or the runner refused the message that starts
+    /// `thread_id`: there is no such thread. When it is the thread this tab
+    /// started, the tab forgets it and, if it was shown, goes back to "nowy
+    /// czat", so the next message starts a thread again. Returns whether it
+    /// was that thread.
+    fn start_refused(&mut self, thread_id: &str) -> bool {
+        if !self.is_started(thread_id) {
+            return false;
+        }
+        self.started = None;
+        if self.thread.as_deref() == Some(thread_id) {
+            self.show_thread(None);
+        }
+        true
     }
 
     /// Whether the conductor works: an invocation of it is pending, or it
@@ -444,8 +477,8 @@ impl Conductor {
                         .extend(page.into_iter().filter(|entry| entry.sequence > after));
                 }
                 self.has_more = reads_chat && view.chat_has_more;
-                let listed = self.started.as_ref().is_some_and(|(started, ..)| {
-                    view.threads.iter().any(|thread| thread.id == *started)
+                let listed = self.started.as_ref().is_some_and(|started| {
+                    view.threads.iter().any(|thread| thread.id == started.id)
                 });
                 self.view = Some(view);
                 self.note = None;
@@ -563,14 +596,15 @@ impl Conductor {
             .map_or("", ChooserField::value)
     }
 
-    /// Forgets what was typed. The message that started a thread was taken
-    /// with it, so the same words sent again are a new message to that thread.
+    /// Forgets what was typed.
     pub fn clear_draft(&mut self) {
-        if let Some((_, _, first)) = &mut self.started {
-            first.clear();
-        }
+        self.set_draft("");
+    }
+
+    /// Puts `text` in the text box in place of what it holds.
+    fn set_draft(&mut self, text: &str) {
         let typing = self.composer.is_typing();
-        self.composer = new_composer("");
+        self.composer = new_composer(text);
         if typing {
             self.composer.enter_fields();
         }
@@ -1147,29 +1181,82 @@ impl TaskApp {
         )));
     }
 
-    /// The control plane took a command of the conductor's. A message leaves
-    /// the text box; whatever it was, the tab is read again.
+    /// The control plane answered a command of the conductor's. One it took:
+    /// a message leaves the text box, and whatever it was, the tab is read
+    /// again. One it rejected is refused ([`Self::conductor_command_refused`]).
     pub(in crate::tui::task_app) fn conductor_command_sent(
         &mut self,
         task_id: &str,
-        sent: ConductorSent,
+        sent: &ConductorSent,
         status: OperatorCommandStatus,
     ) {
         if status == OperatorCommandStatus::Rejected {
+            self.conductor_command_refused(task_id, sent);
             return;
         }
-        if sent == ConductorSent::Chat {
-            self.detail.view_mut(task_id).conductor.clear_draft();
+        if let ConductorSent::Chat { starts } = sent {
+            let conductor = &mut self.detail.view_mut(task_id).conductor;
+            if let Some(thread_id) = starts {
+                conductor.start_taken(thread_id);
+            }
+            conductor.clear_draft();
             self.sync_draft(task_id);
         }
         self.detail.view_mut(task_id).conductor.invalidate();
     }
 
-    /// The runner settled a command of the conductor's: what the tab shows
-    /// is due for a new read.
-    pub(in crate::tui::task_app) fn conductor_command_settled(&mut self, task_id: &str) {
-        if let Some(view) = self.detail.views.get_mut(task_id) {
-            view.conductor.invalidate();
+    /// The control plane did not take a command of the conductor's. A
+    /// message stays in the text box; a message that starts a thread takes
+    /// the tab back to "nowy czat", as that thread is not there.
+    pub(in crate::tui::task_app) fn conductor_command_refused(
+        &mut self,
+        task_id: &str,
+        sent: &ConductorSent,
+    ) {
+        if let ConductorSent::Chat {
+            starts: Some(thread_id),
+        } = sent
+        {
+            if self
+                .detail
+                .view_mut(task_id)
+                .conductor
+                .start_refused(thread_id)
+            {
+                self.abort_conductor_read(task_id);
+            }
         }
+    }
+
+    /// The runner settled a command of the conductor's: what the tab shows
+    /// is due for a new read. When it rejected the message that starts the
+    /// thread this tab started, the tab goes back to "nowy czat" with that
+    /// message in the text box, unless the box holds other text.
+    pub(in crate::tui::task_app) fn conductor_command_settled(
+        &mut self,
+        task_id: &str,
+        command: &OperatorCommand,
+        status: OperatorCommandStatus,
+    ) {
+        let Some(view) = self.detail.views.get_mut(task_id) else {
+            return;
+        };
+        view.conductor.invalidate();
+        let OperatorCommand::ConductorChat {
+            text,
+            thread_id: Some(thread_id),
+            new_thread: true,
+        } = command
+        else {
+            return;
+        };
+        if status != OperatorCommandStatus::Rejected || !view.conductor.start_refused(thread_id) {
+            return;
+        }
+        if view.conductor.draft().is_empty() {
+            view.conductor.set_draft(text);
+        }
+        self.sync_draft(task_id);
+        self.abort_conductor_read(task_id);
     }
 }
