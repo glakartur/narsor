@@ -6,6 +6,7 @@
 //!     chat.jsonl                    -- one ChatEntry per line, append-only
 //!     annotations/{key}.json        -- Annotation of one human gate (R30)
 //!     title.json                    -- the title the conductor gave the task
+//!     threads.json                  -- the chat threads, versioned, atomic
 //! ```
 //!
 //! # Why beside the execution, not inside its `state.json`
@@ -66,6 +67,19 @@ pub const TITLE_FILE: &str = "title.json";
 
 /// The version of `state.json` this binary writes and reads.
 pub const CONDUCTOR_STATE_VERSION: u32 = 1;
+
+/// The chat threads of the execution, inside its directory.
+pub const THREADS_FILE: &str = "threads.json";
+
+/// The version of `threads.json` this binary writes and reads.
+pub const THREADS_VERSION: u32 = 1;
+
+/// The id of the main thread: every chat entry without a thread id belongs
+/// to it, so the history written before threads existed is its history.
+pub const MAIN_THREAD_ID: &str = "main";
+
+/// How many characters of its first message a thread title keeps.
+pub const THREAD_TITLE_CHARS: usize = 40;
 
 /// Everything the conductor keeps about one execution between invocations.
 ///
@@ -355,6 +369,11 @@ pub struct ChatEntry {
     /// Structured content of a decision or a proposal.
     #[serde(default)]
     pub payload: Option<Value>,
+    /// The thread it belongs to; none means the main thread
+    /// ([`MAIN_THREAD_ID`]), as for every entry written before threads
+    /// existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 impl ChatEntry {
@@ -370,6 +389,7 @@ impl ChatEntry {
             text: text.into(),
             in_reply_to: None,
             payload: None,
+            thread_id: None,
         }
     }
 
@@ -377,6 +397,18 @@ impl ChatEntry {
     pub fn replying_to(mut self, message_id: impl Into<String>) -> Self {
         self.in_reply_to = Some(message_id.into());
         self
+    }
+
+    /// The same entry, in the thread `thread_id`. The main thread is
+    /// written without an id, as entries were before threads existed.
+    pub fn in_thread(mut self, thread_id: &str) -> Self {
+        self.thread_id = (thread_id != MAIN_THREAD_ID).then(|| thread_id.to_string());
+        self
+    }
+
+    /// The id of the thread this entry belongs to.
+    pub fn thread(&self) -> &str {
+        self.thread_id.as_deref().unwrap_or(MAIN_THREAD_ID)
     }
 
     /// Whether this is a message from the operator the conductor owes an
@@ -398,6 +430,58 @@ pub struct Annotation {
     pub recommendation: Option<String>,
     /// When it was written.
     pub created_at: DateTime<Utc>,
+}
+
+/// One conversation of the operator with the conductor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatThread {
+    /// Its id; [`MAIN_THREAD_ID`] for the main thread.
+    pub id: String,
+    /// The start of its first message ([`thread_title`]); empty until that
+    /// message is written.
+    #[serde(default)]
+    pub title: String,
+    /// When it was created.
+    pub created_at: DateTime<Utc>,
+    /// The harness session the conductor continues the thread in, once it
+    /// answered in it.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+impl ChatThread {
+    fn new(id: impl Into<String>, created_at: DateTime<Utc>) -> Self {
+        Self {
+            id: id.into(),
+            title: String::new(),
+            created_at,
+            session_id: None,
+        }
+    }
+
+    /// Whether this is the main thread.
+    pub fn is_main(&self) -> bool {
+        self.id == MAIN_THREAD_ID
+    }
+}
+
+/// The title of a thread whose first message is `text`: its words on one
+/// line, cut to [`THREAD_TITLE_CHARS`] characters.
+pub fn thread_title(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.chars()
+        .take(THREAD_TITLE_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
+/// What `threads.json` holds.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ThreadsFile {
+    version: u32,
+    #[serde(default)]
+    threads: Vec<ChatThread>,
 }
 
 /// What `title.json` holds.
@@ -445,6 +529,10 @@ impl ConductorStore {
 
     fn chat_file(&self) -> PathBuf {
         self.dir.join(CHAT_FILE)
+    }
+
+    fn threads_file(&self) -> PathBuf {
+        self.dir.join(THREADS_FILE)
     }
 
     fn title_file(&self) -> PathBuf {
@@ -557,6 +645,108 @@ impl ConductorStore {
     /// The operator messages no entry answers yet, oldest first (KTD11).
     pub fn unanswered_chat(&self) -> Result<Vec<ChatEntry>> {
         Ok(unanswered(self.read_chat()?))
+    }
+
+    /// The chat entries of the thread `thread_id` after sequence `after`.
+    /// Sequences stay those of the one history, so a reader that polls
+    /// with the last one it saw misses nothing.
+    pub fn read_chat_thread(&self, thread_id: &str, after: u64) -> Result<Vec<ChatEntry>> {
+        Ok(self
+            .read_chat_after(after)?
+            .into_iter()
+            .filter(|entry| entry.thread() == thread_id)
+            .collect())
+    }
+
+    /// The chat threads: the main thread first, then the others in the
+    /// order they were created.
+    ///
+    /// The main thread always exists. Before anything wrote `threads.json`
+    /// it dates from the first chat entry, or from now when there is none.
+    /// A file of another version is an error, as for `state.json`.
+    pub fn load_threads(&self) -> Result<Vec<ChatThread>> {
+        let mut threads = self.read_threads_file()?;
+        if !threads.iter().any(ChatThread::is_main) {
+            let created_at = self
+                .read_chat()?
+                .first()
+                .map_or_else(Utc::now, |entry| entry.at);
+            threads.insert(0, ChatThread::new(MAIN_THREAD_ID, created_at));
+        }
+        Ok(threads)
+    }
+
+    /// The thread `thread_id`, if it exists.
+    pub fn thread(&self, thread_id: &str) -> Result<Option<ChatThread>> {
+        Ok(self
+            .load_threads()?
+            .into_iter()
+            .find(|thread| thread.id == thread_id))
+    }
+
+    /// Creates a thread with no title and no session, and returns it.
+    pub fn create_thread(&self) -> Result<ChatThread> {
+        let thread = ChatThread::new(Uuid::new_v4().to_string(), Utc::now());
+        let mut threads = self.load_threads()?;
+        threads.push(thread.clone());
+        self.write_threads(threads)?;
+        Ok(thread)
+    }
+
+    /// Gives the thread `thread_id` its title.
+    pub fn set_thread_title(&self, thread_id: &str, title: &str) -> Result<()> {
+        self.change_thread(thread_id, |thread| thread.title = title.to_string())
+    }
+
+    /// Keeps the harness session the conductor continues the thread
+    /// `thread_id` in; `None` forgets it.
+    pub fn set_thread_session(&self, thread_id: &str, session_id: Option<&str>) -> Result<()> {
+        self.change_thread(thread_id, |thread| {
+            thread.session_id = session_id.map(ToString::to_string);
+        })
+    }
+
+    fn change_thread(&self, thread_id: &str, change: impl FnOnce(&mut ChatThread)) -> Result<()> {
+        let mut threads = self.load_threads()?;
+        let Some(thread) = threads.iter_mut().find(|thread| thread.id == thread_id) else {
+            return Err(PersistenceError::io(
+                self.threads_file(),
+                std::io::Error::new(ErrorKind::NotFound, format!("no chat thread {thread_id}")),
+            ));
+        };
+        change(thread);
+        self.write_threads(threads)
+    }
+
+    fn read_threads_file(&self) -> Result<Vec<ChatThread>> {
+        let path = self.threads_file();
+        let file: ThreadsFile = match read_json(&path) {
+            Ok(file) => file,
+            Err(PersistenceError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(error),
+        };
+        if file.version != THREADS_VERSION {
+            return Err(PersistenceError::Deserialize {
+                path,
+                source: serde::de::Error::custom(format!(
+                    "unsupported chat threads version {} (expected {THREADS_VERSION})",
+                    file.version
+                )),
+            });
+        }
+        Ok(file.threads)
+    }
+
+    fn write_threads(&self, threads: Vec<ChatThread>) -> Result<()> {
+        write_json_atomic(
+            &self.threads_file(),
+            &ThreadsFile {
+                version: THREADS_VERSION,
+                threads,
+            },
+        )
     }
 
     fn last_chat_sequence(&self) -> Result<u64> {

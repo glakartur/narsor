@@ -19,6 +19,7 @@ use narsor_engine::conductor::{
     Annotation, ChatAuthor, ChatEntry, ChatEntryKind, ConductorActor, ConductorAnswer,
     ConductorInvoker, ConductorRegistry, ConductorState, ConductorStore, Invocation,
     InvocationOutcome, InvocationQueue, PendingInvocation, QueuedRequest, SavedDecision,
+    MAIN_THREAD_ID,
 };
 use narsor_engine::domain::{
     ConductorDecisionKind, ConductorOutcome, ConductorPurpose, ConductorTrigger, Confidence,
@@ -390,6 +391,111 @@ async fn a_state_file_of_another_version_is_refused() {
 
     let error = store.load_state().expect_err("a newer version is refused");
     assert!(error.to_string().contains("99"), "{error}");
+}
+
+// ---------------------------------------------------------------------------
+// Chat threads
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn chat_written_before_threads_existed_is_the_main_thread_in_order() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let old: Vec<ChatEntry> = (1..=12)
+        .map(|n| {
+            store
+                .append_chat(operator_message(&format!("message {n}")))
+                .expect("append")
+        })
+        .collect();
+    assert!(!store.dir().join("threads.json").exists());
+
+    let threads = store.load_threads().expect("load the threads");
+    assert_eq!(
+        threads.iter().map(|thread| thread.id.as_str()).collect::<Vec<_>>(),
+        vec![MAIN_THREAD_ID]
+    );
+    assert_eq!(
+        store
+            .read_chat_thread(MAIN_THREAD_ID, 0)
+            .expect("read the main thread"),
+        old
+    );
+}
+
+#[tokio::test]
+async fn threads_keep_their_entries_apart_and_survive_reopening_the_store() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let side = store.create_thread().expect("create a thread");
+    assert_ne!(side.id, MAIN_THREAD_ID);
+
+    let in_main = store
+        .append_chat(operator_message("about the plan"))
+        .expect("append to main");
+    let in_side = store
+        .append_chat(operator_message("about the tests").in_thread(&side.id))
+        .expect("append to the side thread");
+    let answer = store
+        .append_chat(
+            ChatEntry::new(ChatAuthor::Conductor, ChatEntryKind::Message, "they pass")
+                .replying_to(&in_side.id)
+                .in_thread(&side.id),
+        )
+        .expect("append the answer");
+    store
+        .set_thread_title(&side.id, "about the tests")
+        .expect("title the thread");
+    store
+        .set_thread_session(&side.id, Some("session-1"))
+        .expect("save the session");
+
+    let reopened = ConductorStore::new(fixture.harness.store().paths(), &fixture.execution_id);
+    assert_eq!(
+        (in_main.sequence, in_side.sequence, answer.sequence),
+        (1, 2, 3)
+    );
+    assert_eq!(
+        reopened.read_chat_thread(MAIN_THREAD_ID, 0).expect("main"),
+        vec![in_main]
+    );
+    assert_eq!(
+        reopened.read_chat_thread(&side.id, 0).expect("side"),
+        vec![in_side, answer.clone()]
+    );
+    assert_eq!(
+        reopened.read_chat_thread(&side.id, 2).expect("side after 2"),
+        vec![answer]
+    );
+
+    let saved = reopened
+        .thread(&side.id)
+        .expect("load the thread")
+        .expect("the thread exists");
+    assert_eq!(saved.title, "about the tests");
+    assert_eq!(saved.session_id.as_deref(), Some("session-1"));
+    assert_eq!(
+        reopened
+            .load_threads()
+            .expect("load")
+            .iter()
+            .map(|thread| thread.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![MAIN_THREAD_ID, side.id.as_str()]
+    );
+}
+
+#[test]
+fn a_thread_title_is_the_start_of_its_first_message() {
+    let long = "Why does the second step fail on the fixture branch every time?";
+    assert_eq!(
+        narsor_engine::conductor::thread_title(long),
+        "Why does the second step fail on the fix"
+    );
+    assert_eq!(
+        narsor_engine::conductor::thread_title("  two\n lines "),
+        "two lines"
+    );
 }
 
 // ---------------------------------------------------------------------------

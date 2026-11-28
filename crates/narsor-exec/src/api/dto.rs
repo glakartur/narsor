@@ -80,6 +80,7 @@ impl From<ChatEntryDto> for ChatEntry {
             text: entry.text,
             in_reply_to: entry.in_reply_to,
             payload: entry.payload,
+            thread_id: None,
         }
     }
 }
