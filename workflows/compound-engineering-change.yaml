@@ -18,7 +18,9 @@
 #   something. The questions are open threads on the pull request, and the
 #   person answers there.
 # * sync_base merges the base branch before each code review; a conflict
-#   goes back to work. ci_check waits for the CI of the pull request; a
+#   goes back to work. The first code review covers the whole change; a
+#   later one covers only the commits since the last review, unless the
+#   base branch moved. ci_check waits for the CI of the pull request; a
 #   failure goes back to work, so the person sees only code that passes CI.
 # * After three code reviews in a row with findings, the review publishes and
 #   asks the person about the findings that are left instead of looping.
@@ -318,6 +320,9 @@ states:
       Merge the latest base branch into the working branch before the code
       review, so that the pull request does not conflict. A conflict goes
       back to work. Without the base branch on `origin`, nothing is merged.
+      It also sets the scope of the next review: the first review covers the
+      whole change; a later one covers only the commits since the last
+      review, unless the base branch moved since then.
     timeout: 5m
     action:
       type: script
@@ -326,40 +331,67 @@ states:
         - -c
         - |
           set -euo pipefail
-          answer() {
-            jq -cn --arg c "$1" --arg r "$2" --arg b "$3" --arg f "${4:-}" \
-              '{choice: $c, reason: $r, variables: {review_base: $b, base_conflict: $f}}'
+          # The head of the last review is set only by this step, so a
+          # re-review sees exactly the commits after it. When the base branch
+          # moved since that review, the delta would carry the code of the
+          # base branch too, so the review covers the whole change again.
+          synced() {
+            local base_ref=$2 from=$2 scope=full head
+            head=$(git rev-parse HEAD)
+            if [ -n "$LAST_REVIEW_HEAD" ] &&
+              git merge-base --is-ancestor "$LAST_REVIEW_HEAD" HEAD 2>/dev/null &&
+              git merge-base --is-ancestor "$base_ref" "$LAST_REVIEW_HEAD" 2>/dev/null; then
+              from=$LAST_REVIEW_HEAD
+              scope=incremental
+            fi
+            jq -cn --arg r "$1 Review scope: $scope from $from." --arg b "$base_ref" \
+              --arg f "$from" --arg s "$scope" --arg h "$head" \
+              '{choice: "synced", reason: $r,
+                variables: {review_base: $b, review_from: $f, review_scope: $s, review_head: $h}}'
+            exit 0
+          }
+          conflict() {
+            jq -cn --arg r "$1" --arg f "$2" \
+              '{choice: "conflict", reason: $r, variables: {base_conflict: $f}}'
             exit 0
           }
           base=$BASE_BRANCH
           if ! git fetch --quiet origin "$base" >&2; then
-            answer synced "origin has no branch $base: nothing merged." "$base"
+            synced "origin has no branch $base: nothing merged." "$base"
           fi
           if git merge-base --is-ancestor "origin/$base" HEAD; then
-            answer synced "The working branch already holds origin/$base." "origin/$base"
+            synced "The working branch already holds origin/$base." "origin/$base"
           fi
           if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-            answer conflict "The working tree has uncommitted changes: commit them, then merge origin/$base." \
-              "origin/$base" "$(git status --porcelain --untracked-files=no)"
+            conflict "The working tree has uncommitted changes: commit them, then merge origin/$base." \
+              "$(git status --porcelain --untracked-files=no)"
           fi
           if git merge --no-edit "origin/$base" >&2; then
-            answer synced "Merged origin/$base into the working branch." "origin/$base"
+            synced "Merged origin/$base into the working branch." "origin/$base"
           fi
           files=$(git diff --name-only --diff-filter=U)
           git merge --abort >&2 || true
-          answer conflict "Merging origin/$base conflicts." "origin/$base" "$files"
+          conflict "Merging origin/$base conflicts." "$files"
       env:
         BASE_BRANCH: "{{ context.variables.base_branch }}"
+        LAST_REVIEW_HEAD: "{{ context.variables.review_head }}"
     variables:
       - name: review_base
-        description: The ref the code review compares the working branch with.
+        description: The base ref of the whole change (the pull request compares with it).
+      - name: review_from
+        description: The ref the next code review diffs from.
+      - name: review_scope
+        options: [full, incremental]
+        description: full reviews the whole change; incremental only the commits since the last review.
+      - name: review_head
+        description: The commit the next code review ends at; the following review starts from it.
       - name: base_conflict
         type: text
         description: The files that conflict with the base branch.
     choices:
       synced:
         description: The working branch holds the latest base branch; review it.
-        requires_variables: [review_base]
+        requires_variables: [review_base, review_from, review_scope, review_head]
         next: code_review
       conflict:
         description: The base branch conflicts with the working branch; work merges it.
@@ -368,8 +400,9 @@ states:
 
   code_review:
     description: >
-      ce-code-review over the whole change. Findings an agent can fix go back
-      to work. A clean review pushes the code to the pull request and asks the
+      ce-code-review over the whole change on the first entry, and over the
+      commits since the last review on a later one. Findings an agent can fix
+      go back to work. A clean review pushes the code to the pull request and asks the
       questions of the review in threads. After three reviews in a row with
       findings, it publishes and asks about the findings that are left.
     timeout: 1h
@@ -379,8 +412,10 @@ states:
       type: agent
       message:
         - |
-          Run `git add -N .` so that the review sees new files. Then run the `ce-code-review` skill with these arguments: mode:headless plan:{{ artifacts.plan_doc }}
-          The change under review is this branch against `{{ context.variables.review_base }}`.
+          Run `git add -N .` so that the review sees new files. The review scope is `{{ context.variables.review_scope }}`.
+          * `full`: run the `ce-code-review` skill with these arguments: mode:headless base:{{ context.variables.review_from }} plan:{{ artifacts.plan_doc }}
+          * `incremental`: an earlier round already reviewed the change up to `{{ context.variables.review_from }}`. Run the `ce-code-review` skill with these arguments: mode:headless base:{{ context.variables.review_from }}
+            Do not pass the plan: the diff holds only the commits since the last review, so a requirement that is not in it is not a gap. Read the code around the diff only as far as you need to judge it.
           The skill applies the safe fixes itself. Put each finding that is left and that an agent can fix without a decision of the person in `review_findings`, with file, line, problem and suggested fix, and answer `findings`.
           When no such finding is left, publish the change and answer `published`. A finding that needs a decision of the person is a question for them.
           When the step history below shows that the last three attempts all ended with `findings`, do not answer `findings` again: commit the fixes you can make, publish the change, ask about each finding that is left in a `[Q<n>]` thread with the fix you suggest, and answer `published`.
