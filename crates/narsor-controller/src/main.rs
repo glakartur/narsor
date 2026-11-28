@@ -120,3 +120,18 @@ fn init_logging() {
         .finish();
     let _ = tracing::subscriber::set_global_default(subscriber);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_kubernetes_backend_exposes_its_process_options() {
+        let help = Args::try_parse_from(["narsor-controller", "kubernetes", "--help"]).unwrap_err();
+
+        assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+        let help = help.to_string();
+        assert!(help.contains("--control-plane"), "{help}");
+        assert!(help.contains("--kubernetes-config"), "{help}");
+    }
+}

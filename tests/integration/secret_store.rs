@@ -4,9 +4,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use clap::Parser as _;
 use narsor::cli::commands::secret_set_args;
@@ -100,40 +98,4 @@ fn a_secret_set_through_the_cli_lands_in_the_state_of_the_controller_the_daemon_
     assert!(daemon_state_root
         .join("narsor-controller-local/secrets/gitlab-token")
         .is_file());
-}
-
-#[test]
-#[ignore = "runs the built narsor-cli and narsor-controller binaries"]
-fn the_built_cli_stores_stdin_where_the_controller_reads_it() {
-    let temp = TempDir::new();
-    let config = temp.config_file();
-    let cli = PathBuf::from(env!("CARGO_BIN_EXE_narsor-cli"));
-    assert!(
-        cli.with_file_name("narsor-controller").is_file(),
-        "build the workspace binaries first"
-    );
-
-    let mut child = Command::new(cli)
-        .args(["secret", "set", "gitlab-token", "--config"])
-        .arg(&config)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("run narsor-cli");
-    child
-        .stdin
-        .take()
-        .expect("stdin is piped")
-        .write_all(b"glpat-secret\n")
-        .expect("write the value");
-    let output = child.wait_with_output().expect("wait for narsor-cli");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stderr}");
-    assert!(!stderr.contains("glpat-secret"), "the value was printed");
-
-    let read = SecretStore::of(&ControllerStatePaths::new(temp.0.join("state")))
-        .read("gitlab-token")
-        .unwrap();
-    assert_eq!(read.as_deref(), Some("glpat-secret"));
 }

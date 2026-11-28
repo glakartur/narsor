@@ -616,3 +616,22 @@ pub(crate) async fn shutdown_signal() {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_control_plane_is_a_usage_error_naming_the_flag() {
+        let error = ConnectionArgs::default()
+            .resolve(Some(PathBuf::from("/tmp/credential")))
+            .unwrap_err();
+
+        assert_eq!(error.code, EXIT_USAGE);
+        assert!(
+            error.message.contains("--control-plane"),
+            "{}",
+            error.message
+        );
+    }
+}
