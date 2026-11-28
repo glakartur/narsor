@@ -1,22 +1,21 @@
 //! The branches a repository has on its remote, listed with `git ls-remote`.
 //!
-//! The server has no credentials of a backend, so a private remote answers
-//! with an error and the reason, never with an empty list. The call is
-//! narrow on purpose: it speaks only `https` to a host beyond this machine
-//! (a plain path on this disk is the one other kind it accepts), uses none of
-//! the user's own git setup, never prompts, follows no redirect and ends
-//! after a bounded time. Nothing it returns or says carries the credentials
-//! of a remote URL.
+//! Git runs with the git setup of the server's user — its configuration,
+//! credential helpers and SSH keys — the same access the clone of a task's
+//! workspace has: the listing reads only remotes of the owner's registry,
+//! behind the same owner gate as their registration. A remote that git
+//! cannot read with that access answers with an error and the reason, never
+//! with an empty list. The call never prompts and ends after a bounded time,
+//! and nothing it returns or says carries the credentials of a remote URL.
 
 use std::io::Read;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
-use super::remote_policy::{check_https_remote, without_credentials, RemoteWording};
+use super::remote_policy::without_credentials;
 use crate::workspace::provisioner::{
     check_remote, git_command, redact_credentials, GitAccess, WorkspaceError,
 };
@@ -75,44 +74,27 @@ impl BranchLister for GitBranchLister {
     }
 }
 
-/// The `git ls-remote --heads` command for `remote`: hardened as the module
-/// says, with the remote after `--` so it is never read as an option.
+/// The `git ls-remote --heads` command for `remote`, with the remote after
+/// `--` so it is never read as an option. SSH runs in batch mode, so a
+/// passphrase or an unknown host key fails the listing instead of waiting on
+/// a terminal; a `GIT_SSH_COMMAND` or `GIT_SSH` the server has is kept.
 pub fn ls_remote_command(remote: &str) -> Command {
-    let mut command = git_command(
-        &["ls-remote", "--heads", "--", remote],
-        &GitAccess::PinnedOnly {
-            home: PathBuf::from("/nonexistent"),
-        },
-    );
-    if is_local_path(remote) {
-        command.env("GIT_ALLOW_PROTOCOL", "file");
+    let mut command = git_command(&["ls-remote", "--heads", "--", remote], &GitAccess::User);
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() && std::env::var_os("GIT_SSH").is_none() {
+        command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
     }
     command
 }
 
-/// Refuses what git must not be asked about: an option, the `ext::`
-/// transport, and any network remote that is not `https` to a host beyond
-/// this machine.
+/// Refuses what git must not be asked about: an option and the `ext::`
+/// transport.
 fn check_listable(remote: &str) -> Result<(), BranchListError> {
     check_remote("", remote).map_err(|error| match error {
         WorkspaceError::UnsafeRemote { remote, reason, .. } => {
             BranchListError::Refused(format!("the remote '{remote}' is refused: {reason}"))
         }
         other => BranchListError::Refused(other.to_string()),
-    })?;
-    if is_local_path(remote) {
-        return Ok(());
-    }
-    check_https_remote(remote, &RemoteWording::BRANCH_LISTING).map_err(BranchListError::Refused)
-}
-
-/// Whether git reads `remote` as a path on this disk: no `scheme://`, and no
-/// `host:path` form, which git reads as an SSH remote.
-fn is_local_path(remote: &str) -> bool {
-    let host_form = remote
-        .find(':')
-        .is_some_and(|colon| remote.find('/').is_none_or(|slash| colon < slash));
-    !remote.contains("://") && !host_form
+    })
 }
 
 struct Answer {
