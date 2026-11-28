@@ -1042,7 +1042,11 @@ impl TaskApp {
             Action::ToggleAxisRows => self.detail.toggle_axis_rows(),
             Action::EnterStep if context == Context::Details => self.enter_step(),
             Action::LeaveStep if context == Context::Details => self.back_to_axis(),
-            Action::Compose | Action::UndoDecision | Action::LoadMore
+            Action::Compose
+            | Action::UndoDecision
+            | Action::LoadMore
+            | Action::PrevChat
+            | Action::NextChat
                 if context == Context::Details =>
             {
                 return self.on_conductor_action(action);

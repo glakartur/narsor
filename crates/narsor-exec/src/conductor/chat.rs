@@ -86,10 +86,11 @@ pub struct ProposalRecord {
 }
 
 impl ConductorRegistry {
-    /// Writes the operator's chat `text` for `execution_id` and queues the
-    /// conductor's answer (F4). Returns the entry as written.
-    pub fn post_chat(&self, execution_id: &str, text: &str) -> Result<ChatEntry> {
-        self.actor(execution_id)?.post_chat(text)
+    /// Writes the operator's chat `text` for `execution_id` in the thread
+    /// `thread_id` and queues the conductor's answer (F4). Returns the entry
+    /// as written.
+    pub fn post_chat(&self, execution_id: &str, thread_id: &str, text: &str) -> Result<ChatEntry> {
+        self.actor(execution_id)?.post_chat(thread_id, text)
     }
 
     /// The engine's trigger (R30): the execution just stopped at a `human`
@@ -146,7 +147,7 @@ pub(super) fn chat_answer(
             ChatEntryKind::Error,
             "the conductor gave no answer",
         ),
-        InvocationOutcome::Failed { error } => {
+        InvocationOutcome::Failed { error, .. } => {
             ChatEntry::new(ChatAuthor::Conductor, ChatEntryKind::Error, error.clone())
         }
         InvocationOutcome::Interrupted => ChatEntry::new(
@@ -200,7 +201,7 @@ pub(super) fn conclude_annotation(
     let key = request.episode.clone().unwrap_or_default();
     let answer = match outcome {
         InvocationOutcome::Answered(answer) => answer,
-        InvocationOutcome::Failed { error } => {
+        InvocationOutcome::Failed { error, .. } => {
             store.append_chat(ChatEntry::new(
                 ChatAuthor::Conductor,
                 ChatEntryKind::Error,

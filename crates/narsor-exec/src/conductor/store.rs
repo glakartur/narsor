@@ -6,6 +6,7 @@
 //!     chat.jsonl                    -- one ChatEntry per line, append-only
 //!     annotations/{key}.json        -- Annotation of one human gate (R30)
 //!     title.json                    -- the title the conductor gave the task
+//!     threads.json                  -- the chat threads, versioned, atomic
 //! ```
 //!
 //! # Why beside the execution, not inside its `state.json`
@@ -66,6 +67,17 @@ pub const TITLE_FILE: &str = "title.json";
 
 /// The version of `state.json` this binary writes and reads.
 pub const CONDUCTOR_STATE_VERSION: u32 = 1;
+
+/// The chat threads of the execution, inside its directory.
+pub const THREADS_FILE: &str = "threads.json";
+
+/// The version of `threads.json` this binary writes and reads.
+pub const THREADS_VERSION: u32 = 1;
+
+/// The main thread's id and the title rule are part of the wire contract:
+/// clients name the main thread and title a thread they start before the
+/// runner lists it.
+pub use narsor_protocol::controller::{thread_title, MAIN_THREAD_ID, THREAD_TITLE_CHARS};
 
 /// Everything the conductor keeps about one execution between invocations.
 ///
@@ -355,6 +367,11 @@ pub struct ChatEntry {
     /// Structured content of a decision or a proposal.
     #[serde(default)]
     pub payload: Option<Value>,
+    /// The thread it belongs to; none means the main thread
+    /// ([`MAIN_THREAD_ID`]), as for every entry written before threads
+    /// existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 impl ChatEntry {
@@ -370,6 +387,7 @@ impl ChatEntry {
             text: text.into(),
             in_reply_to: None,
             payload: None,
+            thread_id: None,
         }
     }
 
@@ -377,6 +395,18 @@ impl ChatEntry {
     pub fn replying_to(mut self, message_id: impl Into<String>) -> Self {
         self.in_reply_to = Some(message_id.into());
         self
+    }
+
+    /// The same entry, in the thread `thread_id`. The main thread is
+    /// written without an id, as entries were before threads existed.
+    pub fn in_thread(mut self, thread_id: &str) -> Self {
+        self.thread_id = (thread_id != MAIN_THREAD_ID).then(|| thread_id.to_string());
+        self
+    }
+
+    /// The id of the thread this entry belongs to.
+    pub fn thread(&self) -> &str {
+        self.thread_id.as_deref().unwrap_or(MAIN_THREAD_ID)
     }
 
     /// Whether this is a message from the operator the conductor owes an
@@ -398,6 +428,47 @@ pub struct Annotation {
     pub recommendation: Option<String>,
     /// When it was written.
     pub created_at: DateTime<Utc>,
+}
+
+/// One conversation of the operator with the conductor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatThread {
+    /// Its id; [`MAIN_THREAD_ID`] for the main thread.
+    pub id: String,
+    /// The start of its first message ([`thread_title`]); empty until that
+    /// message is written.
+    #[serde(default)]
+    pub title: String,
+    /// When it was created.
+    pub created_at: DateTime<Utc>,
+    /// The harness session the conductor continues the thread in, once it
+    /// answered in it.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+impl ChatThread {
+    pub(super) fn new(id: impl Into<String>, created_at: DateTime<Utc>) -> Self {
+        Self {
+            id: id.into(),
+            title: String::new(),
+            created_at,
+            session_id: None,
+        }
+    }
+
+    /// Whether this is the main thread.
+    pub fn is_main(&self) -> bool {
+        self.id == MAIN_THREAD_ID
+    }
+}
+
+/// What `threads.json` holds.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ThreadsFile {
+    version: u32,
+    #[serde(default)]
+    threads: Vec<ChatThread>,
 }
 
 /// What `title.json` holds.
@@ -447,6 +518,10 @@ impl ConductorStore {
         self.dir.join(CHAT_FILE)
     }
 
+    fn threads_file(&self) -> PathBuf {
+        self.dir.join(THREADS_FILE)
+    }
+
     fn title_file(&self) -> PathBuf {
         self.dir.join(TITLE_FILE)
     }
@@ -494,9 +569,23 @@ impl ConductorStore {
     /// worst an incomplete last line, which every read skips. That torn
     /// fragment is cut off before the next line goes out; appended to as it
     /// is, it would fuse with the new line into one that never parses.
+    ///
+    /// The first entry this binary writes also lists the main thread in
+    /// `threads.json`, dated from the chat's first entry, so later reads of
+    /// the threads neither scan the chat nor guess its date. A thread list
+    /// that cannot be read or written does not stop the entry: the main
+    /// thread is then derived on every read, as before.
     pub fn append_chat(&self, mut entry: ChatEntry) -> Result<ChatEntry> {
         let path = self.chat_file();
-        entry.sequence = self.last_chat_sequence()? + 1;
+        let chat = self.read_chat()?;
+        entry.sequence = chat.last().map_or(0, |last| last.sequence) + 1;
+        if let Err(error) = self.list_main_thread(chat.first().map_or(entry.at, |first| first.at)) {
+            tracing::warn!(
+                execution_id = %self.execution_id,
+                %error,
+                "conductor: could not list the main chat thread"
+            );
+        }
         drop_torn_tail(&path)?;
 
         let mut line =
@@ -559,12 +648,157 @@ impl ConductorStore {
         Ok(unanswered(self.read_chat()?))
     }
 
-    fn last_chat_sequence(&self) -> Result<u64> {
+    /// The chat entries of the thread `thread_id` after sequence `after`.
+    /// Sequences stay those of the one history, so a reader that polls
+    /// with the last one it saw misses nothing.
+    pub fn read_chat_thread(&self, thread_id: &str, after: u64) -> Result<Vec<ChatEntry>> {
         Ok(self
-            .read_chat()?
-            .last()
-            .map(|entry| entry.sequence)
-            .unwrap_or(0))
+            .read_chat_after(after)?
+            .into_iter()
+            .filter(|entry| entry.thread() == thread_id)
+            .collect())
+    }
+
+    /// The chat threads: the main thread first, then the others in the
+    /// order they were created.
+    ///
+    /// The main thread always exists. Until the actor lists it in
+    /// `threads.json` ([`Self::append_chat`]) it is derived
+    /// ([`Self::unlisted_main_thread`]). This never writes, so a reader
+    /// cannot lose a thread the actor writes at the same time. A file of
+    /// another version is an error, as for `state.json`.
+    pub fn load_threads(&self) -> Result<Vec<ChatThread>> {
+        let mut threads = self.read_threads_file()?;
+        if !threads.iter().any(ChatThread::is_main) {
+            let chat = self.read_chat()?;
+            threads.insert(0, self.unlisted_main_thread(chat.first()));
+        }
+        Ok(threads)
+    }
+
+    /// The main thread before `threads.json` lists it: dated from
+    /// `first_entry`, the chat's first entry, or, with no chat, from when
+    /// the execution's directory was created. Every read gives the same
+    /// date.
+    pub fn unlisted_main_thread(&self, first_entry: Option<&ChatEntry>) -> ChatThread {
+        let created_at = first_entry.map_or_else(
+            || {
+                self.dir
+                    .parent()
+                    .and_then(|execution_dir| fs::metadata(execution_dir).ok())
+                    .and_then(|metadata| metadata.created().ok())
+                    .map_or(DateTime::UNIX_EPOCH, DateTime::<Utc>::from)
+            },
+            |entry| entry.at,
+        );
+        ChatThread::new(MAIN_THREAD_ID, created_at)
+    }
+
+    /// Lists the main thread in `threads.json`, dated `created_at`, when the
+    /// file does not list it yet. Only for the actor's write path.
+    fn list_main_thread(&self, created_at: DateTime<Utc>) -> Result<()> {
+        let mut threads = self.read_threads_file()?;
+        if threads.iter().any(ChatThread::is_main) {
+            return Ok(());
+        }
+        threads.insert(0, ChatThread::new(MAIN_THREAD_ID, created_at));
+        self.write_threads(threads)
+    }
+
+    /// The thread `thread_id`, if it exists.
+    pub fn thread(&self, thread_id: &str) -> Result<Option<ChatThread>> {
+        Ok(self
+            .load_threads()?
+            .into_iter()
+            .find(|thread| thread.id == thread_id))
+    }
+
+    /// Creates a thread with no title and no session, and returns it.
+    pub fn create_thread(&self) -> Result<ChatThread> {
+        self.create_thread_with_id(&Uuid::new_v4().to_string())
+    }
+
+    /// Creates the thread `thread_id` with no title and no session, and
+    /// returns it; a thread that already has the id is returned as it is,
+    /// so a client that repeats a request creates one thread.
+    pub fn create_thread_with_id(&self, thread_id: &str) -> Result<ChatThread> {
+        let mut threads = self.load_threads()?;
+        if let Some(existing) = threads.iter().find(|thread| thread.id == thread_id) {
+            return Ok(existing.clone());
+        }
+        let thread = ChatThread::new(thread_id, Utc::now());
+        threads.push(thread.clone());
+        self.write_threads(threads)?;
+        Ok(thread)
+    }
+
+    /// Gives the thread `thread_id` its title.
+    pub fn set_thread_title(&self, thread_id: &str, title: &str) -> Result<()> {
+        self.change_thread(thread_id, |thread| thread.title = title.to_string())
+    }
+
+    /// Keeps the harness session the conductor continues the thread
+    /// `thread_id` in; `None` forgets it.
+    pub fn set_thread_session(&self, thread_id: &str, session_id: Option<&str>) -> Result<()> {
+        self.change_thread(thread_id, |thread| {
+            thread.session_id = session_id.map(ToString::to_string);
+        })
+    }
+
+    /// The error for a thread `thread_id` that does not exist.
+    pub fn no_thread(&self, thread_id: &str) -> PersistenceError {
+        PersistenceError::io(
+            self.threads_file(),
+            std::io::Error::new(ErrorKind::NotFound, format!("no chat thread {thread_id}")),
+        )
+    }
+
+    fn change_thread(&self, thread_id: &str, change: impl FnOnce(&mut ChatThread)) -> Result<()> {
+        let mut threads = self.load_threads()?;
+        let Some(thread) = threads.iter_mut().find(|thread| thread.id == thread_id) else {
+            return Err(self.no_thread(thread_id));
+        };
+        change(thread);
+        self.write_threads(threads)
+    }
+
+    fn read_threads_file(&self) -> Result<Vec<ChatThread>> {
+        let path = self.threads_file();
+        let file: ThreadsFile = match read_json(&path) {
+            Ok(file) => file,
+            Err(PersistenceError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(error),
+        };
+        if file.version != THREADS_VERSION {
+            return Err(PersistenceError::Deserialize {
+                path,
+                source: serde::de::Error::custom(format!(
+                    "unsupported chat threads version {} (expected {THREADS_VERSION})",
+                    file.version
+                )),
+            });
+        }
+        Ok(file.threads)
+    }
+
+    fn write_threads(&self, mut threads: Vec<ChatThread>) -> Result<()> {
+        // A main thread derived on a filesystem that keeps no creation time
+        // carries the epoch; it is dated now when it is first written, so it
+        // never shows as created in 1970.
+        for thread in &mut threads {
+            if thread.is_main() && thread.created_at == DateTime::UNIX_EPOCH {
+                thread.created_at = Utc::now();
+            }
+        }
+        write_json_atomic(
+            &self.threads_file(),
+            &ThreadsFile {
+                version: THREADS_VERSION,
+                threads,
+            },
+        )
     }
 
     /// Writes the annotation of one gate, replacing an older one.

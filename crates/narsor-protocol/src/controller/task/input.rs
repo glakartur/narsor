@@ -127,7 +127,17 @@ pub enum OperatorCommand {
         failure_key: Option<String>,
     },
     /// Write to the conductor.
-    ConductorChat { text: String },
+    ConductorChat {
+        text: String,
+        /// The chat thread to write in; none means the main thread, or a
+        /// new thread with an id the runner chooses when `new_thread` is set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_id: Option<String>,
+        /// Start a new thread with this message (and the id `thread_id`,
+        /// when one is given). The message gives the thread its title.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        new_thread: bool,
+    },
     /// Carry out a conductor proposal.
     ConfirmProposal { proposal_id: String },
     /// Turn down a conductor proposal.

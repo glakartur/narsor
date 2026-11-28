@@ -19,6 +19,7 @@ use narsor_engine::conductor::{
     Annotation, ChatAuthor, ChatEntry, ChatEntryKind, ConductorActor, ConductorAnswer,
     ConductorInvoker, ConductorRegistry, ConductorState, ConductorStore, Invocation,
     InvocationOutcome, InvocationQueue, PendingInvocation, QueuedRequest, SavedDecision,
+    MAIN_THREAD_ID,
 };
 use narsor_engine::domain::{
     ConductorDecisionKind, ConductorOutcome, ConductorPurpose, ConductorTrigger, Confidence,
@@ -47,6 +48,7 @@ impl ConductorInvoker for UnavailableInvoker {
     ) -> Pin<Box<dyn Future<Output = InvocationOutcome> + Send + 'a>> {
         Box::pin(async {
             InvocationOutcome::Failed {
+                resume_failed: false,
                 error: CONDUCTOR_UNAVAILABLE.to_string(),
             }
         })
@@ -123,12 +125,14 @@ impl ConductorInvoker for StubInvoker {
             }
             if self.fail {
                 return InvocationOutcome::Failed {
+                    resume_failed: false,
                     error: "the stub failed".to_string(),
                 };
             }
             InvocationOutcome::Answered(ConductorAnswer {
                 message: Some(format!("answer to {}", invocation.request.request_id)),
                 response: json!({}),
+                session_id: None,
             })
         })
     }
@@ -393,6 +397,162 @@ async fn a_state_file_of_another_version_is_refused() {
 }
 
 // ---------------------------------------------------------------------------
+// Chat threads
+// ---------------------------------------------------------------------------
+
+/// A chat as the binary before threads wrote it: no line names a thread.
+const PRE_THREAD_CHAT: &str = concat!(
+    r#"{"id":"m1","sequence":1,"at":"2026-01-02T03:04:05Z","author":"operator","kind":"message","text":"is the build green?","in_reply_to":null,"payload":null}"#,
+    "\n",
+    r#"{"id":"a1","sequence":2,"at":"2026-01-02T03:04:20.250Z","author":"conductor","kind":"message","text":"It is.","in_reply_to":"m1","payload":null}"#,
+    "\n",
+    r#"{"id":"d1","sequence":3,"at":"2026-01-02T03:05:00Z","author":"conductor","kind":"decision","text":"Chose the output 'done'","in_reply_to":null,"payload":{"kind":"choose_output","decision_id":"decision-1"}}"#,
+    "\n",
+);
+
+/// The chat an older binary wrote is the main thread, in order, dated from
+/// its first entry. Reading writes nothing; the next entry written lists
+/// the main thread with that date, so later reads need not derive it.
+#[tokio::test]
+async fn chat_written_before_threads_existed_is_the_main_thread_in_order() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    std::fs::create_dir_all(store.dir()).expect("create the directory");
+    std::fs::write(store.dir().join("chat.jsonl"), PRE_THREAD_CHAT).expect("write the old chat");
+    let first_at: chrono::DateTime<Utc> = "2026-01-02T03:04:05Z".parse().expect("a date");
+    let main_threads = |store: &ConductorStore| -> Vec<(String, chrono::DateTime<Utc>)> {
+        store
+            .load_threads()
+            .expect("load the threads")
+            .into_iter()
+            .map(|thread| (thread.id, thread.created_at))
+            .collect()
+    };
+    let ids = |store: &ConductorStore| -> Vec<String> {
+        store
+            .read_chat_thread(MAIN_THREAD_ID, 0)
+            .expect("read the main thread")
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect()
+    };
+
+    assert_eq!(
+        main_threads(&store),
+        vec![(MAIN_THREAD_ID.to_string(), first_at)]
+    );
+    assert_eq!(ids(&store), vec!["m1", "a1", "d1"]);
+    assert!(
+        !store.dir().join("threads.json").exists(),
+        "a read writes nothing"
+    );
+
+    let next = store
+        .append_chat(operator_message("and now?"))
+        .expect("append");
+
+    let reopened = ConductorStore::new(fixture.harness.store().paths(), &fixture.execution_id);
+    assert_eq!(next.sequence, 4);
+    assert!(store.dir().join("threads.json").exists());
+    assert_eq!(
+        main_threads(&reopened),
+        vec![(MAIN_THREAD_ID.to_string(), first_at)]
+    );
+    assert_eq!(ids(&reopened), vec!["m1", "a1", "d1", next.id.as_str()]);
+}
+
+/// With no chat yet, the main thread has a date all the same: the same one
+/// on every read.
+#[tokio::test]
+async fn the_main_thread_of_an_empty_chat_keeps_its_date() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let created_at = || store.load_threads().expect("load the threads")[0].created_at;
+
+    let first = created_at();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+
+    assert_eq!(created_at(), first);
+}
+
+#[tokio::test]
+async fn threads_keep_their_entries_apart_and_survive_reopening_the_store() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let side = store.create_thread().expect("create a thread");
+    assert_ne!(side.id, MAIN_THREAD_ID);
+
+    let in_main = store
+        .append_chat(operator_message("about the plan"))
+        .expect("append to main");
+    let in_side = store
+        .append_chat(operator_message("about the tests").in_thread(&side.id))
+        .expect("append to the side thread");
+    let answer = store
+        .append_chat(
+            ChatEntry::new(ChatAuthor::Conductor, ChatEntryKind::Message, "they pass")
+                .replying_to(&in_side.id)
+                .in_thread(&side.id),
+        )
+        .expect("append the answer");
+    store
+        .set_thread_title(&side.id, "about the tests")
+        .expect("title the thread");
+    store
+        .set_thread_session(&side.id, Some("session-1"))
+        .expect("save the session");
+
+    let reopened = ConductorStore::new(fixture.harness.store().paths(), &fixture.execution_id);
+    assert_eq!(
+        (in_main.sequence, in_side.sequence, answer.sequence),
+        (1, 2, 3)
+    );
+    assert_eq!(
+        reopened.read_chat_thread(MAIN_THREAD_ID, 0).expect("main"),
+        vec![in_main]
+    );
+    assert_eq!(
+        reopened.read_chat_thread(&side.id, 0).expect("side"),
+        vec![in_side, answer.clone()]
+    );
+    assert_eq!(
+        reopened
+            .read_chat_thread(&side.id, 2)
+            .expect("side after 2"),
+        vec![answer]
+    );
+
+    let saved = reopened
+        .thread(&side.id)
+        .expect("load the thread")
+        .expect("the thread exists");
+    assert_eq!(saved.title, "about the tests");
+    assert_eq!(saved.session_id.as_deref(), Some("session-1"));
+    assert_eq!(
+        reopened
+            .load_threads()
+            .expect("load")
+            .iter()
+            .map(|thread| thread.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![MAIN_THREAD_ID, side.id.as_str()]
+    );
+}
+
+#[test]
+fn a_thread_title_is_the_start_of_its_first_message() {
+    let long = "Why does the second step fail on the fixture branch every time?";
+    assert_eq!(
+        narsor_engine::conductor::thread_title(long),
+        "Why does the second step fail on the fix"
+    );
+    assert_eq!(
+        narsor_engine::conductor::thread_title("  two\n lines "),
+        "two lines"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // The queue
 // ---------------------------------------------------------------------------
 
@@ -426,10 +586,12 @@ async fn an_output_rescue_behind_three_chat_messages_runs_before_them() {
 
     // The first message is taken at once and held; the other two wait.
     let started = stub.first_started.notified();
-    actor.post_chat("one").expect("post one");
+    actor.post_chat(MAIN_THREAD_ID, "one").expect("post one");
     started.await;
-    actor.post_chat("two").expect("post two");
-    actor.post_chat("three").expect("post three");
+    actor.post_chat(MAIN_THREAD_ID, "two").expect("post two");
+    actor
+        .post_chat(MAIN_THREAD_ID, "three")
+        .expect("post three");
     actor
         .submit(output_rescue("episode-1"))
         .expect("submit the rescue");
@@ -448,6 +610,26 @@ async fn an_output_rescue_behind_three_chat_messages_runs_before_them() {
 }
 
 #[tokio::test]
+async fn a_message_to_an_unknown_thread_is_refused_and_a_new_thread_takes_its_title_from_it() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let registry = fixture.registry(Arc::new(StubInvoker::default()));
+    let actor = fixture.actor(&registry);
+
+    actor
+        .post_chat("no-such-thread", "lost?")
+        .expect_err("a thread that does not exist is refused");
+    assert!(store.read_chat().expect("read the chat").is_empty());
+
+    let side = store.create_thread().expect("create a thread");
+    actor
+        .post_chat(&side.id, "why did the build fail?")
+        .expect("post to the new thread");
+    let titled = store.thread(&side.id).expect("read").expect("the thread");
+    assert_eq!(titled.title, "why did the build fail?");
+}
+
+#[tokio::test]
 async fn one_invocation_runs_at_a_time() {
     let fixture = Fixture::new();
     let (stub, release) = StubInvoker::gated();
@@ -456,9 +638,9 @@ async fn one_invocation_runs_at_a_time() {
     let actor = fixture.actor(&registry);
 
     let started = stub.first_started.notified();
-    actor.post_chat("one").expect("post one");
+    actor.post_chat(MAIN_THREAD_ID, "one").expect("post one");
     started.await;
-    actor.post_chat("two").expect("post two");
+    actor.post_chat(MAIN_THREAD_ID, "two").expect("post two");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(stub.calls().len(), 1, "the second waits for the first");
 
@@ -476,7 +658,7 @@ async fn concurrent_chat_messages_are_all_written_in_the_order_accepted() {
     let posts: Vec<_> = (0..16)
         .map(|index| {
             let actor = Arc::clone(&actor);
-            tokio::spawn(async move { actor.post_chat(format!("message {index}")) })
+            tokio::spawn(async move { actor.post_chat(MAIN_THREAD_ID, format!("message {index}")) })
         })
         .collect();
     let mut accepted = Vec::new();
@@ -521,7 +703,9 @@ async fn a_failed_chat_invocation_leaves_an_error_entry_and_nothing_else() {
     let registry = fixture.registry(Arc::new(UnavailableInvoker));
     let actor = fixture.actor(&registry);
 
-    let message = actor.post_chat("are you there?").expect("post");
+    let message = actor
+        .post_chat(MAIN_THREAD_ID, "are you there?")
+        .expect("post");
     let store = fixture.store();
     wait_until("the message was answered", || {
         store.read_chat().expect("read").len() == 2
@@ -634,7 +818,9 @@ async fn an_advisory_invocation_is_interrupted_through_its_own_registry() {
     let actor = fixture.actor(&registry);
 
     let started = stub.first_started.notified();
-    let message = actor.post_chat("take your time").expect("post");
+    let message = actor
+        .post_chat(MAIN_THREAD_ID, "take your time")
+        .expect("post");
     started.await;
     wait_until("the invocation is registered", || {
         registry

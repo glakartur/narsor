@@ -56,8 +56,8 @@ use uuid::Uuid;
 
 use crate::conductor::chat::{chat_answer, conclude_annotation, still_pending, ProposalContext};
 use crate::conductor::store::{
-    ChatAuthor, ChatEntry, ChatEntryKind, ConductorState, ConductorStore, PendingInvocation,
-    QueuedRequest,
+    thread_title, ChatAuthor, ChatEntry, ChatEntryKind, ChatThread, ConductorState, ConductorStore,
+    PendingInvocation, QueuedRequest, MAIN_THREAD_ID,
 };
 use crate::conductor::title::conclude_title;
 use crate::domain::{ConductorOutcome, ConductorTrigger, EventData, ExecutionId};
@@ -75,6 +75,9 @@ pub struct Invocation {
     pub request: QueuedRequest,
     /// The operator message it answers, for a chat request.
     pub chat_message: Option<ChatEntry>,
+    /// The harness session the conductor last answered the chat message's
+    /// thread in, to continue it; none for any other request.
+    pub thread_session: Option<String>,
     /// How many invocations were counted for the request's episode,
     /// including this one — 1 on a first try, 2 on the one repeat R24
     /// allows. Always 1 for a request without an episode.
@@ -98,6 +101,9 @@ pub struct ConductorAnswer {
     /// purpose: read it back with
     /// [`crate::conductor::ConductorResponse::from_value`].
     pub response: Value,
+    /// The harness session it answered in, when its harness can continue
+    /// one: the next chat message of the same thread resumes it.
+    pub session_id: Option<String>,
 }
 
 /// How one invocation ended.
@@ -110,6 +116,11 @@ pub enum InvocationOutcome {
     Failed {
         /// Why.
         error: String,
+        /// Whether the harness said, before this failure, that it found no
+        /// conversation for the chat thread's session: the session is then
+        /// forgotten, so the thread's next message does not try it again.
+        /// A session that only failed to start for a passing reason stays.
+        resume_failed: bool,
     },
     /// It was stopped before it answered.
     Interrupted,
@@ -127,7 +138,7 @@ impl InvocationOutcome {
 
     fn error(&self) -> Option<String> {
         match self {
-            Self::Failed { error } => Some(error.clone()),
+            Self::Failed { error, .. } => Some(error.clone()),
             _ => None,
         }
     }
@@ -391,17 +402,36 @@ impl ConductorActor {
         self.ensure_worker(&mut inner);
     }
 
-    /// Writes the operator's chat `text` and queues its answer (F4).
+    /// Writes the operator's chat `text` in the thread `thread_id` and
+    /// queues its answer (F4). The first message of a thread other than the
+    /// main one gives it its title.
     ///
     /// Returns the entry as written, with its sequence: the order entries
     /// are accepted in is the order they are written in.
-    pub fn post_chat(self: &Arc<Self>, text: impl Into<String>) -> Result<ChatEntry> {
+    pub fn post_chat(
+        self: &Arc<Self>,
+        thread_id: &str,
+        text: impl Into<String>,
+    ) -> Result<ChatEntry> {
+        let text = text.into();
         let mut inner = self.lock();
-        let entry = self.store.append_chat(ChatEntry::new(
-            ChatAuthor::Operator,
-            ChatEntryKind::Message,
-            text,
-        ))?;
+        let untitled = if thread_id == MAIN_THREAD_ID {
+            false
+        } else {
+            let Some(thread) = self.store.thread(thread_id)? else {
+                return Err(self.store.no_thread(thread_id));
+            };
+            thread.title.is_empty()
+        };
+        let title = untitled.then(|| thread_title(&text));
+        let entry = self.store.append_chat(
+            ChatEntry::new(ChatAuthor::Operator, ChatEntryKind::Message, text).in_thread(thread_id),
+        )?;
+        // The title follows the message, so a message that was not written
+        // leaves the thread untitled for the next try.
+        if let Some(title) = title {
+            self.store.set_thread_title(thread_id, &title)?;
+        }
         inner.queue.push(
             QueuedRequest::for_chat(&entry),
             Attachment {
@@ -411,6 +441,19 @@ impl ConductorActor {
         );
         self.ensure_worker(&mut inner);
         Ok(entry)
+    }
+
+    /// Creates a chat thread, with no title until its first message.
+    pub fn create_thread(&self) -> Result<ChatThread> {
+        let _inner = self.lock();
+        self.store.create_thread()
+    }
+
+    /// Creates the chat thread `thread_id`, or returns the one that already
+    /// has the id.
+    pub fn create_thread_with_id(&self, thread_id: &str) -> Result<ChatThread> {
+        let _inner = self.lock();
+        self.store.create_thread_with_id(thread_id)
     }
 
     /// Writes a chat entry of the conductor's (a decision, a proposal) —
@@ -632,6 +675,10 @@ impl ConductorActor {
             }
             _ => 1,
         };
+        let thread_session = chat
+            .as_ref()
+            .and_then(|message| self.thread_of(message))
+            .and_then(|thread| thread.session_id);
         let invocation_id = Uuid::new_v4().to_string();
         next.pending = Some(PendingInvocation {
             invocation_id: invocation_id.clone(),
@@ -646,8 +693,27 @@ impl ConductorActor {
             execution_id: self.execution_id.clone(),
             request,
             chat_message: chat,
+            thread_session,
             attempt,
         })
+    }
+
+    /// The thread of the chat `message`, for the session to continue. A
+    /// thread list that cannot be read only costs the message that
+    /// session: it runs fresh, with the thread's history, and is answered.
+    fn thread_of(&self, message: &ChatEntry) -> Option<ChatThread> {
+        match self.store.thread(message.thread()) {
+            Ok(thread) => thread,
+            Err(error) => {
+                tracing::warn!(
+                    execution_id = %self.execution_id,
+                    thread_id = message.thread(),
+                    %error,
+                    "conductor: could not read the chat thread; answering fresh"
+                );
+                None
+            }
+        }
     }
 
     /// Runs the invocation in a task of its own, so it can be aborted.
@@ -701,6 +767,7 @@ impl ConductorActor {
             Some(Ok(outcome)) => outcome,
             Some(Err(error)) if !error.is_cancelled() => InvocationOutcome::Failed {
                 error: format!("the conductor's invocation panicked: {error}"),
+                resume_failed: false,
             },
             Some(Err(_)) | None => InvocationOutcome::Interrupted,
         }
@@ -734,8 +801,9 @@ impl ConductorActor {
 
         if let Some(message) = &invocation.chat_message {
             for entry in chat_answer(message, outcome, context) {
-                self.store.append_chat(entry)?;
+                self.store.append_chat(entry.in_thread(message.thread()))?;
             }
+            self.keep_thread_session(invocation, message.thread(), outcome);
         }
         if invocation.request.trigger == ConductorTrigger::Annotation {
             conclude_annotation(
@@ -764,6 +832,40 @@ impl ConductorActor {
         self.store.save_state(&next)?;
         inner.state = next;
         Ok(())
+    }
+
+    /// Keeps the session a chat answer of `thread_id` came from, for the
+    /// thread's next message. An answer from no session — a harness that
+    /// cannot continue one — and a session the harness found no
+    /// conversation for forget the stored one, so no later message tries it
+    /// again; any other failure keeps it. A session that
+    /// cannot be kept only costs that message its memory: it runs fresh,
+    /// with the thread's history.
+    fn keep_thread_session(
+        &self,
+        invocation: &Invocation,
+        thread_id: &str,
+        outcome: &InvocationOutcome,
+    ) {
+        let session_id = match outcome {
+            InvocationOutcome::Answered(answer) => answer.session_id.as_deref(),
+            InvocationOutcome::Failed {
+                resume_failed: true,
+                ..
+            } => None,
+            InvocationOutcome::Failed { .. } | InvocationOutcome::Interrupted => return,
+        };
+        if session_id.is_none() && invocation.thread_session.is_none() {
+            return;
+        }
+        if let Err(error) = self.store.set_thread_session(thread_id, session_id) {
+            tracing::warn!(
+                execution_id = %self.execution_id,
+                thread_id,
+                %error,
+                "conductor: could not keep the session of a chat thread"
+            );
+        }
     }
 
     fn record(&self, data: EventData) {

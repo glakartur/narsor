@@ -215,8 +215,9 @@ export class Api {
   executionState(taskId, signal) {
     return this.get(`/control/v1/tasks/${path(taskId)}/execution-state`, undefined, { signal, timeoutMs: RELAYED_TIMEOUT_MS });
   }
-  conductor(taskId, after, limit, signal) {
-    return this.get(`/control/v1/tasks/${path(taskId)}/conductor`, { after, limit }, { signal, timeoutMs: RELAYED_TIMEOUT_MS });
+  /** The conductor's state with the chat of `thread` (the main thread when omitted). */
+  conductor(taskId, after, limit, signal, thread) {
+    return this.get(`/control/v1/tasks/${path(taskId)}/conductor`, { after, limit, thread }, { signal, timeoutMs: RELAYED_TIMEOUT_MS });
   }
 
   // Workflows and repositories

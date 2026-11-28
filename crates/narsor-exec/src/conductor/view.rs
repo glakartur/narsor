@@ -17,11 +17,13 @@ use serde::{Deserialize, Serialize};
 use crate::conductor::chat::{ProposalContext, ProposalRecord};
 use crate::conductor::proposal::{EXECUTED, REJECTED};
 use crate::conductor::store::{
-    ChatAuthor, ChatEntry, ChatEntryKind, ConductorState, ConductorStore, FailureReport,
+    ChatAuthor, ChatEntry, ChatEntryKind, ChatThread, ConductorState, ConductorStore,
+    FailureReport, MAIN_THREAD_ID,
 };
 use crate::conductor::undo::{undoable_in, UNDONE};
 use crate::domain::{without_unsafe_chars_json, ConductorPurpose, ConductorTrigger, Confidence};
 use crate::persistence::{ExecutionStore, Result};
+pub use narsor_protocol::controller::ChatThreadView;
 
 /// The most chat entries one read returns.
 pub const MAX_CHAT_PAGE: usize = 1000;
@@ -140,6 +142,10 @@ pub struct ConductorView {
     /// Every decision of the conductor's, oldest first.
     #[serde(default)]
     pub decisions: Vec<DecisionView>,
+    /// The chat threads: the main thread first, then the others, the one
+    /// written in last first.
+    #[serde(default)]
+    pub threads: Vec<ChatThreadView>,
 }
 
 impl ConductorView {
@@ -156,25 +162,29 @@ impl ConductorView {
             chat_has_more: false,
             proposals: Vec::new(),
             decisions: Vec::new(),
+            threads: Vec::new(),
         }
     }
 
     /// Reads the conductor of `execution_id` from `executions`: the chat
-    /// after sequence `after`, at most `limit` entries (at most
-    /// [`MAX_CHAT_PAGE`]). An execution the conductor never worked on has
-    /// the empty view.
+    /// thread `thread` after sequence `after`, at most `limit` entries (at
+    /// most [`MAX_CHAT_PAGE`]). An execution the conductor never worked on
+    /// has the empty view. Proposals, decisions and unanswered messages are
+    /// those of every thread.
     ///
     /// The view says `available` when the caller can vouch for a running
     /// conductor; the caller sets that (see [`Self::available_on`]).
     pub fn read(
         executions: &ExecutionStore,
         execution_id: &str,
+        thread: &str,
         after: u64,
         limit: usize,
     ) -> Result<Self> {
         let store = ConductorStore::new(executions.paths(), execution_id);
         let state = store.load_state()?;
         let chat = store.read_chat()?;
+        let threads = threads_of(listed_threads(&store, &chat), &chat);
         let context = ProposalContext::of(executions, execution_id);
 
         let proposals = proposals_of(&chat, context.episode.as_deref());
@@ -193,7 +203,7 @@ impl ConductorView {
         let limit = limit.clamp(1, MAX_CHAT_PAGE);
         let mut page: Vec<ChatEntry> = chat
             .into_iter()
-            .filter(|entry| entry.sequence > after)
+            .filter(|entry| entry.sequence > after && entry.thread() == thread)
             .take(limit + 1)
             .collect();
         let chat_has_more = page.len() > limit;
@@ -210,6 +220,7 @@ impl ConductorView {
             chat_has_more,
             proposals,
             decisions,
+            threads,
         })
     }
 
@@ -239,6 +250,46 @@ impl ConductorView {
         without_unsafe_chars_json(&mut value);
         serde_json::from_value(value).unwrap_or(self)
     }
+}
+
+/// The threads of `store`; only the main thread when the thread list
+/// cannot be read, so the main chat stays readable.
+fn listed_threads(store: &ConductorStore, chat: &[ChatEntry]) -> Vec<ChatThread> {
+    store.load_threads().unwrap_or_else(|error| {
+        tracing::warn!(
+            execution_id = store.execution_id(),
+            %error,
+            "conductor: could not read the chat threads; listing only the main thread"
+        );
+        vec![store.unlisted_main_thread(chat.first())]
+    })
+}
+
+/// The threads as a client lists them: the main thread first, then the
+/// others, the one written in last first.
+fn threads_of(threads: Vec<ChatThread>, chat: &[ChatEntry]) -> Vec<ChatThreadView> {
+    let mut listed: Vec<ChatThreadView> = threads
+        .into_iter()
+        .map(|thread| {
+            let last_activity = chat
+                .iter()
+                .rev()
+                .find(|entry| entry.thread() == thread.id)
+                .map_or(thread.created_at, |entry| entry.at);
+            ChatThreadView {
+                id: thread.id,
+                title: thread.title,
+                created_at: thread.created_at,
+                last_activity,
+            }
+        })
+        .collect();
+    listed.sort_by(|a, b| {
+        (b.id == MAIN_THREAD_ID)
+            .cmp(&(a.id == MAIN_THREAD_ID))
+            .then(b.last_activity.cmp(&a.last_activity))
+    });
+    listed
 }
 
 /// The proposals of the conductor's chat that wait for the operator now:

@@ -443,6 +443,8 @@ pub struct DetailsLook {
     pub stale: bool,
     pub hyperlinks: bool,
     pub glyph: &'static str,
+    /// The glyph of the marker that does not move.
+    pub still: &'static str,
     pub axis_rows: super::tabs::progress::AxisRows,
 }
 
@@ -461,6 +463,7 @@ pub fn render_details(
         stale,
         hyperlinks,
         glyph,
+        still,
         axis_rows,
     } = look;
     let tab = history.tab;
@@ -502,6 +505,7 @@ pub fn render_details(
         keys,
         hyperlinks,
         glyph,
+        still,
         deferred: false,
         details_opened: true,
         loading: false,

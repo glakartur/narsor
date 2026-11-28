@@ -11,6 +11,7 @@ use crate::orchestration::{
     CommandActor, CommandRequest, OperatorCommand, OperatorCommandRequest, OwnerRef, RunnerState,
     TaskRecord, RETIRED_CONDUCTOR_HARNESS,
 };
+use narsor_protocol::controller::MAIN_THREAD_ID;
 
 impl ProtocolService {
     /// Queues an operator command (interrupt, transition, restart) for the
@@ -239,21 +240,57 @@ fn operator_action(command: &OperatorCommand) -> Option<TaskActionId> {
     }
 }
 
+/// The longest chat thread id a client may name.
+const MAX_THREAD_ID_CHARS: usize = 64;
+
+/// Whether `thread_id` can name a chat thread: the runner writes it into
+/// its thread list and every entry of the thread, so only a short id of
+/// ASCII letters, digits, `-` and `_` is taken.
+fn is_thread_id(thread_id: &str) -> bool {
+    (1..=MAX_THREAD_ID_CHARS).contains(&thread_id.len())
+        && thread_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// Refuses a chat thread id a client names, to write to or to read, when
+/// the runner would not take it.
+pub(crate) fn check_thread_id(thread_id: &str) -> ProtocolResult<()> {
+    if is_thread_id(thread_id) {
+        return Ok(());
+    }
+    Err(ProtocolError::bad_request(
+        "invalid_thread_id",
+        format!("a chat thread id is 1 to {MAX_THREAD_ID_CHARS} letters, digits, '-' or '_'"),
+    ))
+}
+
 /// What can be said about a conductor command without the runner: that it
 /// names what it needs.
-fn check_conductor_command(command: &OperatorCommand) -> ProtocolResult<()> {
+pub(crate) fn check_conductor_command(command: &OperatorCommand) -> ProtocolResult<()> {
     let blank = |text: &str| text.trim().is_empty();
     match command {
-        OperatorCommand::ConductorChat { text } if blank(text) => Err(ProtocolError::bad_request(
-            "empty_message",
-            "a chat message cannot be empty",
-        )),
-        OperatorCommand::ConductorChat { text } if text.chars().count() > MAX_CHAT_CHARS => {
+        OperatorCommand::ConductorChat { text, .. } if blank(text) => Err(
+            ProtocolError::bad_request("empty_message", "a chat message cannot be empty"),
+        ),
+        OperatorCommand::ConductorChat { text, .. } if text.chars().count() > MAX_CHAT_CHARS => {
             Err(ProtocolError::bad_request(
                 "message_too_long",
                 format!("a chat message holds at most {MAX_CHAT_CHARS} characters"),
             ))
         }
+        OperatorCommand::ConductorChat {
+            thread_id: Some(thread_id),
+            ..
+        } if !is_thread_id(thread_id) => check_thread_id(thread_id),
+        OperatorCommand::ConductorChat {
+            thread_id: Some(thread_id),
+            new_thread: true,
+            ..
+        } if thread_id == MAIN_THREAD_ID => Err(ProtocolError::bad_request(
+            "invalid_thread_id",
+            format!("a new chat thread cannot be called '{MAIN_THREAD_ID}'"),
+        )),
         OperatorCommand::ConfirmProposal { proposal_id }
         | OperatorCommand::RejectProposal { proposal_id }
             if blank(proposal_id) =>

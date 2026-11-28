@@ -3684,37 +3684,37 @@ mod task_app_detail_render {
     }
 
     #[test]
-    fn the_conversation_tab_has_the_steps_newest_first_between_two_rules() {
+    fn the_conversation_tab_has_the_steps_newest_first_right_under_the_tabs() {
         let styles = Styles::new(false);
         let mut app = conversation_of_two_steps();
         let buffer = render(&mut app, &styles);
         let rows = rows(&buffer);
-        let strip = TAB_MARKER_ROW + 2;
+        // No rule over the steps: the tab bar's rule is right above them.
+        let strip = TAB_MARKER_ROW + 1;
         let text = &rows[strip];
         let (review, plan) = (text.find("● ✨ review #1"), text.find("✓ ✨ plan #1"));
         assert!(review.is_some() && plan.is_some(), "{}", screen(&buffer));
         assert!(review < plan, "newest first: {text}");
         assert!(text.contains("review #1 · ✓ ✨ plan #1"), "{text}");
-        let top = &rows[strip - 1];
+        let rule = &rows[strip + 1];
+        let details = &rule[rule.find('─').unwrap()..];
         assert!(
-            top.contains("─ ↧ śledzi [f] ─"),
-            "the marker is on the line over the steps: {top}"
+            details
+                .trim_end_matches('│')
+                .trim_end()
+                .chars()
+                .all(|c| c == '─' || c == '━')
+                && details.chars().filter(|&c| c == '─').count() > 60,
+            "a full rule under the steps:\n{}",
+            screen(&buffer)
         );
-        assert!(!rows[TABS_ROW].contains("śledzi"), "{}", rows[TABS_ROW]);
-        assert!(!rows[strip + 1].contains("śledzi"), "{}", rows[strip + 1]);
-        for rule in [strip + 1] {
-            let details = &rows[rule][rows[rule].find('─').unwrap()..];
-            assert!(
-                details
-                    .trim_end_matches('│')
-                    .trim_end()
-                    .chars()
-                    .all(|c| c == '─' || c == '━')
-                    && details.chars().filter(|&c| c == '─').count() > 60,
-                "a full rule at {rule}:\n{}",
-                screen(&buffer)
-            );
-        }
+        assert!(
+            rows[..=strip + 1].iter().all(|row| !row.contains("śledzi")
+                && !row.contains("[f]")
+                && !row.contains("ręcznie")),
+            "the follow state is not over the conversation:\n{}",
+            screen(&buffer)
+        );
         let screen_text = screen(&buffer);
         assert!(
             screen_text.contains("what the review said"),
@@ -3737,35 +3737,79 @@ mod task_app_detail_render {
         assert!(!buffer[(x, y)].modifier.contains(Modifier::UNDERLINED));
     }
 
+    /// The activity row under the conversation: its row, its glyph and the
+    /// colour of the glyph.
+    fn activity_row(app: &mut TaskApp, styles: &Styles) -> (usize, String, String, Color) {
+        let buffer = render(app, styles);
+        let row = row_of(&buffer, "agent ");
+        let (y, x) = spot(&buffer, "agent ");
+        let glyph = &buffer[(x - 2, y)];
+        (
+            row,
+            rows(&buffer)[row].clone(),
+            glyph.symbol().to_string(),
+            glyph.fg,
+        )
+    }
+
     #[test]
-    fn f_turns_the_marker_over_the_steps_to_manual_and_back() {
+    fn a_running_step_moves_the_activity_row_which_says_how_to_follow_again() {
         let styles = Styles::new(false);
         let mut app = conversation_of_two_steps();
-        let top = |app: &mut TaskApp| rows(&render(app, &styles))[TAB_MARKER_ROW + 1].clone();
-        let buffer = render(&mut app, &styles);
-        let (y, x) = spot(&buffer, "↧ śledzi");
-        assert_eq!(
-            buffer[(x, y)].fg,
-            styles.of(narsor::tui::style::Role::Live).fg.unwrap()
-        );
         press(&mut app, KeyCode::Char('f'));
-        let text = top(&mut app);
-        assert!(text.contains("─ ⏸ ręcznie [f] ─"), "{text}");
-        let buffer = render(&mut app, &styles);
-        let (y, x) = spot(&buffer, "⏸ ręcznie");
+
+        let (row, text, first, colour) = activity_row(&mut app, &styles);
+        app.advance_animation();
+        let (_, _, second, _) = activity_row(&mut app, &styles);
+
+        assert!(text.contains("agent pracuje · f włącz śledzenie"), "{text}");
+        assert_ne!(first, second, "the glyph moves from one tick to the next");
         assert_eq!(
-            buffer[(x, y)].fg,
+            colour,
             styles.of(narsor::tui::style::Role::Attention).fg.unwrap()
+        );
+        let screen_text = screen(&render(&mut app, &styles));
+        let below = screen_text
+            .lines()
+            .position(|line| line.contains("what the review said"));
+        assert!(
+            below.is_some_and(|text_row| text_row < row),
+            "the row is under the text:\n{screen_text}"
         );
     }
 
     #[test]
-    fn a_strip_rule_too_short_for_the_marker_is_the_rule_alone() {
+    fn a_step_that_does_not_run_stands_still_in_colour() {
         let styles = Styles::new(false);
-        let mut app = conversation_of_two_steps();
-        // Wide enough for the strip, but the details are cut to a few cells.
-        let rows = rows(&render_at(&mut app, &styles, 44, 30));
-        assert!(rows.iter().all(|row| !row.contains("[f]")), "{rows:#?}");
+        // Following, on the running step; then the finished step by hand,
+        // which ends the following.
+        for (keys, words, role) in [
+            (
+                &[][..],
+                "agent pracuje · śledzi",
+                narsor::tui::style::Role::Live,
+            ),
+            (
+                &[KeyCode::Right][..],
+                "agent nie pracuje · f włącz śledzenie",
+                narsor::tui::style::Role::Attention,
+            ),
+        ] {
+            let mut app = conversation_of_two_steps();
+            for key in keys {
+                press(&mut app, *key);
+            }
+            let (_, text, first, colour) = activity_row(&mut app, &styles);
+            app.advance_animation();
+            let (_, _, second, _) = activity_row(&mut app, &styles);
+            assert!(text.contains(words), "{text}");
+            assert_eq!(colour, styles.of(role).fg.unwrap(), "{text}");
+            let works = words.starts_with("agent pracuje");
+            assert_eq!(first != second, works, "{text}: moves only while it works");
+            if !works {
+                assert_eq!(first, "⠿", "the standing glyph");
+            }
+        }
     }
 
     #[test]
@@ -3807,17 +3851,17 @@ mod task_app_detail_render {
         conversation.rebuild(&positions, &Attempts::default());
         let styles = Styles::new(false);
         let strip = |conversation: &Conversation| {
-            let buffer = draw(40, 3, |frame| {
+            let buffer = draw(40, 2, |frame| {
                 render_step_strip(
                     frame,
-                    Rect::new(0, 0, 40, 3),
+                    Rect::new(0, 0, 40, 2),
                     &styles,
                     conversation,
                     true,
                     false,
                 )
             });
-            rows(&buffer)[1].clone()
+            rows(&buffer)[0].clone()
         };
         let newest = strip(&conversation);
         assert!(newest.contains("⚡🔀 step11 #1"), "{newest}");
@@ -3845,17 +3889,17 @@ mod task_app_detail_render {
         conversation.rebuild(&positions, &Attempts::default());
         let styles = Styles::new(false);
         let strip = |conversation: &Conversation| {
-            let buffer = draw(40, 3, |frame| {
+            let buffer = draw(40, 2, |frame| {
                 render_step_strip(
                     frame,
-                    Rect::new(0, 0, 40, 3),
+                    Rect::new(0, 0, 40, 2),
                     &styles,
                     conversation,
                     true,
                     false,
                 )
             });
-            rows(&buffer)[1].clone()
+            rows(&buffer)[0].clone()
         };
         let newest = strip(&conversation);
         assert!(newest.contains("⚖️ step11 #1"), "{newest}");
@@ -3878,10 +3922,10 @@ mod task_app_detail_render {
         let mut conversation = Conversation::new("a");
         conversation.rebuild(&positions, &Attempts::default());
         let styles = Styles::new(false);
-        let buffer = draw(40, 3, |frame| {
+        let buffer = draw(40, 2, |frame| {
             render_step_strip(
                 frame,
-                Rect::new(0, 0, 40, 3),
+                Rect::new(0, 0, 40, 2),
                 &styles,
                 &conversation,
                 true,
@@ -3889,9 +3933,9 @@ mod task_app_detail_render {
             )
         });
         assert!(
-            rows(&buffer)[1].contains("✓ odd #1"),
+            rows(&buffer)[0].contains("✓ odd #1"),
             "{}",
-            rows(&buffer)[1]
+            rows(&buffer)[0]
         );
     }
 
@@ -3905,17 +3949,17 @@ mod task_app_detail_render {
         conversation.rebuild(&positions, &Attempts::default());
         let styles = Styles::new(false);
         let strip = |conversation: &Conversation| {
-            let buffer = draw(40, 3, |frame| {
+            let buffer = draw(40, 2, |frame| {
                 render_step_strip(
                     frame,
-                    Rect::new(0, 0, 40, 3),
+                    Rect::new(0, 0, 40, 2),
                     &styles,
                     conversation,
                     true,
                     false,
                 )
             });
-            rows(&buffer)[1].clone()
+            rows(&buffer)[0].clone()
         };
         let newest = strip(&conversation);
         assert!(newest.contains("step11 #1"), "{newest}");
@@ -3934,10 +3978,10 @@ mod task_app_detail_render {
         );
         assert!(!oldest.contains("step11"), "{oldest}");
         for width in 0..6 {
-            draw(width, 3, |frame| {
+            draw(width, 2, |frame| {
                 render_step_strip(
                     frame,
-                    Rect::new(0, 0, width, 3),
+                    Rect::new(0, 0, width, 2),
                     &styles,
                     &conversation,
                     true,
@@ -4307,7 +4351,10 @@ mod task_app_detail_render {
                 conversation,
                 stale,
                 focused,
-                "⠋",
+                narsor::tui::task_app::tabs::activity::Glyphs {
+                    moving: "⠋",
+                    still: "⠿",
+                },
             );
         })
     }
@@ -4784,7 +4831,10 @@ mod task_app_detail_render {
                 &mut record,
                 false,
                 true,
-                "⠋",
+                narsor::tui::task_app::tabs::activity::Glyphs {
+                    moving: "⠋",
+                    still: "⠿",
+                },
             );
         });
         assert!(
@@ -6406,6 +6456,46 @@ mod task_app_conductor_render {
     // The harness is no longer chosen per task on this tab; the list of
     // harnesses comes back as the global chooser, with its own
     // narrow-terminal test.
+
+    #[test]
+    fn the_row_under_the_chat_shows_while_the_conductor_works_and_is_gone_once_it_answered() {
+        let mut app = opened(running(), false);
+        let read = |app: &mut TaskApp, entries, extra| {
+            app.on_detail_read(
+                "a",
+                1,
+                DetailRead::Conductor(Ok(ConductorReadResponse::Available {
+                    conductor: Box::new(conductor_view(entries, extra)),
+                    source: ExecutionEventsSource::Runner,
+                })),
+            );
+        };
+        // The invocation is pending, not yet running: the conductor works.
+        let pending = json!({
+            "unanswered_chat": ["m1"],
+            "working": [{ "purpose": "reply_to_chat", "trigger": "chat",
+                          "since": "2026-10-09T11:59:00Z", "running": false }]
+        });
+        let question = chat_entry("m1", 1, "operator", "message", "Czy revise?", None);
+
+        read(&mut app, vec![question], pending);
+        let working = screen(&draw_app(&mut app, 120, 30, false));
+        let answer = chat_entry("m2", 2, "conductor", "message", "Raczej revise.", None);
+        read(&mut app, vec![answer], json!({}));
+        let answered = screen(&draw_app(&mut app, 120, 30, false));
+
+        let lines: Vec<&str> = working.lines().collect();
+        let row = lines
+            .iter()
+            .position(|line| line.contains("⠋ dyrygent pracuje"));
+        let chat = lines.iter().position(|line| line.contains("Czy revise?"));
+        assert!(
+            row.zip(chat).is_some_and(|(row, chat)| chat < row),
+            "the row is under the chat:\n{working}"
+        );
+        assert!(answered.contains("Raczej revise."), "{answered}");
+        assert!(!answered.contains("dyrygent pracuje"), "{answered}");
+    }
 
     #[test]
     fn a_tiny_area_does_not_panic() {
@@ -8695,7 +8785,18 @@ mod workflow_choice_render {
         focused: bool,
     ) -> Buffer {
         draw(width, height, |frame| {
-            conversation::render(frame, area, styles, conversation, stale, focused, "⠋");
+            conversation::render(
+                frame,
+                area,
+                styles,
+                conversation,
+                stale,
+                focused,
+                narsor::tui::task_app::tabs::activity::Glyphs {
+                    moving: "⠋",
+                    still: "⠿",
+                },
+            );
         })
     }
 
@@ -8932,9 +9033,11 @@ mod workflow_choice_render {
         );
         // Following the end, only the tail of the first choice is visible:
         // every non-blank row is a choice row, the blank row between the two
-        // cards is not.
-        let buffer = drawn(60, 5, &mut tab, &styles, false, true);
-        let visible = rows(&buffer);
+        // cards is not. The last row is the activity row, under the text.
+        let buffer = drawn(60, 6, &mut tab, &styles, false, true);
+        let mut visible = rows(&buffer);
+        let activity = visible.pop().unwrap();
+        assert!(activity.contains("agent nie pracuje"), "{activity}");
         assert!(
             !visible[0].contains("WYBÓR WORKFLOW"),
             "{}",
@@ -9568,5 +9671,163 @@ mod task_app_state_render {
             failed.contains("stan z 2026-11-22 10:00:00 UTC"),
             "{failed}"
         );
+    }
+}
+
+/// Every window drawn over the screen keeps one blank column between its
+/// text and its frame, on the left and on the right, also in the narrowest
+/// terminal the TUI draws its screen in.
+mod popup_padding {
+    use super::*;
+
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use narsor::api::ApiClient;
+    use narsor::tui::task_app::{layout, TaskApp};
+    use narsor_engine::controller_protocol::TaskSummary;
+    use narsor_engine::domain::ExecutionStatus;
+    use serde_json::json;
+
+    use crate::task_app_support::{
+        capabilities, catalogue, catalogue_workflow, harness_selection, listing, registry, task,
+        titled, with_controller, with_panel, with_pending, with_runner, HARNESSES,
+    };
+
+    fn press(app: &mut TaskApp, code: KeyCode) {
+        app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn typed(app: &mut TaskApp, text: &str) {
+        for character in text.chars() {
+            press(app, KeyCode::Char(character));
+        }
+    }
+
+    fn app_with(task: TaskSummary) -> TaskApp {
+        let mut app = TaskApp::new(
+            ApiClient::new("127.0.0.1:9".parse().unwrap(), "token"),
+            "local",
+            None,
+        );
+        app.load(listing(vec![titled(task, "NAR-12")], "c"));
+        app
+    }
+
+    fn running(status: ExecutionStatus, state: &str) -> TaskSummary {
+        with_runner(
+            with_controller(task("a", "local", "running", 1)),
+            status,
+            state,
+        )
+    }
+
+    fn asking() -> TaskSummary {
+        with_panel(with_pending(
+            running(ExecutionStatus::InputNeeded, "review_scope"),
+            json!({
+                "execution_id": "exec-1",
+                "state_id": "review_scope",
+                "action_execution_id": "act-7",
+                "instruction": "Która wersja API?",
+                "fields": [{ "name": "answer", "type": "text", "required": true }],
+                "continuation": "resume_agent",
+                "episode": "ep-q",
+                "requested_at": "2026-10-09T11:54:00Z"
+            }),
+        ))
+    }
+
+    /// The confirmation before a message goes to the chat.
+    fn send_confirmation() -> TaskApp {
+        let mut app = app_with(asking());
+        press(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Esc);
+        typed(&mut app, "sprawdź logi");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.form_confirming(), "Enter asks before it sends");
+        app
+    }
+
+    fn after_keys(keys: &str) -> TaskApp {
+        let mut app = app_with(running(ExecutionStatus::Running, "review"));
+        typed(&mut app, keys);
+        app
+    }
+
+    fn harness_list() -> TaskApp {
+        let mut app = after_keys("");
+        app.set_harness_selection(harness_selection("claude-code", None, &HARNESSES));
+        assert!(app.open_harness());
+        app
+    }
+
+    /// The new task form, with the strip that names the chosen workflow.
+    fn new_task_strip() -> TaskApp {
+        let mut app = after_keys("");
+        app.set_capabilities(capabilities(true, None));
+        typed(&mut app, "n");
+        app.open_new_task(
+            catalogue(vec![catalogue_workflow(
+                "fix-bug",
+                "Poprawka błędu zgłoszonego w tickecie, z testem, który go odtwarza.",
+                vec![],
+            )]),
+            registry(vec![]),
+        );
+        press(&mut app, KeyCode::Enter);
+        app
+    }
+
+    /// The left and right columns of the frame whose top edge carries
+    /// `title`, and the rows between its top and bottom edges.
+    fn frame_around(buffer: &Buffer, title: &str) -> (u16, u16, Range<u16>) {
+        let top = rows(buffer)
+            .iter()
+            .position(|row| row.contains('╭') && row.contains(title))
+            .unwrap_or_else(|| panic!("no frame titled {title:?}:\n{}", screen(buffer)));
+        let title_at = column_in(buffer, top, title);
+        let top = u16::try_from(top).expect("a row");
+        let left = (0..title_at)
+            .rev()
+            .find(|&x| buffer[(x, top)].symbol() == "╭")
+            .expect("the top left corner");
+        let right = column_of(buffer, top, title_at, "╮").expect("the top right corner");
+        let bottom = (top + 1..buffer.area.height)
+            .find(|&y| buffer[(left, y)].symbol() == "╰")
+            .expect("the bottom left corner");
+        (left, right, top + 1..bottom)
+    }
+
+    #[test]
+    fn every_popup_keeps_a_blank_column_inside_both_sides_of_its_frame() {
+        let cases: [(&str, fn() -> TaskApp, &str); 6] = [
+            ("send confirmation", send_confirmation, "Potwierdzenie"),
+            ("help", || after_keys("?"), "Pomoc"),
+            ("quit confirmation", || after_keys("q"), "Wyjść z TUI?"),
+            ("action menu", || after_keys("."), "Akcje ·"),
+            ("harness list", harness_list, "Domyślny harness"),
+            ("new task strip", new_task_strip, "fix-bug"),
+        ];
+        let mut touching = Vec::new();
+        for (name, open, title) in cases {
+            let mut app = open();
+            let buffer = draw(layout::MIN_WIDTH, layout::MIN_HEIGHT, |frame| {
+                layout::render(frame, &mut app, &Styles::new(true), Instant::now())
+            });
+            let (left, right, inside) = frame_around(&buffer, title);
+            for (side, x) in [("left", left + 1), ("right", right - 1)] {
+                let column: String = inside
+                    .clone()
+                    .map(|y| buffer[(x, y)].symbol().to_string())
+                    .collect();
+                if !column.trim().is_empty() {
+                    touching.push(format!(
+                        "{name}: the {side} column inside the frame holds {column:?}:\n{}",
+                        screen(&buffer)
+                    ));
+                }
+            }
+        }
+        assert!(touching.is_empty(), "{}", touching.join("\n\n"));
     }
 }

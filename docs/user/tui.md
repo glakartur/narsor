@@ -117,7 +117,11 @@ harness reported any usage, a last row shows it: `razem $1.25 · ✨ $1.20 ↑12
 ↓8k (👥 2 ↑40k ↓3k) · ⚡ $0.05 ↑9k ↓1k`, where `✨` is the agents, `👥` their
 subagents, `⚡` the conductor, `↑` the tokens in and `↓` the tokens out; a
 part nobody reported is left out. The tabs are *Rozmowa* (the agent's conversation, one step at a time; the
-details open on it), *Przebieg* (the steps and the selected one; each step's first row is its glyph
+details open on it; the step strip right under the tab rule picks the step,
+and an activity row under the text says whether the agent of the selected
+step works and whether the tab follows the newest step: `⠋ agent pracuje ·
+śledzi`, or `f włącz śledzenie` in amber when it does not follow; the glyph
+moves while the agent works and stands still when it does not), *Przebieg* (the steps and the selected one; each step's first row is its glyph
 (`✓` done, `✗` failed or interrupted, `●` running, `?` waiting for a decision),
 its name, when it started and how long it ran; the axis never spells the status
 out. The steps show only this first row by default; `v` on the steps (in the
@@ -131,7 +135,12 @@ selected step has a bracket, no fill. On a narrow axis the name is cut first, th
 the duration goes, then the start time. The columns stand three spaces apart. The step list may take up to 75% of a
 tab at least 100 columns wide (70% of a narrower one), and a step that reported nothing leaves those fields empty),
 *Zdarzenia*, *Dyrygent* (the conductor's
-chat and decisions; its status line names the harness the conductor runs on),
+chat and decisions; its status line names the harness the conductor runs on;
+a one-row chat list right under the tab rule shows *nowy czat* first, then
+*główny* (the main thread) and the other threads, and `←` / `→` move along
+it — choose *nowy czat* and send to start a thread, choose a thread to read
+and write in it, see [the conductor](conductor.md); while the conductor works,
+the row `dyrygent pracuje` sits under the chat and is gone once it answered),
 *Stan* (the execution state, see below) and *Info* (the sealed inputs, the observations with their age, the runner and
 the controller). `[` / `]` switch the tabs. *Przebieg* has two levels of
 focus: the steps, where the details open, and the conversation of the selected
@@ -390,7 +399,8 @@ the current step or a draft.
 | — *Przebieg* in the history | `Esc` list, `j` / `k` (`↓` / `↑`) `g` / `G` pick a step, `v` one row or full rows per step (the steps of an archived run cannot be opened or followed) |
 | — *Przebieg*, a step's conversation | `Esc` / `←` back to the steps, `j` / `k` `PgUp` / `PgDn` `g` / `G` pick and scroll, `Enter` / `Space` expand an entry (a subagent's group `▸` / `▾` too), `v` next view (rendered → chronology → raw), `r` raw source of the entry, `Home` / `End` start / end |
 | — *Rozmowa* | `←` / `→` newer / older step on the step strip, `j` / `k` `PgUp` / `PgDn` `g` / `G` scroll, `Enter` / `Space` expand an entry, `v` next view, `r` raw source of the entry, `f` follow the newest step |
-| — *Zdarzenia*, *Dyrygent*, *Stan*, *Info* | `Esc` list, `j` / `k` `PgUp` / `PgDn` `g` / `G` scroll, `Enter` / `Space` expand an entry, `v` raw entry, `Ctrl+V` raw all, `f` to the end and follow |
+| — *Dyrygent* | `←` / `→` previous / next chat on the chat list (the first one is *nowy czat*), `c` write in the chosen chat, `Esc` list, `j` / `k` `PgUp` / `PgDn` `g` / `G` scroll, `Enter` / `Space` expand an entry, `v` raw entry, `Ctrl+V` raw all, `f` to the end and follow |
+| — *Zdarzenia*, *Stan*, *Info* | `Esc` list, `j` / `k` `PgUp` / `PgDn` `g` / `G` scroll, `Enter` / `Space` expand an entry, `v` raw entry, `Ctrl+V` raw all, `f` to the end and follow |
 | Panel | `↓` / `↑` actions and fields, `Tab` back to the details, `Enter` send, `Ctrl+J` new line (also `Shift+Enter` / `Alt+Enter` where the terminal reports modifiers), `Esc` fold (with the server's forms: next form), `1`–`9` choose, `[` / `]` previous / next waiting (not with the server's forms) |
 | Menu | `j` / `k`, `1`–`9`, `Enter`, `Esc` and the shortcuts above |
 | Confirmation | `y` confirm, `n` / `Esc` take it back |

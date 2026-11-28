@@ -296,13 +296,22 @@ impl ControlPlane {
 }
 
 /// Whether `existing` is what a retry offering `requested` repeats. The text
-/// of a settled conductor message is gone, so only the kind can be compared.
+/// of a settled conductor message is gone, so only where it went is compared.
 fn same_request(existing: &QueuedOperatorCommand, requested: &OperatorCommand) -> bool {
     match (&existing.command, requested) {
-        (OperatorCommand::ConductorChat { text }, OperatorCommand::ConductorChat { .. })
-            if text.is_empty() && existing.status.is_settled() =>
-        {
-            true
+        (
+            OperatorCommand::ConductorChat {
+                text,
+                thread_id,
+                new_thread,
+            },
+            OperatorCommand::ConductorChat {
+                thread_id: requested_thread,
+                new_thread: requested_new,
+                ..
+            },
+        ) if text.is_empty() && existing.status.is_settled() => {
+            thread_id == requested_thread && new_thread == requested_new
         }
         (command, requested) => command == requested,
     }

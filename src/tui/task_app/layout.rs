@@ -238,6 +238,7 @@ fn render_view(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles
     let hyperlinks = app.detail.hyperlinks();
     let axis_rows = app.detail.axis_rows();
     let glyph = app.loading_glyph();
+    let still = app.standing_glyph();
     let loading = app.loading_label("loading…");
     if let View::Opening(kind) = app.view {
         let text = app.loading_label("wczytuję…");
@@ -258,6 +259,7 @@ fn render_view(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles
                 stale,
                 hyperlinks,
                 glyph,
+                still,
                 axis_rows,
             };
             if let Some(content) = history::render_details(frame, area, open, styles, look) {

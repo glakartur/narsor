@@ -1,4 +1,4 @@
-use super::operator::check_step_choice;
+use super::operator::{check_conductor_command, check_step_choice};
 use super::tasks::{transition_offer, workflow_steps};
 use super::*;
 use crate::domain::WorkflowDefinition;
@@ -405,4 +405,73 @@ fn an_archived_task_serves_its_frozen_run_else_its_last_report_trimmed() {
     assert!(served.links.is_empty());
 
     assert_eq!(served_timeline(&archived_with(None, None)), None);
+}
+
+/// A chat command is refused before it reaches the runner when its text is
+/// empty or too long, when it names a thread by an id the runner would not
+/// take (blank, longer than 64 characters, or of anything but ASCII
+/// letters, digits, `-` and `_`), or when it starts a new thread called
+/// `main`. The runner's own ids (`main`, a UUID) and a client's simple ones
+/// pass.
+#[test]
+fn a_chat_command_needs_a_message_and_a_safe_thread_id() {
+    let chat = |text: &str, thread_id: Option<&str>, new_thread: bool| {
+        crate::orchestration::OperatorCommand::ConductorChat {
+            text: text.to_string(),
+            thread_id: thread_id.map(str::to_string),
+            new_thread,
+        }
+    };
+    let longest_id = "a".repeat(64);
+    let too_long_id = "a".repeat(65);
+    let too_long_text = "a".repeat(4_001);
+    let cases: [(&str, Option<&str>, bool, Option<&str>); 15] = [
+        ("hello", None, false, None),
+        ("hello", Some("main"), false, None),
+        (
+            "hello",
+            Some("6f1c2a9e-3b4d-4e5f-8a7b-0c1d2e3f4a5b"),
+            false,
+            None,
+        ),
+        ("hello", Some("side_thread-2"), true, None),
+        ("hello", Some(longest_id.as_str()), false, None),
+        ("  ", None, false, Some("empty_message")),
+        (
+            too_long_text.as_str(),
+            None,
+            false,
+            Some("message_too_long"),
+        ),
+        ("hello", Some(""), true, Some("invalid_thread_id")),
+        ("hello", Some("   "), false, Some("invalid_thread_id")),
+        (
+            "hello",
+            Some(too_long_id.as_str()),
+            false,
+            Some("invalid_thread_id"),
+        ),
+        ("hello", Some("../main"), false, Some("invalid_thread_id")),
+        (
+            "hello",
+            Some("side thread"),
+            false,
+            Some("invalid_thread_id"),
+        ),
+        ("hello", Some("wątek"), false, Some("invalid_thread_id")),
+        ("hello", Some("main"), true, Some("invalid_thread_id")),
+        ("hello", None, true, None),
+    ];
+    for (text, thread_id, new_thread, refused_with) in cases {
+        let code = match check_conductor_command(&chat(text, thread_id, new_thread)) {
+            Ok(()) => None,
+            Err(ProtocolError::BadRequest { code, .. }) => Some(code),
+            Err(other) => panic!("{thread_id:?}: {other:?}"),
+        };
+        assert_eq!(
+            code.as_deref(),
+            refused_with,
+            "{text:.10} {thread_id:?} new: {new_thread}"
+        );
+    }
 }

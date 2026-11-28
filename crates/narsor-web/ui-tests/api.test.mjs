@@ -114,3 +114,12 @@ test('refreshEnvironment posts the generation the owner saw to the refresh route
   assert.equal(seen[0].url, 'http://h/control/v1/tasks/task-1/refresh-environment');
   assert.deepEqual(JSON.parse(seen[0].init.body), { expected_generation: 4 });
 });
+
+test('conductor reads the chat of the thread it names, and of the main thread without one', async () => {
+  const seen = [];
+  const api = new Api('http://h/', 't', fakeFetch(200, '{"status":"available"}', seen));
+  await api.conductor('task-1', 0, undefined, undefined, 't-7');
+  await api.conductor('task-1', 0);
+  assert.equal(seen[0].url, 'http://h/control/v1/tasks/task-1/conductor?after=0&thread=t-7');
+  assert.equal(seen[1].url, 'http://h/control/v1/tasks/task-1/conductor?after=0');
+});

@@ -104,6 +104,16 @@ The sign-in form says which token it needs (*Skąd wziąć token?*).
   (an archived task, a task that has not started), the tab says why. The same
   list prints with `narsor-cli task state TASK_ID` (`--json` for the state
   unflattened).
+- **Dyrygent — chat threads:** a selector above the chat chooses the
+  conversation with the conductor: *+ nowy czat* first, then *główny czat*
+  (the main thread), then the other threads by title with the time of their
+  last message (the most recently used first). The chat shows the chosen thread and a
+  message goes to it. With *+ nowy czat*, the first message starts a new
+  thread and gives it its title; the selector then chooses the new thread.
+  The selector starts at the main thread when you open a task. A runner
+  older than threads lists none: then the tab has no selector and shows the
+  main chat, as before threads. The same threads are in `narsor-cli task
+  conductor threads|chat --thread|history --thread`.
 - **Czeka na Ciebie:** the forms the server offers for the task. Choose an
   entry, fill its fields, send. What you type stays when the list refreshes
   and when you look at another task; the browser asks before it closes a tab

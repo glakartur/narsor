@@ -107,6 +107,7 @@ impl ConductorInvoker for Silent {
         self.calls.lock().unwrap().push(invocation.clone());
         Box::pin(async {
             InvocationOutcome::Failed {
+                resume_failed: false,
                 error: "the conductor was asked".to_string(),
             }
         })

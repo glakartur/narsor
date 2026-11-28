@@ -44,7 +44,7 @@ use crate::materials::{snapshot_paths, write_files, MaterialLimits, WriteMode};
 use narsor_protocol::api::MaterialOrigin;
 use narsor_protocol::controller::{
     MoveTaskTarget, OperatorCommand, OperatorCommandStatus, OwnerCommand,
-    RefreshEnvironmentRequest, TaskEvent,
+    RefreshEnvironmentRequest, TaskEvent, MAIN_THREAD_ID,
 };
 use narsor_protocol::harness::{display_name, CLAUDE_CODE};
 use narsor_protocol::identifier::TaskId;
@@ -639,12 +639,23 @@ pub enum ConductorCommand {
     Chat {
         #[command(flatten)]
         args: OperatorCommandArgs,
+        /// The chat thread to write in (see `threads`); the main thread
+        /// when omitted.
+        #[arg(long, value_name = "THREAD_ID")]
+        thread: Option<String>,
+        /// Start a new chat thread with this message, which gives the
+        /// thread its title. The thread gets the id `--thread` names, or a
+        /// new one the command prints; name it to retry with the same
+        /// `--idempotency-key`.
+        #[arg(long = "new-thread")]
+        new_thread: bool,
         /// What to say.
         #[arg(value_name = "TEXT")]
         text: String,
     },
     /// Prints the conductor's state: what it works on, its diagnosis of a
-    /// failed step, its proposals and decisions, and the chat.
+    /// failed step, its proposals and decisions, and the chat of one
+    /// thread.
     History {
         /// The task id.
         #[arg(value_name = "TASK_ID")]
@@ -652,6 +663,17 @@ pub enum ConductorCommand {
         /// Only the chat entries after this sequence number.
         #[arg(long, default_value_t = 0)]
         after: u64,
+        /// The chat thread to read (see `threads`); the main thread when
+        /// omitted.
+        #[arg(long, value_name = "THREAD_ID")]
+        thread: Option<String>,
+    },
+    /// Lists the conductor's chat threads: id, last activity and title;
+    /// the main thread first, then the one written in last.
+    Threads {
+        /// The task id.
+        #[arg(value_name = "TASK_ID")]
+        task_id: String,
     },
     /// Carries out a proposal of the conductor's.
     Confirm {
@@ -1537,13 +1559,68 @@ pub async fn task(
     }
 }
 
+/// Sends one `narsor task conductor chat` message: to the thread `--thread`
+/// names, to a new thread with `--new-thread` (with an id made here when
+/// none is named), else to the main thread. A message to a thread first
+/// reads the conductor's state: a runner older than chat threads lists none
+/// and would write the message in the main thread, so it is refused. Prints
+/// the id of a new thread.
+async fn conductor_chat(
+    client: &ApiClient,
+    args: OperatorCommandArgs,
+    thread: Option<String>,
+    new_thread: bool,
+    text: String,
+) -> Result<()> {
+    let thread_id = match thread {
+        Some(id) => Some(id),
+        None if new_thread => Some(uuid::Uuid::new_v4().to_string()),
+        None => None,
+    };
+    if thread_id.is_some()
+        && read_conductor_threads(client, &args.task_id)
+            .await?
+            .threads
+            .is_empty()
+    {
+        return Err(CliError::failure(
+            "The task's runner does not know chat threads; nothing was sent. \
+             Send without --thread and --new-thread to write in the main chat.",
+        ));
+    }
+    let created = thread_id.clone().filter(|_| new_thread);
+    if let Some(id) = &created {
+        // Said before the message is sent: when sending fails, a retry
+        // under the same idempotency key needs this id (`--thread`).
+        eprintln!("Starting thread {id}.");
+    }
+    let chat = OperatorCommand::ConductorChat {
+        text,
+        thread_id,
+        new_thread,
+    };
+    operator_command(client, chat, args).await?;
+    if let Some(id) = created {
+        println!("New thread: {id}");
+    }
+    Ok(())
+}
+
 /// Runs one `narsor task conductor` command.
 async fn conductor(client: &ApiClient, command: ConductorCommand) -> Result<()> {
     let (args, command) = match command {
-        ConductorCommand::History { task_id, after } => {
-            return conductor_history(client, &task_id, after).await
-        }
-        ConductorCommand::Chat { args, text } => (args, OperatorCommand::ConductorChat { text }),
+        ConductorCommand::History {
+            task_id,
+            after,
+            thread,
+        } => return conductor_history(client, &task_id, after, thread).await,
+        ConductorCommand::Threads { task_id } => return conductor_threads(client, &task_id).await,
+        ConductorCommand::Chat {
+            args,
+            thread,
+            new_thread,
+            text,
+        } => return conductor_chat(client, args, thread, new_thread, text).await,
         ConductorCommand::Confirm { args, proposal_id } => {
             (args, OperatorCommand::ConfirmProposal { proposal_id })
         }
@@ -1560,27 +1637,42 @@ async fn conductor(client: &ApiClient, command: ConductorCommand) -> Result<()> 
 /// Prints the conductor's state, then its chat page by page. A task whose
 /// runner is not running is answered with what its storage holds when this
 /// host has it, and with the reason when it has not.
-async fn conductor_history(client: &ApiClient, task_id: &str, after: u64) -> Result<()> {
-    let mut query = ConductorReadQuery { after, limit: None };
+async fn conductor_history(
+    client: &ApiClient,
+    task_id: &str,
+    after: u64,
+    thread: Option<String>,
+) -> Result<()> {
+    let mut query = ConductorReadQuery {
+        after,
+        limit: None,
+        thread,
+    };
     let mut first = true;
     loop {
-        let response = client
-            .control_conductor(task_id, &query)
-            .await
-            .map_err(|error| failure("The conductor's state cannot be read", error))?;
-        let ConductorReadResponse::Available { conductor, .. } = response else {
-            let ConductorReadResponse::Unavailable { message, .. } = response else {
-                unreachable!("the other variant was matched above");
-            };
-            return Err(CliError::failure(format!(
-                "The conductor's state is not available: {}",
-                without_unsafe_chars(&message)
-            )));
-        };
-        // What the runner or the conductor wrote is not trusted with the
-        // terminal, whoever served it.
-        let view = conductor.cleaned();
+        let view = read_conductor(client, task_id, &query).await?;
         if first {
+            // A runner older than chat threads ignores the thread and
+            // answers with the main chat.
+            if query.thread.is_some() && view.threads.is_empty() {
+                return Err(CliError::failure(
+                    "The task's runner does not know chat threads. \
+                     Read without --thread to see the main chat.",
+                ));
+            }
+            // An id the runner does not list reads as an empty chat; a typo
+            // must not look like a thread with no messages.
+            if let Some(thread) = query
+                .thread
+                .as_deref()
+                .filter(|id| !view.threads.iter().any(|listed| listed.id == *id))
+            {
+                return Err(CliError::failure(format!(
+                    "The task's conductor has no chat thread '{}'. \
+                     See its threads with `narsor-cli task conductor threads {task_id}`.",
+                    without_unsafe_chars(thread)
+                )));
+            }
             print_conductor_overview(&view);
             first = false;
         }
@@ -1591,6 +1683,63 @@ async fn conductor_history(client: &ApiClient, task_id: &str, after: u64) -> Res
             Some(last) if view.chat_has_more => query.after = last.sequence,
             _ => return Ok(()),
         }
+    }
+}
+
+/// Prints the conductor's chat threads, one per line: id, last activity
+/// and title.
+async fn conductor_threads(client: &ApiClient, task_id: &str) -> Result<()> {
+    let view = read_conductor_threads(client, task_id).await?;
+    if view.threads.is_empty() {
+        println!("No chat threads: the task's runner does not know them.");
+    }
+    for thread in &view.threads {
+        let title = if thread.id == MAIN_THREAD_ID {
+            "(main thread)"
+        } else {
+            &thread.title
+        };
+        println!(
+            "{:<36}  {}  {title}",
+            thread.id,
+            thread
+                .last_activity
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        );
+    }
+    Ok(())
+}
+
+/// The conductor's state for its list of threads, with as little chat as
+/// a read returns.
+async fn read_conductor_threads(client: &ApiClient, task_id: &str) -> Result<ConductorView> {
+    let query = ConductorReadQuery {
+        after: 0,
+        limit: Some(1),
+        thread: None,
+    };
+    read_conductor(client, task_id, &query).await
+}
+
+/// One read of the conductor's state. A task whose state is not available
+/// is a failure of the command.
+async fn read_conductor(
+    client: &ApiClient,
+    task_id: &str,
+    query: &ConductorReadQuery,
+) -> Result<ConductorView> {
+    let response = client
+        .control_conductor(task_id, query)
+        .await
+        .map_err(|error| failure("The conductor's state cannot be read", error))?;
+    match response {
+        // What the runner or the conductor wrote is not trusted with the
+        // terminal, whoever served it.
+        ConductorReadResponse::Available { conductor, .. } => Ok(conductor.cleaned()),
+        ConductorReadResponse::Unavailable { message, .. } => Err(CliError::failure(format!(
+            "The conductor's state is not available: {}",
+            without_unsafe_chars(&message)
+        ))),
     }
 }
 

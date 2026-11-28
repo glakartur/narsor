@@ -5,6 +5,7 @@
 //! The same shape as the execution events (see [`super::events`]); only
 //! the payload differs.
 
+use super::super::operator::check_thread_id;
 use super::events::not_running;
 use super::reader::ReaderReady;
 use super::relay::RelayGuard;
@@ -27,6 +28,8 @@ impl ProtocolService {
     /// control plane has the controller start (D63): until it is connected
     /// the answer is `reader_starting`, and the client asks again. Every
     /// other state is an ordinary answer saying why nothing can be read.
+    /// A thread named by an id no runner takes is refused (`400`), as a
+    /// message to it is.
     pub async fn conductor(
         &self,
         owner: &OwnerRef,
@@ -34,6 +37,9 @@ impl ProtocolService {
         query: ConductorReadQuery,
     ) -> ProtocolResult<ConductorReadResponse> {
         let record = self.owned_task(owner, task_id)?;
+        if let Some(thread) = &query.thread {
+            check_thread_id(thread)?;
+        }
         self.note_details_read(&record);
         let limit = query
             .limit
@@ -51,7 +57,7 @@ impl ProtocolService {
         }
         match self.live_read_blocker(&record, self.control.now())? {
             None => {
-                self.relayed_conductor(&record.task_id, query.after, limit)
+                self.relayed_conductor(&record.task_id, query.thread.clone(), query.after, limit)
                     .await
             }
             Some(ReadBlocker::Unavailable(ConversationUnavailableReason::Archived)) => {
@@ -63,8 +69,13 @@ impl ProtocolService {
             Some(ReadBlocker::Unavailable(reason)) => Ok(unavailable(reason, not_running(reason))),
             Some(ReadBlocker::Reader(reason)) => match self.reader_ready(&record).await? {
                 ReaderReady::Ready => {
-                    self.relayed_conductor(&record.task_id, query.after, limit)
-                        .await
+                    self.relayed_conductor(
+                        &record.task_id,
+                        query.thread.clone(),
+                        query.after,
+                        limit,
+                    )
+                    .await
                 }
                 ReaderReady::Starting => Ok(unavailable(
                     ConversationUnavailableReason::ReaderStarting,
@@ -79,6 +90,7 @@ impl ProtocolService {
     async fn relayed_conductor(
         &self,
         task_id: &TaskId,
+        thread: Option<String>,
         after: u64,
         limit: usize,
     ) -> ProtocolResult<ConductorReadResponse> {
@@ -89,6 +101,7 @@ impl ProtocolService {
                         request_id,
                         after,
                         limit: u32::try_from(limit).unwrap_or(u32::MAX),
+                        thread,
                     }
                 });
         // Wakes the runner's long-poll, which then sees the request.

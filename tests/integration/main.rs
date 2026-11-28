@@ -29,6 +29,7 @@ mod backend_contract;
 mod branches;
 mod builtin_workflows;
 mod claude_code_classification;
+mod cli_conductor;
 mod cli_control_text;
 mod cli_conversation_text;
 mod cli_execution_reads;

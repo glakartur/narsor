@@ -87,9 +87,9 @@ pub use response::{
 };
 pub use snapshot::{Snapshot, SnapshotInput};
 pub use store::{
-    Annotation, ChatAuthor, ChatEntry, ChatEntryKind, ConductorState, ConductorStore,
-    FailureOutcome, FailureReport, PendingInvocation, QueuedRequest, SavedDecision,
-    CONDUCTOR_STATE_VERSION,
+    thread_title, Annotation, ChatAuthor, ChatEntry, ChatEntryKind, ChatThread, ConductorState,
+    ConductorStore, FailureOutcome, FailureReport, PendingInvocation, QueuedRequest, SavedDecision,
+    CONDUCTOR_STATE_VERSION, MAIN_THREAD_ID,
 };
 pub use undo::{UndoError, UndoOutcome};
 pub use view::{

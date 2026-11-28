@@ -115,7 +115,7 @@ function DetailsBody({ store, state, task, now, onBack, onActions, onQueue }) {
   else if (tab === 'conversation') content = html`<${Conversation} api=${api} task=${task} positions=${timeline?.positions ?? []} emptyText=${timelineRead.loading ? 'wczytuję…' : 'brak zapisanej rozmowy'} />`;
   else if (tab === 'progress') content = html`<${Progress} api=${api} task=${task} timeline=${timeline} now=${now} />`;
   else if (tab === 'events') content = html`<${Events} api=${api} task=${task} />`;
-  else if (tab === 'conductor') content = html`<${Conductor} store=${store} task=${task} />`;
+  else if (tab === 'conductor') content = html`<${Conductor} key=${task.task_id} store=${store} task=${task} />`;
   else if (tab === 'state') content = html`<${State} key=${task.task_id} api=${api} task=${task} />`;
   else content = html`<${Info} api=${api} task=${task} />`;
 

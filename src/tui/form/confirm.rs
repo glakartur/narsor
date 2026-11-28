@@ -6,7 +6,7 @@
 
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::tui::keymap::{self, Context};
@@ -29,11 +29,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: &Styles) {
         width,
         height,
     );
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(Styles::FRAME)
-        .border_style(styles.of(Role::Focus))
-        .title(" Potwierdzenie ");
+    let block = styles.popup("Potwierdzenie", Role::Focus);
     let inner = block.inner(place);
     frame.render_widget(Clear, place);
     frame.render_widget(block, place);

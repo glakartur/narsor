@@ -46,7 +46,7 @@ use std::ffi::OsString;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType};
+use ratatui::widgets::{Block, BorderType, Padding};
 use ratatui::Frame;
 
 use super::transcript::TranscriptPresentation;
@@ -217,6 +217,17 @@ impl Styles {
             .border_type(Self::FRAME)
             .border_style(self.of(role))
             .title(Line::styled(title, title_style))
+    }
+
+    /// The frame of a window drawn over the screen: `title` on its top edge,
+    /// the frame in `role`, and one blank column between the text and the
+    /// frame on the left and on the right.
+    pub fn popup(&self, title: &str, role: Role) -> Block<'static> {
+        Block::bordered()
+            .border_type(Self::FRAME)
+            .border_style(self.of(role))
+            .title(format!(" {title} "))
+            .padding(Padding::horizontal(1))
     }
 
     /// The marks of a selection (R8, R12, R14): the rules above and below the

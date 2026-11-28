@@ -287,12 +287,14 @@ Body `SubmitOperatorCommandRequest`. The command is **flattened** into the body 
 { "kind": "select_step", "target": "work", "note": "fix the tests", "idempotency_key": "uuid" }
 { "kind": "restart_step", "note": null, "failure_key": "<episode>", "idempotency_key": "uuid" }
 { "kind": "conductor_chat", "text": "why did it fail?", "idempotency_key": "uuid" }
+{ "kind": "conductor_chat", "text": "and the tests?", "thread_id": "3f2a…", "idempotency_key": "uuid" }
+{ "kind": "conductor_chat", "text": "plan the next step", "thread_id": "<new uuid>", "new_thread": true, "idempotency_key": "uuid" }
 { "kind": "confirm_proposal", "proposal_id": "p-1", "idempotency_key": "uuid" }
 { "kind": "reject_proposal", "proposal_id": "p-1", "idempotency_key": "uuid" }
 { "kind": "undo_decision", "decision_id": "d-1", "idempotency_key": "uuid" }
 ```
 
-Notes: the Rust field `forced` is `override` on the wire. `set_conductor_harness {harness}` exists only so old records decode; do not send it.
+Notes: the Rust field `forced` is `override` on the wire. `conductor_chat` writes in the main thread when `thread_id` is absent. `thread_id` is 1 to 64 ASCII letters, digits, `-` or `_` (`400 invalid_thread_id` otherwise). With `new_thread: true` the message starts a thread under that id (not `main`) and gives it its title; without `new_thread` the runner refuses a thread it does not have. Send `thread_id` and `new_thread` only when the conductor view lists `threads` (T14): an older runner lists none and knows only the main thread. `set_conductor_harness {harness}` exists only so old records decode; do not send it.
 
 `select_step`: `note` is a one-shot comment for the agent. It goes to the end of the prompt of the first agent attempt of `target`, under "Operator recovery note:", and does not stay for later runs. A comment left on the pause the task goes on from follows it there. A non-blank `note` for a step that runs no agent (not `agent` or `profile`) is refused with `400 note_not_allowed`; a blank one counts as none. The runner applies a `select_step` queued for the next launch before it starts any step, so the step the task stopped at does not run first. When the runner refuses the choice (`rejected`), no step starts and the runner stops at a safe point, so the task is stopped again and the owner reads the reason and chooses again. Without a workflow snapshot the server cannot check the choice: it accepts the command (`202`) and the runner makes the checks, so a non-blank `note` for a step that runs no agent, or an unknown `target`, arrives as `rejected` in `operator_command_resolved` instead of `400 note_not_allowed | unknown_step`.
 
@@ -891,6 +893,7 @@ When `has_more` is true, ask again with `after` = `sequence` of the last event. 
 |---|---|---|---|
 | `after` | u64 | 0 | chat entries with `sequence > after` |
 | `limit` | u32 | 200 | server clamps to 1…1000. The TUI sends none. |
+| `thread` | string | none | the chat thread whose entries `chat` holds; none means the main thread |
 
 Relayed like T12. Response 200, tagged with `status`:
 
@@ -914,15 +917,21 @@ Errors: `503 runner_timeout | runner_read_failed`, `404`.
   "chat": [ ChatEntryDto ],
   "chat_has_more": false,                  // true → ask again with after = last chat sequence
   "proposals": [ ProposalView ],
-  "decisions": [ DecisionView ]
+  "decisions": [ DecisionView ],
+  "threads": [ ChatThreadView ]       // main first, then the others by last activity; empty from an older runner
 }
 ```
 
 ```jsonc
 // ChatEntryDto
 { "id": "…", "sequence": 12, "at": "…", "author": "conductor", "kind": "message", "text": "…",
-  "in_reply_to": null, "payload": null }
+  "in_reply_to": null, "payload": null, "thread_id": "3f2a…" }
+// thread_id is absent for an entry of the main thread
 // author: operator | conductor      kind: message | error | decision | proposal      payload: any JSON or null
+
+// ChatThreadView
+{ "id": "main", "title": "", "created_at": "…", "last_activity": "…" }
+// title: the start (40 characters) of the thread's first message; empty for the main thread
 
 // ProposalView
 { "proposal_id": "…", "text": "…", "at": "…", "in_reply_to": null, "state": "pending",
@@ -945,7 +954,7 @@ Errors: `503 runner_timeout | runner_read_failed`, `404`.
 // The failure is a problem unless outcome.kind == "retried".
 ```
 
-To act: T7 with `confirm_proposal` / `reject_proposal` (`proposal_id`), `undo_decision` (`decision_id`, only when `undoable`), `conductor_chat` (`text`), `restart_step` (`failure_key` = `failure.key`).
+To act: T7 with `confirm_proposal` / `reject_proposal` (`proposal_id`), `undo_decision` (`decision_id`, only when `undoable`), `conductor_chat` (`text`, optional `thread_id` / `new_thread`), `restart_step` (`failure_key` = `failure.key`).
 
 ### T15 `GET /control/v1/tasks/{task_id}/execution-details`
 

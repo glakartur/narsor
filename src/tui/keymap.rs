@@ -41,7 +41,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 use super::style::{Role, Styles};
@@ -319,6 +319,10 @@ pub enum Action {
     UndoDecision,
     /// Read the next page of the conductor's chat.
     LoadMore,
+    /// *Dyrygent*: the chat to the left on the chat list.
+    PrevChat,
+    /// *Dyrygent*: the chat to the right on the chat list.
+    NextChat,
     RereadState,
     /// Choose the installation's default agent harness (the header says
     /// which one is in force).
@@ -1654,6 +1658,22 @@ pub static BINDINGS: &[Binding] = &[
         "",
         "włącz albo wyłącz podążanie za nowymi wpisami",
     ),
+    // The chat list of the *Dyrygent* tab. Help only: the tab draws its own
+    // line of keys.
+    bind(
+        Context::Reading,
+        Key::code(KeyCode::Left),
+        Action::PrevChat,
+        "",
+        "zakładka Dyrygent: czat w lewo na liście czatów (pierwszy: nowy czat)",
+    ),
+    bind(
+        Context::Reading,
+        Key::code(KeyCode::Right),
+        Action::NextChat,
+        "",
+        "zakładka Dyrygent: czat w prawo na liście czatów",
+    ),
     // The repositories: a list and a description, `a` adds, `d` removes. The
     // list itself is the chooser, which reads the panel's keys for moving.
     bind(
@@ -2194,11 +2214,7 @@ pub fn render_help_entries(
             Span::raw(entry.description),
         ]));
     }
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(Styles::FRAME)
-        .border_style(styles.of(Role::Focus))
-        .title(" Pomoc ");
+    let block = styles.popup("Pomoc", Role::Focus);
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(lines)

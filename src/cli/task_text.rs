@@ -1386,7 +1386,7 @@ fn describe_operator_command(command: &OperatorCommand) -> String {
         ),
         // The chat text is the owner's own words and the event log is no
         // place for them twice: only the length is told.
-        OperatorCommand::ConductorChat { text } => {
+        OperatorCommand::ConductorChat { text, .. } => {
             format!("conductor chat ({} characters)", text.chars().count())
         }
         OperatorCommand::ConfirmProposal { proposal_id } => {

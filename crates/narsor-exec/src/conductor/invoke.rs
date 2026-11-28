@@ -41,6 +41,23 @@
 //! purpose does not allow — is an [`InvocationOutcome::Failed`], and never
 //! a reason to invoke the conductor about the failure (R25).
 //!
+//! # Chat threads
+//!
+//! A chat reply continues the harness session its thread was last answered
+//! in, on a harness that can (`RESUMABLE_HARNESSES`), and is shown only the
+//! thread's entries the session may not hold (a gate's decision, a proposal
+//! of a failure): those after the operator message the last answer replied
+//! to, but the answers to it and to the messages before it. Every other run
+//! starts fresh and is shown the thread's other entries instead. A resumed
+//! run the harness refused — it failed before it opened a session, or said
+//! it found no conversation — runs once more, fresh: the one run this
+//! invoker repeats by itself, since an operator who sent a message gets an
+//! answer rather than a lost session. The thread forgets its session only
+//! when the harness said it found no conversation; a run that failed to
+//! start may have failed for a passing reason. Any other failure (a time
+//! limit, a usage limit, too many turns) is the answer, as a fresh run
+//! would most likely fail the same way.
+//!
 //! # The time limit
 //!
 //! An invocation is bounded by the configured `agent_timeout`, the limit an
@@ -48,6 +65,7 @@
 //! [`DEFAULT_CONDUCTOR_TIMEOUT`]. Unlike an agent step it is never
 //! unbounded: the label rescue runs inline, under the pass's claim.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -59,7 +77,7 @@ use crate::conductor::autopilot::Autopilot;
 use crate::conductor::prompt::{answer_schema, conductor_prompt_for, ConductorRepository};
 use crate::conductor::response::ConductorResponse;
 use crate::conductor::snapshot::{render, SnapshotInput};
-use crate::conductor::store::ConductorStore;
+use crate::conductor::store::{ChatAuthor, ChatEntry, ChatEntryKind, ConductorStore};
 use crate::config::{agent_args_for, AgentArgs};
 use crate::domain::{ChoiceDefinition, WorkflowDefinition, WorkflowExecution, WorkspaceAccess};
 use crate::engine::actions::agent::{DefaultHarnessSource, BUILT_IN_HARNESS};
@@ -80,6 +98,11 @@ const CONTEXT_DIR: &str = "context";
 
 /// The harnesses that enforce read-only access themselves (KTD5).
 const SANDBOXED_HARNESSES: &[&str] = &[CLAUDE_CODE, CODEX];
+
+/// The harnesses whose adapters continue an earlier session, so a chat
+/// thread resumes the session of its last answer. The others answer every
+/// message fresh, shown the thread's history.
+const RESUMABLE_HARNESSES: &[&str] = &[CLAUDE_CODE];
 
 /// How the conductor is kept from writing, for one invocation (KTD5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,20 +300,45 @@ impl HarnessInvoker {
         self.scratch_dir(execution_id).join(CONTEXT_DIR)
     }
 
-    /// Runs the conductor once for `invocation`.
+    /// Runs the conductor once for `invocation`: a chat reply on a harness
+    /// that can continue a session resumes its thread's, and when the
+    /// harness refuses that session it runs once more, fresh, with the
+    /// thread's history in its context.
     pub async fn invoke_once(&self, invocation: &Invocation) -> InvocationOutcome {
-        match self.try_invoke(invocation).await {
-            Ok(answer) => InvocationOutcome::Answered(answer),
-            Err(error) => InvocationOutcome::Failed { error },
+        let harness = self.default_harness.current_harness();
+        let resume = invocation
+            .thread_session
+            .clone()
+            .filter(|_| RESUMABLE_HARNESSES.contains(&harness.as_str()));
+        let mut session_gone = false;
+        if let Some(session) = resume {
+            match self.run(invocation, &harness, Some(session)).await {
+                Err(RunFailure::SessionRefused { message, gone }) => {
+                    tracing::info!(
+                        execution_id = %invocation.execution_id,
+                        error = %message,
+                        "conductor: the chat thread's session did not continue; answering fresh"
+                    );
+                    session_gone = gone;
+                }
+                ended => return outcome_of(ended, false),
+            }
         }
+        outcome_of(self.run(invocation, &harness, None).await, session_gone)
     }
 
-    async fn try_invoke(&self, invocation: &Invocation) -> Result<ConductorAnswer, String> {
-        let harness = self.default_harness.current_harness();
+    /// One harness run of the conductor, continuing the session `resume`
+    /// when there is one.
+    async fn run(
+        &self,
+        invocation: &Invocation,
+        harness: &str,
+        resume: Option<String>,
+    ) -> Result<ConductorAnswer, RunFailure> {
         let adapter = self
             .harnesses
-            .get(&harness)
-            .map_err(|error| error.message)?;
+            .get(harness)
+            .map_err(|error| RunFailure::Other(error.message))?;
 
         let execution = self
             .store
@@ -305,7 +353,7 @@ impl HarnessInvoker {
         } else {
             Path::new(&execution.workspace.path)
         };
-        let access = match ConductorAccess::for_harness(&harness) {
+        let access = match ConductorAccess::for_harness(harness) {
             ConductorAccess::ReadOnlyWorkspace if workspace.is_dir() => {
                 ConductorAccess::ReadOnlyWorkspace
             }
@@ -324,6 +372,17 @@ impl HarnessInvoker {
             access == ConductorAccess::Isolated,
         );
         input.request = Some(invocation.request.clone());
+        if let Some(message) = &invocation.chat_message {
+            // A fresh run is shown the thread's other entries instead of
+            // the whole chat; a resumed session already holds the thread up
+            // to its last answer, and is shown only what came after it.
+            let thread = thread_without(input.chat, message);
+            input.chat = if resume.is_some() {
+                written_since_last_answer(thread)
+            } else {
+                thread
+            };
+        }
         input.chat_message = invocation.chat_message.clone();
         let snapshot = render(input);
         let descriptions = self.repository_descriptions(&execution);
@@ -353,33 +412,38 @@ impl HarnessInvoker {
                 .collect(),
             answer_schema: Some(answer_schema(invocation.request.purpose)),
             timeout: Some(self.timeout),
-            extra_args: agent_args_for(&self.extra_args, &harness).to_vec(),
+            extra_args: agent_args_for(&self.extra_args, harness).to_vec(),
+            resume_session: resume,
             ..conductor_request(&self.profile, prompt, working_dir)
         };
         let conversation = self
-            .reading_tap(invocation, &harness)
+            .reading_tap(invocation, harness)
             .map_or_else(ConversationSink::none, |tap| {
                 ConversationSink::none().with_readings(tap)
             });
         let ending = adapter
             .run(&request, RunObservers::conversation(&conversation))
             .await
-            .map_err(|error| error.message)?;
+            .map_err(|error| RunFailure::Other(error.message))?;
 
         let finished = match ending {
             AgentRunEnding::Finished(finished) => finished,
             AgentRunEnding::TimedOut => {
-                return Err(format!(
+                return Err(RunFailure::Other(format!(
                     "the conductor's harness '{harness}' was still running after {}s and was \
                      killed",
                     self.timeout.as_secs_f64()
-                ));
+                )));
             }
         };
         if let Some(failure) = &finished.run.failure {
-            return Err(format!(
-                "the conductor's harness '{harness}' failed: {failure}"
-            ));
+            let message = format!("the conductor's harness '{harness}' failed: {failure}");
+            let gone = failure.contains(NO_CONVERSATION);
+            return Err(if gone || finished.run.session_id.is_none() {
+                RunFailure::SessionRefused { message, gone }
+            } else {
+                RunFailure::Other(message)
+            });
         }
 
         let response = ConductorResponse::read(
@@ -391,6 +455,10 @@ impl HarnessInvoker {
         Ok(ConductorAnswer {
             message: response.message.clone(),
             response: response.to_value(),
+            session_id: finished
+                .run
+                .session_id
+                .filter(|_| RESUMABLE_HARNESSES.contains(&harness)),
         })
     }
 
@@ -464,6 +532,115 @@ impl HarnessInvoker {
         })?;
         Ok(dir)
     }
+}
+
+/// Why one run of the conductor gave no answer.
+enum RunFailure {
+    /// The harness failed the run before it opened a session (the CLI
+    /// stops before its first stream line), or said it found no
+    /// conversation to continue: for a resumed session, the reason to
+    /// answer fresh. A run that reported a session got as far as working in
+    /// it, so it failed for another reason (a usage limit, too many turns).
+    SessionRefused {
+        /// Why.
+        message: String,
+        /// Whether the harness said the session is gone, so it is no use
+        /// trying it again. A run that only failed to start may have failed
+        /// for a passing reason, and the session stays.
+        gone: bool,
+    },
+    /// Anything else, which a fresh run would not change.
+    Other(String),
+}
+
+impl RunFailure {
+    fn into_message(self) -> String {
+        match self {
+            Self::SessionRefused { message, .. } | Self::Other(message) => message,
+        }
+    }
+}
+
+impl From<String> for RunFailure {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+/// What the claude CLI prints when asked to resume a session it does not
+/// have.
+const NO_CONVERSATION: &str = "No conversation found";
+
+/// The outcome of the run that `ended` the invocation; `resume_failed`
+/// says the harness found no conversation for the thread's session before
+/// it, so the session is to be forgotten.
+fn outcome_of(
+    ended: Result<ConductorAnswer, RunFailure>,
+    resume_failed: bool,
+) -> InvocationOutcome {
+    match ended {
+        Ok(answer) => InvocationOutcome::Answered(answer),
+        Err(failure) => InvocationOutcome::Failed {
+            error: failure.into_message(),
+            resume_failed,
+        },
+    }
+}
+
+/// The entries of `chat` in the thread of `message`, but the message
+/// itself. Entries written after it count too: the conductor's answer to
+/// an earlier message can come after a message sent before that answer.
+fn thread_without(chat: Vec<ChatEntry>, message: &ChatEntry) -> Vec<ChatEntry> {
+    chat.into_iter()
+        .filter(|entry| entry.thread() == message.thread() && entry.id != message.id)
+        .collect()
+}
+
+/// The entries of `thread` the session of the conductor's last answer may
+/// not hold: what a gate, a failure or a decision wrote outside any chat
+/// session, and a turn that ended in an error. All of them when it has no
+/// answer yet.
+///
+/// The cut is the operator message the last answer replied to, not the
+/// answer itself: what was written while the answer was being produced
+/// (an undo, a confirmed proposal) sits before the answer but came after
+/// the snapshot the session saw. The conductor's answers to that message
+/// and to the messages before it are left out, as the session holds them.
+fn written_since_last_answer(thread: Vec<ChatEntry>) -> Vec<ChatEntry> {
+    let operator_messages: HashSet<&str> = thread
+        .iter()
+        .filter(|entry| entry.author == ChatAuthor::Operator)
+        .map(|entry| entry.id.as_str())
+        .collect();
+    let answered = thread
+        .iter()
+        .rev()
+        .filter(|entry| entry.author == ChatAuthor::Conductor && entry.kind != ChatEntryKind::Error)
+        .find_map(|entry| {
+            entry
+                .in_reply_to
+                .as_deref()
+                .filter(|id| operator_messages.contains(id))
+        });
+    let Some(cut) = answered.and_then(|id| thread.iter().position(|entry| entry.id == id)) else {
+        return thread;
+    };
+    let seen: HashSet<String> = thread[..=cut]
+        .iter()
+        .filter(|entry| entry.author == ChatAuthor::Operator)
+        .map(|entry| entry.id.clone())
+        .collect();
+    thread
+        .into_iter()
+        .skip(cut + 1)
+        .filter(|entry| {
+            entry.author != ChatAuthor::Conductor
+                || !entry
+                    .in_reply_to
+                    .as_deref()
+                    .is_some_and(|id| seen.contains(id))
+        })
+        .collect()
 }
 
 impl ConductorInvoker for HarnessInvoker {

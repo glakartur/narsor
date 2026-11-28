@@ -66,6 +66,38 @@ cancelling — happens only once you confirm it (`narsor-cli task conductor conf
 `reject`). A proposal about a moment the execution has moved on from
 is refused (`409`).
 
+**Chat threads.** You can keep several separate conversations with the
+conductor of one task, and go back to any of them later. Each conversation
+is a thread with its own history; a message and its answer always stay in the
+same thread. The title of a new thread is the start of its first message.
+Every task has a main thread: messages sent without a thread go there, and so
+does all chat written before threads existed. Gate summaries and the errors
+of the conductor's own work also appear in the main thread.
+
+- **TUI:** the *Dyrygent* tab has a one-row chat list above the history:
+  *nowy czat* first, then the main thread, then the other threads. Choose
+  *nowy czat* to start a thread; your first message gives it its title.
+  Choose a thread to see its history and to write in it.
+- **Web:** the *Dyrygent* tab has a thread selector above the chat, in the
+  same order: *+ nowy czat*, *główny czat*, then the other threads.
+- **CLI:** `narsor-cli task conductor threads TASK_ID` lists the threads and
+  their ids. `task conductor chat TASK_ID --thread ID TEXT` writes in a
+  thread, and `--new-thread` starts one. `task conductor history TASK_ID
+  --thread ID` reads a thread. Without `--thread`, both use the main thread.
+
+A runner older than threads lists no threads. Then the web shows the main
+chat with no selector, and the CLI refuses `--thread` and `--new-thread` and
+sends nothing.
+
+On `claude-code` the conductor remembers a thread: each new message continues
+the harness session of the thread's last answer, and also gets a fresh
+snapshot of the task, because the task changes between messages. When that
+session cannot continue, the message is answered once more in a new session
+that is shown the thread's history, so you still get an answer. The other
+harnesses always start a new session and are shown the thread's history in
+the context files. Threads and their sessions stay after a restart of the
+runner. Threads cannot be renamed or deleted.
+
 **Read-only, per harness.** On `claude-code` and `codex` the conductor runs in
 the task's workspace in the harness's own read-only mode (`plan`,
 `--sandbox read-only`). `opencode` and `github-copilot` have no such mode, so

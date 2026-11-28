@@ -27,7 +27,7 @@ use narsor_engine::conductor::assembly::assemble;
 use narsor_engine::conductor::{
     annotation_of, ChatAuthor, ChatEntry, ChatEntryKind, ConductorAnswer, ConductorInvoker,
     ConductorRegistry, ConductorStore, Invocation, InvocationOutcome, ProposalError,
-    ProposalRecord, ProposalStatus, UndoError,
+    ProposalRecord, ProposalStatus, UndoError, MAIN_THREAD_ID,
 };
 use narsor_engine::domain::{
     AnsweredBy, ConductorDecisionKind, ConductorPurpose, ConductorTrigger, Confidence, EventData,
@@ -88,6 +88,7 @@ fn answered(response: Value) -> InvocationOutcome {
             .and_then(Value::as_str)
             .map(ToString::to_string),
         response,
+        session_id: None,
     })
 }
 
@@ -112,6 +113,7 @@ impl ConductorInvoker for ScriptedConductor {
                     answered(response)
                 }
                 Some(Script::Fail) | None => InvocationOutcome::Failed {
+                    resume_failed: false,
                     error: "the scripted conductor failed".to_string(),
                 },
             }
@@ -194,9 +196,15 @@ impl Fixture {
     /// Writes `text` to the chat and waits until the conductor answered it;
     /// returns the entries of the answer (the reply, then its proposals).
     async fn ask(&self, execution_id: &str, text: &str) -> Vec<ChatEntry> {
+        self.ask_in(execution_id, MAIN_THREAD_ID, text).await
+    }
+
+    /// Posts `text` in the chat thread `thread_id` and returns the entries
+    /// that answer it.
+    async fn ask_in(&self, execution_id: &str, thread_id: &str, text: &str) -> Vec<ChatEntry> {
         let message = self
             .registry
-            .post_chat(execution_id, text)
+            .post_chat(execution_id, thread_id, text)
             .expect("post the message");
         wait_until("the conductor answered the chat", || {
             self.chat(execution_id)
@@ -599,7 +607,7 @@ async fn a_summary_queued_for_an_answered_gate_is_not_run() {
     // The operator's chat runs first, so the gate's summary queues behind it.
     fixture
         .registry
-        .post_chat(&execution.id, "hello")
+        .post_chat(&execution.id, MAIN_THREAD_ID, "hello")
         .expect("post");
     wait_until("the chat is under way", || {
         fixture.conductor.calls().len() == 1
@@ -1578,6 +1586,57 @@ async fn a_confirmed_abort_cancels_the_execution() {
         .any(|data| matches!(data, EventData::WorkflowCancelled { .. })));
 }
 
+/// What became of a proposal is told in the chat thread it was made in.
+#[tokio::test]
+async fn the_outcome_of_a_proposal_is_written_in_its_thread() {
+    let fixture = Fixture::new(
+        "human_decision",
+        None,
+        vec![propose_answer("rejected"), propose_answer("ok")],
+    );
+    let (execution, _) = at_the_gate(&fixture).await;
+    let thread = fixture
+        .registry
+        .actor(&execution.id)
+        .expect("the actor")
+        .create_thread()
+        .expect("create a thread");
+    let (turned_down, _) = proposal_of(&fixture.ask_in(&execution.id, &thread.id, "reject?").await);
+    let (taken, _) = proposal_of(
+        &fixture
+            .ask_in(&execution.id, &thread.id, "answer ok?")
+            .await,
+    );
+
+    fixture
+        .registry
+        .reject_proposal(&execution.id, &turned_down.id)
+        .expect("reject");
+    fixture
+        .registry
+        .confirm_proposal(&fixture.definition, &execution.id, &taken.id)
+        .expect("confirm");
+
+    let outcomes: Vec<(String, String)> = fixture
+        .chat(&execution.id)
+        .into_iter()
+        .filter(|entry| entry.kind == ChatEntryKind::Decision)
+        .map(|entry| {
+            (
+                entry.in_reply_to.clone().unwrap_or_default(),
+                entry.thread().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        vec![
+            (turned_down.id.clone(), thread.id.clone()),
+            (taken.id.clone(), thread.id.clone()),
+        ]
+    );
+}
+
 /// R28: a confirmed retry of a failed step is a recovery of it with the
 /// proposal's note, under the failure's key.
 #[tokio::test]
@@ -1751,7 +1810,8 @@ async fn the_view_tells_what_became_of_every_proposal() {
             .expect("the proposal in the view")
     };
 
-    let view = ConductorView::read(&store, &execution.id, 0, 100).expect("read the view");
+    let view =
+        ConductorView::read(&store, &execution.id, MAIN_THREAD_ID, 0, 100).expect("read the view");
     for entry in [&first, &second, &third] {
         assert_eq!(state_of(&view, &entry.id), ProposalState::Pending);
     }
@@ -1779,7 +1839,8 @@ async fn the_view_tells_what_became_of_every_proposal() {
         .expect("run on");
     assert_eq!(finished.status, ExecutionStatus::Completed);
 
-    let view = ConductorView::read(&store, &execution.id, 0, 100).expect("read the view");
+    let view =
+        ConductorView::read(&store, &execution.id, MAIN_THREAD_ID, 0, 100).expect("read the view");
     assert_eq!(state_of(&view, &first.id), ProposalState::Executed);
     assert_eq!(state_of(&view, &second.id), ProposalState::Rejected);
     assert_eq!(
@@ -1815,19 +1876,27 @@ async fn the_view_pages_the_chat_and_names_the_unanswered_messages() {
         );
     }
 
-    let first = ConductorView::read(&store, &execution.id, 0, 2).expect("first page");
+    let first =
+        ConductorView::read(&store, &execution.id, MAIN_THREAD_ID, 0, 2).expect("first page");
     let texts: Vec<_> = first.chat.iter().map(|entry| entry.text.as_str()).collect();
     assert_eq!(texts, vec!["one", "two"]);
     assert!(first.chat_has_more);
-    let rest =
-        ConductorView::read(&store, &execution.id, first.chat[1].sequence, 2).expect("second page");
+    let rest = ConductorView::read(
+        &store,
+        &execution.id,
+        MAIN_THREAD_ID,
+        first.chat[1].sequence,
+        2,
+    )
+    .expect("second page");
     assert_eq!(rest.chat.len(), 1);
     assert!(!rest.chat_has_more);
     let ids: Vec<_> = messages.iter().map(|entry| entry.id.clone()).collect();
     assert_eq!(first.unanswered_chat, ids);
 
     // An execution the conductor never worked on has the empty view.
-    let empty = ConductorView::read(&store, "no-such-execution", 0, 10).expect("an empty view");
+    let empty = ConductorView::read(&store, "no-such-execution", MAIN_THREAD_ID, 0, 10)
+        .expect("an empty view");
     assert!(empty.chat.is_empty() && empty.proposals.is_empty() && empty.failure.is_none());
 }
 
@@ -1858,7 +1927,8 @@ async fn the_view_tells_whether_a_decision_can_still_be_undone() {
     assert_eq!(execution.status, ExecutionStatus::Completed);
     let store = fixture.harness.store();
 
-    let view = ConductorView::read(&store, &execution.id, 0, 100).expect("read the view");
+    let view =
+        ConductorView::read(&store, &execution.id, MAIN_THREAD_ID, 0, 100).expect("read the view");
     assert_eq!(view.decisions.len(), 1, "{view:?}");
     let decision = &view.decisions[0];
     assert_eq!(decision.kind, "choose_output");
@@ -1876,7 +1946,8 @@ async fn the_view_tells_whether_a_decision_can_still_be_undone() {
         )
         .await
         .expect("undo the decision");
-    let view = ConductorView::read(&store, &execution.id, 0, 100).expect("read the view");
+    let view =
+        ConductorView::read(&store, &execution.id, MAIN_THREAD_ID, 0, 100).expect("read the view");
     assert!(view.decisions[0].undone && !view.decisions[0].undoable);
 }
 

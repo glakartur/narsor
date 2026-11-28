@@ -1177,7 +1177,7 @@ impl QueuedOperatorCommand {
     /// message, which is up to thousands of characters the record, its
     /// views and its events would carry from then on.
     pub fn forget_text(&mut self) {
-        if let OperatorCommand::ConductorChat { text } = &mut self.command {
+        if let OperatorCommand::ConductorChat { text, .. } = &mut self.command {
             text.clear();
         }
     }

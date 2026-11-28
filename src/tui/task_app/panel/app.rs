@@ -403,6 +403,7 @@ impl TaskApp {
             return;
         }
         let first = view.conductor.last_sequence();
+        let thread = view.conductor.read_thread();
         let client = self.client.clone();
         let task_id = id.to_string();
         self.background.start(
@@ -411,8 +412,11 @@ impl TaskApp {
                 let mut reads = Vec::new();
                 let mut after = first;
                 for _ in 0..conductor::MAX_PAGES {
-                    let query =
-                        crate::controller_protocol::ConductorReadQuery { after, limit: None };
+                    let query = crate::controller_protocol::ConductorReadQuery {
+                        after,
+                        limit: None,
+                        thread: thread.clone(),
+                    };
                     let result = crate::tui::task_app::detail::bounded_read(
                         crate::tui::task_app::detail::RELAYED_READ_LIMIT,
                         client.control_conductor(&task_id, &query),
@@ -439,6 +443,16 @@ impl TaskApp {
                     }
                 }
                 Outcome::new(move |app: &mut TaskApp| {
+                    // The tab moved to another chat while this one was read:
+                    // the read is of no use, the next one reads the chat shown.
+                    let moved = app
+                        .detail
+                        .views
+                        .get(&task_id)
+                        .is_some_and(|view| view.conductor.read_thread() != thread);
+                    if moved {
+                        return;
+                    }
                     for read in reads {
                         app.on_detail_read(&task_id, revision, read);
                     }

@@ -108,7 +108,11 @@ impl Session {
             OperatorCommand::RestartStep { note, failure_key } => {
                 self.restart_step(&execution_id, note, failure_key)
             }
-            OperatorCommand::ConductorChat { text } => self.conductor_chat(&execution_id, &text),
+            OperatorCommand::ConductorChat {
+                text,
+                thread_id,
+                new_thread,
+            } => self.conductor_chat(&execution_id, thread_id.as_deref(), new_thread, &text),
             OperatorCommand::ConfirmProposal { proposal_id } => {
                 self.confirm_proposal(&execution_id, &proposal_id)
             }

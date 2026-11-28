@@ -45,7 +45,7 @@
 use crossterm::event::KeyEvent;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::api::ClientError;
@@ -1293,7 +1293,7 @@ impl TaskApp {
                 // Work for a task without a slot resumes it, and the resume
                 // waits when the backend is full.
                 if let Some(sent) = conductor {
-                    self.conductor_command_sent(&task_id, sent, command.status);
+                    self.conductor_command_sent(&task_id, &sent, command.status);
                 }
                 let (severity, text) = match command.status {
                     OperatorCommandStatus::Queued => (Severity::Success, summary),
@@ -1318,6 +1318,9 @@ impl TaskApp {
                 let retryable = is_transport(&error);
                 if !retryable {
                     self.action_keys.remove(&signature);
+                    if let Some(sent) = &conductor {
+                        self.conductor_command_refused(&task_id, sent);
+                    }
                 }
                 self.note_transport(&error);
                 let (severity, text) = refusal_notice(&title, &verb, &error);
@@ -1368,8 +1371,12 @@ impl TaskApp {
 
     /// Tells the verdict of an operator command on the bar.
     pub(super) fn notify_resolved(&mut self, resolved: &CommandResolved) {
-        if resolved.command.as_ref().and_then(conductor_kind).is_some() {
-            self.conductor_command_settled(&resolved.task_id);
+        if let Some(command) = resolved
+            .command
+            .as_ref()
+            .filter(|command| conductor_kind(command).is_some())
+        {
+            self.conductor_command_settled(&resolved.task_id, command, resolved.status);
         }
         let (severity, text) = resolved_notice(resolved);
         self.notify(severity, text);
@@ -1398,10 +1405,10 @@ pub fn environment_refresh_notice(outcome: &EnvironmentRefreshResult) -> String 
 pub(super) const QUEUED_FOR_SLOT: &str = " — w kolejce, czeka na slot";
 
 /// What the *Dyrygent* tab sent through the shared path of operator commands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ConductorSent {
-    /// A message to the conductor.
-    Chat,
+    /// A message to the conductor; `starts` names the thread it starts.
+    Chat { starts: Option<String> },
     /// An undone decision.
     Undo,
 }
@@ -1410,7 +1417,13 @@ pub(super) enum ConductorSent {
 /// the tab sends.
 fn conductor_kind(command: &OperatorCommand) -> Option<ConductorSent> {
     match command {
-        OperatorCommand::ConductorChat { .. } => Some(ConductorSent::Chat),
+        OperatorCommand::ConductorChat {
+            thread_id,
+            new_thread,
+            ..
+        } => Some(ConductorSent::Chat {
+            starts: thread_id.clone().filter(|_| *new_thread),
+        }),
         OperatorCommand::UndoDecision { .. } => Some(ConductorSent::Undo),
         _ => None,
     }
@@ -1641,13 +1654,7 @@ pub fn render_quit_confirmation(frame: &mut Frame, area: Rect, styles: &Styles, 
             Span::raw("anuluj"),
         ]),
     ]);
-    let padded = Rect::new(
-        inner.x + 1,
-        inner.y,
-        inner.width.saturating_sub(2),
-        inner.height,
-    );
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), padded);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
 fn popup(area: Rect, width: u16, height: u16) -> Rect {
@@ -1662,13 +1669,9 @@ fn popup(area: Rect, width: u16, height: u16) -> Rect {
 }
 
 /// Clears `place`, draws a frame in `role` with `title` on it and returns
-/// what is inside.
+/// what is inside, one blank column in from either side of the frame.
 fn framed(frame: &mut Frame, place: Rect, role: Role, title: &str, styles: &Styles) -> Rect {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(Styles::FRAME)
-        .border_style(styles.of(role))
-        .title(format!(" {} ", one_line(title)));
+    let block = styles.popup(&one_line(title), role);
     let inner = block.inner(place);
     frame.render_widget(Clear, place);
     frame.render_widget(block, place);
@@ -1715,12 +1718,6 @@ pub fn render_panel(
         heading.push_str(title);
     }
     let inner = framed(frame, place, Role::Focus, &heading, styles);
-    let padded = Rect::new(
-        inner.x.saturating_add(1),
-        inner.y,
-        inner.width.saturating_sub(2),
-        inner.height,
-    );
     let message = match panel.content {
         PanelContent::Entries => None,
         PanelContent::Nothing => Some(NOTHING_TEXT),
@@ -1741,9 +1738,9 @@ pub fn render_panel(
                 Line::raw(""),
                 Line::from(keys),
             ];
-            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), padded);
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         }
-        None => stepped::render(frame, padded, &mut panel.form, styles, true),
+        None => stepped::render(frame, inner, &mut panel.form, styles, true),
     }
 }
 
@@ -1770,7 +1767,7 @@ fn render_list(
     styles: &Styles,
 ) -> Rect {
     let width = area.width.saturating_sub(4).min(100);
-    let height = chooser.preferred_height(width.saturating_sub(2)) + 2;
+    let height = chooser.preferred_height(width.saturating_sub(4)) + 2;
     let place = popup(area, width, height.min(area.height.saturating_sub(2)));
     let inner = framed(frame, place, Role::Focus, title, styles);
     // An overlay has the keys for as long as it is open.
@@ -1814,12 +1811,6 @@ fn render_confirmation(
         keys.push(Span::raw(format!("{label} ")));
     }
     lines.push(Line::from(keys));
-    let padded = Rect::new(
-        inner.x + 1,
-        inner.y,
-        inner.width.saturating_sub(2),
-        inner.height,
-    );
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), padded);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
     place
 }
