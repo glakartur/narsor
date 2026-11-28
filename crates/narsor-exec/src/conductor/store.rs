@@ -74,12 +74,10 @@ pub const THREADS_FILE: &str = "threads.json";
 /// The version of `threads.json` this binary writes and reads.
 pub const THREADS_VERSION: u32 = 1;
 
-/// The id of the main thread: every chat entry without a thread id belongs
-/// to it, so the history written before threads existed is its history.
-pub const MAIN_THREAD_ID: &str = "main";
-
-/// How many characters of its first message a thread title keeps.
-pub const THREAD_TITLE_CHARS: usize = 40;
+/// The main thread's id and the title rule are part of the wire contract:
+/// clients name the main thread and title a thread they start before the
+/// runner lists it.
+pub use narsor_protocol::controller::{thread_title, MAIN_THREAD_ID, THREAD_TITLE_CHARS};
 
 /// Everything the conductor keeps about one execution between invocations.
 ///
@@ -465,17 +463,6 @@ impl ChatThread {
     }
 }
 
-/// The title of a thread whose first message is `text`: its words on one
-/// line, cut to [`THREAD_TITLE_CHARS`] characters.
-pub fn thread_title(text: &str) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    line.chars()
-        .take(THREAD_TITLE_CHARS)
-        .collect::<String>()
-        .trim_end()
-        .to_string()
-}
-
 /// What `threads.json` holds.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ThreadsFile {
@@ -582,9 +569,23 @@ impl ConductorStore {
     /// worst an incomplete last line, which every read skips. That torn
     /// fragment is cut off before the next line goes out; appended to as it
     /// is, it would fuse with the new line into one that never parses.
+    ///
+    /// The first entry this binary writes also lists the main thread in
+    /// `threads.json`, dated from the chat's first entry, so later reads of
+    /// the threads neither scan the chat nor guess its date. A thread list
+    /// that cannot be read or written does not stop the entry: the main
+    /// thread is then derived on every read, as before.
     pub fn append_chat(&self, mut entry: ChatEntry) -> Result<ChatEntry> {
         let path = self.chat_file();
-        entry.sequence = self.last_chat_sequence()? + 1;
+        let chat = self.read_chat()?;
+        entry.sequence = chat.last().map_or(0, |last| last.sequence) + 1;
+        if let Err(error) = self.list_main_thread(chat.first().map_or(entry.at, |first| first.at)) {
+            tracing::warn!(
+                execution_id = %self.execution_id,
+                %error,
+                "conductor: could not list the main chat thread"
+            );
+        }
         drop_torn_tail(&path)?;
 
         let mut line =
@@ -661,19 +662,47 @@ impl ConductorStore {
     /// The chat threads: the main thread first, then the others in the
     /// order they were created.
     ///
-    /// The main thread always exists. Before anything wrote `threads.json`
-    /// it dates from the first chat entry, or from now when there is none.
-    /// A file of another version is an error, as for `state.json`.
+    /// The main thread always exists. Until the actor lists it in
+    /// `threads.json` ([`Self::append_chat`]) it is derived
+    /// ([`Self::unlisted_main_thread`]). This never writes, so a reader
+    /// cannot lose a thread the actor writes at the same time. A file of
+    /// another version is an error, as for `state.json`.
     pub fn load_threads(&self) -> Result<Vec<ChatThread>> {
         let mut threads = self.read_threads_file()?;
         if !threads.iter().any(ChatThread::is_main) {
-            let created_at = self
-                .read_chat()?
-                .first()
-                .map_or_else(Utc::now, |entry| entry.at);
-            threads.insert(0, ChatThread::new(MAIN_THREAD_ID, created_at));
+            let chat = self.read_chat()?;
+            threads.insert(0, self.unlisted_main_thread(chat.first()));
         }
         Ok(threads)
+    }
+
+    /// The main thread before `threads.json` lists it: dated from
+    /// `first_entry`, the chat's first entry, or, with no chat, from when
+    /// the execution's directory was created. Every read gives the same
+    /// date.
+    pub fn unlisted_main_thread(&self, first_entry: Option<&ChatEntry>) -> ChatThread {
+        let created_at = first_entry.map_or_else(
+            || {
+                self.dir
+                    .parent()
+                    .and_then(|execution_dir| fs::metadata(execution_dir).ok())
+                    .and_then(|metadata| metadata.created().ok())
+                    .map_or(DateTime::UNIX_EPOCH, DateTime::<Utc>::from)
+            },
+            |entry| entry.at,
+        );
+        ChatThread::new(MAIN_THREAD_ID, created_at)
+    }
+
+    /// Lists the main thread in `threads.json`, dated `created_at`, when the
+    /// file does not list it yet. Only for the actor's write path.
+    fn list_main_thread(&self, created_at: DateTime<Utc>) -> Result<()> {
+        let mut threads = self.read_threads_file()?;
+        if threads.iter().any(ChatThread::is_main) {
+            return Ok(());
+        }
+        threads.insert(0, ChatThread::new(MAIN_THREAD_ID, created_at));
+        self.write_threads(threads)
     }
 
     /// The thread `thread_id`, if it exists.
@@ -757,14 +786,6 @@ impl ConductorStore {
                 threads,
             },
         )
-    }
-
-    fn last_chat_sequence(&self) -> Result<u64> {
-        Ok(self
-            .read_chat()?
-            .last()
-            .map(|entry| entry.sequence)
-            .unwrap_or(0))
     }
 
     /// Writes the annotation of one gate, replacing an older one.

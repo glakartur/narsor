@@ -5,6 +5,7 @@
 //! The same shape as the execution events (see [`super::events`]); only
 //! the payload differs.
 
+use super::super::operator::check_thread_id;
 use super::events::not_running;
 use super::reader::ReaderReady;
 use super::relay::RelayGuard;
@@ -27,6 +28,8 @@ impl ProtocolService {
     /// control plane has the controller start (D63): until it is connected
     /// the answer is `reader_starting`, and the client asks again. Every
     /// other state is an ordinary answer saying why nothing can be read.
+    /// A thread named by an id no runner takes is refused (`400`), as a
+    /// message to it is.
     pub async fn conductor(
         &self,
         owner: &OwnerRef,
@@ -34,6 +37,9 @@ impl ProtocolService {
         query: ConductorReadQuery,
     ) -> ProtocolResult<ConductorReadResponse> {
         let record = self.owned_task(owner, task_id)?;
+        if let Some(thread) = &query.thread {
+            check_thread_id(thread)?;
+        }
         self.note_details_read(&record);
         let limit = query
             .limit

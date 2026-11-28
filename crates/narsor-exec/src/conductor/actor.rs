@@ -116,9 +116,10 @@ pub enum InvocationOutcome {
     Failed {
         /// Why.
         error: String,
-        /// Whether the harness refused to continue the chat thread's
-        /// session before this failure: the session is then forgotten, so
-        /// the thread's next message does not try it again.
+        /// Whether the harness said, before this failure, that it found no
+        /// conversation for the chat thread's session: the session is then
+        /// forgotten, so the thread's next message does not try it again.
+        /// A session that only failed to start for a passing reason stays.
         resume_failed: bool,
     },
     /// It was stopped before it answered.
@@ -831,8 +832,9 @@ impl ConductorActor {
 
     /// Keeps the session a chat answer of `thread_id` came from, for the
     /// thread's next message. An answer from no session — a harness that
-    /// cannot continue one — and a session the harness refused forget the
-    /// stored one, so no later message tries it again. A session that
+    /// cannot continue one — and a session the harness found no
+    /// conversation for forget the stored one, so no later message tries it
+    /// again; any other failure keeps it. A session that
     /// cannot be kept only costs that message its memory: it runs fresh,
     /// with the thread's history.
     fn keep_thread_session(

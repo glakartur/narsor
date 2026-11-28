@@ -302,6 +302,9 @@ impl Session {
     /// `thread_id` (the main thread when none is named), or in a new thread
     /// when `new_thread` is set; its answer follows in the same thread. A
     /// thread that does not exist is not created by a message to it.
+    /// Starting a thread whose id is taken is refused, unless that thread
+    /// has no entries: an earlier start that failed after it created the
+    /// thread (and perhaps titled it) but before it wrote the message.
     pub(super) fn conductor_chat(
         &self,
         execution_id: &str,
@@ -317,13 +320,19 @@ impl Session {
         let thread = if new_thread {
             let id = thread_id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_string);
             // A client picks the id of the thread it starts: one that is
-            // taken would merge this conversation into an older one.
+            // taken would merge this conversation into an older one. A
+            // thread with no entries is a start whose message was never
+            // written, which a retry with the same id finishes.
+            let store = actor.store();
             let taken = id == MAIN_THREAD_ID
-                || actor
-                    .store()
+                || (store
                     .thread(&id)
                     .map_err(|error| error.to_string())?
-                    .is_some();
+                    .is_some()
+                    && !store
+                        .read_chat_thread(&id, 0)
+                        .map_err(|error| error.to_string())?
+                        .is_empty());
             if taken {
                 return Err(format!("the conductor already has a chat thread '{id}'"));
             }

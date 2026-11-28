@@ -45,14 +45,17 @@
 //!
 //! A chat reply continues the harness session its thread was last answered
 //! in, on a harness that can (`RESUMABLE_HARNESSES`), and is shown only the
-//! thread's entries written after the conductor's last answer in it (a
-//! gate's decision, a proposal of a failure): the session holds the rest.
-//! Every other run starts fresh and is shown the thread's other entries
-//! instead. A resumed run the harness refused — it failed before it opened
-//! a session, or said it found no conversation — runs once more, fresh: the
-//! one run this invoker repeats by itself, since an operator who sent a
-//! message gets an answer rather than a lost session. Any other failure (a
-//! time limit, a usage limit, too many turns) is the answer, as a fresh run
+//! thread's entries the session may not hold (a gate's decision, a proposal
+//! of a failure): those after the operator message the last answer replied
+//! to, but the answers to it and to the messages before it. Every other run
+//! starts fresh and is shown the thread's other entries instead. A resumed
+//! run the harness refused — it failed before it opened a session, or said
+//! it found no conversation — runs once more, fresh: the one run this
+//! invoker repeats by itself, since an operator who sent a message gets an
+//! answer rather than a lost session. The thread forgets its session only
+//! when the harness said it found no conversation; a run that failed to
+//! start may have failed for a passing reason. Any other failure (a time
+//! limit, a usage limit, too many turns) is the answer, as a fresh run
 //! would most likely fail the same way.
 //!
 //! # The time limit
@@ -307,21 +310,21 @@ impl HarnessInvoker {
             .thread_session
             .clone()
             .filter(|_| RESUMABLE_HARNESSES.contains(&harness.as_str()));
-        let mut resume_failed = false;
+        let mut session_gone = false;
         if let Some(session) = resume {
             match self.run(invocation, &harness, Some(session)).await {
-                Err(RunFailure::SessionRefused(error)) => {
+                Err(RunFailure::SessionRefused { message, gone }) => {
                     tracing::info!(
                         execution_id = %invocation.execution_id,
-                        %error,
+                        error = %message,
                         "conductor: the chat thread's session did not continue; answering fresh"
                     );
-                    resume_failed = true;
+                    session_gone = gone;
                 }
                 ended => return outcome_of(ended, false),
             }
         }
-        outcome_of(self.run(invocation, &harness, None).await, resume_failed)
+        outcome_of(self.run(invocation, &harness, None).await, session_gone)
     }
 
     /// One harness run of the conductor, continuing the session `resume`
@@ -435,13 +438,12 @@ impl HarnessInvoker {
         };
         if let Some(failure) = &finished.run.failure {
             let message = format!("the conductor's harness '{harness}' failed: {failure}");
-            return Err(
-                if refused_session(finished.run.session_id.as_deref(), failure) {
-                    RunFailure::SessionRefused(message)
-                } else {
-                    RunFailure::Other(message)
-                },
-            );
+            let gone = failure.contains(NO_CONVERSATION);
+            return Err(if gone || finished.run.session_id.is_none() {
+                RunFailure::SessionRefused { message, gone }
+            } else {
+                RunFailure::Other(message)
+            });
         }
 
         let response = ConductorResponse::read(
@@ -534,10 +536,19 @@ impl HarnessInvoker {
 
 /// Why one run of the conductor gave no answer.
 enum RunFailure {
-    /// The harness failed the run before it opened a session, or said it
-    /// found no conversation to continue: for a resumed session, the reason
-    /// to answer fresh.
-    SessionRefused(String),
+    /// The harness failed the run before it opened a session (the CLI
+    /// stops before its first stream line), or said it found no
+    /// conversation to continue: for a resumed session, the reason to
+    /// answer fresh. A run that reported a session got as far as working in
+    /// it, so it failed for another reason (a usage limit, too many turns).
+    SessionRefused {
+        /// Why.
+        message: String,
+        /// Whether the harness said the session is gone, so it is no use
+        /// trying it again. A run that only failed to start may have failed
+        /// for a passing reason, and the session stays.
+        gone: bool,
+    },
     /// Anything else, which a fresh run would not change.
     Other(String),
 }
@@ -545,7 +556,7 @@ enum RunFailure {
 impl RunFailure {
     fn into_message(self) -> String {
         match self {
-            Self::SessionRefused(message) | Self::Other(message) => message,
+            Self::SessionRefused { message, .. } | Self::Other(message) => message,
         }
     }
 }
@@ -560,17 +571,9 @@ impl From<String> for RunFailure {
 /// have.
 const NO_CONVERSATION: &str = "No conversation found";
 
-/// Whether a run that failed with `failure` failed on the session it was
-/// to continue: it reported no session of its own (the CLI stops before
-/// its first stream line), or it said it found no conversation. A run that
-/// reported a session got as far as working in it, so it failed for
-/// another reason (a usage limit, too many turns).
-fn refused_session(session_id: Option<&str>, failure: &str) -> bool {
-    session_id.is_none() || failure.contains(NO_CONVERSATION)
-}
-
 /// The outcome of the run that `ended` the invocation; `resume_failed`
-/// says the harness refused the thread's session before it.
+/// says the harness found no conversation for the thread's session before
+/// it, so the session is to be forgotten.
 fn outcome_of(
     ended: Result<ConductorAnswer, RunFailure>,
     resume_failed: bool,
@@ -593,28 +596,51 @@ fn thread_without(chat: Vec<ChatEntry>, message: &ChatEntry) -> Vec<ChatEntry> {
         .collect()
 }
 
-/// The entries of `thread` written after the conductor's last answer to an
-/// operator message in it: what a gate, a failure or a decision wrote
-/// outside any chat session, and a turn that ended in an error, which the
-/// session may not hold. All of them when it has no answer yet.
-fn written_since_last_answer(mut thread: Vec<ChatEntry>) -> Vec<ChatEntry> {
+/// The entries of `thread` the session of the conductor's last answer may
+/// not hold: what a gate, a failure or a decision wrote outside any chat
+/// session, and a turn that ended in an error. All of them when it has no
+/// answer yet.
+///
+/// The cut is the operator message the last answer replied to, not the
+/// answer itself: what was written while the answer was being produced
+/// (an undo, a confirmed proposal) sits before the answer but came after
+/// the snapshot the session saw. The conductor's answers to that message
+/// and to the messages before it are left out, as the session holds them.
+fn written_since_last_answer(thread: Vec<ChatEntry>) -> Vec<ChatEntry> {
     let operator_messages: HashSet<&str> = thread
         .iter()
         .filter(|entry| entry.author == ChatAuthor::Operator)
         .map(|entry| entry.id.as_str())
         .collect();
-    let answered = thread.iter().rposition(|entry| {
-        entry.author == ChatAuthor::Conductor
-            && entry.kind != ChatEntryKind::Error
-            && entry
+    let answered = thread
+        .iter()
+        .rev()
+        .filter(|entry| entry.author == ChatAuthor::Conductor && entry.kind != ChatEntryKind::Error)
+        .find_map(|entry| {
+            entry
                 .in_reply_to
                 .as_deref()
-                .is_some_and(|id| operator_messages.contains(id))
-    });
-    match answered {
-        Some(last) => thread.split_off(last + 1),
-        None => thread,
-    }
+                .filter(|id| operator_messages.contains(id))
+        });
+    let Some(cut) = answered.and_then(|id| thread.iter().position(|entry| entry.id == id)) else {
+        return thread;
+    };
+    let seen: HashSet<String> = thread[..=cut]
+        .iter()
+        .filter(|entry| entry.author == ChatAuthor::Operator)
+        .map(|entry| entry.id.clone())
+        .collect();
+    thread
+        .into_iter()
+        .skip(cut + 1)
+        .filter(|entry| {
+            entry.author != ChatAuthor::Conductor
+                || !entry
+                    .in_reply_to
+                    .as_deref()
+                    .is_some_and(|id| seen.contains(id))
+        })
+        .collect()
 }
 
 impl ConductorInvoker for HarnessInvoker {

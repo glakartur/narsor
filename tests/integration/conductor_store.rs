@@ -400,33 +400,79 @@ async fn a_state_file_of_another_version_is_refused() {
 // Chat threads
 // ---------------------------------------------------------------------------
 
+/// A chat as the binary before threads wrote it: no line names a thread.
+const PRE_THREAD_CHAT: &str = concat!(
+    r#"{"id":"m1","sequence":1,"at":"2026-01-02T03:04:05Z","author":"operator","kind":"message","text":"is the build green?","in_reply_to":null,"payload":null}"#,
+    "\n",
+    r#"{"id":"a1","sequence":2,"at":"2026-01-02T03:04:20.250Z","author":"conductor","kind":"message","text":"It is.","in_reply_to":"m1","payload":null}"#,
+    "\n",
+    r#"{"id":"d1","sequence":3,"at":"2026-01-02T03:05:00Z","author":"conductor","kind":"decision","text":"Chose the output 'done'","in_reply_to":null,"payload":{"kind":"choose_output","decision_id":"decision-1"}}"#,
+    "\n",
+);
+
+/// The chat an older binary wrote is the main thread, in order, dated from
+/// its first entry. Reading writes nothing; the next entry written lists
+/// the main thread with that date, so later reads need not derive it.
 #[tokio::test]
 async fn chat_written_before_threads_existed_is_the_main_thread_in_order() {
     let fixture = Fixture::new();
     let store = fixture.store();
-    let old: Vec<ChatEntry> = (1..=12)
-        .map(|n| {
-            store
-                .append_chat(operator_message(&format!("message {n}")))
-                .expect("append")
-        })
-        .collect();
-    assert!(!store.dir().join("threads.json").exists());
-
-    let threads = store.load_threads().expect("load the threads");
-    assert_eq!(
-        threads
-            .iter()
-            .map(|thread| thread.id.as_str())
-            .collect::<Vec<_>>(),
-        vec![MAIN_THREAD_ID]
-    );
-    assert_eq!(
+    std::fs::create_dir_all(store.dir()).expect("create the directory");
+    std::fs::write(store.dir().join("chat.jsonl"), PRE_THREAD_CHAT).expect("write the old chat");
+    let first_at: chrono::DateTime<Utc> = "2026-01-02T03:04:05Z".parse().expect("a date");
+    let main_threads = |store: &ConductorStore| -> Vec<(String, chrono::DateTime<Utc>)> {
+        store
+            .load_threads()
+            .expect("load the threads")
+            .into_iter()
+            .map(|thread| (thread.id, thread.created_at))
+            .collect()
+    };
+    let ids = |store: &ConductorStore| -> Vec<String> {
         store
             .read_chat_thread(MAIN_THREAD_ID, 0)
-            .expect("read the main thread"),
-        old
+            .expect("read the main thread")
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect()
+    };
+
+    assert_eq!(
+        main_threads(&store),
+        vec![(MAIN_THREAD_ID.to_string(), first_at)]
     );
+    assert_eq!(ids(&store), vec!["m1", "a1", "d1"]);
+    assert!(
+        !store.dir().join("threads.json").exists(),
+        "a read writes nothing"
+    );
+
+    let next = store
+        .append_chat(operator_message("and now?"))
+        .expect("append");
+
+    let reopened = ConductorStore::new(fixture.harness.store().paths(), &fixture.execution_id);
+    assert_eq!(next.sequence, 4);
+    assert!(store.dir().join("threads.json").exists());
+    assert_eq!(
+        main_threads(&reopened),
+        vec![(MAIN_THREAD_ID.to_string(), first_at)]
+    );
+    assert_eq!(ids(&reopened), vec!["m1", "a1", "d1", next.id.as_str()]);
+}
+
+/// With no chat yet, the main thread has a date all the same: the same one
+/// on every read.
+#[tokio::test]
+async fn the_main_thread_of_an_empty_chat_keeps_its_date() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let created_at = || store.load_threads().expect("load the threads")[0].created_at;
+
+    let first = created_at();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+
+    assert_eq!(created_at(), first);
 }
 
 #[tokio::test]

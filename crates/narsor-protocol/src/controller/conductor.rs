@@ -186,6 +186,24 @@ pub struct ConductorView {
     pub threads: Vec<ChatThreadView>,
 }
 
+/// The id of the main thread: every chat entry without a thread id belongs
+/// to it, so the history written before threads existed is its history.
+pub const MAIN_THREAD_ID: &str = "main";
+
+/// How many characters of its first message a thread title keeps.
+pub const THREAD_TITLE_CHARS: usize = 40;
+
+/// The title of a thread whose first message is `text`: its words on one
+/// line, cut to [`THREAD_TITLE_CHARS`] characters.
+pub fn thread_title(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.chars()
+        .take(THREAD_TITLE_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
 /// One chat thread of the conductor, as a client lists it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChatThreadView {

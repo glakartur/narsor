@@ -3143,6 +3143,28 @@ fn retrying_a_command_key_is_safe_whether_the_command_was_kept_or_forgotten() {
         .unwrap();
     assert!(again.replayed);
     assert_eq!(again.command.command_id, "command-25");
+    // Kept, but the key now names another thread: not the same request.
+    let elsewhere = fx
+        .control
+        .queue_operator_command(
+            &task("task-1"),
+            operator_request(
+                narsor_engine::orchestration::OperatorCommand::ConductorChat {
+                    text: "hello".into(),
+                    thread_id: Some("t-b".into()),
+                    new_thread: true,
+                },
+                "chat-25",
+            ),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            elsewhere,
+            OrchestrationError::OperatorCommandKeyReused { .. }
+        ),
+        "{elsewhere:?}"
+    );
     // Forgotten: refused, not carried out a second time.
     let error = queue_chat(&fx, "chat-1", "hello").unwrap_err();
     assert!(

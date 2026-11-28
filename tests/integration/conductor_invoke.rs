@@ -19,9 +19,9 @@ use engine_support::{fixtures, workflow, Harness};
 use narsor_engine::conductor::snapshot::{render, AttemptConversation, SnapshotInput};
 use narsor_engine::conductor::{
     prompt::{conductor_prompt, conductor_prompt_for},
-    Autopilot, ChatAuthor, ChatEntry, ChatEntryKind, ConductorAccess, ConductorRegistry,
-    ConductorResponse, ConductorStore, Decision, DecisionKind, HarnessInvoker, Invocation,
-    InvocationOutcome, LiveHarness, QueuedRequest, ResponseError, MAIN_THREAD_ID,
+    Autopilot, ChatAuthor, ChatEntry, ChatEntryKind, ConductorAccess, ConductorActor,
+    ConductorRegistry, ConductorResponse, ConductorStore, Decision, DecisionKind, HarnessInvoker,
+    Invocation, InvocationOutcome, LiveHarness, QueuedRequest, ResponseError, MAIN_THREAD_ID,
 };
 use narsor_engine::domain::{
     ArtifactReference, ChoiceDefinition, ConductorOutcome, ConductorPurpose, ConductorTrigger,
@@ -1086,7 +1086,7 @@ async fn the_next_message_of_a_thread_resumes_the_session_of_its_last_answer() {
     let second = actor
         .post_chat(MAIN_THREAD_ID, "and after it?")
         .expect("post");
-    let second_reply = reply_to(&fixture, &second).await;
+    let second_reply = finished_turn(&fixture, &actor, &second).await;
 
     assert_eq!(resumed_session(&fixture.claude.args(1)), None);
     assert_eq!(resumed_session(&fixture.claude.args(2)), Some("session-1"));
@@ -1110,86 +1110,197 @@ async fn the_next_message_of_a_thread_resumes_the_session_of_its_last_answer() {
     );
 }
 
-/// A resumed run that the harness ran to no answer is not run again: only
-/// a harness that refused the session earns the fresh run.
-#[tokio::test]
-async fn a_resumed_run_that_times_out_is_not_run_again() {
-    let fixture = Fixture::new();
-    fixture
-        .claude
-        .answers(&claude_reply_in_session("Too late.", "session-1"))
-        .sleeps(5);
-    let registry = ConductorRegistry::new(
-        Arc::clone(&fixture.engine),
-        Arc::new(
-            fixture
-                .invoker("claude-code")
-                .with_timeout(Duration::from_millis(300)),
-        ),
-    );
-    let actor = registry.actor(&fixture.execution_id).expect("the actor");
-    fixture
-        .conductor_store()
-        .set_thread_session(MAIN_THREAD_ID, Some("session-1"))
-        .expect("save the session");
-
-    let message = actor
-        .post_chat(MAIN_THREAD_ID, "still there?")
-        .expect("post");
-    let reply = reply_to(&fixture, &message).await;
-
-    assert_eq!(reply.kind, ChatEntryKind::Error);
-    assert!(reply.text.contains("still running"), "{}", reply.text);
-    assert_eq!(fixture.claude.calls(), 1);
-    assert_eq!(resumed_session(&fixture.claude.args(1)), Some("session-1"));
+/// Waits for the entry that answers `message`, and for the actor to finish
+/// the turn: it writes the answer and keeps the thread's session under one
+/// lock, which `state` waits for.
+async fn finished_turn(
+    fixture: &Fixture,
+    actor: &ConductorActor,
+    message: &ChatEntry,
+) -> ChatEntry {
+    let reply = reply_to(fixture, message).await;
+    actor.state();
+    reply
 }
 
-/// The harness refuses the session and the fresh run fails too: the
-/// operator gets one error, and the next message does not try the refused
-/// session again.
+/// A resumed run that the harness ran to no answer — past its time limit,
+/// or inside its session on too many turns — is not run again: only a
+/// harness that refused the session earns the fresh run. The thread keeps
+/// its session.
 #[tokio::test]
-async fn a_refused_session_is_forgotten_even_when_the_fresh_run_fails() {
+async fn a_resumed_run_that_fails_in_its_session_is_not_run_again() {
+    let max_turns = format!(
+        "{}\n",
+        json!({
+            "type": "result",
+            "subtype": "error_max_turns",
+            "is_error": true,
+            "session_id": "session-1",
+            "result": "",
+        })
+    );
+    let cases = [
+        (
+            claude_reply_in_session("Too late.", "session-1"),
+            Some(5),
+            Duration::from_millis(300),
+            "still running",
+        ),
+        (max_turns, None, Duration::from_secs(60), "error_max_turns"),
+    ];
+    for (stdout, sleep, timeout, error) in cases {
+        let fixture = Fixture::new();
+        fixture.claude.answers(&stdout);
+        if let Some(seconds) = sleep {
+            fixture.claude.sleeps(seconds);
+        }
+        let registry = ConductorRegistry::new(
+            Arc::clone(&fixture.engine),
+            Arc::new(fixture.invoker("claude-code").with_timeout(timeout)),
+        );
+        let actor = registry.actor(&fixture.execution_id).expect("the actor");
+        fixture
+            .conductor_store()
+            .set_thread_session(MAIN_THREAD_ID, Some("session-1"))
+            .expect("save the session");
+
+        let message = actor.post_chat(MAIN_THREAD_ID, "go on").expect("post");
+        let reply = finished_turn(&fixture, &actor, &message).await;
+
+        assert_eq!(reply.kind, ChatEntryKind::Error, "{error}");
+        assert!(reply.text.contains(error), "{}", reply.text);
+        assert_eq!(fixture.claude.calls(), 1, "{error}");
+        assert_eq!(
+            resumed_session(&fixture.claude.args(1)),
+            Some("session-1"),
+            "{error}"
+        );
+        assert_eq!(
+            session_of(&fixture, MAIN_THREAD_ID).as_deref(),
+            Some("session-1"),
+            "{error}"
+        );
+    }
+}
+
+/// A resumed run the harness refused is answered by a fresh run. The
+/// thread forgets its session when the harness said it has no such
+/// conversation, and the fresh run's session replaces it when there is
+/// one; a run that only failed to start, followed by a fresh run that
+/// failed too, keeps the session for the next message.
+#[tokio::test]
+async fn a_refused_session_is_forgotten_only_when_the_harness_says_it_is_gone() {
+    const GONE: &str = "No conversation found with session ID: stored";
+    const NOT_STARTED: &str = "connection reset by peer";
+    let cases = [
+        // (the resumed run's failure, the fresh run answers, the session after)
+        (GONE, false, None),
+        (GONE, true, Some("session-new")),
+        (NOT_STARTED, false, Some("stored")),
+        (NOT_STARTED, true, Some("session-new")),
+    ];
+    for (refusal, fresh_answers, session_after) in cases {
+        let case = format!("{refusal} / the fresh run answers: {fresh_answers}");
+        let fixture = Fixture::new();
+        fixture.claude.fails_on_call(1, 1, refusal);
+        if fresh_answers {
+            fixture
+                .claude
+                .answers_on_call(2, &claude_reply_in_session("Fresh answer.", "session-new"));
+        } else {
+            fixture.claude.fails_on_call(2, 1, "authentication failed");
+        }
+        let registry = ConductorRegistry::new(
+            Arc::clone(&fixture.engine),
+            Arc::new(fixture.invoker("claude-code")),
+        );
+        let actor = registry.actor(&fixture.execution_id).expect("the actor");
+        fixture
+            .conductor_store()
+            .set_thread_session(MAIN_THREAD_ID, Some("stored"))
+            .expect("save the session");
+
+        let message = actor
+            .post_chat(MAIN_THREAD_ID, "still there?")
+            .expect("post");
+        let reply = finished_turn(&fixture, &actor, &message).await;
+
+        let expected_kind = if fresh_answers {
+            ChatEntryKind::Message
+        } else {
+            ChatEntryKind::Error
+        };
+        assert_eq!(reply.kind, expected_kind, "{case}");
+        assert_eq!(fixture.claude.calls(), 2, "{case}");
+        assert_eq!(
+            resumed_session(&fixture.claude.args(1)),
+            Some("stored"),
+            "{case}"
+        );
+        assert_eq!(resumed_session(&fixture.claude.args(2)), None, "{case}");
+        assert_eq!(
+            session_of(&fixture, MAIN_THREAD_ID).as_deref(),
+            session_after,
+            "{case}"
+        );
+    }
+}
+
+/// What was written in the thread while the last answer was being produced
+/// sits before that answer in the chat, yet the session never saw it: the
+/// next resumed run is shown it, and still not what the session holds.
+#[tokio::test]
+async fn entries_written_while_the_last_answer_was_produced_reach_the_resumed_run() {
     let fixture = Fixture::new();
     fixture
         .claude
-        .fails_on_call(1, 1, "No conversation found with session ID: gone")
-        .fails_on_call(2, 1, "authentication failed")
-        .answers_on_call(3, &claude_reply_in_session("Back.", "session-new"));
+        .answers(&claude_reply_in_session("Second answer.", "session-2"));
+    let store = fixture.conductor_store();
+    let first = store
+        .append_chat(ChatEntry::new(
+            ChatAuthor::Operator,
+            ChatEntryKind::Message,
+            "what runs now?",
+        ))
+        .expect("append the message");
+    store
+        .append_chat(ChatEntry::new(
+            ChatAuthor::Conductor,
+            ChatEntryKind::Decision,
+            "Undid the choice of the output 'done'",
+        ))
+        .expect("append the undo");
+    store
+        .append_chat(
+            ChatEntry::new(
+                ChatAuthor::Conductor,
+                ChatEntryKind::Message,
+                "First answer.",
+            )
+            .replying_to(&first.id),
+        )
+        .expect("append the answer");
+    store
+        .set_thread_session(MAIN_THREAD_ID, Some("session-1"))
+        .expect("save the session");
     let registry = ConductorRegistry::new(
         Arc::clone(&fixture.engine),
         Arc::new(fixture.invoker("claude-code")),
     );
     let actor = registry.actor(&fixture.execution_id).expect("the actor");
-    let store = fixture.conductor_store();
-    store
-        .set_thread_session(MAIN_THREAD_ID, Some("gone"))
-        .expect("save the session");
 
-    let first = actor
-        .post_chat(MAIN_THREAD_ID, "still there?")
+    let second = actor
+        .post_chat(MAIN_THREAD_ID, "and after it?")
         .expect("post");
-    let failure = reply_to(&fixture, &first).await;
-    let second = actor.post_chat(MAIN_THREAD_ID, "and now?").expect("post");
-    let answer = reply_to(&fixture, &second).await;
+    reply_to(&fixture, &second).await;
 
-    assert_eq!(failure.kind, ChatEntryKind::Error);
+    assert_eq!(resumed_session(&fixture.claude.args(1)), Some("session-1"));
+    let chat = last_context_chat(&fixture);
+    assert!(chat.contains("Undid the choice"), "{chat}");
     assert!(
-        failure.text.contains("authentication failed"),
-        "{}",
-        failure.text
+        !chat.contains("what runs now?") && !chat.contains("First answer."),
+        "{chat}"
     );
-    let errors = store
-        .read_chat()
-        .expect("read the chat")
-        .into_iter()
-        .filter(|entry| entry.kind == ChatEntryKind::Error)
-        .count();
-    assert_eq!(errors, 1);
-    assert_eq!(fixture.claude.calls(), 3);
-    assert_eq!(resumed_session(&fixture.claude.args(1)), Some("gone"));
-    assert_eq!(resumed_session(&fixture.claude.args(2)), None);
-    assert_eq!(resumed_session(&fixture.claude.args(3)), None);
-    assert_eq!(answer.text, "Back.");
 }
 
 #[tokio::test]
@@ -1232,7 +1343,7 @@ async fn a_rejected_session_is_answered_by_a_fresh_run_that_sees_the_thread() {
         .expect("save the session");
 
     let message = actor.post_chat(&thread.id, "still there?").expect("post");
-    let reply = reply_to(&fixture, &message).await;
+    let reply = finished_turn(&fixture, &actor, &message).await;
 
     assert_eq!(reply.kind, ChatEntryKind::Message);
     assert_eq!(reply.text, "Fresh answer.");
@@ -1392,40 +1503,6 @@ async fn a_message_sent_before_the_last_answer_is_shown_that_answer() {
     assert!(first_reply.sequence > second.sequence);
     let chat = last_context_chat(&fixture);
     assert!(chat.contains("The first answer."), "{chat}");
-}
-
-/// A resumed run that failed inside its session — here on too many turns —
-/// is not run again fresh: the failure is the answer.
-#[tokio::test]
-async fn a_resumed_run_that_fails_in_its_session_is_not_run_again() {
-    let fixture = Fixture::new();
-    fixture.claude.answers(&format!(
-        "{}\n",
-        json!({
-            "type": "result",
-            "subtype": "error_max_turns",
-            "is_error": true,
-            "session_id": "session-1",
-            "result": "",
-        })
-    ));
-    let registry = ConductorRegistry::new(
-        Arc::clone(&fixture.engine),
-        Arc::new(fixture.invoker("claude-code")),
-    );
-    let actor = registry.actor(&fixture.execution_id).expect("the actor");
-    fixture
-        .conductor_store()
-        .set_thread_session(MAIN_THREAD_ID, Some("session-1"))
-        .expect("save the session");
-
-    let message = actor.post_chat(MAIN_THREAD_ID, "go on").expect("post");
-    let reply = reply_to(&fixture, &message).await;
-
-    assert_eq!(reply.kind, ChatEntryKind::Error);
-    assert!(reply.text.contains("error_max_turns"), "{}", reply.text);
-    assert_eq!(fixture.claude.calls(), 1);
-    assert_eq!(resumed_session(&fixture.claude.args(1)), Some("session-1"));
 }
 
 // ---------------------------------------------------------------------------

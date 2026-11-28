@@ -261,8 +261,7 @@ fn listed_threads(store: &ConductorStore, chat: &[ChatEntry]) -> Vec<ChatThread>
             %error,
             "conductor: could not read the chat threads; listing only the main thread"
         );
-        let created_at = chat.first().map_or_else(Utc::now, |entry| entry.at);
-        vec![ChatThread::new(MAIN_THREAD_ID, created_at)]
+        vec![store.unlisted_main_thread(chat.first())]
     })
 }
 

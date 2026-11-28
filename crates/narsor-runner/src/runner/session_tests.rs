@@ -2514,7 +2514,8 @@ async fn a_chat_answer_and_its_proposal_are_read_back_and_a_rejection_settles_it
 /// goes to it with its answer and is its title, and each thread reads back
 /// only its own entries. The threads are listed main first, then the one
 /// written in last first. A thread that does not exist cannot be written
-/// to.
+/// to, and a taken id cannot start a thread unless its thread is still
+/// empty.
 #[tokio::test]
 async fn chat_threads_keep_their_messages_and_answers_apart() {
     let root = TempRoot::new();
@@ -2644,6 +2645,30 @@ async fn chat_threads_keep_their_messages_and_answers_apart() {
         !["main", "side", "older", ""].contains(&new_id.as_str()),
         "{listed:?}"
     );
+    {
+        let fixture = &fixture;
+        wait_for("the answer in the runner's own thread", || {
+            texts(&fixture.conductor_view_of(Some(new_id))).len() == 2
+        })
+        .await;
+    }
+
+    // A start that created its thread but never wrote the message leaves
+    // the thread empty: starting it again with the same id finishes it.
+    store
+        .create_thread_with_id("unfinished")
+        .expect("an empty thread");
+    fixture
+        .applied("chat-8", chat("try again", Some("unfinished"), true))
+        .await;
+    {
+        let fixture = &fixture;
+        wait_for("the answer in the finished thread", || {
+            texts(&fixture.conductor_view_of(Some("unfinished"))).len() == 2
+        })
+        .await;
+    }
+    assert!(threads(&fixture).contains(&("unfinished".to_string(), "try again".to_string())));
 }
 
 /// A thread list the runner cannot read costs only the side threads: the

@@ -1,7 +1,6 @@
 //! Operator commands (interrupt, transition, restart, conductor chat) for a
 //! running task.
 
-use crate::conductor::MAIN_THREAD_ID;
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::tasks::step_kind;
 use crate::controller_protocol::service::ProtocolService;
@@ -12,6 +11,7 @@ use crate::orchestration::{
     CommandActor, CommandRequest, OperatorCommand, OperatorCommandRequest, OwnerRef, RunnerState,
     TaskRecord, RETIRED_CONDUCTOR_HARNESS,
 };
+use narsor_protocol::controller::MAIN_THREAD_ID;
 
 impl ProtocolService {
     /// Queues an operator command (interrupt, transition, restart) for the
@@ -253,6 +253,18 @@ fn is_thread_id(thread_id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
+/// Refuses a chat thread id a client names, to write to or to read, when
+/// the runner would not take it.
+pub(crate) fn check_thread_id(thread_id: &str) -> ProtocolResult<()> {
+    if is_thread_id(thread_id) {
+        return Ok(());
+    }
+    Err(ProtocolError::bad_request(
+        "invalid_thread_id",
+        format!("a chat thread id is 1 to {MAX_THREAD_ID_CHARS} letters, digits, '-' or '_'"),
+    ))
+}
+
 /// What can be said about a conductor command without the runner: that it
 /// names what it needs.
 pub(crate) fn check_conductor_command(command: &OperatorCommand) -> ProtocolResult<()> {
@@ -270,10 +282,7 @@ pub(crate) fn check_conductor_command(command: &OperatorCommand) -> ProtocolResu
         OperatorCommand::ConductorChat {
             thread_id: Some(thread_id),
             ..
-        } if !is_thread_id(thread_id) => Err(ProtocolError::bad_request(
-            "invalid_thread_id",
-            format!("a chat thread id is 1 to {MAX_THREAD_ID_CHARS} letters, digits, '-' or '_'"),
-        )),
+        } if !is_thread_id(thread_id) => check_thread_id(thread_id),
         OperatorCommand::ConductorChat {
             thread_id: Some(thread_id),
             new_thread: true,
