@@ -65,7 +65,7 @@ pub(super) enum DetailJob {
 /// What a view that opens reads for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OpeningKind {
-    /// `n`: the catalogue and the repositories.
+    /// `N`: the catalogue and the repositories.
     NewTask,
     /// `H`: the archived tasks and the old executions.
     History,
@@ -73,7 +73,7 @@ pub enum OpeningKind {
     Repositories,
     /// `C`: the default harness.
     Harness,
-    /// `O`: the queues (read only).
+    /// `A`: the queues (read only).
     Queues,
 }
 

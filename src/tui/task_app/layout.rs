@@ -531,7 +531,7 @@ pub fn render_bar(
 
 /// What the bar says while the mouse is not reported, before what else is on
 /// its right: the operator switched it off and `M` gives it back.
-const MOUSE_OFF_MARK: &str = "mysz wył. [M] ";
+const MOUSE_OFF_MARK: &str = "mouse off [M] ";
 
 /// The right of the bar in at most `room` columns: the notification, cut
 /// with `…` when longer (a held one, which may end in a path, from the

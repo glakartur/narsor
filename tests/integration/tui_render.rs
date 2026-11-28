@@ -737,6 +737,30 @@ mod shortcut_bar_and_help {
     }
 
     #[test]
+    fn help_hides_a_section_that_has_no_keys_in_the_stack() {
+        let entries = keymap::help_entries(Context::HistoryDetails);
+        assert!(
+            entries
+                .iter()
+                .all(|entry| keymap::section_of(entry.action) != keymap::Section::Task),
+            "the premise: the history details have no Task keys"
+        );
+        let buffer = draw(100, 40, |frame| {
+            keymap::render_help_entries(frame, frame.area(), entries, &Styles::new(false))
+        });
+        let shown = screen(&buffer);
+        for title in ["View", "Other"] {
+            assert!(shown.contains(title), "{title}:\n{shown}");
+        }
+        assert!(
+            !rows(&buffer)
+                .iter()
+                .any(|row| row.trim_matches(|c: char| c == '│' || c.is_whitespace()) == "Task"),
+            "an empty Task section is shown:\n{shown}"
+        );
+    }
+
+    #[test]
     fn a_bar_too_narrow_for_the_hint_shows_nothing_of_it() {
         let narrow = keymap::hint_line(Context::List, &Styles::new(true), 4);
         assert_eq!(line_text(&narrow), "");
@@ -1508,8 +1532,39 @@ mod task_app_render {
         let buffer = render(120, 40, &mut app, &Styles::new(false));
         let screen = screen(&buffer);
         assert!(screen.contains("Help"));
-        for section in ["View", "Task", "Task management", "Other"] {
-            assert!(screen.contains(section), "{section}:\n{screen}");
+        let rows = rows(&buffer);
+        let inside = |row: &str| {
+            row.trim_matches(|c: char| c == '│' || c.is_whitespace())
+                .to_string()
+        };
+        let title_row = |title: &str| {
+            rows.iter()
+                .position(|row| inside(row) == title)
+                .unwrap_or_else(|| panic!("no `{title}` title:\n{screen}"))
+        };
+        let (view, task, management, other) = (
+            title_row("View"),
+            title_row("Task"),
+            title_row("Task management"),
+            title_row("Other"),
+        );
+        assert!(
+            view < task && task < management && management < other,
+            "sections out of order:\n{screen}"
+        );
+        for (key, description) in [
+            ("+", "move the queued task one place up"),
+            ("-", "move the queued task one place down"),
+        ] {
+            let row = rows
+                .iter()
+                .position(|row| row.contains(description))
+                .unwrap_or_else(|| panic!("no `{key}` row:\n{screen}"));
+            assert!(inside(&rows[row]).starts_with(key), "{}", rows[row]);
+            assert!(
+                management < row && row < other,
+                "`{key}` is not under Task management:\n{screen}"
+            );
         }
         assert!(screen.contains("select the next task that waits for you"));
         press(&mut app, KeyCode::Char('x'));

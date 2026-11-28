@@ -448,7 +448,7 @@ moves or drags).
 - **Selecting text.** While the TUI has the mouse, most terminals still
   select text with `Shift`+drag (`Option`+drag or `Fn`+drag on macOS). `M`
   switches the mouse off, so a plain drag selects text, and `M` again switches
-  it back on. While the mouse is off the bar shows `mysz wył. [M]`, and the
+  it back on. While the mouse is off the bar shows `mouse off [M]`, and the
   help says which state is on. `M` is text while you type in a field, so it
   does not switch the mouse there. The mouse is on every time the TUI starts.
 - **tmux.** Inside `tmux` the mouse reaches the TUI only with

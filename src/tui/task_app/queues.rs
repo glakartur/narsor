@@ -56,7 +56,7 @@ impl TaskApp {
         }
     }
 
-    /// The read `O` started is back: opens the view over it.
+    /// The read `A` started is back: opens the view over it.
     pub(super) fn on_queues_read(
         &mut self,
         listing: Result<ObserverQueueListResponse, ClientError>,

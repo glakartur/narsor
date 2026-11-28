@@ -81,7 +81,7 @@
 //!   ([`detail::TaskDetail::draft_text`]), and while typing
 //!   [`TaskApp::key_context`] is [`Context::Form`].
 //! * **The new-task form, the history and the repositories (U13)** are in:
-//!   [`new_task`], [`history`], [`repositories`]. `n`, `H` and `R` ask for a
+//!   [`new_task`], [`history`], [`repositories`]. `N`, `H` and `R` ask for a
 //!   read ([`Request::OpenNewTask`], [`Request::OpenHistory`],
 //!   [`Request::OpenRepositories`]) and what they open is the application's
 //!   [`View`]: while one is open it takes the keys ([`TaskApp::key_context`]),
@@ -367,7 +367,7 @@ pub(super) struct DetailView<'a> {
 }
 
 /// What the details area shows, apart from the selected task: the screens
-/// `n`, `H` and `R` open. Each takes the keys while it is open and `Esc` gives
+/// `N`, `H` and `R` open. Each takes the keys while it is open and `Esc` gives
 /// the list of tasks back as it was.
 #[derive(Debug)]
 pub enum View {
@@ -408,7 +408,7 @@ pub enum ViewKind {
 pub enum Request {
     /// Nothing.
     None,
-    /// `n`: read the catalogue and open the new-task form.
+    /// `N`: read the catalogue and open the new-task form.
     OpenNewTask,
     /// `H`: read the archived tasks and old executions and open the history.
     OpenHistory,
@@ -1114,9 +1114,9 @@ impl TaskApp {
     fn toggle_mouse(&mut self) {
         self.mouse_captured = !self.mouse_captured;
         let text = if self.mouse_captured {
-            "mysz włączona: kółko i kliknięcie działają (M wyłącza)"
+            "mouse on: wheel and click work (M turns it off)"
         } else {
-            "mysz wyłączona: przeciąganie zaznacza tekst (M włącza)"
+            "mouse off: dragging selects text (M turns it on)"
         };
         self.notify(Severity::Success, text);
     }
