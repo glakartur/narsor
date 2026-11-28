@@ -2,7 +2,7 @@
 
 This is the flow of [`compound-engineering-change.yaml`](compound-engineering-change.yaml).
 Rounded boxes are agent steps, the hexagon is the `profile` step, the
-parallelogram is the script step and the diamonds are human gates. A dashed
+parallelograms are script steps and the diamonds are human gates. A dashed
 line is a loop back to an earlier step.
 
 ```mermaid
@@ -14,7 +14,9 @@ flowchart TD
     plan_questions{plan_questions<br/>answer on the PR}
     profile{{profile<br/>model and effort<br/>of the later steps}}
     work(work<br/>ce-work)
+    sync_base[/sync_base<br/>script: merge the base branch/]
     code_review(code_review<br/>ce-code-review<br/>updates the PR)
+    ci_check[/ci_check<br/>script: wait for CI/]
     review_code{review_code<br/>approve the whole code}
     compound(compound<br/>ce-compound<br/>updates the PR)
     finalize(finalize<br/>takes the PR out of Draft)
@@ -30,9 +32,13 @@ flowchart TD
     plan_questions -. answered .-> plan
     plan -- ready --> profile
     profile --> work
-    work --> code_review
+    work --> sync_base
+    sync_base -- synced --> code_review
+    sync_base -. conflict .-> work
     code_review -. findings .-> work
-    code_review -- published --> review_code
+    code_review -- published --> ci_check
+    ci_check -- passed, no_ci, timeout --> review_code
+    ci_check -. failed .-> work
     review_code -. feedback .-> work
     review_code -- approve --> compound
     compound --> finalize
@@ -52,8 +58,28 @@ flowchart TD
 | `brainstorm` | Opens it as a Draft with the requirements document. Asks its questions in open threads. |
 | `plan` | Pushes the plan and updates the description. Asks its questions in open threads. |
 | `code_review` | Pushes the reviewed code and updates the description. Asks the questions of the review in open threads. |
+| `ci_check` | Waits for the CI of the pushed commit. It changes nothing on the pull request. |
 | `compound` | Pushes the learning and updates the description. |
 | `finalize` | Takes it out of Draft. It does not approve or merge it. |
+
+## How much the person is asked
+
+The workflow keeps the person out of everything an agent or the conductor can
+settle:
+
+- `prepare_branch` sets `autopilot` to `best-effort`. The conductor answers
+  the questions an agent asks in its session, with a reasonable default, and
+  writes each assumption into its rationale. The operator gets only the
+  questions the conductor is not sure about. Change the `set` of
+  `prepare_branch` to `off` to answer them yourself.
+- The agents ask the person only about a decision that is hard to undo or
+  that only the person can make: the goal or the scope of the change, a
+  public contract, an API or a data format, security or access, a cost, or a
+  conflict between notes of the person. They decide every other point with
+  the option they recommend and record it in an `[A<n>]` thread. Such a
+  thread needs no answer and does not open a gate. The person can answer it
+  at any time, for example at `review_code`, and the next step handles it.
+- The person reviews only code that passed CI (or a pull request without CI).
 
 ## When the person is asked
 
@@ -61,7 +87,7 @@ flowchart TD
 |---|---|---|
 | `requirements_questions` | Only when `brainstorm` asked something. | Answers in the threads, then chooses `answered`. |
 | `plan_questions` | Only when `plan` asked something. | Answers in the threads, then chooses `answered`. |
-| `review_code` | Always, after a clean code review. | Chooses `approve` for the whole code, or writes questions and notes in threads and chooses `feedback`. |
+| `review_code` | Always, after a clean code review and its CI. | Chooses `approve` for the whole code, or writes questions and notes in threads and chooses `feedback`. |
 | `finalize_blocked` | Only when `finalize` could not take the pull request out of Draft. | Fixes the cause and chooses `retry`, or takes it out of Draft and chooses `done`. |
 
 ## A queue at the gates
@@ -91,17 +117,30 @@ catalogue, the person chooses at the gate as before; `approve` and `abandon`
 are always the person's choices.
 
 Every question and every answer is in an open thread of the pull request. An
-agent question starts with `✨ [NARSOR] [Q<n>]`. The agent resolves a thread only
-after the person answered it, and it leaves the threads of the person's own
-questions open.
+agent question starts with `✨ [NARSOR] [Q<n>]`, an assumption of the agent with
+`✨ [NARSOR] [A<n>]`. The agent resolves a thread only after the person
+answered it, and it leaves the threads of the person's own questions open.
 
 ## The loops
 
 - `requirements_questions` → `brainstorm` and `plan_questions` → `plan`: the
   agent reads the answers in the threads and revises its document.
+- `sync_base` → `work` (`conflict`): before each code review, `sync_base`
+  merges `origin/<base branch>` into the working branch. On a conflict it
+  aborts the merge and `work` merges and resolves it. The code review then
+  compares the branch with `origin/<base branch>`.
 - `code_review` → `work` (`findings`): the review found something an agent can
-  fix without the person. Nothing is pushed until the review is clean.
-  `code_review` runs at most 6 times.
+  fix without the person. Nothing is pushed until the review is clean. After
+  three reviews in a row with findings, the next review publishes and asks
+  the person about the findings that are left, so the loop does not run on.
+  `code_review` has `max_entries: 10` and `work` `max_entries: 12` as a last
+  guard: after that the task waits for the operator.
+- `ci_check` → `work` (`failed`): `ci_check` waits until the CI of the pushed
+  commit ends (`gh pr checks` on GitHub, the pipelines API through `glab` on
+  GitLab). On a failure `work` gets each failed check with the last lines of
+  its log before the error and the command for the full log. When no check
+  starts within 3 minutes, or the wait takes more than 1 hour, the person
+  reviews the code.
 - `review_code` → `work` (`feedback`): the agent answers the questions of the
   person, makes the changes they asked for, and the code goes through the code
   review again.

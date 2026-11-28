@@ -40,9 +40,16 @@ The workflow has:
   the later agent steps within the `ceiling`;
 - one Draft pull request, opened after the brainstorm and updated after the
   plan, the code review and the compound; the last step takes it out of Draft;
+- as few questions to the person as possible: `autopilot: best-effort` lets
+  the conductor answer the questions of the agents, and the agents ask the
+  person only about decisions that are hard to undo, and record the rest as
+  assumptions on the pull request;
 - human gates that open only when needed: after the brainstorm and the plan
   only when the agent asked something, and after the code review always, to
   approve the whole code;
+- a merge of the base branch before each code review and a wait for the CI
+  of the pull request after it; a conflict or a failed check goes back to the
+  work, so the person reviews only code that passes CI;
 - the whole conversation with the person in open threads of the pull request,
   and a loop back to the work for each question or note there;
 - a `watch` block on each review gate (queue `mr-review`, param `mr_url`),
