@@ -263,6 +263,7 @@ impl ConductorRegistry {
         let attempts = state.attempts(failure.key());
         let outcome = if attempts >= MAX_AUTOMATIC_ATTEMPTS {
             InvocationOutcome::Failed {
+                resume_failed: false,
                 error: format!(
                     "the conductor was already invoked {attempts} times for this failure, and \
                      an invocation a restart cut short is repeated only once"
@@ -279,7 +280,7 @@ impl ConductorRegistry {
                 ConductorResponse::from_value(answer.response, ConductorPurpose::DiagnoseFailure)
                     .map_err(|error| error.to_string())
             }
-            InvocationOutcome::Failed { error } => Err(error),
+            InvocationOutcome::Failed { error, .. } => Err(error),
             InvocationOutcome::Interrupted => {
                 Err("the conductor was stopped before it answered".to_string())
             }

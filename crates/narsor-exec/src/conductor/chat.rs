@@ -147,7 +147,7 @@ pub(super) fn chat_answer(
             ChatEntryKind::Error,
             "the conductor gave no answer",
         ),
-        InvocationOutcome::Failed { error } => {
+        InvocationOutcome::Failed { error, .. } => {
             ChatEntry::new(ChatAuthor::Conductor, ChatEntryKind::Error, error.clone())
         }
         InvocationOutcome::Interrupted => ChatEntry::new(
@@ -201,7 +201,7 @@ pub(super) fn conclude_annotation(
     let key = request.episode.clone().unwrap_or_default();
     let answer = match outcome {
         InvocationOutcome::Answered(answer) => answer,
-        InvocationOutcome::Failed { error } => {
+        InvocationOutcome::Failed { error, .. } => {
             store.append_chat(ChatEntry::new(
                 ChatAuthor::Conductor,
                 ChatEntryKind::Error,

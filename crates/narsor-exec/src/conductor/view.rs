@@ -184,7 +184,7 @@ impl ConductorView {
         let store = ConductorStore::new(executions.paths(), execution_id);
         let state = store.load_state()?;
         let chat = store.read_chat()?;
-        let threads = threads_of(store.load_threads()?, &chat);
+        let threads = threads_of(listed_threads(&store, &chat), &chat);
         let context = ProposalContext::of(executions, execution_id);
 
         let proposals = proposals_of(&chat, context.episode.as_deref());
@@ -250,6 +250,20 @@ impl ConductorView {
         without_unsafe_chars_json(&mut value);
         serde_json::from_value(value).unwrap_or(self)
     }
+}
+
+/// The threads of `store`; only the main thread when the thread list
+/// cannot be read, so the main chat stays readable.
+fn listed_threads(store: &ConductorStore, chat: &[ChatEntry]) -> Vec<ChatThread> {
+    store.load_threads().unwrap_or_else(|error| {
+        tracing::warn!(
+            execution_id = store.execution_id(),
+            %error,
+            "conductor: could not read the chat threads; listing only the main thread"
+        );
+        let created_at = chat.first().map_or_else(Utc::now, |entry| entry.at);
+        vec![ChatThread::new(MAIN_THREAD_ID, created_at)]
+    })
 }
 
 /// The threads as a client lists them: the main thread first, then the

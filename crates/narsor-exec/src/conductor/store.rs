@@ -450,7 +450,7 @@ pub struct ChatThread {
 }
 
 impl ChatThread {
-    fn new(id: impl Into<String>, created_at: DateTime<Utc>) -> Self {
+    pub(super) fn new(id: impl Into<String>, created_at: DateTime<Utc>) -> Self {
         Self {
             id: id.into(),
             title: String::new(),

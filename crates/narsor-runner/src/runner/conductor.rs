@@ -316,17 +316,32 @@ impl Session {
             .map_err(|error| error.to_string())?;
         let thread = if new_thread {
             let id = thread_id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_string);
+            // A client picks the id of the thread it starts: one that is
+            // taken would merge this conversation into an older one.
+            let taken = id == MAIN_THREAD_ID
+                || actor
+                    .store()
+                    .thread(&id)
+                    .map_err(|error| error.to_string())?
+                    .is_some();
+            if taken {
+                return Err(format!("the conductor already has a chat thread '{id}'"));
+            }
             actor
                 .create_thread_with_id(&id)
                 .map_err(|error| error.to_string())?
                 .id
         } else {
+            // The main thread always exists, so a thread list that cannot be
+            // read does not keep the owner from writing in it.
             let id = thread_id.unwrap_or(MAIN_THREAD_ID);
-            let known = actor
-                .store()
-                .thread(id)
-                .map_err(|error| error.to_string())?;
-            if known.is_none() {
+            let known = id == MAIN_THREAD_ID
+                || actor
+                    .store()
+                    .thread(id)
+                    .map_err(|error| error.to_string())?
+                    .is_some();
+            if !known {
                 return Err(format!("the conductor has no chat thread '{id}'"));
             }
             id.to_string()

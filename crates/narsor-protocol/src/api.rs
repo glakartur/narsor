@@ -358,9 +358,6 @@ pub struct TransitionRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessageRequest {
     pub text: String,
-    /// The chat thread to write in; none means the main thread.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thread_id: Option<String>,
 }
 
 /// Author of an entry in the execution conductor chat response.
@@ -702,10 +699,6 @@ mod tests {
 
     #[test]
     fn chat_bodies_from_clients_without_threads_still_parse_as_the_main_thread() {
-        let request: super::ChatMessageRequest =
-            serde_json::from_value(serde_json::json!({"text": "hello"})).unwrap();
-        assert_eq!(request.thread_id, None);
-
         let entry: ChatEntryDto = serde_json::from_value(serde_json::json!({
             "id": "chat-1",
             "sequence": 1,

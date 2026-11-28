@@ -58,6 +58,7 @@ impl ConductorInvoker for Scripted {
                     session_id: None,
                 }),
                 None => InvocationOutcome::Failed {
+                    resume_failed: false,
                     error: "the scripted conductor failed".to_string(),
                 },
             }

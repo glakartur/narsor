@@ -546,6 +546,7 @@ impl ConductorInvoker for CountingConductor {
         self.attempts.lock().unwrap().push(invocation.attempt);
         Box::pin(async {
             InvocationOutcome::Failed {
+                resume_failed: false,
                 error: "the counting conductor fails".to_string(),
             }
         })

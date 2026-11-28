@@ -246,6 +246,7 @@ impl ConductorInvoker for ScriptedConductor {
                     session_id: None,
                 }),
                 Script::Fail => InvocationOutcome::Failed {
+                    resume_failed: false,
                     error: "the scripted conductor failed".to_string(),
                 },
                 Script::Hang => {
@@ -256,6 +257,7 @@ impl ConductorInvoker for ScriptedConductor {
                 Script::FailAfter(gate) => {
                     gate.notified().await;
                     InvocationOutcome::Failed {
+                        resume_failed: false,
                         error: "the scripted conductor failed".to_string(),
                     }
                 }

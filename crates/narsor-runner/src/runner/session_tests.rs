@@ -287,6 +287,7 @@ impl ConductorInvoker for Conductor {
                     session_id: None,
                 }),
                 None => InvocationOutcome::Failed {
+                    resume_failed: false,
                     error: "the conductor has no answer for this".to_string(),
                 },
             }
@@ -2508,9 +2509,12 @@ async fn a_chat_answer_and_its_proposal_are_read_back_and_a_rejection_settles_it
     );
 }
 
-/// The owner keeps two conversations with the conductor: a message without
-/// a thread goes to the main one, a message that starts a thread goes to
-/// it with its answer, and each thread reads back only its own entries.
+/// The owner keeps three conversations with the conductor: a message
+/// without a thread goes to the main one, a message that starts a thread
+/// goes to it with its answer and is its title, and each thread reads back
+/// only its own entries. The threads are listed main first, then the one
+/// written in last first. A thread that does not exist cannot be written
+/// to.
 #[tokio::test]
 async fn chat_threads_keep_their_messages_and_answers_apart() {
     let root = TempRoot::new();
@@ -2537,20 +2541,40 @@ async fn chat_threads_keep_their_messages_and_answers_apart() {
             thread_id: thread_id.map(str::to_string),
             new_thread,
         };
+    let texts = |view: &ConductorView| -> Vec<String> {
+        view.chat.iter().map(|entry| entry.text.clone()).collect()
+    };
     fixture
         .applied("chat-1", chat("about the plan", None, false))
         .await;
     fixture
-        .applied("chat-2", chat("about the tests", Some("side"), true))
+        .applied("chat-2", chat("about the docs", Some("older"), true))
         .await;
-    let texts = |view: &ConductorView| -> Vec<String> {
-        view.chat.iter().map(|entry| entry.text.clone()).collect()
-    };
     {
         let fixture = &fixture;
-        wait_for("both answers", || {
+        wait_for("the answer in the older thread", || {
+            texts(&fixture.conductor_view_of(Some("older"))).len() == 2
+        })
+        .await;
+    }
+    fixture
+        .applied("chat-3", chat("about the tests", Some("side"), true))
+        .await;
+    {
+        let fixture = &fixture;
+        wait_for("all answers", || {
             texts(&fixture.conductor_view_of(None)).len() == 2
                 && texts(&fixture.conductor_view_of(Some("side"))).len() == 2
+        })
+        .await;
+    }
+    fixture
+        .applied("chat-4", chat("one more", Some("side"), false))
+        .await;
+    {
+        let fixture = &fixture;
+        wait_for("the second answer in the side thread", || {
+            texts(&fixture.conductor_view_of(Some("side"))).len() == 4
         })
         .await;
     }
@@ -2560,19 +2584,130 @@ async fn chat_threads_keep_their_messages_and_answers_apart() {
         vec!["about the plan", "Noted."]
     );
     let side = fixture.conductor_view_of(Some("side"));
-    assert_eq!(texts(&side), vec!["about the tests", "Noted."]);
+    assert_eq!(
+        texts(&side),
+        vec!["about the tests", "Noted.", "one more", "Noted."]
+    );
     assert_eq!(
         side.threads
             .iter()
             .map(|thread| (thread.id.as_str(), thread.title.as_str()))
             .collect::<Vec<_>>(),
-        vec![("main", ""), ("side", "about the tests")]
+        vec![
+            ("main", ""),
+            ("side", "about the tests"),
+            ("older", "about the docs")
+        ]
     );
 
-    let detail = fixture
-        .rejected("chat-3", chat("hello?", Some("unknown"), false))
+    let store = crate::conductor::ConductorStore::new(
+        fixture.session.engine.store().paths(),
+        &fixture.execution_id(),
+    );
+    let written = || store.read_chat().expect("read the chat").len();
+    let entries_before = written();
+    let unknown = fixture
+        .rejected("chat-5", chat("hello?", Some("no-such-thread"), false))
         .await;
-    assert!(detail.contains("unknown"), "{detail}");
+    assert!(
+        unknown.contains("no chat thread 'no-such-thread'"),
+        "{unknown}"
+    );
+    let taken = fixture
+        .rejected("chat-6", chat("again?", Some("side"), true))
+        .await;
+    assert!(
+        taken.contains("already has a chat thread 'side'"),
+        "{taken}"
+    );
+    assert_eq!(written(), entries_before);
+
+    fixture
+        .applied("chat-7", chat("a new topic", None, true))
+        .await;
+    let threads = |fixture: &Fixture| -> Vec<(String, String)> {
+        fixture
+            .conductor_view_of(None)
+            .threads
+            .iter()
+            .map(|thread| (thread.id.clone(), thread.title.clone()))
+            .collect()
+    };
+    {
+        let fixture = &fixture;
+        wait_for("the runner's own thread", || threads(fixture).len() == 4).await;
+    }
+    let listed = threads(&fixture);
+    let (new_id, new_title) = &listed[1];
+    assert_eq!(new_title, "a new topic");
+    assert!(
+        !["main", "side", "older", ""].contains(&new_id.as_str()),
+        "{listed:?}"
+    );
+}
+
+/// A thread list the runner cannot read costs only the side threads: the
+/// owner still writes in the main thread, gets an answer and reads it back.
+#[tokio::test]
+async fn the_main_chat_works_when_the_thread_list_cannot_be_read() {
+    let root = TempRoot::new();
+    let path = harness_path(&root, &["claude"]);
+    let conductor = Conductor::answering(&[(
+        "reply",
+        json!({"decision": "reply", "confidence": "high", "message": "Noted."}),
+    )]);
+    let mut fixture = Fixture::new(
+        &root,
+        &root.dir("storage"),
+        "pod-1",
+        &spec(ONE_STEP, "claude-code"),
+        Agent::new(vec![], Reply::Hang),
+        conductor,
+        &path,
+    );
+    fixture.begin().await;
+    fixture.agent_called(1).await;
+    let store = crate::conductor::ConductorStore::new(
+        fixture.session.engine.store().paths(),
+        &fixture.execution_id(),
+    );
+    fs::create_dir_all(store.dir()).expect("create the conductor's directory");
+    fs::write(
+        store.dir().join("threads.json"),
+        r#"{"version": 99, "threads": []}"#,
+    )
+    .expect("write a thread list of another version");
+
+    fixture
+        .applied(
+            "chat-1",
+            OperatorCommand::ConductorChat {
+                text: "status?".to_string(),
+                thread_id: None,
+                new_thread: false,
+            },
+        )
+        .await;
+    let texts = |view: &ConductorView| -> Vec<String> {
+        view.chat.iter().map(|entry| entry.text.clone()).collect()
+    };
+    {
+        let fixture = &fixture;
+        wait_for("the answer", || {
+            texts(&fixture.conductor_view_of(None)).len() == 2
+        })
+        .await;
+    }
+
+    let view = fixture.conductor_view_of(None);
+    assert_eq!(texts(&view), vec!["status?", "Noted."]);
+    assert_eq!(
+        view.threads
+            .iter()
+            .map(|thread| thread.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["main"]
+    );
 }
 
 const LABELLESS: &str = r#"

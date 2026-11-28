@@ -52,6 +52,7 @@ impl ConductorRegistry {
         let attempts = actor.state().attempts(&episode);
         if attempts >= MAX_AUTOMATIC_ATTEMPTS {
             return Ok(InvocationOutcome::Failed {
+                resume_failed: false,
                 error: format!(
                     "the conductor was already invoked {attempts} times for this step, and an \
                      invocation a restart cut short is repeated only once"

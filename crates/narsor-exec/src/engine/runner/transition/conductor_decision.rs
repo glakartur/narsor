@@ -66,7 +66,7 @@ impl Engine {
                 ConductorResponse::from_value(answer.response, ConductorPurpose::DecideFork)
                     .map_err(|error| error.to_string())
             }
-            InvocationOutcome::Failed { error } => Err(error),
+            InvocationOutcome::Failed { error, .. } => Err(error),
             InvocationOutcome::Interrupted => {
                 Err("the conductor was stopped before it answered".to_string())
             }

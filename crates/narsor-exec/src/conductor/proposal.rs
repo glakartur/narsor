@@ -179,6 +179,7 @@ impl ConductorRegistry {
             tracing::warn!(execution_id, %error, "conductor: could not record a decision");
         }
         let mut decision = ChatEntry::new(ChatAuthor::Conductor, ChatEntryKind::Decision, message)
+            .in_thread(entry.thread())
             .replying_to(proposal_id);
         decision.payload = Some(json!({
             "decision_id": decision_id,
@@ -221,6 +222,7 @@ impl ConductorRegistry {
             ChatEntryKind::Decision,
             message.clone(),
         )
+        .in_thread(entry.thread())
         .replying_to(proposal_id);
         rejection.payload = Some(json!({
             "kind": REJECTED,

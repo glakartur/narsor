@@ -116,6 +116,10 @@ pub enum InvocationOutcome {
     Failed {
         /// Why.
         error: String,
+        /// Whether the harness refused to continue the chat thread's
+        /// session before this failure: the session is then forgotten, so
+        /// the thread's next message does not try it again.
+        resume_failed: bool,
     },
     /// It was stopped before it answered.
     Interrupted,
@@ -133,7 +137,7 @@ impl InvocationOutcome {
 
     fn error(&self) -> Option<String> {
         match self {
-            Self::Failed { error } => Some(error.clone()),
+            Self::Failed { error, .. } => Some(error.clone()),
             _ => None,
         }
     }
@@ -666,6 +670,10 @@ impl ConductorActor {
             }
             _ => 1,
         };
+        let thread_session = chat
+            .as_ref()
+            .and_then(|message| self.thread_of(message))
+            .and_then(|thread| thread.session_id);
         let invocation_id = Uuid::new_v4().to_string();
         next.pending = Some(PendingInvocation {
             invocation_id: invocation_id.clone(),
@@ -675,13 +683,6 @@ impl ConductorActor {
         self.store.save_state(&next)?;
         inner.state = next;
 
-        let thread_session = match &chat {
-            Some(message) => self
-                .store
-                .thread(message.thread())?
-                .and_then(|thread| thread.session_id),
-            None => None,
-        };
         Ok(Invocation {
             invocation_id,
             execution_id: self.execution_id.clone(),
@@ -690,6 +691,24 @@ impl ConductorActor {
             thread_session,
             attempt,
         })
+    }
+
+    /// The thread of the chat `message`, for the session to continue. A
+    /// thread list that cannot be read only costs the message that
+    /// session: it runs fresh, with the thread's history, and is answered.
+    fn thread_of(&self, message: &ChatEntry) -> Option<ChatThread> {
+        match self.store.thread(message.thread()) {
+            Ok(thread) => thread,
+            Err(error) => {
+                tracing::warn!(
+                    execution_id = %self.execution_id,
+                    thread_id = message.thread(),
+                    %error,
+                    "conductor: could not read the chat thread; answering fresh"
+                );
+                None
+            }
+        }
     }
 
     /// Runs the invocation in a task of its own, so it can be aborted.
@@ -743,6 +762,7 @@ impl ConductorActor {
             Some(Ok(outcome)) => outcome,
             Some(Err(error)) if !error.is_cancelled() => InvocationOutcome::Failed {
                 error: format!("the conductor's invocation panicked: {error}"),
+                resume_failed: false,
             },
             Some(Err(_)) | None => InvocationOutcome::Interrupted,
         }
@@ -778,7 +798,7 @@ impl ConductorActor {
             for entry in chat_answer(message, outcome, context) {
                 self.store.append_chat(entry.in_thread(message.thread()))?;
             }
-            self.keep_thread_session(message.thread(), outcome);
+            self.keep_thread_session(invocation, message.thread(), outcome);
         }
         if invocation.request.trigger == ConductorTrigger::Annotation {
             conclude_annotation(
@@ -810,17 +830,29 @@ impl ConductorActor {
     }
 
     /// Keeps the session a chat answer of `thread_id` came from, for the
-    /// thread's next message. A session that cannot be kept only costs that
-    /// message its memory: it runs fresh, with the thread's history.
-    fn keep_thread_session(&self, thread_id: &str, outcome: &InvocationOutcome) {
-        let InvocationOutcome::Answered(ConductorAnswer {
-            session_id: Some(session_id),
-            ..
-        }) = outcome
-        else {
-            return;
+    /// thread's next message. An answer from no session — a harness that
+    /// cannot continue one — and a session the harness refused forget the
+    /// stored one, so no later message tries it again. A session that
+    /// cannot be kept only costs that message its memory: it runs fresh,
+    /// with the thread's history.
+    fn keep_thread_session(
+        &self,
+        invocation: &Invocation,
+        thread_id: &str,
+        outcome: &InvocationOutcome,
+    ) {
+        let session_id = match outcome {
+            InvocationOutcome::Answered(answer) => answer.session_id.as_deref(),
+            InvocationOutcome::Failed {
+                resume_failed: true,
+                ..
+            } => None,
+            InvocationOutcome::Failed { .. } | InvocationOutcome::Interrupted => return,
         };
-        if let Err(error) = self.store.set_thread_session(thread_id, Some(session_id)) {
+        if session_id.is_none() && invocation.thread_session.is_none() {
+            return;
+        }
+        if let Err(error) = self.store.set_thread_session(thread_id, session_id) {
             tracing::warn!(
                 execution_id = %self.execution_id,
                 thread_id,

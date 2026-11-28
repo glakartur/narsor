@@ -48,6 +48,7 @@ impl ConductorInvoker for UnavailableInvoker {
     ) -> Pin<Box<dyn Future<Output = InvocationOutcome> + Send + 'a>> {
         Box::pin(async {
             InvocationOutcome::Failed {
+                resume_failed: false,
                 error: CONDUCTOR_UNAVAILABLE.to_string(),
             }
         })
@@ -124,6 +125,7 @@ impl ConductorInvoker for StubInvoker {
             }
             if self.fail {
                 return InvocationOutcome::Failed {
+                    resume_failed: false,
                     error: "the stub failed".to_string(),
                 };
             }

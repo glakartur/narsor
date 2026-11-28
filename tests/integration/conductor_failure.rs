@@ -164,6 +164,7 @@ impl ConductorInvoker for ScriptedConductor {
             match script.expect("the conductor was invoked more often than scripted") {
                 Script::Answer(response) => answered(response),
                 Script::Fail => InvocationOutcome::Failed {
+                    resume_failed: false,
                     error: "the scripted conductor failed".to_string(),
                 },
                 Script::Gated(gate, response) => {

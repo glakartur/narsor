@@ -113,6 +113,7 @@ impl ConductorInvoker for ScriptedConductor {
                     answered(response)
                 }
                 Some(Script::Fail) | None => InvocationOutcome::Failed {
+                    resume_failed: false,
                     error: "the scripted conductor failed".to_string(),
                 },
             }
@@ -195,9 +196,15 @@ impl Fixture {
     /// Writes `text` to the chat and waits until the conductor answered it;
     /// returns the entries of the answer (the reply, then its proposals).
     async fn ask(&self, execution_id: &str, text: &str) -> Vec<ChatEntry> {
+        self.ask_in(execution_id, MAIN_THREAD_ID, text).await
+    }
+
+    /// Posts `text` in the chat thread `thread_id` and returns the entries
+    /// that answer it.
+    async fn ask_in(&self, execution_id: &str, thread_id: &str, text: &str) -> Vec<ChatEntry> {
         let message = self
             .registry
-            .post_chat(execution_id, MAIN_THREAD_ID, text)
+            .post_chat(execution_id, thread_id, text)
             .expect("post the message");
         wait_until("the conductor answered the chat", || {
             self.chat(execution_id)
@@ -1577,6 +1584,57 @@ async fn a_confirmed_abort_cancels_the_execution() {
     assert!(events
         .iter()
         .any(|data| matches!(data, EventData::WorkflowCancelled { .. })));
+}
+
+/// What became of a proposal is told in the chat thread it was made in.
+#[tokio::test]
+async fn the_outcome_of_a_proposal_is_written_in_its_thread() {
+    let fixture = Fixture::new(
+        "human_decision",
+        None,
+        vec![propose_answer("rejected"), propose_answer("ok")],
+    );
+    let (execution, _) = at_the_gate(&fixture).await;
+    let thread = fixture
+        .registry
+        .actor(&execution.id)
+        .expect("the actor")
+        .create_thread()
+        .expect("create a thread");
+    let (turned_down, _) = proposal_of(&fixture.ask_in(&execution.id, &thread.id, "reject?").await);
+    let (taken, _) = proposal_of(
+        &fixture
+            .ask_in(&execution.id, &thread.id, "answer ok?")
+            .await,
+    );
+
+    fixture
+        .registry
+        .reject_proposal(&execution.id, &turned_down.id)
+        .expect("reject");
+    fixture
+        .registry
+        .confirm_proposal(&fixture.definition, &execution.id, &taken.id)
+        .expect("confirm");
+
+    let outcomes: Vec<(String, String)> = fixture
+        .chat(&execution.id)
+        .into_iter()
+        .filter(|entry| entry.kind == ChatEntryKind::Decision)
+        .map(|entry| {
+            (
+                entry.in_reply_to.clone().unwrap_or_default(),
+                entry.thread().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        vec![
+            (turned_down.id.clone(), thread.id.clone()),
+            (taken.id.clone(), thread.id.clone()),
+        ]
+    );
 }
 
 /// R28: a confirmed retry of a failed step is a recovery of it with the
