@@ -9570,3 +9570,161 @@ mod task_app_state_render {
         );
     }
 }
+
+/// Every window drawn over the screen keeps one blank column between its
+/// text and its frame, on the left and on the right, also in the narrowest
+/// terminal the TUI draws its screen in.
+mod popup_padding {
+    use super::*;
+
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use narsor::api::ApiClient;
+    use narsor::tui::task_app::{layout, TaskApp};
+    use narsor_engine::controller_protocol::TaskSummary;
+    use narsor_engine::domain::ExecutionStatus;
+    use serde_json::json;
+
+    use crate::task_app_support::{
+        capabilities, catalogue, catalogue_workflow, harness_selection, listing, registry, task,
+        titled, with_controller, with_panel, with_pending, with_runner, HARNESSES,
+    };
+
+    fn press(app: &mut TaskApp, code: KeyCode) {
+        app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn typed(app: &mut TaskApp, text: &str) {
+        for character in text.chars() {
+            press(app, KeyCode::Char(character));
+        }
+    }
+
+    fn app_with(task: TaskSummary) -> TaskApp {
+        let mut app = TaskApp::new(
+            ApiClient::new("127.0.0.1:9".parse().unwrap(), "token"),
+            "local",
+            None,
+        );
+        app.load(listing(vec![titled(task, "NAR-12")], "c"));
+        app
+    }
+
+    fn running(status: ExecutionStatus, state: &str) -> TaskSummary {
+        with_runner(
+            with_controller(task("a", "local", "running", 1)),
+            status,
+            state,
+        )
+    }
+
+    fn asking() -> TaskSummary {
+        with_panel(with_pending(
+            running(ExecutionStatus::InputNeeded, "review_scope"),
+            json!({
+                "execution_id": "exec-1",
+                "state_id": "review_scope",
+                "action_execution_id": "act-7",
+                "instruction": "Która wersja API?",
+                "fields": [{ "name": "answer", "type": "text", "required": true }],
+                "continuation": "resume_agent",
+                "episode": "ep-q",
+                "requested_at": "2026-10-09T11:54:00Z"
+            }),
+        ))
+    }
+
+    /// The confirmation before a message goes to the chat.
+    fn send_confirmation() -> TaskApp {
+        let mut app = app_with(asking());
+        press(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Esc);
+        typed(&mut app, "sprawdź logi");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.form_confirming(), "Enter asks before it sends");
+        app
+    }
+
+    fn after_keys(keys: &str) -> TaskApp {
+        let mut app = app_with(running(ExecutionStatus::Running, "review"));
+        typed(&mut app, keys);
+        app
+    }
+
+    fn harness_list() -> TaskApp {
+        let mut app = after_keys("");
+        app.set_harness_selection(harness_selection("claude-code", None, &HARNESSES));
+        assert!(app.open_harness());
+        app
+    }
+
+    /// The new task form, with the strip that names the chosen workflow.
+    fn new_task_strip() -> TaskApp {
+        let mut app = after_keys("");
+        app.set_capabilities(capabilities(true, None));
+        typed(&mut app, "n");
+        app.open_new_task(
+            catalogue(vec![catalogue_workflow(
+                "fix-bug",
+                "Poprawka błędu zgłoszonego w tickecie, z testem, który go odtwarza.",
+                vec![],
+            )]),
+            registry(vec![]),
+        );
+        press(&mut app, KeyCode::Enter);
+        app
+    }
+
+    /// The left and right columns of the frame whose top edge carries
+    /// `title`, and the rows between its top and bottom edges.
+    fn frame_around(buffer: &Buffer, title: &str) -> (u16, u16, Range<u16>) {
+        let top = rows(buffer)
+            .iter()
+            .position(|row| row.contains('╭') && row.contains(title))
+            .unwrap_or_else(|| panic!("no frame titled {title:?}:\n{}", screen(buffer)));
+        let title_at = column_in(buffer, top, title);
+        let top = u16::try_from(top).expect("a row");
+        let left = (0..title_at)
+            .rev()
+            .find(|&x| buffer[(x, top)].symbol() == "╭")
+            .expect("the top left corner");
+        let right = column_of(buffer, top, title_at, "╮").expect("the top right corner");
+        let bottom = (top + 1..buffer.area.height)
+            .find(|&y| buffer[(left, y)].symbol() == "╰")
+            .expect("the bottom left corner");
+        (left, right, top + 1..bottom)
+    }
+
+    #[test]
+    fn every_popup_keeps_a_blank_column_inside_both_sides_of_its_frame() {
+        let cases: [(&str, fn() -> TaskApp, &str); 6] = [
+            ("send confirmation", send_confirmation, "Potwierdzenie"),
+            ("help", || after_keys("?"), "Pomoc"),
+            ("quit confirmation", || after_keys("q"), "Wyjść z TUI?"),
+            ("action menu", || after_keys("."), "Akcje ·"),
+            ("harness list", harness_list, "Domyślny harness"),
+            ("new task strip", new_task_strip, "fix-bug"),
+        ];
+        let mut touching = Vec::new();
+        for (name, open, title) in cases {
+            let mut app = open();
+            let buffer = draw(layout::MIN_WIDTH, layout::MIN_HEIGHT, |frame| {
+                layout::render(frame, &mut app, &Styles::new(true), Instant::now())
+            });
+            let (left, right, inside) = frame_around(&buffer, title);
+            for (side, x) in [("left", left + 1), ("right", right - 1)] {
+                let column: String = inside
+                    .clone()
+                    .map(|y| buffer[(x, y)].symbol().to_string())
+                    .collect();
+                if !column.trim().is_empty() {
+                    touching.push(format!(
+                        "{name}: the {side} column inside the frame holds {column:?}:\n{}",
+                        screen(&buffer)
+                    ));
+                }
+            }
+        }
+        assert!(touching.is_empty(), "{}", touching.join("\n\n"));
+    }
+}

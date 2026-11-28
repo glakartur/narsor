@@ -7,7 +7,7 @@
 
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use crate::tui::chooser::{Chooser, ChooserField, ChooserItem, FieldKind};
@@ -42,9 +42,10 @@ pub(super) fn render(
     let Some(item) = chooser.selected_item() else {
         return;
     };
-    // The description wraps in its frame, whole, up to a third of the area.
+    // The description wraps in its frame, whole, up to a third of the area,
+    // a blank column in from either side of the frame.
     let summary = strip_summary(item);
-    let text_width = usize::from(area.width).saturating_sub(2);
+    let text_width = usize::from(area.width).saturating_sub(4);
     let mut summary_rows = wrap(&summary, None, text_width).rows;
     let cap = (usize::from(area.height) / 3).max(1);
     if summary_rows.len() > cap {
@@ -80,11 +81,7 @@ fn render_strip(
     summary: &[String],
     styles: &Styles,
 ) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(Styles::FRAME)
-        .border_style(styles.of(Role::Done))
-        .title(format!(" {} ", one_line(&item.label)));
+    let block = styles.popup(&one_line(&item.label), Role::Done);
     let lines: Vec<Line> = summary.iter().map(|row| Line::raw(row.clone())).collect();
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }

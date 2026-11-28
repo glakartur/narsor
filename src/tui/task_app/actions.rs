@@ -45,7 +45,7 @@
 use crossterm::event::KeyEvent;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::api::ClientError;
@@ -1641,13 +1641,7 @@ pub fn render_quit_confirmation(frame: &mut Frame, area: Rect, styles: &Styles, 
             Span::raw("anuluj"),
         ]),
     ]);
-    let padded = Rect::new(
-        inner.x + 1,
-        inner.y,
-        inner.width.saturating_sub(2),
-        inner.height,
-    );
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), padded);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
 fn popup(area: Rect, width: u16, height: u16) -> Rect {
@@ -1662,13 +1656,9 @@ fn popup(area: Rect, width: u16, height: u16) -> Rect {
 }
 
 /// Clears `place`, draws a frame in `role` with `title` on it and returns
-/// what is inside.
+/// what is inside, one blank column in from either side of the frame.
 fn framed(frame: &mut Frame, place: Rect, role: Role, title: &str, styles: &Styles) -> Rect {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(Styles::FRAME)
-        .border_style(styles.of(role))
-        .title(format!(" {} ", one_line(title)));
+    let block = styles.popup(&one_line(title), role);
     let inner = block.inner(place);
     frame.render_widget(Clear, place);
     frame.render_widget(block, place);
@@ -1715,12 +1705,6 @@ pub fn render_panel(
         heading.push_str(title);
     }
     let inner = framed(frame, place, Role::Focus, &heading, styles);
-    let padded = Rect::new(
-        inner.x.saturating_add(1),
-        inner.y,
-        inner.width.saturating_sub(2),
-        inner.height,
-    );
     let message = match panel.content {
         PanelContent::Entries => None,
         PanelContent::Nothing => Some(NOTHING_TEXT),
@@ -1741,9 +1725,9 @@ pub fn render_panel(
                 Line::raw(""),
                 Line::from(keys),
             ];
-            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), padded);
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         }
-        None => stepped::render(frame, padded, &mut panel.form, styles, true),
+        None => stepped::render(frame, inner, &mut panel.form, styles, true),
     }
 }
 
@@ -1770,7 +1754,7 @@ fn render_list(
     styles: &Styles,
 ) -> Rect {
     let width = area.width.saturating_sub(4).min(100);
-    let height = chooser.preferred_height(width.saturating_sub(2)) + 2;
+    let height = chooser.preferred_height(width.saturating_sub(4)) + 2;
     let place = popup(area, width, height.min(area.height.saturating_sub(2)));
     let inner = framed(frame, place, Role::Focus, title, styles);
     // An overlay has the keys for as long as it is open.
@@ -1814,12 +1798,6 @@ fn render_confirmation(
         keys.push(Span::raw(format!("{label} ")));
     }
     lines.push(Line::from(keys));
-    let padded = Rect::new(
-        inner.x + 1,
-        inner.y,
-        inner.width.saturating_sub(2),
-        inner.height,
-    );
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), padded);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
     place
 }

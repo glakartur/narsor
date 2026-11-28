@@ -41,7 +41,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 use super::style::{Role, Styles};
@@ -2194,11 +2194,7 @@ pub fn render_help_entries(
             Span::raw(entry.description),
         ]));
     }
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(Styles::FRAME)
-        .border_style(styles.of(Role::Focus))
-        .title(" Pomoc ");
+    let block = styles.popup("Pomoc", Role::Focus);
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(lines)
