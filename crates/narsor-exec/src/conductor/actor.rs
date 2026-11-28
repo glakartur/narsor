@@ -440,6 +440,13 @@ impl ConductorActor {
         self.store.create_thread()
     }
 
+    /// Creates the chat thread `thread_id`, or returns the one that already
+    /// has the id.
+    pub fn create_thread_with_id(&self, thread_id: &str) -> Result<ChatThread> {
+        let _inner = self.lock();
+        self.store.create_thread_with_id(thread_id)
+    }
+
     /// Writes a chat entry of the conductor's (a decision, a proposal) —
     /// one that asks for no answer.
     pub fn append_chat(&self, entry: ChatEntry) -> Result<ChatEntry> {

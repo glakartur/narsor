@@ -57,6 +57,7 @@ impl From<ChatEntry> for ChatEntryDto {
             text: entry.text,
             in_reply_to: entry.in_reply_to,
             payload: entry.payload,
+            thread_id: entry.thread_id,
         }
     }
 }
@@ -80,7 +81,7 @@ impl From<ChatEntryDto> for ChatEntry {
             text: entry.text,
             in_reply_to: entry.in_reply_to,
             payload: entry.payload,
-            thread_id: None,
+            thread_id: entry.thread_id,
         }
     }
 }

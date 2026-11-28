@@ -500,6 +500,12 @@ impl Fixture {
 
     /// What an owner's read of the conductor would be answered with.
     fn conductor_view(&self) -> ConductorView {
+        self.conductor_view_of(None)
+    }
+
+    /// The conductor's view with the chat of `thread` (the main thread when
+    /// none is named).
+    fn conductor_view_of(&self, thread: Option<&str>) -> ConductorView {
         reader::conductor_view(
             self.session.engine.store(),
             &self.execution_id(),
@@ -507,6 +513,7 @@ impl Fixture {
                 request_id: "read-1".to_string(),
                 after: 0,
                 limit: 200,
+                thread: thread.map(str::to_string),
             },
             self.session.describe_conductor(),
         )
@@ -2371,6 +2378,8 @@ async fn without_a_conductor_a_failed_step_waits_for_the_owner_without_proposals
             "chat-1",
             OperatorCommand::ConductorChat {
                 text: "anyone there?".to_string(),
+                thread_id: None,
+                new_thread: false,
             },
         ),
         (
@@ -2427,6 +2436,8 @@ async fn a_chat_answer_and_its_proposal_are_read_back_and_a_rejection_settles_it
             "chat-1",
             OperatorCommand::ConductorChat {
                 text: "  how is it going?  ".to_string(),
+                thread_id: None,
+                new_thread: false,
             },
         )
         .await;
@@ -2495,6 +2506,73 @@ async fn a_chat_answer_and_its_proposal_are_read_back_and_a_rejection_settles_it
         ExecutionStatus::Running,
         "nothing was carried out"
     );
+}
+
+/// The owner keeps two conversations with the conductor: a message without
+/// a thread goes to the main one, a message that starts a thread goes to
+/// it with its answer, and each thread reads back only its own entries.
+#[tokio::test]
+async fn chat_threads_keep_their_messages_and_answers_apart() {
+    let root = TempRoot::new();
+    let path = harness_path(&root, &["claude"]);
+    let conductor = Conductor::answering(&[(
+        "reply",
+        json!({"decision": "reply", "confidence": "high", "message": "Noted."}),
+    )]);
+    let mut fixture = Fixture::new(
+        &root,
+        &root.dir("storage"),
+        "pod-1",
+        &spec(ONE_STEP, "claude-code"),
+        Agent::new(vec![], Reply::Hang),
+        conductor,
+        &path,
+    );
+    fixture.begin().await;
+    fixture.agent_called(1).await;
+
+    let chat =
+        |text: &str, thread_id: Option<&str>, new_thread: bool| OperatorCommand::ConductorChat {
+            text: text.to_string(),
+            thread_id: thread_id.map(str::to_string),
+            new_thread,
+        };
+    fixture
+        .applied("chat-1", chat("about the plan", None, false))
+        .await;
+    fixture
+        .applied("chat-2", chat("about the tests", Some("side"), true))
+        .await;
+    let texts = |view: &ConductorView| -> Vec<String> {
+        view.chat.iter().map(|entry| entry.text.clone()).collect()
+    };
+    {
+        let fixture = &fixture;
+        wait_for("both answers", || {
+            texts(&fixture.conductor_view_of(None)).len() == 2
+                && texts(&fixture.conductor_view_of(Some("side"))).len() == 2
+        })
+        .await;
+    }
+
+    assert_eq!(
+        texts(&fixture.conductor_view_of(None)),
+        vec!["about the plan", "Noted."]
+    );
+    let side = fixture.conductor_view_of(Some("side"));
+    assert_eq!(texts(&side), vec!["about the tests", "Noted."]);
+    assert_eq!(
+        side.threads
+            .iter()
+            .map(|thread| (thread.id.as_str(), thread.title.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("main", ""), ("side", "about the tests")]
+    );
+
+    let detail = fixture
+        .rejected("chat-3", chat("hello?", Some("unknown"), false))
+        .await;
+    assert!(detail.contains("unknown"), "{detail}");
 }
 
 const LABELLESS: &str = r#"
@@ -2884,6 +2962,8 @@ async fn the_conductor_comes_up_once_the_default_is_a_harness_the_task_can_run()
             "chat-1",
             OperatorCommand::ConductorChat {
                 text: "hello".to_string(),
+                thread_id: None,
+                new_thread: false,
             },
         )
         .await;

@@ -465,6 +465,10 @@ pub(super) fn conductor_view(
     let view = crate::conductor::ConductorView::read(
         store,
         execution_id,
+        request
+            .thread
+            .as_deref()
+            .unwrap_or(crate::conductor::MAIN_THREAD_ID),
         request.after,
         request.limit as usize,
     )?;
@@ -685,6 +689,7 @@ mod tests {
             request_id: "read-1".to_string(),
             after: 0,
             limit: 10,
+            thread: None,
         };
 
         let view = conductor_view(&store, "exec-1", &request, |view| {

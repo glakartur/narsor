@@ -244,11 +244,10 @@ fn operator_action(command: &OperatorCommand) -> Option<TaskActionId> {
 fn check_conductor_command(command: &OperatorCommand) -> ProtocolResult<()> {
     let blank = |text: &str| text.trim().is_empty();
     match command {
-        OperatorCommand::ConductorChat { text } if blank(text) => Err(ProtocolError::bad_request(
-            "empty_message",
-            "a chat message cannot be empty",
-        )),
-        OperatorCommand::ConductorChat { text } if text.chars().count() > MAX_CHAT_CHARS => {
+        OperatorCommand::ConductorChat { text, .. } if blank(text) => Err(
+            ProtocolError::bad_request("empty_message", "a chat message cannot be empty"),
+        ),
+        OperatorCommand::ConductorChat { text, .. } if text.chars().count() > MAX_CHAT_CHARS => {
             Err(ProtocolError::bad_request(
                 "message_too_long",
                 format!("a chat message holds at most {MAX_CHAT_CHARS} characters"),

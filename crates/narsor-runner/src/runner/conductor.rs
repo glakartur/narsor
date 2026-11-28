@@ -40,7 +40,7 @@ use super::storage::TaskStorage;
 use super::Session;
 use crate::conductor::assembly::{build, restore_at_startup};
 use crate::conductor::{
-    ConductorInvoker, ConductorRegistry, HarnessInvoker, LiveHarness, PassLauncher,
+    ConductorInvoker, ConductorRegistry, HarnessInvoker, LiveHarness, PassLauncher, MAIN_THREAD_ID,
 };
 use crate::controller_client::ConductorReadRequest;
 use crate::domain::{WorkflowDefinition, WorkflowExecution};
@@ -298,16 +298,41 @@ impl PassLauncher for RunnerPasses {
 }
 
 impl Session {
-    /// Writes the owner's message to the conductor; its answer follows in
-    /// the chat.
-    pub(super) fn conductor_chat(&self, execution_id: &str, text: &str) -> Result<(), String> {
-        let registry = self.conductor.registry()?;
-        registry
-            .post_chat(
-                execution_id,
-                narsor_exec::conductor::MAIN_THREAD_ID,
-                text.trim(),
-            )
+    /// Writes the owner's message to the conductor in the chat thread
+    /// `thread_id` (the main thread when none is named), or in a new thread
+    /// when `new_thread` is set; its answer follows in the same thread. A
+    /// thread that does not exist is not created by a message to it.
+    pub(super) fn conductor_chat(
+        &self,
+        execution_id: &str,
+        thread_id: Option<&str>,
+        new_thread: bool,
+        text: &str,
+    ) -> Result<(), String> {
+        let actor = self
+            .conductor
+            .registry()?
+            .actor(execution_id)
+            .map_err(|error| error.to_string())?;
+        let thread = if new_thread {
+            let id = thread_id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_string);
+            actor
+                .create_thread_with_id(&id)
+                .map_err(|error| error.to_string())?
+                .id
+        } else {
+            let id = thread_id.unwrap_or(MAIN_THREAD_ID);
+            let known = actor
+                .store()
+                .thread(id)
+                .map_err(|error| error.to_string())?;
+            if known.is_none() {
+                return Err(format!("the conductor has no chat thread '{id}'"));
+            }
+            id.to_string()
+        };
+        actor
+            .post_chat(&thread, text.trim())
             .map(|_| ())
             .map_err(|error| error.to_string())
     }

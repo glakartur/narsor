@@ -1752,7 +1752,8 @@ async fn the_view_tells_what_became_of_every_proposal() {
             .expect("the proposal in the view")
     };
 
-    let view = ConductorView::read(&store, &execution.id, 0, 100).expect("read the view");
+    let view =
+        ConductorView::read(&store, &execution.id, MAIN_THREAD_ID, 0, 100).expect("read the view");
     for entry in [&first, &second, &third] {
         assert_eq!(state_of(&view, &entry.id), ProposalState::Pending);
     }
@@ -1780,7 +1781,8 @@ async fn the_view_tells_what_became_of_every_proposal() {
         .expect("run on");
     assert_eq!(finished.status, ExecutionStatus::Completed);
 
-    let view = ConductorView::read(&store, &execution.id, 0, 100).expect("read the view");
+    let view =
+        ConductorView::read(&store, &execution.id, MAIN_THREAD_ID, 0, 100).expect("read the view");
     assert_eq!(state_of(&view, &first.id), ProposalState::Executed);
     assert_eq!(state_of(&view, &second.id), ProposalState::Rejected);
     assert_eq!(
@@ -1816,19 +1818,27 @@ async fn the_view_pages_the_chat_and_names_the_unanswered_messages() {
         );
     }
 
-    let first = ConductorView::read(&store, &execution.id, 0, 2).expect("first page");
+    let first =
+        ConductorView::read(&store, &execution.id, MAIN_THREAD_ID, 0, 2).expect("first page");
     let texts: Vec<_> = first.chat.iter().map(|entry| entry.text.as_str()).collect();
     assert_eq!(texts, vec!["one", "two"]);
     assert!(first.chat_has_more);
-    let rest =
-        ConductorView::read(&store, &execution.id, first.chat[1].sequence, 2).expect("second page");
+    let rest = ConductorView::read(
+        &store,
+        &execution.id,
+        MAIN_THREAD_ID,
+        first.chat[1].sequence,
+        2,
+    )
+    .expect("second page");
     assert_eq!(rest.chat.len(), 1);
     assert!(!rest.chat_has_more);
     let ids: Vec<_> = messages.iter().map(|entry| entry.id.clone()).collect();
     assert_eq!(first.unanswered_chat, ids);
 
     // An execution the conductor never worked on has the empty view.
-    let empty = ConductorView::read(&store, "no-such-execution", 0, 10).expect("an empty view");
+    let empty = ConductorView::read(&store, "no-such-execution", MAIN_THREAD_ID, 0, 10)
+        .expect("an empty view");
     assert!(empty.chat.is_empty() && empty.proposals.is_empty() && empty.failure.is_none());
 }
 
@@ -1859,7 +1869,8 @@ async fn the_view_tells_whether_a_decision_can_still_be_undone() {
     assert_eq!(execution.status, ExecutionStatus::Completed);
     let store = fixture.harness.store();
 
-    let view = ConductorView::read(&store, &execution.id, 0, 100).expect("read the view");
+    let view =
+        ConductorView::read(&store, &execution.id, MAIN_THREAD_ID, 0, 100).expect("read the view");
     assert_eq!(view.decisions.len(), 1, "{view:?}");
     let decision = &view.decisions[0];
     assert_eq!(decision.kind, "choose_output");
@@ -1877,7 +1888,8 @@ async fn the_view_tells_whether_a_decision_can_still_be_undone() {
         )
         .await
         .expect("undo the decision");
-    let view = ConductorView::read(&store, &execution.id, 0, 100).expect("read the view");
+    let view =
+        ConductorView::read(&store, &execution.id, MAIN_THREAD_ID, 0, 100).expect("read the view");
     assert!(view.decisions[0].undone && !view.decisions[0].undoable);
 }
 

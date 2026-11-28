@@ -2815,7 +2815,11 @@ fn a_stop_is_taken_and_delivered_while_the_task_pauses_and_ends_stopped() {
     // Only a stop is taken while the task pauses.
     for refused in [
         OperatorCommand::Interrupt,
-        OperatorCommand::ConductorChat { text: "hi".into() },
+        OperatorCommand::ConductorChat {
+            text: "hi".into(),
+            thread_id: None,
+            new_thread: false,
+        },
     ] {
         let error = fx
             .control
@@ -3060,6 +3064,8 @@ fn queue_chat(fx: &Fixture, key: &str, text: &str) -> Result<String, Orchestrati
             operator_request(
                 OperatorCommand::ConductorChat {
                     text: text.to_string(),
+                    thread_id: None,
+                    new_thread: false,
                 },
                 key,
             ),
@@ -3095,7 +3101,7 @@ fn settled_commands_are_pruned_ids_stay_unique_and_chat_text_is_dropped() {
     assert_eq!(record.operator_commands[0].command_id, "command-11");
     assert!(record.operator_commands.iter().all(|command| matches!(
         &command.command,
-        narsor_engine::orchestration::OperatorCommand::ConductorChat { text } if text.is_empty()
+        narsor_engine::orchestration::OperatorCommand::ConductorChat { text, .. } if text.is_empty()
     )));
 
     // A command still open is never forgotten, and the next id goes on.
@@ -3128,6 +3134,8 @@ fn retrying_a_command_key_is_safe_whether_the_command_was_kept_or_forgotten() {
             operator_request(
                 narsor_engine::orchestration::OperatorCommand::ConductorChat {
                     text: "hello".into(),
+                    thread_id: None,
+                    new_thread: false,
                 },
                 "chat-25",
             ),

@@ -457,6 +457,7 @@ mod conductor_chat {
             text: text.to_string(),
             in_reply_to: None,
             payload: Some(payload),
+            thread_id: None,
         }
     }
 

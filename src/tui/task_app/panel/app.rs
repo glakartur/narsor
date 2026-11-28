@@ -411,8 +411,11 @@ impl TaskApp {
                 let mut reads = Vec::new();
                 let mut after = first;
                 for _ in 0..conductor::MAX_PAGES {
-                    let query =
-                        crate::controller_protocol::ConductorReadQuery { after, limit: None };
+                    let query = crate::controller_protocol::ConductorReadQuery {
+                        after,
+                        limit: None,
+                        thread: None,
+                    };
                     let result = crate::tui::task_app::detail::bounded_read(
                         crate::tui::task_app::detail::RELAYED_READ_LIMIT,
                         client.control_conductor(&task_id, &query),

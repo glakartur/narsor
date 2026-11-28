@@ -9458,7 +9458,9 @@ mod task_app_conductor {
             assert_eq!(
                 request.send,
                 ActionSend::Operator(OperatorCommand::ConductorChat {
-                    text: "Czy revise?\nq".to_string()
+                    text: "Czy revise?\nq".to_string(),
+                    thread_id: None,
+                    new_thread: false,
                 })
             );
         }
@@ -9515,7 +9517,9 @@ mod task_app_conductor {
             assert_eq!(
                 request.send,
                 ActionSend::Operator(OperatorCommand::ConductorChat {
-                    text: "  Czy revise? q\nDziękuję  ".to_string()
+                    text: "  Czy revise? q\nDziękuję  ".to_string(),
+                    thread_id: None,
+                    new_thread: false,
                 }),
                 "what the operator typed is sent without a change"
             );

@@ -358,6 +358,9 @@ pub struct TransitionRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessageRequest {
     pub text: String,
+    /// The chat thread to write in; none means the main thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 /// Author of an entry in the execution conductor chat response.
@@ -391,6 +394,9 @@ pub struct ChatEntryDto {
     pub in_reply_to: Option<String>,
     #[serde(default)]
     pub payload: Option<Value>,
+    /// The chat thread of the entry; none means the main thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 /// Kind of problem presented for an execution in an API response.
@@ -682,6 +688,7 @@ mod tests {
             text: "Run the check?".into(),
             in_reply_to: Some("chat-0".into()),
             payload: Some(serde_json::json!({"command": "cargo check"})),
+            thread_id: Some("thread-1".into()),
         };
 
         let value = serde_json::to_value(entry).unwrap();
@@ -690,6 +697,42 @@ mod tests {
         assert_eq!(value["sequence"], 3);
         assert_eq!(value["in_reply_to"], "chat-0");
         assert_eq!(value["payload"]["command"], "cargo check");
+        assert_eq!(value["thread_id"], "thread-1");
+    }
+
+    #[test]
+    fn chat_bodies_from_clients_without_threads_still_parse_as_the_main_thread() {
+        let request: super::ChatMessageRequest =
+            serde_json::from_value(serde_json::json!({"text": "hello"})).unwrap();
+        assert_eq!(request.thread_id, None);
+
+        let entry: ChatEntryDto = serde_json::from_value(serde_json::json!({
+            "id": "chat-1",
+            "sequence": 1,
+            "at": "2026-10-12T12:00:00Z",
+            "author": "operator",
+            "kind": "message",
+            "text": "hello",
+        }))
+        .unwrap();
+        assert_eq!(entry.thread_id, None);
+
+        let command: crate::controller::OperatorCommand =
+            serde_json::from_value(serde_json::json!({"kind": "conductor_chat", "text": "hello"}))
+                .unwrap();
+        assert_eq!(
+            command,
+            crate::controller::OperatorCommand::ConductorChat {
+                text: "hello".into(),
+                thread_id: None,
+                new_thread: false,
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&command).unwrap(),
+            serde_json::json!({"kind": "conductor_chat", "text": "hello"}),
+            "an old runner reads what a new client sends to the main thread"
+        );
     }
 
     #[test]

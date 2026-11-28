@@ -299,7 +299,7 @@ impl ControlPlane {
 /// of a settled conductor message is gone, so only the kind can be compared.
 fn same_request(existing: &QueuedOperatorCommand, requested: &OperatorCommand) -> bool {
     match (&existing.command, requested) {
-        (OperatorCommand::ConductorChat { text }, OperatorCommand::ConductorChat { .. })
+        (OperatorCommand::ConductorChat { text, .. }, OperatorCommand::ConductorChat { .. })
             if text.is_empty() && existing.status.is_settled() =>
         {
             true

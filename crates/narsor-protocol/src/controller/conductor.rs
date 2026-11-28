@@ -180,6 +180,22 @@ pub struct ConductorView {
     pub proposals: Vec<ProposalView>,
     #[serde(default)]
     pub decisions: Vec<DecisionView>,
+    /// The chat threads: the main thread first, then the others, the one
+    /// written in last first. Empty from a runner that has no threads yet.
+    #[serde(default)]
+    pub threads: Vec<ChatThreadView>,
+}
+
+/// One chat thread of the conductor, as a client lists it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatThreadView {
+    pub id: String,
+    /// The start of its first message; empty for the main thread.
+    #[serde(default)]
+    pub title: String,
+    pub created_at: DateTime<Utc>,
+    /// When its last entry was written; its creation when it has none.
+    pub last_activity: DateTime<Utc>,
 }
 
 impl ConductorView {
@@ -239,6 +255,9 @@ pub struct ConductorReadRequest {
     pub request_id: String,
     pub after: u64,
     pub limit: u32,
+    /// The chat thread to read; none means the main thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 
 /// `GET /control/v1/tasks/:task_id/conductor` query.
@@ -250,4 +269,7 @@ pub struct ConductorReadQuery {
     /// Most chat entries to return; bounded by the server.
     #[serde(default)]
     pub limit: Option<u32>,
+    /// The chat thread to read; none means the main thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }

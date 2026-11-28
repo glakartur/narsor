@@ -686,8 +686,18 @@ impl ConductorStore {
 
     /// Creates a thread with no title and no session, and returns it.
     pub fn create_thread(&self) -> Result<ChatThread> {
-        let thread = ChatThread::new(Uuid::new_v4().to_string(), Utc::now());
+        self.create_thread_with_id(&Uuid::new_v4().to_string())
+    }
+
+    /// Creates the thread `thread_id` with no title and no session, and
+    /// returns it; a thread that already has the id is returned as it is,
+    /// so a client that repeats a request creates one thread.
+    pub fn create_thread_with_id(&self, thread_id: &str) -> Result<ChatThread> {
         let mut threads = self.load_threads()?;
+        if let Some(existing) = threads.iter().find(|thread| thread.id == thread_id) {
+            return Ok(existing.clone());
+        }
+        let thread = ChatThread::new(thread_id, Utc::now());
         threads.push(thread.clone());
         self.write_threads(threads)?;
         Ok(thread)

@@ -1543,7 +1543,14 @@ async fn conductor(client: &ApiClient, command: ConductorCommand) -> Result<()> 
         ConductorCommand::History { task_id, after } => {
             return conductor_history(client, &task_id, after).await
         }
-        ConductorCommand::Chat { args, text } => (args, OperatorCommand::ConductorChat { text }),
+        ConductorCommand::Chat { args, text } => (
+            args,
+            OperatorCommand::ConductorChat {
+                text,
+                thread_id: None,
+                new_thread: false,
+            },
+        ),
         ConductorCommand::Confirm { args, proposal_id } => {
             (args, OperatorCommand::ConfirmProposal { proposal_id })
         }
@@ -1561,7 +1568,11 @@ async fn conductor(client: &ApiClient, command: ConductorCommand) -> Result<()> 
 /// runner is not running is answered with what its storage holds when this
 /// host has it, and with the reason when it has not.
 async fn conductor_history(client: &ApiClient, task_id: &str, after: u64) -> Result<()> {
-    let mut query = ConductorReadQuery { after, limit: None };
+    let mut query = ConductorReadQuery {
+        after,
+        limit: None,
+        thread: None,
+    };
     let mut first = true;
     loop {
         let response = client

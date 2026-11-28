@@ -774,7 +774,11 @@ impl TaskApp {
         if !self.mutation_allowed() {
             return Request::None;
         }
-        let send = ActionSend::Operator(OperatorCommand::ConductorChat { text });
+        let send = ActionSend::Operator(OperatorCommand::ConductorChat {
+            text,
+            thread_id: None,
+            new_thread: false,
+        });
         Request::Act(Box::new(self.action_request(
             &task,
             task.generation,
