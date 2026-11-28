@@ -122,9 +122,9 @@ fn credentials_in_a_remote_never_reach_the_error_text() {
     assert!(!error.to_string().contains("s3cret"), "{error}");
 
     for remote in [
-        "https://user:s3cret@localhost/repo.git",
-        "https://s3cret@localhost/repo.git",
-        "ssh://user:s3cret@example.com/repo.git",
+        "https://user:s3cret@example.invalid/repo.git",
+        "https://s3cret@example.invalid/repo.git",
+        "ssh://user:s3cret@example.invalid/repo.git",
     ] {
         let error = lister().list_branches(remote).unwrap_err();
         assert!(!error.to_string().contains("s3cret"), "{remote}: {error}");
@@ -132,21 +132,8 @@ fn credentials_in_a_remote_never_reach_the_error_text() {
 }
 
 #[test]
-fn a_remote_beyond_the_allowed_kinds_is_refused_before_git_runs() {
-    for remote in [
-        "http://example.com/repo.git",
-        "ssh://git@example.com/repo.git",
-        "git@example.com:acme/repo.git",
-        "git://example.com/repo.git",
-        "file:///srv/repo.git",
-        "https://localhost/repo.git",
-        "https://127.0.0.1/repo.git",
-        "https://10.1.2.3/repo.git",
-        "https://[::1]/repo.git",
-        "ext::sh -c id",
-        "-oProxyCommand=id",
-        "",
-    ] {
+fn a_remote_git_would_read_as_an_option_or_a_command_is_refused_before_git_runs() {
+    for remote in ["ext::sh -c id", "EXT::sh -c id", "-oProxyCommand=id", ""] {
         // A refusal is not what a failed git run looks like.
         assert!(
             matches!(
@@ -159,19 +146,30 @@ fn a_remote_beyond_the_allowed_kinds_is_refused_before_git_runs() {
 }
 
 #[test]
-fn the_command_carries_the_hardening_and_none_of_the_users_git_setup() {
-    let command = ls_remote_command("https://example.com/acme/repo.git");
+fn an_ssh_or_plain_http_remote_is_listed_by_git_not_refused() {
+    // `.invalid` never resolves, so git runs and fails without a network.
+    for remote in [
+        "git@example.invalid:acme/repo.git",
+        "ssh://git@example.invalid/acme/repo.git",
+        "http://example.invalid/acme/repo.git",
+    ] {
+        let read = lister().list_branches(remote);
+        assert!(
+            matches!(read, Err(BranchListError::Failed(_))),
+            "{remote:?} should reach git, got {read:?}"
+        );
+    }
+}
+
+#[test]
+fn the_command_uses_the_users_git_setup_and_never_waits_for_input() {
+    let command = ls_remote_command("git@github.com:acme/repo.git");
 
     assert_eq!(command.get_program(), "git");
     let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
     assert_eq!(
         args,
-        [
-            "ls-remote",
-            "--heads",
-            "--",
-            "https://example.com/acme/repo.git"
-        ]
+        ["ls-remote", "--heads", "--", "git@github.com:acme/repo.git"]
     );
 
     let envs: std::collections::HashMap<String, Option<String>> = command
@@ -183,44 +181,30 @@ fn the_command_carries_the_hardening_and_none_of_the_users_git_setup() {
             )
         })
         .collect();
-    let set = |name: &str| envs.get(name).cloned().flatten();
-    assert_eq!(set("GIT_TERMINAL_PROMPT").as_deref(), Some("0"));
-    assert_eq!(set("GIT_CONFIG_GLOBAL").as_deref(), Some("/dev/null"));
-    assert_eq!(set("GIT_CONFIG_NOSYSTEM").as_deref(), Some("1"));
-    assert_eq!(set("GIT_CONFIG_COUNT").as_deref(), Some("1"));
     assert_eq!(
-        set("GIT_CONFIG_KEY_0").as_deref(),
-        Some("http.followRedirects")
+        envs.get("GIT_TERMINAL_PROMPT")
+            .cloned()
+            .flatten()
+            .as_deref(),
+        Some("0")
     );
-    assert_eq!(set("GIT_CONFIG_VALUE_0").as_deref(), Some("false"));
-    assert_eq!(set("GIT_ALLOW_PROTOCOL").as_deref(), Some("https"));
     for name in [
         "SSH_AUTH_SOCK",
-        "SSH_ASKPASS",
-        "GIT_ASKPASS",
-        "GIT_SSH",
-        "GIT_SSH_COMMAND",
-        "GIT_CONFIG",
-        "GIT_CONFIG_PARAMETERS",
-        "XDG_CONFIG_HOME",
+        "HOME",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_ALLOW_PROTOCOL",
     ] {
-        assert_eq!(
-            envs.get(name),
-            Some(&None),
-            "{name} must be taken from the environment git inherits"
+        assert!(
+            !envs.contains_key(name),
+            "{name} must stay as the server has it"
         );
     }
-}
-
-#[test]
-fn a_local_path_is_the_only_remote_that_may_use_the_file_transport() {
-    let command = ls_remote_command("/srv/git/repo.git");
-    let allowed = command
-        .get_envs()
-        .find(|(name, _)| *name == "GIT_ALLOW_PROTOCOL")
-        .and_then(|(_, value)| value)
-        .map(|value| value.to_string_lossy().into_owned());
-    assert_eq!(allowed.as_deref(), Some("file"));
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() && std::env::var_os("GIT_SSH").is_none() {
+        assert_eq!(
+            envs.get("GIT_SSH_COMMAND").cloned().flatten().as_deref(),
+            Some("ssh -o BatchMode=yes")
+        );
+    }
 }
 
 struct Double {

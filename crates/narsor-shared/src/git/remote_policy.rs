@@ -20,13 +20,6 @@ impl RemoteWording {
         internal_rule: "a control plane beyond this machine may only have repositories \
                         cloned from beyond it",
     };
-
-    /// Listing the branches of a remote.
-    pub const BRANCH_LISTING: Self = Self {
-        subject: "Git remote",
-        not_https_rule: "only repositories reachable over https:// are allowed here",
-        internal_rule: "only repositories beyond it are allowed here",
-    };
 }
 
 /// Refuses a Git remote other than an `https://` URL naming a host beyond
