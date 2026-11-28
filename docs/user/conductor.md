@@ -72,9 +72,22 @@ is a thread with its own history; a message and its answer always stay in the
 same thread. The title of a new thread is the start of its first message.
 Every task has a main thread: messages sent without a thread go there, and so
 does all chat written before threads existed. Gate summaries and the errors
-of the conductor's own work also appear in the main thread. To start a thread,
-choose *nowy czat* in the *Dyrygent* tab, or use the new-thread option of
-`narsor-cli task conductor chat`.
+of the conductor's own work also appear in the main thread.
+
+- **TUI:** the *Dyrygent* tab has a one-row chat list above the history:
+  *nowy czat* first, then the main thread, then the other threads. Choose
+  *nowy czat* to start a thread; your first message gives it its title.
+  Choose a thread to see its history and to write in it.
+- **Web:** the *Dyrygent* tab has a thread selector above the chat, in the
+  same order: *+ nowy czat*, *główny czat*, then the other threads.
+- **CLI:** `narsor-cli task conductor threads TASK_ID` lists the threads and
+  their ids. `task conductor chat TASK_ID --thread ID TEXT` writes in a
+  thread, and `--new-thread` starts one. `task conductor history TASK_ID
+  --thread ID` reads a thread. Without `--thread`, both use the main thread.
+
+A runner older than threads lists no threads. Then the web shows the main
+chat with no selector, and the CLI refuses `--thread` and `--new-thread` and
+sends nothing.
 
 On `claude-code` the conductor remembers a thread: each new message continues
 the harness session of the thread's last answer, and also gets a fresh

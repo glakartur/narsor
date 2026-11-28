@@ -1,0 +1,30 @@
+// Checks of the *Dyrygent* tab: which chat thread a message goes to.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { NEW_CHAT, chatCommand } from '../ui/js/ui/tabs/conductor.js';
+
+const THREADS = [
+  { id: 'main', title: '', created_at: '2026-11-28T10:00:00Z', last_activity: '2026-11-28T10:00:00Z' },
+  { id: 't-7', title: 'Why did the build fail?', created_at: '2026-11-28T11:00:00Z', last_activity: '2026-11-28T11:05:00Z' },
+];
+
+test('a message goes to the chosen thread, and to the main thread when the runner lists no threads', () => {
+  const cases = [
+    ['main', THREADS, { kind: 'conductor_chat', text: 'hi' }],
+    ['t-7', THREADS, { kind: 'conductor_chat', text: 'hi', thread_id: 't-7' }],
+    ['t-7', [], { kind: 'conductor_chat', text: 'hi' }],
+    [NEW_CHAT, undefined, { kind: 'conductor_chat', text: 'hi' }],
+  ];
+  for (const [choice, threads, expected] of cases) {
+    const { body, created } = chatCommand('hi', choice, threads);
+    assert.deepEqual(body, expected, `${choice} with ${threads?.length ?? 0} threads`);
+    assert.equal(created, null);
+  }
+});
+
+test('a new chat starts a thread with an id the tab can choose next', () => {
+  const { body, created } = chatCommand('hi', NEW_CHAT, THREADS);
+  assert.ok(created && created !== 'main' && created !== NEW_CHAT);
+  assert.deepEqual(body, { kind: 'conductor_chat', text: 'hi', thread_id: created, new_thread: true });
+});

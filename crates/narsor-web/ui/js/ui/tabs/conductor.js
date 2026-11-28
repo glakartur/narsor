@@ -16,9 +16,44 @@ const PURPOSE = {
   decide_fork: 'decyduje o rozgałęzieniu',
 };
 
+/** The id of the main chat thread. */
+const MAIN = 'main';
+/** The choice of the thread selector that starts a new thread. */
+export const NEW_CHAT = ':new';
+
+/**
+ * The operator command that sends `text` to the chat thread `choice`: the
+ * main thread, a listed thread, or a new one (`NEW_CHAT`), which gets its
+ * id here so the tab can show it next. `created` is that id. A runner
+ * that lists no threads does not know them and would write the message in
+ * the main thread: it gets a message to the main thread, as before threads.
+ */
+export function chatCommand(text, choice, threads) {
+  const body = { kind: 'conductor_chat', text };
+  if (!threads?.length || choice === MAIN) return { body, created: null };
+  if (choice === NEW_CHAT) {
+    const created = crypto.randomUUID();
+    return { body: { ...body, thread_id: created, new_thread: true }, created };
+  }
+  return { body: { ...body, thread_id: choice }, created: null };
+}
+
 export function Conductor({ store, task }) {
   const api = store.api;
-  const { data, error, loading } = useRead((signal) => api.conductor(task.task_id, 0, undefined, signal), `${task.task_id}:${task.revision}`);
+  // The chat thread chosen in the selector. A new chat reads the main
+  // thread's state but shows no chat until its first message.
+  const [thread, setThread] = useState(MAIN);
+  const reading = thread === MAIN || thread === NEW_CHAT ? MAIN : thread;
+  // The answer is kept with the thread it was read for: the chat of the
+  // thread chosen before does not show under a new choice.
+  const { data: read, error, loading } = useRead(
+    async (signal) => ({
+      thread: reading,
+      answer: await api.conductor(task.task_id, 0, undefined, signal, reading === MAIN ? undefined : reading),
+    }),
+    `${task.task_id}:${task.revision}:${reading}`,
+  );
+  const data = read?.answer;
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
 
@@ -31,10 +66,14 @@ export function Conductor({ store, task }) {
     event.preventDefault();
     const value = text.trim();
     if (!value) return;
+    const { body, created } = chatCommand(value, thread, data?.conductor?.threads);
     setSending(true);
     try {
-      const result = await command({ kind: 'conductor_chat', text: value }, 'wiadomość wysłana do dyrygenta');
-      if (result !== undefined) setText('');
+      const result = await command(body, created ? 'nowy czat rozpoczęty' : 'wiadomość wysłana do dyrygenta');
+      if (result !== undefined) {
+        setText('');
+        if (created) setThread(created);
+      }
     } catch {
       /* the text stays */
     } finally {
@@ -46,6 +85,14 @@ export function Conductor({ store, task }) {
     return html`<p class="tab-note muted">dyrygent niedostępny: ${data.message || data.reason}</p>`;
   }
   const view = data?.conductor;
+  // A runner that lists no threads does not know them: no selector, and
+  // the tab shows the main chat as before threads.
+  const threads = view?.threads ?? [];
+  const others = threads.filter((t) => t.id !== MAIN);
+  // A thread just started may not be listed until the runner has it.
+  const unlisted = thread !== MAIN && thread !== NEW_CHAT && !others.some((t) => t.id === thread);
+  const current = read?.thread === reading;
+  const chat = thread === NEW_CHAT || !current ? [] : (view?.chat ?? []);
   return html`<div class="conductor">
     ${error && html`<p class="tab-note role-attention">${error}</p>`}
     ${!view && loading && html`<p class="empty">wczytuję…</p>`}
@@ -96,9 +143,19 @@ export function Conductor({ store, task }) {
 
       <section>
         <h3>Czat</h3>
+        ${threads.length > 0 && html`
+          <select aria-label="Wątek czatu z dyrygentem" value=${thread}
+            onChange=${(event) => setThread(event.currentTarget.value)}>
+            <option value=${NEW_CHAT}>+ nowy czat</option>
+            <option value=${MAIN}>główny czat</option>
+            ${unlisted && html`<option value=${thread}>nowy czat</option>`}
+            ${others.map((t) => html`<option value=${t.id} key=${t.id}>${t.title || t.id} · ${clock(t.last_activity)}</option>`)}
+          </select>`}
         <div class="chat">
-          ${(view.chat ?? []).length === 0 && html`<p class="muted">brak wiadomości</p>`}
-          ${(view.chat ?? []).map((entry) => html`
+          ${thread === NEW_CHAT && html`<p class="muted">nowy czat — pierwsza wiadomość nada mu tytuł</p>`}
+          ${thread !== NEW_CHAT && !current && loading && html`<p class="muted">wczytuję…</p>`}
+          ${thread !== NEW_CHAT && current && chat.length === 0 && html`<p class="muted">brak wiadomości</p>`}
+          ${chat.map((entry) => html`
             <div class=${`msg ${entry.author === 'operator' ? 'msg-user' : 'msg-agent'}${entry.kind === 'error' ? ' error' : ''}`} key=${entry.id}>
               <div class="msg-head">${entry.author === 'operator' ? 'Ty' : 'dyrygent ⚡'} <span class="muted">· ${clock(entry.at)}${entry.kind !== 'message' ? ` · ${entry.kind}` : ''}</span></div>
               <pre class="msg-text">${entry.text}</pre>

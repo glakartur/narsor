@@ -260,6 +260,42 @@ Status: completed
 Current state: completed
 ```
 
+### `task conductor chat|history|threads <TASK_ID>`
+
+Talk to the conductor of a task (see [The conductor](conductor.md)). The chat of
+a task has a main thread and any number of other threads; each thread is a
+separate conversation that you can return to later.
+
+- `chat <TASK_ID> [--thread ID] [--new-thread] <TEXT>` sends a message.
+  Without `--thread`, the message goes to the main thread. `--thread ID` sends
+  it to that thread; a thread the runner does not know is refused.
+  `--new-thread` starts a new thread with this message, and the message gives
+  the thread its title (its first 40 characters). The command makes an id for
+  the new thread and prints it (`New thread: ID`). To retry a new thread with
+  the same `--idempotency-key`, also give its id with `--thread ID`. Before it
+  sends with `--thread` or `--new-thread`, the command reads the conductor's
+  state: when the task's runner lists no threads (a runner older than
+  threads), it refuses and sends nothing, so the message does not go to the
+  main thread by mistake.
+- `history <TASK_ID> [--after N] [--thread ID]` prints the conductor's state
+  and the chat of one thread, the main thread without `--thread`. When the
+  task's runner lists no threads, `--thread` is refused, so the main chat
+  does not show as the chat of that thread.
+- `threads <TASK_ID>` lists the threads: id, last activity and title. The
+  main thread is first (no title), then the other threads, the most recently
+  used first. A runner older than threads lists none (`No chat threads: the
+  task's runner does not know them.`).
+
+```console
+$ narsor-cli task conductor chat task-1 --new-thread "Why did the build fail?"
+The runner carried out the conductor chat (8c0e...-41d2).
+New thread: 3f9a...-77b0
+$ narsor-cli task conductor threads task-1
+main                                  2026-11-28T17:20:05+00:00  (main thread)
+3f9a...-77b0                          2026-11-28T17:31:12+00:00  Why did the build fail?
+$ narsor-cli task conductor history task-1 --thread 3f9a...-77b0
+```
+
 ### `config show [--format table|json]`
 
 Every setting of every Narsor program installed next to `narsor-cli`, its
