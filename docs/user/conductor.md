@@ -66,6 +66,25 @@ cancelling — happens only once you confirm it (`narsor-cli task conductor conf
 `reject`). A proposal about a moment the execution has moved on from
 is refused (`409`).
 
+**Chat threads.** You can keep several separate conversations with the
+conductor of one task, and go back to any of them later. Each conversation
+is a thread with its own history; a message and its answer always stay in the
+same thread. The title of a new thread is the start of its first message.
+Every task has a main thread: messages sent without a thread go there, and so
+does all chat written before threads existed. Gate summaries and the errors
+of the conductor's own work also appear in the main thread. To start a thread,
+choose *nowy czat* in the *Dyrygent* tab, or use the new-thread option of
+`narsor-cli task conductor chat`.
+
+On `claude-code` the conductor remembers a thread: each new message continues
+the harness session of the thread's last answer, and also gets a fresh
+snapshot of the task, because the task changes between messages. When that
+session cannot continue, the message is answered once more in a new session
+that is shown the thread's history, so you still get an answer. The other
+harnesses always start a new session and are shown the thread's history in
+the context files. Threads and their sessions stay after a restart of the
+runner. Threads cannot be renamed or deleted.
+
 **Read-only, per harness.** On `claude-code` and `codex` the conductor runs in
 the task's workspace in the harness's own read-only mode (`plan`,
 `--sandbox read-only`). `opencode` and `github-copilot` have no such mode, so
