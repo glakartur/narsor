@@ -56,8 +56,8 @@ use uuid::Uuid;
 
 use crate::conductor::chat::{chat_answer, conclude_annotation, still_pending, ProposalContext};
 use crate::conductor::store::{
-    ChatAuthor, ChatEntry, ChatEntryKind, ConductorState, ConductorStore, PendingInvocation,
-    QueuedRequest,
+    thread_title, ChatAuthor, ChatEntry, ChatEntryKind, ChatThread, ConductorState, ConductorStore,
+    PendingInvocation, QueuedRequest, MAIN_THREAD_ID,
 };
 use crate::conductor::title::conclude_title;
 use crate::domain::{ConductorOutcome, ConductorTrigger, EventData, ExecutionId};
@@ -75,6 +75,9 @@ pub struct Invocation {
     pub request: QueuedRequest,
     /// The operator message it answers, for a chat request.
     pub chat_message: Option<ChatEntry>,
+    /// The harness session the conductor last answered the chat message's
+    /// thread in, to continue it; none for any other request.
+    pub thread_session: Option<String>,
     /// How many invocations were counted for the request's episode,
     /// including this one — 1 on a first try, 2 on the one repeat R24
     /// allows. Always 1 for a request without an episode.
@@ -98,6 +101,9 @@ pub struct ConductorAnswer {
     /// purpose: read it back with
     /// [`crate::conductor::ConductorResponse::from_value`].
     pub response: Value,
+    /// The harness session it answered in, when its harness can continue
+    /// one: the next chat message of the same thread resumes it.
+    pub session_id: Option<String>,
 }
 
 /// How one invocation ended.
@@ -391,17 +397,32 @@ impl ConductorActor {
         self.ensure_worker(&mut inner);
     }
 
-    /// Writes the operator's chat `text` and queues its answer (F4).
+    /// Writes the operator's chat `text` in the thread `thread_id` and
+    /// queues its answer (F4). The first message of a thread other than the
+    /// main one gives it its title.
     ///
     /// Returns the entry as written, with its sequence: the order entries
     /// are accepted in is the order they are written in.
-    pub fn post_chat(self: &Arc<Self>, text: impl Into<String>) -> Result<ChatEntry> {
+    pub fn post_chat(
+        self: &Arc<Self>,
+        thread_id: &str,
+        text: impl Into<String>,
+    ) -> Result<ChatEntry> {
+        let text = text.into();
         let mut inner = self.lock();
-        let entry = self.store.append_chat(ChatEntry::new(
-            ChatAuthor::Operator,
-            ChatEntryKind::Message,
-            text,
-        ))?;
+        if thread_id != MAIN_THREAD_ID {
+            let untitled = self
+                .store
+                .thread(thread_id)?
+                .is_some_and(|thread| thread.title.is_empty());
+            if untitled {
+                self.store
+                    .set_thread_title(thread_id, &thread_title(&text))?;
+            }
+        }
+        let entry = self.store.append_chat(
+            ChatEntry::new(ChatAuthor::Operator, ChatEntryKind::Message, text).in_thread(thread_id),
+        )?;
         inner.queue.push(
             QueuedRequest::for_chat(&entry),
             Attachment {
@@ -411,6 +432,12 @@ impl ConductorActor {
         );
         self.ensure_worker(&mut inner);
         Ok(entry)
+    }
+
+    /// Creates a chat thread, with no title until its first message.
+    pub fn create_thread(&self) -> Result<ChatThread> {
+        let _inner = self.lock();
+        self.store.create_thread()
     }
 
     /// Writes a chat entry of the conductor's (a decision, a proposal) —
@@ -641,11 +668,19 @@ impl ConductorActor {
         self.store.save_state(&next)?;
         inner.state = next;
 
+        let thread_session = match &chat {
+            Some(message) => self
+                .store
+                .thread(message.thread())?
+                .and_then(|thread| thread.session_id),
+            None => None,
+        };
         Ok(Invocation {
             invocation_id,
             execution_id: self.execution_id.clone(),
             request,
             chat_message: chat,
+            thread_session,
             attempt,
         })
     }
@@ -734,8 +769,9 @@ impl ConductorActor {
 
         if let Some(message) = &invocation.chat_message {
             for entry in chat_answer(message, outcome, context) {
-                self.store.append_chat(entry)?;
+                self.store.append_chat(entry.in_thread(message.thread()))?;
             }
+            self.keep_thread_session(message.thread(), outcome);
         }
         if invocation.request.trigger == ConductorTrigger::Annotation {
             conclude_annotation(
@@ -764,6 +800,27 @@ impl ConductorActor {
         self.store.save_state(&next)?;
         inner.state = next;
         Ok(())
+    }
+
+    /// Keeps the session a chat answer of `thread_id` came from, for the
+    /// thread's next message. A session that cannot be kept only costs that
+    /// message its memory: it runs fresh, with the thread's history.
+    fn keep_thread_session(&self, thread_id: &str, outcome: &InvocationOutcome) {
+        let InvocationOutcome::Answered(ConductorAnswer {
+            session_id: Some(session_id),
+            ..
+        }) = outcome
+        else {
+            return;
+        };
+        if let Err(error) = self.store.set_thread_session(thread_id, Some(session_id)) {
+            tracing::warn!(
+                execution_id = %self.execution_id,
+                thread_id,
+                %error,
+                "conductor: could not keep the session of a chat thread"
+            );
+        }
     }
 
     fn record(&self, data: EventData) {

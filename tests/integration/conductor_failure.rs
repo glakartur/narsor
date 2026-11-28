@@ -148,6 +148,7 @@ fn answered(response: Value) -> InvocationOutcome {
             .and_then(Value::as_str)
             .map(ToString::to_string),
         response,
+        session_id: None,
     })
 }
 

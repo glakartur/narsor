@@ -71,6 +71,7 @@ impl ConductorInvoker for ScriptedConductor {
                         .and_then(Value::as_str)
                         .map(ToString::to_string),
                     response,
+                    session_id: None,
                 }),
                 Script::Fail => InvocationOutcome::Failed {
                     error: "the scripted conductor failed".to_string(),

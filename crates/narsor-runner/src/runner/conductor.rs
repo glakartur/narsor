@@ -303,7 +303,11 @@ impl Session {
     pub(super) fn conductor_chat(&self, execution_id: &str, text: &str) -> Result<(), String> {
         let registry = self.conductor.registry()?;
         registry
-            .post_chat(execution_id, text.trim())
+            .post_chat(
+                execution_id,
+                narsor_exec::conductor::MAIN_THREAD_ID,
+                text.trim(),
+            )
             .map(|_| ())
             .map_err(|error| error.to_string())
     }

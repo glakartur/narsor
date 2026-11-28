@@ -86,10 +86,11 @@ pub struct ProposalRecord {
 }
 
 impl ConductorRegistry {
-    /// Writes the operator's chat `text` for `execution_id` and queues the
-    /// conductor's answer (F4). Returns the entry as written.
-    pub fn post_chat(&self, execution_id: &str, text: &str) -> Result<ChatEntry> {
-        self.actor(execution_id)?.post_chat(text)
+    /// Writes the operator's chat `text` for `execution_id` in the thread
+    /// `thread_id` and queues the conductor's answer (F4). Returns the entry
+    /// as written.
+    pub fn post_chat(&self, execution_id: &str, thread_id: &str, text: &str) -> Result<ChatEntry> {
+        self.actor(execution_id)?.post_chat(thread_id, text)
     }
 
     /// The engine's trigger (R30): the execution just stopped at a `human`

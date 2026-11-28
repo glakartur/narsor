@@ -27,7 +27,7 @@ use narsor_engine::conductor::assembly::assemble;
 use narsor_engine::conductor::{
     annotation_of, ChatAuthor, ChatEntry, ChatEntryKind, ConductorAnswer, ConductorInvoker,
     ConductorRegistry, ConductorStore, Invocation, InvocationOutcome, ProposalError,
-    ProposalRecord, ProposalStatus, UndoError,
+    ProposalRecord, ProposalStatus, UndoError, MAIN_THREAD_ID,
 };
 use narsor_engine::domain::{
     AnsweredBy, ConductorDecisionKind, ConductorPurpose, ConductorTrigger, Confidence, EventData,
@@ -88,6 +88,7 @@ fn answered(response: Value) -> InvocationOutcome {
             .and_then(Value::as_str)
             .map(ToString::to_string),
         response,
+        session_id: None,
     })
 }
 
@@ -196,7 +197,7 @@ impl Fixture {
     async fn ask(&self, execution_id: &str, text: &str) -> Vec<ChatEntry> {
         let message = self
             .registry
-            .post_chat(execution_id, text)
+            .post_chat(execution_id, MAIN_THREAD_ID, text)
             .expect("post the message");
         wait_until("the conductor answered the chat", || {
             self.chat(execution_id)
@@ -599,7 +600,7 @@ async fn a_summary_queued_for_an_answered_gate_is_not_run() {
     // The operator's chat runs first, so the gate's summary queues behind it.
     fixture
         .registry
-        .post_chat(&execution.id, "hello")
+        .post_chat(&execution.id, MAIN_THREAD_ID, "hello")
         .expect("post");
     wait_until("the chat is under way", || {
         fixture.conductor.calls().len() == 1

@@ -243,6 +243,7 @@ impl ConductorInvoker for ScriptedConductor {
                         .and_then(Value::as_str)
                         .map(ToString::to_string),
                     response,
+                    session_id: None,
                 }),
                 Script::Fail => InvocationOutcome::Failed {
                     error: "the scripted conductor failed".to_string(),
@@ -1127,7 +1128,11 @@ async fn a_rescue_abandoned_in_the_queue_does_not_spend_its_attempts() {
     // The operator's chat runs first, and the rescue queues behind it.
     fixture
         .registry
-        .post_chat(&execution.id, "what is going on?")
+        .post_chat(
+            &execution.id,
+            narsor_engine::conductor::MAIN_THREAD_ID,
+            "what is going on?",
+        )
         .expect("post");
     wait_until("the chat is answered", || {
         fixture.conductor.calls().len() == 1

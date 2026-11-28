@@ -19,9 +19,9 @@ use engine_support::{fixtures, workflow, Harness};
 use narsor_engine::conductor::snapshot::{render, AttemptConversation, SnapshotInput};
 use narsor_engine::conductor::{
     prompt::{conductor_prompt, conductor_prompt_for},
-    Autopilot, ChatEntryKind, ConductorAccess, ConductorRegistry, ConductorResponse,
-    ConductorStore, Decision, DecisionKind, HarnessInvoker, Invocation, InvocationOutcome,
-    LiveHarness, QueuedRequest, ResponseError,
+    Autopilot, ChatAuthor, ChatEntry, ChatEntryKind, ConductorAccess, ConductorRegistry,
+    ConductorResponse, ConductorStore, Decision, DecisionKind, HarnessInvoker, Invocation,
+    InvocationOutcome, LiveHarness, QueuedRequest, ResponseError, MAIN_THREAD_ID,
 };
 use narsor_engine::domain::{
     ArtifactReference, ChoiceDefinition, ConductorOutcome, ConductorPurpose, ConductorTrigger,
@@ -259,6 +259,7 @@ impl Fixture {
             execution_id: self.execution_id.clone(),
             request: QueuedRequest::new(trigger, purpose).with_episode("episode-1"),
             chat_message: None,
+            thread_session: None,
             attempt: 1,
         }
     }
@@ -924,7 +925,9 @@ async fn a_failed_chat_reply_is_one_error_entry_and_no_repeat() {
     );
     let actor = registry.actor(&fixture.execution_id).expect("the actor");
 
-    let message = actor.post_chat("what is going on?").expect("post");
+    let message = actor
+        .post_chat(MAIN_THREAD_ID, "what is going on?")
+        .expect("post");
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let reply = loop {
@@ -963,7 +966,7 @@ async fn a_chat_reply_carries_the_conductors_message() {
     );
     let actor = registry.actor(&fixture.execution_id).expect("the actor");
 
-    let message = actor.post_chat("status?").expect("post");
+    let message = actor.post_chat(MAIN_THREAD_ID, "status?").expect("post");
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
@@ -984,6 +987,263 @@ async fn a_chat_reply_carries_the_conductors_message() {
     }
     let prompt = fixture.claude.args(1).last().cloned().unwrap();
     assert!(prompt.contains("status?"), "the message answered is shown");
+}
+
+// ---------------------------------------------------------------------------
+// Chat threads continue in their harness session
+// ---------------------------------------------------------------------------
+
+/// A Claude Code `result` line replying `message` in the session `session`.
+fn claude_reply_in_session(message: &str, session: &str) -> String {
+    format!(
+        "{}\n",
+        json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "session_id": session,
+            "result": json!({ "decision": "reply", "message": message }).to_string(),
+        })
+    )
+}
+
+/// Waits for the entry that answers `message`.
+async fn reply_to(fixture: &Fixture, message: &ChatEntry) -> ChatEntry {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let chat = fixture
+            .conductor_store()
+            .read_chat()
+            .expect("read the chat");
+        if let Some(reply) = chat
+            .iter()
+            .find(|entry| entry.in_reply_to.as_deref() == Some(message.id.as_str()))
+        {
+            return reply.clone();
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the chat was never answered"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn resumed_session(args: &[String]) -> Option<&str> {
+    args.iter()
+        .position(|arg| arg == "--resume")
+        .map(|index| args[index + 1].as_str())
+}
+
+fn session_of(fixture: &Fixture, thread_id: &str) -> Option<String> {
+    fixture
+        .conductor_store()
+        .thread(thread_id)
+        .expect("load the thread")
+        .expect("the thread exists")
+        .session_id
+}
+
+#[tokio::test]
+async fn the_next_message_of_a_thread_resumes_the_session_of_its_last_answer() {
+    let fixture = Fixture::new();
+    fixture
+        .claude
+        .answers_on_call(1, &claude_reply_in_session("First answer.", "session-1"))
+        .answers_on_call(2, &claude_reply_in_session("Second answer.", "session-2"));
+    let registry = ConductorRegistry::new(
+        Arc::clone(&fixture.engine),
+        Arc::new(fixture.invoker("claude-code")),
+    );
+    let actor = registry.actor(&fixture.execution_id).expect("the actor");
+    let thread = actor.create_thread().expect("create a thread");
+
+    let first = actor.post_chat(&thread.id, "what runs now?").expect("post");
+    let first_reply = reply_to(&fixture, &first).await;
+    let second = actor.post_chat(&thread.id, "and after it?").expect("post");
+    let second_reply = reply_to(&fixture, &second).await;
+
+    assert_eq!(resumed_session(&fixture.claude.args(1)), None);
+    assert_eq!(resumed_session(&fixture.claude.args(2)), Some("session-1"));
+    assert_eq!(second_reply.text, "Second answer.");
+    assert_eq!(
+        session_of(&fixture, &thread.id).as_deref(),
+        Some("session-2")
+    );
+    assert_eq!(
+        fixture
+            .conductor_store()
+            .read_chat_thread(&thread.id, 0)
+            .expect("read the thread"),
+        vec![first, first_reply, second, second_reply]
+    );
+}
+
+#[tokio::test]
+async fn a_rejected_session_is_answered_by_a_fresh_run_that_sees_the_thread() {
+    let fixture = Fixture::new();
+    fixture
+        .claude
+        .fails_on_call(1, 1, "No conversation found with session ID: gone")
+        .answers_on_call(2, &claude_reply_in_session("Fresh answer.", "session-new"));
+    let registry = ConductorRegistry::new(
+        Arc::clone(&fixture.engine),
+        Arc::new(fixture.invoker("claude-code")),
+    );
+    let actor = registry.actor(&fixture.execution_id).expect("the actor");
+    let thread = actor.create_thread().expect("create a thread");
+    let store = fixture.conductor_store();
+    let earlier = store
+        .append_chat(
+            ChatEntry::new(
+                ChatAuthor::Operator,
+                ChatEntryKind::Message,
+                "earlier question",
+            )
+            .in_thread(&thread.id),
+        )
+        .expect("append");
+    store
+        .append_chat(
+            ChatEntry::new(
+                ChatAuthor::Conductor,
+                ChatEntryKind::Message,
+                "earlier answer",
+            )
+            .replying_to(&earlier.id)
+            .in_thread(&thread.id),
+        )
+        .expect("append");
+    store
+        .set_thread_session(&thread.id, Some("gone"))
+        .expect("save the session");
+
+    let message = actor.post_chat(&thread.id, "still there?").expect("post");
+    let reply = reply_to(&fixture, &message).await;
+
+    assert_eq!(reply.kind, ChatEntryKind::Message);
+    assert_eq!(reply.text, "Fresh answer.");
+    assert_eq!(fixture.claude.calls(), 2);
+    assert_eq!(resumed_session(&fixture.claude.args(1)), Some("gone"));
+    assert_eq!(resumed_session(&fixture.claude.args(2)), None);
+    let chat = fs::read_to_string(
+        fixture
+            .invoker("claude-code")
+            .context_dir(&fixture.execution_id)
+            .join("chat.md"),
+    )
+    .expect("the fresh run has the thread in its context");
+    assert!(
+        chat.contains("earlier question") && chat.contains("earlier answer"),
+        "{chat}"
+    );
+    assert_eq!(
+        session_of(&fixture, &thread.id).as_deref(),
+        Some("session-new")
+    );
+    assert_eq!(
+        store.read_chat_thread(&thread.id, 0).expect("read").len(),
+        4,
+        "the thread keeps its history"
+    );
+}
+
+#[tokio::test]
+async fn work_other_than_chat_neither_resumes_nor_replaces_a_thread_session() {
+    let fixture = Fixture::new();
+    fixture
+        .claude
+        .answers_on_call(1, &claude_reply_in_session("First answer.", "chat-session"))
+        .answers_on_call(
+            2,
+            &claude_answer(
+                r#"{"decision": "title", "title": "Fix the build", "confidence": "high"}"#,
+            ),
+        )
+        .answers_on_call(
+            3,
+            &claude_reply_in_session("Second answer.", "chat-session"),
+        );
+    let registry = ConductorRegistry::new(
+        Arc::clone(&fixture.engine),
+        Arc::new(fixture.invoker("claude-code")),
+    );
+    let actor = registry.actor(&fixture.execution_id).expect("the actor");
+
+    let first = actor.post_chat(MAIN_THREAD_ID, "status?").expect("post");
+    reply_to(&fixture, &first).await;
+    actor
+        .invoke(QueuedRequest::new(
+            ConductorTrigger::Title,
+            ConductorPurpose::GenerateTitle,
+        ))
+        .await
+        .expect("the title is generated");
+    let second = actor.post_chat(MAIN_THREAD_ID, "and now?").expect("post");
+    reply_to(&fixture, &second).await;
+
+    assert_eq!(resumed_session(&fixture.claude.args(2)), None);
+    assert_eq!(
+        resumed_session(&fixture.claude.args(3)),
+        Some("chat-session")
+    );
+}
+
+#[tokio::test]
+async fn a_harness_that_cannot_resume_gets_the_thread_history_instead() {
+    let fixture = Fixture::new();
+    fixture.opencode.answers(&opencode_answer(
+        r#"{"decision": "reply", "message": "Here it is."}"#,
+    ));
+    let registry = ConductorRegistry::new(
+        Arc::clone(&fixture.engine),
+        Arc::new(fixture.invoker("opencode")),
+    );
+    let actor = registry.actor(&fixture.execution_id).expect("the actor");
+    let thread = actor.create_thread().expect("create a thread");
+    let other = actor.create_thread().expect("create another thread");
+    let store = fixture.conductor_store();
+    store
+        .append_chat(
+            ChatEntry::new(
+                ChatAuthor::Operator,
+                ChatEntryKind::Message,
+                "in this thread",
+            )
+            .in_thread(&thread.id),
+        )
+        .expect("append");
+    store
+        .append_chat(
+            ChatEntry::new(
+                ChatAuthor::Operator,
+                ChatEntryKind::Message,
+                "in another thread",
+            )
+            .in_thread(&other.id),
+        )
+        .expect("append");
+    store
+        .set_thread_session(&thread.id, Some("opencode-session"))
+        .expect("save the session");
+
+    let message = actor.post_chat(&thread.id, "go on").expect("post");
+    reply_to(&fixture, &message).await;
+
+    let args = fixture.opencode.args(1);
+    assert!(
+        !args.iter().any(|arg| arg.contains("opencode-session")),
+        "{args:?}"
+    );
+    let chat = fs::read_to_string(
+        fixture
+            .invoker("opencode")
+            .context_dir(&fixture.execution_id)
+            .join("chat.md"),
+    )
+    .expect("the thread is in the context");
+    assert!(chat.contains("in this thread"), "{chat}");
+    assert!(!chat.contains("in another thread"), "{chat}");
 }
 
 // ---------------------------------------------------------------------------

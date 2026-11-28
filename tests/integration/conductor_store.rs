@@ -130,6 +130,7 @@ impl ConductorInvoker for StubInvoker {
             InvocationOutcome::Answered(ConductorAnswer {
                 message: Some(format!("answer to {}", invocation.request.request_id)),
                 response: json!({}),
+                session_id: None,
             })
         })
     }
@@ -412,7 +413,10 @@ async fn chat_written_before_threads_existed_is_the_main_thread_in_order() {
 
     let threads = store.load_threads().expect("load the threads");
     assert_eq!(
-        threads.iter().map(|thread| thread.id.as_str()).collect::<Vec<_>>(),
+        threads
+            .iter()
+            .map(|thread| thread.id.as_str())
+            .collect::<Vec<_>>(),
         vec![MAIN_THREAD_ID]
     );
     assert_eq!(
@@ -464,7 +468,9 @@ async fn threads_keep_their_entries_apart_and_survive_reopening_the_store() {
         vec![in_side, answer.clone()]
     );
     assert_eq!(
-        reopened.read_chat_thread(&side.id, 2).expect("side after 2"),
+        reopened
+            .read_chat_thread(&side.id, 2)
+            .expect("side after 2"),
         vec![answer]
     );
 
@@ -532,10 +538,12 @@ async fn an_output_rescue_behind_three_chat_messages_runs_before_them() {
 
     // The first message is taken at once and held; the other two wait.
     let started = stub.first_started.notified();
-    actor.post_chat("one").expect("post one");
+    actor.post_chat(MAIN_THREAD_ID, "one").expect("post one");
     started.await;
-    actor.post_chat("two").expect("post two");
-    actor.post_chat("three").expect("post three");
+    actor.post_chat(MAIN_THREAD_ID, "two").expect("post two");
+    actor
+        .post_chat(MAIN_THREAD_ID, "three")
+        .expect("post three");
     actor
         .submit(output_rescue("episode-1"))
         .expect("submit the rescue");
@@ -562,9 +570,9 @@ async fn one_invocation_runs_at_a_time() {
     let actor = fixture.actor(&registry);
 
     let started = stub.first_started.notified();
-    actor.post_chat("one").expect("post one");
+    actor.post_chat(MAIN_THREAD_ID, "one").expect("post one");
     started.await;
-    actor.post_chat("two").expect("post two");
+    actor.post_chat(MAIN_THREAD_ID, "two").expect("post two");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(stub.calls().len(), 1, "the second waits for the first");
 
@@ -582,7 +590,7 @@ async fn concurrent_chat_messages_are_all_written_in_the_order_accepted() {
     let posts: Vec<_> = (0..16)
         .map(|index| {
             let actor = Arc::clone(&actor);
-            tokio::spawn(async move { actor.post_chat(format!("message {index}")) })
+            tokio::spawn(async move { actor.post_chat(MAIN_THREAD_ID, format!("message {index}")) })
         })
         .collect();
     let mut accepted = Vec::new();
@@ -627,7 +635,9 @@ async fn a_failed_chat_invocation_leaves_an_error_entry_and_nothing_else() {
     let registry = fixture.registry(Arc::new(UnavailableInvoker));
     let actor = fixture.actor(&registry);
 
-    let message = actor.post_chat("are you there?").expect("post");
+    let message = actor
+        .post_chat(MAIN_THREAD_ID, "are you there?")
+        .expect("post");
     let store = fixture.store();
     wait_until("the message was answered", || {
         store.read_chat().expect("read").len() == 2
@@ -740,7 +750,9 @@ async fn an_advisory_invocation_is_interrupted_through_its_own_registry() {
     let actor = fixture.actor(&registry);
 
     let started = stub.first_started.notified();
-    let message = actor.post_chat("take your time").expect("post");
+    let message = actor
+        .post_chat(MAIN_THREAD_ID, "take your time")
+        .expect("post");
     started.await;
     wait_until("the invocation is registered", || {
         registry

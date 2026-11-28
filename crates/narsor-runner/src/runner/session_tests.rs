@@ -284,6 +284,7 @@ impl ConductorInvoker for Conductor {
                         .and_then(Value::as_str)
                         .map(str::to_string),
                     response,
+                    session_id: None,
                 }),
                 None => InvocationOutcome::Failed {
                     error: "the conductor has no answer for this".to_string(),
