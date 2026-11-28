@@ -99,3 +99,109 @@ Outside this work: changing keys of panels other than the task list (R7); new no
 - **A4.** Only touched text becomes English. Not taken: translating the whole TUI (large, cross-cutting, and the request does not name it).
 - **A5.** A notification replaces the whole bar, `?` included, as the request says "in place of all shortcuts (also ?)". Not taken: keeping `?` beside it (contradicts the request).
 - **A6.** `f` on the list means "open on *Przebieg* with follow on". `f` exists today only on the step timeline. Not taken: a persistent per-task follow flag on the list (new stored state, unasked).
+- **A7.** In text-entry contexts (`Form`, `FormConfirm`) the bar is empty on the left, because `?` is text there and a `? help` hint would mislead. Everywhere `?` works the bar reads `? help`. Not taken: showing `? help` in forms (a hint for a key that does not work); keeping the old form hints (contradicts R8).
+- **A8.** The usage-limit text, the `mysz wył. [P]` mark and the two modal bars (quit confirmation, *Opening*) stay as they are. R8 is about the shortcut list; these are status or a prompt that names the one key that answers it. Not taken: removing them (loses state the operator needs).
+- **A9.** The descriptions of the keys of the task list and of the global keys are translated to English, so the help of the list is not half Polish. Descriptions of other panels stay Polish (R7, A4). Not taken: translating every description (large, cross-cutting); leaving list help Polish (contradicts R12).
+
+---
+
+## Planning Contract
+
+**Product Contract preservation:** unchanged. R1–R12, AE1–AE6 keep their meaning and IDs. Planning resolves both "Deferred to Planning" questions (KTD2, KTD3) and adds A7–A9 for points the contract left open.
+
+### Key Technical Decisions
+
+- KTD1. **Most keys of R1 already exist; only four are new.** In `src/tui/keymap.rs` the keys `/`, `.`, `Enter`, `H`, `R`, `D` and `?` already work on the list; the keymap matches by character and ignores Shift, so `H`, `R`, `D` are the `Shift+` keys. New rows: `N` (new task), `A` (automations), `+` and `-` (move), `f` (follow). Old `n`, `O`, `Ctrl+↑`, `Ctrl+↓` become aliases (KTD4). `Shift+N` reaches the table as `N` with or without the shift flag, so both terminal reports work (answers the deferred question).
+- KTD2. **No clash needs resolving.** `N`, `A`, `+`, `-`, `f` are unbound in `Context::List`, `Context::Global` and the stacks that contain them. `h`, `L`, `m`, `c`, `o`, `r` stay as they are. `check_consistency` proves this per stack and stays the gate.
+- KTD3. **Sections come from a function, not a new column.** `Section { View, Task, TaskManagement, Other }` and a `section_of(action)` function in `src/tui/keymap.rs` map each `Action` to one section (so each key is in exactly one, R9). Adding a column to about 150 `bind` rows is churn with no gain. A test walks every action that appears in `BINDINGS` and fails when one has no section. Mapping for the list: **View** — `Filter`, `FollowTask`, `History`, `Queues`, `Repositories`, `ToggleDone`, `Down`, `Up`, `Top`, `Bottom`, `NextWaiting`, `SwitchFocus`; **Task** — `Open`, `ActionMenu`, `NewTask`, `OpenLink`, `Comment`, `RetrySend`; **Task management** — `MoveUp`, `MoveDown`, `MoveMode`, `ChooseHarness`, `ChooseLimit`; **Other** — `Help`, `Quit`, `DumpProblems`, `ToggleMouse`. Actions of other panels get a section by the same rule (navigation and view switches are View, acting on an entry is Task, queue and limit changes are Task management, the rest Other).
+- KTD4. **Aliases are a flag on the row.** `Binding` gets a `hidden: bool` set by a new `bind_alias(...)` constructor (`bind` keeps its signature, so tests that call it still compile). Hidden rows are looked up, take part in `check_consistency`, and are left out of `help_entries`, `hints` and `key_of`. The aliases are `n`, `O`, `Ctrl+↑`, `Ctrl+↓` in `Context::List`. `Ctrl+.` stays visible as it is today. (A3)
+- KTD5. **`FollowTask` is its own action.** `Action::Follow` already means "toggle follow" in details and readers; a list `f` that opens a task is a different behavior and a different help line. Handler in `src/tui/task_app/mod.rs`: if the selected task state is `Running`, select it, open it as `open_selected` does, set the tab to *Przebieg* and set follow on (an explicit on, not a toggle; a new `Progress::follow_running` in `src/tui/task_app/tabs/progress.rs`). Otherwise a warning notification and nothing opens (R4). *Przebieg* already starts with follow on, so the set-on matters only after the operator turned it off. (A6)
+- KTD6. **`+` and `-` reuse `step_move`.** They map to the existing `Action::MoveUp` / `MoveDown`, so R3's rules and warnings come from `movable_selection` and `step_move` unchanged. The success notification of AE2 is raised where the move result is already reported; U3 checks that it exists and adds it only if missing.
+- KTD7. **Bar and help rendering change in `keymap.rs` and `layout.rs`.** `hint_line` returns one hint, `?` and `help`, when the stack inherits `Global`, otherwise an empty line (A7). `render_bar` in `src/tui/task_app/layout.rs` already prefers the notification on the right; the left hint is dropped while `notifier().span()` is `Some` (R10, A5) and returns when it is `None` (R11, the 6 s expiry is existing behavior). `render_help_entries` groups entries by `Section` in the fixed order, skips empty sections, and titles the popup "Help". The raw-conversation variants follow the same code path.
+- KTD8. **Docs follow code.** `docs/user/tui.md` (bar description, key tables, the move and queues rows) changes in the same PR.
+
+### High-Level Technical Design
+
+*Directional, not implementation.*
+
+```text
+key event -> lookup(stack)  -> Action -> handler          (aliases included)
+stack     -> help_entries() -> drop hidden -> group by section_of(action)
+                                           -> View / Task / Task management / Other
+bar       -> notification active ? notification : hint("?", "help") if stack inherits Global
+```
+
+### Risks & Dependencies
+
+- **Existing tests assert old bar text and Polish help** (`tests/integration/tui_render.rs`, `tui_state.rs`: "Pomoc", per-context hints, the narrow-bar test). They change by design; update them to the new contract rather than deleting coverage.
+- **Terminals that do not report `+`/`-` as plain characters** are covered by the aliases (`Ctrl+↑` / `Ctrl+↓`).
+- **Hiding all shortcuts from the bar** lowers discoverability of the action panel and move keys; help is the only place. This is the requested trade.
+
+---
+
+## Implementation Units
+
+### U1. Sections, aliases and the new list keys in the key table
+
+- **Goal:** the key table carries `N`, `A`, `+`, `-`, `f`, the hidden aliases and a section per action.
+- **Requirements:** R1, R2, R3, R5, R6, R9.
+- **Files:** `src/tui/keymap.rs`; test `tests/integration/tui_state.rs` (key-map block near line 566).
+- **Approach:** add `Section`, `section_of`, `Binding.hidden`, `bind_alias`, `Action::FollowTask`. Add the rows of KTD1; convert `n`, `O`, `Ctrl+↑`, `Ctrl+↓` to aliases. Translate the descriptions of list and global rows to English (A9). `Context::name` values used as help headers go away from the help view (U4).
+- **Test scenarios:** `check_consistency` passes over `BINDINGS`; `lookup(List, N)` is `NewTask` with and without the shift flag, and `n` still is; `+` / `-` give `MoveUp` / `MoveDown`, `Ctrl+↑` still does; `O` and `A` both give `Queues`; every action in `BINDINGS` has a section; `help_entries(List)` lists `N`, `A`, `+`, `-`, `f` and none of the aliases.
+- **Verification:** `cargo test --workspace` (key-map tests).
+
+### U2. `f` follows the selected task
+
+- **Goal:** `f` on the list opens a running task on *Przebieg* with follow on.
+- **Requirements:** R4, AE6.
+- **Files:** `src/tui/task_app/mod.rs`, `src/tui/task_app/tabs/progress.rs`, `src/tui/task_app/panel/app.rs` (reuse `open_selected`); test `tests/integration/tui_state.rs`.
+- **Approach:** KTD5. English warning text, for example "follow: the task has no running step".
+- **Test scenarios:** a running task, follow off before: `f` focuses details, tab is *Przebieg*, follow is on (AE6); a queued or finished task: warning notification, focus and tab unchanged.
+- **Verification:** the two tests pass.
+
+### U3. `+` / `-` and `N` / `A` handlers, English notification texts
+
+- **Goal:** the new keys reach their handlers and their notifications are English.
+- **Requirements:** R1, R3, R5, R12, AE2, AE3.
+- **Files:** `src/tui/task_app/mod.rs` (handlers at the `match action` block, `step_move`, `movable_selection`), `src/tui/task_app/actions.rs` (move result text); test `tests/integration/tui_state.rs`.
+- **Approach:** the existing arms already serve `NewTask`, `Queues`, `MoveUp`, `MoveDown`, so only texts the key paths raise are changed: the move warnings and success text, and the "finish the form first" warning. The view is named "Automations" where `Queues` shows its title (`src/tui/task_app/queues.rs`).
+- **Test scenarios:** queued task, `+` produces a `Move` request and a success notification after it is applied (AE2); non-queued task, `-` produces no request and a warning that says why (AE3); `A` opens the queues view titled Automations; `D` still writes the problem log; with a form open `N` is text, not a command.
+- **Verification:** the tests pass.
+
+### U4. One-hint bar and sectioned help
+
+- **Goal:** the bar shows `? help` or a notification; `?` shows four sections.
+- **Requirements:** R8, R9, R10, R11, R12, AE1, AE4, AE5.
+- **Files:** `src/tui/keymap.rs` (`hints`, `hint_line`, `raw_conversation_hint_line`, `render_help_entries`), `src/tui/task_app/layout.rs` (`render_bar`, `bar_right`); tests `tests/integration/tui_render.rs`, `tests/integration/tui_state.rs`.
+- **Approach:** KTD7, A7, A8. Keep the quit-confirmation and *Opening* bars.
+- **Test scenarios:** in the list, the details and a history stack the bar text is `? help` (AE1); after a notification the bar has the notification and no `?`, and after expiry `? help` is back (AE4); with the list active help shows View, Task, Task management, Other in that order, `+` and `-` under Task management and `H` under View (AE5); in a stack with no entries for a section that section is not drawn; in a form the left of the bar is empty.
+- **Verification:** the tests pass; update the old assertions on "Pomoc" and per-context hints.
+
+### U5. Documentation
+
+- **Goal:** the user guide matches the new keys, bar and help.
+- **Requirements:** R1, R8, R9, R10.
+- **Files:** `docs/user/tui.md` (bar text near line 37, move rows near lines 52, 311 and 326, queues row near 346, key tables near 390–407).
+- **Approach:** KTD8; write in English. Name `N`, `A`, `+`, `-`, `f` as the primary keys and the old ones as silent aliases.
+- **Test scenarios:** none (documentation).
+- **Verification:** read the tables against `keymap.rs`.
+
+---
+
+## Verification Contract
+
+| Check | Command | Applies to |
+|---|---|---|
+| Unit and integration tests | `cargo test --workspace` | U1–U4 |
+| Build | `cargo build --workspace --bins` | U1–U4 |
+| Key-table consistency | `check_consistency` test inside the suite | U1 |
+
+Ignored tests are not needed: no process, `claude` or cluster behavior changes.
+
+## Definition of Done
+
+- Every key of R1 works on the task list; `n`, `O`, `Ctrl+↑`, `Ctrl+↓` still work and are not in help.
+- The bar is `? help` or a notification, as in AE1 and AE4; `?` shows the four sections of AE5.
+- Text added or changed by this work is English (R12); other panels' keys are unchanged (R7).
+- `docs/user/tui.md` matches the code.
+- `cargo test --workspace` passes; replaced assertions test the new contract, and no dead or experimental code remains in the diff.
