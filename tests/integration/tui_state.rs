@@ -10298,6 +10298,234 @@ mod task_app_conductor {
         }
     }
 
+    // -- chat threads ------------------------------------------------------------
+
+    mod threads {
+        use super::*;
+
+        /// The main thread and `t1`, titled "Wydanie", as the view lists them.
+        fn threads() -> Value {
+            json!([
+                { "id": "main", "title": "", "created_at": "2026-10-09T12:00:00Z",
+                  "last_activity": "2026-10-09T12:00:00Z" },
+                { "id": "t1", "title": "Wydanie", "created_at": "2026-10-09T12:01:00Z",
+                  "last_activity": "2026-10-09T12:02:00Z" }
+            ])
+        }
+
+        /// The rows of the screen, as text.
+        fn rows(text: &str) -> Vec<String> {
+            text.lines().map(str::to_string).collect()
+        }
+
+        #[test]
+        fn a_message_on_new_chat_starts_a_thread_and_the_list_selects_it() {
+            let mut app = tab_app();
+            read(
+                &mut app,
+                conductor_view(vec![], json!({ "threads": threads() })),
+            );
+            assert_eq!(conductor(&app).selected_thread(), Some("main"));
+            press(&mut app, KeyCode::Left);
+            assert_eq!(conductor(&app).selected_thread(), None, "on nowy czat");
+
+            ch(&mut app, 'c');
+            typed(&mut app, "Plan wydania");
+            let request = act(press(&mut app, KeyCode::Enter));
+
+            let ActionSend::Operator(OperatorCommand::ConductorChat {
+                text,
+                thread_id: Some(id),
+                new_thread: true,
+            }) = &request.send
+            else {
+                panic!("a message that starts a thread, got {:?}", request.send);
+            };
+            assert_eq!(text, "Plan wydania");
+            assert!(uuid::Uuid::parse_str(id).is_ok(), "{id}");
+            assert!(
+                id.len() <= 64
+                    && id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+                "the runner takes the id as a thread id: {id}"
+            );
+            assert_eq!(conductor(&app).selected_thread(), Some(id.as_str()));
+            let screen = screen(&mut app, 120, 30);
+            assert!(
+                screen.contains("nowy czat · główny · Plan wydania"),
+                "{screen}"
+            );
+            // Not yet taken by the control plane: a retry starts the same
+            // thread under the same key.
+            let again = act(press(&mut app, KeyCode::Enter));
+            assert_eq!(again.send, request.send);
+            assert_eq!(again.key, request.key);
+            // Another message goes to that thread and does not start it again.
+            typed(&mut app, " i testy");
+            let next = act(press(&mut app, KeyCode::Enter));
+            assert_eq!(
+                next.send,
+                ActionSend::Operator(OperatorCommand::ConductorChat {
+                    text: "Plan wydania i testy".to_string(),
+                    thread_id: Some(id.clone()),
+                    new_thread: false,
+                })
+            );
+        }
+
+        #[test]
+        fn the_chat_list_sits_right_under_the_tab_rule() {
+            let mut app = tab_app();
+            read(
+                &mut app,
+                conductor_view(vec![], json!({ "threads": threads() })),
+            );
+            let rows = rows(&screen(&mut app, 120, 30));
+            let list = rows
+                .iter()
+                .position(|row| row.contains("nowy czat"))
+                .expect("the chat list");
+            assert!(
+                rows[list].contains("nowy czat · główny · Wydanie"),
+                "{}",
+                rows[list]
+            );
+            assert!(
+                rows[list - 2].contains("Dyrygent") && rows[list - 2].contains("Przebieg"),
+                "the tab names two rows up: {rows:#?}"
+            );
+            assert!(
+                rows[list - 1].contains('━') && !rows[list - 1].contains("nowy"),
+                "the tab rule right above: {rows:#?}"
+            );
+            let main: Vec<char> = rows[list].chars().collect();
+            let at = (0..main.len())
+                .find(|&x| main[x..].iter().collect::<String>().starts_with("główny"))
+                .unwrap();
+            assert_eq!(
+                rows[list + 1].chars().nth(at),
+                Some('━'),
+                "the selected main thread is marked under it: {rows:#?}"
+            );
+        }
+
+        #[test]
+        fn a_runner_without_threads_has_no_chat_list_and_one_chat() {
+            let mut app = tab_app();
+            read(
+                &mut app,
+                conductor_view(
+                    vec![chat_entry("m1", 1, "conductor", "message", "Witaj", None)],
+                    json!({}),
+                ),
+            );
+            press(&mut app, KeyCode::Left);
+
+            let rows = rows(&screen(&mut app, 120, 30));
+            let tab_rule = rows
+                .iter()
+                .position(|row| row.contains("Dyrygent") && row.contains("Przebieg"))
+                .expect("the tab names")
+                + 1;
+            assert!(
+                rows[tab_rule + 2].contains("◆ dyrygent"),
+                "no row is kept for a chat list: {rows:#?}"
+            );
+            assert!(
+                rows.iter().all(|row| !row.contains("nowy czat")),
+                "{rows:#?}"
+            );
+            assert!(rows.iter().any(|row| row.contains("Witaj")), "{rows:#?}");
+            ch(&mut app, 'c');
+            typed(&mut app, "Hej");
+            assert_eq!(
+                sent_command(press(&mut app, KeyCode::Enter)),
+                OperatorCommand::ConductorChat {
+                    text: "Hej".to_string(),
+                    thread_id: None,
+                    new_thread: false,
+                }
+            );
+        }
+
+        /// A control plane that answers the conductor's read with the history
+        /// of the thread asked for: the main thread when none is named.
+        async fn served_threads() -> std::net::SocketAddr {
+            let app = axum::Router::new().route(
+                "/control/v1/tasks/a/conductor",
+                axum::routing::get(
+                    |axum::extract::Query(query): axum::extract::Query<
+                        std::collections::HashMap<String, String>,
+                    >| async move {
+                        let entry = match query.get("thread").map(String::as_str) {
+                            None | Some("main") => chat_entry(
+                                "m1",
+                                1,
+                                "conductor",
+                                "message",
+                                "Wpis głównego wątku",
+                                None,
+                            ),
+                            Some(thread) => {
+                                let mut entry = chat_entry(
+                                    "m2",
+                                    2,
+                                    "conductor",
+                                    "message",
+                                    &format!("Wpis wątku {thread}"),
+                                    None,
+                                );
+                                entry["thread_id"] = json!(thread);
+                                entry
+                            }
+                        };
+                        axum::Json(ConductorReadResponse::Available {
+                            conductor: Box::new(conductor_view(
+                                vec![entry],
+                                json!({ "threads": threads() }),
+                            )),
+                            source: ExecutionEventsSource::Runner,
+                        })
+                    },
+                ),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            address
+        }
+
+        #[tokio::test]
+        async fn switching_chats_shows_each_threads_own_history() {
+            let mut app = TaskApp::new(
+                ApiClient::new(served_threads().await, "token"),
+                "local",
+                None,
+            );
+            app.load(listing(vec![titled(running("a", 1), "NAR-12")], "c"));
+            press(&mut app, KeyCode::Enter);
+            app.detail_mut().set_tab(DetailTab::Conductor);
+            app.sync_detail().await;
+            let shown = screen(&mut app, 120, 30);
+            assert!(shown.contains("Wpis głównego wątku"), "{shown}");
+
+            press(&mut app, KeyCode::Right);
+            app.sync_detail().await;
+            let shown = screen(&mut app, 120, 30);
+            assert!(shown.contains("Wpis wątku t1"), "{shown}");
+            assert!(!shown.contains("Wpis głównego wątku"), "{shown}");
+
+            press(&mut app, KeyCode::Left);
+            app.sync_detail().await;
+            let shown = screen(&mut app, 120, 30);
+            assert!(shown.contains("Wpis głównego wątku"), "{shown}");
+            assert!(!shown.contains("Wpis wątku t1"), "{shown}");
+        }
+    }
+
     // -- against a served control plane -------------------------------------------
 }
 

@@ -324,9 +324,10 @@ impl TaskApp {
         self.animation_frame = frame;
     }
 
-    /// The loop's tick: the next frame, while a read runs.
+    /// The loop's tick: the next frame, while a read runs or the activity
+    /// row of the tab shown moves.
     pub fn advance_animation(&mut self) {
-        if self.is_loading() {
+        if self.is_loading() || self.activity_moves() {
             self.animation_frame = self.animation_frame.wrapping_add(1);
         }
     }
@@ -344,6 +345,11 @@ impl TaskApp {
     /// The glyph of the marker at the current frame.
     pub fn loading_glyph(&self) -> &'static str {
         self.spinner.glyph(self.animation_frame)
+    }
+
+    /// The glyph of the marker that does not move.
+    pub fn standing_glyph(&self) -> &'static str {
+        self.spinner.standing()
     }
 
     /// Aborts the reads of the details of `task_id`: its selection left.

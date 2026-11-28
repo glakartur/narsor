@@ -3,11 +3,15 @@
 //! A read that runs in the background shows a spinner in the place of the data
 //! it will bring. The frame is not taken from a clock: the application holds a
 //! counter ([`super::task_app::TaskApp::animation_frame`]) that the loop raises
-//! on each tick while a read runs, so a test picks a frame by setting it.
+//! on each tick while a read runs or an agent shown works, so a test picks a
+//! frame by setting it.
 //!
 //! The marker is always a glyph and a word ("⠋ wczytuję…"), so it reads without
 //! colour. A terminal that does not draw braille gets four ASCII frames;
 //! [`Spinner::from_env`] looks at the environment once, at start.
+//!
+//! Each set of frames has one more glyph, [`Spinner::standing`], that is none
+//! of the moving frames: the marker of an agent that does not work.
 
 /// The braille frames.
 const BRAILLE: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -15,10 +19,17 @@ const BRAILLE: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 /// The frames for a terminal without UTF-8 or braille.
 const ASCII: [&str; 4] = ["|", "/", "-", "\\"];
 
+/// The standing frame of the braille marker: all six dots.
+const BRAILLE_STANDING: &str = "⠿";
+
+/// The standing frame of the ASCII marker.
+const ASCII_STANDING: &str = "*";
+
 /// The frames of the marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Spinner {
     frames: &'static [&'static str],
+    standing: &'static str,
 }
 
 impl Default for Spinner {
@@ -30,12 +41,18 @@ impl Default for Spinner {
 impl Spinner {
     /// The braille frames.
     pub fn braille() -> Self {
-        Self { frames: &BRAILLE }
+        Self {
+            frames: &BRAILLE,
+            standing: BRAILLE_STANDING,
+        }
     }
 
     /// The ASCII frames.
     pub fn ascii() -> Self {
-        Self { frames: &ASCII }
+        Self {
+            frames: &ASCII,
+            standing: ASCII_STANDING,
+        }
     }
 
     /// Picks the frames from the environment, read once at start.
@@ -90,6 +107,12 @@ impl Spinner {
         self.frames[frame % self.frames.len()]
     }
 
+    /// The glyph that does not move: the marker of an agent that does not
+    /// work.
+    pub fn standing(&self) -> &'static str {
+        self.standing
+    }
+
     /// The glyph and `text`: what a panel shows in the place of its data.
     pub fn label(&self, frame: usize, text: &str) -> String {
         format!("{} {text}", self.glyph(frame))
@@ -109,6 +132,14 @@ mod tests {
         unique.dedup();
         assert_eq!(unique.len(), spinner.len());
         assert_eq!(spinner.glyph(spinner.len()), spinner.glyph(0));
+    }
+
+    #[test]
+    fn the_standing_frame_is_none_of_the_moving_frames() {
+        for spinner in [Spinner::braille(), Spinner::ascii()] {
+            assert!((0..spinner.len()).all(|n| spinner.glyph(n) != spinner.standing()));
+        }
+        assert!(Spinner::ascii().standing().is_ascii());
     }
 
     #[test]

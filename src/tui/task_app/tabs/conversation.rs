@@ -46,9 +46,10 @@ use super::super::super::scroll::one_line;
 use super::super::super::selection::{bar_prefix, PREFIX_WIDTH};
 use super::super::detail::{cells, position_icon, rule_line, step_name};
 use super::super::layout::first_row;
+use super::activity::{activity_line, Glyphs};
 use super::READER_RETRY;
 use crate::tui::conversation::transcript_entries;
-use crate::tui::keymap::Action;
+use crate::tui::keymap::{key_of, Action, Context, Stack};
 use crate::tui::style::{Role, Styles};
 use crate::tui::transcript::{
     wrap_visible_lines, DisplayMode, TranscriptEntry, TranscriptEntryId, TranscriptId,
@@ -568,6 +569,12 @@ impl Conversation {
     /// The label of the selected step.
     pub fn selected_step(&self) -> Option<&str> {
         self.selected.as_deref()
+    }
+
+    /// Whether the agent of the selected step works: the step runs.
+    pub fn agent_works(&self) -> bool {
+        self.selected_index()
+            .is_some_and(|at| self.steps[at].status == PositionStatus::InProgress)
     }
 
     /// Whether it follows: the newest step, at its newest entry.
@@ -1300,8 +1307,9 @@ pub fn render_notes(frame: &mut Frame, area: Rect, notes: Vec<Line<'static>>) ->
     Rect::new(area.x, area.y + rows, area.width, area.height - rows)
 }
 
-/// The rows the strip of steps takes: a rule, the steps, a rule.
-pub const STEP_STRIP_ROWS: u16 = 3;
+/// The rows a strip takes: its items, then a rule. No rule over the items:
+/// the tab bar's own rule is right above.
+pub const STEP_STRIP_ROWS: u16 = 2;
 
 /// Between two steps on the strip.
 const STEP_SEPARATOR: &str = " · ";
@@ -1309,18 +1317,15 @@ const STEP_SEPARATOR: &str = " · ";
 /// Where steps are cut off the strip.
 const STEP_MORE: &str = "…";
 
-/// The cells before a step's name on the strip: its status glyph and a space.
-const STEP_PREFIX_CELLS: usize = 2;
-
 /// The cells the steps and the segment under them are indented by.
 const STEP_INDENT: u16 = 2;
 
 /// Draws the strip of steps over the whole of `area` (its first
-/// [`STEP_STRIP_ROWS`] rows): a rule across the full width, the steps newest
-/// first indented like the tab's content, and a rule again. The selected step
-/// is bold, in the focus role while the keys are in the tab, with a heavy
-/// segment (`━`) under its name in the bottom rule, as the tab bar marks the
-/// open tab.
+/// [`STEP_STRIP_ROWS`] rows): the steps newest first, indented like the
+/// tab's content, then a rule across the full width. The selected step is
+/// bold, in the focus role while the keys are in the tab, with a heavy
+/// segment (`━`) under its name in the rule, as the tab bar marks the open
+/// tab.
 /// A strip wider than the area keeps the selected step in view, `…` where
 /// steps are cut.
 pub fn render_step_strip(
@@ -1331,57 +1336,9 @@ pub fn render_step_strip(
     focused: bool,
     stale: bool,
 ) {
-    let done = styles.of(Role::Done);
-    let label = if conversation.follows() {
-        (
-            "↧ śledzi [f]",
-            styles.of(if stale { Role::Done } else { Role::Live }),
-        )
-    } else {
-        (
-            "⏸ ręcznie [f]",
-            styles.of(if stale { Role::Done } else { Role::Attention }),
-        )
-    };
-    let steps = Rect::new(
-        area.x.saturating_add(STEP_INDENT),
-        area.y + 1,
-        area.width.saturating_sub(3),
-        1,
-    );
-    let (line, marked) = step_strip_line(conversation, usize::from(steps.width), focused, styles);
-    let segment = marked.map(|(start, width)| {
-        // The segment stays inside the steps' room, as the steps do.
-        let indent = usize::from(STEP_INDENT);
-        let limit = indent + usize::from(steps.width);
-        let start = (indent + start).min(limit);
-        let end = (start + width).min(limit);
-        let role = if focused && !stale {
-            Role::Focus
-        } else {
-            Role::Done
-        };
-        (
-            start,
-            end.saturating_sub(start),
-            styles.of(role).add_modifier(Modifier::BOLD),
-        )
-    });
-    let rows = [
-        rule_line(area.width, done, None, Some(label)),
-        Line::default(),
-        rule_line(area.width, done, segment, None),
-    ];
-    for (offset, line) in (0..area.height.min(STEP_STRIP_ROWS)).zip(rows) {
-        frame.render_widget(
-            Paragraph::new(line),
-            Rect::new(area.x, area.y + offset, area.width, 1),
-        );
-    }
-    if area.height < 2 {
-        return;
-    }
-    frame.render_widget(Paragraph::new(line), steps);
+    let room = strip_room(area);
+    let (line, marked) = step_strip_line(conversation, usize::from(room.width), focused, styles);
+    draw_strip(frame, area, styles, line, marked, focused, stale);
 }
 
 /// The steps of the strip that fit in `width`, with the selected one in view,
@@ -1396,19 +1353,52 @@ fn step_strip_line(
     if steps.is_empty() {
         return (Line::styled("brak kroków", styles.of(Role::Done)), None);
     }
-    let chip_widths: Vec<usize> = steps
+    let items: Vec<StripItem> = steps
         .iter()
-        .map(|step| STEP_PREFIX_CELLS + cells(&step_name(step.icon, &one_line(&step.label))))
+        .map(|step| {
+            let (glyph, role) = super::progress::status_look(step.status);
+            StripItem {
+                prefix: Some(Span::styled(format!("{glyph} "), styles.of(role))),
+                name: step_name(step.icon, &one_line(&step.label)),
+            }
+        })
+        .collect();
+    let selected = conversation
+        .selected_step()
+        .and_then(|label| steps.iter().position(|step| step.label == label))
+        .unwrap_or(0);
+    strip_line(&items, selected, width, focused, styles)
+}
+
+/// One item of a strip: what stands before its name (a step's status
+/// glyph), and the name.
+pub(super) struct StripItem {
+    pub prefix: Option<Span<'static>>,
+    pub name: String,
+}
+
+/// The items of a strip that fit in `width`, with the `selected` one in
+/// view and `…` where items are cut, and the `(start, width)` in cells of
+/// the selected item's name. The selected name is bold, in the focus role
+/// while the keys are in the tab.
+pub(super) fn strip_line(
+    items: &[StripItem],
+    selected: usize,
+    width: usize,
+    focused: bool,
+    styles: &Styles,
+) -> (Line<'static>, Option<(usize, usize)>) {
+    let prefix_width = |item: &StripItem| item.prefix.as_ref().map_or(0, Span::width);
+    let chip_widths: Vec<usize> = items
+        .iter()
+        .map(|item| prefix_width(item) + cells(&item.name))
         .collect();
     let separator = Span::raw(STEP_SEPARATOR).width();
     let more = Span::raw(STEP_MORE).width() + 1;
     let span_width = |from: usize, to: usize| -> usize {
         chip_widths[from..=to].iter().sum::<usize>() + separator * (to - from)
     };
-    let selected = conversation
-        .selected_step()
-        .and_then(|label| steps.iter().position(|step| step.label == label))
-        .unwrap_or(0);
+    let selected = selected.min(items.len().saturating_sub(1));
     let mut first = 0;
     while first < selected && span_width(first, selected) + more * usize::from(first > 0) > width {
         first += 1;
@@ -1420,9 +1410,9 @@ fn step_strip_line(
         spans.push(Span::styled(format!("{STEP_MORE} "), styles.of(Role::Done)));
         used += more;
     }
-    for (index, step) in steps.iter().enumerate().skip(first) {
+    for (index, item) in items.iter().enumerate().skip(first) {
         let gap = if index > first { separator } else { 0 };
-        let last = index + 1 == steps.len();
+        let last = index + 1 == items.len();
         let room = width.saturating_sub(if last { 0 } else { more });
         if index > selected && used + gap + chip_widths[index] > room {
             spans.push(Span::styled(format!(" {STEP_MORE}"), styles.of(Role::Done)));
@@ -1431,40 +1421,146 @@ fn step_strip_line(
         if gap > 0 {
             spans.push(Span::styled(STEP_SEPARATOR, styles.of(Role::Done)));
         }
+        let prefix = prefix_width(item);
         if index == selected {
-            marked = Some((
-                used + gap + STEP_PREFIX_CELLS,
-                chip_widths[index] - STEP_PREFIX_CELLS,
-            ));
+            marked = Some((used + gap + prefix, chip_widths[index] - prefix));
         }
-        spans.extend(step_chip(step, index == selected, focused, styles));
+        spans.extend(item.prefix.clone());
+        let name_style = if index == selected {
+            let role = if focused { Role::Focus } else { Role::Calm };
+            styles.selected_tab(role)
+        } else {
+            styles.of(Role::Done)
+        };
+        spans.push(Span::styled(item.name.clone(), name_style));
         used += gap + chip_widths[index];
     }
     (Line::from(spans), marked)
 }
 
-/// A step on the strip: its status glyph and its name.
-fn step_chip(
-    step: &StepChip,
-    selected: bool,
-    focused: bool,
+/// The rule under a strip's items: full width, with a heavy segment (`━`)
+/// under the selected name at `marked` (cells from the items' start, which
+/// is [`STEP_INDENT`] in), as the tab bar marks the open tab.
+fn strip_rule(
+    width: u16,
+    marked: Option<(usize, usize)>,
+    room: u16,
     styles: &Styles,
-) -> [Span<'static>; 2] {
-    let (glyph, role) = super::progress::status_look(step.status);
-    let label = one_line(&step.label);
-    let label_style = if selected {
-        let role = if focused { Role::Focus } else { Role::Calm };
-        styles.selected_tab(role)
-    } else {
-        styles.of(Role::Done)
-    };
-    [
-        Span::styled(format!("{glyph} "), styles.of(role)),
-        Span::styled(step_name(step.icon, &label), label_style),
-    ]
+    focused: bool,
+    stale: bool,
+) -> Line<'static> {
+    let segment = marked.map(|(start, length)| {
+        // The segment stays inside the items' room, as the items do.
+        let indent = usize::from(STEP_INDENT);
+        let limit = indent + usize::from(room);
+        let start = (indent + start).min(limit);
+        let end = (start + length).min(limit);
+        let role = if focused && !stale {
+            Role::Focus
+        } else {
+            Role::Done
+        };
+        (
+            start,
+            end.saturating_sub(start),
+            styles.of(role).add_modifier(Modifier::BOLD),
+        )
+    });
+    rule_line(width, styles.of(Role::Done), segment, None)
 }
 
-/// Draws the tab. `focused` says the keys are in it.
+/// Draws a strip of [`STEP_STRIP_ROWS`] rows at the top of `area`, as the
+/// strip of steps is drawn: the `items` indented like the tab's content,
+/// the `selected` one bold, and a rule under them with a heavy segment under
+/// the selected name.
+pub(super) fn render_strip(
+    frame: &mut Frame,
+    area: Rect,
+    styles: &Styles,
+    items: &[StripItem],
+    selected: usize,
+    focused: bool,
+    stale: bool,
+) {
+    let room = strip_room(area);
+    let (line, marked) = strip_line(items, selected, usize::from(room.width), focused, styles);
+    draw_strip(frame, area, styles, line, marked, focused, stale);
+}
+
+/// Where the items of a strip over `area` go: its first row, indented like
+/// the tab's content.
+fn strip_room(area: Rect) -> Rect {
+    Rect::new(
+        area.x.saturating_add(STEP_INDENT),
+        area.y,
+        area.width.saturating_sub(3),
+        area.height.min(1),
+    )
+}
+
+/// Draws the items' `line` in the first row of `area` and the rule, with
+/// the segment at `marked`, in the second.
+fn draw_strip(
+    frame: &mut Frame,
+    area: Rect,
+    styles: &Styles,
+    line: Line<'static>,
+    marked: Option<(usize, usize)>,
+    focused: bool,
+    stale: bool,
+) {
+    let room = strip_room(area);
+    frame.render_widget(Paragraph::new(line), room);
+    if area.height < STEP_STRIP_ROWS {
+        return;
+    }
+    frame.render_widget(
+        Paragraph::new(strip_rule(
+            area.width, marked, room.width, styles, focused, stale,
+        )),
+        Rect::new(area.x, area.y + 1, area.width, 1),
+    );
+}
+
+/// The activity row of the tab: whether the agent of the selected step
+/// works, and the follow state — following says so in a word; not
+/// following gives the key that turns it on. Green while following, amber
+/// while not.
+fn activity_row(
+    conversation: &Conversation,
+    glyphs: Glyphs,
+    styles: &Styles,
+    stale: bool,
+) -> Line<'static> {
+    let works = conversation.agent_works();
+    let work = if works {
+        "agent pracuje"
+    } else {
+        "agent nie pracuje"
+    };
+    let (follow, role) = if conversation.follows() {
+        ("śledzi".to_string(), Role::Live)
+    } else {
+        let key = key_of(
+            Stack::layered(Context::AgentConversation, Context::Details),
+            Action::Follow,
+        )
+        .unwrap_or_else(|| "f".to_string());
+        (format!("{key} włącz śledzenie"), Role::Attention)
+    };
+    activity_line(
+        styles,
+        glyphs,
+        works,
+        role,
+        &format!("{work} · {follow}"),
+        stale,
+    )
+}
+
+/// Draws the tab: the notes, the conversation of the selected step and,
+/// in the last row, the activity row with the follow state. `focused` says
+/// the keys are in it.
 pub fn render(
     frame: &mut Frame,
     area: Rect,
@@ -1472,8 +1568,19 @@ pub fn render(
     conversation: &mut Conversation,
     stale: bool,
     focused: bool,
-    glyph: &str,
+    glyphs: Glyphs,
 ) {
+    let area = if area.height >= 2 {
+        let row = Rect::new(area.x, area.bottom() - 1, area.width, 1);
+        frame.render_widget(
+            Paragraph::new(activity_row(conversation, glyphs, styles, stale)),
+            row,
+        );
+        Rect::new(area.x, area.y, area.width, area.height - 1)
+    } else {
+        area
+    };
+    let glyph = glyphs.moving;
     let failure = conversation
         .failure
         .as_ref()
@@ -1610,7 +1717,7 @@ mod strip_marker_tests {
 
     /// The column of the first icon in the steps' row: where a name starts.
     fn first_name_column(buffer: &Buffer) -> u16 {
-        row_symbols(buffer, 1)
+        row_symbols(buffer, 0)
             .iter()
             .position(|symbol| symbol == "✨")
             .unwrap() as u16
@@ -1621,19 +1728,19 @@ mod strip_marker_tests {
         let styles = Styles::new(false);
         let conversation = conversation_of(&["plan #1", "review #1"]);
 
-        let buffer = draw(&conversation, &styles, (60, 3), true);
+        let buffer = draw(&conversation, &styles, (60, 2), true);
 
         let start = first_name_column(&buffer);
-        let name = &buffer[(start, 1)];
+        let name = &buffer[(start, 0)];
         assert!(name.modifier.contains(Modifier::BOLD));
         assert!(!name.modifier.contains(Modifier::UNDERLINED));
         assert_eq!(name.fg, styles.of(Role::Focus).fg.unwrap());
         // "✨ review #1" is 12 cells wide.
         assert_eq!(
-            heavy_columns(&buffer, 2),
+            heavy_columns(&buffer, 1),
             (start..start + 12).collect::<Vec<_>>()
         );
-        let segment = &buffer[(start, 2)];
+        let segment = &buffer[(start, 1)];
         assert_eq!(segment.fg, styles.of(Role::Focus).fg.unwrap());
         assert!(segment.modifier.contains(Modifier::BOLD));
     }
@@ -1644,9 +1751,9 @@ mod strip_marker_tests {
         let mut conversation = conversation_of(&["plan #1", "review #1"]);
         conversation.select_older();
 
-        let buffer = draw(&conversation, &styles, (60, 3), true);
+        let buffer = draw(&conversation, &styles, (60, 2), true);
 
-        let names: Vec<u16> = row_symbols(&buffer, 1)
+        let names: Vec<u16> = row_symbols(&buffer, 0)
             .iter()
             .enumerate()
             .filter(|(_, symbol)| *symbol == "✨")
@@ -1655,7 +1762,7 @@ mod strip_marker_tests {
         assert_eq!(names.len(), 2);
         // "✨ plan #1" is 10 cells wide, the older step comes second.
         assert_eq!(
-            heavy_columns(&buffer, 2),
+            heavy_columns(&buffer, 1),
             (names[1]..names[1] + 10).collect::<Vec<_>>()
         );
     }
@@ -1668,19 +1775,19 @@ mod strip_marker_tests {
         let mut conversation = conversation_of(&labels);
         while conversation.select_older() {}
 
-        let buffer = draw(&conversation, &styles, (40, 3), true);
+        let buffer = draw(&conversation, &styles, (40, 2), true);
 
-        assert_eq!(row_symbols(&buffer, 1)[2], "…");
-        let start = row_symbols(&buffer, 1)
+        assert_eq!(row_symbols(&buffer, 0)[2], "…");
+        let start = row_symbols(&buffer, 0)
             .iter()
             .rposition(|symbol| symbol == "✨")
             .unwrap() as u16;
         // The oldest step is last on the strip: "✨ step0 #1" is 11 cells wide.
         assert_eq!(
-            heavy_columns(&buffer, 2),
+            heavy_columns(&buffer, 1),
             (start..start + 11).collect::<Vec<_>>()
         );
-        assert!(heavy_columns(&buffer, 2).iter().all(|&x| x < 2 + 37));
+        assert!(heavy_columns(&buffer, 1).iter().all(|&x| x < 2 + 37));
     }
 
     #[test]
@@ -1688,25 +1795,25 @@ mod strip_marker_tests {
         let styles = Styles::new(false);
         let conversation = conversation_of(&["plan #1", "review #1"]);
 
-        let unfocused = draw(&conversation, &styles, (60, 3), false);
-        let segment = &unfocused[(first_name_column(&unfocused), 2)];
+        let unfocused = draw(&conversation, &styles, (60, 2), false);
+        let segment = &unfocused[(first_name_column(&unfocused), 1)];
         assert_eq!(segment.symbol(), "━");
         assert_eq!(segment.fg, styles.of(Role::Done).fg.unwrap_or_default());
         assert!(segment.modifier.contains(Modifier::BOLD));
 
-        let plain = draw(&conversation, &Styles::new(true), (60, 3), true);
+        let plain = draw(&conversation, &Styles::new(true), (60, 2), true);
         let start = first_name_column(&plain);
-        assert!(plain[(start, 1)].modifier.contains(Modifier::BOLD));
-        assert_eq!(plain[(start, 2)].symbol(), "━");
-        assert_eq!(plain[(start + 12, 2)].symbol(), "─");
+        assert!(plain[(start, 0)].modifier.contains(Modifier::BOLD));
+        assert_eq!(plain[(start, 1)].symbol(), "━");
+        assert_eq!(plain[(start + 12, 1)].symbol(), "─");
 
-        let low = draw(&conversation, &styles, (60, 2), true);
-        assert!(heavy_columns(&low, 0).is_empty() && heavy_columns(&low, 1).is_empty());
-        assert!(low[(first_name_column(&low), 1)]
+        let low = draw(&conversation, &styles, (60, 1), true);
+        assert!(heavy_columns(&low, 0).is_empty());
+        assert!(low[(first_name_column(&low), 0)]
             .modifier
             .contains(Modifier::BOLD));
 
-        let empty = draw(&Conversation::new("task"), &styles, (60, 3), true);
-        assert!(heavy_columns(&empty, 2).is_empty());
+        let empty = draw(&Conversation::new("task"), &styles, (60, 2), true);
+        assert!(heavy_columns(&empty, 1).is_empty());
     }
 }

@@ -12,11 +12,10 @@
 //! ├──────────────────────────────────────────────────────────────────┤
 //! │  Rozmowa   Przebieg   Zdarzenia   Dyrygent   Stan   Info         │
 //! ├──━━━━━━━─────────────────────────────────────────────────────────┤
-//! ──────────────────────────────────────────── ↧ śledzi [f] ─
-//!   ✓ plan  11-12 09:01:12  2m  …
-//! ────────────────
-//! │ ● review_api  11-12 09:03:40  14m
-//! ────────────────
+//!   ● ✨ review #1 · ✓ ✨ plan #1
+//! ──━━━━━━━━━━━──────────────────────────────────────────────────────
+//!   … the conversation of the selected step …
+//!   ⠋ agent pracuje · śledzi
 //! ```
 //!
 //! # What it remembers
@@ -84,6 +83,7 @@ use super::mouse::Panel;
 use super::notify::Severity;
 use super::panel::WaitingPanel;
 use super::problems::{self, Problem};
+use super::tabs::activity::Glyphs;
 use super::tabs::conductor::{self, Conductor};
 use super::tabs::conversation::{
     self, transcript_action, AttemptRead, Attempts, Conversation, ReadFailure,
@@ -859,6 +859,22 @@ impl TaskApp {
         }
     }
 
+    /// Whether the activity row of the tab shown moves: on *Rozmowa* the
+    /// selected step runs, on *Dyrygent* an invocation of the conductor runs.
+    pub fn activity_moves(&self) -> bool {
+        if !matches!(self.view, super::View::Tasks) {
+            return false;
+        }
+        let Some(view) = self.list.selected_id().and_then(|id| self.detail.view(id)) else {
+            return false;
+        };
+        match self.detail.tab {
+            DetailTab::Conversation => view.conversation.agent_works(),
+            DetailTab::Conductor => view.conductor.works(),
+            _ => false,
+        }
+    }
+
     /// Starts the comparison of the task's environment with the catalogue
     /// when it is due (*Info*).
     fn start_drift_read(&mut self, id: &str, generation: u64) {
@@ -1250,6 +1266,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles,
     let hyperlinks = app.detail().hyperlinks();
     let axis_rows = app.detail().axis_rows();
     let glyph = app.loading_glyph();
+    let still = app.standing_glyph();
     let loading = app.detail_loading();
     // A task created here that the server has not confirmed has no summary
     // yet: its row says where it stands (the new-task form).
@@ -1298,6 +1315,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles,
         keys,
         hyperlinks,
         glyph,
+        still,
         deferred: view.deferred,
         details_opened: view.details_opened,
         loading,
@@ -1347,6 +1365,8 @@ pub(super) struct ViewOptions {
     pub(super) hyperlinks: bool,
     /// The glyph of the loading marker at the current frame.
     pub(super) glyph: &'static str,
+    /// The glyph of the marker that does not move.
+    pub(super) still: &'static str,
     /// The task is awaiting Enter before showing its execution details.
     pub(super) deferred: bool,
     /// Enter has requested its execution details.
@@ -1385,6 +1405,7 @@ pub(super) fn render_view(
         keys,
         hyperlinks,
         glyph,
+        still,
         deferred,
         details_opened,
         loading,
@@ -1584,12 +1605,7 @@ pub(super) fn render_view(
         }
         (DetailTab::Conversation, None) => {
             // The strip spans the whole pane, from right under the tabs.
-            let strip = Rect::new(
-                parts.content.x,
-                parts.content.y,
-                parts.content.width,
-                conversation::STEP_STRIP_ROWS.min(parts.content.height),
-            );
+            let (strip, content) = under_strip(parts.content, content);
             conversation::render_step_strip(
                 frame,
                 strip,
@@ -1598,13 +1614,6 @@ pub(super) fn render_view(
                 focused,
                 stale,
             );
-            let below = strip.bottom().saturating_sub(content.y);
-            let content = Rect::new(
-                content.x,
-                content.y + below.min(content.height),
-                content.width,
-                content.height.saturating_sub(below),
-            );
             conversation::render(
                 frame,
                 content,
@@ -1612,7 +1621,10 @@ pub(super) fn render_view(
                 &mut view.detail.conversation,
                 stale,
                 focused,
-                glyph,
+                Glyphs {
+                    moving: glyph,
+                    still,
+                },
             );
         }
         (DetailTab::Events, None) => {
@@ -1627,6 +1639,22 @@ pub(super) fn render_view(
             );
         }
         (DetailTab::Conductor, None) => {
+            // The chat list, when the runner keeps chat threads, spans the
+            // whole pane, from right under the tabs.
+            let content = if view.detail.conductor.shows_chat_list() {
+                let (list, content) = under_strip(parts.content, content);
+                conductor::render_chat_list(
+                    frame,
+                    list,
+                    styles,
+                    &view.detail.conductor,
+                    focused,
+                    stale,
+                );
+                content
+            } else {
+                content
+            };
             conductor::render(
                 frame,
                 content,
@@ -1635,7 +1663,10 @@ pub(super) fn render_view(
                 view.task,
                 stale,
                 focused,
-                glyph,
+                Glyphs {
+                    moving: glyph,
+                    still,
+                },
             );
         }
         (DetailTab::State, None) => {
@@ -1677,6 +1708,28 @@ pub(super) fn render_view(
         content: Some(parts.content),
         panel: parts.panel,
     }
+}
+
+/// A strip of [`conversation::STEP_STRIP_ROWS`] rows at the top of `pane`,
+/// right under the tabs and across the whole pane, and what is left of the
+/// tab's `content` under it.
+fn under_strip(pane: Rect, content: Rect) -> (Rect, Rect) {
+    let strip = Rect::new(
+        pane.x,
+        pane.y,
+        pane.width,
+        conversation::STEP_STRIP_ROWS.min(pane.height),
+    );
+    let below = strip.bottom().saturating_sub(content.y).min(content.height);
+    (
+        strip,
+        Rect::new(
+            content.x,
+            content.y + below,
+            content.width,
+            content.height - below,
+        ),
+    )
 }
 
 /// The tab titles, the active one in the focus role while the details have

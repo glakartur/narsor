@@ -7,6 +7,8 @@
 //! answers over, which is what lets `tests/tui_state.rs` feed a tab a failure
 //! the relay would have produced without starting a server.
 //!
+//! * [`activity`] — the one-row marker under *Rozmowa* and *Dyrygent* that
+//!   says whether the agent works;
 //! * [`progress`] — the step timeline and the selected step;
 //! * [`conversation`] — the conversation of one step, picked on a strip of
 //!   steps, and the per-attempt cache the progress tab shares;
@@ -22,6 +24,7 @@
 /// a pause.
 pub const READER_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
 
+pub mod activity;
 pub mod conductor;
 pub mod conversation;
 pub mod events;
