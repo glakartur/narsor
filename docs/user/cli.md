@@ -271,7 +271,9 @@ separate conversation that you can return to later.
   it to that thread; a thread the runner does not know is refused.
   `--new-thread` starts a new thread with this message, and the message gives
   the thread its title (its first 40 characters). The command makes an id for
-  the new thread and prints it (`New thread: ID`). To retry a new thread with
+  the new thread and prints it (`New thread: ID`). It writes the id to
+  standard error before it sends (`Starting thread ID.`), so a failed send
+  still shows it. To retry a new thread with
   the same `--idempotency-key`, also give its id with `--thread ID`. Before it
   sends with `--thread` or `--new-thread`, the command reads the conductor's
   state: when the task's runner lists no threads (a runner older than
@@ -295,8 +297,8 @@ $ narsor-cli task conductor chat task-1 --new-thread "Why did the build fail?"
 The runner carried out the conductor chat (8c0e...-41d2).
 New thread: 3f9a...-77b0
 $ narsor-cli task conductor threads task-1
-main                                  2026-11-28T17:20:05+00:00  (main thread)
-3f9a...-77b0                          2026-11-28T17:31:12+00:00  Why did the build fail?
+main                                  2026-11-28T17:20:05Z  (main thread)
+3f9a...-77b0                          2026-11-28T17:31:12Z  Why did the build fail?
 $ narsor-cli task conductor history task-1 --thread 3f9a...-77b0
 ```
 

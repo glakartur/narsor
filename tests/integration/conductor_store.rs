@@ -610,6 +610,26 @@ async fn an_output_rescue_behind_three_chat_messages_runs_before_them() {
 }
 
 #[tokio::test]
+async fn a_message_to_an_unknown_thread_is_refused_and_a_new_thread_takes_its_title_from_it() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let registry = fixture.registry(Arc::new(StubInvoker::default()));
+    let actor = fixture.actor(&registry);
+
+    actor
+        .post_chat("no-such-thread", "lost?")
+        .expect_err("a thread that does not exist is refused");
+    assert!(store.read_chat().expect("read the chat").is_empty());
+
+    let side = store.create_thread().expect("create a thread");
+    actor
+        .post_chat(&side.id, "why did the build fail?")
+        .expect("post to the new thread");
+    let titled = store.thread(&side.id).expect("read").expect("the thread");
+    assert_eq!(titled.title, "why did the build fail?");
+}
+
+#[tokio::test]
 async fn one_invocation_runs_at_a_time() {
     let fixture = Fixture::new();
     let (stub, release) = StubInvoker::gated();

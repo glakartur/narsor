@@ -745,13 +745,18 @@ impl ConductorStore {
         })
     }
 
+    /// The error for a thread `thread_id` that does not exist.
+    pub fn no_thread(&self, thread_id: &str) -> PersistenceError {
+        PersistenceError::io(
+            self.threads_file(),
+            std::io::Error::new(ErrorKind::NotFound, format!("no chat thread {thread_id}")),
+        )
+    }
+
     fn change_thread(&self, thread_id: &str, change: impl FnOnce(&mut ChatThread)) -> Result<()> {
         let mut threads = self.load_threads()?;
         let Some(thread) = threads.iter_mut().find(|thread| thread.id == thread_id) else {
-            return Err(PersistenceError::io(
-                self.threads_file(),
-                std::io::Error::new(ErrorKind::NotFound, format!("no chat thread {thread_id}")),
-            ));
+            return Err(self.no_thread(thread_id));
         };
         change(thread);
         self.write_threads(threads)
@@ -778,7 +783,15 @@ impl ConductorStore {
         Ok(file.threads)
     }
 
-    fn write_threads(&self, threads: Vec<ChatThread>) -> Result<()> {
+    fn write_threads(&self, mut threads: Vec<ChatThread>) -> Result<()> {
+        // A main thread derived on a filesystem that keeps no creation time
+        // carries the epoch; it is dated now when it is first written, so it
+        // never shows as created in 1970.
+        for thread in &mut threads {
+            if thread.is_main() && thread.created_at == DateTime::UNIX_EPOCH {
+                thread.created_at = Utc::now();
+            }
+        }
         write_json_atomic(
             &self.threads_file(),
             &ThreadsFile {

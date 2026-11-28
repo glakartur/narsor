@@ -1589,6 +1589,11 @@ async fn conductor_chat(
         ));
     }
     let created = thread_id.clone().filter(|_| new_thread);
+    if let Some(id) = &created {
+        // Said before the message is sent: when sending fails, a retry
+        // under the same idempotency key needs this id (`--thread`).
+        eprintln!("Starting thread {id}.");
+    }
     let chat = OperatorCommand::ConductorChat {
         text,
         thread_id,

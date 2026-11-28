@@ -94,6 +94,8 @@ struct Started {
     id: String,
     /// Its title, as the runner gives it.
     title: String,
+    /// The text of the message that starts it.
+    text: String,
     /// Whether the control plane took the message that starts it. Until it
     /// did, every message to the thread still starts it.
     taken: bool,
@@ -256,7 +258,7 @@ impl Conductor {
                 .read_at
                 .is_none_or(|at| now.saturating_duration_since(at) >= READER_RETRY);
         }
-        self.awaits_answer()
+        self.works()
             && self
                 .read_at
                 .is_none_or(|at| now.saturating_duration_since(at) >= POLL)
@@ -313,7 +315,16 @@ impl Conductor {
             view.threads
                 .iter()
                 .filter(|thread| thread.id != MAIN_THREAD_ID)
-                .map(|thread| (Some(thread.id.as_str()), one_line(&thread.title))),
+                .map(|thread| {
+                    // A thread whose first message was not written has no
+                    // title; it shows the start of its id, as on the web.
+                    let title = if thread.title.trim().is_empty() {
+                        thread.id.chars().take(8).collect()
+                    } else {
+                        thread.title.clone()
+                    };
+                    (Some(thread.id.as_str()), one_line(&title))
+                }),
         );
         list
     }
@@ -395,10 +406,20 @@ impl Conductor {
             return (None, false);
         }
         let Some(id) = self.thread.clone() else {
-            let id = uuid::Uuid::new_v4().to_string();
+            // The same text sent again from "nowy czat" before the control
+            // plane took the first send is the same start, not a new thread.
+            let pending = self
+                .started
+                .as_ref()
+                .filter(|started| !started.taken && started.text == text);
+            let id = pending.map_or_else(
+                || uuid::Uuid::new_v4().to_string(),
+                |started| started.id.clone(),
+            );
             self.started = Some(Started {
                 id: id.clone(),
                 title: one_line(&thread_title(text)),
+                text: text.to_string(),
                 taken: false,
             });
             self.show_thread(Some(id.clone()));

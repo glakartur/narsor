@@ -415,19 +415,23 @@ impl ConductorActor {
     ) -> Result<ChatEntry> {
         let text = text.into();
         let mut inner = self.lock();
-        if thread_id != MAIN_THREAD_ID {
-            let untitled = self
-                .store
-                .thread(thread_id)?
-                .is_some_and(|thread| thread.title.is_empty());
-            if untitled {
-                self.store
-                    .set_thread_title(thread_id, &thread_title(&text))?;
-            }
-        }
+        let untitled = if thread_id == MAIN_THREAD_ID {
+            false
+        } else {
+            let Some(thread) = self.store.thread(thread_id)? else {
+                return Err(self.store.no_thread(thread_id));
+            };
+            thread.title.is_empty()
+        };
+        let title = untitled.then(|| thread_title(&text));
         let entry = self.store.append_chat(
             ChatEntry::new(ChatAuthor::Operator, ChatEntryKind::Message, text).in_thread(thread_id),
         )?;
+        // The title follows the message, so a message that was not written
+        // leaves the thread untitled for the next try.
+        if let Some(title) = title {
+            self.store.set_thread_title(thread_id, &title)?;
+        }
         inner.queue.push(
             QueuedRequest::for_chat(&entry),
             Attachment {
