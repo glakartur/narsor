@@ -28,3 +28,18 @@ test('a new chat starts a thread with an id the tab can choose next', () => {
   assert.ok(created && created !== 'main' && created !== NEW_CHAT);
   assert.deepEqual(body, { kind: 'conductor_chat', text: 'hi', thread_id: created, new_thread: true });
 });
+
+test('a new chat sent again with the same text reuses its thread and key until the view lists it', () => {
+  const first = chatCommand('hi', NEW_CHAT, THREADS);
+  const pending = { id: first.created, text: 'hi', key: first.key };
+  assert.ok(first.key);
+
+  assert.deepEqual(chatCommand('hi', NEW_CHAT, THREADS, pending), first, 'a retry after no answer');
+
+  const listed = [...THREADS, { ...THREADS[1], id: first.created }];
+  for (const [text, threads, why] of [['hello', THREADS, 'other text'], ['hi', listed, 'the thread is listed']]) {
+    const next = chatCommand(text, NEW_CHAT, threads, pending);
+    assert.notEqual(next.created, first.created, why);
+    assert.notEqual(next.key, first.key, why);
+  }
+});

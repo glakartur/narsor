@@ -276,11 +276,15 @@ separate conversation that you can return to later.
   sends with `--thread` or `--new-thread`, the command reads the conductor's
   state: when the task's runner lists no threads (a runner older than
   threads), it refuses and sends nothing, so the message does not go to the
-  main thread by mistake.
+  main thread by mistake. When the conductor's state cannot be read (for
+  example, the task is paused or its runner is starting), the command also
+  sends nothing and fails with `The conductor's state is not available`; try
+  again later, or send without `--thread` to write in the main thread.
 - `history <TASK_ID> [--after N] [--thread ID]` prints the conductor's state
   and the chat of one thread, the main thread without `--thread`. When the
   task's runner lists no threads, `--thread` is refused, so the main chat
-  does not show as the chat of that thread.
+  does not show as the chat of that thread. A thread id the runner does not
+  list is refused too.
 - `threads <TASK_ID>` lists the threads: id, last activity and title. The
   main thread is first (no title), then the other threads, the most recently
   used first. A runner older than threads lists none (`No chat threads: the

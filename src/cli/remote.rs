@@ -44,7 +44,7 @@ use crate::materials::{snapshot_paths, write_files, MaterialLimits, WriteMode};
 use narsor_protocol::api::MaterialOrigin;
 use narsor_protocol::controller::{
     MoveTaskTarget, OperatorCommand, OperatorCommandStatus, OwnerCommand,
-    RefreshEnvironmentRequest, TaskEvent,
+    RefreshEnvironmentRequest, TaskEvent, MAIN_THREAD_ID,
 };
 use narsor_protocol::harness::{display_name, CLAUDE_CODE};
 use narsor_protocol::identifier::TaskId;
@@ -1655,6 +1655,19 @@ async fn conductor_history(
                      Read without --thread to see the main chat.",
                 ));
             }
+            // An id the runner does not list reads as an empty chat; a typo
+            // must not look like a thread with no messages.
+            if let Some(thread) = query
+                .thread
+                .as_deref()
+                .filter(|id| !view.threads.iter().any(|listed| listed.id == *id))
+            {
+                return Err(CliError::failure(format!(
+                    "The task's conductor has no chat thread '{}'. \
+                     See its threads with `narsor-cli task conductor threads {task_id}`.",
+                    without_unsafe_chars(thread)
+                )));
+            }
             print_conductor_overview(&view);
             first = false;
         }
@@ -1676,7 +1689,7 @@ async fn conductor_threads(client: &ApiClient, task_id: &str) -> Result<()> {
         println!("No chat threads: the task's runner does not know them.");
     }
     for thread in &view.threads {
-        let title = if thread.title.is_empty() {
+        let title = if thread.id == MAIN_THREAD_ID {
             "(main thread)"
         } else {
             &thread.title
@@ -1684,7 +1697,9 @@ async fn conductor_threads(client: &ApiClient, task_id: &str) -> Result<()> {
         println!(
             "{:<36}  {}  {title}",
             thread.id,
-            thread.last_activity.to_rfc3339()
+            thread
+                .last_activity
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
         );
     }
     Ok(())

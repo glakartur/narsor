@@ -1,6 +1,7 @@
 // *Dyrygent*: what the conductor does now, its chat, its proposals and its
 // decisions. Every action goes through `POST …/operator-commands`.
 
+import { idempotencyKey } from '../../api.js';
 import { html, useState } from '../../lib.js';
 import { clock } from '../../text.js';
 import { useRead } from '../read.js';
@@ -16,7 +17,10 @@ const PURPOSE = {
   decide_fork: 'decyduje o rozgałęzieniu',
 };
 
-/** The id of the main chat thread. */
+/**
+ * The id of the main chat thread. It mirrors the server's main thread id
+ * (`MAIN_THREAD_ID` in `narsor_protocol::controller`).
+ */
 const MAIN = 'main';
 /** The choice of the thread selector that starts a new thread. */
 export const NEW_CHAT = ':new';
@@ -27,15 +31,23 @@ export const NEW_CHAT = ':new';
  * id here so the tab can show it next. `created` is that id. A runner
  * that lists no threads does not know them and would write the message in
  * the main thread: it gets a message to the main thread, as before threads.
+ *
+ * `pending` (`{ id, text, key }`) is a new thread whose send got no answer:
+ * the control plane may have taken it. The same text sent to a new chat
+ * again reuses its id and its idempotency key, so the control plane starts
+ * the thread once. A pending thread the view lists already is not reused.
+ * `key` is the idempotency key to send with; null for a fresh one.
  */
-export function chatCommand(text, choice, threads) {
+export function chatCommand(text, choice, threads, pending = null) {
   const body = { kind: 'conductor_chat', text };
-  if (!threads?.length || choice === MAIN) return { body, created: null };
+  if (!threads?.length || choice === MAIN) return { body, created: null, key: null };
   if (choice === NEW_CHAT) {
-    const created = crypto.randomUUID();
-    return { body: { ...body, thread_id: created, new_thread: true }, created };
+    const again = pending?.text === text && !threads.some((t) => t.id === pending.id);
+    const created = again ? pending.id : crypto.randomUUID();
+    const key = again ? pending.key : idempotencyKey();
+    return { body: { ...body, thread_id: created, new_thread: true }, created, key };
   }
-  return { body: { ...body, thread_id: choice }, created: null };
+  return { body: { ...body, thread_id: choice }, created: null, key: null };
 }
 
 export function Conductor({ store, task }) {
@@ -56,9 +68,12 @@ export function Conductor({ store, task }) {
   const data = read?.answer;
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
+  // The new thread of a send that got no answer: a retry of the same text
+  // starts it under the same id and key (see `chatCommand`).
+  const [pending, setPending] = useState(null);
 
-  const command = (body, success) => store.mutate(
-    (client) => client.operatorCommand(task.task_id, body, task.generation),
+  const command = (body, success, key) => store.mutate(
+    (client) => client.operatorCommand(task.task_id, body, task.generation, key ?? undefined),
     { success, failure: 'dyrygent: odrzucone' },
   );
 
@@ -66,12 +81,14 @@ export function Conductor({ store, task }) {
     event.preventDefault();
     const value = text.trim();
     if (!value) return;
-    const { body, created } = chatCommand(value, thread, data?.conductor?.threads);
+    const { body, created, key } = chatCommand(value, thread, data?.conductor?.threads, pending);
+    if (created) setPending({ id: created, text: value, key });
     setSending(true);
     try {
-      const result = await command(body, created ? 'nowy czat rozpoczęty' : 'wiadomość wysłana do dyrygenta');
+      const result = await command(body, created ? 'nowy czat rozpoczęty' : 'wiadomość wysłana do dyrygenta', key);
       if (result !== undefined) {
         setText('');
+        setPending(null);
         if (created) setThread(created);
       }
     } catch {

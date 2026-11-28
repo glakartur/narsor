@@ -201,3 +201,15 @@ async fn history_reads_the_thread_it_names_and_the_main_thread_without_one() {
         vec![Some("t-7".to_string()), None]
     );
 }
+
+#[tokio::test]
+async fn history_of_a_thread_the_runner_does_not_list_fails_instead_of_showing_an_empty_chat() {
+    let (address, _) = serve(vec![thread("main"), thread("t-7")]).await;
+    let error = run(address, &["history", "task-1", "--thread", "t-9"])
+        .await
+        .expect_err("an unknown thread is refused");
+    assert!(
+        error.contains("no chat thread 't-9'") && error.contains("conductor threads task-1"),
+        "{error}"
+    );
+}
