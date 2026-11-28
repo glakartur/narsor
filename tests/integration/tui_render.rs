@@ -6339,7 +6339,7 @@ mod task_app_conductor_render {
             "pewność: low",
             "c napisz",
             "u cofnij decyzję",
-            "M dalsze wpisy",
+            "l dalsze wpisy",
         ] {
             assert!(text.contains(expected), "{expected:?} is missing:\n{text}");
         }

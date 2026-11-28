@@ -71,7 +71,7 @@ pub enum OpeningKind {
     History,
     /// `R`: the registry.
     Repositories,
-    /// `h`: the default harness.
+    /// `C`: the default harness.
     Harness,
     /// `O`: the queues (read only).
     Queues,

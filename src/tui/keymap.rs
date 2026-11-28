@@ -547,7 +547,7 @@ pub const fn bind_alias(context: Context, key: Key, action: Action) -> Binding {
     }
 }
 
-/// What `h` does, in every context that has it.
+/// What `C` does, in every context that has it.
 const CHOOSE_HARNESS: &str =
     "domyślny harness instalacji: wybór z listy obsługiwanych albo powrót do konfiguracji";
 
@@ -555,9 +555,9 @@ const CHOOSE_HARNESS: &str =
 const CHOOSE_LIMIT: &str = "limit zadań równoległych: o 1 więcej albo o 1 mniej";
 
 const MOUSE_ON_DESCRIPTION: &str =
-    "mouse on: wheel and click; P turns it off so a drag selects text";
+    "mouse on: wheel and click; M turns it off so a drag selects text";
 
-const MOUSE_OFF_DESCRIPTION: &str = "mouse off: a drag selects text; P turns it on";
+const MOUSE_OFF_DESCRIPTION: &str = "mouse off: a drag selects text; M turns it on";
 
 /// The key map.
 pub static BINDINGS: &[Binding] = &[
@@ -583,9 +583,10 @@ pub static BINDINGS: &[Binding] = &[
         "",
         "dump logs: write the problem log of the last 30 minutes to a temporary file",
     ),
+    bind_alias(Context::Global, Key::char('P'), Action::ToggleMouse),
     bind(
         Context::Global,
-        Key::char('P'),
+        Key::char('M'),
         Action::ToggleMouse,
         "",
         MOUSE_ON_DESCRIPTION,
@@ -714,9 +715,10 @@ pub static BINDINGS: &[Binding] = &[
         "automations (read only): the automations that answer decision gates, and the tasks that wait",
     ),
     bind_alias(Context::List, Key::char('O'), Action::Queues),
+    bind_alias(Context::List, Key::char('h'), Action::ChooseHarness),
     bind(
         Context::List,
-        Key::char('h'),
+        Key::char('C'),
         Action::ChooseHarness,
         "harness",
         "default agent harness of the installation: choose from the supported ones or go back to the configuration",
@@ -868,7 +870,7 @@ pub static BINDINGS: &[Binding] = &[
     ),
     bind(
         Context::Details,
-        Key::char('M'),
+        Key::char('l'),
         Action::LoadMore,
         "",
         "zakładka Dyrygent: wczytaj dalsze wpisy czatu",
@@ -880,9 +882,10 @@ pub static BINDINGS: &[Binding] = &[
         "",
         "zakładka Stan: odczytaj stan ponownie",
     ),
+    bind_alias(Context::Details, Key::char('h'), Action::ChooseHarness),
     bind(
         Context::Details,
-        Key::char('h'),
+        Key::char('C'),
         Action::ChooseHarness,
         "",
         CHOOSE_HARNESS,
@@ -1315,9 +1318,10 @@ pub static BINDINGS: &[Binding] = &[
         "",
         "następna zakładka",
     ),
+    bind_alias(Context::History, Key::char('h'), Action::ChooseHarness),
     bind(
         Context::History,
-        Key::char('h'),
+        Key::char('C'),
         Action::ChooseHarness,
         "",
         CHOOSE_HARNESS,
@@ -1350,9 +1354,10 @@ pub static BINDINGS: &[Binding] = &[
         "",
         "następna zakładka",
     ),
+    bind_alias(Context::HistoryDetails, Key::char('h'), Action::ChooseHarness),
     bind(
         Context::HistoryDetails,
-        Key::char('h'),
+        Key::char('C'),
         Action::ChooseHarness,
         "",
         CHOOSE_HARNESS,
@@ -1815,9 +1820,10 @@ pub static BINDINGS: &[Binding] = &[
         "",
         "przewiń opis w górę",
     ),
+    bind_alias(Context::Repositories, Key::char('h'), Action::ChooseHarness),
     bind(
         Context::Repositories,
-        Key::char('h'),
+        Key::char('C'),
         Action::ChooseHarness,
         "",
         CHOOSE_HARNESS,

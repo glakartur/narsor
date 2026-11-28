@@ -433,7 +433,7 @@ pub enum Request {
     Act(Box<ActionRequest>),
     /// Point the browser at a link of the task.
     OpenLink(LinkRequest),
-    /// `h`: read the default harness and open the list to change it.
+    /// `C`: read the default harness and open the list to change it.
     OpenHarness,
     /// `L`: read the limit of tasks processed at once and open the list to
     /// change it.
@@ -563,7 +563,7 @@ pub struct TaskApp {
     /// Where `D` writes the problem log: the system's temporary directory.
     dump_dir: std::path::PathBuf,
     /// Whether the operator wants the terminal to report the mouse: on at
-    /// start, `P` switches it. The loop tells the terminal.
+    /// start, `M` switches it. The loop tells the terminal.
     mouse_captured: bool,
     panels: mouse::Panels,
 }
@@ -1110,13 +1110,13 @@ impl TaskApp {
         self.detail.view_mut(&id).follow_running_step();
     }
 
-    /// `P`: the mouse on or off. Off, a plain drag selects text again.
+    /// `M`: the mouse on or off. Off, a plain drag selects text again.
     fn toggle_mouse(&mut self) {
         self.mouse_captured = !self.mouse_captured;
         let text = if self.mouse_captured {
-            "mysz włączona: kółko i kliknięcie działają (P wyłącza)"
+            "mysz włączona: kółko i kliknięcie działają (M wyłącza)"
         } else {
-            "mysz wyłączona: przeciąganie zaznacza tekst (P włącza)"
+            "mysz wyłączona: przeciąganie zaznacza tekst (M włącza)"
         };
         self.notify(Severity::Success, text);
     }

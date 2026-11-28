@@ -577,7 +577,7 @@ mod foundations {
         /// The keys origin §3 gives the list context, plus the global ones.
         const LIST_KEYS: [&str; 21] = [
             "?", "q", "j", "k", "g", "G", "Space", "Enter", ".", "N", "z", "H", "R", "A", "/", "f",
-            "+", "-", "D", "h", "L",
+            "+", "-", "D", "C", "L",
         ];
 
         fn help_keys(context: Context) -> Vec<String> {
@@ -596,6 +596,25 @@ mod foundations {
         #[test]
         fn the_table_is_consistent() {
             assert_eq!(check_consistency(keymap::BINDINGS), Ok(()));
+        }
+
+        #[test]
+        fn harness_and_mouse_have_new_keys_and_the_old_ones_stay_unlisted_aliases() {
+            for (old, new, action) in [
+                ('h', 'C', Action::ChooseHarness),
+                ('P', 'M', Action::ToggleMouse),
+            ] {
+                for key in [old, new] {
+                    assert_eq!(
+                        keymap::lookup(Context::List, &KeyEvent::from(KeyCode::Char(key))),
+                        Some(action),
+                        "{key}"
+                    );
+                }
+                let listed = help_keys(Context::List);
+                assert!(listed.contains(&new.to_string()), "{new}: {listed:?}");
+                assert!(!listed.contains(&old.to_string()), "{old}: {listed:?}");
+            }
         }
 
         #[test]
@@ -10093,7 +10112,7 @@ mod task_app_conductor {
                 "{}",
                 note(&app)
             );
-            ch(&mut app, 'h');
+            ch(&mut app, 'C');
             assert!(app.overlay().is_none());
             assert!(
                 note(&app).contains("brak harnessu dyrygenta"),
@@ -10237,7 +10256,7 @@ mod task_app_conductor {
         fn the_tab_keys_say_they_belong_to_the_tab_elsewhere() {
             let mut app = tab_app();
             app.detail_mut().set_tab(DetailTab::Progress);
-            for key in ['c', 'u', 'M'] {
+            for key in ['c', 'u', 'l'] {
                 ch(&mut app, key);
                 assert!(
                     note(&app).contains("zakładce Dyrygent"),
@@ -10265,13 +10284,13 @@ mod task_app_conductor {
             let text = screen(&mut app, 120, 30);
             assert!(text.contains(" · harness claude-code"), "{text}");
             assert!(text.contains("c napisz"), "{text}");
-            assert!(!text.contains("h harness"), "{text}");
+            assert!(!text.contains("C harness"), "{text}");
             assert_eq!(
-                keymap::lookup(Context::Details, &KeyEvent::from(KeyCode::Char('h'))),
+                keymap::lookup(Context::Details, &KeyEvent::from(KeyCode::Char('C'))),
                 Some(Action::ChooseHarness)
             );
             // Not a command to the task's conductor: the installation's default.
-            assert_eq!(ch(&mut app, 'h'), Request::OpenHarness);
+            assert_eq!(ch(&mut app, 'C'), Request::OpenHarness);
         }
 
         /// A command from before the per-task choice was retired still shows
@@ -10343,9 +10362,9 @@ mod task_app_conductor {
             assert_eq!(conductor(&app).last_sequence(), 2);
             let revision = revision(&app);
             assert!(!conductor(&app).needs_read(revision, Instant::now()));
-            assert!(screen(&mut app, 120, 30).contains("M dalsze wpisy"));
+            assert!(screen(&mut app, 120, 30).contains("l dalsze wpisy"));
 
-            ch(&mut app, 'M');
+            ch(&mut app, 'l');
             assert!(conductor(&app).wants_more());
             assert!(
                 conductor(&app).needs_read(revision, Instant::now()),
@@ -10358,9 +10377,9 @@ mod task_app_conductor {
             assert_eq!(conductor(&app).last_sequence(), 3);
             assert!(!conductor(&app).has_more());
             assert!(!conductor(&app).wants_more());
-            assert!(!screen(&mut app, 120, 30).contains("M dalsze wpisy"));
+            assert!(!screen(&mut app, 120, 30).contains("l dalsze wpisy"));
 
-            ch(&mut app, 'M');
+            ch(&mut app, 'l');
             assert!(note(&app).contains("to cały czat"), "{}", note(&app));
         }
 
@@ -10400,7 +10419,7 @@ mod task_app_conductor {
         for (action, key) in [
             (Action::Compose, "c"),
             (Action::UndoDecision, "u"),
-            (Action::LoadMore, "M"),
+            (Action::LoadMore, "l"),
         ] {
             assert_eq!(
                 keymap::key_of(Context::Details, action).as_deref(),
@@ -13060,20 +13079,20 @@ mod task_app_harness {
         press(app, KeyCode::Char(character))
     }
 
-    fn h() -> KeyEvent {
-        KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE)
+    fn c() -> KeyEvent {
+        KeyEvent::new(KeyCode::Char('C'), KeyModifiers::NONE)
     }
 
     #[test]
-    fn h_opens_the_choice_from_the_list_and_from_every_tab_of_the_details() {
+    fn c_opens_the_choice_from_the_list_and_from_every_tab_of_the_details() {
         let mut app = app(None);
         assert_eq!(app.focus(), Focus::List);
-        assert_eq!(ch(&mut app, 'h'), Request::OpenHarness);
+        assert_eq!(ch(&mut app, 'C'), Request::OpenHarness);
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.focus(), Focus::Details);
         for tab in DetailTab::ALL {
             app.detail_mut().set_tab(tab);
-            assert_eq!(ch(&mut app, 'h'), Request::OpenHarness, "{tab:?}");
+            assert_eq!(ch(&mut app, 'C'), Request::OpenHarness, "{tab:?}");
         }
     }
 
@@ -13087,14 +13106,14 @@ mod task_app_harness {
             Context::Repositories,
         ] {
             assert_eq!(
-                keymap::lookup(context, &h()),
+                keymap::lookup(context, &c()),
                 Some(Action::ChooseHarness),
                 "{context:?}"
             );
         }
         let mut app = app(None);
         app.open_repositories(registry(vec![]));
-        assert_eq!(ch(&mut app, 'h'), Request::OpenHarness);
+        assert_eq!(ch(&mut app, 'C'), Request::OpenHarness);
     }
 
     #[test]
@@ -13115,9 +13134,9 @@ mod task_app_harness {
         );
         ch(&mut app, 'c');
         assert_eq!(app.key_context().base, Context::Form);
-        assert_eq!(ch(&mut app, 'h'), Request::None);
+        assert_eq!(ch(&mut app, 'C'), Request::None);
         assert!(app.overlay().is_none());
-        assert_eq!(app.detail().draft("a"), Some("h"));
+        assert_eq!(app.detail().draft("a"), Some("C"));
     }
 
     #[test]
@@ -13144,12 +13163,12 @@ mod task_app_harness {
         assert!(app.panel_focused());
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.key_context().base, Context::Form);
-        assert_eq!(ch(&mut app, 'h'), Request::None);
+        assert_eq!(ch(&mut app, 'C'), Request::None);
         assert!(app.overlay().is_none());
         assert!(
             app.detail()
                 .draft("a")
-                .is_some_and(|draft| draft.contains('h')),
+                .is_some_and(|draft| draft.contains('C')),
             "{:?}",
             app.detail().draft("a")
         );
@@ -13175,18 +13194,18 @@ mod task_app_harness {
         );
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.key_context().base, Context::Form);
-        assert_eq!(ch(&mut app, 'h'), Request::None);
+        assert_eq!(ch(&mut app, 'C'), Request::None);
         assert!(app.overlay().is_none());
         assert!(app.detail().has_drafts(), "the letter went into the field");
     }
 
     #[test]
-    fn the_key_map_stays_consistent_and_the_bar_and_help_name_h() {
+    fn the_key_map_stays_consistent_and_the_bar_and_help_name_c() {
         assert_eq!(keymap::check_consistency(BINDINGS), Ok(()));
         assert!(
             keymap::hints(Context::List)
                 .iter()
-                .any(|(keys, label)| keys == "h" && *label == "harness"),
+                .any(|(keys, label)| keys == "C" && *label == "harness"),
             "{:?}",
             keymap::hints(Context::List)
         );
@@ -13194,7 +13213,7 @@ mod task_app_harness {
             assert!(
                 keymap::help_entries(context)
                     .iter()
-                    .any(|entry| entry.keys == "h" && entry.description.contains("harness")),
+                    .any(|entry| entry.keys == "C" && entry.description.contains("harness")),
                 "{context:?}"
             );
         }

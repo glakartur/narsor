@@ -50,7 +50,7 @@ enum Choice {
     Nothing,
 }
 
-/// The list `h` opens: the configured value, then the supported harnesses.
+/// The list `C` opens: the configured value, then the supported harnesses.
 #[derive(Debug, Clone)]
 pub struct HarnessList {
     choices: Vec<Choice>,

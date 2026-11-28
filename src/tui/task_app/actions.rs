@@ -566,7 +566,7 @@ pub enum Overlay {
     Actions(Box<ActionPanel>),
     /// The links of the task (`o`).
     Links(LinkList),
-    /// The installation's default harness (`h`); about no task.
+    /// The installation's default harness (`C`); about no task.
     Harness(HarnessList),
     /// The limit of tasks processed at once (`L`); about no task.
     Limit(LimitList),
