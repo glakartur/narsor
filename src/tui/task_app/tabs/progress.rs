@@ -29,6 +29,7 @@ use std::collections::BTreeMap;
 use crate::controller_protocol::TimelineResponse;
 use crate::domain::Event;
 use crate::task_usage_text::{step_cells, StepCells};
+use crate::tui::keymap::{key_of, Action, Context, Stack};
 use crate::tui::style::{Role, Styles};
 use narsor_protocol::api::{ConversationState, Position, PositionStatus};
 use narsor_protocol::controller::TaskGateAutomationView;
@@ -38,6 +39,7 @@ use super::super::super::selection::{render_bracketed_list_plain, DrawnItems, PR
 use super::super::detail::{cells as width_of, fit_cells, fit_step_name, position_icon, step_name};
 use super::super::layout::first_row;
 use super::super::StepFocus;
+use super::activity::{activity_line, reserve_activity_row, Glyphs};
 use super::conversation::Attempts;
 use super::conversation::{
     self, build_conversation, Built, ConversationWindow, ReadFailure, Scope,
@@ -360,6 +362,13 @@ impl Progress {
     pub fn follow_running(&mut self) {
         self.follow = true;
         self.selected = self.current_label().map(str::to_string);
+    }
+
+    /// Whether the agent of the selected step works: the step runs. It reads
+    /// the raw status, as *Rozmowa* does, so both rows agree for one step.
+    pub fn agent_works(&self) -> bool {
+        self.selected_position()
+            .is_some_and(|position| position.status == PositionStatus::InProgress)
     }
 
     /// Moves the selection `by` steps. A selection that really moves ends the
@@ -852,13 +861,24 @@ pub fn render(
     gate: Option<&TaskGateAutomationView>,
     stale: bool,
     keys: Option<StepFocus>,
-    glyph: &str,
+    glyphs: Glyphs,
     axis_rows: AxisRows,
     closed_run: bool,
 ) {
+    let glyph = glyphs.moving;
     let axis_focused = keys == Some(StepFocus::Axis);
     let conversation_focused = keys == Some(StepFocus::Conversation);
     progress.drawn = Drawn::default();
+    let area = if closed_run {
+        area
+    } else {
+        let (content, row) = reserve_activity_row(area);
+        frame.render_widget(
+            Paragraph::new(activity_row(progress, glyphs, styles, stale)),
+            row,
+        );
+        content
+    };
     let mut top_rows = 0;
     if let Some(failure) = progress.failure() {
         frame.render_widget(
@@ -934,6 +954,39 @@ pub fn render(
         glyph,
         closed_run,
     );
+}
+
+/// The activity row: whether the agent of the selected step works, and
+/// whether the timeline follows the running step.
+fn activity_row(
+    progress: &Progress,
+    glyphs: Glyphs,
+    styles: &Styles,
+    stale: bool,
+) -> Line<'static> {
+    let work = if progress.agent_works() {
+        "agent pracuje"
+    } else {
+        "agent nie pracuje"
+    };
+    let (follow, role) = if progress.follows() {
+        ("śledzi".to_string(), Role::Live)
+    } else {
+        let key = key_of(
+            Stack::layered(Context::Axis, Context::Details),
+            Action::Follow,
+        )
+        .unwrap_or_else(|| "f".to_string());
+        (format!("{key} włącz śledzenie"), Role::Attention)
+    };
+    activity_line(
+        styles,
+        glyphs,
+        progress.agent_works(),
+        role,
+        &format!("{work} · {follow}"),
+        stale,
+    )
 }
 
 /// The right-hand side: the facts of the selected step, the gate's scripts

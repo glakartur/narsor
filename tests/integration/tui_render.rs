@@ -3723,6 +3723,10 @@ mod task_app_detail_render {
     /// `NAR-12` on *Rozmowa*, the keys in the details: `plan` done and
     /// `review` running, each with one line of its own conversation.
     fn conversation_of_two_steps() -> TaskApp {
+        conversation_of_two_steps_saying(&["what the review said"])
+    }
+
+    fn conversation_of_two_steps_saying(review_lines: &[&str]) -> TaskApp {
         let mut app = running_app();
         press(&mut app, KeyCode::Enter);
         app.detail_mut()
@@ -3731,8 +3735,8 @@ mod task_app_detail_render {
         plan.conversation = ConversationState::Recorded;
         let mut review = position("review", PositionStatus::InProgress);
         review.conversation = ConversationState::Recorded;
-        let read = |text: &str| AttemptRead {
-            entries: vec![entry("1", &[text])],
+        let read = |lines: &[&str]| AttemptRead {
+            entries: vec![entry("1", lines)],
             next_entry: 1,
             closed: false,
             truncated_tail: false,
@@ -3749,12 +3753,12 @@ mod task_app_detail_render {
                 DetailRead::Attempt {
                     attempt_id: "act-plan".into(),
                     from: 0,
-                    result: Ok(read("what the plan said")),
+                    result: Ok(read(&["what the plan said"])),
                 },
                 DetailRead::Attempt {
                     attempt_id: "act-review".into(),
                     from: 0,
-                    result: Ok(read("what the review said")),
+                    result: Ok(read(review_lines)),
                 },
             ],
         );
@@ -3830,6 +3834,24 @@ mod task_app_detail_render {
         )
     }
 
+    /// Like `activity_row`, for a row that reads `words`.
+    fn activity_row_of(
+        app: &mut TaskApp,
+        styles: &Styles,
+        words: &str,
+    ) -> (usize, String, String, Color) {
+        let buffer = render(app, styles);
+        let row = row_of(&buffer, words);
+        let (y, x) = spot(&buffer, words);
+        let glyph = &buffer[(x - 2, y)];
+        (
+            row,
+            rows(&buffer)[row].clone(),
+            glyph.symbol().to_string(),
+            glyph.fg,
+        )
+    }
+
     #[test]
     fn a_running_step_moves_the_activity_row_which_says_how_to_follow_again() {
         let styles = Styles::new(false);
@@ -3887,6 +3909,65 @@ mod task_app_detail_render {
             if !works {
                 assert_eq!(first, "⠿", "the standing glyph");
             }
+        }
+    }
+
+    #[test]
+    fn one_blank_row_separates_the_activity_row_from_the_conversation() {
+        let styles = Styles::new(false);
+        let lines: Vec<String> = (1..=80).map(|n| format!("review line {n}")).collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let mut app = conversation_of_two_steps_saying(&lines);
+        let (row, _, _, _) = activity_row(&mut app, &styles);
+        let rows = rows(&render(&mut app, &styles));
+        assert!(rows[row - 2].contains("review line"), "{}", rows[row - 2]);
+        assert!(!rows[row - 1].contains("review line"), "{}", rows[row - 1]);
+    }
+
+    #[test]
+    fn przebieg_has_an_activity_row_with_its_own_follow_state() {
+        let styles = Styles::new(false);
+        use narsor::tui::style::Role;
+        // (keys on the timeline, words, role)
+        for (keys, words, role) in [
+            (&[][..], "agent pracuje · śledzi", Role::Live),
+            (
+                &[KeyCode::Char('k')][..],
+                "agent nie pracuje · f włącz śledzenie",
+                Role::Attention,
+            ),
+            (
+                &[KeyCode::Char('k'), KeyCode::Char('j'), KeyCode::Char('f')][..],
+                "agent pracuje · śledzi",
+                Role::Live,
+            ),
+        ] {
+            let mut app = conversation_of_two_steps();
+            app.detail_mut()
+                .set_tab(narsor::tui::task_app::DetailTab::Progress);
+            for key in keys {
+                press(&mut app, *key);
+            }
+            let (row, text, first, colour) = activity_row_of(&mut app, &styles, words);
+            app.advance_animation();
+            let (_, _, second, _) = activity_row_of(&mut app, &styles, words);
+            assert!(text.contains(words), "{words}: {text}");
+            assert_eq!(colour, styles.of(role).fg.unwrap(), "{text}");
+            let works = words.starts_with("agent pracuje");
+            assert_eq!(first != second, works, "{text}: moves only while it works");
+            let buffer = render(&mut app, &styles);
+            let rows = rows(&buffer);
+            assert!(
+                rows[row - 1]
+                    .trim_matches(|c: char| c == ' ' || c == '│')
+                    .is_empty(),
+                "{}",
+                rows[row - 1]
+            );
+            assert!(!rows[row - 2].trim().is_empty());
+            assert!(!rows
+                .iter()
+                .any(|line| line.contains("podąża [f]") || line.contains("ręcznie [f]")));
         }
     }
 

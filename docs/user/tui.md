@@ -129,7 +129,7 @@ details open on it; the step strip right under the tab rule picks the step,
 and an activity row under the text says whether the agent of the selected
 step works and whether the tab follows the newest step: `⠋ agent pracuje ·
 śledzi`, or `f włącz śledzenie` in amber when it does not follow; the glyph
-moves while the agent works and stands still when it does not), *Przebieg* (the steps and the selected one; each step's first row is its glyph
+moves while the agent works and stands still when it does not; one blank row separates it from the text), *Przebieg* (the steps and the selected one; each step's first row is its glyph
 (`✓` done, `✗` failed or interrupted, `●` running, `?` waiting for a decision),
 its name, when it started and how long it ran; the axis never spells the status
 out. The steps show only this first row by default; `v` on the steps (in the
@@ -150,7 +150,9 @@ it — choose *nowy czat* and send to start a thread, choose a thread to read
 and write in it, see [the conductor](conductor.md); while the conductor works,
 the row `dyrygent pracuje` sits under the chat and is gone once it answered),
 *Stan* (the execution state, see below) and *Info* (the sealed inputs, the observations with their age, the runner and
-the controller). `[` / `]` switch the tabs. *Przebieg* has two levels of
+the controller). `[` / `]` switch the tabs. *Przebieg* of a task has the same
+activity row as *Rozmowa* in its last row, across the whole tab, under one blank row; it
+reports the follow of the steps. The history's *Przebieg* has no such row. *Przebieg* has two levels of
 focus: the steps, where the details open, and the conversation of the selected
 step. `Enter` / `→` on a step that has a conversation to show go into it
 (a running step from its first entry on), and there `j` / `k` pick an entry
@@ -365,7 +367,7 @@ itself. It goes on by a comment (agent), *Uruchom od nowa* (script step) or
 | `N` | new task (`n` still works and is not listed in help; a catalogue workflow, or the path of a definition); each workspace the workflow leaves open has a repository field and a branch field, preselected with the repository's default branch, with the branches of the remote as suggestions (you can always type another one) | `narsor-cli task create <workflow> [--repository WORKSPACE=ID] [--branch WORKSPACE=BRANCH]`, `narsor-cli task create --file <path>`; the catalogue is `narsor-cli task workflows`, the check of a file `narsor-cli task validate <path>` |
 | the panel | answer what waits: fields, `artifacts`, `variables`, label, comment | `narsor-cli task input <task> --field … --artifact … --variable … [--waiting-id ID]` |
 | `Space` | the next task that waits | `narsor-cli task show` ends with `Next       waiting: <task>` |
-| `f` | follow progress: opens the selected running task on *Przebieg* with follow on; a task with no running step opens nothing and the bar says so | — |
+| `f` | follow: turns on the follow of *Przebieg* and *Rozmowa* of the selected running task and stays on the list, with the details on the same tab; a task with no running step changes nothing and the bar says so | — |
 | `H` | history: archived tasks | `narsor-cli task list --archived` |
 | `R` | repositories: `a` registers, `d` removes (`!`) | `narsor-cli task repo list` / `add` / `remove` (`narsor-cli repo …` is the same set of commands at the top level) |
 | `C` | the installation's default agent harness: choose one, or go back to the configured one | `narsor-cli harness default set <harness>` / `reset` (`narsor-cli harness default` shows it) |
@@ -426,7 +428,7 @@ letter is the key with `Shift`.
 | Where | Keys |
 |---|---|
 | Everywhere | `?` help, `q` quit (press `q` again to confirm, `Esc` to stay), `D` dump logs: write the problem log to a file (not while you type in a field), `M` mouse on / off (not while you type in a field) |
-| List | `j` / `k`, `/` filter, `f` follow progress, `Space` next waiting, `Enter` open task, `Ctrl+.` (or `.`) task context menu, `N` new task, `z` finished tasks, `H` history, `R` repositories, `A` automations, `+` / `-` move in the queue, `C` default harness, `L` task limit, `M` mouse, `D`, `q` quit, `?` help (`↑` / `↓` / `Home` / `End`, and the old `n`, `O`, `h`, `P`, `Ctrl+↑` and `Ctrl+↓` also work and are not listed in help; the list has no `o`, `c`, `r`, `m`, `g`, `G` or `Tab`) |
+| List | `j` / `k`, `/` filter, `f` follow, `Space` next waiting, `Enter` open task, `Ctrl+.` (or `.`) task context menu, `N` new task, `z` finished tasks, `H` history, `R` repositories, `A` automations, `+` / `-` move in the queue, `C` default harness, `L` task limit, `M` mouse, `D`, `q` quit, `?` help (`↑` / `↓` / `Home` / `End`, and the old `n`, `O`, `h`, `P`, `Ctrl+↑` and `Ctrl+↓` also work and are not listed in help; the list has no `o`, `c`, `r`, `m`, `g`, `G` or `Tab`) |
 | Details | `[` / `]` tabs, `Tab` content ↔ panel, `Ctrl+.` (or `.`) action panel, `C` default harness, `L` task limit (the history's details: `[` / `]`, `Tab`, `C`); then by where the keys are: |
 | — *Przebieg*, the steps | `Esc` list, `j` / `k` (`↓` / `↑`) `g` / `G` pick a step, `Enter` / `→` the step's conversation, `f` follow the current step, `v` one row or full rows per step |
 | — *Przebieg* in the history | `Esc` list, `j` / `k` (`↓` / `↑`) `g` / `G` pick a step, `v` one row or full rows per step (the steps of an archived run cannot be opened or followed) |

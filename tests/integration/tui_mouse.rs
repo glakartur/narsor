@@ -532,8 +532,10 @@ mod details {
 
     #[test]
     fn a_notch_up_over_a_followed_conversation_scrolls_three_lines_and_stops_the_follow() {
+        // 31 rows: the activity row and the blank row above it take two rows
+        // of the window, so the window is as high as it was at 30 rows.
         let mut app = talking_app();
-        let buffer = draw(&mut app, 120, 30);
+        let buffer = draw(&mut app, 120, 31);
         let bottom = conversation(&app).transcript().scroll_offset();
         assert!(conversation(&app).follows());
         let (column, y) = find(&buffer, "line 29");
@@ -547,7 +549,7 @@ mod details {
         assert_eq!(app.focus(), Focus::List, "the wheel leaves the focus");
 
         read_entries(&mut app, 31, 32);
-        draw(&mut app, 120, 30);
+        draw(&mut app, 120, 31);
         assert_eq!(
             conversation(&app).transcript().scroll_offset(),
             bottom - 3,
