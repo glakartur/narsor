@@ -350,12 +350,57 @@ fn with_one_form_the_page_keys_change_nothing_and_the_panel_stays() {
 }
 
 #[test]
-fn tab_leaves_the_panel_and_it_stays_when_there_is_a_form() {
+fn tab_and_esc_fold_the_panel_and_tab_brings_back_the_form_with_its_draft() {
+    for leave in [KeyCode::Tab, KeyCode::Esc] {
+        let mut app = opened(asking());
+        key(&mut app, KeyCode::PageDown);
+        typed(&mut app, "szkic");
+        key(&mut app, leave);
+        assert!(!app.panel_focused(), "{leave:?} leaves the panel");
+        let waiting = app.detail().view("a").unwrap().waiting();
+        assert!(waiting.is_collapsed(), "{leave:?} folds the panel");
+        assert_eq!(waiting.active_form(), Some(PanelFormKind::Chat));
+        let folded = screen(&mut app, 120, 40);
+        assert!(folded.contains("[TAB] answer"), "{folded}");
+        assert!(!folded.contains("Rozmowa z agentem"), "{folded}");
+
+        key(&mut app, KeyCode::Tab);
+        assert!(app.panel_focused());
+        let waiting = app.detail().view("a").unwrap().waiting();
+        assert!(!waiting.is_collapsed());
+        assert_eq!(waiting.active_form(), Some(PanelFormKind::Chat));
+        assert_eq!(waiting.chat_draft(), "szkic");
+    }
+}
+
+#[test]
+fn esc_in_a_confirmation_closes_only_the_confirmation() {
     let mut app = opened(asking());
-    key(&mut app, KeyCode::Tab);
-    assert!(!app.panel_focused());
-    assert!(app.detail().view("a").unwrap().waiting().is_present());
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "v2");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.form_confirming());
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.form_confirming());
+    assert!(app.panel_focused());
     assert!(!app.detail().view("a").unwrap().waiting().is_collapsed());
+}
+
+#[test]
+fn a_new_waiting_unfolds_the_folded_panel() {
+    let paused = with_panel(with_runner(
+        with_controller(task("a", "local", "stopped", 1)),
+        ExecutionStatus::Running,
+        "review_scope",
+    ));
+    let mut app = opened(paused);
+    key(&mut app, KeyCode::Tab);
+    assert!(app.detail().view("a").unwrap().waiting().is_collapsed());
+
+    app.load(listing(vec![titled(asking(), "NAR-12")], "d"));
+    let waiting = app.detail().view("a").unwrap().waiting();
+    assert!(!waiting.is_collapsed());
+    assert_eq!(waiting.active_form(), Some(PanelFormKind::Answer));
 }
 
 #[test]

@@ -838,14 +838,14 @@ pub static BINDINGS: &[Binding] = &[
         Key::code(KeyCode::Tab),
         Action::SwitchFocus,
         "szczegóły",
-        "wróć fokusem do treści szczegółów; panel pozostaje widoczny",
+        "back to the details; a panel with server forms folds to `[TAB] answer` and keeps the drafts",
     ),
     bind(
         Context::Panel,
         Key::code(KeyCode::BackTab),
         Action::SwitchFocus,
         "szczegóły",
-        "wróć fokusem do treści szczegółów; panel pozostaje widoczny",
+        "back to the details; a panel with server forms folds to `[TAB] answer` and keeps the drafts",
     ),
     bind(
         Context::Panel,
@@ -866,7 +866,7 @@ pub static BINDINGS: &[Binding] = &[
         Key::code(KeyCode::Esc),
         Action::Cancel,
         "wstecz",
-        "formularze z serwera: następny formularz, także w polu; bez nich z pola wróć do akcji, z akcji zwiń panel, szkic zostaje",
+        "with server forms: leave and fold the panel as Tab does, also from a field (a confirmation keeps its own Esc); without them: from a field back to the actions, from the actions fold the panel; drafts stay",
     ),
     bind(
         Context::Panel,

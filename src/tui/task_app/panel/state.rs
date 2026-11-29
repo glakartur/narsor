@@ -602,7 +602,7 @@ pub struct Released {
 pub struct WaitingPanel {
     entries: Vec<Entry>,
     current: usize,
-    pub(super) collapsed: bool,
+    collapsed: bool,
     released: Vec<Released>,
     conductor: Option<ConductorView>,
     conductor_revision: Option<u64>,
@@ -804,6 +804,20 @@ impl WaitingPanel {
         self.collapsed = false;
     }
 
+    /// The operator left the panel with `Tab`: a panel of the server's forms
+    /// folds to its one line; the drafts stay.
+    pub(super) fn leave(&mut self) {
+        if self.forms.is_some() {
+            self.collapsed = true;
+        }
+    }
+
+    /// The operator folded the panel with `Esc`. A panel without the
+    /// server's forms folds only while something waits.
+    pub(super) fn fold(&mut self) {
+        self.collapsed = self.forms.is_some() || !self.entries.is_empty();
+    }
+
     /// What the operator wrote and has not sent, for the quit question and
     /// for the copy after a waiting went away.
     pub fn draft_text(&self) -> String {
@@ -993,6 +1007,8 @@ impl WaitingPanel {
                     effect.switched = was_busy;
                     self.leave_all();
                     self.arrive();
+                    // Something new waits: the folded panel shows it.
+                    self.collapsed = false;
                 }
             }
             None => self.forms = None,
@@ -1238,10 +1254,13 @@ impl WaitingPanel {
         {
             return None;
         }
+        if key.code == KeyCode::Esc && !self.is_confirming() {
+            // `Esc` leaves the panel as `Tab` does; a confirmation keeps it.
+            return Some(PanelEffect::Collapse);
+        }
         let step = match key.code {
             KeyCode::PageDown => Some(true),
             KeyCode::PageUp => Some(false),
-            KeyCode::Esc => Some(true),
             _ => None,
         };
         if let Some(forward) = step.filter(|_| !self.is_confirming()) {
@@ -1466,6 +1485,9 @@ impl WaitingPanel {
         let reserved = header_height + 2 + KEEP_FOR_CONTENT;
         let cap = area_height.saturating_sub(reserved);
         self.details_height.set(area_height);
+        if self.collapsed && self.forms.is_some() {
+            return 1.min(cap);
+        }
         let other = matches!(self.slot(), Slot::Chat | Slot::Manual);
         let wanted = if other {
             // The padding, the heading and the gap, and the form.
@@ -1534,6 +1556,22 @@ impl WaitingPanel {
             manual.forget_drawn();
         }
         if area.height == 0 || area.width == 0 {
+            return;
+        }
+        if self.collapsed && self.forms.is_some() {
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled("[TAB]", styles.strong(Role::Attention)),
+                    Span::styled(" answer", styles.of(Role::Done)),
+                ])),
+                Rect::new(
+                    area.x.saturating_add(2),
+                    area.y,
+                    area.width.saturating_sub(3),
+                    1,
+                ),
+            );
+            paint_waiting_panel(frame, area, styles, focused);
             return;
         }
         if matches!(self.slot(), Slot::Chat | Slot::Manual) {

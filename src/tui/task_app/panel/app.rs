@@ -140,15 +140,18 @@ impl TaskApp {
 
     /// A key while the panel has the keyboard.
     pub(in crate::tui::task_app) fn on_panel_key(&mut self, key: KeyEvent) -> Request {
-        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) && !self.panel_confirming() {
-            // Tab changes the outer panel focus. Chooser fields use arrows and
-            // Enter, so leaving here never submits or discards a draft.
-            self.panel_focus = false;
-            return Request::None;
-        }
         let Some(id) = self.list.selected_id().map(str::to_string) else {
             return Request::None;
         };
+        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) && !self.panel_confirming() {
+            // Tab changes the outer panel focus. Chooser fields use arrows and
+            // Enter, so leaving here never submits or discards a draft.
+            if let Some(view) = self.detail.views.get_mut(&id) {
+                view.waiting.leave();
+            }
+            self.panel_focus = false;
+            return Request::None;
+        }
         if !self.panel_typing() {
             match keymap::lookup(Context::Panel, &key) {
                 Some(Action::Help) => {
@@ -171,7 +174,7 @@ impl TaskApp {
             PanelEffect::None => Request::None,
             PanelEffect::Collapse => {
                 if let Some(view) = self.detail.views.get_mut(&id) {
-                    view.waiting.collapsed = !view.waiting.is_empty();
+                    view.waiting.fold();
                 }
                 self.panel_focus = false;
                 Request::None

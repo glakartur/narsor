@@ -6990,7 +6990,7 @@ mod task_app_waiting {
     }
 
     #[test]
-    fn two_waitings_are_counted_and_escape_steps_between_them() {
+    fn two_waitings_are_counted_and_page_down_steps_between_them() {
         let both = with_pending(with_pending(running("a", 1), gate("ep-1")), question(None));
         let mut app = opened(both);
         let waiting = |app: &TaskApp| app.detail().view("a").unwrap().waiting().current_index();
@@ -7000,10 +7000,10 @@ mod task_app_waiting {
         assert!(text.contains("1/2"), "{text}");
         ch(&mut app, ']');
         assert_eq!(waiting(&app), 0, "the bracket keys do not step the forms");
-        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::PageDown);
         assert_eq!(waiting(&app), 1);
         assert!(screen(&mut app, 120, 40).contains("2/2"));
-        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::PageDown);
         assert_eq!(waiting(&app), 0, "the forms go round");
     }
 
@@ -7038,23 +7038,20 @@ mod task_app_waiting {
     }
 
     #[test]
-    fn leaving_the_panel_with_tab_and_coming_back_brings_the_draft_back() {
+    fn leaving_a_panel_of_one_form_folds_it_and_coming_back_brings_the_draft_back() {
         let mut app = gate_app();
         press(&mut app, KeyCode::Enter);
         typed(&mut app, "szkic");
-        press(&mut app, KeyCode::Esc);
-        assert!(app.panel_focused(), "the first Esc returns to the actions");
-        press(&mut app, KeyCode::Esc);
-        assert!(app.panel_focused(), "Esc with one form does not fold it");
-        assert!(!app.detail().view("a").unwrap().waiting().is_collapsed());
-        press(&mut app, KeyCode::Tab);
-        assert!(!app.panel_focused());
-        assert!(!app.detail().view("a").unwrap().waiting().is_collapsed());
-        assert!(app.detail().has_drafts(), "the draft stays");
+        for leave in [KeyCode::Esc, KeyCode::Tab] {
+            press(&mut app, leave);
+            assert!(!app.panel_focused(), "{leave:?} leaves the panel");
+            assert!(app.detail().view("a").unwrap().waiting().is_collapsed());
+            assert!(app.detail().has_drafts(), "the draft stays");
 
-        press(&mut app, KeyCode::Tab);
-        assert!(app.panel_focused());
-        assert_eq!(chooser_of(&app).fields_of(1)[0].value(), "szkic");
+            press(&mut app, KeyCode::Tab);
+            assert!(app.panel_focused());
+            assert_eq!(chooser_of(&app).fields_of(1)[0].value(), "szkic");
+        }
     }
 
     #[test]
