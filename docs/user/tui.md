@@ -26,7 +26,7 @@ narsor · local ● live             harness claude-code (konfiguracja) · sloty
 │                          ││╰────────────────────────────────────────────────────────────╯│
 │                          ││                                                              │
 ╰──────────────────────────╯╰──────────────────────────────────────────────────────────────╯
-? help                                                                       powiadom.
+? help                                          claude 5h 1% ↻4h10m · 7d 90% ↻2d3h
 ```
 
 **The screen.** There is no frame around the screen: the first row is the
@@ -36,15 +36,19 @@ when it comes from the configuration, `harness opencode` when the operator
 chose it, `harness ?` before the first read), the slots and the counters of
 what waits. The last row is the bar. On its left it shows only `? help`: every
 other key is in the help under `?` (below). A notification takes the place of
-that hint, `?` included, while it is visible, and `? help` returns when the
-notification ends. Where `?` is text you type (a form, a field of the answer
-panel) the left of the bar is empty. On its right the bar shows the
-notification while one is visible, otherwise the subscription limits the
-runners last reported for each harness (`claude 5h 1% ↻4h10m · 7d 90% ↻2d3h`:
-window, use, time to reset; a warning in the attention colour, a rejection in
-the problem colour, with `!` before the window when colours are off). The TUI
-reads them every 15 s; when they do not fit, the last harness goes first, then
-the end is cut with `…`, and the `? help` hint gives way to them. Every panel between them has a
+that hint, `?` included, on the left of the bar while it is visible, and
+`? help` returns when the notification ends. Where `?` is text you type (a form,
+a field of the answer panel) the left of the bar is empty, and a notification
+shows there too. On its right the bar shows the mouse-off mark and the
+subscription limits the runners last reported for each harness
+(`claude 5h 1% ↻4h10m · 7d 90% ↻2d3h`: window, use, time to reset; a warning
+in the attention colour, a rejection in the problem colour, with `!` before the
+window when colours are off). The TUI reads them every 15 s. The notification
+never gives way: the right side gets the room it leaves, less one column.
+Next to a notification the limits show only whole harnesses, from the first,
+and nothing when the first does not fit. Without a notification, when the
+limits do not fit, the last harness goes first, then the end is cut with `…`,
+and the `? help` hint gives way to them. Every panel between them has a
 frame of its own with rounded corners: in the focus colour (cyan, with a bold
 title and a `▸` before it) on the panel that has the keys, grey on the others —
 so the active panel reads without colour too. The details frame is named after
