@@ -1221,10 +1221,12 @@ impl TaskApp {
             outgoing.retry_at = None;
             self.list
                 .set_pending(id, PendingState::NotSent, Some(reason.clone()));
-            let key = keymap::key_of(Context::List, Action::RetrySend).unwrap_or_default();
+            let key = keymap::key_of(Context::Details, Action::RetrySend).unwrap_or_default();
             self.notify(
                 Severity::Error,
-                format!("{title}: nie wysłano ({reason}) — {key} ponawia z tym samym id"),
+                format!(
+                "{title}: nie wysłano ({reason}) — otwórz zadanie i naciśnij {key}, aby ponowić z tym samym id"
+                ),
             );
         }
     }
@@ -1465,10 +1467,10 @@ pub fn render_pending(
                 format!("Nie wysłano: {reason}"),
                 styles.of(Role::Problem),
             ));
-            let key = keymap::key_of(Context::List, Action::RetrySend).unwrap_or_default();
+            let key = keymap::key_of(Context::Details, Action::RetrySend).unwrap_or_default();
             lines.push(Line::raw(format!(
-                "Dane zostały zachowane. {key} wysyła zadanie jeszcze raz z tym samym id — jeśli \
-                 serwer je już ma, nie powstanie drugie."
+                "Dane zostały zachowane. Otwórz zadanie i naciśnij {key}, aby wysłać je jeszcze raz z \
+                 tym samym id — jeśli serwer je już ma, nie powstanie drugie."
             )));
         }
     }

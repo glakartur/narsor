@@ -279,6 +279,7 @@ mod routing {
         key(&mut filtering, KeyCode::Char('/'));
         key(&mut filtering, KeyCode::Char('N'));
         let mut moving = queue();
+        key(&mut moving, KeyCode::Char('.'));
         key(&mut moving, KeyCode::Char('m'));
         assert!(moving.list().moving().is_some());
         let mut help = queue();

@@ -1060,9 +1060,6 @@ impl TaskApp {
             Action::Open => self.open_selected(),
             Action::FollowTask => self.follow_selected(),
             Action::SwitchFocus if context == Context::Details => self.focus_panel(),
-            Action::SwitchFocus if context == Context::List => {
-                self.focus = Focus::Details;
-            }
             Action::Back => {
                 self.focus = Focus::List;
                 self.panel_focus = false;
