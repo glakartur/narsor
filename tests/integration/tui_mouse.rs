@@ -288,7 +288,7 @@ mod routing {
         let mut quitting = queue();
         key(&mut quitting, KeyCode::Char('q'));
         let mut confirming = asking_app();
-        key(&mut confirming, KeyCode::Esc);
+        key(&mut confirming, KeyCode::PageDown);
         for character in "ok".chars() {
             key(&mut confirming, KeyCode::Char(character));
         }

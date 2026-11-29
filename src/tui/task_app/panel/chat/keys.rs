@@ -30,7 +30,7 @@ impl Chat {
                 }
             }
             ChooserAction::Blocked(reason) => ChatEffect::Notice(reason),
-            // `Esc` is the switch of the panel and never reaches here.
+            // `Esc` folds the panel and never reaches here.
             ChooserAction::Cancel => ChatEffect::None,
             ChooserAction::None => {
                 if self.text() != before {

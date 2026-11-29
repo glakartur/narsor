@@ -22,7 +22,7 @@
 //! answers have an entry, and [`super::switcher::Switcher`] says which form is
 //! shown.
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -38,11 +38,12 @@ use narsor_protocol::controller::{
 };
 
 use super::chat::{Chat, ChatEffect};
-use super::header::position_hint;
+use super::header::kind_titles;
 use super::switcher::{FormKey, Switcher};
 use crate::tui::chooser::{
     self, Chooser, ChooserAction, ChooserField, ChooserFocus, ChooserItem, ListMouse, Submission,
 };
+use crate::tui::conversation::SPEECH_PREVIEW_LINES;
 use crate::tui::failure_form::OperatorPanel;
 use crate::tui::input_form::{ContextLine, InputPanel, Tone};
 use crate::tui::keymap::{self, Action, Context};
@@ -53,6 +54,7 @@ use crate::tui::task_app::actions::{write_to_agent_item, written_text, COMMENT_F
 use crate::tui::task_app::detail::short_age;
 use crate::tui::task_app::idempotency_key;
 use crate::tui::task_app::list::title_of;
+use crate::tui::transcript::{FOLDED_MARKER, UNFOLDED_MARKER};
 
 use super::legacy::OwnerPanel;
 use super::request::{AnswerRequest, PanelEffect, Submit, SyncEffect};
@@ -63,6 +65,29 @@ const MAX_CONTEXT_ROWS: usize = 4;
 /// The fewest rows of detail content the panel leaves below the header and
 /// two-row tab bar.
 const KEEP_FOR_CONTENT: u16 = 2;
+
+/// The columns before the question of a menu: room for its `>` marker.
+const QUESTION_GUTTER: u16 = 2;
+
+/// What typing on the question of a menu says: text needs an option.
+const NO_OPTION: &str = "pick an option with ↓ to write a note; free text goes to the chat (PgDn)";
+
+/// Where the cursor of an agent's question with a menu is on its question,
+/// and how much of the question shows. A question of up to
+/// [`SPEECH_PREVIEW_LINES`] rows shows whole and is not a stop of the walk.
+#[derive(Debug, Clone, Copy, Default)]
+struct Question {
+    /// The cursor is on the question: no option is highlighted.
+    focused: bool,
+    /// The question shows whole, not its first rows.
+    expanded: bool,
+    /// The first row in view of an expanded question taller than its room.
+    offset: usize,
+    /// The width the question was last wrapped to; 0 before the first draw.
+    width: usize,
+    /// The rows the question last had room for.
+    room: usize,
+}
 
 /// How a waiting is answered.
 #[derive(Debug, Clone)]
@@ -119,6 +144,11 @@ impl Model {
         matches!(self, Self::Input(panel) if panel.composer_spec().is_some())
     }
 
+    /// Whether it is an agent's question with a menu of options.
+    fn has_option_menu(&self) -> bool {
+        matches!(self, Self::Input(panel) if panel.has_option_menu())
+    }
+
     fn composer_item(&self) -> Option<ChooserItem> {
         let Self::Input(panel) = self else {
             return None;
@@ -160,6 +190,8 @@ struct Entry {
     /// The entry is a form of the server's panel: the message to the agent
     /// is the chat form's, so the list has no action 0.
     forms: bool,
+    /// The question, when the entry is an agent's question with a menu.
+    question: Question,
 }
 
 impl Entry {
@@ -173,10 +205,14 @@ impl Entry {
         forms: bool,
     ) -> Self {
         let model = Self::model(item, task, positions, conductor);
-        let chooser = Chooser::new(Self::items_of(&model, task, forms))
+        let mut chooser = Chooser::new(Self::items_of(&model, task, forms))
             .enter_fields_on_activate()
-            .confirming_submit()
-            .selecting(model.selected() + usize::from(!forms));
+            .confirming_submit();
+        if forms && model.has_option_menu() {
+            // One note for the whole menu: it goes with the option chosen.
+            chooser = chooser.sharing_fields();
+        }
+        let chooser = chooser.selecting(model.selected() + usize::from(!forms));
         let composer = model.composer_item().map(|item| {
             Chooser::new(vec![item])
                 .with_inputs_layout()
@@ -194,7 +230,108 @@ impl Entry {
             sent: false,
             sending: None,
             forms,
+            question: Question::default(),
         }
+    }
+
+    /// Whether the entry is an agent's question with a menu of options, in
+    /// the server's panel: one note, and the question as a stop of the walk.
+    fn is_option_menu(&self) -> bool {
+        self.forms && self.model.has_option_menu()
+    }
+
+    /// The rows of the question at `width` columns: whole when it is short or
+    /// expanded, else its first rows and a line that says more is there.
+    fn question_rows(&self, width: usize) -> Vec<(Tone, String)> {
+        let mut rows = context_rows(&self.model.context(), width);
+        if rows.len() <= SPEECH_PREVIEW_LINES {
+            return rows;
+        }
+        if self.question.expanded {
+            rows.push((Tone::Dim, format!("{UNFOLDED_MARKER} Enter folds")));
+        } else {
+            let hidden = rows.len() - SPEECH_PREVIEW_LINES;
+            rows.truncate(SPEECH_PREVIEW_LINES);
+            rows.push((
+                Tone::Dim,
+                format!("{FOLDED_MARKER} {hidden} more lines · Enter shows all"),
+            ));
+        }
+        rows
+    }
+
+    /// The width the question was last drawn in; unbounded before the first
+    /// draw.
+    fn question_width(&self) -> usize {
+        match self.question.width {
+            0 => usize::MAX,
+            width => width,
+        }
+    }
+
+    /// Whether the question is longer than its preview, so the walk stops on
+    /// it; at the width it was last drawn in.
+    fn question_is_long(&self) -> bool {
+        context_rows(&self.model.context(), self.question_width()).len() > SPEECH_PREVIEW_LINES
+    }
+
+    /// A key of an agent's question with a menu, before the chooser has it:
+    /// `↑` on the first option goes to the question, and on the question the
+    /// keys walk, fold and unfold it. `None` leaves the key to the chooser.
+    fn on_question_key(&mut self, key: KeyEvent) -> Option<PanelEffect> {
+        if !self.is_option_menu() || self.chooser.focus() != ChooserFocus::Actions {
+            return None;
+        }
+        let action = keymap::lookup(Context::Panel, &key);
+        if self.question.focused && !self.question_is_long() {
+            self.question.focused = false;
+        }
+        if !self.question.focused {
+            return match action {
+                // The question shows whole or folds; it does not scroll.
+                Some(Action::Top | Action::Bottom) => Some(PanelEffect::None),
+                Some(Action::Up) if self.chooser.selected() == 0 && self.question_is_long() => {
+                    self.question.focused = true;
+                    Some(PanelEffect::None)
+                }
+                _ => None,
+            };
+        }
+        let rows = self.question_rows(self.question_width()).len();
+        Some(match action {
+            Some(Action::Down)
+                if self.question.room > 0 && self.question.offset + self.question.room < rows =>
+            {
+                self.question.offset += 1;
+                PanelEffect::None
+            }
+            Some(Action::Down) => {
+                self.question.focused = false;
+                self.chooser.select(0);
+                PanelEffect::None
+            }
+            Some(Action::Up) => {
+                self.question.offset = self.question.offset.saturating_sub(1);
+                PanelEffect::None
+            }
+            Some(Action::Submit) => {
+                self.question.expanded = !self.question.expanded;
+                self.question.offset = 0;
+                PanelEffect::None
+            }
+            Some(Action::Pick) => {
+                self.question.focused = false;
+                return None;
+            }
+            _ if matches!(key.code, KeyCode::Char(_))
+                && !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                PanelEffect::Notice(NO_OPTION.to_string())
+            }
+            _ => PanelEffect::None,
+        })
     }
 
     /// Where the model's entries start in the chooser: after action 0, when
@@ -281,7 +418,11 @@ impl Entry {
             .map(|item| item.label.clone());
         let untouched = chooser.focus() == ChooserFocus::Actions
             && chooser.selected_item().map(|item| &item.label) == opening.as_ref();
-        let rebuilt = chooser.rebuilt(Self::items_of(&model, task, self.forms));
+        let mut rebuilt = chooser.rebuilt(Self::items_of(&model, task, self.forms));
+        if self.forms && model.has_option_menu() {
+            // The content may have arrived only now (the entry was missing).
+            rebuilt = rebuilt.sharing_fields();
+        }
         self.chooser = if untouched {
             rebuilt.selecting(model.selected() + self.offset())
         } else {
@@ -468,7 +609,7 @@ pub struct Released {
 pub struct WaitingPanel {
     entries: Vec<Entry>,
     current: usize,
-    pub(super) collapsed: bool,
+    collapsed: bool,
     released: Vec<Released>,
     conductor: Option<ConductorView>,
     conductor_revision: Option<u64>,
@@ -670,6 +811,20 @@ impl WaitingPanel {
         self.collapsed = false;
     }
 
+    /// The operator left the panel with `Tab`: a panel of the server's forms
+    /// folds to its one line; the drafts stay.
+    pub(super) fn leave(&mut self) {
+        if self.forms.is_some() {
+            self.collapsed = true;
+        }
+    }
+
+    /// The operator folded the panel with `Esc`. A panel without the
+    /// server's forms folds only while something waits.
+    pub(super) fn fold(&mut self) {
+        self.collapsed = self.forms.is_some() || !self.entries.is_empty();
+    }
+
     /// What the operator wrote and has not sent, for the quit question and
     /// for the copy after a waiting went away.
     pub fn draft_text(&self) -> String {
@@ -859,6 +1014,8 @@ impl WaitingPanel {
                     effect.switched = was_busy;
                     self.leave_all();
                     self.arrive();
+                    // Something new waits: the folded panel shows it.
+                    self.collapsed = false;
                 }
             }
             None => self.forms = None,
@@ -933,6 +1090,11 @@ impl WaitingPanel {
             };
         }
         let typing = self.is_typing();
+        if !typing && !self.is_confirming() {
+            if let Some(effect) = self.entries[self.current].on_question_key(key) {
+                return effect;
+            }
+        }
         if !typing {
             match keymap::lookup(Context::Panel, &key) {
                 Some(Action::PrevPending) if self.forms.is_none() => return self.step(-1),
@@ -1071,6 +1233,8 @@ impl WaitingPanel {
                 if !entry.chooser.on_mouse(mouse, column, row) {
                     return false;
                 }
+                // The list has the cursor now, not the question.
+                entry.question.focused = false;
                 if mouse == ListMouse::Click {
                     if let Some(composer) = entry.composer.as_mut() {
                         composer.leave_fields();
@@ -1085,9 +1249,10 @@ impl WaitingPanel {
         }
     }
 
-    /// A key in the server's panel: `Esc` steps through the forms, the chat
-    /// and the task's own actions take their keys; the entries take theirs
-    /// in [`Self::on_key`]. `None` leaves the key to it.
+    /// A key in the server's panel: `PageDown` / `PageUp` step through the
+    /// forms, also from a field; the chat and the task's own actions take
+    /// their keys; the entries take theirs in [`Self::on_key`]. `None` leaves
+    /// the key to it.
     fn on_forms_key(&mut self, key: KeyEvent) -> Option<PanelEffect> {
         if self
             .forms
@@ -1097,14 +1262,29 @@ impl WaitingPanel {
             return None;
         }
         if key.code == KeyCode::Esc && !self.is_confirming() {
-            self.leave_all();
-            if let Some(forms) = self.forms.as_mut() {
-                forms.switcher.next();
+            // `Esc` leaves the panel as `Tab` does; a confirmation keeps it.
+            return Some(PanelEffect::Collapse);
+        }
+        let step = match key.code {
+            KeyCode::PageDown => Some(true),
+            KeyCode::PageUp => Some(false),
+            _ => None,
+        };
+        if let Some(forward) = step.filter(|_| !self.is_confirming()) {
+            if self.form_count() > 1 {
+                self.leave_all();
+                if let Some(forms) = self.forms.as_mut() {
+                    if forward {
+                        forms.switcher.next();
+                    } else {
+                        forms.switcher.prev();
+                    }
+                }
+                if let Slot::Entry(index) = self.slot() {
+                    self.current = index;
+                }
+                self.arrive();
             }
-            if let Slot::Entry(index) = self.slot() {
-                self.current = index;
-            }
-            self.arrive();
             return Some(PanelEffect::None);
         }
         match self.slot() {
@@ -1312,6 +1492,9 @@ impl WaitingPanel {
         let reserved = header_height + 2 + KEEP_FOR_CONTENT;
         let cap = area_height.saturating_sub(reserved);
         self.details_height.set(area_height);
+        if self.collapsed && self.forms.is_some() {
+            return 1.min(cap);
+        }
         let other = matches!(self.slot(), Slot::Chat | Slot::Manual);
         let wanted = if other {
             // The padding, the heading and the gap, and the form.
@@ -1329,8 +1512,15 @@ impl WaitingPanel {
             if self.collapsed && self.forms.is_none() {
                 2
             } else {
-                let context = context_rows(&entry.model.context(), usize::from(width)).len();
-                7 + context.min(MAX_CONTEXT_ROWS) as u16
+                let context = if entry.is_option_menu() {
+                    let width = usize::from(width.saturating_sub(QUESTION_GUTTER));
+                    entry.question_rows(width.max(1)).len()
+                } else {
+                    context_rows(&entry.model.context(), usize::from(width))
+                        .len()
+                        .min(MAX_CONTEXT_ROWS)
+                };
+                7 + context as u16
                     + entry.notices().len() as u16
                     + entry.chooser.preferred_height(width)
                     + if entry.composer.is_some() { 3 } else { 0 }
@@ -1375,6 +1565,22 @@ impl WaitingPanel {
         if area.height == 0 || area.width == 0 {
             return;
         }
+        if self.collapsed && self.forms.is_some() {
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled("[TAB]", styles.strong(Role::Attention)),
+                    Span::styled(" answer", styles.of(Role::Done)),
+                ])),
+                Rect::new(
+                    area.x.saturating_add(2),
+                    area.y,
+                    area.width.saturating_sub(3),
+                    1,
+                ),
+            );
+            paint_waiting_panel(frame, area, styles, focused);
+            return;
+        }
         if matches!(self.slot(), Slot::Chat | Slot::Manual) {
             self.render_other_form(frame, area, styles, stale, focused);
             return;
@@ -1385,12 +1591,8 @@ impl WaitingPanel {
             return;
         }
         let count = self.entries.len();
-        let position = self
-            .forms
-            .as_ref()
-            .map(|forms| position_hint(&forms.switcher));
         let current = self.current;
-        let collapsed = self.collapsed && position.is_none();
+        let collapsed = self.collapsed && self.forms.is_none();
         let entry = &mut self.entries[current];
         let vertical_padding = u16::from(area.height >= 16);
         let inner = Rect::new(
@@ -1433,17 +1635,27 @@ impl WaitingPanel {
             return;
         }
 
-        let count_suffix = match &position {
-            Some(hint) => format!("  {hint}"),
-            None if count > 1 => format!("  {}/{count}", current + 1),
-            None => String::new(),
-        };
+        let heading_width = Span::raw(heading.as_str()).width();
+        let mut first_line = vec![Span::styled(heading, styles.strong(role))];
+        match &self.forms {
+            Some(forms) => {
+                let room = usize::from(inner.width).saturating_sub(heading_width + 2);
+                first_line.push(Span::raw("  "));
+                first_line.extend(kind_titles(
+                    &forms.switcher,
+                    styles,
+                    focused && !stale,
+                    room,
+                ));
+            }
+            None if count > 1 => first_line.push(Span::styled(
+                format!("  {}/{count}", current + 1),
+                styles.of(separator_role),
+            )),
+            None => {}
+        }
         frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::raw(""),
-                Span::styled(heading, styles.strong(role)),
-                Span::styled(count_suffix, styles.of(separator_role)),
-            ])),
+            Paragraph::new(Line::from(first_line)),
             Rect::new(inner.x, inner.y, inner.width, 1),
         );
         let title_gap = if inner.height >= 10 { 2 } else { 1 };
@@ -1458,14 +1670,28 @@ impl WaitingPanel {
             return;
         }
 
-        let rows = context_rows(&entry.model.context(), usize::from(body.width));
+        let menu = entry.is_option_menu();
+        let rows = if menu {
+            let width = usize::from(body.width.saturating_sub(QUESTION_GUTTER)).max(1);
+            entry.question.width = width;
+            entry.question_rows(width)
+        } else {
+            context_rows(&entry.model.context(), usize::from(body.width))
+        };
         let notices = entry.notices();
         let notice_height = (notices.len() as u16).min(body.height.saturating_sub(8));
-        // The actions come first: the context takes what they leave.
-        let context_height = rows
-            .len()
-            .min(MAX_CONTEXT_ROWS)
-            .min(usize::from(body.height.saturating_sub(notice_height + 8)));
+        // The actions come first: the context takes what they leave. The
+        // question of a menu with the cursor on it takes all but a row.
+        let context_height = if menu {
+            let keep = if entry.question.focused { 1 } else { 8 };
+            rows.len().min(usize::from(
+                body.height.saturating_sub(notice_height + keep),
+            ))
+        } else {
+            rows.len()
+                .min(MAX_CONTEXT_ROWS)
+                .min(usize::from(body.height.saturating_sub(notice_height + 8)))
+        };
         let section_gap =
             u16::from((context_height > 0 || notice_height > 0) && inner.height >= 13);
         let [context_area, notice_area, _gap_area, chooser_area] = Layout::vertical([
@@ -1476,14 +1702,31 @@ impl WaitingPanel {
         ])
         .areas(body);
 
-        render_context(
-            frame,
-            context_area,
-            &rows,
-            &mut entry.context_scroll,
-            styles,
-            stale,
-        );
+        if menu {
+            entry.question.room = context_height;
+            entry.question.offset = entry
+                .question
+                .offset
+                .min(rows.len().saturating_sub(context_height));
+            let cursor = focused && entry.question.focused;
+            render_question(
+                frame,
+                context_area,
+                &rows[entry.question.offset..],
+                cursor,
+                styles,
+                stale,
+            );
+        } else {
+            render_context(
+                frame,
+                context_area,
+                &rows,
+                &mut entry.context_scroll,
+                styles,
+                stale,
+            );
+        }
         let lines: Vec<Line> = notices
             .iter()
             .map(|(role, text)| Line::styled(text.clone(), styles.of(*role)))
@@ -1506,7 +1749,15 @@ impl WaitingPanel {
             );
             chooser::render_fields(frame, composer_area, composer, styles, focused);
         } else {
-            chooser::render_footer(frame, chooser_area, &mut entry.chooser, styles, focused);
+            // With the cursor on the question, no option is highlighted.
+            let list_focused = focused && !entry.question.focused;
+            chooser::render_footer(
+                frame,
+                chooser_area,
+                &mut entry.chooser,
+                styles,
+                list_focused,
+            );
         }
         paint_waiting_panel(frame, area, styles, focused);
     }
@@ -1581,13 +1832,9 @@ impl WaitingPanel {
                 .saturating_sub(vertical_padding.saturating_mul(2)),
         );
         let slot = self.slot();
-        let Some(hint) = self
-            .forms
-            .as_ref()
-            .map(|forms| position_hint(&forms.switcher))
-        else {
+        if self.forms.is_none() {
             return;
-        };
+        }
         if inner.width == 0 || inner.height < 2 {
             paint_waiting_panel(frame, area, styles, focused);
             return;
@@ -1598,11 +1845,18 @@ impl WaitingPanel {
         } else {
             "› Akcje zadania"
         };
+        let mut first_line = vec![Span::styled(title, styles.strong(role)), Span::raw("  ")];
+        if let Some(forms) = &self.forms {
+            let room = usize::from(inner.width).saturating_sub(Span::raw(title).width() + 2);
+            first_line.extend(kind_titles(
+                &forms.switcher,
+                styles,
+                focused && !stale,
+                room,
+            ));
+        }
         frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(title, styles.strong(role)),
-                Span::styled(format!("  {hint}"), styles.of(role)),
-            ])),
+            Paragraph::new(Line::from(first_line)),
             Rect::new(inner.x, inner.y, inner.width, 1),
         );
         let gap = if inner.height >= 10 { 2 } else { 1 };
@@ -1671,6 +1925,46 @@ fn context_rows(lines: &[ContextLine], width: usize) -> Vec<(Tone, String)> {
     rows
 }
 
+/// Draws the question of a menu: each row after a gutter, the first one
+/// with `>` when the cursor is on the question.
+fn render_question(
+    frame: &mut Frame,
+    area: Rect,
+    rows: &[(Tone, String)],
+    cursor: bool,
+    styles: &Styles,
+    stale: bool,
+) {
+    let lines: Vec<Line> = rows
+        .iter()
+        .take(usize::from(area.height))
+        .enumerate()
+        .map(|(index, (tone, text))| {
+            let gutter = if cursor && index == 0 {
+                Span::styled("> ", styles.of(Role::Focus))
+            } else {
+                Span::raw("  ")
+            };
+            Line::from(vec![
+                gutter,
+                Span::styled(text.clone(), styles.of(tone_role(*tone, stale))),
+            ])
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// The role a line of a context is drawn in.
+fn tone_role(tone: Tone, stale: bool) -> Role {
+    match tone {
+        _ if stale => Role::Done,
+        Tone::Plain => Role::Calm,
+        Tone::Dim => Role::Done,
+        Tone::Conductor => Role::Conductor,
+        Tone::Problem => Role::Problem,
+    }
+}
+
 fn render_context(
     frame: &mut Frame,
     area: Rect,
@@ -1693,14 +1987,10 @@ fn render_context(
         .take(height)
         .enumerate()
         .map(|(index, (tone, text))| {
-            let role = match tone {
-                _ if stale => Role::Done,
-                Tone::Plain => Role::Calm,
-                Tone::Dim => Role::Done,
-                Tone::Conductor => Role::Conductor,
-                Tone::Problem => Role::Problem,
-            };
-            let mut spans = vec![Span::styled(text.clone(), styles.of(role))];
+            let mut spans = vec![Span::styled(
+                text.clone(),
+                styles.of(tone_role(*tone, stale)),
+            )];
             if more_below && index + 1 == height {
                 spans.push(Span::styled(" ▾ g/G przewija", styles.of(Role::Done)));
             }

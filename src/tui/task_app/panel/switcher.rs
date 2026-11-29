@@ -62,11 +62,23 @@ impl Switcher {
         self.default = default;
     }
 
-    /// `Esc`: the next form, round; one form stays (R11).
+    /// `PageDown`: the next form, round; one form stays.
     pub fn next(&mut self) {
         if !self.keys.is_empty() {
             self.active = (self.active + 1) % self.keys.len();
         }
+    }
+
+    /// `PageUp`: the previous form, round; one form stays.
+    pub fn prev(&mut self) {
+        if !self.keys.is_empty() {
+            self.active = (self.active + self.keys.len() - 1) % self.keys.len();
+        }
+    }
+
+    /// The forms on offer, in the server's order.
+    pub fn keys(&self) -> &[FormKey] {
+        &self.keys
     }
 
     /// The form shown.
@@ -120,24 +132,32 @@ mod tests {
     }
 
     #[test]
-    fn esc_goes_round_the_three_forms() {
+    fn next_and_prev_go_round_the_three_forms() {
         let mut switcher = Switcher::default();
         switcher.sync(&three());
-        let seen: Vec<_> = (0..4)
+        let forward: Vec<_> = (0..4)
             .map(|_| {
                 let at = switcher.position();
                 switcher.next();
                 at
             })
             .collect();
-        assert_eq!(seen, [0, 1, 2, 0]);
+        assert_eq!(forward, [0, 1, 2, 0]);
+        let back: Vec<_> = (0..4)
+            .map(|_| {
+                switcher.prev();
+                switcher.position()
+            })
+            .collect();
+        assert_eq!(back, [0, 2, 1, 0]);
     }
 
     #[test]
-    fn esc_with_one_form_changes_nothing() {
+    fn with_one_form_next_and_prev_change_nothing() {
         let mut switcher = Switcher::default();
         switcher.sync(&offer(vec![form(PanelFormKind::Action, None)], Some(0)));
         switcher.next();
+        switcher.prev();
         assert_eq!(switcher.position(), 0);
     }
 
@@ -193,7 +213,7 @@ mod tests {
             switcher.active().map(|key| key.kind),
             Some(PanelFormKind::Answer)
         );
-        // And the chat is one `Esc` away.
+        // And the chat is one `PageDown` away.
         switcher.next();
         assert_eq!(
             switcher.active().map(|key| key.kind),

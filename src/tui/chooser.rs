@@ -685,6 +685,9 @@ pub struct Chooser {
     form: FormEngine,
     /// Whether sending asks the operator first (R12).
     confirms_submit: bool,
+    /// Whether the entries share their fields: what was typed belongs to
+    /// the highlighted entry and moves with the highlight.
+    shared_fields: bool,
     /// How the fields may grow, as the owner last said.
     growth: Cell<Option<Growth>>,
     /// The width the fields were last drawn in.
@@ -707,6 +710,7 @@ impl Chooser {
             top: 0,
             form: FormEngine::new(),
             confirms_submit: false,
+            shared_fields: false,
             growth: Cell::new(None),
             area_width: Cell::new(0),
             list_area: Rect::default(),
@@ -756,6 +760,14 @@ impl Chooser {
     /// For a form that sends; a list that only picks does not use it.
     pub fn confirming_submit(mut self) -> Self {
         self.confirms_submit = true;
+        self
+    }
+
+    /// The same chooser with one set of fields for all its entries, which
+    /// all declare the same fields: what was typed stays when the highlight
+    /// moves and is sent with the entry highlighted at the time.
+    pub fn sharing_fields(mut self) -> Self {
+        self.shared_fields = true;
         self
     }
 
@@ -928,6 +940,16 @@ impl Chooser {
         let selected = label
             .and_then(|label| items.iter().position(|item| item.label == label))
             .unwrap_or_else(|| self.selected.min(items.len().saturating_sub(1)));
+        if self.shared_fields {
+            // The shared fields stay with the highlight, wherever it lands.
+            if let (Some(earlier), Some(item)) = (&earlier, items.get_mut(selected)) {
+                for field in &mut item.fields {
+                    if let Some(old) = earlier.fields.iter().find(|old| old.name == field.name) {
+                        field.carry_over(old);
+                    }
+                }
+            }
+        }
         let focus = self.focus;
         let field = self.field;
         let scroll = self.description_scroll;
@@ -1029,6 +1051,11 @@ impl Chooser {
             if index != self.selected {
                 // A confirmation asked about the entry that was highlighted.
                 self.form.decline();
+                if self.shared_fields && self.selected < self.items.len() {
+                    let moved = std::mem::take(&mut self.items[self.selected].fields);
+                    let left = std::mem::replace(&mut self.items[index].fields, moved);
+                    self.items[self.selected].fields = left;
+                }
             }
             self.selected = index;
             self.focus = ChooserFocus::Actions;

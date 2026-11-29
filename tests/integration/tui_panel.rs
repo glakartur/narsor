@@ -1,5 +1,5 @@
-//! The panel of the conversation: the forms the server offers, `Esc` to step
-//! through them, the drafts that stay, the free message to the agent.
+//! The panel of the conversation: the forms the server offers, `PageDown` /
+//! `PageUp` to step through them, the drafts that stay, the free message to the agent.
 //!
 //! Tasks are built by hand with the offer of forms the server would put on
 //! them (`with_panel`), and the application takes them with `TaskApp::load`.
@@ -108,28 +108,20 @@ fn screen(app: &mut TaskApp, width: u16, height: u16) -> String {
 }
 
 #[test]
-fn an_agents_question_opens_the_answer_and_esc_goes_to_the_chat_and_back() {
+fn an_agents_question_opens_the_answer_and_the_page_keys_go_round_the_forms() {
     let mut app = opened(asking());
     assert!(app.panel_focused());
     assert_eq!(shown(&app), Some(PanelFormKind::Answer));
 
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Chat));
-    assert!(app.panel_focused(), "Esc does not leave the panel");
+    assert!(app.panel_focused(), "PageDown does not leave the panel");
 
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Answer));
-}
 
-#[test]
-fn the_header_says_which_form_of_how_many_and_the_key() {
-    let mut app = opened(asking());
-    let first = screen(&mut app, 120, 40);
-    assert!(first.contains("1/2 · Esc przełącza"), "{first}");
-    key(&mut app, KeyCode::Esc);
-    let second = screen(&mut app, 120, 40);
-    assert!(second.contains("2/2 · Esc przełącza"), "{second}");
-    assert!(second.contains("Rozmowa z agentem"), "{second}");
+    key(&mut app, KeyCode::PageUp);
+    assert_eq!(shown(&app), Some(PanelFormKind::Chat));
 }
 
 fn permission_wait() -> TaskSummary {
@@ -156,45 +148,45 @@ fn output_wait() -> TaskSummary {
 }
 
 #[test]
-fn the_header_counts_the_permission_form_and_the_chat_after_it() {
-    let mut app = opened(permission_wait());
-    assert_eq!(shown(&app), Some(PanelFormKind::Permission));
-    let first = screen(&mut app, 120, 40);
-    assert!(first.contains("1/2 · Esc przełącza"), "{first}");
-    key(&mut app, KeyCode::Esc);
-    assert_eq!(shown(&app), Some(PanelFormKind::Chat));
-    let second = screen(&mut app, 120, 40);
-    assert!(second.contains("2/2 · Esc przełącza"), "{second}");
+fn the_first_line_names_the_kinds_of_reply_in_the_servers_order() {
+    let cases = [
+        (asking(), PanelFormKind::Answer, "Answer  Chat"),
+        (
+            permission_wait(),
+            PanelFormKind::Permission,
+            "Permission  Chat",
+        ),
+        (output_wait(), PanelFormKind::Action, "Chat  Action"),
+    ];
+    for (task, opens, titles) in cases {
+        let mut app = opened(task);
+        assert_eq!(shown(&app), Some(opens));
+        for _ in 0..2 {
+            let drawn = screen(&mut app, 120, 40);
+            assert!(drawn.contains(titles), "{drawn}");
+            assert!(!drawn.contains("Esc przełącza"), "{drawn}");
+            assert!(!drawn.contains("1/2") && !drawn.contains("2/2"), "{drawn}");
+            key(&mut app, KeyCode::PageDown);
+        }
+    }
 }
 
 #[test]
-fn the_header_counts_the_action_form_after_the_chat() {
-    let mut app = opened(output_wait());
-    assert_eq!(shown(&app), Some(PanelFormKind::Action));
-    let first = screen(&mut app, 120, 40);
-    assert!(first.contains("2/2 · Esc przełącza"), "{first}");
-    key(&mut app, KeyCode::Esc);
-    assert_eq!(shown(&app), Some(PanelFormKind::Chat));
-    let second = screen(&mut app, 120, 40);
-    assert!(second.contains("1/2 · Esc przełącza"), "{second}");
-}
-
-#[test]
-fn esc_in_a_text_field_switches_and_the_draft_stays() {
+fn the_page_keys_switch_from_a_text_field_and_the_draft_stays() {
     let mut app = opened(asking());
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Chat));
     typed(&mut app, "pisze");
     assert!(app.detail().view("a").unwrap().waiting().is_typing());
 
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageUp);
     assert_eq!(shown(&app), Some(PanelFormKind::Answer));
     assert_eq!(
         app.detail().view("a").unwrap().waiting().chat_draft(),
         "pisze"
     );
 
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Chat));
     assert_eq!(
         app.detail().view("a").unwrap().waiting().chat_draft(),
@@ -205,7 +197,7 @@ fn esc_in_a_text_field_switches_and_the_draft_stays() {
 #[test]
 fn a_message_in_the_chat_is_sent_as_a_comment_after_the_confirmation() {
     let mut app = opened(asking());
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     typed(&mut app, "sprawdź logi");
     assert_eq!(key(&mut app, KeyCode::Enter), Request::None);
     assert!(app.form_confirming(), "Enter asks before it sends");
@@ -304,7 +296,7 @@ fn a_new_default_takes_the_view_and_the_chat_draft_stays() {
 
     app.load(listing(vec![titled(asking(), "NAR-12")], "d"));
     assert_eq!(shown(&app), Some(PanelFormKind::Answer));
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Chat));
     assert_eq!(
         app.detail().view("a").unwrap().waiting().chat_draft(),
@@ -331,7 +323,7 @@ fn a_working_agent_has_no_panel() {
 }
 
 #[test]
-fn with_one_form_esc_changes_nothing_and_the_panel_stays() {
+fn with_one_form_the_page_keys_change_nothing_and_the_panel_stays() {
     let paused = with_panel(with_runner(
         with_controller(task("a", "local", "stopped", 1)),
         ExecutionStatus::Running,
@@ -339,19 +331,65 @@ fn with_one_form_esc_changes_nothing_and_the_panel_stays() {
     ));
     let mut app = opened(paused);
     assert_eq!(app.detail().view("a").unwrap().waiting().form_count(), 1);
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
+    key(&mut app, KeyCode::PageUp);
     assert_eq!(shown(&app), Some(PanelFormKind::Chat));
     assert!(app.panel_focused());
     assert!(!app.detail().view("a").unwrap().waiting().is_collapsed());
 }
 
 #[test]
-fn tab_leaves_the_panel_and_it_stays_when_there_is_a_form() {
+fn tab_and_esc_fold_the_panel_and_tab_brings_back_the_form_with_its_draft() {
+    for leave in [KeyCode::Tab, KeyCode::Esc] {
+        let mut app = opened(asking());
+        key(&mut app, KeyCode::PageDown);
+        typed(&mut app, "szkic");
+        key(&mut app, leave);
+        assert!(!app.panel_focused(), "{leave:?} leaves the panel");
+        let waiting = app.detail().view("a").unwrap().waiting();
+        assert!(waiting.is_collapsed(), "{leave:?} folds the panel");
+        assert_eq!(waiting.active_form(), Some(PanelFormKind::Chat));
+        let folded = screen(&mut app, 120, 40);
+        assert!(folded.contains("[TAB] answer"), "{folded}");
+        assert!(!folded.contains("Rozmowa z agentem"), "{folded}");
+
+        key(&mut app, KeyCode::Tab);
+        assert!(app.panel_focused());
+        let waiting = app.detail().view("a").unwrap().waiting();
+        assert!(!waiting.is_collapsed());
+        assert_eq!(waiting.active_form(), Some(PanelFormKind::Chat));
+        assert_eq!(waiting.chat_draft(), "szkic");
+    }
+}
+
+#[test]
+fn esc_in_a_confirmation_closes_only_the_confirmation() {
     let mut app = opened(asking());
-    key(&mut app, KeyCode::Tab);
-    assert!(!app.panel_focused());
-    assert!(app.detail().view("a").unwrap().waiting().is_present());
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "v2");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.form_confirming());
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.form_confirming());
+    assert!(app.panel_focused());
     assert!(!app.detail().view("a").unwrap().waiting().is_collapsed());
+}
+
+#[test]
+fn a_new_waiting_unfolds_the_folded_panel() {
+    let paused = with_panel(with_runner(
+        with_controller(task("a", "local", "stopped", 1)),
+        ExecutionStatus::Running,
+        "review_scope",
+    ));
+    let mut app = opened(paused);
+    key(&mut app, KeyCode::Tab);
+    assert!(app.detail().view("a").unwrap().waiting().is_collapsed());
+
+    app.load(listing(vec![titled(asking(), "NAR-12")], "d"));
+    let waiting = app.detail().view("a").unwrap().waiting();
+    assert!(!waiting.is_collapsed());
+    assert_eq!(waiting.active_form(), Some(PanelFormKind::Answer));
 }
 
 #[test]
@@ -376,7 +414,7 @@ fn a_form_of_an_unknown_kind_sends_nothing_for_the_wait_behind_it() {
     assert_eq!(key(&mut app, KeyCode::Enter), Request::None);
 
     // The wait is still there, behind the next form.
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Answer));
 }
 
@@ -406,7 +444,7 @@ fn a_form_of_an_unknown_kind_that_names_a_wait_does_not_take_the_wait_entry() {
     assert_eq!(key(&mut app, KeyCode::Enter), Request::None);
 
     // The answer form behind it still answers the wait.
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Answer));
 }
 
@@ -459,7 +497,7 @@ fn a_form_of_an_unknown_kind_next_to_the_manual_action_form_does_not_show_its_ch
 
     // The manual form is still there, behind the unknown one and the chat.
     for _ in 0..2 {
-        key(&mut app, KeyCode::Esc);
+        key(&mut app, KeyCode::PageDown);
     }
     assert_eq!(shown(&app), Some(PanelFormKind::Action));
 }
@@ -659,7 +697,7 @@ fn choice(index: usize) -> Submission {
 fn nothing_is_sent_from_a_form_that_has_no_entry() {
     let task = asking();
     let mut panel = synced(&task);
-    panel.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    panel.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
     assert_eq!(panel.active_form(), Some(PanelFormKind::Chat));
     assert_eq!(
         panel.prepare(&task, &choice(0)).unwrap_err(),
@@ -914,12 +952,12 @@ fn a_new_default_form_does_not_warn_the_operator_who_was_not_writing() {
 }
 
 #[test]
-fn the_draft_of_a_form_stays_when_esc_switches_to_the_chat() {
+fn the_draft_of_a_form_stays_when_page_down_switches_to_the_chat() {
     let mut app = opened(asking());
     key(&mut app, KeyCode::Enter);
     typed(&mut app, "v2");
 
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Chat));
     assert!(
         !note(&app).contains("formularz zmieniony"),
@@ -934,7 +972,7 @@ fn the_draft_of_a_form_stays_when_esc_switches_to_the_chat() {
         app.detail().draft("a")
     );
 
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Answer));
     assert!(
         app.detail()
@@ -1035,4 +1073,155 @@ fn an_empty_required_field_shows_its_error_at_the_field() {
     assert!(!app.form_confirming());
     let drawn = screen(&mut app, 120, 40);
     assert!(drawn.contains("✗"), "{drawn}");
+}
+
+/// An agent's question with a menu of three options, as the engine asks it:
+/// the option, a note that goes with it, and a free answer.
+fn menu_question(instruction: &str) -> TaskSummary {
+    let mut form = question();
+    form["instruction"] = json!(instruction);
+    form["fields"] = json!([
+        { "name": "option", "type": "select", "options": ["v1", "v2", "v3"] },
+        { "name": "comment", "type": "text" },
+        { "name": "answer", "type": "text" }
+    ]);
+    with_panel(with_pending(running(), form))
+}
+
+/// The option and the note an answer delivers.
+fn option_and_note(
+    request: narsor::tui::task_app::panel::AnswerRequest,
+) -> (String, Option<String>) {
+    let Submit::Input { delivery, .. } = request.submit else {
+        panic!("the option answers the pending input");
+    };
+    let text = |name: &str| {
+        delivery
+            .values
+            .get(name)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    (text("option").expect("an option"), text("comment"))
+}
+
+#[test]
+fn the_note_goes_with_the_option_highlighted_at_send_time() {
+    let mut app = opened(menu_question("Która wersja API?"));
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "na produkcji");
+    assert_eq!(
+        option_and_note(enter_until_sent(&mut app)),
+        ("v2".to_string(), Some("na produkcji".to_string()))
+    );
+
+    // The note stays when the highlight moves, and goes with the new option.
+    let mut app = opened(menu_question("Która wersja API?"));
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "uwaga");
+    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Down);
+    let drawn = screen(&mut app, 120, 40);
+    assert_eq!(
+        drawn.matches("uwaga").count(),
+        1,
+        "one note field:\n{drawn}"
+    );
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(
+        option_and_note(enter_until_sent(&mut app)),
+        ("v3".to_string(), Some("uwaga".to_string()))
+    );
+}
+
+#[test]
+fn an_option_is_sent_without_a_note() {
+    let mut app = opened(menu_question("Która wersja API?"));
+    assert_eq!(
+        option_and_note(enter_until_sent(&mut app)),
+        ("v1".to_string(), None)
+    );
+}
+
+/// A question of `lines` lines, `linia 1 pytania` to `linia N pytania`.
+fn long_question(lines: usize) -> String {
+    (1..=lines)
+        .map(|n| format!("linia {n} pytania"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn a_short_question_shows_whole_and_is_not_a_stop() {
+    let mut app = opened(menu_question("pierwsza linia\ndruga linia\ntrzecia linia"));
+    let before = screen(&mut app, 120, 40);
+    for line in ["pierwsza linia", "druga linia", "trzecia linia"] {
+        assert!(before.contains(line), "{before}");
+    }
+    key(&mut app, KeyCode::Char('g'));
+    key(&mut app, KeyCode::Char('G'));
+    key(&mut app, KeyCode::Up);
+    assert_eq!(
+        screen(&mut app, 120, 40),
+        before,
+        "g, G and ↑ change nothing"
+    );
+}
+
+#[test]
+fn a_long_question_folds_to_five_lines_and_the_arrows_reach_it() {
+    let mut app = opened(menu_question(&long_question(12)));
+    let folded = screen(&mut app, 120, 60);
+    assert!(folded.contains("linia 5 pytania"), "{folded}");
+    assert!(!folded.contains("linia 6 pytania"), "{folded}");
+    assert!(folded.contains("7 more lines"), "{folded}");
+
+    key(&mut app, KeyCode::Up);
+    let on_question = screen(&mut app, 120, 60);
+    assert!(on_question.contains("> linia 1 pytania"), "{on_question}");
+
+    // No option is highlighted: typed text has nowhere to go.
+    key(&mut app, KeyCode::Char('x'));
+    assert!(note(&app).contains("chat"), "{}", note(&app));
+
+    key(&mut app, KeyCode::Enter);
+    let expanded = screen(&mut app, 120, 60);
+    assert!(expanded.contains("linia 12 pytania"), "{expanded}");
+
+    key(&mut app, KeyCode::Enter);
+    let folded_again = screen(&mut app, 120, 60);
+    assert!(!folded_again.contains("linia 6 pytania"), "{folded_again}");
+
+    // ↓ leaves the question for the first option, which sends.
+    key(&mut app, KeyCode::Down);
+    assert_eq!(
+        option_and_note(enter_until_sent(&mut app)),
+        ("v1".to_string(), None)
+    );
+}
+
+#[test]
+fn an_expanded_question_in_a_small_terminal_walks_its_rows_with_the_cursor() {
+    let mut app = opened(menu_question(&long_question(12)));
+    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Enter);
+    let top = screen(&mut app, 60, 24);
+    assert!(top.contains("> linia 1 pytania"), "{top}");
+    assert!(!top.contains("linia 12 pytania"), "{top}");
+    let mut bottom = top;
+    for _ in 0..12 {
+        key(&mut app, KeyCode::Down);
+        bottom = screen(&mut app, 60, 24);
+        if bottom.contains("linia 12 pytania") {
+            break;
+        }
+    }
+    assert!(bottom.contains("linia 12 pytania"), "{bottom}");
+    assert!(
+        bottom.contains("> linia"),
+        "the cursor is still on the question:\n{bottom}"
+    );
 }

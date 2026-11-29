@@ -838,14 +838,14 @@ pub static BINDINGS: &[Binding] = &[
         Key::code(KeyCode::Tab),
         Action::SwitchFocus,
         "szczegóły",
-        "wróć fokusem do treści szczegółów; panel pozostaje widoczny",
+        "back to the details; a panel with server forms folds to `[TAB] answer` and keeps the drafts",
     ),
     bind(
         Context::Panel,
         Key::code(KeyCode::BackTab),
         Action::SwitchFocus,
         "szczegóły",
-        "wróć fokusem do treści szczegółów; panel pozostaje widoczny",
+        "back to the details; a panel with server forms folds to `[TAB] answer` and keeps the drafts",
     ),
     bind(
         Context::Panel,
@@ -866,7 +866,7 @@ pub static BINDINGS: &[Binding] = &[
         Key::code(KeyCode::Esc),
         Action::Cancel,
         "wstecz",
-        "formularze z serwera: następny formularz, także w polu; bez nich z pola wróć do akcji, z akcji zwiń panel, szkic zostaje",
+        "with server forms: leave and fold the panel as Tab does, also from a field (a confirmation keeps its own Esc); without them: from a field back to the actions, from the actions fold the panel; drafts stay",
     ),
     bind(
         Context::Panel,
@@ -908,14 +908,14 @@ pub static BINDINGS: &[Binding] = &[
         Key::code(KeyCode::PageDown),
         Action::PageDown,
         "",
-        "przewiń opis w dół",
+        "next kind of reply (answer, chat, action), also from a field; without server forms: scroll the description down",
     ),
     bind(
         Context::Panel,
         Key::code(KeyCode::PageUp),
         Action::PageUp,
         "",
-        "przewiń opis w górę",
+        "previous kind of reply, also from a field; without server forms: scroll the description up",
     ),
     bind(
         Context::Panel,
@@ -936,14 +936,14 @@ pub static BINDINGS: &[Binding] = &[
         Key::char('g'),
         Action::Top,
         "",
-        "przewiń kontekst oczekiwania na początek",
+        "scroll the context of the waiting to the top (not an agent's question with options: it folds)",
     ),
     bind(
         Context::Panel,
         Key::char('G'),
         Action::Bottom,
         "",
-        "przewiń kontekst oczekiwania na koniec",
+        "scroll the context of the waiting to the end (not an agent's question with options: it folds)",
     ),
     // The action menu.
     bind(

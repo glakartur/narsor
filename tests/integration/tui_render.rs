@@ -5710,7 +5710,7 @@ mod task_app_waiting_render {
     }
 
     #[test]
-    fn a_blurred_composer_has_no_active_cursor_or_focus_color() {
+    fn a_left_composer_folds_without_a_cursor_and_comes_back_with_its_draft() {
         let mut app = opened(with_pending(running(), problem()));
         press(&mut app, KeyCode::Down);
         type_text(&mut app, "szkic");
@@ -5718,9 +5718,13 @@ mod task_app_waiting_render {
         assert!(!cursor_cells(&focused).is_empty());
 
         press(&mut app, KeyCode::Tab);
-        let blurred = draw_buffer(&mut app, 120, 40, false);
-        assert!(cursor_cells(&blurred).is_empty());
-        assert!(screen(&blurred).contains("szkic"));
+        let folded = draw_buffer(&mut app, 120, 40, false);
+        assert!(cursor_cells(&folded).is_empty());
+        assert!(screen(&folded).contains("[TAB] answer"));
+
+        press(&mut app, KeyCode::Tab);
+        let back = draw_buffer(&mut app, 120, 40, false);
+        assert!(screen(&back).contains("szkic"));
     }
 
     #[test]
@@ -5772,12 +5776,10 @@ mod task_app_waiting_render {
         assert_action_number(&buffer, "approved", 1);
         assert_not_bracketed(&buffer, "2   revise");
 
+        // Leaving folds the panel: no bracket is left in the focus colour.
         press(&mut app, KeyCode::Tab);
         let buffer = draw_buffer(&mut app, 120, 40, false);
-        assert_action_number(&buffer, "approved", 1);
-        let y = row_of(&buffer, "approved") as u16;
-        let x = column_in(&buffer, usize::from(y), "approved");
-        assert_eq!(buffer[(x - 4, y)].fg, Color::DarkGray);
+        assert!(!screen(&buffer).contains("approved"), "{}", screen(&buffer));
     }
 
     /// R12: a panel that appears while the keys are in the tab's content has
@@ -9819,7 +9821,7 @@ mod popup_padding {
         let mut app = app_with(asking());
         press(&mut app, KeyCode::Char(' '));
         press(&mut app, KeyCode::Enter);
-        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::PageDown);
         typed(&mut app, "sprawdź logi");
         press(&mut app, KeyCode::Enter);
         assert!(app.form_confirming(), "Enter asks before it sends");
