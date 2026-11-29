@@ -18,7 +18,9 @@
 //!
 //! # On the bar (U8, R10–R16)
 //!
-//! [`bar_spans`] writes the state for the right of the bottom bar:
+//! [`bar_spans`] writes the state for the right of the bottom bar. While a
+//! notification is up on the left, [`whole_harness_spans`] writes it instead,
+//! in the room the notification leaves:
 //!
 //! ```text
 //! claude 5h 1% ↻4h10m · 7d 90% ↻2d3h | codex 5h 12% ↻3h0m
@@ -126,15 +128,40 @@ pub fn bar_spans(
     styles: &Styles,
     width: usize,
 ) -> Vec<Span<'static>> {
-    let mut segments: Vec<_> = usage
-        .harnesses
-        .iter()
-        .map(|view| harness_segment(view, now, styles))
-        .collect();
+    let mut segments = harness_segments(usage, now, styles);
     while segments.len() > 1 && joined_width(&segments) > width {
         segments.pop();
     }
     cut(join(segments), width)
+}
+
+/// The usage limits of `usage` at `now` for the room a notification leaves:
+/// whole harnesses from the first, as many as fit in `width` columns. Empty
+/// when the first does not fit whole, since a cut would leave a lone `…` or
+/// the start of a name at the edge of the bar.
+pub fn whole_harness_spans(
+    usage: &HarnessUsageResponse,
+    now: DateTime<Utc>,
+    styles: &Styles,
+    width: usize,
+) -> Vec<Span<'static>> {
+    let mut segments = harness_segments(usage, now, styles);
+    while !segments.is_empty() && joined_width(&segments) > width {
+        segments.pop();
+    }
+    join(segments)
+}
+
+fn harness_segments(
+    usage: &HarnessUsageResponse,
+    now: DateTime<Utc>,
+    styles: &Styles,
+) -> Vec<Vec<Span<'static>>> {
+    usage
+        .harnesses
+        .iter()
+        .map(|view| harness_segment(view, now, styles))
+        .collect()
 }
 
 /// One harness: its short name, then its limits.

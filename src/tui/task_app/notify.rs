@@ -1,4 +1,4 @@
-//! The notification on the right of the bottom bar (origin §3).
+//! The notification on the left of the bottom bar (origin §3).
 //!
 //! One line, the latest thing that happened — "NAR-12: moved after NAR-17",
 //! "move: the task is not queued" — coloured by what it means (green a
