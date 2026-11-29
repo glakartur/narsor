@@ -193,6 +193,11 @@ impl TaskDetail {
         }
     }
 
+    /// Turns the follow of *Przebieg* on, at the running step.
+    pub(super) fn follow_running_step(&mut self) {
+        self.progress.follow_running();
+    }
+
     /// Makes everything due for a new read, keeping what is shown.
     pub fn invalidate(&mut self) {
         self.invalidate_task_reads();

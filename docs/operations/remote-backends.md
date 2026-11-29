@@ -829,7 +829,7 @@ applies without a restart.
   waits for the verdict and, past `--wait-secs`, reports the command as
   queued.
 * The runner follows the installation's **default agent harness**
-  (`narsor-cli harness default`, `h` in the TUI), not only the one the task was
+  (`narsor-cli harness default`, `C` in the TUI), not only the one the task was
   created with: every poll and snapshot answer of the control plane carries
   the default as it applies to the task (`default_harness`), and setting or
   resetting it wakes open long-polls. The harness in the task's
@@ -951,9 +951,9 @@ the interface is a `narsor-cli task …` command: `move` (`K` / `J` / `m`), `pau
 `resume` (`p`), `interrupt` (`x`), `transition` (`t`, with `--override` for a
 reasoned override), `start` (`s`), `archive` (`a`), `input` and
 `restart-step` (the answer panel), `conductor …` (the *Dyrygent* tab), `create`
-(`n`, also `create --file` for a path, with `workflows` and `validate` for the
+(`N`, also `create --file` for a path, with `workflows` and `validate` for the
 catalogue and the check), `list --archived` (`H`), `repo …`
-(`R`) and `capabilities`; besides those, `h` is `narsor-cli harness default set`
+(`R`) and `capabilities`; besides those, `C` is `narsor-cli harness default set`
 / `reset`, the installation's default harness the header names. `?` shows the keys, [the TUI guide](../user/tui.md) describes the screens.
 
 ### Task materials

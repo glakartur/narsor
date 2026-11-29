@@ -6,7 +6,7 @@ The conductor is the per-execution assistant that talks to the running workflow 
 
 Each task's runner runs a **conductor** beside its execution, when the
 harness binary is available in the task's environment: an assistant on the
-installation's default harness (the operator's choice — `h` in the interface,
+installation's default harness (the operator's choice — `C` in the interface,
 `narsor-cli harness default set` — or else the one `server.agent_harness` names) that
 reads the task and never writes it. There is no per-task choice: a changed
 default reaches the conductor of every task, running ones included, from its

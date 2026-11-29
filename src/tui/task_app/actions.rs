@@ -14,8 +14,8 @@
 //! details ([`super::detail::render`]); where the details are not drawn it
 //! sits in the middle of the screen.
 //!
-//! Two actions are the client's own: moving a queued task (`Ctrl+↑` /
-//! `Ctrl+↓`, `m`) is not in the panel, and opening a link of the task is its
+//! Two actions are the client's own: moving a queued task (`+` / `-` / `m`)
+//! is not in the panel, and opening a link of the task is its
 //! last entry, done without a confirmation. A comment is the conversation's.
 //!
 //! # Confirmation
@@ -81,7 +81,7 @@ use super::{failure_reason, idempotency_key, is_transport, Request, TaskApp};
 /// of the panel are the server's ([`ActionPanel`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskAction {
-    /// `Ctrl+↑` / `Ctrl+↓` / `m`: another place in the queue.
+    /// `+` / `-` / `m`: another place in the queue.
     Move,
     /// `o`: open a link of the task.
     OpenLink,
@@ -177,7 +177,7 @@ pub fn availability(task: &TaskSummary, action: TaskAction) -> Availability {
         // there (not one admitted and about to start) can be moved.
         TaskAction::Move => match task.runner_state {
             RunnerState::Queued => Availability::Available,
-            _ => Availability::because("zadanie nie jest w kolejce"),
+            _ => Availability::because("the task is not queued"),
         },
         TaskAction::OpenLink => {
             if openable_links(task).next().is_some() {
@@ -201,10 +201,10 @@ fn openable_links(task: &TaskSummary) -> impl Iterator<Item = (&str, String, Str
 }
 
 /// The word that opens a notification about `action`
-/// ("przesuń: zadanie nie jest w kolejce").
+/// ("move: the task is not queued").
 pub fn verb(action: TaskAction) -> &'static str {
     match action {
-        TaskAction::Move => "przesuń",
+        TaskAction::Move => "move",
         TaskAction::OpenLink => "link",
         TaskAction::Comment => "komentarz",
     }
@@ -566,7 +566,7 @@ pub enum Overlay {
     Actions(Box<ActionPanel>),
     /// The links of the task (`o`).
     Links(LinkList),
-    /// The installation's default harness (`h`); about no task.
+    /// The installation's default harness (`C`); about no task.
     Harness(HarnessList),
     /// The limit of tasks processed at once (`L`); about no task.
     Limit(LimitList),

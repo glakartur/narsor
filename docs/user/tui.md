@@ -26,7 +26,7 @@ narsor · local ● live             harness claude-code (konfiguracja) · sloty
 │                          ││╰────────────────────────────────────────────────────────────╯│
 │                          ││                                                              │
 ╰──────────────────────────╯╰──────────────────────────────────────────────────────────────╯
-Enter szczegóły  Space następny czekający  . akcje  n nowe  h harness  ?           powiadom.
+? help                                                                       powiadom.
 ```
 
 **The screen.** There is no frame around the screen: the first row is the
@@ -34,13 +34,17 @@ header — the connection and its state on the left; on the right the
 installation's default agent harness (`harness claude-code (konfiguracja)`
 when it comes from the configuration, `harness opencode` when the operator
 chose it, `harness ?` before the first read), the slots and the counters of
-what waits. The last row is the shortcut bar. On its right it shows a
+what waits. The last row is the bar. On its left it shows only `? help`: every
+other key is in the help under `?` (below). A notification takes the place of
+that hint, `?` included, while it is visible, and `? help` returns when the
+notification ends. Where `?` is text you type (a form, a field of the answer
+panel) the left of the bar is empty. On its right the bar shows the
 notification while one is visible, otherwise the subscription limits the
 runners last reported for each harness (`claude 5h 1% ↻4h10m · 7d 90% ↻2d3h`:
 window, use, time to reset; a warning in the attention colour, a rejection in
 the problem colour, with `!` before the window when colours are off). The TUI
 reads them every 15 s; when they do not fit, the last harness goes first, then
-the end is cut with `…`, and the shortcuts give way to them. Every panel between them has a
+the end is cut with `…`, and the `? help` hint gives way to them. Every panel between them has a
 frame of its own with rounded corners: in the focus colour (cyan, with a bold
 title and a `▸` before it) on the panel that has the keys, grey on the others —
 so the active panel reads without colour too. The details frame is named after
@@ -49,7 +53,7 @@ repositories use the same frames.
 
 **The list** is the queue: tasks stand in the order of the scheduler (`rank`),
 are never grouped or sorted by state, and change place only by an explicit
-action (`Ctrl+↑` / `Ctrl+↓` / `m`, the TUI's `narsor-cli task move`). A resume,
+action (`+` / `-` / `m`, the TUI's `narsor-cli task move`). A resume,
 an answer or a comment does not move a task. A row takes three
 lines and has one icon column that says the state of the task:
 
@@ -206,7 +210,7 @@ A higher limit starts waiting tasks at once; a lower one stops new starts and
 asks running tasks to stop at a safe point (only as many as the excess), and
 they return to the queue. The change lasts until the daemon restarts.
 
-**The default harness** (`h` on the list, in the details, the history and the
+**The default harness** (`C` on the list, in the details, the history and the
 repositories — never in a text field, a menu or over another overlay) opens a
 list: first `domyślny z konfiguracji (<name>)`, which removes the operator's
 choice, then the harnesses the daemon supports; the one in force is marked
@@ -308,7 +312,7 @@ level it closes the panel. A refresh of the list does not close the panel and
 does not clear a field. When the chosen action is no longer available, the bar
 says so and the panel goes back one level, to its first entry. The keys you
 typed for the action that is gone do nothing there: `Enter`, the digits, `o`,
-`m`, `Ctrl+↑` / `Ctrl+↓`, and also `j` / `k` (they can be letters of your text),
+`m`, `+` / `-`, and also `j` / `k` (they can be letters of your text),
 wait until you press `↓` / `↑` or `Esc`.
 *Otwórz link* (the last entry, when
 the task has a pull request) opens at once, without a confirmation.
@@ -323,7 +327,7 @@ itself. It goes on by a comment (agent), *Uruchom od nowa* (script step) or
 
 | Key | Action | The CLI it stands for |
 |---|---|---|
-| `Ctrl+↑` / `Ctrl+↓` / `m` | move in the queue (a place preview, `Enter` confirms); not an entry of the panel | `narsor-cli task move` |
+| `+` / `-` / `m` | move in the queue: `+` one place up, `-` one place down, `m` a place preview (`Enter` confirms); only a queued task moves, otherwise the bar says why; `Ctrl+↑` / `Ctrl+↓` still work and are not listed in help; not an entry of the panel | `narsor-cli task move` |
 | the panel: *Pauza* | pause: the work ends its step | `narsor-cli task pause` |
 | the panel: *Stop* (`! nieodwracalne`) | stop: the work is cut at once | — |
 | the panel: *Zwolnij slot* | a task that waits for you: stop it now, not after the wait time | `narsor-cli task pause` |
@@ -336,14 +340,15 @@ itself. It goes on by a comment (agent), *Uruchom od nowa* (script step) or
 | `c` (*Dyrygent*) | write to the conductor | `narsor-cli task conductor chat` |
 | `Ctrl+R` (*Stan*) | read the execution state again | `narsor-cli task state` |
 | the panel | confirm / reject a proposal, restart a failed step with a note | `narsor-cli task conductor confirm` / `reject`, `narsor-cli task restart-step` |
-| `n` | new task (a catalogue workflow, or the path of a definition); each workspace the workflow leaves open has a repository field and a branch field, preselected with the repository's default branch, with the branches of the remote as suggestions (you can always type another one) | `narsor-cli task create <workflow> [--repository WORKSPACE=ID] [--branch WORKSPACE=BRANCH]`, `narsor-cli task create --file <path>`; the catalogue is `narsor-cli task workflows`, the check of a file `narsor-cli task validate <path>` |
+| `N` | new task (`n` still works and is not listed in help; a catalogue workflow, or the path of a definition); each workspace the workflow leaves open has a repository field and a branch field, preselected with the repository's default branch, with the branches of the remote as suggestions (you can always type another one) | `narsor-cli task create <workflow> [--repository WORKSPACE=ID] [--branch WORKSPACE=BRANCH]`, `narsor-cli task create --file <path>`; the catalogue is `narsor-cli task workflows`, the check of a file `narsor-cli task validate <path>` |
 | the panel | answer what waits: fields, `artifacts`, `variables`, label, comment | `narsor-cli task input <task> --field … --artifact … --variable … [--waiting-id ID]` |
 | `Space` | the next task that waits | `narsor-cli task show` ends with `Next       waiting: <task>` |
+| `f` | follow progress: opens the selected running task on *Przebieg* with follow on; a task with no running step opens nothing and the bar says so | — |
 | `H` | history: archived tasks | `narsor-cli task list --archived` |
 | `R` | repositories: `a` registers, `d` removes (`!`) | `narsor-cli task repo list` / `add` / `remove` (`narsor-cli repo …` is the same set of commands at the top level) |
-| `h` | the installation's default agent harness: choose one, or go back to the configured one | `narsor-cli harness default set <harness>` / `reset` (`narsor-cli harness default` shows it) |
+| `C` | the installation's default agent harness: choose one, or go back to the configured one | `narsor-cli harness default set <harness>` / `reset` (`narsor-cli harness default` shows it) |
 | `L` | the limit of tasks processed at once: one more or one less, until the daemon restarts (then `server.max_concurrent_tasks` applies again) | `server.max_concurrent_tasks` in the configuration |
-| `O` | automation queues, read-only: the queues of the catalogue with their number of entries, a mark on a queue that does not run, and the catalogue files that cannot be used; in a queue its automations (description, scripts, state, runs, errors) and the tasks that wait on it. A task with a queue entry has one mark on its row. See [Automations and queues](observers.md#9-queue-views) | `narsor-cli queue list` / `show`; to change a queue or an automation, change its catalogue file |
+| `A` | automations (the queues, read-only; `O` still works and is not listed in help): the queues of the catalogue with their number of entries, a mark on a queue that does not run, and the catalogue files that cannot be used; in a queue its automations (description, scripts, state, runs, errors) and the tasks that wait on it. A task with a queue entry has one mark on its row. See [Automations and queues](observers.md#9-queue-views) | `narsor-cli queue list` / `show`; to change a queue or an automation, change its catalogue file |
 | the header | what the connection offers | `narsor-cli task capabilities` |
 
 **A forced jump** (the panel's *Przejście ręczne*, with a reason) leaves the declared exits of the step and goes
@@ -363,7 +368,7 @@ capabilities` gives, and a repository is registered there by a remote git URL
 only. The old executions of the history come from the task records, on every
 server and for every backend.
 
-`n` opens the catalogue of workflows (built-in, user and root ones, with the
+`N` opens the catalogue of workflows (built-in, user and root ones, with the
 source of each and what a copy overrides) with the inputs of the highlighted
 one as the form: the declared `type` decides what a value is (`boolean` is a
 choice, `integer` is checked, `text` is a large field) and a missing required input
@@ -387,20 +392,25 @@ current step of a task refreshes every `tui.refresh_interval`. A read
 never changes the selection, the focus, the tab, the cursors, the following of
 the current step or a draft.
 
-**Keys.** One key map serves the handling, the shortcut bar and the help under
-`?`, and one key means one thing in a context.
+**Keys.** One key map serves the handling and the help under `?`, and one key
+means one thing in a context. The bar shows only `? help`. The help shows the
+keys of the active panel in four sections, in this order: **View** (modes and
+navigation of the screen), **Task** (act on the selected task), **Task
+management** (the queue and the limits) and **Other** (help, quit, dump logs,
+mouse). A section with no key in the active panel is not shown. A capital
+letter is the key with `Shift`.
 
 | Where | Keys |
 |---|---|
-| Everywhere | `?` help, `q` quit (press `q` again to confirm, `Esc` to stay), `D` write the problem log to a file (not while you type in a field), `P` mouse on / off (not while you type in a field) |
-| List | `j` / `k` (`↓` / `↑`), `g` / `G`, `/` filter, `Space` next waiting, `Enter` details, `Ctrl+.` (or `.`) action panel, `n` `z` `H` `R` `O` (queues), `Tab` details, `Ctrl+↑` `Ctrl+↓` `m`, `o` `c` `r`, `h` default harness, `L` task limit |
-| Details | `[` / `]` tabs, `Tab` content ↔ panel, `Ctrl+.` (or `.`) action panel, `h` default harness, `L` task limit (the history's details: `[` / `]`, `Tab`, `h`); then by where the keys are: |
+| Everywhere | `?` help, `q` quit (press `q` again to confirm, `Esc` to stay), `D` dump logs: write the problem log to a file (not while you type in a field), `M` mouse on / off (not while you type in a field) |
+| List | `j` / `k` (`↓` / `↑`), `g` / `G`, `/` filter, `f` follow progress, `Space` next waiting, `Enter` open task, `Ctrl+.` (or `.`) task context menu, `N` new task, `z` finished tasks, `H` history, `R` repositories, `A` automations, `Tab` details, `+` / `-` / `m` move in the queue, `o` `c` `r`, `C` default harness, `L` task limit (the old `n`, `O`, `h`, `P`, `Ctrl+↑` and `Ctrl+↓` still work and are not listed in help) |
+| Details | `[` / `]` tabs, `Tab` content ↔ panel, `Ctrl+.` (or `.`) action panel, `C` default harness, `L` task limit (the history's details: `[` / `]`, `Tab`, `C`); then by where the keys are: |
 | — *Przebieg*, the steps | `Esc` list, `j` / `k` (`↓` / `↑`) `g` / `G` pick a step, `Enter` / `→` the step's conversation, `f` follow the current step, `v` one row or full rows per step |
 | — *Przebieg* in the history | `Esc` list, `j` / `k` (`↓` / `↑`) `g` / `G` pick a step, `v` one row or full rows per step (the steps of an archived run cannot be opened or followed) |
 | — *Przebieg*, a step's conversation | `Esc` / `←` back to the steps, `j` / `k` `PgUp` / `PgDn` `g` / `G` pick and scroll, `Enter` / `Space` expand an entry (a subagent's group `▸` / `▾` too), `v` next view (rendered → chronology → raw), `r` raw source of the entry, `Home` / `End` start / end |
 | — *Rozmowa* | `←` / `→` newer / older step on the step strip, `j` / `k` `PgUp` / `PgDn` `g` / `G` scroll, `Enter` / `Space` expand an entry, `v` next view, `r` raw source of the entry, `f` follow the newest step |
-| — *Dyrygent* | `←` / `→` previous / next chat on the chat list (the first one is *nowy czat*), `c` write in the chosen chat, `Esc` list, `j` / `k` `PgUp` / `PgDn` `g` / `G` scroll, `Enter` / `Space` expand an entry, `v` raw entry, `Ctrl+V` raw all, `f` to the end and follow |
-| — *Zdarzenia*, *Stan*, *Info* | `Esc` list, `j` / `k` `PgUp` / `PgDn` `g` / `G` scroll, `Enter` / `Space` expand an entry, `v` raw entry, `Ctrl+V` raw all, `f` to the end and follow |
+| — *Dyrygent* | `←` / `→` previous / next chat on the chat list (the first one is *nowy czat*), `c` write in the chosen chat, `Esc` list, `j` / `k` `PgUp` / `PgDn` `g` / `G` scroll, `Enter` / `Space` expand an entry, `v` raw entry, `Ctrl+V` raw all, `l` load more entries, `f` to the end and follow |
+| — *Zdarzenia*, *Stan*, *Info* | `Esc` list, `j` / `k` `PgUp` / `PgDn` `g` / `G` scroll, `Enter` / `Space` expand an entry, `v` raw entry, `Ctrl+V` raw all, `l` load more entries, `f` to the end and follow |
 | Panel | `↓` / `↑` actions and fields, `Tab` back to the details, `Enter` send, `Ctrl+J` new line (also `Shift+Enter` / `Alt+Enter` where the terminal reports modifiers), `Esc` fold (with the server's forms: next form), `1`–`9` choose, `[` / `]` previous / next waiting (not with the server's forms) |
 | Menu | `j` / `k`, `1`–`9`, `Enter`, `Esc` and the shortcuts above |
 | Confirmation | `y` confirm, `n` / `Esc` take it back |
@@ -436,10 +446,10 @@ moves or drags).
   confirmation open, the mouse does nothing. On the "terminal too small"
   screen the mouse does nothing.
 - **Selecting text.** While the TUI has the mouse, most terminals still
-  select text with `Shift`+drag (`Option`+drag or `Fn`+drag on macOS). `P`
-  switches the mouse off, so a plain drag selects text, and `P` again switches
-  it back on. While the mouse is off the bar shows `mysz wył. [P]`, and the
-  help says which state is on. `P` is text while you type in a field, so it
+  select text with `Shift`+drag (`Option`+drag or `Fn`+drag on macOS). `M`
+  switches the mouse off, so a plain drag selects text, and `M` again switches
+  it back on. While the mouse is off the bar shows `mouse off [M]`, and the
+  help says which state is on. `M` is text while you type in a field, so it
   does not switch the mouse there. The mouse is on every time the TUI starts.
 - **tmux.** Inside `tmux` the mouse reaches the TUI only with
   `set -g mouse on`. A terminal that does not report the mouse leaves the keys,

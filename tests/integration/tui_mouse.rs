@@ -112,38 +112,38 @@ mod toggle {
     use super::*;
 
     #[test]
-    fn p_switches_mouse_reporting_off_and_on_and_the_bar_says_when_it_is_off() {
+    fn m_switches_mouse_reporting_off_and_on_and_the_bar_says_when_it_is_off() {
         let mut app = listed(2);
         assert!(app.mouse_captured(), "the mouse is on at start");
-        assert!(!bar(&draw(&mut app, 120, 30)).contains("mysz wył."));
+        assert!(!bar(&draw(&mut app, 120, 30)).contains("mouse off"));
 
-        key(&mut app, KeyCode::Char('P'));
+        key(&mut app, KeyCode::Char('M'));
         assert!(!app.mouse_captured());
-        assert!(bar(&draw(&mut app, 120, 30)).contains("mysz wył."));
+        assert!(bar(&draw(&mut app, 120, 30)).contains("mouse off"));
         key(&mut app, KeyCode::Char('?'));
-        assert!(screen(&draw(&mut app, 120, 30)).contains("mysz wyłączona"));
+        assert!(screen(&draw(&mut app, 120, 30)).contains("mouse off:"));
         key(&mut app, KeyCode::Esc);
 
-        key(&mut app, KeyCode::Char('P'));
+        key(&mut app, KeyCode::Char('M'));
         assert!(app.mouse_captured());
         let shown = bar(&draw(&mut app, 120, 30));
-        assert!(!shown.contains("mysz wył."), "{shown}");
+        assert!(!shown.contains("mouse off"), "{shown}");
     }
 
     #[test]
-    fn p_typed_into_a_field_is_text_and_leaves_the_mouse_as_it_was() {
+    fn m_typed_into_a_field_is_text_and_leaves_the_mouse_as_it_was() {
         let mut app = asking_app();
         key(&mut app, KeyCode::Enter);
-        key(&mut app, KeyCode::Char('P'));
+        key(&mut app, KeyCode::Char('M'));
         assert!(app.mouse_captured());
         let draft = app.detail().view("a").unwrap().draft_text();
-        assert!(draft.contains('P'), "{draft:?}");
+        assert!(draft.contains('M'), "{draft:?}");
 
         let mut app = listed(1);
         key(&mut app, KeyCode::Char('/'));
-        key(&mut app, KeyCode::Char('P'));
+        key(&mut app, KeyCode::Char('M'));
         assert!(app.mouse_captured());
-        assert_eq!(app.list().filter(), "P");
+        assert_eq!(app.list().filter(), "M");
     }
 }
 

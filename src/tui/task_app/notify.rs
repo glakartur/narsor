@@ -1,7 +1,7 @@
 //! The notification on the right of the bottom bar (origin §3).
 //!
-//! One line, the latest thing that happened — "NAR-12: przesunięto za NAR-17",
-//! "przesuń: zadanie nie jest w kolejce" — coloured by what it means (green a
+//! One line, the latest thing that happened — "NAR-12: moved after NAR-17",
+//! "move: the task is not queued" — coloured by what it means (green a
 //! success, yellow a warning, red an error) and gone a few seconds later. The
 //! time is handed in by the caller, so a test steps it without sleeping.
 //!

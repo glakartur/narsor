@@ -65,15 +65,15 @@ pub(super) enum DetailJob {
 /// What a view that opens reads for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OpeningKind {
-    /// `n`: the catalogue and the repositories.
+    /// `N`: the catalogue and the repositories.
     NewTask,
     /// `H`: the archived tasks and the old executions.
     History,
     /// `R`: the registry.
     Repositories,
-    /// `h`: the default harness.
+    /// `C`: the default harness.
     Harness,
-    /// `O`: the queues (read only).
+    /// `A`: the queues (read only).
     Queues,
 }
 
@@ -85,7 +85,7 @@ impl OpeningKind {
             Self::History => " Historia ",
             Self::Repositories => " Repozytoria ",
             Self::Harness => " Domyślny harness ",
-            Self::Queues => " Queues ",
+            Self::Queues => " Automations ",
         }
     }
 }
@@ -196,7 +196,7 @@ impl JobKey {
             Self::Reload(kind) => format!("reload {}", kind.title().trim()),
             Self::Branches(repository) => format!("Nowe zadanie — branches of {repository}"),
             Self::Limit => "task limit".to_string(),
-            Self::Queue(queue) => format!("Queues — queue {queue}"),
+            Self::Queue(queue) => format!("Automations — queue {queue}"),
             Self::Usage => "harness usage".to_string(),
             Self::Dump => "problem log dump".to_string(),
         }

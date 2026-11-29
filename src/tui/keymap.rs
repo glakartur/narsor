@@ -2,8 +2,9 @@
 //!
 //! A key means one thing in one context, and the table below is the single
 //! source of three things that used to be able to drift apart: what a key
-//! *does* ([`lookup`]), the shortcut bar at the bottom of the screen
-//! ([`hint_line`]) and the `?` help ([`help_entries`], [`render_help_entries`]).
+//! *does* ([`lookup`]), the hint at the bottom of the screen that names `?`
+//! ([`hint_line`]) and the `?` help, grouped in sections ([`help_entries`],
+//! [`render_help_entries`], [`Section`]).
 //! Handlers match on [`Action`], never on a raw key.
 //!
 //! # Contexts
@@ -268,6 +269,8 @@ pub enum Action {
     /// Follow the step that is running; in a reader, to the end and after
     /// what comes.
     Follow,
+    /// From the task list: open the running task on *Przebieg* with follow on.
+    FollowTask,
     /// Switch the axis of *Przebieg* between one row per step and full rows.
     ToggleAxisRows,
     /// Enter the conversation of the step picked on the timeline.
@@ -340,6 +343,57 @@ pub enum Action {
     /// Write the problem log of the last half hour to a temporary file.
     DumpProblems,
     ToggleMouse,
+}
+
+/// The part of help a key is listed under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Section {
+    /// Modes and navigation of the screen.
+    View,
+    /// Acting on the selected task.
+    Task,
+    /// Changing the queue and the limits.
+    TaskManagement,
+    /// Help, quit, dump logs, mouse and the rest.
+    Other,
+}
+
+impl Section {
+    /// The sections in the order help shows them.
+    pub const ALL: [Section; 4] = [
+        Section::View,
+        Section::Task,
+        Section::TaskManagement,
+        Section::Other,
+    ];
+
+    /// The title help shows.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::View => "View",
+            Self::Task => "Task",
+            Self::TaskManagement => "Task management",
+            Self::Other => "Other",
+        }
+    }
+}
+
+/// The one section `action` is listed under in help.
+pub fn section_of(action: Action) -> Section {
+    use Action::*;
+    match action {
+        Filter | Follow | FollowTask | History | Queues | Repositories | ToggleDone | Down | Up
+        | Top | Bottom | PageDown | PageUp | NextWaiting | SwitchFocus | PrevTab | NextTab
+        | Expand | RawEntry | RawAll | NextConversationView | ToggleAxisRows | EnterStep
+        | LeaveStep | NewerStep | OlderStep | PrevChat | NextChat | LoadMore | RereadState => {
+            Section::View
+        }
+        Open | ActionMenu | NewTask | OpenLink | Comment | RetrySend | Pick | Submit | Newline
+        | PrevPending | NextPending | NextField | PrevField | Step | Confirm | Accept | Compose
+        | UndoDecision | AddRepository | RemoveRepository => Section::Task,
+        MoveUp | MoveDown | MoveMode | ChooseHarness | ChooseLimit => Section::TaskManagement,
+        Help | Quit | Back | Cancel | DumpProblems | ToggleMouse => Section::Other,
+    }
 }
 
 /// A key a binding listens to.
@@ -458,6 +512,8 @@ pub struct Binding {
     pub label: &'static str,
     /// The sentence help shows.
     pub description: &'static str,
+    /// An alias of another key: it works, but help and the bar do not list it.
+    pub hidden: bool,
 }
 
 /// Shorthand that keeps the table one row per line.
@@ -474,10 +530,24 @@ pub const fn bind(
         action,
         label,
         description,
+        hidden: false,
     }
 }
 
-/// What `h` does, in every context that has it.
+/// A row for a key that is only an alias of another: it works silently and is
+/// left out of help and the bar.
+pub const fn bind_alias(context: Context, key: Key, action: Action) -> Binding {
+    Binding {
+        context,
+        key,
+        action,
+        label: "",
+        description: "alias of another key",
+        hidden: true,
+    }
+}
+
+/// What `C` does, in every context that has it.
 const CHOOSE_HARNESS: &str =
     "domyślny harness instalacji: wybór z listy obsługiwanych albo powrót do konfiguracji";
 
@@ -485,9 +555,9 @@ const CHOOSE_HARNESS: &str =
 const CHOOSE_LIMIT: &str = "limit zadań równoległych: o 1 więcej albo o 1 mniej";
 
 const MOUSE_ON_DESCRIPTION: &str =
-    "mysz włączona: kółko i kliknięcie; P wyłącza, aby zaznaczyć tekst przeciąganiem";
+    "mouse on: wheel and click; M turns it off so a drag selects text";
 
-const MOUSE_OFF_DESCRIPTION: &str = "mysz wyłączona: przeciąganie zaznacza tekst; P włącza";
+const MOUSE_OFF_DESCRIPTION: &str = "mouse off: a drag selects text; M turns it on";
 
 /// The key map.
 pub static BINDINGS: &[Binding] = &[
@@ -497,211 +567,212 @@ pub static BINDINGS: &[Binding] = &[
         Key::char('?'),
         Action::Help,
         "?",
-        "pomoc dla bieżącego widoku",
+        "help for the current view",
     ),
     bind(
         Context::Global,
         Key::char('q'),
         Action::Quit,
         "wyjście",
-        "wyjście z narsora (wymaga ponownego naciśnięcia q)",
+        "quit narsor (press q again to confirm)",
     ),
     bind(
         Context::Global,
         Key::char('D'),
         Action::DumpProblems,
         "",
-        "zapisz dziennik problemów z ostatnich 30 minut do pliku tymczasowego",
+        "dump logs: write the problem log of the last 30 minutes to a temporary file",
     ),
+    bind_alias(Context::Global, Key::char('P'), Action::ToggleMouse),
     bind(
         Context::Global,
-        Key::char('P'),
+        Key::char('M'),
         Action::ToggleMouse,
         "",
         MOUSE_ON_DESCRIPTION,
     ),
     // The task list.
-    bind(
-        Context::List,
-        Key::char('j'),
-        Action::Down,
-        "",
-        "kursor w dół",
-    ),
+    bind(Context::List, Key::char('j'), Action::Down, "", "cursor down"),
     bind(
         Context::List,
         Key::code(KeyCode::Down),
         Action::Down,
         "",
-        "kursor w dół",
+        "cursor down",
     ),
-    bind(
-        Context::List,
-        Key::char('k'),
-        Action::Up,
-        "",
-        "kursor w górę",
-    ),
+    bind(Context::List, Key::char('k'), Action::Up, "", "cursor up"),
     bind(
         Context::List,
         Key::code(KeyCode::Up),
         Action::Up,
         "",
-        "kursor w górę",
+        "cursor up",
     ),
     bind(
         Context::List,
         Key::char('g'),
         Action::Top,
         "",
-        "na początek listy",
+        "to the top of the list",
     ),
     bind(
         Context::List,
         Key::char('G'),
         Action::Bottom,
         "",
-        "na koniec listy",
+        "to the bottom of the list",
     ),
     bind(
         Context::List,
         Key::char(' '),
         Action::NextWaiting,
         "następny czekający",
-        "zaznacz następne zadanie, które czeka na Ciebie",
+        "select the next task that waits for you",
     ),
     bind(
         Context::List,
         Key::code(KeyCode::Enter),
         Action::Open,
         "otwórz",
-        "odpowiedz na zadaniu, które czeka, albo przejdź do szczegółów",
+        "open the task: answer it when it waits, otherwise show its details",
     ),
     bind(
         Context::List,
         Key::code(KeyCode::Tab),
         Action::SwitchFocus,
         "szczegóły",
-        "przełącz fokus z listy do sąsiedniego widoku",
+        "move the focus from the list to the view beside it",
     ),
     bind(
         Context::List,
         Key::code(KeyCode::BackTab),
         Action::SwitchFocus,
         "szczegóły",
-        "przełącz fokus z listy do sąsiedniego widoku",
+        "move the focus from the list to the view beside it",
     ),
     bind(
         Context::List,
         Key::ctrl('.'),
         Action::ActionMenu,
         "akcje",
-        "panel akcji zadania",
+        "task context menu",
     ),
     bind(
         Context::List,
         Key::char('.'),
         Action::ActionMenu,
         "",
-        "panel akcji zadania (zapasowy skrót, gdy terminal nie przekazuje Ctrl+.)",
+        "task context menu (fallback when the terminal does not send Ctrl+.)",
     ),
     bind(
         Context::List,
-        Key::char('n'),
+        Key::char('N'),
         Action::NewTask,
         "nowe",
-        "nowe zadanie",
+        "new task",
     ),
+    bind_alias(Context::List, Key::char('n'), Action::NewTask),
     bind(
         Context::List,
         Key::char('z'),
         Action::ToggleDone,
         "zakończone",
-        "ukryj albo pokaż zakończone zadania",
+        "hide or show finished tasks",
     ),
     bind(
         Context::List,
         Key::char('/'),
         Action::Filter,
         "",
-        "filtruj listę po tickecie, tytule lub identyfikatorze",
+        "filter the list by ticket, title or identifier",
+    ),
+    bind(
+        Context::List,
+        Key::char('f'),
+        Action::FollowTask,
+        "",
+        "follow progress: open the running task on Przebieg with follow on",
     ),
     bind(
         Context::List,
         Key::char('H'),
         Action::History,
         "historia",
-        "historia: zarchiwizowane zadania i dawne executions",
+        "history: archived tasks and past executions",
     ),
     bind(
         Context::List,
         Key::char('R'),
         Action::Repositories,
         "repozytoria",
-        "repozytoria",
+        "repositories",
     ),
     bind(
         Context::List,
-        Key::char('O'),
+        Key::char('A'),
         Action::Queues,
         "queues",
-        "queues (read only): the automations that answer decision gates, and the tasks that wait",
+        "automations (read only): the automations that answer decision gates, and the tasks that wait",
     ),
+    bind_alias(Context::List, Key::char('O'), Action::Queues),
+    bind_alias(Context::List, Key::char('h'), Action::ChooseHarness),
     bind(
         Context::List,
-        Key::char('h'),
+        Key::char('C'),
         Action::ChooseHarness,
         "harness",
-        CHOOSE_HARNESS,
+        "default agent harness of the installation: choose from the supported ones or go back to the configuration",
     ),
     bind(
         Context::List,
         Key::char('L'),
         Action::ChooseLimit,
         "limit",
-        CHOOSE_LIMIT,
+        "limit of tasks processed at once: one more or one less",
     ),
     bind(
         Context::List,
-        Key::ctrl_code(KeyCode::Up),
+        Key::char('+'),
         Action::MoveUp,
         "",
-        "przesuń zadanie w kolejce o jedno miejsce wyżej",
+        "move the queued task one place up the queue",
     ),
     bind(
         Context::List,
-        Key::ctrl_code(KeyCode::Down),
+        Key::char('-'),
         Action::MoveDown,
         "",
-        "przesuń zadanie w kolejce o jedno miejsce niżej",
+        "move the queued task one place down the queue",
     ),
+    bind_alias(Context::List, Key::ctrl_code(KeyCode::Up), Action::MoveUp),
+    bind_alias(Context::List, Key::ctrl_code(KeyCode::Down), Action::MoveDown),
     bind(
         Context::List,
         Key::char('m'),
         Action::MoveMode,
         "",
-        "tryb przesuwania: wybierz miejsce w kolejce",
+        "move mode: pick a place in the queue",
     ),
     bind(
         Context::List,
         Key::char('o'),
         Action::OpenLink,
         "",
-        "otwórz link zadania w przeglądarce",
+        "open the task link in the browser",
     ),
     bind(
         Context::List,
         Key::char('c'),
         Action::Comment,
         "",
-        "napisz do agenta (serwer wybiera skutek według stanu zadania)",
+        "write to the agent (the server picks the effect from the task state)",
     ),
     bind(
         Context::List,
         Key::char('r'),
         Action::RetrySend,
         "",
-        "ponów wysłanie nowego zadania, które nie dotarło do serwera",
+        "send a new task again when it did not reach the server",
     ),
     // The task details: what works on every tab. What reads the tab
     // itself is in a layer over these (below the history's).
@@ -799,7 +870,7 @@ pub static BINDINGS: &[Binding] = &[
     ),
     bind(
         Context::Details,
-        Key::char('M'),
+        Key::char('l'),
         Action::LoadMore,
         "",
         "zakładka Dyrygent: wczytaj dalsze wpisy czatu",
@@ -811,9 +882,10 @@ pub static BINDINGS: &[Binding] = &[
         "",
         "zakładka Stan: odczytaj stan ponownie",
     ),
+    bind_alias(Context::Details, Key::char('h'), Action::ChooseHarness),
     bind(
         Context::Details,
-        Key::char('h'),
+        Key::char('C'),
         Action::ChooseHarness,
         "",
         CHOOSE_HARNESS,
@@ -1246,9 +1318,10 @@ pub static BINDINGS: &[Binding] = &[
         "",
         "następna zakładka",
     ),
+    bind_alias(Context::History, Key::char('h'), Action::ChooseHarness),
     bind(
         Context::History,
-        Key::char('h'),
+        Key::char('C'),
         Action::ChooseHarness,
         "",
         CHOOSE_HARNESS,
@@ -1281,9 +1354,10 @@ pub static BINDINGS: &[Binding] = &[
         "",
         "następna zakładka",
     ),
+    bind_alias(Context::HistoryDetails, Key::char('h'), Action::ChooseHarness),
     bind(
         Context::HistoryDetails,
-        Key::char('h'),
+        Key::char('C'),
         Action::ChooseHarness,
         "",
         CHOOSE_HARNESS,
@@ -1746,9 +1820,10 @@ pub static BINDINGS: &[Binding] = &[
         "",
         "przewiń opis w górę",
     ),
+    bind_alias(Context::Repositories, Key::char('h'), Action::ChooseHarness),
     bind(
         Context::Repositories,
-        Key::char('h'),
+        Key::char('C'),
         Action::ChooseHarness,
         "",
         CHOOSE_HARNESS,
@@ -1965,7 +2040,7 @@ pub fn key_of(stack: impl Into<Stack>, action: Action) -> Option<String> {
     let binding = stack.into().scopes().find_map(|scope| {
         BINDINGS
             .iter()
-            .find(|binding| binding.context == scope && binding.action == action)
+            .find(|binding| binding.context == scope && binding.action == action && !binding.hidden)
     })?;
     Some(if action == Action::Newline {
         newline_keys().join("/")
@@ -2054,6 +2129,13 @@ pub struct HelpEntry {
     pub description: &'static str,
 }
 
+impl HelpEntry {
+    /// The section help lists the entry under.
+    pub fn section(&self) -> Section {
+        section_of(self.action)
+    }
+}
+
 /// The help for `stack`: the layer's keys, the base's, then the global ones
 /// the base inherits. Keys that do the same thing are written on one line.
 pub fn help_entries(stack: impl Into<Stack>) -> Vec<HelpEntry> {
@@ -2095,7 +2177,7 @@ fn help_entries_matching(
     for scope in stack.scopes() {
         for binding in bindings
             .iter()
-            .filter(|binding| binding.context == scope && include(binding))
+            .filter(|binding| binding.context == scope && !binding.hidden && include(binding))
         {
             let key = binding.key.display();
             match entries.iter_mut().find(|(entry_scope, action, ..)| {
@@ -2132,27 +2214,16 @@ pub fn hints(stack: impl Into<Stack>) -> Vec<(String, &'static str)> {
         .collect()
 }
 
-pub fn raw_conversation_hints(stack: impl Into<Stack>) -> Vec<(String, &'static str)> {
-    raw_conversation_help_entries(stack)
-        .into_iter()
-        .filter(|entry| !entry.label.is_empty())
-        .map(|entry| (entry.keys, entry.label))
-        .collect()
-}
-
-/// The shortcut bar as one line that fits `width` columns: the keys on the
-/// focus accent, the labels plain. Hints that do not fit are dropped from
-/// the end, so the first ones — the ones that matter — stay.
+/// The shortcut bar for `stack`: the one key that opens help, where help
+/// opens. Where typed text must not be intercepted the bar is empty, since
+/// `?` is text there. Every other key is in help ([`render_help_entries`]).
+/// The hint is dropped when it does not fit `width`.
 pub fn hint_line(stack: impl Into<Stack>, styles: &Styles, width: usize) -> Line<'static> {
-    hint_line_from(hints(stack), styles, width)
-}
-
-pub fn raw_conversation_hint_line(
-    stack: impl Into<Stack>,
-    styles: &Styles,
-    width: usize,
-) -> Line<'static> {
-    hint_line_from(raw_conversation_hints(stack), styles, width)
+    let hint: Vec<_> = key_of(stack, Action::Help)
+        .map(|key| (key, "help"))
+        .into_iter()
+        .collect();
+    hint_line_from(hint, styles, width)
 }
 
 fn hint_line_from(
@@ -2197,24 +2268,26 @@ pub fn render_help_entries(
         .max()
         .unwrap_or(0);
     let mut lines = Vec::new();
-    let mut scope = None;
-    for entry in &entries {
-        if scope != Some(entry.context) {
-            scope = Some(entry.context);
-            lines.push(Line::styled(
-                entry.context.name().to_string(),
-                styles.of(Role::Focus),
-            ));
+    for section in Section::ALL {
+        let mut in_section = entries
+            .iter()
+            .filter(|entry| entry.section() == section)
+            .peekable();
+        if in_section.peek().is_none() {
+            continue;
         }
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("  {:<keys_width$}  ", entry.keys),
-                styles.of(Role::Focus),
-            ),
-            Span::raw(entry.description),
-        ]));
+        lines.push(Line::styled(section.title(), styles.of(Role::Focus)));
+        for entry in in_section {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("  {:<keys_width$}  ", entry.keys),
+                    styles.of(Role::Focus),
+                ),
+                Span::raw(entry.description),
+            ]));
+        }
     }
-    let block = styles.popup("Pomoc", Role::Focus);
+    let block = styles.popup("Help", Role::Focus);
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(lines)

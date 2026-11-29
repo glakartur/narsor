@@ -47,7 +47,7 @@ analyze:
 
 `harness` is **optional**. An action that names none uses the installation's
 default harness: the operator's choice (`narsor-cli harness default set <harness>`,
-or `h` in the TUI) when there is one, otherwise the configured
+or `C` in the TUI) when there is one, otherwise the configured
 `server.agent_harness`, and failing that the built-in `claude-code` — so a workflow
 without it is portable and still passes `validate`. The other side of that
 bargain: its behaviour then depends on the environment, and the same file may

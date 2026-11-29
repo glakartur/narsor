@@ -4,7 +4,7 @@
 //! reads them, and nothing here changes them.
 //!
 //! ```text
-//! │ Zadania            │ Queues (2) · 1 file not loaded                       │
+//! │ Zadania            │ Automations (2) · 1 file not loaded                       │
 //! │ ● NAR-14  edit     │╭ Akcje ──────────────────────────╮ ╭ Opis ─────────╮│
 //! │                    ││ │ 1 mr-review · 1 entry         │ │ mode: on_epis…││
 //! │                    ││   2 ! triage · 0 entries        │ │ schedule: …   ││

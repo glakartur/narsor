@@ -239,7 +239,7 @@ pub fn arm_mouse_capture(out: &mut impl Write) {
 }
 
 /// The bytes that switch mouse reporting on or off while the interface runs
-/// (`P`). They go through the screen's writer, never straight to the terminal.
+/// (`M`). They go through the screen's writer, never straight to the terminal.
 fn mouse_capture_bytes(on: bool) -> Vec<u8> {
     if on {
         return MOUSE_ON.to_vec();
