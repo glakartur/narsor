@@ -14,7 +14,8 @@ execution: code
 
 - **Objective:** An operator who answers a task in the `narsor` TUI sees which kinds of reply the panel offers and which one is active, switches between them with one clear key pair, reads the agent's question without scrolling when it is short, and cannot send an option answer that has no option.
 - **Product authority:** Active scope is the answer panel at the bottom of the task details (the form panel, `TaskSummary.panel`). The request notes are the authority. Other panels, the action panel menu, the Web UI and the server-side form offer are not active scope (A1).
-- **Open blockers:** None. Each unclear point has a recorded assumption (A1–A8).
+- **Open blockers:** None. Each unclear point has a recorded assumption (A1–A10).
+- **Product Contract preservation:** Product Contract unchanged; the three deferred questions are settled as A9, A10 and in KTD3.
 
 ---
 
@@ -98,3 +99,72 @@ Today the panel opens with a line such as `1/3 · Esc przełącza`. The counter 
 - **A6. Long question.** First 5 lines when folded, as the conversation folds long entries. Not taken: 5 lines minus one for a "more" row; planning may adjust to the conversation's exact rule.
 - **A7. `g` / `G`.** Removed from the question text only; other panels keep them.
 - **A8. Language.** New UI text is English (`[TAB] answer`); existing Polish strings stay.
+- **A9. Narrow border.** When the titles do not fit the top border, show only the active title, then cut it with `…` if it still does not fit. Not taken: scrolling the titles (state and keys for a rare case) or shortening every title (names get unclear).
+- **A10. Folded line and new waiting.** The folded line stays `[TAB] answer`, with no attention mark. A new waiting unfolds the panel (R2), so nothing hides. Not taken: a mark on the folded line (a second state with no use case).
+
+---
+
+## Implementation Plan
+
+### Research Findings
+
+- `src/tui/task_app/panel/header.rs` builds the `n/m · Esc przełącza` line (`position_hint`). It is called from `src/tui/task_app/panel/state.rs` (two render sites near lines 1391 and 1587). The switcher with `next()`, `position()` and `len()` lives in `src/tui/task_app/panel/switcher.rs`.
+- `PanelState::on_forms_key` in `state.rs` makes `Esc` call `switcher.next()`. `PanelState` already has `collapsed` / `is_collapsed()`. `on_panel_key` in `src/tui/task_app/panel/app.rs` makes `Tab` / `BackTab` give the focus back to the list.
+- The question text is the `Opis` pane of `Chooser` in `src/tui/chooser.rs` (`description_scroll`, `PageUp` / `PageDown` handlers near line 1166, render near line 1800). Each item has its own `fields`; `carry_over` copies drafts when the items refresh.
+- The conversation folds a long entry to `SPEECH_PREVIEW_LINES = 5` lines (`src/tui/conversation.rs`) and has a cut note. Reuse that constant and wording.
+- Active-tab marking is in `src/tui/style.rs` (bold / reverse plus colour). Reuse the same role.
+- Docs to update: `docs/user/tui.md` (the paragraph about `1/2 · Esc przełącza`), `?` help and bar text in `src/tui/keymap.rs`.
+
+### Key Technical Decisions
+
+- **KTD1. Fold with the existing `collapsed` state.** `Tab` and `Esc` both set the panel focus off and fold. No new state machine.
+- **KTD2. Titles come from `PanelFormKind`.** The title text maps from the kind in one function next to the switcher; an unknown kind gets a neutral title. The protocol does not change.
+- **KTD3. Narrow border: see A9. Folded attention mark: see A10. "More" mark text: reuse the conversation's cut wording.**
+- **KTD4. One note field per option panel.** The chooser keeps one field for the whole panel instead of one per item. The highlighted option decides which option the note joins at send time (A5).
+- **KTD5. Question is a focus stop, not a scroll pane.** The chooser gets a `Question` stop at the top of the arrow walk, with a folded / expanded flag. The `description_scroll` state is removed for the agent-question panel only (A7).
+
+### Implementation Units
+
+**U1. Fold and unfold with `Tab` / `Esc`** (R1, R2, R6)
+- Files: `src/tui/task_app/panel/app.rs`, `src/tui/task_app/panel/state.rs`, `src/tui/task_app/panel/request.rs` if the request type needs a variant.
+- Approach: `Esc` in `on_forms_key` leaves the panel and folds, as `Tab` does, unless a field has its own `Esc` (reader, confirm). Render the folded form as the single line `[TAB] answer`. `Tab` on the folded line gives the focus back and unfolds on the last shown form. Drafts stay in the existing per-form state.
+- Test file: `src/tui/task_app/panel/state.rs` (existing test module).
+- Scenarios: AE1 (draft kept over fold and unfold); `Esc` folds and does not change the kind (AE3); `Esc` inside a confirm still closes the confirm only.
+
+**U2. Kind titles on the top border** (R3, R4, R7)
+- Files: `src/tui/task_app/panel/header.rs` (replace `position_hint` with a title-list builder), `src/tui/task_app/panel/state.rs` (render sites), `src/tui/task_app/panel/switcher.rs` if it needs a titles accessor.
+- Approach: build border spans from the switcher: all titles in server order, the active one in the details-tab style. One kind: one marked item. Apply A9 when narrow.
+- Test file: `src/tui/task_app/panel/header.rs`. Replace the `position_hint` test.
+- Scenarios: AE2 (three titles, one marked, no `1/3`); the mark reads without colour (assert the modifier); narrow width falls to the active title; one kind.
+
+**U3. `PageUp` / `PageDown` switch kinds** (R5, R6, R7)
+- Files: `src/tui/task_app/panel/state.rs` (`on_forms_key`), `src/tui/task_app/panel/switcher.rs` (add `prev()`), `src/tui/keymap.rs` (help and bar text), `docs/user/tui.md`.
+- Approach: handle `PageDown` / `PageUp` before the slot dispatch so they work from a field. With one kind they do nothing. Remove the `Esc przełącza` strings everywhere.
+- Depends on: U1, U2, and U5 (the chooser must stop using these keys first).
+- Scenarios: AE3 (round trip next and previous; works from a text field; one kind is a no-op).
+
+**U4. One note field for the option panel** (R8, R9)
+- Files: `src/tui/chooser.rs`, `src/tui/task_app/panel/state.rs` for the submit path.
+- Approach: for the agent-question panel with options, the chooser holds one note field shown under the options. The text stays when the highlight moves. Submit sends the highlighted option with the note. With no highlighted option, typing is refused with a notice that names the free conversation kind.
+- Test file: `src/tui/chooser.rs` (existing test module).
+- Scenarios: AE4 (note on option 2 goes with option 2; note stays after the highlight moves and goes with the new option); no option gives the notice and no send; empty note is allowed.
+
+**U5. Question text without scroll, with fold** (R10, R11, R12)
+- Files: `src/tui/chooser.rs` (remove `description_scroll` use for the question, add the `Question` stop and flag, change the render near line 1800), `src/tui/conversation.rs` (export or share the 5-line constant and the cut wording).
+- Approach: at most 5 wrapped lines show in full. A longer text shows 5 lines plus the mark. The arrows reach the question stop and show `>`. `Enter` expands, `Enter` folds. An expanded text taller than the room shows what fits, and the panel scrolls with the cursor. `g` / `G` do nothing on this text; other panels keep them (A7).
+- Test file: `src/tui/chooser.rs`.
+- Scenarios: AE5 (3 lines full, `g` / `G` no effect; 12 lines show 5 plus mark; the arrows reach the question and `>` marks it; `Enter` expands and folds); `PageUp` / `PageDown` no longer scroll it.
+
+### Sequencing
+
+U5 and U4 first (they free `PageUp` / `PageDown` and reshape the chooser), then U1, U2, U3. U1 and U2 are independent of U4 and U5.
+
+### Risks
+
+- `Esc` changes meaning in panels of other waitings (A1). A user who knows the old key meets a new one; the help and `docs/user/tui.md` change in U3 covers it.
+- Removing per-option fields changes draft carry-over in `carry_over` on refresh. Check that a refresh keeps the one note.
+- Width and height maths of the folded question near small terminals: cover with a render test at a narrow width.
+
+### Verification
+
+`cargo test --workspace` must pass. Run the `narsor` TUI by hand on a question with options and on a long question to check the keys. Follow the testing rules in `AGENTS.md`: one happy-path test and 1–3 edge cases per unit, no tests of private helpers.
