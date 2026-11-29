@@ -1036,3 +1036,74 @@ fn an_empty_required_field_shows_its_error_at_the_field() {
     let drawn = screen(&mut app, 120, 40);
     assert!(drawn.contains("✗"), "{drawn}");
 }
+
+/// An agent's question with a menu of three options, as the engine asks it:
+/// the option, a note that goes with it, and a free answer.
+fn menu_question(instruction: &str) -> TaskSummary {
+    let mut form = question();
+    form["instruction"] = json!(instruction);
+    form["fields"] = json!([
+        { "name": "option", "type": "select", "options": ["v1", "v2", "v3"] },
+        { "name": "comment", "type": "text" },
+        { "name": "answer", "type": "text" }
+    ]);
+    with_panel(with_pending(running(), form))
+}
+
+/// The option and the note an answer delivers.
+fn option_and_note(
+    request: narsor::tui::task_app::panel::AnswerRequest,
+) -> (String, Option<String>) {
+    let Submit::Input { delivery, .. } = request.submit else {
+        panic!("the option answers the pending input");
+    };
+    let text = |name: &str| {
+        delivery
+            .values
+            .get(name)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    (text("option").expect("an option"), text("comment"))
+}
+
+#[test]
+fn the_note_goes_with_the_option_highlighted_at_send_time() {
+    let mut app = opened(menu_question("Która wersja API?"));
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "na produkcji");
+    assert_eq!(
+        option_and_note(enter_until_sent(&mut app)),
+        ("v2".to_string(), Some("na produkcji".to_string()))
+    );
+
+    // The note stays when the highlight moves, and goes with the new option.
+    let mut app = opened(menu_question("Która wersja API?"));
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "uwaga");
+    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Down);
+    let drawn = screen(&mut app, 120, 40);
+    assert_eq!(
+        drawn.matches("uwaga").count(),
+        1,
+        "one note field:\n{drawn}"
+    );
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(
+        option_and_note(enter_until_sent(&mut app)),
+        ("v3".to_string(), Some("uwaga".to_string()))
+    );
+}
+
+#[test]
+fn an_option_is_sent_without_a_note() {
+    let mut app = opened(menu_question("Która wersja API?"));
+    assert_eq!(
+        option_and_note(enter_until_sent(&mut app)),
+        ("v1".to_string(), None)
+    );
+}

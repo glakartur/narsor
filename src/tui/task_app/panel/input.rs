@@ -19,7 +19,7 @@ use crate::conductor::Annotation;
 use crate::tui::chooser::{ChooserField, ChooserItem, Submission};
 use narsor_protocol::api::{HumanInputDeliveryDto, InputContinuationView};
 use narsor_protocol::panel::{
-    deliver, PanelComposer, PanelDefinition, PanelEntry, PanelField, PanelFieldKind,
+    deliver, PanelComposer, PanelDefinition, PanelEntry, PanelField, PanelFieldKind, PanelPlan,
 };
 
 /// How a line of a context is drawn, and one line of it.
@@ -87,6 +87,23 @@ pub struct InputPanel {
     definition: PanelDefinition,
     pub(in crate::tui::task_app::panel) context: Vec<ContextLine>,
     pub(in crate::tui::task_app::panel) items: Vec<ChooserItem>,
+    /// The agent's menu, when its question offers one: then each option is
+    /// an entry of its own.
+    menu: Option<OptionMenu>,
+}
+
+/// The field of an agent's question that holds the option chosen.
+const OPTION_FIELD: &str = "option";
+
+/// The field of an agent's question that holds the note sent with an option.
+const NOTE_FIELD: &str = "comment";
+
+/// An agent's question with a menu: the entry of the definition that answers
+/// it and the options, in the order the agent gave them.
+#[derive(Debug, Clone)]
+struct OptionMenu {
+    entry: usize,
+    options: Vec<String>,
 }
 
 impl InputPanel {
@@ -97,17 +114,28 @@ impl InputPanel {
         definition: &PanelDefinition,
         resumed_state: &dyn Fn(&str) -> Option<String>,
     ) -> Self {
-        let items = definition
-            .entries
-            .iter()
-            .map(|entry| item_of(entry, resumed_state))
-            .collect();
+        let menu = option_menu(definition);
+        let items = match &menu {
+            Some(menu) => menu_items(definition, menu, resumed_state),
+            None => definition
+                .entries
+                .iter()
+                .map(|entry| item_of(entry, resumed_state))
+                .collect(),
+        };
         Self {
             kind: InputKind::of(definition.continuation),
             context: definition.context.clone(),
             items,
             definition: definition.clone(),
+            menu,
         }
+    }
+
+    /// Whether the agent's question offers a menu of options: one entry per
+    /// option, and one note that goes with the option chosen.
+    pub(crate) fn has_option_menu(&self) -> bool {
+        self.menu.is_some()
     }
 
     /// What kind of wait it is.
@@ -168,15 +196,30 @@ impl InputPanel {
         }
     }
 
-    /// The delivery that choosing `submission` sends.
+    /// The delivery that choosing `submission` sends. With a menu, the entry
+    /// chosen is an option: it is sent as the value of the option field of
+    /// the entry that answers the question, with the note.
     pub fn delivery(&self, submission: &Submission) -> Result<HumanInputDeliveryDto, String> {
-        deliver(&self.definition, submission.index, &submission.values)
+        let Some(menu) = &self.menu else {
+            return deliver(&self.definition, submission.index, &submission.values);
+        };
+        let option = menu
+            .options
+            .get(submission.index)
+            .ok_or_else(|| "Ta akcja nie istnieje.".to_string())?;
+        let mut values = vec![(OPTION_FIELD.to_string(), option.clone())];
+        values.extend(submission.values.iter().cloned());
+        deliver(&self.definition, menu.entry, &values)
     }
 
     /// What the notification says after `submission` was sent, without the
     /// task's name.
     pub fn summary(&self, submission: &Submission) -> String {
-        self.definition.entries.get(submission.index).map_or_else(
+        let index = self
+            .menu
+            .as_ref()
+            .map_or(submission.index, |menu| menu.entry);
+        self.definition.entries.get(index).map_or_else(
             || "odpowiedziano".to_string(),
             |entry| entry.summary.clone(),
         )
@@ -197,6 +240,74 @@ fn item_of(entry: &PanelEntry, resumed_state: &dyn Fn(&str) -> Option<String>) -
         item = item.with_field(field_of(field));
     }
     item
+}
+
+/// The menu of an agent's question: the entry that answers it, when that
+/// entry has an option field with at least one option.
+fn option_menu(definition: &PanelDefinition) -> Option<OptionMenu> {
+    if InputKind::of(definition.continuation) != InputKind::AgentQuestion {
+        return None;
+    }
+    definition
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.plan == PanelPlan::Answer)
+        .find_map(|(index, entry)| {
+            let options: Vec<String> = entry.fields.iter().find_map(|field| {
+                match (&field.kind, field.name == OPTION_FIELD) {
+                    (PanelFieldKind::Select { options }, true) => Some(
+                        options
+                            .iter()
+                            .filter(|option| !option.is_empty())
+                            .cloned()
+                            .collect(),
+                    ),
+                    _ => None,
+                }
+            })?;
+            (!options.is_empty()).then_some(OptionMenu {
+                entry: index,
+                options,
+            })
+        })
+}
+
+/// The entries of a menu: one per option, each with the optional note. The
+/// chooser keeps one note for all of them (it moves with the highlight).
+fn menu_items(
+    definition: &PanelDefinition,
+    menu: &OptionMenu,
+    resumed_state: &dyn Fn(&str) -> Option<String>,
+) -> Vec<ChooserItem> {
+    let entry = &definition.entries[menu.entry];
+    let answer = item_of(entry, resumed_state);
+    let note = entry
+        .fields
+        .iter()
+        .find(|field| field.name == NOTE_FIELD)
+        .map(|field| {
+            field_of(&PanelField {
+                required: false,
+                ..field.clone()
+            })
+            .labelled("note")
+        });
+    menu.options
+        .iter()
+        .map(|option| {
+            let mut item = ChooserItem::new(
+                option.clone(),
+                "Sends this option to the agent, with the note.",
+            );
+            item.resumes_agent = answer.resumes_agent.clone();
+            item.recommended = answer.recommended;
+            match &note {
+                Some(note) => item.with_field(note.clone()),
+                None => item,
+            }
+        })
+        .collect()
 }
 
 /// The field of the chooser for `field` of the definition.

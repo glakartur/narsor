@@ -2924,5 +2924,257 @@
    "requested_at": "2026-10-09T11:54:00Z",
    "state_id": "review_scope"
   }
+ },
+ {
+  "def": {
+   "context": [
+    {
+     "text": "Która wersja API?",
+     "tone": "plain"
+    }
+   ],
+   "continuation": "resume_agent",
+   "entries": [
+    {
+     "description": "Odpowiedź wznawia sesję agenta.",
+     "fields": [
+      {
+       "kind": {
+        "select": {
+         "options": [
+          "",
+          "v1",
+          "v2",
+          "v3"
+         ]
+        }
+       },
+       "name": "option",
+       "required": false
+      },
+      {
+       "kind": {
+        "text": {
+         "multiline": true
+        }
+       },
+       "name": "comment",
+       "required": false
+      },
+      {
+       "kind": {
+        "text": {
+         "multiline": true
+        }
+       },
+       "name": "answer",
+       "required": false
+      }
+     ],
+     "label": "Odpowiedz agentowi",
+     "plan": "answer",
+     "recommended": false,
+     "resumes": "review_scope",
+     "summary": "odpowiedziano agentowi"
+    }
+   ],
+   "episode": "ep-q"
+  },
+  "form": {
+   "action_execution_id": "act-7",
+   "continuation": "resume_agent",
+   "episode": "ep-q",
+   "execution_id": "exec-1",
+   "fields": [
+    {
+     "name": "option",
+     "options": [
+      "v1",
+      "v2",
+      "v3"
+     ],
+     "type": "select"
+    },
+    {
+     "name": "comment",
+     "type": "text"
+    },
+    {
+     "name": "answer",
+     "type": "text"
+    }
+   ],
+   "instruction": "Która wersja API?",
+   "requested_at": "2026-10-09T11:54:00Z",
+   "state_id": "review_scope"
+  }
+ },
+ {
+  "def": {
+   "context": [
+    {
+     "text": "pierwsza linia\ndruga linia\ntrzecia linia",
+     "tone": "plain"
+    }
+   ],
+   "continuation": "resume_agent",
+   "entries": [
+    {
+     "description": "Odpowiedź wznawia sesję agenta.",
+     "fields": [
+      {
+       "kind": {
+        "select": {
+         "options": [
+          "",
+          "v1",
+          "v2",
+          "v3"
+         ]
+        }
+       },
+       "name": "option",
+       "required": false
+      },
+      {
+       "kind": {
+        "text": {
+         "multiline": true
+        }
+       },
+       "name": "comment",
+       "required": false
+      },
+      {
+       "kind": {
+        "text": {
+         "multiline": true
+        }
+       },
+       "name": "answer",
+       "required": false
+      }
+     ],
+     "label": "Odpowiedz agentowi",
+     "plan": "answer",
+     "recommended": false,
+     "resumes": "review_scope",
+     "summary": "odpowiedziano agentowi"
+    }
+   ],
+   "episode": "ep-q"
+  },
+  "form": {
+   "action_execution_id": "act-7",
+   "continuation": "resume_agent",
+   "episode": "ep-q",
+   "execution_id": "exec-1",
+   "fields": [
+    {
+     "name": "option",
+     "options": [
+      "v1",
+      "v2",
+      "v3"
+     ],
+     "type": "select"
+    },
+    {
+     "name": "comment",
+     "type": "text"
+    },
+    {
+     "name": "answer",
+     "type": "text"
+    }
+   ],
+   "instruction": "pierwsza linia\ndruga linia\ntrzecia linia",
+   "requested_at": "2026-10-09T11:54:00Z",
+   "state_id": "review_scope"
+  }
+ },
+ {
+  "def": {
+   "context": [
+    {
+     "text": "linia 1 pytania\nlinia 2 pytania\nlinia 3 pytania\nlinia 4 pytania\nlinia 5 pytania\nlinia 6 pytania\nlinia 7 pytania\nlinia 8 pytania\nlinia 9 pytania\nlinia 10 pytania\nlinia 11 pytania\nlinia 12 pytania",
+     "tone": "plain"
+    }
+   ],
+   "continuation": "resume_agent",
+   "entries": [
+    {
+     "description": "Odpowiedź wznawia sesję agenta.",
+     "fields": [
+      {
+       "kind": {
+        "select": {
+         "options": [
+          "",
+          "v1",
+          "v2",
+          "v3"
+         ]
+        }
+       },
+       "name": "option",
+       "required": false
+      },
+      {
+       "kind": {
+        "text": {
+         "multiline": true
+        }
+       },
+       "name": "comment",
+       "required": false
+      },
+      {
+       "kind": {
+        "text": {
+         "multiline": true
+        }
+       },
+       "name": "answer",
+       "required": false
+      }
+     ],
+     "label": "Odpowiedz agentowi",
+     "plan": "answer",
+     "recommended": false,
+     "resumes": "review_scope",
+     "summary": "odpowiedziano agentowi"
+    }
+   ],
+   "episode": "ep-q"
+  },
+  "form": {
+   "action_execution_id": "act-7",
+   "continuation": "resume_agent",
+   "episode": "ep-q",
+   "execution_id": "exec-1",
+   "fields": [
+    {
+     "name": "option",
+     "options": [
+      "v1",
+      "v2",
+      "v3"
+     ],
+     "type": "select"
+    },
+    {
+     "name": "comment",
+     "type": "text"
+    },
+    {
+     "name": "answer",
+     "type": "text"
+    }
+   ],
+   "instruction": "linia 1 pytania\nlinia 2 pytania\nlinia 3 pytania\nlinia 4 pytania\nlinia 5 pytania\nlinia 6 pytania\nlinia 7 pytania\nlinia 8 pytania\nlinia 9 pytania\nlinia 10 pytania\nlinia 11 pytania\nlinia 12 pytania",
+   "requested_at": "2026-10-09T11:54:00Z",
+   "state_id": "review_scope"
+  }
  }
 ]

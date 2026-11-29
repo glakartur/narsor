@@ -119,6 +119,11 @@ impl Model {
         matches!(self, Self::Input(panel) if panel.composer_spec().is_some())
     }
 
+    /// Whether it is an agent's question with a menu of options.
+    fn has_option_menu(&self) -> bool {
+        matches!(self, Self::Input(panel) if panel.has_option_menu())
+    }
+
     fn composer_item(&self) -> Option<ChooserItem> {
         let Self::Input(panel) = self else {
             return None;
@@ -173,10 +178,14 @@ impl Entry {
         forms: bool,
     ) -> Self {
         let model = Self::model(item, task, positions, conductor);
-        let chooser = Chooser::new(Self::items_of(&model, task, forms))
+        let mut chooser = Chooser::new(Self::items_of(&model, task, forms))
             .enter_fields_on_activate()
-            .confirming_submit()
-            .selecting(model.selected() + usize::from(!forms));
+            .confirming_submit();
+        if forms && model.has_option_menu() {
+            // One note for the whole menu: it goes with the option chosen.
+            chooser = chooser.sharing_fields();
+        }
+        let chooser = chooser.selecting(model.selected() + usize::from(!forms));
         let composer = model.composer_item().map(|item| {
             Chooser::new(vec![item])
                 .with_inputs_layout()
@@ -281,7 +290,11 @@ impl Entry {
             .map(|item| item.label.clone());
         let untouched = chooser.focus() == ChooserFocus::Actions
             && chooser.selected_item().map(|item| &item.label) == opening.as_ref();
-        let rebuilt = chooser.rebuilt(Self::items_of(&model, task, self.forms));
+        let mut rebuilt = chooser.rebuilt(Self::items_of(&model, task, self.forms));
+        if self.forms && model.has_option_menu() {
+            // The content may have arrived only now (the entry was missing).
+            rebuilt = rebuilt.sharing_fields();
+        }
         self.chooser = if untouched {
             rebuilt.selecting(model.selected() + self.offset())
         } else {
