@@ -476,11 +476,13 @@ fn render_empty(frame: &mut Frame, area: Rect, app: &TaskApp, styles: &Styles) {
 }
 
 /// The bottom bar: the `? help` hint on the left, except while a notification
-/// is up, which takes the place of every shortcut. On the right the
-/// notification while it is up, otherwise the usage limits, otherwise nothing.
-/// The right side takes the room it needs up to the whole row; the hint gets
-/// what is left but one column. Public so a test can draw
-/// it into an area that does not start at the corner of the screen.
+/// is up, which takes the place of every shortcut, `?` included, and shows on
+/// the left from the first column. On the right the mouse-off mark and the
+/// usage limits. Without a notification the right side takes the room it
+/// needs up to the whole row and the hint gets what is left but one column;
+/// with one, the notification is drawn whole first and the right side gets the
+/// room left but one column. Public so a test can draw it into an area that
+/// does not start at the corner of the screen.
 pub fn render_bar(
     frame: &mut Frame,
     area: Rect,
@@ -510,16 +512,17 @@ pub fn render_bar(
         return;
     }
     let room = usize::from(area.width);
-    let right = bar_right(app, styles, now, now_utc, room);
-    let right_width = right.width().min(room);
-    let hints_width = room.saturating_sub(right_width + 1);
-    // A notification takes the place of every shortcut, `?` included.
-    let hints = if app.notifier().span(styles, now).is_some() {
-        Line::default()
+    let (left, right) = if let Some(news) = bar_news(app, styles, now, room) {
+        let left_width = news.width().min(room);
+        let right = bar_right(app, styles, now_utc, room.saturating_sub(left_width + 1), true);
+        (news, right)
     } else {
-        keymap::hint_line(app.key_context(), styles, hints_width)
+        let right = bar_right(app, styles, now_utc, room, false);
+        let hints_width = room.saturating_sub(right.width().min(room) + 1);
+        (keymap::hint_line(app.key_context(), styles, hints_width), right)
     };
-    frame.render_widget(Paragraph::new(hints), area);
+    frame.render_widget(Paragraph::new(left), area);
+    let right_width = right.width().min(room);
     if right_width > 0 {
         let width = u16::try_from(right_width).unwrap_or(area.width);
         frame.render_widget(
@@ -533,45 +536,52 @@ pub fn render_bar(
 /// its right: the operator switched it off and `M` gives it back.
 const MOUSE_OFF_MARK: &str = "mouse off [M] ";
 
-/// The right of the bar in at most `room` columns: the notification, cut
-/// with `…` when longer (a held one, which may end in a path, from the
-/// directory side), or else the usage limits; after the mouse-off mark when
-/// the mouse is off.
+/// The right of the bar in at most `room` columns: the mouse-off mark when the
+/// mouse is off, then the usage limits. Beside a notification (`beside_news`)
+/// the mark shows whole or not at all, and the limits are whole harnesses
+/// from the first or nothing; otherwise the limits are cut with `…`.
 fn bar_right(
     app: &TaskApp,
     styles: &Styles,
-    now: Instant,
     now_utc: DateTime<Utc>,
     room: usize,
+    beside_news: bool,
 ) -> Line<'static> {
-    if app.mouse_captured() {
-        return bar_news(app, styles, now, now_utc, room);
+    let mut spans = Vec::new();
+    let mut rest = room;
+    if !app.mouse_captured() {
+        let mark = Span::styled(MOUSE_OFF_MARK, styles.of(Role::Attention));
+        if !beside_news || mark.width() <= room {
+            rest = room.saturating_sub(mark.width());
+            spans.push(mark);
+        }
     }
-    let mark = Span::styled(MOUSE_OFF_MARK, styles.of(Role::Attention));
-    let rest = room.saturating_sub(mark.width());
-    let mut line = bar_news(app, styles, now, now_utc, rest);
-    line.spans.insert(0, mark);
-    line
+    if let Some(state) = app.harness_usage() {
+        spans.extend(if beside_news {
+            usage::whole_harness_spans(state, now_utc, styles, rest)
+        } else {
+            usage::bar_spans(state, now_utc, styles, rest)
+        });
+    }
+    Line::from(spans)
 }
 
+/// The notification for the left of the bar in at most `room` columns, cut
+/// with `…` when longer (a held one, which may end in a path, from the
+/// directory side); `None` while none is up.
 fn bar_news(
     app: &TaskApp,
     styles: &Styles,
     now: Instant,
-    now_utc: DateTime<Utc>,
     room: usize,
-) -> Line<'static> {
-    if let Some((note, held)) = app.notifier().span(styles, now) {
-        let text = if held {
-            fit_path(&note.content, room)
-        } else {
-            fit_cells(&note.content, room)
-        };
-        return Line::from(Span::styled(text, note.style));
-    }
-    app.harness_usage().map_or_else(Line::default, |state| {
-        Line::from(usage::bar_spans(state, now_utc, styles, room))
-    })
+) -> Option<Line<'static>> {
+    let (note, held) = app.notifier().span(styles, now)?;
+    let text = if held {
+        fit_path(&note.content, room)
+    } else {
+        fit_cells(&note.content, room)
+    };
+    Some(Line::from(Span::styled(text, note.style)))
 }
 
 /// `text`, which ends in a path, in at most `width` cells. When it is

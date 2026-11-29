@@ -1590,8 +1590,10 @@ mod task_app_render {
             "{}",
             screen(&buffer)
         );
-        // The notification takes the place of `? help` and gives it back when it ends.
+        // The notification takes the place of `? help`, on the left, and gives
+        // it back when it ends.
         let bar = rows(&buffer).last().cloned().unwrap();
+        assert!(bar.starts_with("! move: the task is not queued"), "{bar}");
         assert!(!bar.contains('?'), "{bar}");
         let later = draw(120, 30, |frame| {
             layout::render(
@@ -9153,7 +9155,7 @@ mod workflow_choice_render {
     }
 }
 
-/// The usage limits on the right of the bottom bar (U8, R10–R16, AE4–AE7).
+/// The usage limits on the right of the bottom bar and the notification on its left (U8, R10–R16, AE4–AE7).
 mod task_app_usage_render {
     use super::*;
 
@@ -9442,22 +9444,22 @@ mod task_app_usage_render {
         })));
     }
 
-    /// AE6: the notification takes the right while it is up; the limits
-    /// come back after it.
+    /// The notification takes the left while it is up; the limits stay on
+    /// the right the whole time, and the keys come back after it.
     #[test]
-    fn the_notification_goes_before_the_usage_limits() {
+    fn the_notification_takes_the_left_and_the_usage_limits_stay_on_the_right() {
         let mut app = app();
         app.set_harness_usage(state(vec![claude(UsageStatus::Allowed)]));
         notify(&mut app, "x");
         let now = Instant::now();
         let shown = bar_row(&render_at(&mut app, 160, &Styles::new(false), now));
         assert!(
-            shown
-                .trim_end()
-                .ends_with("strumień zdarzeń zakończony: API request rejected (bad): x"),
+            shown.starts_with("✗ strumień zdarzeń zakończony: API request rejected (bad): x"),
             "{shown:?}"
         );
-        assert!(!shown.contains("claude"), "{shown:?}");
+        assert!(shown.ends_with(AE4), "{shown:?}");
+        assert!(!shown.contains('?'), "{shown:?}");
+        assert_eq!(shown.matches("claude").count(), 1, "{shown:?}");
 
         let gone = bar_row(&render_at(
             &mut app,
@@ -9465,12 +9467,13 @@ mod task_app_usage_render {
             &Styles::new(false),
             now + LIFETIME,
         ));
+        assert!(gone.starts_with(" ? help"), "{gone:?}");
         assert!(gone.ends_with(AE4), "{gone:?}");
         assert!(!gone.contains("strumień"), "{gone:?}");
     }
 
     #[test]
-    fn a_long_notification_hides_the_keys_and_is_shown_whole() {
+    fn a_long_notification_fills_the_row_from_the_left_and_leaves_no_limits() {
         let styles = Styles::new(true);
         let mut app = app();
         app.set_harness_usage(state(vec![claude(UsageStatus::Allowed)]));
@@ -9480,12 +9483,48 @@ mod task_app_usage_render {
         notify(&mut app, &detail);
         let buffer = render(&mut app, width, &styles);
         let row = bar_row(&buffer);
-        assert!(row.ends_with(&format!("{prefix}{detail}")), "{row:?}");
+        assert!(row.starts_with(&format!("{prefix}{detail}")), "{row:?}");
+        assert!(!row.contains("claude"), "{row:?}");
+        assert!(!row.trim_end().ends_with('…'), "{row:?}");
         let y = buffer.area.height - 1;
         assert!(
             row_cells(&buffer, y, 0..width).all(|cell| !cell.modifier.contains(Modifier::REVERSED)),
             "no key cap: {row:?}"
         );
+    }
+
+    /// Next to a notification the mark is whole or absent, and the limits are
+    /// whole harnesses from the first or absent, in the room the notification
+    /// leaves.
+    #[test]
+    fn beside_a_notification_the_right_side_keeps_only_whole_parts() {
+        const CODEX: &str = "codex 5h 12% ↻3h0m";
+        let prefix = "✗ strumień zdarzeń zakończony: API request rejected (bad): ";
+        let width: u16 = 160;
+        let claude_len = AE4.chars().count();
+        let two = format!("{AE4} | {CODEX}");
+        // (mouse on, room the right side gets after the one blank column, expected end)
+        let cases: [(bool, usize, &str); 5] = [
+            (true, claude_len - 1, ""),
+            (true, claude_len + 3, AE4),
+            (true, two.chars().count(), two.as_str()),
+            (false, "mouse off [M] ".chars().count() + 3, "mouse off [M]"),
+            (false, "mouse off [M] ".chars().count() - 1, ""),
+        ];
+        for (mouse_on, room, expected) in cases {
+            let mut app = app();
+            app.set_harness_usage(state(vec![claude(UsageStatus::Allowed), short("codex")]));
+            if !mouse_on {
+                press(&mut app, KeyCode::Char('M'));
+            }
+            let detail = "y".repeat(usize::from(width) - prefix.chars().count() - 1 - room);
+            notify(&mut app, &detail);
+            let row = bar_row(&render(&mut app, width, &Styles::new(true)));
+            let left = format!("{prefix}{detail}");
+            assert!(row.starts_with(&left), "{room}: {row:?}");
+            let right = row[left.len()..].trim();
+            assert_eq!(right, expected, "{room}: {row:?}");
+        }
     }
 
     /// A notification longer than the bar, drawn into an area away from the
@@ -9504,6 +9543,7 @@ mod task_app_usage_render {
             let row = &rows(&buffer)[1];
             let inside: String = row.chars().skip(5).take(usize::from(width)).collect();
             assert!(inside.ends_with('…'), "{width}: {row:?}");
+            assert!(width < 3 || inside.starts_with("✗ "), "{width}: {row:?}");
             assert!(row.chars().take(5).all(|c| c == ' '), "{width}: {row:?}");
             assert!(
                 row.chars().skip(5 + usize::from(width)).all(|c| c == ' '),

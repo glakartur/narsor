@@ -1003,3 +1003,20 @@ mod choosers {
         assert_eq!(app.new_task_form().unwrap().chooser().selected(), 1);
     }
 }
+
+mod notification_bar {
+    use super::*;
+
+    use narsor::api::ClientError;
+
+    #[test]
+    fn a_notification_shows_on_the_left_where_the_question_panel_takes_the_keys() {
+        let mut app = asking_app();
+        app.on_stream(Some(Err(ClientError::Request {
+            code: "bad".into(),
+            message: "x".into(),
+        })));
+        let bar = bar(&draw(&mut app, 120, 30));
+        assert!(bar.starts_with("✗ strumień zdarzeń zakończony"), "{bar:?}");
+    }
+}
