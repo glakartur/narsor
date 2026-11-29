@@ -9,11 +9,14 @@ line is a loop back to an earlier step.
 flowchart TD
     prepare_branch[/prepare_branch<br/>script: working branch/]
     brainstorm(brainstorm<br/>ce-brainstorm<br/>opens the Draft PR)
+    requirements_threads[/requirements_threads<br/>script: check the threads/]
     requirements_questions{requirements_questions<br/>answer on the PR}
     plan(plan<br/>ce-plan<br/>updates the PR)
+    plan_threads[/plan_threads<br/>script: check the threads/]
     plan_questions{plan_questions<br/>answer on the PR}
     profile{{profile<br/>model and effort<br/>of the later steps}}
     work(work<br/>ce-work)
+    work_threads[/work_threads<br/>script: check the threads/]
     sync_base[/sync_base<br/>script: merge the base branch/]
     code_review(code_review<br/>ce-code-review<br/>updates the PR)
     ci_check[/ci_check<br/>script: wait for CI/]
@@ -25,14 +28,20 @@ flowchart TD
     cancelled([cancelled])
 
     prepare_branch --> brainstorm
-    brainstorm -- questions_asked --> requirements_questions
+    brainstorm --> requirements_threads
+    requirements_threads -. unhandled .-> brainstorm
+    requirements_threads -- waiting --> requirements_questions
     requirements_questions -. answered .-> brainstorm
-    brainstorm -- ready --> plan
-    plan -- questions_asked --> plan_questions
+    requirements_threads -- clear --> plan
+    plan --> plan_threads
+    plan_threads -. unhandled .-> plan
+    plan_threads -- waiting --> plan_questions
     plan_questions -. answered .-> plan
-    plan -- ready --> profile
+    plan_threads -- clear --> profile
     profile --> work
-    work --> sync_base
+    work --> work_threads
+    work_threads -. unhandled .-> work
+    work_threads -- waiting, clear --> sync_base
     sync_base -- synced --> code_review
     sync_base -. conflict .-> work
     code_review -. findings .-> work
@@ -76,9 +85,10 @@ settle:
   that only the person can make: the goal or the scope of the change, a
   public contract, an API or a data format, security or access, a cost, or a
   conflict between notes of the person. They decide every other point with
-  the option they recommend and record it in an `[A<n>]` thread. Such a
-  thread needs no answer and does not open a gate. The person can answer it
-  at any time, for example at `review_code`, and the next step handles it.
+  the option they recommend and record it in an `[A<n>]` thread, which they
+  resolve at once. Such a thread needs no answer and does not open a gate.
+  The person can reopen it and answer at any time, for example at
+  `review_code`, and the next step handles it.
 - The person reviews only code that passed CI (or a pull request without CI).
 
 ## When the person is asked
@@ -116,13 +126,31 @@ Each automation handles only a URL of its own host. Without the queue in the
 catalogue, the person chooses at the gate as before; `approve` and `abandon`
 are always the person's choices.
 
-Every question and every answer is in an open thread of the pull request. An
-agent question starts with `✨ [NARSOR] [Q<n>]`, an assumption of the agent with
-`✨ [NARSOR] [A<n>]`. The agent resolves a thread only after the person
-answered it, and it leaves the threads of the person's own questions open.
+Every question and every answer is in a thread of the pull request, never in
+a top-level comment. An agent question starts with `✨ [NARSOR] [Q<n>]`, an
+assumption of the agent with `✨ [NARSOR] [A<n>]`. The agent resolves each
+thread that the document or the code now holds, whoever opened it: it replies
+what changed or where the answer is, then resolves the thread. It resolves a
+`[Q<n>]` thread only when an answer of the person or a fact settles it, never
+by a choice of its own. A thread that still needs the person stays open, and
+the agent's comment is the last one in it: it says why the thread is open.
+The agent reads open threads only, so to answer a resolved thread the person
+replies in it and reopens it. When the person writes a top-level comment, the
+agent moves it into a new thread.
 
 ## The loops
 
+- `requirements_threads` → `brainstorm`, `plan_threads` → `plan` and
+  `work_threads` → `work` (`unhandled`): after each of these agent steps a
+  script reads the pull request (`gh` on GitHub, `glab` on GitLab). An open
+  thread whose last comment does not start with `✨ [NARSOR]`, or a top-level
+  comment that does, goes back to the agent with a list of links. The agent
+  and the person can post from one account, so the check uses the mark, not
+  the author. On GitHub it skips threads whose last comment is from a person
+  without write access, because the agent ignores those. Otherwise
+  `waiting` (some thread is open) opens the gate of the person after
+  `brainstorm` and `plan`, and `clear` goes on. After `work` both go to
+  `sync_base`. `brainstorm` and `plan` have `max_entries: 10` as a guard.
 - `requirements_questions` → `brainstorm` and `plan_questions` → `plan`: the
   agent reads the answers in the threads and revises its document.
 - `sync_base` → `work` (`conflict`): before each code review, `sync_base`
