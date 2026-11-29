@@ -2837,22 +2837,57 @@ mod task_app_list {
                 .is_some_and(|view| view.progress().follows())
         }
 
+        fn conversation_follows(app: &TaskApp, id: &str) -> bool {
+            app.detail()
+                .view(id)
+                .is_some_and(|view| view.conversation().follows())
+        }
+
+        /// Opens the running task `b` and turns both follows off, then goes
+        /// back to the list with the details on `tab`.
+        fn with_follows_off(app: &mut TaskApp, tab: DetailTab) {
+            press(app, KeyCode::Enter);
+            app.detail_mut().set_tab(DetailTab::Conversation);
+            ch(app, 'f');
+            app.detail_mut().set_tab(DetailTab::Progress);
+            ch(app, 'f');
+            press(app, KeyCode::Esc);
+            app.detail_mut().set_tab(tab);
+            assert_eq!(app.focus(), Focus::List);
+            assert!(!follows(app, "b") && !conversation_follows(app, "b"));
+        }
+
         #[test]
-        fn f_opens_a_running_task_on_progress_with_the_follow_on_even_after_it_was_turned_off() {
+        fn f_on_the_list_turns_on_both_follows_and_stays_on_the_list_and_the_tab() {
+            for tab in [
+                DetailTab::Conversation,
+                DetailTab::Info,
+                DetailTab::Progress,
+            ] {
+                let mut app = app();
+                app.load(listing(vec![queued("a", 1), running("b")], "c"));
+                ch(&mut app, 'j');
+                with_follows_off(&mut app, tab);
+                assert_eq!(ch(&mut app, 'f'), Request::None);
+                assert_eq!(app.focus(), Focus::List, "{tab:?}");
+                assert_eq!(app.detail().tab(), tab);
+                assert!(follows(&app, "b") && conversation_follows(&app, "b"));
+                let note = app.notifier().latest().expect("a notification");
+                assert_eq!(note.severity, Severity::Success);
+                // The list's `f` sets, never toggles.
+                ch(&mut app, 'f');
+                assert!(follows(&app, "b") && conversation_follows(&app, "b"));
+            }
+        }
+
+        #[test]
+        fn f_on_a_task_never_opened_turns_on_both_follows() {
             let mut app = app();
             app.load(listing(vec![queued("a", 1), running("b")], "c"));
             ch(&mut app, 'j');
-            app.detail_mut().set_tab(DetailTab::Info);
-            assert_eq!(ch(&mut app, 'f'), Request::None);
-            assert_eq!(app.focus(), Focus::Details);
-            assert_eq!(app.detail().tab(), DetailTab::Progress);
-            assert!(follows(&app, "b"));
-            // On the timeline `f` toggles; the list's `f` sets, never toggles.
             ch(&mut app, 'f');
-            assert!(!follows(&app, "b"));
-            press(&mut app, KeyCode::Esc);
-            ch(&mut app, 'f');
-            assert!(follows(&app, "b"));
+            assert!(follows(&app, "b") && conversation_follows(&app, "b"));
+            assert_eq!(app.focus(), Focus::List);
         }
 
         #[test]

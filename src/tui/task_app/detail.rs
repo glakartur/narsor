@@ -193,9 +193,15 @@ impl TaskDetail {
         }
     }
 
-    /// Turns the follow of *Przebieg* on, at the running step.
-    pub(super) fn follow_running_step(&mut self) {
+    /// Turns on the follow of *Przebieg* (the running step) and of *Rozmowa*
+    /// (the newest step at its newest entry). A follow already on stays on.
+    pub(super) fn follow_running(&mut self) {
         self.progress.follow_running();
+        let rebuild = self.conversation.follow_on();
+        // An unbuilt conversation is built later, and its first build follows.
+        if rebuild && self.conversation.is_built() {
+            rebuild_conversation(self);
+        }
     }
 
     /// Makes everything due for a new read, keeping what is shown.
@@ -864,8 +870,8 @@ impl TaskApp {
         }
     }
 
-    /// Whether the activity row of the tab shown moves: on *Rozmowa* the
-    /// selected step runs, on *Dyrygent* an invocation of the conductor runs.
+    /// Whether the activity row of the tab shown moves: on *Rozmowa* and
+    /// *Przebieg* the selected step runs, on *Dyrygent* an invocation of the conductor runs.
     pub fn activity_moves(&self) -> bool {
         if !matches!(self.view, super::View::Tasks) {
             return false;
@@ -875,6 +881,7 @@ impl TaskApp {
         };
         match self.detail.tab {
             DetailTab::Conversation => view.conversation.agent_works(),
+            DetailTab::Progress => view.progress.agent_works(),
             DetailTab::Conductor => view.conductor.works(),
             _ => false,
         }
@@ -1536,21 +1543,11 @@ pub(super) fn render_view(
             end.saturating_sub(start),
             styles.of(segment_role).add_modifier(Modifier::BOLD),
         );
-        let label = (view.tab == DetailTab::Progress
-            && !closed_run
-            && !view.detail.progress.positions().is_empty())
-        .then(|| {
-            if view.detail.progress.follows() {
-                ("↧ podąża [f]", styles.of(greyed(Role::Live, stale)))
-            } else {
-                ("· ręcznie [f]", styles.of(Role::Done))
-            }
-        });
         draw_rule(
             frame.buffer_mut(),
             area,
             parts.tabs.y + 1,
-            &rule_line(area.width, rule_style, Some(segment), label),
+            &rule_line(area.width, rule_style, Some(segment), None),
             rule_style,
         );
     }
@@ -1603,7 +1600,10 @@ pub(super) fn render_view(
                 view.task.gate_automation.as_ref(),
                 stale,
                 content_keys,
-                glyph,
+                Glyphs {
+                    moving: glyph,
+                    still,
+                },
                 axis_rows,
                 closed_run,
             )

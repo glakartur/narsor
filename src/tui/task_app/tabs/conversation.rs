@@ -46,7 +46,7 @@ use super::super::super::scroll::one_line;
 use super::super::super::selection::{bar_prefix, PREFIX_WIDTH};
 use super::super::detail::{cells, position_icon, rule_line, step_name};
 use super::super::layout::first_row;
-use super::activity::{activity_line, Glyphs};
+use super::activity::{activity_line, reserve_activity_row, Glyphs};
 use super::READER_RETRY;
 use crate::tui::conversation::transcript_entries;
 use crate::tui::keymap::{key_of, Action, Context, Stack};
@@ -580,6 +580,14 @@ impl Conversation {
     /// Whether it follows: the newest step, at its newest entry.
     pub fn follows(&self) -> bool {
         self.follow
+    }
+
+    /// Turns the follow on. Returns whether the conversation must be put
+    /// together again: it must when the follow was off.
+    pub fn follow_on(&mut self) -> bool {
+        let was_off = !self.follow;
+        self.follow = true;
+        was_off
     }
 
     /// `f`: follow the newest step at its newest entry, or stop following
@@ -1559,7 +1567,8 @@ fn activity_row(
 }
 
 /// Draws the tab: the notes, the conversation of the selected step and,
-/// in the last row, the activity row with the follow state. `focused` says
+/// in the last row, the activity row with the follow state, one blank row
+/// under the conversation. `focused` says
 /// the keys are in it.
 pub fn render(
     frame: &mut Frame,
@@ -1570,16 +1579,11 @@ pub fn render(
     focused: bool,
     glyphs: Glyphs,
 ) {
-    let area = if area.height >= 2 {
-        let row = Rect::new(area.x, area.bottom() - 1, area.width, 1);
-        frame.render_widget(
-            Paragraph::new(activity_row(conversation, glyphs, styles, stale)),
-            row,
-        );
-        Rect::new(area.x, area.y, area.width, area.height - 1)
-    } else {
-        area
-    };
+    let (area, row) = reserve_activity_row(area);
+    frame.render_widget(
+        Paragraph::new(activity_row(conversation, glyphs, styles, stale)),
+        row,
+    );
     let glyph = glyphs.moving;
     let failure = conversation
         .failure

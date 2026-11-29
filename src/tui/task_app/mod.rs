@@ -1091,8 +1091,9 @@ impl TaskApp {
         Request::None
     }
 
-    /// `f` on the list: the running task opens on *Przebieg* with the follow
-    /// on. A task with no running step opens nothing and says so.
+    /// `f` on the list: the follow of *Przebieg* and *Rozmowa* of the running
+    /// task turns on. The focus and the tab stay. A task with no running step
+    /// changes nothing and says so.
     fn follow_selected(&mut self) {
         let Some(task) = self.list.selected() else {
             return;
@@ -1102,9 +1103,11 @@ impl TaskApp {
             return;
         }
         let id = task.task_id.to_string();
-        self.open_selected();
-        self.detail.tab = DetailTab::Progress;
-        self.detail.view_mut(&id).follow_running_step();
+        self.detail.view_mut(&id).follow_running();
+        self.notify(
+            Severity::Success,
+            "follow: on — Przebieg and Rozmowa follow the running step",
+        );
     }
 
     /// `M`: the mouse on or off. Off, a plain drag selects text again.

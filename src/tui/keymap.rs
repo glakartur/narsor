@@ -269,7 +269,8 @@ pub enum Action {
     /// Follow the step that is running; in a reader, to the end and after
     /// what comes.
     Follow,
-    /// From the task list: open the running task on *Przebieg* with follow on.
+    /// From the task list: turn on the follow of *Przebieg* and *Rozmowa* of the
+    /// running task, and stay on the list.
     FollowTask,
     /// Switch the axis of *Przebieg* between one row per step and full rows.
     ToggleAxisRows,
@@ -653,7 +654,7 @@ pub static BINDINGS: &[Binding] = &[
         Key::char('f'),
         Action::FollowTask,
         "",
-        "follow progress: open the running task on Przebieg with follow on",
+        "follow: turn on the follow of the running task and stay on the list",
     ),
     bind(
         Context::List,
