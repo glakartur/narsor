@@ -260,14 +260,19 @@ impl Entry {
         rows
     }
 
+    /// The width the question was last drawn in; unbounded before the first
+    /// draw.
+    fn question_width(&self) -> usize {
+        match self.question.width {
+            0 => usize::MAX,
+            width => width,
+        }
+    }
+
     /// Whether the question is longer than its preview, so the walk stops on
     /// it; at the width it was last drawn in.
     fn question_is_long(&self) -> bool {
-        let width = match self.question.width {
-            0 => usize::MAX,
-            width => width,
-        };
-        context_rows(&self.model.context(), width).len() > SPEECH_PREVIEW_LINES
+        context_rows(&self.model.context(), self.question_width()).len() > SPEECH_PREVIEW_LINES
     }
 
     /// A key of an agent's question with a menu, before the chooser has it:
@@ -292,9 +297,11 @@ impl Entry {
                 _ => None,
             };
         }
-        let rows = self.question_rows(self.question.width.max(1)).len();
+        let rows = self.question_rows(self.question_width()).len();
         Some(match action {
-            Some(Action::Down) if self.question.offset + self.question.room < rows => {
+            Some(Action::Down)
+                if self.question.room > 0 && self.question.offset + self.question.room < rows =>
+            {
                 self.question.offset += 1;
                 PanelEffect::None
             }
