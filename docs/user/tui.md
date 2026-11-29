@@ -53,7 +53,7 @@ repositories use the same frames.
 
 **The list** is the queue: tasks stand in the order of the scheduler (`rank`),
 are never grouped or sorted by state, and change place only by an explicit
-action (`+` / `-` / `m`, the TUI's `narsor-cli task move`). A resume,
+action (`+` / `-`, or *move* in the task context menu; the TUI's `narsor-cli task move`). A resume,
 an answer or a comment does not move a task. A row takes three
 lines and has one icon column that says the state of the task:
 
@@ -327,7 +327,7 @@ itself. It goes on by a comment (agent), *Uruchom od nowa* (script step) or
 
 | Key | Action | The CLI it stands for |
 |---|---|---|
-| `+` / `-` / `m` | move in the queue: `+` one place up, `-` one place down, `m` a place preview (`Enter` confirms); only a queued task moves, otherwise the bar says why; `Ctrl+↑` / `Ctrl+↓` still work and are not listed in help; not an entry of the panel | `narsor-cli task move` |
+| `+` / `-` (and `m` in the task details and the task context menu) | move in the queue: `+` one place up, `-` one place down, `m` a place preview (`Enter` confirms); only a queued task moves, otherwise the bar says why; `Ctrl+↑` / `Ctrl+↓` still work and are not listed in help; not an entry of the panel | `narsor-cli task move` |
 | the panel: *Pauza* | pause: the work ends its step | `narsor-cli task pause` |
 | the panel: *Stop* (`! nieodwracalne`) | stop: the work is cut at once | — |
 | the panel: *Zwolnij slot* | a task that waits for you: stop it now, not after the wait time | `narsor-cli task pause` |
@@ -335,8 +335,8 @@ itself. It goes on by a comment (agent), *Uruchom od nowa* (script step) or
 | the panel: *Wybierz krok* | go on from any step of the workflow, a finished workflow too; for an agent step you may add a comment | — |
 | the panel: *Uruchom od nowa* | start again the script step of a stopped task, an interrupted task or a failed provisioning | `narsor-cli task start` |
 | the panel: *Archiwizuj* (`! nieodwracalne`) | archive; only when the run reached a terminal state of its workflow (move a stuck task there with *Przejście ręczne* first) | `narsor-cli task archive` |
-| `o` | open a pull request link of a workspace in the browser | — |
-| `c` | write to the agent, in one step; it is the conversation's, not the panel's: the server picks what it does by the way the task is stopped — a question: a message in the same session; an approval or a permission: a refusal with your note, never an approval; a stop: the note goes to the agent and the task resumes. A text that was not sent stays as a draft of the task | — |
+| `o` (task details, task context menu) | open a pull request link of a workspace in the browser; the list has no `o` | — |
+| the answer panel: *Napisz do agenta* | write to the agent, in one step; the list has no `c`: the server picks what it does by the way the task is stopped — a question: a message in the same session; an approval or a permission: a refusal with your note, never an approval; a stop: the note goes to the agent and the task resumes. A text that was not sent stays as a draft of the task | — |
 | `c` (*Dyrygent*) | write to the conductor | `narsor-cli task conductor chat` |
 | `Ctrl+R` (*Stan*) | read the execution state again | `narsor-cli task state` |
 | the panel | confirm / reject a proposal, restart a failed step with a note | `narsor-cli task conductor confirm` / `reject`, `narsor-cli task restart-step` |
@@ -376,8 +376,9 @@ is reported next to the field. The last entry takes the path of a definition
 you are writing — validated first, every violation listed, as
 `narsor-cli validate` does — which only a local server accepts. A new task is a
 row at the end of the list (`↻ wysyłanie…`) until the server lists it; one
-whose answer was lost is sent again with the same id, and `r` sends one that
-did not arrive.
+whose answer was lost is sent again with the same id, and `r` in the task details
+sends one that did not arrive (on every tab except *Rozmowa*, where `r` shows the
+raw source of an entry).
 
 **Connection.** The interface opens even when the server cannot be reached
 (`łączę z … ◌`) and goes on trying. The header shows the state of the stream
@@ -403,7 +404,7 @@ letter is the key with `Shift`.
 | Where | Keys |
 |---|---|
 | Everywhere | `?` help, `q` quit (press `q` again to confirm, `Esc` to stay), `D` dump logs: write the problem log to a file (not while you type in a field), `M` mouse on / off (not while you type in a field) |
-| List | `j` / `k` (`↓` / `↑`), `g` / `G`, `/` filter, `f` follow progress, `Space` next waiting, `Enter` open task, `Ctrl+.` (or `.`) task context menu, `N` new task, `z` finished tasks, `H` history, `R` repositories, `A` automations, `Tab` details, `+` / `-` / `m` move in the queue, `o` `c` `r`, `C` default harness, `L` task limit (the old `n`, `O`, `h`, `P`, `Ctrl+↑` and `Ctrl+↓` still work and are not listed in help) |
+| List | `j` / `k`, `/` filter, `f` follow progress, `Space` next waiting, `Enter` open task, `Ctrl+.` (or `.`) task context menu, `N` new task, `z` finished tasks, `H` history, `R` repositories, `A` automations, `+` / `-` move in the queue, `C` default harness, `L` task limit, `M` mouse, `D`, `q` quit, `?` help (`↑` / `↓` / `Home` / `End`, and the old `n`, `O`, `h`, `P`, `Ctrl+↑` and `Ctrl+↓` also work and are not listed in help; the list has no `o`, `c`, `r`, `m`, `g`, `G` or `Tab`) |
 | Details | `[` / `]` tabs, `Tab` content ↔ panel, `Ctrl+.` (or `.`) action panel, `C` default harness, `L` task limit (the history's details: `[` / `]`, `Tab`, `C`); then by where the keys are: |
 | — *Przebieg*, the steps | `Esc` list, `j` / `k` (`↓` / `↑`) `g` / `G` pick a step, `Enter` / `→` the step's conversation, `f` follow the current step, `v` one row or full rows per step |
 | — *Przebieg* in the history | `Esc` list, `j` / `k` (`↓` / `↑`) `g` / `G` pick a step, `v` one row or full rows per step (the steps of an archived run cannot be opened or followed) |
@@ -442,7 +443,7 @@ moves or drags).
   the focus, or nothing.
 - **Windows.** While a window (the action panel, a list, a confirmation) or a
   form that has the keys is open, only what is inside it reacts. While you type
-  the list filter, move a task (`m`), or have the help or the quit
+  the list filter, move a task, or have the help or the quit
   confirmation open, the mouse does nothing. On the "terminal too small"
   screen the mouse does nothing.
 - **Selecting text.** While the TUI has the mouse, most terminals still

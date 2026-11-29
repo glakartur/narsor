@@ -575,9 +575,9 @@ mod foundations {
         use super::*;
 
         /// The keys origin §3 gives the list context, plus the global ones.
-        const LIST_KEYS: [&str; 21] = [
-            "?", "q", "j", "k", "g", "G", "Space", "Enter", ".", "N", "z", "H", "R", "A", "/", "f",
-            "+", "-", "D", "C", "L",
+        const LIST_KEYS: [&str; 19] = [
+            "?", "q", "j", "k", "Space", "Enter", ".", "N", "z", "H", "R", "A", "/", "f", "+", "-",
+            "D", "C", "L",
         ];
 
         fn help_keys(context: Context) -> Vec<String> {
@@ -661,6 +661,58 @@ mod foundations {
             assert!(help_entries(Context::List)
                 .iter()
                 .all(|entry| !entry.description.is_empty()));
+        }
+
+        #[test]
+        fn the_list_drops_the_keys_the_operator_removed_and_keeps_the_arrows_out_of_help() {
+            for removed in [
+                press(KeyCode::Char('o')),
+                press(KeyCode::Char('c')),
+                press(KeyCode::Char('r')),
+                press(KeyCode::Char('m')),
+                press(KeyCode::Char('g')),
+                press(KeyCode::Char('G')),
+                KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT),
+                press(KeyCode::Tab),
+                press(KeyCode::BackTab),
+                KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+            ] {
+                assert_eq!(lookup(Context::List, &removed), None, "{removed:?}");
+            }
+            for (event, action) in [
+                (press(KeyCode::Home), Action::Top),
+                (press(KeyCode::End), Action::Bottom),
+                (press(KeyCode::Up), Action::Up),
+                (press(KeyCode::Down), Action::Down),
+            ] {
+                assert_eq!(lookup(Context::List, &event), Some(action), "{event:?}");
+            }
+            let keys = help_keys(Context::List);
+            for hidden in [
+                "o",
+                "c",
+                "r",
+                "m",
+                "g",
+                "G",
+                "Tab",
+                "Shift+Tab",
+                "↑",
+                "↓",
+                "Home",
+                "End",
+            ] {
+                assert!(!keys.contains(&hidden.to_string()), "{hidden}: {keys:?}");
+            }
+            assert!(keys.contains(&"j".to_string()) && keys.contains(&"k".to_string()));
+            // Where the keys stay, they still act.
+            for (context, key, action) in [
+                (Context::Details, 'o', Action::OpenLink),
+                (Context::Details, 'r', Action::RetrySend),
+                (Context::Menu, 'm', Action::MoveMode),
+            ] {
+                assert_eq!(lookup(context, &press(KeyCode::Char(key))), Some(action));
+            }
         }
 
         #[test]
@@ -978,8 +1030,8 @@ mod foundations {
             );
             assert_eq!(keymap::digit_of(&press(KeyCode::Char('3'))), Some(3));
             assert_eq!(keymap::digit_of(&press(KeyCode::Char('0'))), None);
-            let shifted_g = KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT);
-            assert_eq!(lookup(Context::List, &shifted_g), Some(Action::Bottom));
+            let shifted_n = KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT);
+            assert_eq!(lookup(Context::List, &shifted_n), Some(Action::NewTask));
         }
 
         #[test]
@@ -1011,6 +1063,8 @@ mod foundations {
                     "Ctrl+Down in {}",
                     context.name()
                 );
+            }
+            for context in [Context::Details, Context::Menu] {
                 assert_eq!(
                     lookup(context, &press(KeyCode::Char('m'))),
                     Some(Action::MoveMode),
@@ -2669,10 +2723,33 @@ mod task_app_list {
         }
 
         #[test]
+        fn home_and_end_go_to_the_ends_and_the_removed_keys_leave_the_list_alone() {
+            let mut app = app();
+            app.load(listing(
+                vec![queued("a", 1), queued("b", 2), queued("c", 3)],
+                "c0",
+            ));
+            ch(&mut app, 'j');
+            for removed in [KeyCode::Char('g'), KeyCode::Char('G'), KeyCode::Tab] {
+                assert_eq!(press(&mut app, removed), Request::None);
+                assert_eq!(app.list().selected_id(), Some("b"), "{removed:?}");
+                assert_eq!(app.focus(), narsor::tui::task_app::Focus::List);
+            }
+            press(&mut app, KeyCode::End);
+            assert_eq!(app.list().selected_id(), Some("c"));
+            press(&mut app, KeyCode::Home);
+            assert_eq!(app.list().selected_id(), Some("a"));
+            press(&mut app, KeyCode::Down);
+            assert_eq!(app.list().selected_id(), Some("b"));
+            press(&mut app, KeyCode::Up);
+            assert_eq!(app.list().selected_id(), Some("a"));
+        }
+
+        #[test]
         fn archiving_the_last_row_selects_the_one_above() {
             let mut app = app();
             app.load(listing(vec![queued("a", 1), queued("b", 2)], "c0"));
-            ch(&mut app, 'G');
+            press(&mut app, KeyCode::End);
             app.load(listing(vec![queued("a", 1)], "c1"));
             assert_eq!(app.list().selected_id(), Some("a"));
             assert!(note(&app).contains("zaznaczono a"), "{}", note(&app));
@@ -2802,6 +2879,12 @@ mod task_app_list {
             ))
         }
 
+        /// Move mode is reached through the task context menu (`.`, then `m`).
+        fn begin_move(app: &mut TaskApp) {
+            ch(app, '.');
+            ch(app, 'm');
+        }
+
         fn expect_move(request: Request) -> narsor::tui::task_app::list::MoveRequest {
             match request {
                 Request::Move(request) => request,
@@ -2853,7 +2936,7 @@ mod task_app_list {
             app.load(listing(vec![queued("a", 1), queued("b", 2)], "c"));
             assert_eq!(ch(&mut app, '+'), Request::None);
             assert!(note(&app).contains("first"), "{}", note(&app));
-            ch(&mut app, 'G');
+            press(&mut app, KeyCode::End);
             assert_eq!(ch(&mut app, '-'), Request::None);
             assert!(note(&app).contains("last"), "{}", note(&app));
         }
@@ -2888,7 +2971,7 @@ mod task_app_list {
                 ],
                 "c",
             ));
-            ch(&mut app, 'm');
+            begin_move(&mut app);
             ch(&mut app, 'j');
             ch(&mut app, 'j');
             assert_eq!(
@@ -2920,8 +3003,8 @@ mod task_app_list {
                 vec![queued("a", 1), queued("b", 2), queued("c", 3)],
                 "c",
             ));
-            ch(&mut app, 'G');
-            ch(&mut app, 'm');
+            press(&mut app, KeyCode::End);
+            begin_move(&mut app);
             ch(&mut app, 'k');
             ch(&mut app, 'k');
             assert_eq!(titles(&app), ["c", "a", "b"]);
@@ -2933,13 +3016,13 @@ mod task_app_list {
         fn esc_and_an_unchanged_place_send_nothing() {
             let mut app = app();
             app.load(listing(vec![queued("a", 1), queued("b", 2)], "c"));
-            ch(&mut app, 'm');
+            begin_move(&mut app);
             ch(&mut app, 'j');
             press(&mut app, KeyCode::Esc);
             assert!(app.list().moving().is_none());
             assert_eq!(titles(&app), ["a", "b"]);
 
-            ch(&mut app, 'm');
+            begin_move(&mut app);
             ch(&mut app, 'j');
             ch(&mut app, 'k');
             assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
@@ -2949,7 +3032,7 @@ mod task_app_list {
         fn the_preview_stops_at_the_ends_of_the_queue() {
             let mut app = app();
             app.load(listing(vec![queued("a", 1), queued("b", 2)], "c"));
-            ch(&mut app, 'm');
+            begin_move(&mut app);
             for _ in 0..5 {
                 ch(&mut app, 'j');
             }
@@ -7532,53 +7615,6 @@ mod task_app_actions {
         use crate::task_app_support::with_pending;
         use serde_json::{json, Value};
 
-        fn type_text(app: &mut TaskApp, text: &str) {
-            for c in text.chars() {
-                ch(app, c);
-            }
-        }
-
-        #[test]
-        fn a_paused_task_offers_a_comment_and_no_resume_in_the_panel() {
-            let paused = runner_state("paused");
-            assert!(available(&paused, TaskAction::Comment));
-            let labels = panel_of(paused);
-            assert!(
-                labels
-                    .iter()
-                    .all(|label| !label.contains("Napisz")
-                        && !label.to_lowercase().contains("wznów")),
-                "{labels:?}"
-            );
-            assert_eq!(verb(TaskAction::Comment), "komentarz");
-        }
-
-        #[test]
-        fn a_running_task_is_not_offered_a_comment() {
-            assert_eq!(
-                unavailable(&running("a", 1), TaskAction::Comment),
-                NOT_OFFERED
-            );
-        }
-
-        #[test]
-        fn c_opens_the_field_and_enter_sends_one_comment_in_one_step() {
-            let mut app = loaded(runner_state("paused"));
-            assert_eq!(ch(&mut app, 'c'), Request::None);
-            assert!(matches!(app.overlay(), Some(Overlay::Comment(_))));
-            // Enter goes on to the field; the text is typed there.
-            assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
-            type_text(&mut app, "zacznij od testów");
-            let request = act(press(&mut app, KeyCode::Enter));
-            assert_eq!(
-                request.send,
-                ActionSend::Comment("zacznij od testów".to_string())
-            );
-            assert_eq!(request.verb, "komentarz");
-            assert_eq!(request.summary, "komentarz wysłany");
-            assert!(app.overlay().is_none(), "no window of confirmation");
-        }
-
         fn stop_form(continuation: &str) -> Value {
             json!({
                 "execution_id": "exec-1",
@@ -7615,49 +7651,36 @@ mod task_app_actions {
         }
 
         #[test]
+        fn a_paused_task_offers_a_comment_and_no_resume_in_the_panel() {
+            let paused = runner_state("paused");
+            assert!(available(&paused, TaskAction::Comment));
+            let labels = panel_of(paused);
+            assert!(
+                labels
+                    .iter()
+                    .all(|label| !label.contains("Napisz")
+                        && !label.to_lowercase().contains("wznów")),
+                "{labels:?}"
+            );
+            assert_eq!(verb(TaskAction::Comment), "komentarz");
+        }
+
+        #[test]
+        fn a_running_task_is_not_offered_a_comment() {
+            assert_eq!(
+                unavailable(&running("a", 1), TaskAction::Comment),
+                NOT_OFFERED
+            );
+        }
+
+        #[test]
         fn the_words_of_a_comment_are_the_servers_for_each_stop() {
             assert!(effect_at("resume_agent").contains("w tej samej sesji"));
             assert!(effect_at("approve_output").contains("Nie zatwierdza"));
         }
 
         #[test]
-        fn a_comment_on_a_question_and_on_an_approval_is_sent_as_a_comment() {
-            for continuation in ["resume_agent", "approve_output"] {
-                let mut app = loaded(with_pending(running("a", 1), stop_form(continuation)));
-                assert_eq!(ch(&mut app, 'c'), Request::None, "{continuation}");
-                assert!(matches!(app.overlay(), Some(Overlay::Comment(_))));
-                press(&mut app, KeyCode::Enter);
-                type_text(&mut app, "uwaga");
-                let request = act(press(&mut app, KeyCode::Enter));
-                assert_eq!(
-                    request.send,
-                    ActionSend::Comment("uwaga".to_string()),
-                    "{continuation}"
-                );
-            }
-        }
-
-        #[test]
-        fn a_blank_comment_is_not_sent() {
-            let mut app = loaded(runner_state("paused"));
-            ch(&mut app, 'c');
-            let request = press(&mut app, KeyCode::Enter);
-            assert_eq!(request, Request::None);
-        }
-
-        #[test]
-        fn without_an_offer_there_is_no_comment_field() {
-            let mut task = runner_state("paused");
-            task.actions = None;
-            let mut app = app();
-            app.load(listing(vec![titled_as_served(task)], "c"));
-            assert_eq!(ch(&mut app, 'c'), Request::None);
-            assert!(app.overlay().is_none());
-            assert!(note(&app).contains("brak danych"), "{}", note(&app));
-        }
-
-        #[test]
-        fn the_panel_has_no_comment_entry_but_the_comment_field_says_its_effect() {
+        fn the_panel_has_no_comment_entry() {
             let mut app = loaded(runner_state("paused"));
             ch(&mut app, '.');
             let chooser = app.overlay().and_then(Overlay::chooser).expect("the panel");
@@ -7668,10 +7691,6 @@ mod task_app_actions {
                     .all(|item| !item.label.contains("napisz do agenta")),
                 "the conversation writes, not the panel"
             );
-            press(&mut app, KeyCode::Esc);
-            ch(&mut app, 'c');
-            let form = app.overlay().and_then(Overlay::chooser).expect("the field");
-            assert!(form.items()[0].description.contains("wznawia zadanie"));
         }
     }
 
@@ -8933,23 +8952,47 @@ mod task_app_actions {
     mod links {
         use super::*;
 
+        /// The links are reached through the task context menu (`.`, then `o`).
+        fn open_links(app: &mut TaskApp) -> Request {
+            ch(app, '.');
+            ch(app, 'o')
+        }
+
         #[test]
-        fn o_without_a_link_value_says_why() {
-            let mut app = loaded(running("a", 1));
+        fn o_on_the_list_does_nothing() {
+            let task = with_header_workspaces(
+                running("a", 1),
+                vec![with_pr(
+                    header_workspace("code", "orders-api", "feat/x"),
+                    "https://gitlab.example/g/api/-/merge_requests/42",
+                )],
+            );
+            let mut app = loaded(task);
             assert_eq!(ch(&mut app, 'o'), Request::None);
+            assert!(app.overlay().is_none());
+            assert_eq!(app.notifier().latest(), None);
+        }
+
+        #[test]
+        fn the_menu_link_without_a_link_value_says_why() {
+            let mut app = loaded(running("a", 1));
+            assert_eq!(open_links(&mut app), Request::None);
             assert_eq!(note(&app), "link: zadanie nie ma jeszcze linku do PR");
             let unresolved = with_header_workspaces(
                 running("a", 1),
                 vec![header_workspace("code", "orders-api", "main")],
             );
             let mut app = loaded(unresolved);
-            assert_eq!(ch(&mut app, 'o'), Request::None);
+            assert_eq!(open_links(&mut app), Request::None);
             assert_eq!(note(&app), "link: zadanie nie ma jeszcze linku do PR");
-            assert!(app.overlay().is_none());
+            assert!(
+                matches!(app.overlay(), Some(Overlay::Actions(_))),
+                "the menu stays open"
+            );
         }
 
         #[test]
-        fn o_lists_the_links_with_a_value_and_enter_opens_one() {
+        fn the_menu_lists_the_links_with_a_value_and_enter_opens_one() {
             let task = with_header_workspaces(
                 running("a", 1),
                 vec![
@@ -8965,7 +9008,7 @@ mod task_app_actions {
                 ],
             );
             let mut app = loaded(task);
-            ch(&mut app, 'o');
+            open_links(&mut app);
             let chooser = app.overlay().unwrap().chooser().unwrap();
             assert_eq!(
                 chooser.items().len(),
@@ -8999,7 +9042,7 @@ mod task_app_actions {
                 ],
             );
             let mut app = loaded(task);
-            ch(&mut app, 'o');
+            open_links(&mut app);
             app.on_paste("2\n");
             let Some(Overlay::Links(_)) = app.overlay() else {
                 panic!("a paste neither opens a link nor closes the list");
@@ -11307,7 +11350,7 @@ mod task_app_create {
         }
 
         #[test]
-        fn arrows_walk_fields_and_tab_switches_to_the_adjacent_panel() {
+        fn arrows_walk_fields_and_tab_leaves_the_form_for_the_list_and_stays_there() {
             let mut app = app_with(vec![titled(queued("a", 1), "NAR-1")]);
             open_form(&mut app);
             fill_ticket(&mut app, "NAR-18");
@@ -11318,7 +11361,11 @@ mod task_app_create {
             assert_eq!(app.focus(), narsor::tui::task_app::Focus::List);
             assert_eq!(field_value(&app, "implement-feature", "attempts"), "1-2");
             press(&mut app, KeyCode::Tab);
-            assert_eq!(app.focus(), narsor::tui::task_app::Focus::Details);
+            assert_eq!(
+                app.focus(),
+                narsor::tui::task_app::Focus::List,
+                "the list has no Tab"
+            );
         }
 
         #[test]
@@ -11384,7 +11431,7 @@ mod task_app_create {
         }
 
         #[test]
-        fn tab_switches_panels_without_losing_a_new_task_draft() {
+        fn tab_leaves_the_form_for_the_list_without_losing_a_new_task_draft() {
             let mut app = app_with(vec![titled(queued("a", 1), "NAR-1")]);
             open_form(&mut app);
             fill_ticket(&mut app, "NAR-18");
@@ -11403,8 +11450,8 @@ mod task_app_create {
                 "a list shortcut cannot discard the form"
             );
             press(&mut app, KeyCode::Tab);
-            assert_eq!(app.focus(), narsor::tui::task_app::Focus::Details);
-            assert_eq!(app.key_context().base, Context::Form);
+            assert_eq!(app.focus(), narsor::tui::task_app::Focus::List);
+            assert_eq!(app.view_kind(), ViewKind::NewTask);
             assert_eq!(
                 field_value(&app, "implement-feature", "ticket_id"),
                 "NAR-18"
@@ -11863,6 +11910,12 @@ mod task_app_create {
             });
             assert_eq!(app.list().pending()[0].state, PendingState::NotSent);
 
+            // `r` retries from the task details, on any tab but the
+            // conversation (where `r` shows the source): open the row first.
+            assert_eq!(ch(&mut app, 'r'), Request::None, "not on the list");
+            press(&mut app, KeyCode::Enter);
+            ch(&mut app, ']');
+
             // The connection is down: the reason is on the bar, nothing is sent.
             assert_eq!(ch(&mut app, 'r'), Request::None);
             assert!(!note(&app).is_empty());
@@ -11883,6 +11936,8 @@ mod task_app_create {
         #[test]
         fn r_on_a_task_the_server_has_has_nothing_to_send() {
             let mut app = app_with(vec![titled(queued("a", 1), "NAR-1")]);
+            press(&mut app, KeyCode::Enter);
+            ch(&mut app, ']');
             assert_eq!(ch(&mut app, 'r'), Request::None);
             assert!(
                 note(&app).contains("nie ma czego ponawiać"),

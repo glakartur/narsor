@@ -1505,9 +1505,10 @@ mod task_app_render {
     fn the_move_mode_shows_the_preview_and_its_own_keys() {
         let mut app = busy_app();
         // The first queued row.
-        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::End);
         press(&mut app, KeyCode::Char('k'));
         press(&mut app, KeyCode::Char('k'));
+        press(&mut app, KeyCode::Char('.'));
         press(&mut app, KeyCode::Char('m'));
         press(&mut app, KeyCode::Char('j'));
         let buffer = render(120, 30, &mut app, &Styles::new(true));
@@ -1578,7 +1579,7 @@ mod task_app_render {
         app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::CONTROL));
         app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::CONTROL));
         app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::CONTROL));
-        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::End);
         app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::CONTROL));
         let buffer = render(120, 30, &mut app, &Styles::new(false));
         // NAR-8 is finished, so it cannot be moved.
@@ -1885,7 +1886,7 @@ mod task_app_render {
         let mut tasks = vec![offline, step];
         tasks.extend(queued_tasks);
         app.load(listing(tasks, "c"));
-        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::End);
         let buffer = render(120, 30, &mut app, &Styles::new(false));
         let label = |title: &str, text: &str| {
             let row = list_row(&buffer, title) + 2;
@@ -2060,7 +2061,7 @@ mod task_app_render {
     fn a_long_list_scrolls_by_whole_tasks() {
         let mut app = app();
         app.load(listing(long_list(20), "c"));
-        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::End);
         let buffer = render(120, 31, &mut app, &Styles::new(true));
         let last = list_row(&buffer, "T-20");
         assert!(
@@ -2095,7 +2096,7 @@ mod task_app_render {
     fn a_refresh_keeps_the_view_and_the_selected_row_in_place() {
         let mut app = app();
         app.load(listing(long_list(20), "c"));
-        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::End);
         for _ in 0..3 {
             press(&mut app, KeyCode::Char('k'));
         }
@@ -2167,6 +2168,7 @@ mod task_app_render {
             .map(|rank| titled(queued(&format!("q{rank}"), rank), &format!("Queued {rank}")))
             .collect();
         app.load(listing(tasks, "c"));
+        press(&mut app, KeyCode::Char('.'));
         press(&mut app, KeyCode::Char('m'));
         press(&mut app, KeyCode::Char('j'));
         let buffer = render(120, 30, &mut app, &Styles::new(false));
@@ -6221,7 +6223,7 @@ mod task_app_actions_render {
                 header_workspace("docs", "orders-docs", "main"),
             ],
         );
-        let mut app = opened(task, "o");
+        let mut app = opened(task, ".o");
         let screen = draw_app(&mut app, 120, 40, false);
         assert!(
             screen.contains("Linki · NAR-12")
@@ -6244,7 +6246,7 @@ mod task_app_actions_render {
                 "https://jira.example/x",
             )],
         );
-        let mut app = opened(task, "o");
+        let mut app = opened(task, ".o");
         let screen = draw_app(&mut app, 120, 40, false);
         assert!(
             !screen.contains('\u{1b}') && !screen.contains('\u{202e}'),
@@ -7038,16 +7040,16 @@ mod task_app_create_render {
         assert_bracketed(&buffer, "1 implement-feature", true, false);
         assert_not_bracketed(&buffer, "2 fix-bug");
 
+        press(&mut app, KeyCode::Enter);
+        let buffer = draw_buffer(&mut app, 130, 34, false);
+        let folded = screen(&buffer);
+        assert!(folded.contains("ticket_id"), "{folded}");
+        assert!(!folded.contains("│ 1 implement-feature"), "{folded}");
+
         press(&mut app, KeyCode::Tab);
         let buffer = draw_buffer(&mut app, 130, 34, false);
         assert_frame(&buffer, 0, layout::LIST_WIDTH - 1, ROUNDED, Color::Cyan);
         assert!(screen(&buffer).contains("implement-feature"));
-        press(&mut app, KeyCode::BackTab);
-        press(&mut app, KeyCode::Enter);
-        let buffer = draw_buffer(&mut app, 130, 34, false);
-        let screen = screen(&buffer);
-        assert!(screen.contains("ticket_id"), "{screen}");
-        assert!(!screen.contains("│ 1 implement-feature"), "{screen}");
     }
 
     /// R12: the repositories have a bracket in the focus role on their list;

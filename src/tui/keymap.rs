@@ -593,35 +593,11 @@ pub static BINDINGS: &[Binding] = &[
     ),
     // The task list.
     bind(Context::List, Key::char('j'), Action::Down, "", "cursor down"),
-    bind(
-        Context::List,
-        Key::code(KeyCode::Down),
-        Action::Down,
-        "",
-        "cursor down",
-    ),
+    bind_alias(Context::List, Key::code(KeyCode::Down), Action::Down),
     bind(Context::List, Key::char('k'), Action::Up, "", "cursor up"),
-    bind(
-        Context::List,
-        Key::code(KeyCode::Up),
-        Action::Up,
-        "",
-        "cursor up",
-    ),
-    bind(
-        Context::List,
-        Key::char('g'),
-        Action::Top,
-        "",
-        "to the top of the list",
-    ),
-    bind(
-        Context::List,
-        Key::char('G'),
-        Action::Bottom,
-        "",
-        "to the bottom of the list",
-    ),
+    bind_alias(Context::List, Key::code(KeyCode::Up), Action::Up),
+    bind_alias(Context::List, Key::code(KeyCode::Home), Action::Top),
+    bind_alias(Context::List, Key::code(KeyCode::End), Action::Bottom),
     bind(
         Context::List,
         Key::char(' '),
@@ -635,20 +611,6 @@ pub static BINDINGS: &[Binding] = &[
         Action::Open,
         "otwórz",
         "open the task: answer it when it waits, otherwise show its details",
-    ),
-    bind(
-        Context::List,
-        Key::code(KeyCode::Tab),
-        Action::SwitchFocus,
-        "szczegóły",
-        "move the focus from the list to the view beside it",
-    ),
-    bind(
-        Context::List,
-        Key::code(KeyCode::BackTab),
-        Action::SwitchFocus,
-        "szczegóły",
-        "move the focus from the list to the view beside it",
     ),
     bind(
         Context::List,
@@ -746,34 +708,6 @@ pub static BINDINGS: &[Binding] = &[
     ),
     bind_alias(Context::List, Key::ctrl_code(KeyCode::Up), Action::MoveUp),
     bind_alias(Context::List, Key::ctrl_code(KeyCode::Down), Action::MoveDown),
-    bind(
-        Context::List,
-        Key::char('m'),
-        Action::MoveMode,
-        "",
-        "move mode: pick a place in the queue",
-    ),
-    bind(
-        Context::List,
-        Key::char('o'),
-        Action::OpenLink,
-        "",
-        "open the task link in the browser",
-    ),
-    bind(
-        Context::List,
-        Key::char('c'),
-        Action::Comment,
-        "",
-        "write to the agent (the server picks the effect from the task state)",
-    ),
-    bind(
-        Context::List,
-        Key::char('r'),
-        Action::RetrySend,
-        "",
-        "send a new task again when it did not reach the server",
-    ),
     // The task details: what works on every tab. What reads the tab
     // itself is in a layer over these (below the history's).
     bind(
