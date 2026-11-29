@@ -1,5 +1,5 @@
-//! The panel of the conversation: the forms the server offers, `Esc` to step
-//! through them, the drafts that stay, the free message to the agent.
+//! The panel of the conversation: the forms the server offers, `PageDown` /
+//! `PageUp` to step through them, the drafts that stay, the free message to the agent.
 //!
 //! Tasks are built by hand with the offer of forms the server would put on
 //! them (`with_panel`), and the application takes them with `TaskApp::load`.
@@ -108,17 +108,20 @@ fn screen(app: &mut TaskApp, width: u16, height: u16) -> String {
 }
 
 #[test]
-fn an_agents_question_opens_the_answer_and_esc_goes_to_the_chat_and_back() {
+fn an_agents_question_opens_the_answer_and_the_page_keys_go_round_the_forms() {
     let mut app = opened(asking());
     assert!(app.panel_focused());
     assert_eq!(shown(&app), Some(PanelFormKind::Answer));
 
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Chat));
-    assert!(app.panel_focused(), "Esc does not leave the panel");
+    assert!(app.panel_focused(), "PageDown does not leave the panel");
 
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Answer));
+
+    key(&mut app, KeyCode::PageUp);
+    assert_eq!(shown(&app), Some(PanelFormKind::Chat));
 }
 
 #[test]
@@ -126,7 +129,7 @@ fn the_header_says_which_form_of_how_many_and_the_key() {
     let mut app = opened(asking());
     let first = screen(&mut app, 120, 40);
     assert!(first.contains("1/2 · Esc przełącza"), "{first}");
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     let second = screen(&mut app, 120, 40);
     assert!(second.contains("2/2 · Esc przełącza"), "{second}");
     assert!(second.contains("Rozmowa z agentem"), "{second}");
@@ -161,7 +164,7 @@ fn the_header_counts_the_permission_form_and_the_chat_after_it() {
     assert_eq!(shown(&app), Some(PanelFormKind::Permission));
     let first = screen(&mut app, 120, 40);
     assert!(first.contains("1/2 · Esc przełącza"), "{first}");
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Chat));
     let second = screen(&mut app, 120, 40);
     assert!(second.contains("2/2 · Esc przełącza"), "{second}");
@@ -173,28 +176,28 @@ fn the_header_counts_the_action_form_after_the_chat() {
     assert_eq!(shown(&app), Some(PanelFormKind::Action));
     let first = screen(&mut app, 120, 40);
     assert!(first.contains("2/2 · Esc przełącza"), "{first}");
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Chat));
     let second = screen(&mut app, 120, 40);
     assert!(second.contains("1/2 · Esc przełącza"), "{second}");
 }
 
 #[test]
-fn esc_in_a_text_field_switches_and_the_draft_stays() {
+fn the_page_keys_switch_from_a_text_field_and_the_draft_stays() {
     let mut app = opened(asking());
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Chat));
     typed(&mut app, "pisze");
     assert!(app.detail().view("a").unwrap().waiting().is_typing());
 
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageUp);
     assert_eq!(shown(&app), Some(PanelFormKind::Answer));
     assert_eq!(
         app.detail().view("a").unwrap().waiting().chat_draft(),
         "pisze"
     );
 
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Chat));
     assert_eq!(
         app.detail().view("a").unwrap().waiting().chat_draft(),
@@ -205,7 +208,7 @@ fn esc_in_a_text_field_switches_and_the_draft_stays() {
 #[test]
 fn a_message_in_the_chat_is_sent_as_a_comment_after_the_confirmation() {
     let mut app = opened(asking());
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     typed(&mut app, "sprawdź logi");
     assert_eq!(key(&mut app, KeyCode::Enter), Request::None);
     assert!(app.form_confirming(), "Enter asks before it sends");
@@ -304,7 +307,7 @@ fn a_new_default_takes_the_view_and_the_chat_draft_stays() {
 
     app.load(listing(vec![titled(asking(), "NAR-12")], "d"));
     assert_eq!(shown(&app), Some(PanelFormKind::Answer));
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Chat));
     assert_eq!(
         app.detail().view("a").unwrap().waiting().chat_draft(),
@@ -331,7 +334,7 @@ fn a_working_agent_has_no_panel() {
 }
 
 #[test]
-fn with_one_form_esc_changes_nothing_and_the_panel_stays() {
+fn with_one_form_the_page_keys_change_nothing_and_the_panel_stays() {
     let paused = with_panel(with_runner(
         with_controller(task("a", "local", "stopped", 1)),
         ExecutionStatus::Running,
@@ -339,7 +342,8 @@ fn with_one_form_esc_changes_nothing_and_the_panel_stays() {
     ));
     let mut app = opened(paused);
     assert_eq!(app.detail().view("a").unwrap().waiting().form_count(), 1);
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
+    key(&mut app, KeyCode::PageUp);
     assert_eq!(shown(&app), Some(PanelFormKind::Chat));
     assert!(app.panel_focused());
     assert!(!app.detail().view("a").unwrap().waiting().is_collapsed());
@@ -376,7 +380,7 @@ fn a_form_of_an_unknown_kind_sends_nothing_for_the_wait_behind_it() {
     assert_eq!(key(&mut app, KeyCode::Enter), Request::None);
 
     // The wait is still there, behind the next form.
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Answer));
 }
 
@@ -406,7 +410,7 @@ fn a_form_of_an_unknown_kind_that_names_a_wait_does_not_take_the_wait_entry() {
     assert_eq!(key(&mut app, KeyCode::Enter), Request::None);
 
     // The answer form behind it still answers the wait.
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Answer));
 }
 
@@ -459,7 +463,7 @@ fn a_form_of_an_unknown_kind_next_to_the_manual_action_form_does_not_show_its_ch
 
     // The manual form is still there, behind the unknown one and the chat.
     for _ in 0..2 {
-        key(&mut app, KeyCode::Esc);
+        key(&mut app, KeyCode::PageDown);
     }
     assert_eq!(shown(&app), Some(PanelFormKind::Action));
 }
@@ -659,7 +663,7 @@ fn choice(index: usize) -> Submission {
 fn nothing_is_sent_from_a_form_that_has_no_entry() {
     let task = asking();
     let mut panel = synced(&task);
-    panel.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    panel.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
     assert_eq!(panel.active_form(), Some(PanelFormKind::Chat));
     assert_eq!(
         panel.prepare(&task, &choice(0)).unwrap_err(),
@@ -914,12 +918,12 @@ fn a_new_default_form_does_not_warn_the_operator_who_was_not_writing() {
 }
 
 #[test]
-fn the_draft_of_a_form_stays_when_esc_switches_to_the_chat() {
+fn the_draft_of_a_form_stays_when_page_down_switches_to_the_chat() {
     let mut app = opened(asking());
     key(&mut app, KeyCode::Enter);
     typed(&mut app, "v2");
 
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Chat));
     assert!(
         !note(&app).contains("formularz zmieniony"),
@@ -934,7 +938,7 @@ fn the_draft_of_a_form_stays_when_esc_switches_to_the_chat() {
         app.detail().draft("a")
     );
 
-    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Answer));
     assert!(
         app.detail()

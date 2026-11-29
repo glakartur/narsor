@@ -908,14 +908,14 @@ pub static BINDINGS: &[Binding] = &[
         Key::code(KeyCode::PageDown),
         Action::PageDown,
         "",
-        "przewiń opis w dół",
+        "next kind of reply (answer, chat, action), also from a field; without server forms: scroll the description down",
     ),
     bind(
         Context::Panel,
         Key::code(KeyCode::PageUp),
         Action::PageUp,
         "",
-        "przewiń opis w górę",
+        "previous kind of reply, also from a field; without server forms: scroll the description up",
     ),
     bind(
         Context::Panel,

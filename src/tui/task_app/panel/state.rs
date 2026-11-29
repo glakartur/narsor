@@ -1226,9 +1226,10 @@ impl WaitingPanel {
         }
     }
 
-    /// A key in the server's panel: `Esc` steps through the forms, the chat
-    /// and the task's own actions take their keys; the entries take theirs
-    /// in [`Self::on_key`]. `None` leaves the key to it.
+    /// A key in the server's panel: `PageDown` / `PageUp` step through the
+    /// forms, also from a field; the chat and the task's own actions take
+    /// their keys; the entries take theirs in [`Self::on_key`]. `None` leaves
+    /// the key to it.
     fn on_forms_key(&mut self, key: KeyEvent) -> Option<PanelEffect> {
         if self
             .forms
@@ -1237,15 +1238,27 @@ impl WaitingPanel {
         {
             return None;
         }
-        if key.code == KeyCode::Esc && !self.is_confirming() {
-            self.leave_all();
-            if let Some(forms) = self.forms.as_mut() {
-                forms.switcher.next();
+        let step = match key.code {
+            KeyCode::PageDown => Some(true),
+            KeyCode::PageUp => Some(false),
+            KeyCode::Esc => Some(true),
+            _ => None,
+        };
+        if let Some(forward) = step.filter(|_| !self.is_confirming()) {
+            if self.form_count() > 1 {
+                self.leave_all();
+                if let Some(forms) = self.forms.as_mut() {
+                    if forward {
+                        forms.switcher.next();
+                    } else {
+                        forms.switcher.prev();
+                    }
+                }
+                if let Slot::Entry(index) = self.slot() {
+                    self.current = index;
+                }
+                self.arrive();
             }
-            if let Slot::Entry(index) = self.slot() {
-                self.current = index;
-            }
-            self.arrive();
             return Some(PanelEffect::None);
         }
         match self.slot() {
