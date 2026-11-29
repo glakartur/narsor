@@ -124,17 +124,6 @@ fn an_agents_question_opens_the_answer_and_the_page_keys_go_round_the_forms() {
     assert_eq!(shown(&app), Some(PanelFormKind::Chat));
 }
 
-#[test]
-fn the_header_says_which_form_of_how_many_and_the_key() {
-    let mut app = opened(asking());
-    let first = screen(&mut app, 120, 40);
-    assert!(first.contains("1/2 · Esc przełącza"), "{first}");
-    key(&mut app, KeyCode::PageDown);
-    let second = screen(&mut app, 120, 40);
-    assert!(second.contains("2/2 · Esc przełącza"), "{second}");
-    assert!(second.contains("Rozmowa z agentem"), "{second}");
-}
-
 fn permission_wait() -> TaskSummary {
     let mut form = question();
     form["continuation"] = json!("resolve_permission");
@@ -159,27 +148,27 @@ fn output_wait() -> TaskSummary {
 }
 
 #[test]
-fn the_header_counts_the_permission_form_and_the_chat_after_it() {
-    let mut app = opened(permission_wait());
-    assert_eq!(shown(&app), Some(PanelFormKind::Permission));
-    let first = screen(&mut app, 120, 40);
-    assert!(first.contains("1/2 · Esc przełącza"), "{first}");
-    key(&mut app, KeyCode::PageDown);
-    assert_eq!(shown(&app), Some(PanelFormKind::Chat));
-    let second = screen(&mut app, 120, 40);
-    assert!(second.contains("2/2 · Esc przełącza"), "{second}");
-}
-
-#[test]
-fn the_header_counts_the_action_form_after_the_chat() {
-    let mut app = opened(output_wait());
-    assert_eq!(shown(&app), Some(PanelFormKind::Action));
-    let first = screen(&mut app, 120, 40);
-    assert!(first.contains("2/2 · Esc przełącza"), "{first}");
-    key(&mut app, KeyCode::PageDown);
-    assert_eq!(shown(&app), Some(PanelFormKind::Chat));
-    let second = screen(&mut app, 120, 40);
-    assert!(second.contains("1/2 · Esc przełącza"), "{second}");
+fn the_first_line_names_the_kinds_of_reply_in_the_servers_order() {
+    let cases = [
+        (asking(), PanelFormKind::Answer, "Answer  Chat"),
+        (
+            permission_wait(),
+            PanelFormKind::Permission,
+            "Permission  Chat",
+        ),
+        (output_wait(), PanelFormKind::Action, "Chat  Action"),
+    ];
+    for (task, opens, titles) in cases {
+        let mut app = opened(task);
+        assert_eq!(shown(&app), Some(opens));
+        for _ in 0..2 {
+            let drawn = screen(&mut app, 120, 40);
+            assert!(drawn.contains(titles), "{drawn}");
+            assert!(!drawn.contains("Esc przełącza"), "{drawn}");
+            assert!(!drawn.contains("1/2") && !drawn.contains("2/2"), "{drawn}");
+            key(&mut app, KeyCode::PageDown);
+        }
+    }
 }
 
 #[test]

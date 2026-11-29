@@ -76,6 +76,11 @@ impl Switcher {
         }
     }
 
+    /// The forms on offer, in the server's order.
+    pub fn keys(&self) -> &[FormKey] {
+        &self.keys
+    }
+
     /// The form shown.
     pub fn active(&self) -> Option<&FormKey> {
         self.keys.get(self.active)

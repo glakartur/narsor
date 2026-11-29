@@ -6990,19 +6990,18 @@ mod task_app_waiting {
     }
 
     #[test]
-    fn two_waitings_are_counted_and_page_down_steps_between_them() {
+    fn two_waitings_are_named_and_page_down_steps_between_them() {
         let both = with_pending(with_pending(running("a", 1), gate("ep-1")), question(None));
         let mut app = opened(both);
         let waiting = |app: &TaskApp| app.detail().view("a").unwrap().waiting().current_index();
         assert_eq!(app.detail().view("a").unwrap().waiting().len(), 2);
         assert_eq!(waiting(&app), 0);
         let text = screen(&mut app, 120, 40);
-        assert!(text.contains("1/2"), "{text}");
+        assert!(text.contains("Action  Answer"), "{text}");
         ch(&mut app, ']');
         assert_eq!(waiting(&app), 0, "the bracket keys do not step the forms");
         press(&mut app, KeyCode::PageDown);
         assert_eq!(waiting(&app), 1);
-        assert!(screen(&mut app, 120, 40).contains("2/2"));
         press(&mut app, KeyCode::PageDown);
         assert_eq!(waiting(&app), 0, "the forms go round");
     }

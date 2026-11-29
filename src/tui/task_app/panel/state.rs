@@ -38,7 +38,7 @@ use narsor_protocol::controller::{
 };
 
 use super::chat::{Chat, ChatEffect};
-use super::header::position_hint;
+use super::header::kind_titles;
 use super::switcher::{FormKey, Switcher};
 use crate::tui::chooser::{
     self, Chooser, ChooserAction, ChooserField, ChooserFocus, ChooserItem, ListMouse, Submission,
@@ -1584,12 +1584,8 @@ impl WaitingPanel {
             return;
         }
         let count = self.entries.len();
-        let position = self
-            .forms
-            .as_ref()
-            .map(|forms| position_hint(&forms.switcher));
         let current = self.current;
-        let collapsed = self.collapsed && position.is_none();
+        let collapsed = self.collapsed && self.forms.is_none();
         let entry = &mut self.entries[current];
         let vertical_padding = u16::from(area.height >= 16);
         let inner = Rect::new(
@@ -1632,17 +1628,27 @@ impl WaitingPanel {
             return;
         }
 
-        let count_suffix = match &position {
-            Some(hint) => format!("  {hint}"),
-            None if count > 1 => format!("  {}/{count}", current + 1),
-            None => String::new(),
-        };
+        let heading_width = Span::raw(heading.as_str()).width();
+        let mut first_line = vec![Span::styled(heading, styles.strong(role))];
+        match &self.forms {
+            Some(forms) => {
+                let room = usize::from(inner.width).saturating_sub(heading_width + 2);
+                first_line.push(Span::raw("  "));
+                first_line.extend(kind_titles(
+                    &forms.switcher,
+                    styles,
+                    focused && !stale,
+                    room,
+                ));
+            }
+            None if count > 1 => first_line.push(Span::styled(
+                format!("  {}/{count}", current + 1),
+                styles.of(separator_role),
+            )),
+            None => {}
+        }
         frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::raw(""),
-                Span::styled(heading, styles.strong(role)),
-                Span::styled(count_suffix, styles.of(separator_role)),
-            ])),
+            Paragraph::new(Line::from(first_line)),
             Rect::new(inner.x, inner.y, inner.width, 1),
         );
         let title_gap = if inner.height >= 10 { 2 } else { 1 };
@@ -1819,13 +1825,9 @@ impl WaitingPanel {
                 .saturating_sub(vertical_padding.saturating_mul(2)),
         );
         let slot = self.slot();
-        let Some(hint) = self
-            .forms
-            .as_ref()
-            .map(|forms| position_hint(&forms.switcher))
-        else {
+        if self.forms.is_none() {
             return;
-        };
+        }
         if inner.width == 0 || inner.height < 2 {
             paint_waiting_panel(frame, area, styles, focused);
             return;
@@ -1836,11 +1838,18 @@ impl WaitingPanel {
         } else {
             "› Akcje zadania"
         };
+        let mut first_line = vec![Span::styled(title, styles.strong(role)), Span::raw("  ")];
+        if let Some(forms) = &self.forms {
+            let room = usize::from(inner.width).saturating_sub(Span::raw(title).width() + 2);
+            first_line.extend(kind_titles(
+                &forms.switcher,
+                styles,
+                focused && !stale,
+                room,
+            ));
+        }
         frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(title, styles.strong(role)),
-                Span::styled(format!("  {hint}"), styles.of(role)),
-            ])),
+            Paragraph::new(Line::from(first_line)),
             Rect::new(inner.x, inner.y, inner.width, 1),
         );
         let gap = if inner.height >= 10 { 2 } else { 1 };
