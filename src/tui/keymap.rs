@@ -936,14 +936,14 @@ pub static BINDINGS: &[Binding] = &[
         Key::char('g'),
         Action::Top,
         "",
-        "przewiń kontekst oczekiwania na początek",
+        "scroll the context of the waiting to the top (not an agent's question with options: it folds)",
     ),
     bind(
         Context::Panel,
         Key::char('G'),
         Action::Bottom,
         "",
-        "przewiń kontekst oczekiwania na koniec",
+        "scroll the context of the waiting to the end (not an agent's question with options: it folds)",
     ),
     // The action menu.
     bind(

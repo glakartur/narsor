@@ -251,15 +251,33 @@ in a new session with your text as a note. You do not have to confirm it.
 
 When the server offers forms for the task (`TaskSummary.panel`), the panel
 shows one form at a time — an answer, the free conversation with the agent, an
-action of the workflow, a permission, the entry limit — and `Esc` steps through
-them, also from a field; the first line says which one (`1/2 · Esc przełącza`).
+action of the workflow, a permission, the entry limit. The first line names
+each kind on offer, in the server's order (`Answer  Chat  Action`), and marks
+the one shown in bold, like the open tab of the details. When the names do not
+fit, only the shown one stays. `PageDown` shows the next kind and `PageUp` the
+previous one, round, also from a field; with one kind they do nothing.
 The server says which form opens first and when there is none (the agent is at
 work). It also says what each form of a wait asks — its entries, their fields,
 how the chosen entry becomes the answer and what the notification says after it
 (`narsor_protocol::panel`); the panel only shows that and sends the answer
 back. Each form keeps its own draft. The conversation is a text box that grows
 to half the height of the details; `Ctrl+J` makes a new line, `Enter` asks
-before it sends. Such a panel is not folded by `Esc`; `Tab` leaves it.
+before it sends.
+
+`Tab` and `Esc` both leave such a panel and fold it to one line,
+`[TAB] answer`; the drafts of every form stay. `Tab` on the details brings
+the panel back on the form shown last, and a new waiting unfolds it. In a
+confirmation, `Esc` only closes the confirmation.
+
+**An agent question with options.** Each option is a choice of its own, and
+one `note` field under them goes with the option highlighted when you send;
+the note stays when you move the highlight and may be empty. To write freely
+instead of picking an option, switch to `Chat`. The agent's question shows
+whole when it takes 5 lines or fewer. A longer one shows its first 5 lines
+and `› N more lines`; `↑` on the first option goes to the question (`>`
+marks it), `Enter` there shows all of it and `Enter` again folds it. The
+question does not scroll with `g` / `G`. Text typed on the question, where no
+option is highlighted, is refused with a notice that points to `Chat`.
 `Space` on the list jumps to the next task that waits, `[` / `]` move between
 several waitings of one task. The header counts them (`? 1 · ! 1`).
 

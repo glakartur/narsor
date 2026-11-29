@@ -1,5 +1,5 @@
 //! The panel of the conversation: the forms the server offers a task, one
-//! shown at a time (R10), and `Esc` to step through them (R11).
+//! shown at a time (R10), and `PageDown` / `PageUp` to step through them.
 //!
 //! The server decides which forms there are, which opens first and what each
 //! asks (`TaskSummary::panel`, `narsor_protocol::panel`); this module only
