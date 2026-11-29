@@ -1107,3 +1107,83 @@ fn an_option_is_sent_without_a_note() {
         ("v1".to_string(), None)
     );
 }
+
+/// A question of `lines` lines, `linia 1 pytania` to `linia N pytania`.
+fn long_question(lines: usize) -> String {
+    (1..=lines)
+        .map(|n| format!("linia {n} pytania"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn a_short_question_shows_whole_and_is_not_a_stop() {
+    let mut app = opened(menu_question("pierwsza linia\ndruga linia\ntrzecia linia"));
+    let before = screen(&mut app, 120, 40);
+    for line in ["pierwsza linia", "druga linia", "trzecia linia"] {
+        assert!(before.contains(line), "{before}");
+    }
+    key(&mut app, KeyCode::Char('g'));
+    key(&mut app, KeyCode::Char('G'));
+    key(&mut app, KeyCode::Up);
+    assert_eq!(
+        screen(&mut app, 120, 40),
+        before,
+        "g, G and ↑ change nothing"
+    );
+}
+
+#[test]
+fn a_long_question_folds_to_five_lines_and_the_arrows_reach_it() {
+    let mut app = opened(menu_question(&long_question(12)));
+    let folded = screen(&mut app, 120, 60);
+    assert!(folded.contains("linia 5 pytania"), "{folded}");
+    assert!(!folded.contains("linia 6 pytania"), "{folded}");
+    assert!(folded.contains("7 more lines"), "{folded}");
+
+    key(&mut app, KeyCode::Up);
+    let on_question = screen(&mut app, 120, 60);
+    assert!(on_question.contains("> linia 1 pytania"), "{on_question}");
+
+    // No option is highlighted: typed text has nowhere to go.
+    key(&mut app, KeyCode::Char('x'));
+    assert!(note(&app).contains("chat"), "{}", note(&app));
+
+    key(&mut app, KeyCode::Enter);
+    let expanded = screen(&mut app, 120, 60);
+    assert!(expanded.contains("linia 12 pytania"), "{expanded}");
+
+    key(&mut app, KeyCode::Enter);
+    let folded_again = screen(&mut app, 120, 60);
+    assert!(!folded_again.contains("linia 6 pytania"), "{folded_again}");
+
+    // ↓ leaves the question for the first option, which sends.
+    key(&mut app, KeyCode::Down);
+    assert_eq!(
+        option_and_note(enter_until_sent(&mut app)),
+        ("v1".to_string(), None)
+    );
+}
+
+#[test]
+fn an_expanded_question_in_a_small_terminal_walks_its_rows_with_the_cursor() {
+    let mut app = opened(menu_question(&long_question(12)));
+    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Enter);
+    let top = screen(&mut app, 60, 24);
+    assert!(top.contains("> linia 1 pytania"), "{top}");
+    assert!(!top.contains("linia 12 pytania"), "{top}");
+    let mut bottom = top;
+    for _ in 0..12 {
+        key(&mut app, KeyCode::Down);
+        bottom = screen(&mut app, 60, 24);
+        if bottom.contains("linia 12 pytania") {
+            break;
+        }
+    }
+    assert!(bottom.contains("linia 12 pytania"), "{bottom}");
+    assert!(
+        bottom.contains("> linia"),
+        "the cursor is still on the question:\n{bottom}"
+    );
+}

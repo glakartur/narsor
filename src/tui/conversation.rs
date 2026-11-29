@@ -35,7 +35,7 @@ use super::transcript::{
 };
 
 /// How many lines of speech a collapsed card shows.
-const SPEECH_PREVIEW_LINES: usize = 5;
+pub(crate) const SPEECH_PREVIEW_LINES: usize = 5;
 
 /// How much of an unclassified line its expanded card shows. Such a line
 /// can be many MiB; raw mode shows it in full.

@@ -22,7 +22,7 @@
 //! answers have an entry, and [`super::switcher::Switcher`] says which form is
 //! shown.
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -43,6 +43,7 @@ use super::switcher::{FormKey, Switcher};
 use crate::tui::chooser::{
     self, Chooser, ChooserAction, ChooserField, ChooserFocus, ChooserItem, ListMouse, Submission,
 };
+use crate::tui::conversation::SPEECH_PREVIEW_LINES;
 use crate::tui::failure_form::OperatorPanel;
 use crate::tui::input_form::{ContextLine, InputPanel, Tone};
 use crate::tui::keymap::{self, Action, Context};
@@ -53,6 +54,7 @@ use crate::tui::task_app::actions::{write_to_agent_item, written_text, COMMENT_F
 use crate::tui::task_app::detail::short_age;
 use crate::tui::task_app::idempotency_key;
 use crate::tui::task_app::list::title_of;
+use crate::tui::transcript::{FOLDED_MARKER, UNFOLDED_MARKER};
 
 use super::legacy::OwnerPanel;
 use super::request::{AnswerRequest, PanelEffect, Submit, SyncEffect};
@@ -63,6 +65,29 @@ const MAX_CONTEXT_ROWS: usize = 4;
 /// The fewest rows of detail content the panel leaves below the header and
 /// two-row tab bar.
 const KEEP_FOR_CONTENT: u16 = 2;
+
+/// The columns before the question of a menu: room for its `>` marker.
+const QUESTION_GUTTER: u16 = 2;
+
+/// What typing on the question of a menu says: text needs an option.
+const NO_OPTION: &str = "pick an option with ↓ to write a note; free text goes to the chat (PgDn)";
+
+/// Where the cursor of an agent's question with a menu is on its question,
+/// and how much of the question shows. A question of up to
+/// [`SPEECH_PREVIEW_LINES`] rows shows whole and is not a stop of the walk.
+#[derive(Debug, Clone, Copy, Default)]
+struct Question {
+    /// The cursor is on the question: no option is highlighted.
+    focused: bool,
+    /// The question shows whole, not its first rows.
+    expanded: bool,
+    /// The first row in view of an expanded question taller than its room.
+    offset: usize,
+    /// The width the question was last wrapped to; 0 before the first draw.
+    width: usize,
+    /// The rows the question last had room for.
+    room: usize,
+}
 
 /// How a waiting is answered.
 #[derive(Debug, Clone)]
@@ -165,6 +190,8 @@ struct Entry {
     /// The entry is a form of the server's panel: the message to the agent
     /// is the chat form's, so the list has no action 0.
     forms: bool,
+    /// The question, when the entry is an agent's question with a menu.
+    question: Question,
 }
 
 impl Entry {
@@ -203,7 +230,101 @@ impl Entry {
             sent: false,
             sending: None,
             forms,
+            question: Question::default(),
         }
+    }
+
+    /// Whether the entry is an agent's question with a menu of options, in
+    /// the server's panel: one note, and the question as a stop of the walk.
+    fn is_option_menu(&self) -> bool {
+        self.forms && self.model.has_option_menu()
+    }
+
+    /// The rows of the question at `width` columns: whole when it is short or
+    /// expanded, else its first rows and a line that says more is there.
+    fn question_rows(&self, width: usize) -> Vec<(Tone, String)> {
+        let mut rows = context_rows(&self.model.context(), width);
+        if rows.len() <= SPEECH_PREVIEW_LINES {
+            return rows;
+        }
+        if self.question.expanded {
+            rows.push((Tone::Dim, format!("{UNFOLDED_MARKER} Enter folds")));
+        } else {
+            let hidden = rows.len() - SPEECH_PREVIEW_LINES;
+            rows.truncate(SPEECH_PREVIEW_LINES);
+            rows.push((
+                Tone::Dim,
+                format!("{FOLDED_MARKER} {hidden} more lines · Enter shows all"),
+            ));
+        }
+        rows
+    }
+
+    /// Whether the question is longer than its preview, so the walk stops on
+    /// it; at the width it was last drawn in.
+    fn question_is_long(&self) -> bool {
+        let width = match self.question.width {
+            0 => usize::MAX,
+            width => width,
+        };
+        context_rows(&self.model.context(), width).len() > SPEECH_PREVIEW_LINES
+    }
+
+    /// A key of an agent's question with a menu, before the chooser has it:
+    /// `↑` on the first option goes to the question, and on the question the
+    /// keys walk, fold and unfold it. `None` leaves the key to the chooser.
+    fn on_question_key(&mut self, key: KeyEvent) -> Option<PanelEffect> {
+        if !self.is_option_menu() || self.chooser.focus() != ChooserFocus::Actions {
+            return None;
+        }
+        let action = keymap::lookup(Context::Panel, &key);
+        if self.question.focused && !self.question_is_long() {
+            self.question.focused = false;
+        }
+        if !self.question.focused {
+            return match action {
+                // The question shows whole or folds; it does not scroll.
+                Some(Action::Top | Action::Bottom) => Some(PanelEffect::None),
+                Some(Action::Up) if self.chooser.selected() == 0 && self.question_is_long() => {
+                    self.question.focused = true;
+                    Some(PanelEffect::None)
+                }
+                _ => None,
+            };
+        }
+        let rows = self.question_rows(self.question.width.max(1)).len();
+        Some(match action {
+            Some(Action::Down) if self.question.offset + self.question.room < rows => {
+                self.question.offset += 1;
+                PanelEffect::None
+            }
+            Some(Action::Down) => {
+                self.question.focused = false;
+                self.chooser.select(0);
+                PanelEffect::None
+            }
+            Some(Action::Up) => {
+                self.question.offset = self.question.offset.saturating_sub(1);
+                PanelEffect::None
+            }
+            Some(Action::Submit) => {
+                self.question.expanded = !self.question.expanded;
+                self.question.offset = 0;
+                PanelEffect::None
+            }
+            Some(Action::Pick) => {
+                self.question.focused = false;
+                return None;
+            }
+            _ if matches!(key.code, KeyCode::Char(_))
+                && !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                PanelEffect::Notice(NO_OPTION.to_string())
+            }
+            _ => PanelEffect::None,
+        })
     }
 
     /// Where the model's entries start in the chooser: after action 0, when
@@ -946,6 +1067,11 @@ impl WaitingPanel {
             };
         }
         let typing = self.is_typing();
+        if !typing && !self.is_confirming() {
+            if let Some(effect) = self.entries[self.current].on_question_key(key) {
+                return effect;
+            }
+        }
         if !typing {
             match keymap::lookup(Context::Panel, &key) {
                 Some(Action::PrevPending) if self.forms.is_none() => return self.step(-1),
@@ -1084,6 +1210,8 @@ impl WaitingPanel {
                 if !entry.chooser.on_mouse(mouse, column, row) {
                     return false;
                 }
+                // The list has the cursor now, not the question.
+                entry.question.focused = false;
                 if mouse == ListMouse::Click {
                     if let Some(composer) = entry.composer.as_mut() {
                         composer.leave_fields();
@@ -1342,8 +1470,15 @@ impl WaitingPanel {
             if self.collapsed && self.forms.is_none() {
                 2
             } else {
-                let context = context_rows(&entry.model.context(), usize::from(width)).len();
-                7 + context.min(MAX_CONTEXT_ROWS) as u16
+                let context = if entry.is_option_menu() {
+                    let width = usize::from(width.saturating_sub(QUESTION_GUTTER));
+                    entry.question_rows(width.max(1)).len()
+                } else {
+                    context_rows(&entry.model.context(), usize::from(width))
+                        .len()
+                        .min(MAX_CONTEXT_ROWS)
+                };
+                7 + context as u16
                     + entry.notices().len() as u16
                     + entry.chooser.preferred_height(width)
                     + if entry.composer.is_some() { 3 } else { 0 }
@@ -1471,14 +1606,28 @@ impl WaitingPanel {
             return;
         }
 
-        let rows = context_rows(&entry.model.context(), usize::from(body.width));
+        let menu = entry.is_option_menu();
+        let rows = if menu {
+            let width = usize::from(body.width.saturating_sub(QUESTION_GUTTER)).max(1);
+            entry.question.width = width;
+            entry.question_rows(width)
+        } else {
+            context_rows(&entry.model.context(), usize::from(body.width))
+        };
         let notices = entry.notices();
         let notice_height = (notices.len() as u16).min(body.height.saturating_sub(8));
-        // The actions come first: the context takes what they leave.
-        let context_height = rows
-            .len()
-            .min(MAX_CONTEXT_ROWS)
-            .min(usize::from(body.height.saturating_sub(notice_height + 8)));
+        // The actions come first: the context takes what they leave. The
+        // question of a menu with the cursor on it takes all but a row.
+        let context_height = if menu {
+            let keep = if entry.question.focused { 1 } else { 8 };
+            rows.len().min(usize::from(
+                body.height.saturating_sub(notice_height + keep),
+            ))
+        } else {
+            rows.len()
+                .min(MAX_CONTEXT_ROWS)
+                .min(usize::from(body.height.saturating_sub(notice_height + 8)))
+        };
         let section_gap =
             u16::from((context_height > 0 || notice_height > 0) && inner.height >= 13);
         let [context_area, notice_area, _gap_area, chooser_area] = Layout::vertical([
@@ -1489,14 +1638,31 @@ impl WaitingPanel {
         ])
         .areas(body);
 
-        render_context(
-            frame,
-            context_area,
-            &rows,
-            &mut entry.context_scroll,
-            styles,
-            stale,
-        );
+        if menu {
+            entry.question.room = context_height;
+            entry.question.offset = entry
+                .question
+                .offset
+                .min(rows.len().saturating_sub(context_height));
+            let cursor = focused && entry.question.focused;
+            render_question(
+                frame,
+                context_area,
+                &rows[entry.question.offset..],
+                cursor,
+                styles,
+                stale,
+            );
+        } else {
+            render_context(
+                frame,
+                context_area,
+                &rows,
+                &mut entry.context_scroll,
+                styles,
+                stale,
+            );
+        }
         let lines: Vec<Line> = notices
             .iter()
             .map(|(role, text)| Line::styled(text.clone(), styles.of(*role)))
@@ -1519,7 +1685,15 @@ impl WaitingPanel {
             );
             chooser::render_fields(frame, composer_area, composer, styles, focused);
         } else {
-            chooser::render_footer(frame, chooser_area, &mut entry.chooser, styles, focused);
+            // With the cursor on the question, no option is highlighted.
+            let list_focused = focused && !entry.question.focused;
+            chooser::render_footer(
+                frame,
+                chooser_area,
+                &mut entry.chooser,
+                styles,
+                list_focused,
+            );
         }
         paint_waiting_panel(frame, area, styles, focused);
     }
@@ -1684,6 +1858,46 @@ fn context_rows(lines: &[ContextLine], width: usize) -> Vec<(Tone, String)> {
     rows
 }
 
+/// Draws the question of a menu: each row after a gutter, the first one
+/// with `>` when the cursor is on the question.
+fn render_question(
+    frame: &mut Frame,
+    area: Rect,
+    rows: &[(Tone, String)],
+    cursor: bool,
+    styles: &Styles,
+    stale: bool,
+) {
+    let lines: Vec<Line> = rows
+        .iter()
+        .take(usize::from(area.height))
+        .enumerate()
+        .map(|(index, (tone, text))| {
+            let gutter = if cursor && index == 0 {
+                Span::styled("> ", styles.of(Role::Focus))
+            } else {
+                Span::raw("  ")
+            };
+            Line::from(vec![
+                gutter,
+                Span::styled(text.clone(), styles.of(tone_role(*tone, stale))),
+            ])
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// The role a line of a context is drawn in.
+fn tone_role(tone: Tone, stale: bool) -> Role {
+    match tone {
+        _ if stale => Role::Done,
+        Tone::Plain => Role::Calm,
+        Tone::Dim => Role::Done,
+        Tone::Conductor => Role::Conductor,
+        Tone::Problem => Role::Problem,
+    }
+}
+
 fn render_context(
     frame: &mut Frame,
     area: Rect,
@@ -1706,14 +1920,10 @@ fn render_context(
         .take(height)
         .enumerate()
         .map(|(index, (tone, text))| {
-            let role = match tone {
-                _ if stale => Role::Done,
-                Tone::Plain => Role::Calm,
-                Tone::Dim => Role::Done,
-                Tone::Conductor => Role::Conductor,
-                Tone::Problem => Role::Problem,
-            };
-            let mut spans = vec![Span::styled(text.clone(), styles.of(role))];
+            let mut spans = vec![Span::styled(
+                text.clone(),
+                styles.of(tone_role(*tone, stale)),
+            )];
             if more_below && index + 1 == height {
                 spans.push(Span::styled(" ▾ g/G przewija", styles.of(Role::Done)));
             }
