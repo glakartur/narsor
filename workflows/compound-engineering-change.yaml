@@ -146,6 +146,10 @@ states:
     max_entries: 10
     action:
       type: agent
+      # Requirements carry the most weight: a mistake here goes through every
+      # later step. Pinned, because the profile step runs only after the plan.
+      model: large
+      effort: high
       message:
         - |
           Run the `ce-brainstorm` skill with these arguments:
@@ -341,6 +345,9 @@ states:
     max_entries: 10
     action:
       type: agent
+      # The plan is the input of the profile step and of every later step.
+      model: large
+      effort: high
       message:
         - "Run the `ce-plan` skill with these arguments: {{ artifacts.requirements_doc }}"
         - Do not ask the person anything in this session.
@@ -415,10 +422,13 @@ states:
     timeout: 10m
     action:
       type: profile
-      model: small
+      # It sets the cost of every later step.
+      model: medium
       effort: low
       message: |
         Read the plan {{ artifacts.plan_doc }} and change nothing. Judge the size and the risk of building it: the files and modules it changes, a migration or a contract change, changed code without tests, and units of the plan that depend on others.
+        `work` follows the plan and runs again for each small fix (review findings, CI, conflicts, threads), and an entry applies to every run. Raise `work` only when the plan leaves real design choices to it or the change is risky (a migration, concurrency, security); raise the effort before the model.
+        `code_review` finds what `work` missed: for a change that is not trivial, give it the `large` model.
         Give an entry only for a step that clearly needs more or less than its default, and set `confident: false` when you are not sure.
     exit:
       next: work

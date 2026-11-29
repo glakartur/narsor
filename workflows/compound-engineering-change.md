@@ -71,6 +71,17 @@ flowchart TD
 | `compound` | Pushes the learning and updates the description. |
 | `finalize` | Takes it out of Draft. It does not approve or merge it. |
 
+## Models and effort
+
+`brainstorm` and `plan` are pinned to `large`/`high`: a mistake in the
+requirements or the plan goes through every later step, and the `profile`
+step runs only after the plan. `profile` (`medium`/`low`) sets the later
+steps, which start on `medium`/`medium`. It raises `work` only when the plan
+leaves real design choices to it or the change is risky, because an entry
+applies to every run of `work`, also each small fix. It gives `code_review`
+the `large` model for a change that is not trivial. `globals.ceiling`
+(`large`/`high`) limits both.
+
 ## How much the person is asked
 
 The workflow keeps the person out of everything an agent or the conductor can
