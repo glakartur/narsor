@@ -11633,6 +11633,57 @@ mod task_app_create {
             );
         }
 
+        /// The harness chosen from the view menu over the form opens over
+        /// the form, and `Esc` while it is read gives the form back: the
+        /// draft is not left behind on the bare task list.
+        #[test]
+        fn harness_from_the_view_menu_over_the_form_gives_the_form_back() {
+            use crate::task_app_support::{harness_selection, HARNESSES};
+            use narsor::tui::task_app::actions::Overlay;
+
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let mut app = app_with(vec![]);
+            app.set_harness_selection(harness_selection("claude-code", None, &HARNESSES));
+            open_form(&mut app);
+            fill_ticket(&mut app, "NAR-18");
+            let choose_harness = |app: &mut TaskApp| {
+                app.open_view_menu(MenuItem::Harness);
+                let request = press(app, KeyCode::Enter);
+                assert_eq!(request, Request::OpenHarness);
+                request
+            };
+
+            let request = choose_harness(&mut app);
+            runtime.block_on(app.perform(request));
+            assert!(matches!(app.overlay(), Some(Overlay::Harness(_))));
+            assert_eq!(
+                app.view_kind(),
+                ViewKind::NewTask,
+                "the chooser is over the form"
+            );
+            assert_eq!(
+                field_value(&app, "implement-feature", "ticket_id"),
+                "NAR-18"
+            );
+
+            press(&mut app, KeyCode::Esc);
+            let request = choose_harness(&mut app);
+            runtime.block_on(app.dispatch(request));
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(
+                app.view_kind(),
+                ViewKind::NewTask,
+                "Esc gives the form back"
+            );
+            assert_eq!(
+                field_value(&app, "implement-feature", "ticket_id"),
+                "NAR-18"
+            );
+        }
+
         #[test]
         fn keys_in_the_form_are_the_choosers_and_q_is_text_in_a_field() {
             let mut app = app_with(vec![]);

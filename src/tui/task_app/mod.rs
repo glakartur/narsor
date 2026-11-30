@@ -620,6 +620,9 @@ pub struct TaskApp {
     /// The view a view that waits for its first read was opened from: `Esc`
     /// gives it back, and so does the answer before it opens the view.
     opening_from: MainView,
+    /// The view that waits was opened from the new-task form: the form, not
+    /// the bare task list, comes back with [`Self::opening_from`].
+    opening_from_new_task: bool,
     /// What was typed in the new-task form and left with `Esc`.
     new_task_memory: Option<NewTaskForm>,
     /// Tasks being created: what each attempt sends, under the task's id.
@@ -723,6 +726,7 @@ impl TaskApp {
             kept: KeptViews::default(),
             tasks_focus: Focus::List,
             opening_from: MainView::Tasks,
+            opening_from_new_task: false,
             new_task_memory: None,
             outbox: Vec::new(),
             stream_failures: 0,
@@ -1568,10 +1572,12 @@ impl TaskApp {
             _ => {}
         }
         let from = self.main_view();
+        let from_new_task = matches!(self.view, View::NewTask(_));
         self.open_ticket += 1;
         let ticket = self.open_ticket;
         self.enter_view(View::Opening(kind), Focus::Details);
         self.opening_from = from;
+        self.opening_from_new_task = from_new_task;
         let client = self.client.clone();
         let want_capabilities = self.capabilities.is_none();
         let started = self.background.start(JobKey::Open(kind), async move {
@@ -1860,11 +1866,12 @@ impl TaskApp {
 
     /// Leaves the new-task form or a view that waits for its read, and
     /// returns it: the form gives Taski back, a view that waits the view it
-    /// was opened from, each with the focus it had.
+    /// was opened from (the new-task form when it was entered from there),
+    /// each with the focus it had.
     fn leave_view(&mut self) -> View {
-        let back = match self.view {
-            View::Opening(_) => self.opening_from,
-            _ => MainView::Tasks,
+        let (back, new_task) = match self.view {
+            View::Opening(_) => (self.opening_from, self.opening_from_new_task),
+            _ => (MainView::Tasks, false),
         };
         let left = std::mem::replace(&mut self.view, View::Tasks);
         debug_assert!(
@@ -1873,6 +1880,11 @@ impl TaskApp {
         );
         if !self.show_kept(back) {
             self.show_kept(MainView::Tasks);
+        }
+        if new_task {
+            if let Some(form) = self.new_task_memory.take() {
+                self.show_new_task(form);
+            }
         }
         left
     }

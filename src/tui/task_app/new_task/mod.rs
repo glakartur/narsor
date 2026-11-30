@@ -831,7 +831,7 @@ impl TaskApp {
         }
     }
 
-    fn show_new_task(&mut self, form: NewTaskForm) {
+    pub(super) fn show_new_task(&mut self, form: NewTaskForm) {
         self.enter_view(View::NewTask(Box::new(form)), Focus::Details);
     }
 

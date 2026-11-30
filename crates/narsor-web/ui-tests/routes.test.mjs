@@ -55,3 +55,13 @@ test('page keys: + and - move a queued task, Shift+N is the only new-task key', 
   assert.equal(key('?', 'history'), 'help');
   assert.equal(key('N', 'tasks', { ctrlKey: true }), null);
 });
+
+test('page keys: Enter and Space on a focused control keep its native activation', () => {
+  const on = (control) => ({ closest: (selector) => (control && selector.includes('button') ? {} : null) });
+  const key = (k, target) => pageKeyAction({ key: k, target }, 'tasks');
+  assert.equal(key('Enter', on(true)), null, 'Enter opens the view menu, not the details');
+  assert.equal(key(' ', on(true)), null);
+  assert.equal(key('Enter', on(false)), 'openDetails', 'a list row is not a control');
+  assert.equal(key(' ', on(false)), 'nextWaiting');
+  assert.equal(key('ArrowDown', on(true)), 'next', 'other keys still work on a control');
+});
