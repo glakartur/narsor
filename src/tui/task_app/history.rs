@@ -283,7 +283,6 @@ impl TaskApp {
         match action {
             Action::Help => self.help_open = true,
             Action::Quit => self.on_quit(),
-            Action::Back if context == Context::History => self.close_view(),
             Action::Back => self.focus = Focus::List,
             Action::SwitchFocus => {
                 self.focus = if self.focus == Focus::List {
@@ -377,12 +376,6 @@ impl TaskApp {
         if let View::History(history) = &mut self.view {
             change(history);
         }
-    }
-
-    /// `Esc` from a view that has its own screen: back to the list of tasks;
-    /// the view waits in its slot as it was.
-    pub(super) fn close_view(&mut self) {
-        self.switch_view(MainView::Tasks);
     }
 
     /// Starts the read that brings the open history up to date.

@@ -90,11 +90,14 @@ pub enum Context {
     Queues,
     /// One queue: its automations and its entries.
     QueueDetail,
+    /// The view menu under the view name in the header: it takes every key
+    /// while it is open, so it inherits no global key.
+    ViewMenu,
 }
 
 impl Context {
     /// Every context, in the order help and tests walk them.
-    pub const ALL: [Context; 19] = [
+    pub const ALL: [Context; 20] = [
         Context::Global,
         Context::List,
         Context::Details,
@@ -114,6 +117,7 @@ impl Context {
         Context::AgentConversation,
         Context::Queues,
         Context::QueueDetail,
+        Context::ViewMenu,
     ];
 
     /// The name help uses.
@@ -137,6 +141,7 @@ impl Context {
             Self::AgentConversation => "rozmowa",
             Self::Queues => "queues",
             Self::QueueDetail => "queue",
+            Self::ViewMenu => "menu widoków",
         }
     }
 
@@ -156,7 +161,10 @@ impl Context {
     /// Whether the global keys also work here. False where typed text must
     /// not be intercepted.
     pub fn inherits_global(self) -> bool {
-        !matches!(self, Self::Global | Self::Form | Self::FormConfirm)
+        !matches!(
+            self,
+            Self::Global | Self::Form | Self::FormConfirm | Self::ViewMenu
+        )
     }
 }
 
@@ -221,8 +229,12 @@ impl From<Context> for Stack {
 pub enum Action {
     /// Show the contextual help.
     Help,
-    /// Leave the interface.
+    /// Open the view menu on Wyjście; in the menu, leave the interface.
     Quit,
+    /// Open the view menu under the view name, on the current view.
+    ViewMenu,
+    /// Show the main view at this index of the view menu (`Alt+1` is 0).
+    GoToView(u8),
     /// Cursor one row down.
     Down,
     /// Cursor one row up.
@@ -383,12 +395,11 @@ impl Section {
 pub fn section_of(action: Action) -> Section {
     use Action::*;
     match action {
-        Filter | Follow | FollowTask | History | Queues | Repositories | ToggleDone | Down | Up
-        | Top | Bottom | PageDown | PageUp | NextWaiting | SwitchFocus | PrevTab | NextTab
-        | Expand | RawEntry | RawAll | NextConversationView | ToggleAxisRows | EnterStep
-        | LeaveStep | NewerStep | OlderStep | PrevChat | NextChat | LoadMore | RereadState => {
-            Section::View
-        }
+        ViewMenu | GoToView(_) | Filter | Follow | FollowTask | History | Queues | Repositories
+        | ToggleDone | Down | Up | Top | Bottom | PageDown | PageUp | NextWaiting | SwitchFocus
+        | PrevTab | NextTab | Expand | RawEntry | RawAll | NextConversationView
+        | ToggleAxisRows | EnterStep | LeaveStep | NewerStep | OlderStep | PrevChat | NextChat
+        | LoadMore | RereadState => Section::View,
         Open | ActionMenu | NewTask | OpenLink | Comment | RetrySend | Pick | Submit | Newline
         | PrevPending | NextPending | NextField | PrevField | Step | Confirm | Accept | Compose
         | UndoDecision | AddRepository | RemoveRepository => Section::Task,
@@ -555,6 +566,15 @@ const CHOOSE_HARNESS: &str =
 /// What `L` does, in every context that has it.
 const CHOOSE_LIMIT: &str = "limit zadań równoległych: o 1 więcej albo o 1 mniej";
 
+/// What `Esc` does on the root list of a view (KTD5).
+const VIEW_MENU_FROM_LIST: &str =
+    "view menu: views, Harness, Limit, Pomoc, Wyjście (from anywhere also Alt+0)";
+
+const GO_TO_TASKS: &str = "show Taski";
+const GO_TO_HISTORY: &str = "show Historia";
+const GO_TO_AUTOMATIONS: &str = "show Automatyzacje";
+const GO_TO_REPOSITORIES: &str = "show Repozytoria";
+
 const MOUSE_ON_DESCRIPTION: &str =
     "mouse on: wheel and click; M turns it off so a drag selects text";
 
@@ -575,7 +595,42 @@ pub static BINDINGS: &[Binding] = &[
         Key::char('q'),
         Action::Quit,
         "wyjście",
-        "quit narsor (press q again to confirm)",
+        "quit: open the view menu on Wyjście (q again quits, Esc stays)",
+    ),
+    bind(
+        Context::Global,
+        Key::alt(KeyCode::Char('0')),
+        Action::ViewMenu,
+        "",
+        "view menu: views, Harness, Limit, Pomoc, Wyjście (on a view's list also Esc)",
+    ),
+    bind(
+        Context::Global,
+        Key::alt(KeyCode::Char('1')),
+        Action::GoToView(0),
+        "",
+        GO_TO_TASKS,
+    ),
+    bind(
+        Context::Global,
+        Key::alt(KeyCode::Char('2')),
+        Action::GoToView(1),
+        "",
+        GO_TO_HISTORY,
+    ),
+    bind(
+        Context::Global,
+        Key::alt(KeyCode::Char('3')),
+        Action::GoToView(2),
+        "",
+        GO_TO_AUTOMATIONS,
+    ),
+    bind(
+        Context::Global,
+        Key::alt(KeyCode::Char('4')),
+        Action::GoToView(3),
+        "",
+        GO_TO_REPOSITORIES,
     ),
     bind(
         Context::Global,
@@ -593,6 +648,13 @@ pub static BINDINGS: &[Binding] = &[
         MOUSE_ON_DESCRIPTION,
     ),
     // The task list.
+    bind(
+        Context::List,
+        Key::code(KeyCode::Esc),
+        Action::ViewMenu,
+        "menu",
+        VIEW_MENU_FROM_LIST,
+    ),
     bind(Context::List, Key::char('j'), Action::Down, "", "cursor down"),
     bind_alias(Context::List, Key::code(KeyCode::Down), Action::Down),
     bind(Context::List, Key::char('k'), Action::Up, "", "cursor up"),
@@ -1172,9 +1234,9 @@ pub static BINDINGS: &[Binding] = &[
     bind(
         Context::History,
         Key::code(KeyCode::Esc),
-        Action::Back,
-        "zadania",
-        "wróć do listy zadań",
+        Action::ViewMenu,
+        "menu",
+        VIEW_MENU_FROM_LIST,
     ),
     bind(
         Context::History,
@@ -1688,9 +1750,9 @@ pub static BINDINGS: &[Binding] = &[
     bind(
         Context::Repositories,
         Key::code(KeyCode::Esc),
-        Action::Back,
-        "zadania",
-        "wróć do listy zadań",
+        Action::ViewMenu,
+        "menu",
+        VIEW_MENU_FROM_LIST,
     ),
     bind(
         Context::Repositories,
@@ -1767,9 +1829,9 @@ pub static BINDINGS: &[Binding] = &[
     bind(
         Context::Queues,
         Key::code(KeyCode::Esc),
-        Action::Back,
-        "tasks",
-        "back to the task list",
+        Action::ViewMenu,
+        "menu",
+        VIEW_MENU_FROM_LIST,
     ),
     bind(
         Context::Queues,
@@ -1882,6 +1944,70 @@ pub static BINDINGS: &[Binding] = &[
         Action::PageUp,
         "",
         "scroll the entries up",
+    ),    // The view menu: it takes every key while it is open (the modal
+    // contract), so it lists its own `q` and `Alt+1…4`.
+    bind(
+        Context::ViewMenu,
+        Key::code(KeyCode::Up),
+        Action::Up,
+        "",
+        "previous item",
+    ),
+    bind(
+        Context::ViewMenu,
+        Key::code(KeyCode::Down),
+        Action::Down,
+        "",
+        "next item",
+    ),
+    bind(
+        Context::ViewMenu,
+        Key::code(KeyCode::Enter),
+        Action::Confirm,
+        "wybierz",
+        "open the selected view or item; the current view only closes the menu",
+    ),
+    bind(
+        Context::ViewMenu,
+        Key::code(KeyCode::Esc),
+        Action::Cancel,
+        "zamknij",
+        "close the menu and change nothing",
+    ),
+    bind(
+        Context::ViewMenu,
+        Key::char('q'),
+        Action::Quit,
+        "wyjdź",
+        "on Wyjście quit narsor; elsewhere go to Wyjście",
+    ),
+    bind(
+        Context::ViewMenu,
+        Key::alt(KeyCode::Char('1')),
+        Action::GoToView(0),
+        "",
+        GO_TO_TASKS,
+    ),
+    bind(
+        Context::ViewMenu,
+        Key::alt(KeyCode::Char('2')),
+        Action::GoToView(1),
+        "",
+        GO_TO_HISTORY,
+    ),
+    bind(
+        Context::ViewMenu,
+        Key::alt(KeyCode::Char('3')),
+        Action::GoToView(2),
+        "",
+        GO_TO_AUTOMATIONS,
+    ),
+    bind(
+        Context::ViewMenu,
+        Key::alt(KeyCode::Char('4')),
+        Action::GoToView(3),
+        "",
+        GO_TO_REPOSITORIES,
     ),
 ];
 
@@ -2154,11 +2280,26 @@ pub fn hints(stack: impl Into<Stack>) -> Vec<(String, &'static str)> {
 /// `?` is text there. Every other key is in help ([`render_help_entries`]).
 /// The hint is dropped when it does not fit `width`.
 pub fn hint_line(stack: impl Into<Stack>, styles: &Styles, width: usize) -> Line<'static> {
-    let hint: Vec<_> = key_of(stack, Action::Help)
-        .map(|key| (key, "help"))
-        .into_iter()
-        .collect();
-    hint_line_from(hint, styles, width)
+    let stack = stack.into();
+    // On a view's root list `Esc` opens the view menu, and the bar says so
+    // (R15); `Alt+0`, which a terminal may take, is only in help.
+    let menu = stack
+        .scopes()
+        .filter(|scope| *scope != Context::Global)
+        .find_map(|scope| {
+            BINDINGS.iter().find(|binding| {
+                binding.context == scope && binding.action == Action::ViewMenu && !binding.hidden
+            })
+        })
+        .map(|binding| (binding.key.display(), binding.label));
+    let help = key_of(stack, Action::Help).map(|key| (key, "help"));
+    hint_line_from(menu.into_iter().chain(help).collect(), styles, width)
+}
+
+/// The bar of a window that takes every key (the view menu): all its keys
+/// that carry a label, in the order of help.
+pub fn modal_hint_line(stack: impl Into<Stack>, styles: &Styles, width: usize) -> Line<'static> {
+    hint_line_from(hints(stack), styles, width)
 }
 
 fn hint_line_from(

@@ -373,7 +373,6 @@ impl TaskApp {
         match action {
             Action::Help => self.help_open = true,
             Action::Quit => self.on_quit(),
-            Action::Back => self.close_view(),
             Action::AddRepository => repositories.open_form(),
             Action::RemoveRepository => self.ask_remove_repository(),
             Action::ChooseHarness => return Request::OpenHarness,

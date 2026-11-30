@@ -46,7 +46,7 @@ use super::detail::fit_cells;
 use super::harness::HarnessHeader;
 use super::list::{Counters, Slots, TaskList};
 use super::mouse::Panel;
-use super::{actions, detail, history, new_task, repositories, usage};
+use super::{actions, detail, history, new_task, repositories, usage, view_menu};
 use super::{Focus, TaskApp, View};
 
 /// The narrowest terminal that shows anything but a request for more room.
@@ -171,19 +171,16 @@ pub fn render_at(
         if app.form_confirming() {
             crate::tui::form::confirm::render(frame, areas.outer, styles);
         }
-        if app.quit_confirm {
-            actions::render_quit_confirmation(
-                frame,
-                areas.outer,
-                styles,
-                app.detail().has_drafts(),
-            );
-        }
+        // The menu stays visible, at the corner; the view name it hangs
+        // from is not drawn, and the mouse reaches nothing here.
+        app.view_menu.set_name_area(None);
+        view_menu::render(frame, areas.outer, None, app, styles);
         return;
     }
 
     let stale = app.connection().is_stale();
-    render_header(frame, areas.header, app, styles, now);
+    let name = render_header(frame, areas.header, app, styles, now);
+    app.view_menu.set_name_area(Some(name));
 
     let list_focused = app.keys_on_list();
     if let Some(list_area) = areas.list {
@@ -225,6 +222,8 @@ pub fn render_at(
         let entries = keymap::with_mouse_state(entries, app.mouse_captured());
         keymap::render_help_entries(frame, body, entries, styles);
     }
+    // Last, over everything; the view keeps drawing under it (AE1).
+    view_menu::render(frame, areas.outer, Some(name), app, styles);
 }
 
 /// Whether `view` draws over the whole body, with no task list beside it
@@ -318,23 +317,53 @@ fn render_too_small(frame: &mut Frame, area: Rect, styles: &Styles) {
     frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), centred);
 }
 
-/// The header row: [`header_left`] from the left edge, [`header_right`] at
-/// the right one, shortened by [`header_lines`] to fit. The right part wins
-/// the room it needs; the left one is cut at it.
-fn render_header(frame: &mut Frame, area: Rect, app: &TaskApp, styles: &Styles, now: Instant) {
-    let (left, right) = header_lines(app, styles, now, usize::from(area.width));
-    let right_width = u16::try_from(right.width())
-        .unwrap_or(u16::MAX)
-        .min(area.width);
-    let left_width = area.width - right_width;
+/// The header row: [`header_left`] from the left edge, the view name right
+/// after it ([`view_name`]), [`header_right`] at the right edge, shortened by
+/// [`header_lines`] to fit. The view name is never cut (R4, KTD9); the right
+/// part wins the room left, and the left one is cut at both. Returns where
+/// the view name went: the view menu hangs under it and the mouse finds it.
+fn render_header(
+    frame: &mut Frame,
+    area: Rect,
+    app: &TaskApp,
+    styles: &Styles,
+    now: Instant,
+) -> Rect {
+    let (left, name, right) = header_lines(app, styles, now, usize::from(area.width));
+    let cells = |line: &Line| u16::try_from(line.width()).unwrap_or(u16::MAX);
+    let name_width = cells(&name).min(area.width);
+    let right_width = cells(&right).min(area.width - name_width);
+    let left_width = cells(&left).min(area.width - name_width - right_width);
     frame.render_widget(
         Paragraph::new(left),
         Rect::new(area.x, area.y, left_width, area.height),
     );
+    let name_area = Rect::new(area.x + left_width, area.y, name_width, area.height);
+    frame.render_widget(Paragraph::new(name), name_area);
     frame.render_widget(
         Paragraph::new(right),
-        Rect::new(area.x + left_width, area.y, right_width, area.height),
+        Rect::new(
+            area.x + area.width - right_width,
+            area.y,
+            right_width,
+            area.height,
+        ),
     );
+    // The trailing blank is not a part of the name.
+    Rect::new(
+        name_area.x,
+        name_area.y,
+        name_area.width.saturating_sub(1),
+        name_area.height.min(1),
+    )
+}
+
+/// `▾ Taski`: the view shown, and the mark that it opens a menu.
+fn view_name(app: &TaskApp, styles: &Styles) -> Line<'static> {
+    Line::from(Span::styled(
+        format!("▾ {} ", app.main_view().title()),
+        styles.strong(Role::Focus),
+    ))
 }
 
 /// How far the header gave up detail to fit, step by step (R12): first the
@@ -360,31 +389,34 @@ impl Fit {
     ];
 }
 
-/// The two parts of the header for `width` columns, shortened in the order of
-/// [`Fit`] until they fit.
+/// The three parts of the header for `width` columns — the left, the view
+/// name, the right — shortened in the order of [`Fit`] until they fit. The
+/// view name never shortens.
 fn header_lines(
     app: &TaskApp,
     styles: &Styles,
     now: Instant,
     width: usize,
-) -> (Line<'static>, Line<'static>) {
+) -> (Line<'static>, Line<'static>, Line<'static>) {
+    let name = view_name(app, styles);
+    let width = width.saturating_sub(name.width());
     let [shorter @ .., tightest] = Fit::ALL;
     for fit in shorter {
         let left = header_left(app, styles, now, fit);
         let right = header_right(app, styles, fit, usize::MAX);
         if left.width() + right.width() <= width {
-            return (left, right);
+            return (left, name, right);
         }
     }
     let left = header_left(app, styles, now, tightest);
     let right = header_right(app, styles, tightest, usize::MAX);
     let over = (left.width() + right.width()).saturating_sub(width);
     if over == 0 {
-        return (left, right);
+        return (left, name, right);
     }
-    let name = harness_name(app).chars().count();
-    let room = name.saturating_sub(over).max(1);
-    (left, header_right(app, styles, tightest, room))
+    let harness = harness_name(app).chars().count();
+    let room = harness.saturating_sub(over).max(1);
+    (left, name, header_right(app, styles, tightest, room))
 }
 
 /// `narsor · name ● live`, and how old the data is when it is not live.
@@ -512,13 +544,9 @@ pub fn render_bar(
     now: Instant,
     now_utc: DateTime<Utc>,
 ) {
-    if app.quit_confirm {
-        let hints = Line::from(vec![
-            Span::styled(" q ", styles.key_cap()),
-            Span::raw("wyjdź  "),
-            Span::styled("Esc ", styles.key_cap()),
-            Span::raw("anuluj"),
-        ]);
+    if app.view_menu().is_open() {
+        // Only the menu's keys: it takes every key while it is open.
+        let hints = keymap::modal_hint_line(Context::ViewMenu, styles, usize::from(area.width));
         frame.render_widget(Paragraph::new(hints), area);
         return;
     }
@@ -535,12 +563,21 @@ pub fn render_bar(
     let room = usize::from(area.width);
     let (left, right) = if let Some(news) = bar_news(app, styles, now, room) {
         let left_width = news.width().min(room);
-        let right = bar_right(app, styles, now_utc, room.saturating_sub(left_width + 1), true);
+        let right = bar_right(
+            app,
+            styles,
+            now_utc,
+            room.saturating_sub(left_width + 1),
+            true,
+        );
         (news, right)
     } else {
         let right = bar_right(app, styles, now_utc, room, false);
         let hints_width = room.saturating_sub(right.width().min(room) + 1);
-        (keymap::hint_line(app.key_context(), styles, hints_width), right)
+        (
+            keymap::hint_line(app.key_context(), styles, hints_width),
+            right,
+        )
     };
     frame.render_widget(Paragraph::new(left), area);
     let right_width = right.width().min(room);
@@ -590,12 +627,7 @@ fn bar_right(
 /// The notification for the left of the bar in at most `room` columns, cut
 /// with `…` when longer (a held one, which may end in a path, from the
 /// directory side); `None` while none is up.
-fn bar_news(
-    app: &TaskApp,
-    styles: &Styles,
-    now: Instant,
-    room: usize,
-) -> Option<Line<'static>> {
+fn bar_news(app: &TaskApp, styles: &Styles, now: Instant, room: usize) -> Option<Line<'static>> {
     let (note, held) = app.notifier().span(styles, now)?;
     let text = if held {
         fit_path(&note.content, room)

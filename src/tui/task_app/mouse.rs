@@ -279,7 +279,7 @@ impl TaskApp {
             && self.focus == Focus::List
             && self.list.is_filtering();
         if self.help_open
-            || self.quit_confirm
+            || self.view_menu.is_open()
             || self.form_confirming()
             || typing_filter
             || self.list.moving().is_some()

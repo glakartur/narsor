@@ -180,7 +180,11 @@ fn a_opens_the_automations_and_the_old_o_still_does() {
     assert_eq!(app.view_kind(), ViewKind::Queues);
     assert_eq!(app.key_context().base, Context::Queues);
     press(&mut app, KeyCode::Esc);
-    assert_eq!(app.view_kind(), ViewKind::Tasks);
+    assert_eq!(app.view_kind(), ViewKind::Queues);
+    assert!(
+        app.view_menu().is_open(),
+        "Esc on the queue list opens the menu"
+    );
 }
 
 #[test]
@@ -296,6 +300,7 @@ fn an_automation_description_shows_its_runtime_state_and_read_only_settings() {
 #[test]
 fn the_queue_view_offers_no_create_edit_approve_pause_or_delete() {
     let navigation = [
+        Action::ViewMenu,
         Action::Back,
         Action::Open,
         Action::Down,

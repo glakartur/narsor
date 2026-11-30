@@ -2904,6 +2904,128 @@ mod task_app_list {
         }
     }
 
+    /// The view menu under the view name (U2): F1, F2, AE1, AE5.
+    mod view_menu {
+        use super::*;
+        use crossterm::event::{KeyEvent, KeyModifiers};
+        use narsor::tui::task_app::view_menu::MenuItem;
+        use narsor::tui::task_app::MainView;
+
+        fn running(id: &str, revision: u64) -> narsor_protocol::controller::TaskSummary {
+            let mut task = with_runner(
+                with_controller(task(id, "local", "running", 1)),
+                ExecutionStatus::Running,
+                "review",
+            );
+            task.revision = revision;
+            task
+        }
+
+        fn follows(app: &TaskApp, id: &str) -> bool {
+            app.detail()
+                .view(id)
+                .is_some_and(|view| view.progress().follows())
+        }
+
+        /// AE1: the view stays live under the menu, and `Esc` gives it back
+        /// as it was.
+        #[test]
+        fn a_refresh_under_the_open_menu_keeps_it_open_and_esc_changes_nothing() {
+            let mut app = app();
+            app.load(listing(vec![queued("a", 1), running("b", 1)], "c"));
+            press(&mut app, KeyCode::Down);
+            ch(&mut app, 'f');
+            assert!(follows(&app, "b"));
+
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(
+                app.view_menu().selected(),
+                Some(MenuItem::View(MainView::Tasks))
+            );
+            app.load(listing(vec![queued("a", 1), running("b", 2)], "d"));
+            assert!(app.view_menu().is_open(), "a refresh does not close it");
+            assert_eq!(app.list().selected().map(|task| task.revision), Some(2));
+
+            press(&mut app, KeyCode::Esc);
+            assert!(!app.view_menu().is_open());
+            assert_eq!(app.list().selected_id(), Some("b"));
+            assert_eq!(app.focus(), Focus::List);
+            assert!(follows(&app, "b"));
+        }
+
+        /// AE5, F2: `q` opens the menu on Wyjście and a second `q` quits;
+        /// `Esc` stays; `q` on another item only goes back to Wyjście.
+        #[test]
+        fn q_opens_the_menu_on_wyjscie_and_a_second_q_quits() {
+            let loaded = || {
+                let mut app = app();
+                app.load(listing(vec![queued("a", 1)], "c"));
+                app
+            };
+            let mut app = loaded();
+            ch(&mut app, 'q');
+            assert_eq!(app.view_menu().selected(), Some(MenuItem::Quit));
+            ch(&mut app, 'q');
+            assert!(app.should_quit());
+
+            let mut app = loaded();
+            ch(&mut app, 'q');
+            press(&mut app, KeyCode::Esc);
+            assert!(!app.view_menu().is_open());
+            assert!(!app.should_quit());
+
+            let mut app = loaded();
+            ch(&mut app, 'q');
+            press(&mut app, KeyCode::Up);
+            assert_eq!(app.view_menu().selected(), Some(MenuItem::Help));
+            ch(&mut app, 'q');
+            assert!(!app.should_quit(), "q elsewhere only goes to Wyjście");
+            assert_eq!(app.view_menu().selected(), Some(MenuItem::Quit));
+            press(&mut app, KeyCode::Down);
+            assert_eq!(
+                app.view_menu().selected(),
+                Some(MenuItem::Quit),
+                "stops at the end"
+            );
+            press(&mut app, KeyCode::Enter);
+            assert!(app.should_quit());
+        }
+
+        /// R7: the current view only closes the menu, no read; another view
+        /// is a switch, by `Enter` or `Alt+digit`.
+        #[test]
+        fn enter_on_the_current_view_only_closes_and_another_view_switches() {
+            let mut app = app();
+            app.load(listing(vec![queued("a", 1)], "c"));
+            press(&mut app, KeyCode::Esc);
+            press(&mut app, KeyCode::Up);
+            assert_eq!(
+                app.view_menu().selected(),
+                Some(MenuItem::View(MainView::Tasks)),
+                "stops at the top"
+            );
+            assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
+            assert!(!app.view_menu().is_open());
+
+            press(&mut app, KeyCode::Esc);
+            press(&mut app, KeyCode::Down);
+            assert_eq!(
+                press(&mut app, KeyCode::Enter),
+                Request::SwitchView(MainView::History)
+            );
+
+            let alt = |digit| KeyEvent::new(KeyCode::Char(digit), KeyModifiers::ALT);
+            assert_eq!(
+                app.on_key(alt('4')),
+                Request::SwitchView(MainView::Repositories)
+            );
+            assert_eq!(app.on_key(alt('1')), Request::None, "Taski is shown");
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(app.on_key(alt('3')), Request::SwitchView(MainView::Queues));
+            assert!(!app.view_menu().is_open());
+        }
+    }
+
     mod moving {
         use super::*;
 
@@ -3565,6 +3687,32 @@ mod task_app_detail {
 
         fn note(app: &TaskApp) -> Option<String> {
             app.notifier().latest().map(|note| note.text.clone())
+        }
+
+        /// AE3: `Esc` goes back one level at a time; only on the list does
+        /// it open the view menu, on Taski.
+        #[test]
+        fn esc_leaves_the_step_then_the_details_and_on_the_list_opens_the_view_menu() {
+            use narsor::tui::task_app::view_menu::MenuItem;
+            use narsor::tui::task_app::MainView;
+
+            let mut app = on_the_axis();
+            press(&mut app, KeyCode::Enter);
+            assert_eq!(app.step_focus(), StepFocus::Conversation);
+
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(
+                (app.step_focus(), app.focus()),
+                (StepFocus::Axis, Focus::Details)
+            );
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(app.focus(), Focus::List);
+            assert!(!app.view_menu().is_open());
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(
+                app.view_menu().selected(),
+                Some(MenuItem::View(MainView::Tasks))
+            );
         }
 
         #[test]
@@ -9686,6 +9834,43 @@ mod task_app_conductor {
             assert!(!app.should_quit());
         }
 
+        /// The view menu takes the paste first, as it takes the keys: the
+        /// box below it gets nothing, and has the keys again after `Esc`.
+        #[test]
+        fn a_paste_while_the_view_menu_is_open_is_ignored() {
+            use narsor::tui::task_app::view_menu::MenuItem;
+
+            let mut app = tab_app();
+            read(&mut app, conductor_view(vec![], json!({})));
+            ch(&mut app, 'c');
+            app.open_view_menu(MenuItem::Quit);
+            app.on_paste("tekst");
+            assert_eq!(conductor(&app).draft(), "");
+            assert!(app.view_menu().is_open());
+            press(&mut app, KeyCode::Esc);
+            assert!(!app.view_menu().is_open());
+            assert!(conductor(&app).is_typing());
+        }
+
+        /// AE4: `Alt+0` does not reach past a text field; out of it, it
+        /// opens the view menu.
+        #[test]
+        fn alt_0_opens_the_view_menu_only_outside_the_message_box() {
+            let mut app = tab_app();
+            read(&mut app, conductor_view(vec![], json!({})));
+            ch(&mut app, 'c');
+            typed(&mut app, "ab");
+            let alt_0 = KeyEvent::new(KeyCode::Char('0'), KeyModifiers::ALT);
+            app.on_key(alt_0);
+            assert!(!app.view_menu().is_open());
+            assert_eq!(conductor(&app).draft(), "ab");
+
+            press(&mut app, KeyCode::Esc);
+            assert!(!conductor(&app).is_typing());
+            app.on_key(alt_0);
+            assert!(app.view_menu().is_open());
+        }
+
         #[test]
         fn a_paste_picks_nothing_from_the_menu() {
             let mut app = app();
@@ -10888,6 +11073,7 @@ mod task_app_create {
         TICKET_FIELD, TITLE_FIELD,
     };
     use narsor::tui::task_app::notify::Severity;
+    use narsor::tui::task_app::view_menu::MenuItem;
     use narsor::tui::task_app::{DetailTab, MainView, Request, TaskApp, ViewKind};
     use narsor_engine::controller_protocol::{
         RepositoryListResponse, TaskSummary, ValidateWorkflowResponse, WorkflowListResponse,
@@ -12238,7 +12424,7 @@ mod task_app_create {
         }
 
         #[test]
-        fn esc_in_the_details_goes_to_the_history_list_and_esc_there_to_the_tasks() {
+        fn esc_in_the_details_goes_to_the_history_list_and_esc_there_opens_the_menu() {
             let mut app = opened();
             press(&mut app, KeyCode::Enter);
             assert_eq!(app.focus(), narsor::tui::task_app::Focus::Details);
@@ -12246,9 +12432,12 @@ mod task_app_create {
             assert_eq!(app.view_kind(), ViewKind::History);
             assert_eq!(app.key_context().base, Context::History);
             press(&mut app, KeyCode::Esc);
-            assert_eq!(app.view_kind(), ViewKind::Tasks);
-            assert_eq!(app.list().selected_id(), Some("a"));
-            assert_eq!(app.focus(), narsor::tui::task_app::Focus::List);
+            assert_eq!(app.view_kind(), ViewKind::History);
+            assert_eq!(
+                app.view_menu().selected(),
+                Some(MenuItem::View(MainView::History)),
+                "the menu opens on the view shown"
+            );
         }
 
         #[test]
@@ -13180,7 +13369,7 @@ mod task_app_create {
         }
 
         #[test]
-        fn esc_goes_back_to_the_tasks_and_q_asks_while_a_form_holds_text() {
+        fn esc_leaves_the_form_and_then_opens_the_view_menu() {
             let mut app = app_with(vec![titled(queued("a", 1), "NAR-1")]);
             ch(&mut app, 'R');
             app.open_repositories(narsor_registry());
@@ -13193,8 +13382,11 @@ mod task_app_create {
             assert!(app.repositories().unwrap().form().is_none());
             assert!(!app.detail().has_drafts(), "the form was closed");
             press(&mut app, KeyCode::Esc);
-            assert_eq!(app.view_kind(), ViewKind::Tasks);
-            assert_eq!(app.list().selected_id(), Some("a"));
+            assert_eq!(app.view_kind(), ViewKind::Repositories);
+            assert_eq!(
+                app.view_menu().selected(),
+                Some(MenuItem::View(MainView::Repositories))
+            );
         }
     }
 }
@@ -13274,6 +13466,31 @@ mod task_app_harness {
             app.detail_mut().set_tab(tab);
             assert_eq!(ch(&mut app, 'C'), Request::OpenHarness, "{tab:?}");
         }
+    }
+
+    /// KTD4: Harness in the view menu opens the chooser from any view, here
+    /// over Historia, which stays shown under it.
+    #[tokio::test]
+    async fn harness_in_the_view_menu_opens_the_chooser_over_the_history() {
+        use narsor::tui::task_app::actions::Overlay;
+        use narsor::tui::task_app::view_menu::MenuItem;
+        use narsor::tui::task_app::MainView;
+
+        let mut app = app(None);
+        app.open_history(listing(vec![], "c"));
+        assert_eq!(app.main_view(), MainView::History);
+        press(&mut app, KeyCode::Esc);
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Down);
+        }
+        assert_eq!(app.view_menu().selected(), Some(MenuItem::Harness));
+        let request = press(&mut app, KeyCode::Enter);
+        assert_eq!(request, Request::OpenHarness);
+        assert!(!app.view_menu().is_open());
+
+        app.perform(request).await;
+        assert!(matches!(app.overlay(), Some(Overlay::Harness(_))));
+        assert_eq!(app.main_view(), MainView::History);
     }
 
     #[test]

@@ -95,7 +95,11 @@
 //!   again what a lost answer left ([`TaskApp::retry_outgoing_if_due`],
 //!   [`TaskApp::next_outgoing_due`]). A mutation of these views passes
 //!   [`TaskApp::mutation_allowed`] like every other, and what the operator
-//!   typed is a draft ([`DetailState::set_draft`]), so `q` asks first.
+//!   typed is a draft ([`DetailState::set_draft`]), so the view menu warns
+//!   under Wyjście.
+//! * **The view menu** is in: [`view_menu`]. It drops down under the view
+//!   name in the header and takes every key while it is open; `Esc` on a
+//!   view's root list, `Alt+0` and `q` open it.
 
 pub mod actions;
 pub mod background;
@@ -114,6 +118,7 @@ pub mod queues;
 pub mod repositories;
 pub mod tabs;
 pub mod usage;
+pub mod view_menu;
 pub mod workspace_rows;
 
 use std::collections::{BTreeMap, HashMap};
@@ -596,8 +601,9 @@ pub struct TaskApp {
     /// show something else ([`Self::back_to_axis`]).
     step_focus: StepLevel,
     quit: bool,
-    /// `q` opened the exit confirmation; a second `q` leaves.
-    quit_confirm: bool,
+    /// The view menu under the view name: views, Harness, Limit, Pomoc,
+    /// Wyjście. It takes every key while it is open.
+    view_menu: view_menu::ViewMenu,
     /// What the screen shows (U13).
     view: View,
     /// The main views that are not shown, as they were left.
@@ -706,7 +712,7 @@ impl TaskApp {
             panel_focus: false,
             step_focus: StepLevel::default(),
             quit: false,
-            quit_confirm: false,
+            view_menu: view_menu::ViewMenu::default(),
             view: View::Tasks,
             kept: KeptViews::default(),
             tasks_focus: Focus::List,
@@ -903,6 +909,9 @@ impl TaskApp {
     /// The keys that apply now: the context, and over the details the layer
     /// of the tab shown.
     pub fn key_context(&self) -> Stack {
+        if self.view_menu.is_open() {
+            return Context::ViewMenu.into();
+        }
         if let Some(overlay) = &self.overlay {
             return overlay.context().into();
         }
@@ -1032,7 +1041,7 @@ impl TaskApp {
     /// not send, does not close a window and, with no field being typed in,
     /// does nothing at all — so needs nothing of the API.
     pub fn on_paste(&mut self, pasted: &str) {
-        if self.quit_confirm || self.help_open {
+        if self.view_menu.is_open() || self.help_open {
             return;
         }
         if self.overlay.is_some() {
@@ -1050,6 +1059,11 @@ impl TaskApp {
 
     /// Folds a key into the state. Returns what needs the API.
     pub fn on_key(&mut self, key: KeyEvent) -> Request {
+        // The view menu takes every key while it is open (the modal
+        // contract): nothing below it acts.
+        if self.view_menu.is_open() {
+            return self.on_view_menu_key(key);
+        }
         // `D` works on every screen, so it is looked at before any of them
         // takes the key — except where a typed `D` is text.
         if keymap::lookup(Context::Global, &key) == Some(Action::DumpProblems)
@@ -1069,28 +1083,16 @@ impl TaskApp {
             self.on_filter_key(key);
             return Request::None;
         }
-        if self.quit_confirm {
-            match key {
-                KeyEvent {
-                    code: KeyCode::Char('q'),
-                    modifiers: KeyModifiers::NONE,
-                    ..
-                } => {
-                    self.quit = true;
-                    self.quit_confirm = false;
-                }
-                KeyEvent {
-                    code: KeyCode::Esc, ..
-                } => self.quit_confirm = false,
-                _ => {}
-            }
-            return Request::None;
-        }
         if self.help_open {
             self.help_open = false;
             if keymap::lookup(self.key_context(), &key) != Some(Action::Quit) {
                 return Request::None;
             }
+        }
+        // `Alt+0`, `Alt+1…4` and `Esc` on a view's root list, before any view
+        // or window takes the key.
+        if let Some(request) = self.on_view_keys(&key) {
+            return request;
         }
         if self.overlay.is_some() {
             return self.on_overlay_key(key);
@@ -1237,9 +1239,10 @@ impl TaskApp {
         }
     }
 
-    /// `q` opens the exit confirmation; only its second `q` leaves.
+    /// `q` opens the view menu on Wyjście; only a second `q` (or `Enter`)
+    /// there leaves (R9).
     fn on_quit(&mut self) {
-        self.quit_confirm = true;
+        self.open_view_menu(view_menu::MenuItem::Quit);
     }
 
     fn on_cursor(&mut self, context: Context, action: Action) {

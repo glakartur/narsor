@@ -129,7 +129,6 @@ impl TaskApp {
         match action {
             Action::Help => self.help_open = true,
             Action::Quit => self.on_quit(),
-            Action::Back => self.close_view(),
             Action::Open => {
                 if let Some(name) = self
                     .queues()

@@ -1586,13 +1586,9 @@ fn launch_browser(url: &str) -> std::io::Result<()> {
 // ---------------------------------------------------------------------
 
 /// Draws what sits over the screen, if anything, centred in `area`. Where
-/// it drew a window that takes clicks: not the exit confirmation, and not the
-/// action panel drawn in the details.
+/// it drew a window that takes clicks: not the action panel drawn in the
+/// details.
 pub fn render(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles) -> Option<Rect> {
-    if app.quit_confirm {
-        render_quit_confirmation(frame, area, styles, app.detail().has_drafts());
-        return None;
-    }
     let title = app
         .overlay
         .as_ref()
@@ -1636,27 +1632,6 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles)
     Some(place)
 }
 
-pub fn render_quit_confirmation(frame: &mut Frame, area: Rect, styles: &Styles, has_drafts: bool) {
-    let width = area.width.saturating_sub(4).min(52);
-    let height = 7.min(area.height.saturating_sub(2));
-    let place = popup(area, width, height);
-    let inner = framed(frame, place, Role::Problem, "Wyjść z TUI?", styles);
-    let mut lines = vec![Line::raw("Naciśnij ponownie q, aby wyjść.")];
-    if has_drafts {
-        lines.push(Line::raw("Niewysłany szkic zostanie utracony."));
-    }
-    lines.extend([
-        Line::raw(""),
-        Line::from(vec![
-            Span::styled(" q ", styles.key_cap()),
-            Span::raw("wyjdź  "),
-            Span::styled("Esc ", styles.key_cap()),
-            Span::raw("anuluj"),
-        ]),
-    ]);
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
-}
-
 fn popup(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width);
     let height = height.min(area.height);
@@ -1670,7 +1645,13 @@ fn popup(area: Rect, width: u16, height: u16) -> Rect {
 
 /// Clears `place`, draws a frame in `role` with `title` on it and returns
 /// what is inside, one blank column in from either side of the frame.
-fn framed(frame: &mut Frame, place: Rect, role: Role, title: &str, styles: &Styles) -> Rect {
+pub(super) fn framed(
+    frame: &mut Frame,
+    place: Rect,
+    role: Role,
+    title: &str,
+    styles: &Styles,
+) -> Rect {
     let block = styles.popup(&one_line(title), role);
     let inner = block.inner(place);
     frame.render_widget(Clear, place);

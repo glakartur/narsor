@@ -714,22 +714,24 @@ mod shortcut_bar_and_help {
     }
 
     #[test]
-    fn the_bar_names_only_the_help_key_and_a_form_has_none() {
+    fn the_bar_names_the_help_key_esc_menu_on_root_lists_and_a_form_has_none() {
         let styles = Styles::new(false);
-        for context in [
-            Context::List,
-            Context::Details,
-            Context::Panel,
-            Context::History,
+        for (context, expected, keys) in [
+            (Context::List, "Esc menu  ? help", 2),
+            (Context::History, "Esc menu  ? help", 2),
+            (Context::Repositories, "Esc menu  ? help", 2),
+            (Context::Queues, "Esc menu  ? help", 2),
+            (Context::Details, "? help", 1),
+            (Context::Panel, "? help", 1),
         ] {
             let line = keymap::hint_line(context, &styles, 120);
-            assert_eq!(line_text(&line).trim(), "? help", "{context:?}");
+            assert_eq!(line_text(&line).trim(), expected, "{context:?}");
             let caps = line
                 .spans
                 .iter()
                 .filter(|span| span.style == styles.key_cap())
                 .count();
-            assert_eq!(caps, 1, "the key sits on a cap");
+            assert_eq!(caps, keys, "each key sits on a cap");
         }
         // `?` is text in a form, so the bar does not promise it there.
         let form = keymap::hint_line(Context::Form, &styles, 120);
@@ -1087,7 +1089,11 @@ mod task_app_render {
         );
 
         let bar = rows(&buffer).last().cloned().unwrap();
-        assert_eq!(bar.trim(), "? help", "the bar names only help");
+        assert_eq!(
+            bar.trim(),
+            "Esc menu  ? help",
+            "the bar names the menu and help"
+        );
         assert!(
             screen.contains("Przebieg") && screen.contains("Zdarzenia"),
             "the details have their tabs:\n{screen}"
@@ -1603,7 +1609,7 @@ mod task_app_render {
                 Instant::now() + std::time::Duration::from_secs(7),
             )
         });
-        assert_eq!(rows(&later).last().unwrap().trim(), "? help");
+        assert_eq!(rows(&later).last().unwrap().trim(), "Esc menu  ? help");
     }
 
     #[test]
@@ -6166,24 +6172,80 @@ mod task_app_actions_render {
         assert_eq!(asking.lines().last().unwrap().trim(), "", "{asking}");
     }
 
+    /// KTD2, KTD9: the menu drops down right under the view name, the view
+    /// stays drawn beside it, and the bar names only the menu's keys.
     #[test]
-    fn quitting_shows_a_dialog_with_q_and_escape_choices() {
+    fn the_view_menu_hangs_under_the_view_name_over_the_live_view() {
         let mut app = opened(running(), "q");
-        let screen = draw_app(&mut app, 100, 30, false);
-        for expected in ["Wyjść z TUI?", "ponownie q", "q wyjdź", "Esc anuluj"] {
-            assert!(
-                screen.contains(expected),
-                "{expected:?} is missing:\n{screen}"
-            );
-        }
+        let buffer = draw(100, 30, |frame| {
+            layout::render(frame, &mut app, &Styles::new(false), Instant::now())
+        });
+        let name = column_in(&buffer, 0, "▾ Taski");
+        assert_eq!(cell_at(&buffer, name, 1).0, "╭", "{}", screen(&buffer));
+        let lines = rows(&buffer);
+        let order: Vec<usize> = [
+            "Taski ",
+            "Historia",
+            "Automatyzacje",
+            "Repozytoria",
+            "│ ───",
+            "Harness",
+            "Limit",
+            "Pomoc",
+            "▸ Wyjście",
+        ]
+        .iter()
+        .map(|item| {
+            lines
+                .iter()
+                .skip(1)
+                .position(|row| {
+                    let right: String = row.chars().skip(usize::from(name)).collect();
+                    right.contains(item)
+                })
+                .unwrap_or_else(|| panic!("{item:?} is missing:\n{}", screen(&buffer)))
+        })
+        .collect();
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+        assert!(
+            lines.iter().any(|row| row.contains("NAR-12")),
+            "the view stays"
+        );
+        assert_eq!(
+            lines.last().unwrap().trim(),
+            "Enter wybierz  Esc zamknij  q wyjdź"
+        );
+        assert!(
+            !screen(&buffer).contains("Niewysłany"),
+            "no draft, no warning"
+        );
     }
 
+    /// R24: an unsent draft is named under Wyjście.
     #[test]
-    fn quitting_dialog_stays_visible_in_a_too_small_terminal() {
+    fn the_view_menu_warns_under_wyjscie_while_a_draft_is_unsent() {
+        let mut app = opened(running(), "");
+        app.detail_mut().set_draft("a", "pół odpowiedzi");
+        press(&mut app, KeyCode::Char('q'));
+        let buffer = draw(100, 30, |frame| {
+            layout::render(frame, &mut app, &Styles::new(false), Instant::now())
+        });
+        let warning = row_of(&buffer, "Niewysłany szkic zostanie utracony.");
+        assert_eq!(
+            warning,
+            row_of(&buffer, "Wyjście") + 1,
+            "{}",
+            screen(&buffer)
+        );
+    }
+
+    /// The modal contract: the menu stays visible on the too-small screen.
+    #[test]
+    fn the_view_menu_stays_visible_in_a_too_small_terminal() {
         let mut app = opened(running(), "q");
         let screen = draw_app(&mut app, 30, 10, false);
-        assert!(screen.contains("Wyjść z TUI?"), "{screen}");
-        assert!(screen.contains("Esc"), "{screen}");
+        assert!(screen.contains("▸ Wyjście"), "{screen}");
+        assert!(screen.contains("Menu"), "{screen}");
     }
 
     #[test]
@@ -7740,11 +7802,11 @@ mod task_app_harness_render {
     }
 
     #[test]
-    fn at_60_columns_the_note_shortens_and_the_name_goes_but_harness_and_counters_stay() {
+    fn at_60_columns_the_view_name_stays_whole_and_the_harness_name_gives_way() {
         let top = header(&mut app(None), 60);
         assert!(!top.contains("sloty"), "{top:?}");
         assert!(!top.contains("local"), "{top:?}");
-        for expected in ["narsor", "harness claude-code (konf.)", "? 0 · ! 0"] {
+        for expected in ["narsor", "▾ Taski ", "harness claude… (konf.)", "? 0 · ! 0"] {
             assert!(top.contains(expected), "{expected:?} is missing: {top:?}");
         }
     }
@@ -7804,7 +7866,7 @@ mod task_app_harness_render {
         let buffer = draw(160, 24, |frame| {
             layout::render(frame, &mut app, &Styles::new(true), Instant::now())
         });
-        assert_eq!(rows(&buffer).last().unwrap().trim(), "? help");
+        assert_eq!(rows(&buffer).last().unwrap().trim(), "Esc menu  ? help");
         app.on_key(crossterm::event::KeyEvent::from(
             crossterm::event::KeyCode::Char('?'),
         ));
@@ -9549,7 +9611,7 @@ mod task_app_usage_render {
             &Styles::new(false),
             now + LIFETIME,
         ));
-        assert!(gone.starts_with(" ? help"), "{gone:?}");
+        assert!(gone.starts_with(" Esc menu  ? help"), "{gone:?}");
         assert!(gone.ends_with(AE4), "{gone:?}");
         assert!(!gone.contains("strumień"), "{gone:?}");
     }
@@ -9697,12 +9759,12 @@ mod task_app_usage_render {
 
     /// R16: the bars with a fixed text show no limits.
     #[test]
-    fn the_exit_confirmation_has_no_usage_limits() {
+    fn the_view_menu_bar_has_no_usage_limits() {
         let mut quitting = app();
         quitting.set_harness_usage(state(vec![claude(UsageStatus::Allowed)]));
         press(&mut quitting, KeyCode::Char('q'));
         let row = bar_row(&render(&mut quitting, 160, &Styles::new(false)));
-        assert!(row.contains("anuluj"), "{row:?}");
+        assert!(row.contains("zamknij"), "{row:?}");
         assert!(!row.contains("claude"), "{row:?}");
     }
 
@@ -10005,7 +10067,7 @@ mod popup_padding {
         let cases: [(&str, fn() -> TaskApp, &str); 6] = [
             ("send confirmation", send_confirmation, "Potwierdzenie"),
             ("help", || after_keys("?"), "Help"),
-            ("quit confirmation", || after_keys("q"), "Wyjść z TUI?"),
+            ("view menu", || after_keys("q"), "Menu"),
             ("action menu", || after_keys("."), "Akcje ·"),
             ("harness list", harness_list, "Domyślny harness"),
             ("new task strip", new_task_strip, "fix-bug"),
