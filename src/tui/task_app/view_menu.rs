@@ -100,6 +100,7 @@ pub struct ViewMenu {
     open: bool,
     cursor: usize,
     name_area: Option<Rect>,
+    area: Option<Rect>,
     item_areas: Vec<(Rect, MenuItem)>,
 }
 
@@ -132,12 +133,21 @@ impl ViewMenu {
             .map(|&(_, item)| item)
     }
 
+    /// Whether the last frame drew the open menu, frame included, at
+    /// `column`, `row`. Never on the too-small screen.
+    pub fn covers(&self, column: u16, row: u16) -> bool {
+        self.open
+            && self
+                .area
+                .is_some_and(|area| area.contains(Position::new(column, row)))
+    }
+
     fn open_on(&mut self, item: MenuItem) {
         self.open = true;
         self.cursor = item.index();
     }
 
-    fn close(&mut self) {
+    pub(super) fn close(&mut self) {
         self.open = false;
     }
 
@@ -262,6 +272,7 @@ pub(super) fn render(
     styles: &Styles,
 ) {
     app.view_menu.item_areas.clear();
+    app.view_menu.area = None;
     let Some(cursor) = app.view_menu.selected() else {
         return;
     };
@@ -286,6 +297,9 @@ pub(super) fn render(
     let y = y.min(bottom.saturating_sub(height)).max(screen.y);
     let place = Rect::new(x, y, width, height);
     let inner = actions::framed(frame, place, Role::Focus, "Menu", styles);
+    if anchor.is_some() {
+        app.view_menu.area = Some(place);
+    }
     // A screen too low for every row still shows the one with the cursor.
     let cursor_row = rows
         .iter()

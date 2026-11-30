@@ -16,12 +16,22 @@
 //! bigger window — hits nothing, and a panel the layout did not draw cannot
 //! be hit. A panel inside another is recorded after it, and the last one that
 //! covers a point wins.
+//!
+//! # The header and the view menu
+//!
+//! The view name in the header and the open view menu go before the panels
+//! (R25): a click on the name opens the menu, or closes it when it is open; a
+//! click on an item chooses it, as `Enter` on it does; a click anywhere else
+//! closes the menu and nothing under it acts, and the wheel does nothing
+//! while it is open. The too-small screen draws no name and no item, so
+//! there the mouse does nothing.
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
 use super::super::chooser::ListMouse;
 use super::tabs::progress::Spot;
+use super::view_menu::MenuItem;
 use super::{DetailTab, Focus, Request, StepFocus, TaskApp, View};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +126,9 @@ impl TaskApp {
             return Request::None;
         };
         let (column, row) = (event.column, event.row);
+        if let Some(request) = self.view_menu_mouse(gesture, column, row) {
+            return request;
+        }
         let Some(panel) = self.panels.at(column, row) else {
             return Request::None;
         };
@@ -142,6 +155,34 @@ impl TaskApp {
             (_, Panel::Details) => return self.view_mouse(gesture, column, row),
         }
         Request::None
+    }
+
+    /// `None` leaves the event to the panels: the menu is closed and the
+    /// event is not a click on the view name.
+    fn view_menu_mouse(&mut self, gesture: Gesture, column: u16, row: u16) -> Option<Request> {
+        let on_name = self
+            .view_menu
+            .name_area()
+            .is_some_and(|name| name.contains(Position::new(column, row)));
+        if !self.view_menu.is_open() {
+            if gesture != Gesture::Click || !on_name || matches!(self.hold(), Hold::Everything) {
+                return None;
+            }
+            self.open_view_menu(MenuItem::View(self.main_view()));
+            return Some(Request::None);
+        }
+        // Nothing is drawn where the mouse could reach on the too-small
+        // screen: the menu stays as it is.
+        if gesture != Gesture::Click || self.view_menu.name_area().is_none() {
+            return Some(Request::None);
+        }
+        if let Some(item) = self.view_menu.item_at(column, row) {
+            return Some(self.choose_menu_item(item));
+        }
+        if on_name || !self.view_menu.covers(column, row) {
+            self.view_menu.close();
+        }
+        Some(Request::None)
     }
 
     fn selected_task_id(&self) -> Option<String> {

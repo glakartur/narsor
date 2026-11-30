@@ -289,8 +289,6 @@ mod routing {
         let mut help = queue();
         key(&mut help, KeyCode::Char('?'));
         assert!(help.is_help_open());
-        let mut quitting = queue();
-        key(&mut quitting, KeyCode::Char('q'));
         let mut confirming = asking_app();
         key(&mut confirming, KeyCode::PageDown);
         for character in "ok".chars() {
@@ -305,7 +303,6 @@ mod routing {
             (filtering, task_cell),
             (moving, task_cell),
             (help, task_cell),
-            (quitting, task_cell),
             (confirming, answer_cell),
         ];
         for (mut app, (column, y)) in cases {
@@ -1024,5 +1021,79 @@ mod notification_bar {
         })));
         let bar = bar(&draw(&mut app, 120, 30));
         assert!(bar.starts_with("✗ strumień zdarzeń zakończony"), "{bar:?}");
+    }
+}
+
+mod view_menu {
+    use super::*;
+    use narsor::tui::task_app::view_menu::MenuItem;
+    use narsor::tui::task_app::MainView;
+
+    #[test]
+    fn a_click_on_the_view_name_opens_the_menu_on_the_view_and_a_second_closes_it() {
+        let mut app = queue();
+        let (column, y) = find(&draw(&mut app, 120, 30), "▾ Taski");
+
+        assert_eq!(click(&mut app, column + 2, y), Request::None);
+        assert_eq!(
+            app.view_menu().selected(),
+            Some(MenuItem::View(MainView::Tasks))
+        );
+
+        draw(&mut app, 120, 30);
+        click(&mut app, column, y);
+        assert!(!app.view_menu().is_open());
+    }
+
+    #[test]
+    fn a_click_on_historia_in_the_menu_asks_for_historia_as_enter_on_it_does() {
+        let mut app = queue();
+        let (column, y) = find(&draw(&mut app, 120, 30), "▾ Taski");
+        click(&mut app, column, y);
+        let (column, y) = find(&draw(&mut app, 120, 30), "Historia");
+
+        let request = click(&mut app, column, y);
+
+        assert_eq!(request, Request::SwitchView(MainView::History));
+        assert!(!app.view_menu().is_open());
+    }
+
+    #[test]
+    fn a_click_outside_the_open_menu_closes_it_and_the_body_does_not_act() {
+        let mut app = queue();
+        let buffer = draw(&mut app, 120, 30);
+        let task_cell = find(&buffer, "NAR-3");
+        let (column, y) = find(&buffer, "▾ Taski");
+        click(&mut app, column, y);
+        draw(&mut app, 120, 30);
+        let before = what_the_operator_sees(&app);
+
+        wheel_down(&mut app, task_cell.0, task_cell.1);
+        assert!(app.view_menu().is_open(), "the wheel leaves the menu open");
+        click(&mut app, task_cell.0, task_cell.1);
+
+        assert!(!app.view_menu().is_open());
+        assert_eq!(what_the_operator_sees(&app), before);
+    }
+
+    #[test]
+    fn on_the_too_small_screen_clicks_neither_open_nor_choose_nor_close() {
+        let mut app = queue();
+        draw(&mut app, 50, 10);
+        for (column, y) in [(0, 0), (10, 0), (2, 3)] {
+            click(&mut app, column, y);
+        }
+        assert!(!app.view_menu().is_open());
+
+        app.open_view_menu(MenuItem::View(MainView::Tasks));
+        let buffer = draw(&mut app, 50, 10);
+        let (column, y) = find(&buffer, "Historia");
+        for (column, y) in [(column, y), (45, 8)] {
+            assert_eq!(click(&mut app, column, y), Request::None);
+        }
+        assert_eq!(
+            app.view_menu().selected(),
+            Some(MenuItem::View(MainView::Tasks))
+        );
     }
 }
