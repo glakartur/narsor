@@ -97,6 +97,13 @@ pub fn first_row(area: Rect) -> Rect {
 
 /// The layout for a terminal of `area`, with the focus on `focus`.
 pub fn areas(area: Rect, focus: Focus) -> Areas {
+    areas_for(area, focus, false)
+}
+
+/// As [`areas`], for a view that takes the `whole_body` — the region of the
+/// list and the details as one area, in [`Areas::detail`], and no list
+/// (Repozytoria and Automatyzacje, R20) — or not.
+pub fn areas_for(area: Rect, focus: Focus, whole_body: bool) -> Areas {
     let screen = if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         Screen::TooSmall
     } else if area.width < SPLIT_MIN_WIDTH {
@@ -118,6 +125,7 @@ pub fn areas(area: Rect, focus: Focus) -> Areas {
     let bar = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
     let body = Rect::new(area.x, area.y + 1, area.width, area.height - 2);
     let (list, detail) = match (screen, focus) {
+        _ if whole_body => (None, Some(body)),
         (Screen::Split, _) => {
             let list = Rect::new(body.x, body.y, LIST_WIDTH, body.height);
             let detail = Rect::new(
@@ -155,7 +163,7 @@ pub fn render_at(
     now: Instant,
     now_utc: DateTime<Utc>,
 ) {
-    let areas = areas(frame.area(), app.focus());
+    let areas = areas_for(frame.area(), app.focus(), takes_whole_body(&app.view));
     // The mouse reaches only what this frame draws.
     app.panels_mut().clear();
     if areas.screen == Screen::TooSmall {
@@ -217,6 +225,19 @@ pub fn render_at(
         let entries = keymap::with_mouse_state(entries, app.mouse_captured());
         keymap::render_help_entries(frame, body, entries, styles);
     }
+}
+
+/// Whether `view` draws over the whole body, with no task list beside it
+/// (R20): Repozytoria and Automatyzacje, and either while it waits for its
+/// first read.
+fn takes_whole_body(view: &View) -> bool {
+    use super::background::OpeningKind;
+    matches!(
+        view,
+        View::Repositories(_)
+            | View::Queues(_)
+            | View::Opening(OpeningKind::Repositories | OpeningKind::Queues)
+    )
 }
 
 /// Where the overlays go: between the header and the bar, a column in from

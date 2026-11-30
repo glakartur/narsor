@@ -11,8 +11,10 @@
 //!   the view was left changes nothing.
 //! * The open view is read again with the task list
 //!   ([`TaskApp::start_refresh`]); `Esc` goes back from every level.
+//! * Left for another view, it waits in its slot as it was; shown again, it
+//!   is read again and keeps the highlighted queue.
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::KeyEvent;
 
 use crate::api::ClientError;
 use crate::controller_protocol::{ObserverQueueListResponse, ObserverQueueView};
@@ -23,7 +25,7 @@ use super::super::queues::Queues;
 use super::super::scroll::one_line;
 use super::background::{JobKey, OpeningKind, Outcome};
 use super::notify::Severity;
-use super::{failure_reason, Focus, Request, TaskApp, View};
+use super::{failure_reason, Focus, MainView, Request, TaskApp, View};
 
 /// The lines a page key scrolls.
 const PAGE: isize = 10;
@@ -76,8 +78,13 @@ impl TaskApp {
         }
     }
 
-    /// Opens the view over `listing`, or brings the open one up to date.
+    /// Opens the view over `listing`, or brings the open one, or the one
+    /// kept from the last time, up to date.
     pub fn open_queues(&mut self, listing: ObserverQueueListResponse) {
+        if self.queues().is_none() && self.view_is_kept(MainView::Queues) {
+            self.stash_view();
+            self.show_kept(MainView::Queues);
+        }
         if let Some(queues) = self.queues_mut() {
             queues.set_listing(listing);
             return;
@@ -108,10 +115,6 @@ impl TaskApp {
         let Some(queues) = self.queues() else {
             return Request::None;
         };
-        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
-            self.focus = Focus::List;
-            return Request::None;
-        }
         if queues.detail().is_some() || queues.opening().is_some() {
             self.on_queue_detail_key(key)
         } else {
@@ -244,12 +247,16 @@ impl TaskApp {
     }
 
     /// Starts the reads that bring the open view up to date: the list, and
-    /// the queue shown.
+    /// the queue shown or being opened (a read left behind when the view was
+    /// left is read again).
     pub(super) fn reload_queues(&mut self) {
         let Some(queues) = self.queues() else {
             return;
         };
-        let shown = queues.detail().map(|detail| detail.view().queue.clone());
+        let shown = queues
+            .detail()
+            .map(|detail| detail.view().queue.clone())
+            .or_else(|| queues.opening().map(str::to_string));
         let client = self.client.clone();
         self.background
             .start(JobKey::Reload(OpeningKind::Queues), async move {

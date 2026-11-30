@@ -46,7 +46,9 @@ use super::detail::{
 };
 use super::list::{history_row_text, title_of, RowText, StateIcon};
 use super::notify::Severity;
-use super::{detail_keys, DetailTab, DetailView, Focus, Request, StepFocus, TaskApp, View};
+use super::{
+    detail_keys, DetailTab, DetailView, Focus, MainView, Request, StepFocus, TaskApp, View,
+};
 
 /// The key an archived task's details are kept under.
 fn key_of(task: &TaskSummary) -> String {
@@ -109,10 +111,12 @@ impl History {
         entries.sort_by_key(|task| std::cmp::Reverse(when(task)));
         let kept = self.selected_entry().map(key_of);
         self.entries = entries;
+        // The selected entry stays selected; one that is gone gives its place
+        // to the nearest entry, the one now at its row.
         self.selected = kept
             .as_ref()
             .and_then(|key| self.entries.iter().position(|task| key_of(task) == *key))
-            .unwrap_or(0)
+            .unwrap_or(self.selected)
             .min(self.entries.len().saturating_sub(1));
         self.details
             .retain(|key, _| self.entries.iter().any(|task| key_of(task) == *key));
@@ -236,8 +240,14 @@ impl TaskApp {
         }
     }
 
-    /// Opens the history over what was read.
+    /// Opens the history over what was read: the history shown, or the one
+    /// kept from the last time, takes it in as a refresh (the selection and
+    /// the tab stay).
     pub fn open_history(&mut self, archived: TaskListResponse) {
+        if !matches!(self.view, View::History(_)) && self.view_is_kept(MainView::History) {
+            self.stash_view();
+            self.show_kept(MainView::History);
+        }
         if let View::History(history) = &mut self.view {
             history.set_entries(archived.tasks);
             return;
@@ -369,9 +379,10 @@ impl TaskApp {
         }
     }
 
-    /// `Esc` from a view that has its own screen: back to the list of tasks.
+    /// `Esc` from a view that has its own screen: back to the list of tasks;
+    /// the view waits in its slot as it was.
     pub(super) fn close_view(&mut self) {
-        self.leave_view();
+        self.switch_view(MainView::Tasks);
     }
 
     /// Starts the read that brings the open history up to date.

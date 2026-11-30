@@ -21,7 +21,7 @@ use narsor::controller_protocol::{
 use narsor::tui::keymap::{self, Action, Context};
 use narsor::tui::style::Styles;
 use narsor::tui::task_app::list::QUEUE_ENTRY_MARK;
-use narsor::tui::task_app::{layout, Request, TaskApp, ViewKind};
+use narsor::tui::task_app::{layout, MainView, Request, TaskApp, ViewKind};
 
 use crate::task_app_support::{at, listing, queued, titled};
 
@@ -164,7 +164,7 @@ fn mr_review() -> ObserverQueueView {
 
 /// The list of `app`, open, with `mr-review` shown.
 fn open_mr_review(app: &mut TaskApp) {
-    assert_eq!(key(app, 'A'), Request::OpenQueues);
+    assert_eq!(key(app, 'A'), Request::SwitchView(MainView::Queues));
     app.open_queues(listing_with_problems());
     app.show_queue(mr_review());
 }
@@ -172,8 +172,8 @@ fn open_mr_review(app: &mut TaskApp) {
 #[test]
 fn a_opens_the_automations_and_the_old_o_still_does() {
     let mut app = app();
-    assert_eq!(key(&mut app, 'O'), Request::OpenQueues);
-    assert_eq!(key(&mut app, 'A'), Request::OpenQueues);
+    assert_eq!(key(&mut app, 'O'), Request::SwitchView(MainView::Queues));
+    assert_eq!(key(&mut app, 'A'), Request::SwitchView(MainView::Queues));
     assert!(keymap::check_consistency(keymap::BINDINGS).is_ok());
 
     app.open_queues(listing_with_problems());

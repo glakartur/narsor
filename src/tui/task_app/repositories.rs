@@ -3,12 +3,15 @@
 //! the answer panel and the action menu.
 //!
 //! ```text
-//! │ Zadania            │ Repozytoria (2) · a dodaj · d usuń                  │
-//! │ ● NAR-14  edit     │╭ Akcje ───────────╮ ╭ Opis ───────────────────────╮│
-//! │                    ││ │ 1 narsor       │ │ narsor                      ││
-//! │                    ││   2 docs         │ │ github · gałąź main         ││
-//! │                    │╰──────────────────╯ │ git@github.com:acme/narsor  ││
+//! │ Repozytoria (2) · a dodaj · d usuń                                      │
+//! │╭ Akcje ───────────╮ ╭ Opis ───────────────────────╮                      │
+//! ││ │ 1 narsor       │ │ narsor                      │                      │
+//! ││   2 docs         │ │ github · gałąź main         │                      │
+//! │╰──────────────────╯ │ git@github.com:acme/narsor  │                      │
 //! ```
+//!
+//! The view takes the whole body, with no task list beside it (R20), and is
+//! kept as it was while another view is shown.
 //!
 //! * `a` opens a form (a chooser with one entry and its fields). The server
 //!   validates what is sent exactly as `narsor repo add` does, and what it
@@ -19,7 +22,7 @@
 //! * What the server registered is passed through [`one_line`] / the chooser's
 //!   sanitising before it is drawn.
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::KeyEvent;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
@@ -37,7 +40,7 @@ use super::super::style::{Role, Styles};
 use super::actions::{chooser_context, Confirmation, Confirmed, Overlay};
 use super::background::{JobKey, OpeningKind, Outcome};
 use super::notify::Severity;
-use super::{failure_reason, Focus, Request, TaskApp, View};
+use super::{failure_reason, Focus, MainView, Request, TaskApp, View};
 
 /// The key the unsent data of the form is kept under in
 /// [`DetailState::set_draft`](super::DetailState::set_draft); not a task id.
@@ -87,13 +90,15 @@ impl Repositories {
         });
         self.repositories = listing.repositories;
         self.unreadable = listing.unreadable;
+        // A repository that is gone gives its place to the nearest one.
         let index = kept
             .and_then(|id| {
                 self.repositories
                     .iter()
                     .position(|repository| repository.id == id)
             })
-            .unwrap_or(0);
+            .unwrap_or(self.chooser.selected())
+            .min(self.repositories.len().saturating_sub(1));
         self.chooser =
             Chooser::new(self.repositories.iter().map(item_of).collect()).selecting(index);
     }
@@ -266,6 +271,11 @@ impl TaskApp {
             .capabilities
             .as_ref()
             .is_some_and(|capabilities| capabilities.local_repository_paths);
+        if !matches!(self.view, View::Repositories(_)) && self.view_is_kept(MainView::Repositories)
+        {
+            self.stash_view();
+            self.show_kept(MainView::Repositories);
+        }
         if let View::Repositories(repositories) = &mut self.view {
             repositories.set_listing(listing, None);
             return;
@@ -289,15 +299,6 @@ impl TaskApp {
 
     /// A key while the repositories are open.
     pub(super) fn on_repositories_key(&mut self, key: KeyEvent) -> Request {
-        let confirming = matches!(
-            &self.view,
-            View::Repositories(repositories)
-                if repositories.adding.as_ref().is_some_and(Chooser::is_confirming)
-        );
-        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) && !confirming {
-            self.focus = Focus::List;
-            return Request::None;
-        }
         let View::Repositories(repositories) = &mut self.view else {
             return Request::None;
         };

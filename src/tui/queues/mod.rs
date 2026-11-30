@@ -4,16 +4,16 @@
 //! reads them, and nothing here changes them.
 //!
 //! ```text
-//! │ Zadania            │ Automations (2) · 1 file not loaded                       │
-//! │ ● NAR-14  edit     │╭ Akcje ──────────────────────────╮ ╭ Opis ─────────╮│
-//! │                    ││ │ 1 mr-review · 1 entry         │ │ mode: on_epis…││
-//! │                    ││   2 ! triage · 0 entries        │ │ schedule: …   ││
-//! │                    │╰─────────────────────────────────╯ ╰───────────────╯│
-//! │                    │ Catalogue files not loaded (1)                       │
-//! │                    │ queues/broken.yaml: unknown field `mod`              │
+//! │ Automations (2) · 1 file not loaded                                        │
+//! │╭ Akcje ──────────────────────────╮ ╭ Opis ─────────╮                       │
+//! ││ │ 1 mr-review · 1 entry         │ │ mode: on_epis…│                       │
+//! ││   2 ! triage · 0 entries        │ │ schedule: …   │                       │
+//! │╰─────────────────────────────────╯ ╰───────────────╯                       │
+//! │ Catalogue files not loaded (1)                                             │
+//! │ queues/broken.yaml: unknown field `mod`                                    │
 //! ```
 //!
-//! Two levels, one at a time in the details area:
+//! Two levels, one at a time over the whole body (no task list beside it):
 //!
 //! * the **list** of queues, each with its number of entries, a mark for a
 //!   queue that does not run, and under it the catalogue files that failed
@@ -84,9 +84,11 @@ impl Queues {
         let kept = self.selected_queue().map(|queue| queue.queue.clone());
         self.queues = listing.queues;
         self.problems = listing.problems;
+        // A queue that is gone gives its place to the nearest one.
         let index = kept
             .and_then(|name| self.queues.iter().position(|queue| queue.queue == name))
-            .unwrap_or(0);
+            .unwrap_or(self.chooser.selected())
+            .min(self.queues.len().saturating_sub(1));
         self.chooser =
             Chooser::new(self.queues.iter().map(list::queue_item).collect()).selecting(index);
     }

@@ -10888,7 +10888,7 @@ mod task_app_create {
         TICKET_FIELD, TITLE_FIELD,
     };
     use narsor::tui::task_app::notify::Severity;
-    use narsor::tui::task_app::{DetailTab, Request, TaskApp, ViewKind};
+    use narsor::tui::task_app::{DetailTab, MainView, Request, TaskApp, ViewKind};
     use narsor_engine::controller_protocol::{
         RepositoryListResponse, TaskSummary, ValidateWorkflowResponse, WorkflowListResponse,
     };
@@ -12050,7 +12050,7 @@ mod task_app_create {
 
         fn opened() -> TaskApp {
             let mut app = app_with(vec![titled(queued("a", 1), "NAR-1")]);
-            assert_eq!(ch(&mut app, 'H'), Request::OpenHistory);
+            assert_eq!(ch(&mut app, 'H'), Request::SwitchView(MainView::History));
             app.open_history(listing(
                 vec![archived("old", "NAR-9", 5), archived("older", "NAR-8", 1)],
                 "c",
@@ -12320,6 +12320,97 @@ mod task_app_create {
             assert_eq!(app.focus(), narsor::tui::task_app::Focus::List);
             assert_eq!(app.key_context().base, Context::History);
             assert_eq!(app.history().unwrap().selected(), selected);
+        }
+
+        /// A history of three entries, NAR-9 newest, then NAR-8 and NAR-7.
+        fn opened_with_three() -> TaskApp {
+            let mut app = app_with(vec![titled(queued("a", 1), "NAR-1")]);
+            app.open_history(listing(
+                vec![
+                    archived("nine", "NAR-9", 9),
+                    archived("eight", "NAR-8", 8),
+                    archived("seven", "NAR-7", 7),
+                ],
+                "c",
+            ));
+            app
+        }
+
+        fn selected_title(app: &TaskApp) -> String {
+            let entry = app.history().unwrap().selected_entry().unwrap();
+            narsor::tui::task_app::list::title_of(entry)
+        }
+
+        /// AE2: the history is kept while another view is shown and comes
+        /// back at once, as it was left.
+        #[tokio::test]
+        async fn the_history_comes_back_with_its_selection_and_tab_without_a_read_to_wait_for() {
+            let mut app = opened_with_three();
+            press(&mut app, KeyCode::Down);
+            press(&mut app, KeyCode::Down);
+            ch(&mut app, ']');
+            assert_eq!(selected_title(&app), "NAR-7");
+
+            app.perform(Request::SwitchView(MainView::Tasks)).await;
+            assert_eq!(app.view_kind(), ViewKind::Tasks);
+            assert_eq!(app.list().selected_id(), Some("a"));
+
+            app.perform(Request::SwitchView(MainView::History)).await;
+            assert_eq!(app.view_kind(), ViewKind::History);
+            assert_eq!(selected_title(&app), "NAR-7");
+            assert_eq!(app.history().unwrap().tab(), DetailTab::Info);
+            let screen = screen(&mut app, 120, 30);
+            assert!(!screen.contains("wczytuję"), "{screen}");
+        }
+
+        #[test]
+        fn a_refresh_without_the_selected_entry_selects_the_nearest_one() {
+            let mut app = opened_with_three();
+            press(&mut app, KeyCode::Down);
+            ch(&mut app, ']');
+            assert_eq!(selected_title(&app), "NAR-8");
+
+            app.open_history(listing(
+                vec![archived("nine", "NAR-9", 9), archived("seven", "NAR-7", 7)],
+                "d",
+            ));
+            assert_eq!(selected_title(&app), "NAR-7", "the entry now at its row");
+            assert_eq!(app.history().unwrap().tab(), DetailTab::Info);
+
+            app.open_history(listing(vec![], "e"));
+            assert!(app.history().unwrap().selected_entry().is_none());
+        }
+
+        /// The regression of the early return: a view opens from another
+        /// view, not only from Taski, and the view left is kept.
+        #[tokio::test]
+        async fn the_repositories_open_from_the_history_and_the_history_waits() {
+            let mut app = opened_with_three();
+            press(&mut app, KeyCode::Down);
+            app.dispatch(Request::SwitchView(MainView::Repositories))
+                .await;
+            assert_eq!(app.main_view(), MainView::Repositories);
+            app.open_repositories(narsor_registry());
+            assert_eq!(app.view_kind(), ViewKind::Repositories);
+
+            app.perform(Request::SwitchView(MainView::History)).await;
+            assert_eq!(app.view_kind(), ViewKind::History);
+            assert_eq!(selected_title(&app), "NAR-8");
+        }
+
+        #[tokio::test]
+        async fn esc_while_the_automations_open_from_the_history_gives_the_history_back() {
+            let mut app = opened_with_three();
+            press(&mut app, KeyCode::Down);
+            app.dispatch(Request::SwitchView(MainView::Queues)).await;
+            assert!(matches!(app.view_kind(), ViewKind::Opening(_)));
+
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(app.view_kind(), ViewKind::History);
+            assert_eq!(selected_title(&app), "NAR-8");
+            // The read that was given up changes nothing when it ends.
+            app.perform(Request::None).await;
+            assert_eq!(app.view_kind(), ViewKind::History);
         }
 
         #[test]
@@ -13016,7 +13107,10 @@ mod task_app_create {
         ) {
             let mut app = app_with(vec![]);
             app.set_capabilities(capabilities(false, Some("remote")));
-            assert_eq!(ch(&mut app, 'R'), Request::OpenRepositories);
+            assert_eq!(
+                ch(&mut app, 'R'),
+                Request::SwitchView(MainView::Repositories)
+            );
             app.open_repositories(narsor_registry());
             assert_eq!(app.view_kind(), ViewKind::Repositories);
             assert_eq!(names(&app), ["docs", "narsor"]);

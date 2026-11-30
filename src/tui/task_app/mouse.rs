@@ -290,8 +290,8 @@ impl TaskApp {
         if self.overlay.is_some() {
             return Hold::Inside(Panel::Overlay);
         }
-        let form_has_keys = self.focus == Focus::Details
-            && matches!(self.view, View::NewTask(_) | View::Repositories(_));
+        let form_has_keys = matches!(self.view, View::Repositories(_))
+            || (self.focus == Focus::Details && matches!(self.view, View::NewTask(_)));
         if form_has_keys {
             return Hold::Inside(Panel::Details);
         }

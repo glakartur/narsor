@@ -7587,8 +7587,7 @@ mod task_app_create_render {
         )]));
         let buffer = draw_buffer(&mut app, 130, 30, false);
         assert!(rows(&buffer)[1].contains("Repozytoria (1)"));
-        assert_frame(&buffer, 0, list_right, ROUNDED, Color::DarkGray);
-        assert_frame(&buffer, detail_left, 129, ROUNDED, Color::Cyan);
+        assert_frame(&buffer, 0, 129, ROUNDED, Color::Cyan);
     }
 
     #[test]
@@ -7612,6 +7611,8 @@ mod task_app_create_render {
         );
     }
 
+    /// R20: at the split width the repositories take the whole body, with
+    /// no task list beside them.
     #[test]
     fn the_repositories_are_a_list_and_a_description_and_the_form_shows_its_refusal() {
         let mut app = app();
@@ -7628,10 +7629,10 @@ mod task_app_create_render {
             "git@github.com:acme/docs.git",
             "github",
             "gałąź main",
-            "Zadania",
         ] {
             assert!(list.contains(expected), "{expected}:\n{list}");
         }
+        assert!(!list.contains("Zadania"), "no task list beside:\n{list}");
 
         keys(&mut app, "a");
         press(&mut app, KeyCode::Enter);

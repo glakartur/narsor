@@ -81,12 +81,16 @@
 //!   ([`detail::TaskDetail::draft_text`]), and while typing
 //!   [`TaskApp::key_context`] is [`Context::Form`].
 //! * **The new-task form, the history and the repositories (U13)** are in:
-//!   [`new_task`], [`history`], [`repositories`]. `N`, `H` and `R` ask for a
-//!   read ([`Request::OpenNewTask`], [`Request::OpenHistory`],
-//!   [`Request::OpenRepositories`]) and what they open is the application's
-//!   [`View`]: while one is open it takes the keys ([`TaskApp::key_context`]),
-//!   the details area (the history: the list as well) and `Esc` gives the task
-//!   list back as it was. A task the form sent is a [`list::PendingRow`] —
+//!   [`new_task`], [`history`], [`repositories`]. `N` asks for a read
+//!   ([`Request::OpenNewTask`]) and opens the form over the details of Taski.
+//!   Historia, Repozytoria and Automatyzacje are main views ([`MainView`]),
+//!   peers of Taski: [`TaskApp::switch_view`] (behind
+//!   [`Request::SwitchView`]) shows one from any view. What is shown is the
+//!   application's [`View`]: it takes the keys ([`TaskApp::key_context`]);
+//!   the history its list and details, Repozytoria and Automatyzacje the
+//!   whole body. A main view that is left waits in its slot as it was and
+//!   comes back at once, read again in the background; only its first open
+//!   waits for a read. A task the form sent is a [`list::PendingRow`] —
 //!   `↻ wysyłanie…`, `✗ nie wysłano` — until the server lists it; the loop sends
 //!   again what a lost answer left ([`TaskApp::retry_outgoing_if_due`],
 //!   [`TaskApp::next_outgoing_due`]). A mutation of these views passes
@@ -366,9 +370,91 @@ pub(super) struct DetailView<'a> {
     pub(super) details_opened: bool,
 }
 
-/// What the details area shows, apart from the selected task: the screens
-/// `N`, `H` and `R` open. Each takes the keys while it is open and `Esc` gives
-/// the list of tasks back as it was.
+/// The main views (R1): peers, each with a state that survives leaving it
+/// (R2). Taski is the list of tasks and the details; the others wait in their
+/// slot ([`KeptViews`]) while another view is shown. In the order of the view
+/// menu, which is also the order of `Alt+1…4`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MainView {
+    /// The tasks: the list and the details of the selected one (and the
+    /// new-task form, a part of Taski).
+    Tasks,
+    /// The archived tasks.
+    History,
+    /// The queues and their automations.
+    Queues,
+    /// The registered repositories.
+    Repositories,
+}
+
+impl MainView {
+    /// Every main view, in the order of the menu and of `Alt+1…4`.
+    pub const ALL: [MainView; 4] = [
+        MainView::Tasks,
+        MainView::History,
+        MainView::Queues,
+        MainView::Repositories,
+    ];
+
+    /// The name of the view.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Tasks => "Taski",
+            Self::History => "Historia",
+            Self::Queues => "Automatyzacje",
+            Self::Repositories => "Repozytoria",
+        }
+    }
+
+    /// The view at `index` of [`Self::ALL`] (`Alt+1` is 0).
+    pub fn at(index: usize) -> Option<Self> {
+        Self::ALL.get(index).copied()
+    }
+
+    /// The place of the view in [`Self::ALL`].
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|view| *view == self).unwrap_or(0)
+    }
+
+    /// The read the first open of the view waits for; Taski has none.
+    fn opening_kind(self) -> Option<OpeningKind> {
+        match self {
+            Self::Tasks => None,
+            Self::History => Some(OpeningKind::History),
+            Self::Queues => Some(OpeningKind::Queues),
+            Self::Repositories => Some(OpeningKind::Repositories),
+        }
+    }
+}
+
+impl OpeningKind {
+    /// The main view a view that opens belongs to; the harness belongs to
+    /// none (it is a window over whichever view is shown).
+    fn main_view(self) -> Option<MainView> {
+        match self {
+            Self::NewTask => Some(MainView::Tasks),
+            Self::History => Some(MainView::History),
+            Self::Repositories => Some(MainView::Repositories),
+            Self::Queues => Some(MainView::Queues),
+            Self::Harness => None,
+        }
+    }
+}
+
+/// The slots of the main views that are not shown (KTD1): what a view held
+/// when it was left, given back as it was when it is shown again. Taski has
+/// no slot: its list and details live in the application all the time; only
+/// where its keyboard was is kept.
+#[derive(Debug, Default)]
+struct KeptViews {
+    history: Option<(Box<History>, Focus)>,
+    repositories: Option<Box<Repositories>>,
+    queues: Option<Box<super::queues::Queues>>,
+}
+
+/// What the screen shows now. A main view other than Taski that is not shown
+/// waits in its slot ([`KeptViews`]); the one shown is here. Each takes the
+/// keys while it is shown.
 #[derive(Debug)]
 pub enum View {
     /// The list of tasks and the details of the selected one.
@@ -377,12 +463,13 @@ pub enum View {
     NewTask(Box<NewTaskForm>),
     /// The history: its own list and its read-only details.
     History(Box<History>),
-    /// The registered repositories, over the details.
+    /// The registered repositories, over the whole body.
     Repositories(Box<Repositories>),
-    /// The queues (read only), over the details (`A`).
+    /// The queues (read only), over the whole body.
     Queues(Box<super::queues::Queues>),
-    /// A view whose read has not come back: the details area shows the
-    /// loading marker, `Esc` gives the list back and the answer opens the view.
+    /// A view whose first read has not come back: the details area shows the
+    /// loading marker, `Esc` gives back the view it was opened from and the
+    /// answer opens the view.
     Opening(OpeningKind),
 }
 
@@ -410,12 +497,9 @@ pub enum Request {
     None,
     /// `N`: read the catalogue and open the new-task form.
     OpenNewTask,
-    /// `H`: read the archived tasks and old executions and open the history.
-    OpenHistory,
-    /// `R`: read the registry and open the repositories.
-    OpenRepositories,
-    /// `A`: read the queues and open them (read only).
-    OpenQueues,
+    /// Show this main view ([`TaskApp::switch_view`]): at once with what it
+    /// kept, or, the first time, once its read is back.
+    SwitchView(MainView),
     /// Send the task being created under this id (the first attempt, or by
     /// hand once it was not sent).
     SendTask(String),
@@ -456,9 +540,7 @@ impl Request {
         match self {
             Self::None => "no request".to_string(),
             Self::OpenNewTask => "open Nowe zadanie".to_string(),
-            Self::OpenHistory => "open Historia".to_string(),
-            Self::OpenRepositories => "open Repozytoria".to_string(),
-            Self::OpenQueues => "open Automations".to_string(),
+            Self::SwitchView(view) => format!("open {}", view.title()),
             Self::SendTask(id) => format!("send new task {id}"),
             Self::ValidatePath(_) => "Nowe zadanie — check the workflow path".to_string(),
             Self::AddRepository(_) => "Repozytoria — add a repository".to_string(),
@@ -516,10 +598,16 @@ pub struct TaskApp {
     quit: bool,
     /// `q` opened the exit confirmation; a second `q` leaves.
     quit_confirm: bool,
-    /// What the details area shows (U13).
+    /// What the screen shows (U13).
     view: View,
-    /// Where the keyboard was when a view opened, to give back on `Esc`.
-    previous_focus: Focus,
+    /// The main views that are not shown, as they were left.
+    kept: KeptViews,
+    /// Where the keyboard was on Taski when it was left, to give back when it
+    /// is shown again.
+    tasks_focus: Focus,
+    /// The view a view that waits for its first read was opened from: `Esc`
+    /// gives it back, and so does the answer before it opens the view.
+    opening_from: MainView,
     /// What was typed in the new-task form and left with `Esc`.
     new_task_memory: Option<NewTaskForm>,
     /// Tasks being created: what each attempt sends, under the task's id.
@@ -620,7 +708,9 @@ impl TaskApp {
             quit: false,
             quit_confirm: false,
             view: View::Tasks,
-            previous_focus: Focus::List,
+            kept: KeptViews::default(),
+            tasks_focus: Focus::List,
+            opening_from: MainView::Tasks,
             new_task_memory: None,
             outbox: Vec::new(),
             stream_failures: 0,
@@ -766,20 +856,47 @@ impl TaskApp {
         }
     }
 
+    /// The main view shown: the one a view that waits for its read belongs
+    /// to, Taski for the new-task form. What the view menu and `Alt+1…4`
+    /// compare with.
+    pub fn main_view(&self) -> MainView {
+        match &self.view {
+            View::Tasks | View::NewTask(_) => MainView::Tasks,
+            View::History(_) => MainView::History,
+            View::Repositories(_) => MainView::Repositories,
+            View::Queues(_) => MainView::Queues,
+            View::Opening(kind) => kind.main_view().unwrap_or(self.opening_from),
+        }
+    }
+
+    /// Whether the view shows what it kept from the last time, without a read
+    /// to wait for: Taski always, another main view once it was opened.
+    pub fn view_is_kept(&self, view: MainView) -> bool {
+        match view {
+            MainView::Tasks => true,
+            MainView::History => {
+                self.kept.history.is_some() || matches!(self.view, View::History(_))
+            }
+            MainView::Repositories => {
+                self.kept.repositories.is_some() || matches!(self.view, View::Repositories(_))
+            }
+            MainView::Queues => self.kept.queues.is_some() || matches!(self.view, View::Queues(_)),
+        }
+    }
+
     /// Whether a form asks the operator to confirm its send. While it does,
     /// only the window's keys act.
     pub fn form_confirming(&self) -> bool {
         if self.overlay.is_some() {
             return false;
         }
-        let in_view = self.focus == Focus::Details
-            && match &self.view {
-                View::NewTask(form) => form.chooser().is_confirming(),
-                View::Repositories(open) => open
-                    .form()
-                    .is_some_and(super::chooser::Chooser::is_confirming),
-                _ => false,
-            };
+        let in_view = match &self.view {
+            View::NewTask(form) => self.focus == Focus::Details && form.chooser().is_confirming(),
+            View::Repositories(open) => open
+                .form()
+                .is_some_and(super::chooser::Chooser::is_confirming),
+            _ => false,
+        };
         in_view || self.panel_confirming() || self.conductor_confirming()
     }
 
@@ -792,14 +909,18 @@ impl TaskApp {
         if matches!(self.view, View::Opening(_)) {
             return Context::Global.into();
         }
-        if self.focus == Focus::Details {
-            if let Some(context) = self
-                .new_task_context()
-                .or_else(|| self.repositories_context())
-                .or_else(|| self.queues_context())
-            {
-                return context.into();
-            }
+        // Repozytoria and Automatyzacje take the whole body: their keys apply
+        // wherever the focus was (R20).
+        if let Some(context) = self
+            .repositories_context()
+            .or_else(|| self.queues_context())
+            .or_else(|| {
+                (self.focus == Focus::Details)
+                    .then(|| self.new_task_context())
+                    .flatten()
+            })
+        {
+            return context.into();
         }
         if let Some(stack) = self.history_context() {
             return stack;
@@ -920,9 +1041,7 @@ impl TaskApp {
         }
         match self.view {
             View::NewTask(_) if self.focus == Focus::Details => self.on_new_task_paste(pasted),
-            View::Repositories(_) if self.focus == Focus::Details => {
-                self.on_repositories_paste(pasted)
-            }
+            View::Repositories(_) => self.on_repositories_paste(pasted),
             View::Tasks if self.panel_typing() => self.on_panel_paste(pasted),
             View::Tasks if self.conductor_typing() => self.on_conductor_paste(pasted),
             _ => {}
@@ -981,11 +1100,9 @@ impl TaskApp {
             View::Opening(kind) => return self.on_opening_key(key, kind),
             View::NewTask(_) if self.focus == Focus::Details => return self.on_new_task_key(key),
             View::History(_) => return self.on_history_key(key),
-            View::Repositories(_) if self.focus == Focus::Details => {
-                return self.on_repositories_key(key)
-            }
-            View::Queues(_) if self.focus == Focus::Details => return self.on_queues_key(key),
-            View::NewTask(_) | View::Repositories(_) | View::Queues(_) => {}
+            View::Repositories(_) => return self.on_repositories_key(key),
+            View::Queues(_) => return self.on_queues_key(key),
+            View::NewTask(_) => {}
         }
         if self.panel_focused() {
             return self.on_panel_key(key);
@@ -1010,19 +1127,6 @@ impl TaskApp {
         match action {
             Action::Help => self.help_open = true,
             Action::Quit => self.on_quit(),
-            Action::NewTask
-            | Action::History
-            | Action::Repositories
-            | Action::Queues
-            | Action::ChooseHarness
-            | Action::ChooseLimit
-                if !matches!(&self.view, View::Tasks) =>
-            {
-                self.notify(
-                    Severity::Warning,
-                    "finish the current form before changing the view",
-                );
-            }
             Action::Down | Action::Up | Action::Top | Action::Bottom => {
                 self.on_cursor(context, action)
             }
@@ -1076,9 +1180,9 @@ impl TaskApp {
             Action::Cancel if context == Context::Move => self.list.cancel_move(),
             Action::ActionMenu => self.open_menu(),
             Action::NewTask => return Request::OpenNewTask,
-            Action::History => return Request::OpenHistory,
-            Action::Repositories => return Request::OpenRepositories,
-            Action::Queues => return Request::OpenQueues,
+            Action::History => return Request::SwitchView(MainView::History),
+            Action::Repositories => return Request::SwitchView(MainView::Repositories),
+            Action::Queues => return Request::SwitchView(MainView::Queues),
             Action::ChooseHarness => return Request::OpenHarness,
             Action::ChooseLimit => return Request::OpenLimit,
             Action::RetrySend => return self.retry_selected(),
@@ -1354,9 +1458,7 @@ impl TaskApp {
         match request {
             Request::None => {}
             Request::OpenNewTask => self.start_opening(OpeningKind::NewTask),
-            Request::OpenHistory => self.start_opening(OpeningKind::History),
-            Request::OpenRepositories => self.start_opening(OpeningKind::Repositories),
-            Request::OpenQueues => self.start_opening(OpeningKind::Queues),
+            Request::SwitchView(view) => self.switch_view(view),
             Request::SendTask(id) => self.send_task(&id).await,
             Request::ValidatePath(path) => self.validate_path(&path).await,
             Request::AddRepository(request) => self.add_repository(&request).await,
@@ -1384,24 +1486,111 @@ impl TaskApp {
         Request::None
     }
 
-    /// Opens `kind`'s view at once, in its waiting form, and starts the read
-    /// that fills it. A second key for the same view does nothing.
-    fn start_opening(&mut self, kind: OpeningKind) {
-        if !matches!(self.view, View::Tasks) {
-            // The view is open already: the read brings it up to date.
-            match (&self.view, kind) {
-                (View::History(_), OpeningKind::History) => self.reload_history(),
-                (View::Repositories(_), OpeningKind::Repositories) => {
-                    self.reload_repositories(None)
-                }
-                (View::Queues(_), OpeningKind::Queues) => self.reload_queues(),
-                _ => {}
+    /// Shows the main view `target`, from whichever view is shown (KTD1):
+    /// the one place the keys, the view menu and `Alt+1…4` switch views
+    /// through. What is left waits in its slot as it was. A view that was
+    /// shown before comes back at once as it was left, and a read brings it
+    /// up to date in the background without moving its selection; one never
+    /// shown waits for its first read ([`View::Opening`]). The view shown
+    /// already stays as it is, and a view that waits for its read is given
+    /// up for another.
+    pub fn switch_view(&mut self, target: MainView) {
+        if let View::Opening(kind) = self.view {
+            if kind.main_view() == Some(target) {
+                return;
             }
+            self.cancel_opening(kind);
+        }
+        if self.main_view() == target {
             return;
         }
+        if target == MainView::Tasks {
+            self.stash_view();
+            self.show_kept(MainView::Tasks);
+            return;
+        }
+        if self.view_is_kept(target) {
+            self.stash_view();
+            self.show_kept(target);
+            self.reload_view(target);
+        } else if let Some(kind) = target.opening_kind() {
+            self.start_opening(kind);
+        }
+    }
+
+    /// Starts the read that brings the main view shown up to date.
+    fn reload_view(&mut self, view: MainView) {
+        match view {
+            MainView::Tasks => {}
+            MainView::History => self.reload_history(),
+            MainView::Repositories => self.reload_repositories(None),
+            MainView::Queues => self.reload_queues(),
+        }
+    }
+
+    /// Puts the view shown away: a main view into its slot, the new-task form
+    /// into its memory, and for Taski where its keyboard was. The screen is
+    /// left on the bare task list, for the caller to show what comes next.
+    fn stash_view(&mut self) {
+        let focus = self.focus;
+        match std::mem::replace(&mut self.view, View::Tasks) {
+            View::Tasks => self.tasks_focus = focus,
+            // A part of Taski: what was typed waits as `Esc` leaves it.
+            View::NewTask(form) => self.new_task_memory = Some(*form),
+            View::History(history) => self.kept.history = Some((history, focus)),
+            View::Repositories(repositories) => self.kept.repositories = Some(repositories),
+            View::Queues(queues) => self.kept.queues = Some(queues),
+            View::Opening(_) => {}
+        }
+        self.panel_focus = false;
+        self.overlay = None;
+    }
+
+    /// Shows the main view `view` as its slot kept it, with the focus it had.
+    /// Returns whether there was anything to show; Taski always is.
+    fn show_kept(&mut self, view: MainView) -> bool {
+        let (shown, focus) = match view {
+            MainView::Tasks => (View::Tasks, self.tasks_focus),
+            MainView::History => match self.kept.history.take() {
+                Some((history, focus)) => (View::History(history), focus),
+                None => return false,
+            },
+            // The whole body is theirs: the keys are always in it (R20).
+            MainView::Repositories => match self.kept.repositories.take() {
+                Some(repositories) => (View::Repositories(repositories), Focus::Details),
+                None => return false,
+            },
+            MainView::Queues => match self.kept.queues.take() {
+                Some(queues) => (View::Queues(queues), Focus::Details),
+                None => return false,
+            },
+        };
+        self.view = shown;
+        self.focus = focus;
+        self.panel_focus = false;
+        self.overlay = None;
+        true
+    }
+
+    /// Opens `kind`'s view at once, in its waiting form, and starts the read
+    /// that fills it; from any view, which waits for it in its slot. A second
+    /// key for the same view does nothing; another view that waits is given
+    /// up for this one.
+    fn start_opening(&mut self, kind: OpeningKind) {
+        match (&self.view, kind) {
+            (View::Opening(open), _) if *open == kind => return,
+            (View::NewTask(_), OpeningKind::NewTask) => return,
+            (View::Opening(open), _) => {
+                let open = *open;
+                self.cancel_opening(open);
+            }
+            _ => {}
+        }
+        let from = self.main_view();
         self.open_ticket += 1;
         let ticket = self.open_ticket;
         self.enter_view(View::Opening(kind), Focus::Details);
+        self.opening_from = from;
         let client = self.client.clone();
         let want_capabilities = self.capabilities.is_none();
         let started = self.background.start(JobKey::Open(kind), async move {
@@ -1411,8 +1600,8 @@ impl TaskApp {
         debug_assert!(started, "an opening view has no other read of its own");
     }
 
-    /// `Esc` in a view that waits: the list is back, and what the read brings
-    /// is not wanted.
+    /// `Esc` in a view that waits: the view it was opened from is back, and
+    /// what the read brings is not wanted.
     fn cancel_opening(&mut self, kind: OpeningKind) {
         self.open_ticket += 1;
         self.abort_open_job(kind);
@@ -1680,24 +1869,30 @@ impl TaskApp {
         self.announce(removal);
     }
 
-    /// Shows `view` with `focus`, closing any overlay. The focus to return to
-    /// is remembered unless the same kind of view was already open.
+    /// Shows `view` with `focus`, closing any overlay. The view shown before
+    /// waits in its slot ([`Self::stash_view`]).
     fn enter_view(&mut self, view: View, focus: Focus) {
-        if std::mem::discriminant(&self.view) != std::mem::discriminant(&view) {
-            self.previous_focus = self.focus;
-        }
+        self.stash_view();
         self.focus = focus;
-        self.panel_focus = false;
-        self.overlay = None;
         self.view = view;
     }
 
-    /// Back to the task list, with the focus the view was entered from.
-    /// Returns the view that was left.
+    /// Leaves the new-task form or a view that waits for its read, and
+    /// returns it: the form gives Taski back, a view that waits the view it
+    /// was opened from, each with the focus it had.
     fn leave_view(&mut self) -> View {
+        let back = match self.view {
+            View::Opening(_) => self.opening_from,
+            _ => MainView::Tasks,
+        };
         let left = std::mem::replace(&mut self.view, View::Tasks);
-        self.focus = self.previous_focus;
-        self.panel_focus = false;
+        debug_assert!(
+            matches!(left, View::NewTask(_) | View::Opening(_) | View::Tasks),
+            "a main view is put away, not left"
+        );
+        if !self.show_kept(back) {
+            self.show_kept(MainView::Tasks);
+        }
         left
     }
 
