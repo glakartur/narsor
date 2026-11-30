@@ -574,14 +574,8 @@ mod foundations {
     mod key_map {
         use super::*;
 
-        /// The keys origin §3 gives the list context, plus the global ones.
-        const LIST_KEYS: [&str; 19] = [
-            "?", "q", "j", "k", "Space", "Enter", ".", "N", "z", "H", "R", "A", "/", "f", "+", "-",
-            "D", "C", "L",
-        ];
-
-        fn help_keys(context: Context) -> Vec<String> {
-            help_entries(context)
+        fn stack_keys(stack: impl Into<Stack>) -> Vec<String> {
+            help_entries(stack)
                 .iter()
                 .flat_map(|entry| {
                     if entry.keys == "/" {
@@ -593,28 +587,13 @@ mod foundations {
                 .collect()
         }
 
-        #[test]
-        fn the_table_is_consistent() {
-            assert_eq!(check_consistency(keymap::BINDINGS), Ok(()));
+        fn step_conversation() -> Stack {
+            Stack::layered(Context::StepConversation, Context::Details)
         }
 
         #[test]
-        fn harness_and_mouse_have_new_keys_and_the_old_ones_stay_unlisted_aliases() {
-            for (old, new, action) in [
-                ('h', 'C', Action::ChooseHarness),
-                ('P', 'M', Action::ToggleMouse),
-            ] {
-                for key in [old, new] {
-                    assert_eq!(
-                        keymap::lookup(Context::List, &KeyEvent::from(KeyCode::Char(key))),
-                        Some(action),
-                        "{key}"
-                    );
-                }
-                let listed = help_keys(Context::List);
-                assert!(listed.contains(&new.to_string()), "{new}: {listed:?}");
-                assert!(!listed.contains(&old.to_string()), "{old}: {listed:?}");
-            }
+        fn the_table_is_consistent() {
+            assert_eq!(check_consistency(keymap::BINDINGS), Ok(()));
         }
 
         #[test]
@@ -622,7 +601,7 @@ mod foundations {
             let mut table: Vec<Binding> = keymap::BINDINGS.to_vec();
             table.push(bind(
                 Context::List,
-                Key::char('n'),
+                Key::char('z'),
                 Action::Quit,
                 "",
                 "a second meaning",
@@ -631,9 +610,32 @@ mod foundations {
             assert!(
                 problems
                     .iter()
-                    .any(|problem| problem.contains("(lista, n)")),
+                    .any(|problem| problem.contains("(lista, z)")),
                 "{problems:?}"
             );
+        }
+
+        /// R11: one action, one key. A second key for the cursor, as `j`
+        /// was, is refused; so is a second key for the view menu outside
+        /// the narrow `Esc` + `Alt+0` pair.
+        #[test]
+        fn a_second_key_for_one_action_breaks_the_consistency_check() {
+            for (context, key, action) in [
+                (Context::List, Key::char('j'), Action::Down),
+                (Context::Details, Key::char('L'), Action::ActionMenu),
+                (Context::List, Key::char('`'), Action::ViewMenu),
+            ] {
+                let mut table: Vec<Binding> = keymap::BINDINGS.to_vec();
+                table.push(bind(context, key, action, "", "a second key"));
+                let problems = check_consistency(&table).expect_err("a second key is refused");
+                assert!(
+                    problems
+                        .iter()
+                        .any(|problem| problem
+                            .contains(&format!("{action:?} has more than one key"))),
+                    "{action:?}: {problems:?}"
+                );
+            }
         }
 
         #[test]
@@ -649,111 +651,190 @@ mod foundations {
             assert!(check_consistency(&table).is_err());
         }
 
+        /// R12: the arrows move and `Home` / `End` jump wherever a list or a
+        /// reader has a cursor; the vim keys are gone.
         #[test]
-        fn list_help_names_every_key_of_the_origin_table() {
-            let keys = help_keys(Context::List);
-            for expected in LIST_KEYS {
-                assert!(
-                    keys.iter().any(|key| key == expected),
-                    "{expected} is missing from the list help: {keys:?}"
+        fn arrows_move_and_home_end_jump_in_every_main_context() {
+            let axis = Stack::layered(Context::Axis, Context::Details);
+            let history_axis = Stack::layered(Context::HistoryAxis, Context::HistoryDetails);
+            let reading = Stack::layered(Context::Reading, Context::Details);
+            let jumping: [Stack; 7] = [
+                Context::List.into(),
+                Context::Panel.into(),
+                Context::History.into(),
+                axis,
+                history_axis,
+                step_conversation(),
+                reading,
+            ];
+            let moving_only: [Stack; 7] = [
+                Context::Menu.into(),
+                Context::Move.into(),
+                Context::Repositories.into(),
+                Context::Queues.into(),
+                Context::QueueDetail.into(),
+                Context::ViewMenu.into(),
+                Stack::layered(Context::AgentConversation, Context::Details),
+            ];
+            for stack in jumping.iter().chain(&moving_only) {
+                assert_eq!(
+                    lookup(*stack, &press(KeyCode::Up)),
+                    Some(Action::Up),
+                    "{stack:?}"
+                );
+                assert_eq!(
+                    lookup(*stack, &press(KeyCode::Down)),
+                    Some(Action::Down),
+                    "{stack:?}"
+                );
+                for gone in ['j', 'k', 'g', 'G', 'h', 'l'] {
+                    assert!(
+                        !matches!(
+                            lookup(*stack, &press(KeyCode::Char(gone))),
+                            Some(Action::Up | Action::Down | Action::Top | Action::Bottom)
+                        ),
+                        "{gone} still moves in {stack:?}"
+                    );
+                }
+            }
+            for stack in jumping {
+                assert_eq!(
+                    lookup(stack, &press(KeyCode::Home)),
+                    Some(Action::Top),
+                    "{stack:?}"
+                );
+                assert_eq!(
+                    lookup(stack, &press(KeyCode::End)),
+                    Some(Action::Bottom),
+                    "{stack:?}"
                 );
             }
-            assert!(help_entries(Context::List)
-                .iter()
-                .all(|entry| !entry.description.is_empty()));
+            // A form keeps `Home` and `End` for the text.
+            for code in [KeyCode::Home, KeyCode::End] {
+                assert_eq!(lookup(Context::Form, &press(code)), None);
+            }
         }
 
+        /// R11, R15: help names one key per action, never `j/↓` or
+        /// `Enter/→`.
         #[test]
-        fn the_list_drops_the_keys_the_operator_removed_and_keeps_the_arrows_out_of_help() {
-            for removed in [
-                press(KeyCode::Char('o')),
-                press(KeyCode::Char('c')),
-                press(KeyCode::Char('r')),
-                press(KeyCode::Char('m')),
+        fn help_lists_each_action_with_one_key() {
+            let axis = Stack::layered(Context::Axis, Context::Details);
+            let reading = Stack::layered(Context::Reading, Context::Details);
+            for (stack, action, keys) in [
+                (Stack::from(Context::List), Action::Down, "↓"),
+                (Stack::from(Context::List), Action::Top, "Home"),
+                (Stack::from(Context::List), Action::NewTask, "N"),
+                (Stack::from(Context::List), Action::ActionMenu, "."),
+                (Stack::from(Context::List), Action::MoveUp, "+"),
+                (Stack::from(Context::List), Action::ToggleMouse, "F5"),
+                (Stack::from(Context::Details), Action::ActionMenu, "."),
+                (Stack::from(Context::Details), Action::LoadMore, "w"),
+                (Stack::from(Context::Panel), Action::Bottom, "End"),
+                (Stack::from(Context::Menu), Action::Down, "↓"),
+                (Stack::from(Context::History), Action::Top, "Home"),
+                (axis, Action::EnterStep, "Enter"),
+                (axis, Action::Top, "Home"),
+                (step_conversation(), Action::LeaveStep, "Esc"),
+                (step_conversation(), Action::Expand, "Enter"),
+                (reading, Action::Expand, "Enter"),
+            ] {
+                let entries = help_entries(stack);
+                let listed: Vec<&str> = entries
+                    .iter()
+                    .filter(|entry| entry.action == action)
+                    .map(|entry| entry.keys.as_str())
+                    .collect();
+                assert_eq!(listed, [keys], "{action:?} in {stack:?}");
+            }
+            // The one allowed pair: `Esc` on the list, `Alt+0` everywhere (R8).
+            let menu: Vec<String> = help_entries(Context::List)
+                .into_iter()
+                .filter(|entry| entry.action == Action::ViewMenu)
+                .map(|entry| entry.keys)
+                .collect();
+            assert_eq!(menu, ["Esc", "Alt+0"]);
+        }
+
+        /// AE6, R14 at the level of the table: the removed keys mean nothing
+        /// on the list.
+        #[test]
+        fn the_removed_keys_mean_nothing_on_the_list() {
+            let ctrl = |code| KeyEvent::new(code, KeyModifiers::CONTROL);
+            for event in [
+                press(KeyCode::Char('j')),
+                press(KeyCode::Char('k')),
+                press(KeyCode::Char('n')),
+                press(KeyCode::Char('h')),
+                press(KeyCode::Char('l')),
                 press(KeyCode::Char('g')),
                 press(KeyCode::Char('G')),
-                KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT),
-                press(KeyCode::Tab),
-                press(KeyCode::BackTab),
-                KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+                press(KeyCode::Char('H')),
+                press(KeyCode::Char('R')),
+                press(KeyCode::Char('A')),
+                press(KeyCode::Char('O')),
+                press(KeyCode::Char('C')),
+                press(KeyCode::Char('L')),
+                press(KeyCode::Char('M')),
+                press(KeyCode::Char('P')),
+                ctrl(KeyCode::Up),
+                ctrl(KeyCode::Down),
+                ctrl(KeyCode::Char('.')),
             ] {
-                assert_eq!(lookup(Context::List, &removed), None, "{removed:?}");
+                assert_eq!(lookup(Context::List, &event), None, "{event:?}");
             }
-            for (event, action) in [
-                (press(KeyCode::Home), Action::Top),
-                (press(KeyCode::End), Action::Bottom),
-                (press(KeyCode::Up), Action::Up),
-                (press(KeyCode::Down), Action::Down),
-            ] {
-                assert_eq!(lookup(Context::List, &event), Some(action), "{event:?}");
-            }
-            let keys = help_keys(Context::List);
-            for hidden in [
-                "o",
-                "c",
-                "r",
-                "m",
-                "g",
-                "G",
-                "Tab",
-                "Shift+Tab",
-                "↑",
-                "↓",
-                "Home",
-                "End",
-            ] {
-                assert!(!keys.contains(&hidden.to_string()), "{hidden}: {keys:?}");
-            }
-            assert!(keys.contains(&"j".to_string()) && keys.contains(&"k".to_string()));
-            // Where the keys stay, they still act.
-            for (context, key, action) in [
-                (Context::Details, 'o', Action::OpenLink),
-                (Context::Details, 'r', Action::RetrySend),
-                (Context::Menu, 'm', Action::MoveMode),
-            ] {
-                assert_eq!(lookup(context, &press(KeyCode::Char(key))), Some(action));
-            }
-        }
-
-        #[test]
-        fn the_new_list_keys_work_with_or_without_the_shift_flag_and_the_old_ones_still_do() {
             let shifted = |character| KeyEvent::new(KeyCode::Char(character), KeyModifiers::SHIFT);
-            let ctrl = |code| KeyEvent::new(code, KeyModifiers::CONTROL);
             for (event, action) in [
                 (shifted('N'), Action::NewTask),
                 (press(KeyCode::Char('N')), Action::NewTask),
-                (press(KeyCode::Char('n')), Action::NewTask),
-                (shifted('A'), Action::Queues),
-                (press(KeyCode::Char('O')), Action::Queues),
                 (press(KeyCode::Char('+')), Action::MoveUp),
                 (press(KeyCode::Char('-')), Action::MoveDown),
-                (ctrl(KeyCode::Up), Action::MoveUp),
-                (ctrl(KeyCode::Down), Action::MoveDown),
+                (press(KeyCode::F(5)), Action::ToggleMouse),
                 (press(KeyCode::Char('f')), Action::FollowTask),
             ] {
                 assert_eq!(lookup(Context::List, &event), Some(action), "{event:?}");
             }
         }
 
+        /// Every text that names a key ("press X") gets one from the table.
         #[test]
-        fn list_help_has_four_sections_and_no_alias() {
-            let entries = help_entries(Context::List);
-            let section_of = |keys: &str| {
-                entries
-                    .iter()
-                    .find(|entry| entry.keys == keys)
-                    .unwrap_or_else(|| panic!("{keys} is not in the help: {entries:?}"))
-                    .section()
-            };
-            assert_eq!(section_of("+"), Section::TaskManagement);
-            assert_eq!(section_of("-"), Section::TaskManagement);
-            assert_eq!(section_of("H"), Section::View);
-            assert_eq!(section_of("Enter"), Section::Task);
-            assert_eq!(section_of("?"), Section::Other);
-            for alias in ["n", "O", "Ctrl+↑", "Ctrl+↓"] {
+        fn every_key_named_in_a_text_exists() {
+            let tab_keys = Stack::layered(Context::Reading, Context::Details);
+            let mut named: Vec<(Stack, Action)> = vec![
+                (Context::Details.into(), Action::RereadState),
+                (Context::Details.into(), Action::RetrySend),
+                (Context::Form.into(), Action::Submit),
+                (Context::Form.into(), Action::Newline),
+                (Context::Form.into(), Action::Cancel),
+                (
+                    Stack::layered(Context::AgentConversation, Context::Details),
+                    Action::Follow,
+                ),
+                (
+                    Stack::layered(Context::Axis, Context::Details),
+                    Action::Follow,
+                ),
+                (Context::List.into(), Action::Help),
+                (Context::List.into(), Action::Quit),
+                (Context::List.into(), Action::ViewMenu),
+            ];
+            for action in [
+                Action::Compose,
+                Action::UndoDecision,
+                Action::LoadMore,
+                Action::PrevChat,
+                Action::NextChat,
+            ] {
+                named.push((tab_keys, action));
+            }
+            for index in 0..4 {
+                named.push((Context::ViewMenu.into(), Action::GoToView(index)));
+            }
+            for (stack, action) in named {
+                let key = keymap::key_of(stack, action);
                 assert!(
-                    !help_keys(Context::List).contains(&alias.to_string()),
-                    "{alias} is only an alias"
+                    key.as_deref().is_some_and(|key| !key.is_empty()),
+                    "{action:?} in {stack:?}: {key:?}"
                 );
             }
         }
@@ -783,15 +864,30 @@ mod foundations {
                     binding.context.name(),
                     binding.key.display()
                 );
-                // An alias works but help does not list it.
-                assert_eq!(
-                    help_keys(binding.context).contains(&binding.key.display()),
-                    !binding.hidden,
-                    "({}, {}) must be in the help unless it is an alias",
+                assert!(
+                    stack_keys(binding.context).contains(&binding.key.display()),
+                    "({}, {}) must be in the help",
                     binding.context.name(),
                     binding.key.display()
                 );
             }
+        }
+
+        #[test]
+        fn list_help_has_four_sections() {
+            let entries = help_entries(Context::List);
+            let section_of = |keys: &str| {
+                entries
+                    .iter()
+                    .find(|entry| entry.keys == keys)
+                    .unwrap_or_else(|| panic!("{keys} is not in the help: {entries:?}"))
+                    .section()
+            };
+            assert_eq!(section_of("+"), Section::TaskManagement);
+            assert_eq!(section_of("z"), Section::View);
+            assert_eq!(section_of("Enter"), Section::Task);
+            assert_eq!(section_of("?"), Section::Other);
+            assert!(entries.iter().all(|entry| !entry.description.is_empty()));
         }
 
         #[test]
@@ -810,32 +906,6 @@ mod foundations {
                 );
                 assert_eq!(lookup(context, &press(KeyCode::Right)), None, "{context:?}");
             }
-        }
-
-        fn step_conversation() -> Stack {
-            Stack::layered(Context::StepConversation, Context::Details)
-        }
-
-        #[test]
-        fn home_and_end_jump_in_a_conversation_but_stay_text_in_a_field() {
-            for stack in [
-                step_conversation(),
-                Stack::layered(Context::Reading, Context::Details),
-            ] {
-                assert_eq!(lookup(stack, &press(KeyCode::Home)), Some(Action::Top));
-                assert_eq!(lookup(stack, &press(KeyCode::End)), Some(Action::Bottom));
-                assert!(stack_keys(stack).contains(&"End".to_string()), "{stack:?}");
-            }
-            for key in [KeyCode::Home, KeyCode::End] {
-                assert_eq!(lookup(Context::Form, &press(key)), None);
-            }
-        }
-
-        fn stack_keys(stack: Stack) -> Vec<String> {
-            help_entries(stack)
-                .iter()
-                .flat_map(|entry| entry.keys.split('/').map(str::to_string))
-                .collect()
         }
 
         #[test]
@@ -877,14 +947,10 @@ mod foundations {
             assert_eq!(bar[0], ("Esc".to_string(), "lista"), "{bar:?}");
             assert!(
                 bar.iter()
-                    .any(|(keys, label)| keys == "Enter/→" && *label == "rozmowa kroku"),
+                    .any(|(keys, label)| keys == "Enter" && *label == "rozmowa kroku"),
                 "{bar:?}"
             );
             assert!(bar.iter().all(|(_, label)| *label != "rozwiń"), "{bar:?}");
-            assert_eq!(
-                lookup(axis, &press(KeyCode::Right)),
-                Some(Action::EnterStep)
-            );
             assert_eq!(
                 lookup(axis, &press(KeyCode::Char('f'))),
                 Some(Action::Follow)
@@ -914,19 +980,15 @@ mod foundations {
         #[test]
         fn the_step_conversation_reads_and_goes_back_to_the_axis() {
             let bar = hints(step_conversation());
-            assert_eq!(bar[0], ("Esc/←".to_string(), "oś"), "{bar:?}");
+            assert_eq!(bar[0], ("Esc".to_string(), "oś"), "{bar:?}");
             let keys = stack_keys(step_conversation());
-            for expected in ["PgUp", "PgDn", "v", "r", "Enter", "Space", "j", "g", "G"] {
+            for expected in ["PgUp", "PgDn", "v", "r", "Enter", "↓", "Home", "End"] {
                 assert!(
                     keys.iter().any(|key| key == expected),
                     "{expected}: {keys:?}"
                 );
             }
             assert!(!keys.iter().any(|key| key == "f"), "{keys:?}");
-            assert_eq!(
-                lookup(step_conversation(), &press(KeyCode::Left)),
-                Some(Action::LeaveStep)
-            );
             assert_eq!(
                 lookup(step_conversation(), &press(KeyCode::Esc)),
                 Some(Action::LeaveStep),
@@ -987,11 +1049,6 @@ mod foundations {
             for code in [KeyCode::Enter, KeyCode::Right] {
                 assert_eq!(lookup(axis, &press(code)), None, "{code:?}");
             }
-            assert_eq!(lookup(axis, &press(KeyCode::Char('j'))), Some(Action::Down));
-            let keys = stack_keys(axis);
-            for key in ["j", "k", "g", "G"] {
-                assert!(keys.iter().any(|bound| bound == key), "{key}: {keys:?}");
-            }
         }
 
         #[test]
@@ -1030,37 +1087,16 @@ mod foundations {
             );
             assert_eq!(keymap::digit_of(&press(KeyCode::Char('3'))), Some(3));
             assert_eq!(keymap::digit_of(&press(KeyCode::Char('0'))), None);
-            let shifted_n = KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT);
-            assert_eq!(lookup(Context::List, &shifted_n), Some(Action::NewTask));
         }
 
         #[test]
-        fn every_context_has_keys_and_the_origin_move_and_menu_shortcuts_exist() {
+        fn every_context_has_keys_and_the_move_and_menu_shortcuts_exist() {
             for context in Context::ALL {
                 assert!(
                     keymap::BINDINGS
                         .iter()
                         .any(|binding| binding.context == context),
                     "{} has no keys",
-                    context.name()
-                );
-            }
-            // The queue move and the panel have keys; the five actions of
-            // the panel (pause, stop, transition, restart, archive) have none.
-            for context in [Context::List, Context::Details, Context::Menu] {
-                assert_eq!(
-                    lookup(context, &KeyEvent::new(KeyCode::Up, KeyModifiers::CONTROL)),
-                    Some(Action::MoveUp),
-                    "Ctrl+Up in {}",
-                    context.name()
-                );
-                assert_eq!(
-                    lookup(
-                        context,
-                        &KeyEvent::new(KeyCode::Down, KeyModifiers::CONTROL)
-                    ),
-                    Some(Action::MoveDown),
-                    "Ctrl+Down in {}",
                     context.name()
                 );
             }
@@ -1077,19 +1113,27 @@ mod foundations {
                     "o in {}",
                     context.name()
                 );
-            }
-            for context in [Context::List, Context::Details] {
-                for key in [
-                    KeyEvent::new(KeyCode::Char('.'), KeyModifiers::CONTROL),
-                    press(KeyCode::Char('.')),
-                ] {
+                for code in [KeyCode::Up, KeyCode::Down] {
                     assert_eq!(
-                        lookup(context, &key),
-                        Some(Action::ActionMenu),
-                        "the panel in {}",
+                        lookup(context, &KeyEvent::new(code, KeyModifiers::CONTROL)),
+                        None,
+                        "Ctrl+{code:?} in {}",
                         context.name()
                     );
                 }
+            }
+            assert_eq!(
+                lookup(Context::Details, &press(KeyCode::Char('l'))),
+                None,
+                "l no longer reads further entries"
+            );
+            for context in [Context::List, Context::Details] {
+                assert_eq!(
+                    lookup(context, &press(KeyCode::Char('.'))),
+                    Some(Action::ActionMenu),
+                    "the panel in {}",
+                    context.name()
+                );
                 for removed in ['p', 'x', 't', 's', 'a', 'K', 'J'] {
                     assert_eq!(
                         lookup(context, &press(KeyCode::Char(removed))),
@@ -1488,7 +1532,7 @@ mod foundations {
             assert_eq!(chooser.focus(), ChooserFocus::Fields);
             chooser.on_key(press(KeyCode::Up));
             assert_eq!(chooser.focus(), ChooserFocus::Actions);
-            chooser.on_key(press(KeyCode::Char('k')));
+            chooser.on_key(press(KeyCode::Up));
             assert_eq!(chooser.selected(), 0);
             chooser.on_key(press(KeyCode::Char('2')));
             assert_eq!(chooser.selected(), 1);
@@ -2629,7 +2673,7 @@ mod task_app_list {
                 vec![queued("a", 1), queued("b", 2), queued("c", 3)],
                 "c1",
             ));
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Down);
             press(&mut app, KeyCode::Enter);
             press(&mut app, KeyCode::Char(']'));
             app.detail_mut().set_draft("b", "Uwzględnij migrację");
@@ -2690,7 +2734,7 @@ mod task_app_list {
                 "done",
             );
             app.load(listing(vec![queued("a", 1), done, queued("b", 3)], "c"));
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Down);
             assert_eq!(app.list().selected_id(), Some("x"));
             ch(&mut app, 'z');
             assert_eq!(app.list().selected_id(), Some("b"));
@@ -2703,7 +2747,7 @@ mod task_app_list {
                 vec![queued("a", 1), queued("b", 2), queued("c", 3)],
                 "c0",
             ));
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Down);
             assert_eq!(app.list().selected_id(), Some("b"));
 
             app.on_stream(event(
@@ -2723,17 +2767,30 @@ mod task_app_list {
         }
 
         #[test]
+        /// AE6 (R11, R12, R14): the vim keys, the old letters of the views,
+        /// the harness, the limit and the mouse, and the aliases do nothing
+        /// on the list: no request, the same selection, focus, view, mouse.
         fn home_and_end_go_to_the_ends_and_the_removed_keys_leave_the_list_alone() {
             let mut app = app();
             app.load(listing(
                 vec![queued("a", 1), queued("b", 2), queued("c", 3)],
                 "c0",
             ));
-            ch(&mut app, 'j');
-            for removed in [KeyCode::Char('g'), KeyCode::Char('G'), KeyCode::Tab] {
-                assert_eq!(press(&mut app, removed), Request::None);
-                assert_eq!(app.list().selected_id(), Some("b"), "{removed:?}");
-                assert_eq!(app.focus(), narsor::tui::task_app::Focus::List);
+            press(&mut app, KeyCode::Down);
+            let before = note(&app);
+            let removed = "jknhlgGHRAOCLMP".chars().map(KeyCode::Char);
+            for code in removed.chain([KeyCode::Tab]) {
+                assert_eq!(press(&mut app, code), Request::None, "{code:?}");
+                assert_eq!(app.list().selected_id(), Some("b"), "{code:?}");
+                assert_eq!(app.focus(), narsor::tui::task_app::Focus::List, "{code:?}");
+                assert_eq!(app.view_kind(), narsor::tui::task_app::ViewKind::Tasks);
+                assert!(
+                    app.overlay().is_none() && !app.view_menu().is_open(),
+                    "{code:?}"
+                );
+                assert!(app.mouse_captured(), "{code:?}");
+                assert!(!app.list().is_filtering(), "{code:?}");
+                assert_eq!(note(&app), before, "{code:?} says nothing");
             }
             press(&mut app, KeyCode::End);
             assert_eq!(app.list().selected_id(), Some("c"));
@@ -2811,7 +2868,7 @@ mod task_app_list {
         fn enter_goes_to_the_details_and_esc_comes_back_with_the_selection() {
             let mut app = app();
             app.load(listing(vec![queued("a", 1), queued("b", 2)], "c"));
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Down);
             press(&mut app, KeyCode::Enter);
             assert_eq!(app.focus(), Focus::Details);
             press(&mut app, KeyCode::Esc);
@@ -2866,7 +2923,7 @@ mod task_app_list {
             ] {
                 let mut app = app();
                 app.load(listing(vec![queued("a", 1), running("b")], "c"));
-                ch(&mut app, 'j');
+                press(&mut app, KeyCode::Down);
                 with_follows_off(&mut app, tab);
                 assert_eq!(ch(&mut app, 'f'), Request::None);
                 assert_eq!(app.focus(), Focus::List, "{tab:?}");
@@ -2884,7 +2941,7 @@ mod task_app_list {
         fn f_on_a_task_never_opened_turns_on_both_follows() {
             let mut app = app();
             app.load(listing(vec![queued("a", 1), running("b")], "c"));
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Down);
             ch(&mut app, 'f');
             assert!(follows(&app, "b") && conversation_follows(&app, "b"));
             assert_eq!(app.focus(), Focus::List);
@@ -3056,7 +3113,7 @@ mod task_app_list {
                 vec![queued("a", 1), queued("b", 2), queued("c", 3)],
                 "c",
             ));
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Down);
             let up = expect_move(ch(&mut app, '+'));
             assert_eq!(up.target, MoveTaskTarget::Before("a".into()));
             let down = expect_move(ch(&mut app, '-'));
@@ -3065,26 +3122,33 @@ mod task_app_list {
         }
 
         #[test]
-        fn the_old_ctrl_arrows_still_move_the_task_without_being_listed_in_help() {
+        fn plus_and_minus_move_from_the_details_too_and_the_ctrl_arrows_do_nothing() {
             let mut app = app();
             app.load(listing(
                 vec![queued("a", 1), queued("b", 2), queued("c", 3)],
                 "c",
             ));
-            ch(&mut app, 'j');
-            let up = expect_move(ctrl_key(&mut app, KeyCode::Up));
+            press(&mut app, KeyCode::Down);
+            for code in [KeyCode::Up, KeyCode::Down] {
+                assert_eq!(
+                    ctrl_key(&mut app, code),
+                    Request::None,
+                    "list: Ctrl+{code:?}"
+                );
+            }
+            press(&mut app, KeyCode::Enter);
+            assert_eq!(app.focus(), Focus::Details);
+            for code in [KeyCode::Up, KeyCode::Down] {
+                assert_eq!(
+                    ctrl_key(&mut app, code),
+                    Request::None,
+                    "details: Ctrl+{code:?}"
+                );
+            }
+            let up = expect_move(ch(&mut app, '+'));
             assert_eq!(up.target, MoveTaskTarget::Before("a".into()));
-            let down = expect_move(ctrl_key(&mut app, KeyCode::Down));
+            let down = expect_move(ch(&mut app, '-'));
             assert_eq!(down.target, MoveTaskTarget::After("c".into()));
-            let keys = narsor::tui::keymap::help_entries(narsor::tui::keymap::Context::List)
-                .into_iter()
-                .map(|entry| entry.keys)
-                .collect::<Vec<_>>()
-                .join(" ");
-            assert!(
-                !keys.contains("Ctrl+↑") && !keys.contains("Ctrl+↓"),
-                "{keys}"
-            );
         }
 
         #[test]
@@ -3105,7 +3169,7 @@ mod task_app_list {
                 vec![queued("a", 1), controlled("b", "local", "running", 2)],
                 "c",
             ));
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Down);
             assert_eq!(ch(&mut app, '-'), Request::None);
             assert_eq!(note(&app), "move: the task is not queued");
             assert_eq!(app.notifier().latest().unwrap().severity, Severity::Warning);
@@ -3129,8 +3193,8 @@ mod task_app_list {
                 "c",
             ));
             begin_move(&mut app);
-            ch(&mut app, 'j');
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Down);
+            press(&mut app, KeyCode::Down);
             assert_eq!(
                 titles(&app),
                 ["b", "c", "a", "d"],
@@ -3162,8 +3226,8 @@ mod task_app_list {
             ));
             press(&mut app, KeyCode::End);
             begin_move(&mut app);
-            ch(&mut app, 'k');
-            ch(&mut app, 'k');
+            press(&mut app, KeyCode::Up);
+            press(&mut app, KeyCode::Up);
             assert_eq!(titles(&app), ["c", "a", "b"]);
             let request = expect_move(press(&mut app, KeyCode::Enter));
             assert_eq!(request.target, MoveTaskTarget::Before("a".into()));
@@ -3174,14 +3238,14 @@ mod task_app_list {
             let mut app = app();
             app.load(listing(vec![queued("a", 1), queued("b", 2)], "c"));
             begin_move(&mut app);
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Down);
             press(&mut app, KeyCode::Esc);
             assert!(app.list().moving().is_none());
             assert_eq!(titles(&app), ["a", "b"]);
 
             begin_move(&mut app);
-            ch(&mut app, 'j');
-            ch(&mut app, 'k');
+            press(&mut app, KeyCode::Down);
+            press(&mut app, KeyCode::Up);
             assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
         }
 
@@ -3191,11 +3255,11 @@ mod task_app_list {
             app.load(listing(vec![queued("a", 1), queued("b", 2)], "c"));
             begin_move(&mut app);
             for _ in 0..5 {
-                ch(&mut app, 'j');
+                press(&mut app, KeyCode::Down);
             }
             assert_eq!(titles(&app), ["b", "a"]);
             for _ in 0..5 {
-                ch(&mut app, 'k');
+                press(&mut app, KeyCode::Up);
             }
             assert_eq!(titles(&app), ["a", "b"]);
         }
@@ -3450,7 +3514,7 @@ mod task_app_detail {
         fn moving_by_hand_ends_the_following_and_a_refresh_changes_neither() {
             let mut app = progress_app();
             read_timeline(&mut app, "a", 1, &["plan", "edit", "review"], "review #1");
-            ch(&mut app, 'k');
+            press(&mut app, KeyCode::Up);
             assert_eq!(selected_step(&app, "a").as_deref(), Some("edit #1"));
             assert!(!app.detail().view("a").unwrap().progress().follows());
 
@@ -3465,9 +3529,9 @@ mod task_app_detail {
             assert_eq!(app.detail().tab(), DetailTab::Progress);
             assert_eq!(app.focus(), Focus::Details);
 
-            ch(&mut app, 'g');
+            press(&mut app, KeyCode::Home);
             assert_eq!(selected_step(&app, "a").as_deref(), Some("plan #1"));
-            ch(&mut app, 'G');
+            press(&mut app, KeyCode::End);
             assert_eq!(selected_step(&app, "a").as_deref(), Some("review #1"));
         }
 
@@ -3475,8 +3539,8 @@ mod task_app_detail {
         fn coming_back_to_a_task_finds_its_tab_and_cursor() {
             let mut app = progress_app();
             read_timeline(&mut app, "a", 1, &["plan", "edit", "review"], "review #1");
-            ch(&mut app, 'k');
-            ch(&mut app, 'k');
+            press(&mut app, KeyCode::Up);
+            press(&mut app, KeyCode::Up);
             assert_eq!(selected_step(&app, "a").as_deref(), Some("plan #1"));
             press(&mut app, KeyCode::Char(']'));
             assert_eq!(app.detail().tab(), DetailTab::Events);
@@ -3492,13 +3556,13 @@ mod task_app_detail {
                     }),
                 },
             );
-            ch(&mut app, 'k');
-            ch(&mut app, 'k');
+            press(&mut app, KeyCode::Up);
+            press(&mut app, KeyCode::Up);
             assert_eq!(app.detail().view("a").unwrap().events().cursor(), 2);
 
             // Away to b and back.
             press(&mut app, KeyCode::Esc);
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Down);
             assert_eq!(app.list().selected_id(), Some("b"));
             press(&mut app, KeyCode::Enter);
             assert_eq!(
@@ -3511,7 +3575,7 @@ mod task_app_detail {
                 .view("b")
                 .is_none_or(|view| view.events().events().is_empty()));
             press(&mut app, KeyCode::Esc);
-            ch(&mut app, 'k');
+            press(&mut app, KeyCode::Up);
             press(&mut app, KeyCode::Enter);
 
             assert_eq!(app.list().selected_id(), Some("a"));
@@ -3729,8 +3793,8 @@ mod task_app_detail {
                 "the conversation opens where it was: on the last entry"
             );
 
-            ch(&mut app, 'g');
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Home);
+            press(&mut app, KeyCode::Down);
             assert_eq!(selected_entry(&app, "implement").as_deref(), Some("2"));
             assert_eq!(
                 selected_step(&app, "a").as_deref(),
@@ -3753,13 +3817,21 @@ mod task_app_detail {
         }
 
         #[test]
-        fn the_arrows_enter_and_leave_like_enter_and_esc() {
+        fn only_enter_and_esc_enter_and_leave_the_step_not_the_side_arrows() {
             let mut app = on_the_axis();
             press(&mut app, KeyCode::Right);
+            assert_eq!(app.step_focus(), StepFocus::Axis, "→ is not a second Enter");
+            press(&mut app, KeyCode::Enter);
             assert_eq!(app.step_focus(), StepFocus::Conversation);
             press(&mut app, KeyCode::Up);
             assert_eq!(selected_entry(&app, "implement").as_deref(), Some("2"));
             press(&mut app, KeyCode::Left);
+            assert_eq!(
+                app.step_focus(),
+                StepFocus::Conversation,
+                "← is not a second Esc"
+            );
+            press(&mut app, KeyCode::Esc);
             assert_eq!(app.step_focus(), StepFocus::Axis);
             assert_eq!(app.focus(), Focus::Details);
             assert_eq!(selected_step(&app, "a").as_deref(), Some("implement #1"));
@@ -3848,7 +3920,7 @@ mod task_app_detail {
         #[test]
         fn without_following_the_way_back_keeps_the_step() {
             let mut app = on_the_axis();
-            ch(&mut app, 'k');
+            press(&mut app, KeyCode::Up);
             assert!(!app.detail().view("a").unwrap().progress().follows());
             press(&mut app, KeyCode::Enter);
             read_recorded(&mut app, 2, &["plan", "implement", "review"], "review #1");
@@ -3860,7 +3932,7 @@ mod task_app_detail {
         fn f_does_nothing_in_the_conversation() {
             let mut app = on_the_axis();
             press(&mut app, KeyCode::Enter);
-            ch(&mut app, 'g');
+            press(&mut app, KeyCode::Home);
             ch(&mut app, 'f');
             assert!(app.detail().view("a").unwrap().progress().follows());
             assert_eq!(
@@ -3874,7 +3946,7 @@ mod task_app_detail {
         #[test]
         fn a_step_that_leaves_the_run_drops_the_focus_to_the_axis_and_says_so() {
             let mut app = on_the_axis();
-            ch(&mut app, 'k');
+            press(&mut app, KeyCode::Up);
             press(&mut app, KeyCode::Enter);
             assert_eq!(app.step_focus(), StepFocus::Conversation);
             read_recorded(&mut app, 2, &["implement"], "implement #1");
@@ -4016,10 +4088,10 @@ mod task_app_detail {
                 ],
             );
             assert!(choice_ids(&app).is_empty(), "implement is still running");
-            ch(&mut app, 'k');
+            press(&mut app, KeyCode::Up);
             draw(&mut app, 120, 30);
             assert_eq!(choice_ids(&app), ["workflow-choice/2"]);
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Down);
             draw(&mut app, 120, 30);
             assert!(choice_ids(&app).is_empty());
         }
@@ -4030,12 +4102,12 @@ mod task_app_detail {
         fn a_steps_cursor_survives_the_selection_and_a_resize() {
             let mut app = on_the_axis();
             press(&mut app, KeyCode::Enter);
-            ch(&mut app, 'k');
+            press(&mut app, KeyCode::Up);
             assert_eq!(selected_entry(&app, "implement").as_deref(), Some("2"));
             press(&mut app, KeyCode::Esc);
-            ch(&mut app, 'k');
+            press(&mut app, KeyCode::Up);
             assert_eq!(selected_step(&app, "a").as_deref(), Some("plan #1"));
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Down);
             assert_eq!(selected_entry(&app, "implement").as_deref(), Some("2"));
             for (width, height) in [(120, 30), (60, 16), (120, 30)] {
                 draw(&mut app, width, height);
@@ -4047,7 +4119,7 @@ mod task_app_detail {
         fn new_entries_keep_the_picked_entry_and_the_conversation() {
             let mut app = on_the_axis();
             press(&mut app, KeyCode::Enter);
-            ch(&mut app, 'k');
+            press(&mut app, KeyCode::Up);
             assert_eq!(selected_entry(&app, "implement").as_deref(), Some("2"));
             read_step(&mut app, 2, "implement", 3, attempt_read(&["4"], 4, false));
             assert_eq!(selected_entry(&app, "implement").as_deref(), Some("2"));
@@ -5073,7 +5145,7 @@ mod task_app_detail {
             assert!(!app.detail().view("a").unwrap().events().is_detail_open());
             app.on_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL));
             assert!(app.detail().view("a").unwrap().events().is_raw());
-            ch(&mut app, 'g');
+            press(&mut app, KeyCode::Home);
             assert_eq!(app.detail().view("a").unwrap().events().cursor(), 0);
         }
 
@@ -5360,9 +5432,9 @@ mod task_app_detail {
             let mut app = details_app();
             open_tab(&mut app, DetailTab::Conversation);
             // No transcript yet: keys are harmless.
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Down);
             press(&mut app, KeyCode::PageDown);
-            ch(&mut app, 'G');
+            press(&mut app, KeyCode::End);
             ch(&mut app, 'v');
             assert_eq!(app.detail().tab(), DetailTab::Conversation);
         }
@@ -5619,7 +5691,7 @@ mod task_app_detail {
             // Reading the conversation: the keys of the tab, as before.
             app.detail_mut().set_tab(DetailTab::Conversation);
             for (key, action) in [
-                (KeyCode::Char('j'), Action::Down),
+                (KeyCode::Down, Action::Down),
                 (KeyCode::Enter, Action::Expand),
                 (KeyCode::Char('v'), Action::NextConversationView),
                 (KeyCode::Char('r'), Action::RawEntry),
@@ -5638,7 +5710,7 @@ mod task_app_detail {
         fn on_the_axis_j_picks_the_step_and_enter_stays_on_it() {
             let mut app = progress_app();
             read_timeline(&mut app, "a", 1, &["plan", "edit", "review"], "review #1");
-            ch(&mut app, 'k');
+            press(&mut app, KeyCode::Up);
             assert_eq!(selected_step(&app, "a").as_deref(), Some("edit #1"));
             press(&mut app, KeyCode::Enter);
             press(&mut app, KeyCode::Right);
@@ -7376,7 +7448,7 @@ mod task_app_waiting {
         press(&mut app, KeyCode::Esc);
         ch(&mut app, 'q');
         assert!(!app.should_quit(), "the first q opens confirmation");
-        ch(&mut app, 'j');
+        press(&mut app, KeyCode::Down);
         assert!(!app.should_quit(), "other keys leave the dialog open");
         press(&mut app, KeyCode::Esc);
         assert!(!app.should_quit(), "Esc cancels quitting");
@@ -7645,7 +7717,7 @@ mod task_app_actions {
     /// The labels of the panel `task` opens.
     fn panel_of(task: TaskSummary) -> Vec<String> {
         let mut app = loaded(task);
-        app.on_key(KeyEvent::new(KeyCode::Char('.'), KeyModifiers::CONTROL));
+        app.on_key(KeyEvent::new(KeyCode::Char('.'), KeyModifiers::NONE));
         panel_labels(&app)
     }
 
@@ -7671,11 +7743,11 @@ mod task_app_actions {
         press(app, KeyCode::Enter)
     }
 
-    /// `Ctrl+.` opens the panel and the entry `label` of its first level is
+    /// `.` opens the panel and the entry `label` of its first level is
     /// chosen. A panel left open is closed first.
     fn open_entry(app: &mut TaskApp, label: &str) -> Request {
         close_all(app);
-        let opened = app.on_key(KeyEvent::new(KeyCode::Char('.'), KeyModifiers::CONTROL));
+        let opened = app.on_key(KeyEvent::new(KeyCode::Char('.'), KeyModifiers::NONE));
         assert_eq!(opened, Request::None);
         pick(app, label)
     }
@@ -8190,10 +8262,10 @@ mod task_app_actions {
             let mut app = loaded(with_pull_request(running("a", 1)));
             ch(&mut app, '.');
             assert_eq!(app.overlay().unwrap().chooser().unwrap().selected(), 0);
-            ch(&mut app, 'j');
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Down);
+            press(&mut app, KeyCode::Down);
             assert_eq!(app.overlay().unwrap().chooser().unwrap().selected(), 2);
-            ch(&mut app, 'k');
+            press(&mut app, KeyCode::Up);
             assert_eq!(app.overlay().unwrap().chooser().unwrap().selected(), 1);
             ch(&mut app, '3');
             assert_eq!(app.overlay().unwrap().chooser().unwrap().selected(), 2);
@@ -8269,7 +8341,9 @@ mod task_app_actions {
             let mut app = app();
             app.load(listing(vec![queued("a", 1), queued("b", 2)], "c"));
             ch(&mut app, '.');
-            let request = app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::CONTROL));
+            let ctrl_down = app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::CONTROL));
+            assert_eq!(ctrl_down, Request::None, "Ctrl+↓ is no longer a move");
+            let request = ch(&mut app, '-');
             assert!(matches!(request, Request::Move(_)), "{request:?}");
             assert!(app.overlay().is_none(), "a move to make closes the menu");
 
@@ -9065,7 +9139,6 @@ mod task_app_actions {
 
         #[test]
         fn the_queue_moves_wait_after_a_refresh_takes_the_entry() {
-            let ctrl = |code| KeyEvent::new(code, KeyModifiers::CONTROL);
             let mut app = app();
             // The server offers a queued task no transition: the test lends
             // it the one of a running task, so a refresh can take it away.
@@ -9084,17 +9157,17 @@ mod task_app_actions {
             app.load(listing(vec![queued("a", 1), queued("b", 2)], "d"));
             assert!(panel(&app).form().is_disarmed());
 
-            for code in [KeyCode::Down, KeyCode::Up] {
-                assert_eq!(app.on_key(ctrl(code)), Request::None, "Ctrl+{code:?}");
+            for sign in ['-', '+'] {
+                assert_eq!(ch(&mut app, sign), Request::None, "{sign}");
                 assert!(
                     matches!(app.overlay(), Some(Overlay::Actions(_))),
-                    "Ctrl+{code:?} keeps the panel"
+                    "{sign} keeps the panel"
                 );
             }
             assert!(app.list().moving().is_none());
 
             press(&mut app, KeyCode::Down);
-            let request = app.on_key(ctrl(KeyCode::Down));
+            let request = ch(&mut app, '-');
             assert!(matches!(request, Request::Move(_)), "{request:?}");
         }
 
@@ -10371,13 +10444,6 @@ mod task_app_conductor {
                 "{}",
                 note(&app)
             );
-            ch(&mut app, 'C');
-            assert!(app.overlay().is_none());
-            assert!(
-                note(&app).contains("brak harnessu dyrygenta"),
-                "{}",
-                note(&app)
-            );
         }
 
         #[test]
@@ -10515,7 +10581,7 @@ mod task_app_conductor {
         fn the_tab_keys_say_they_belong_to_the_tab_elsewhere() {
             let mut app = tab_app();
             app.detail_mut().set_tab(DetailTab::Progress);
-            for key in ['c', 'u', 'l'] {
+            for key in ['c', 'u', 'w'] {
                 ch(&mut app, key);
                 assert!(
                     note(&app).contains("zakładce Dyrygent"),
@@ -10537,19 +10603,15 @@ mod task_app_conductor {
         use super::*;
 
         #[test]
-        fn the_tab_names_the_harness_and_h_is_the_global_choice_not_the_tabs() {
+        fn the_tab_names_the_harness_and_has_no_key_to_choose_it() {
             let mut app = tab_app();
             read(&mut app, conductor_view(vec![], json!({})));
             let text = screen(&mut app, 120, 30);
             assert!(text.contains(" · harness claude-code"), "{text}");
             assert!(text.contains("c napisz"), "{text}");
             assert!(!text.contains("C harness"), "{text}");
-            assert_eq!(
-                keymap::lookup(Context::Details, &KeyEvent::from(KeyCode::Char('C'))),
-                Some(Action::ChooseHarness)
-            );
-            // Not a command to the task's conductor: the installation's default.
-            assert_eq!(ch(&mut app, 'C'), Request::OpenHarness);
+            // The installation's default is chosen from the view menu only.
+            assert_eq!(ch(&mut app, 'C'), Request::None);
         }
 
         /// A command from before the per-task choice was retired still shows
@@ -10614,16 +10676,18 @@ mod task_app_conductor {
         }
 
         #[test]
-        fn a_history_that_goes_on_is_continued_after_the_last_entry_with_m() {
+        fn a_history_that_goes_on_is_continued_after_the_last_entry_with_w_and_l_does_nothing() {
             let mut app = tab_app();
             read(&mut app, page(1, 2, true));
             assert!(conductor(&app).has_more());
             assert_eq!(conductor(&app).last_sequence(), 2);
             let revision = revision(&app);
             assert!(!conductor(&app).needs_read(revision, Instant::now()));
-            assert!(screen(&mut app, 120, 30).contains("l dalsze wpisy"));
+            assert!(screen(&mut app, 120, 30).contains("w dalsze wpisy"));
 
             ch(&mut app, 'l');
+            assert!(!conductor(&app).wants_more(), "l no longer reads on");
+            ch(&mut app, 'w');
             assert!(conductor(&app).wants_more());
             assert!(
                 conductor(&app).needs_read(revision, Instant::now()),
@@ -10636,9 +10700,9 @@ mod task_app_conductor {
             assert_eq!(conductor(&app).last_sequence(), 3);
             assert!(!conductor(&app).has_more());
             assert!(!conductor(&app).wants_more());
-            assert!(!screen(&mut app, 120, 30).contains("l dalsze wpisy"));
+            assert!(!screen(&mut app, 120, 30).contains("w dalsze wpisy"));
 
-            ch(&mut app, 'l');
+            ch(&mut app, 'w');
             assert!(note(&app).contains("to cały czat"), "{}", note(&app));
         }
 
@@ -10678,7 +10742,7 @@ mod task_app_conductor {
         for (action, key) in [
             (Action::Compose, "c"),
             (Action::UndoDecision, "u"),
-            (Action::LoadMore, "l"),
+            (Action::LoadMore, "w"),
         ] {
             assert_eq!(
                 keymap::key_of(Context::Details, action).as_deref(),
@@ -11114,6 +11178,11 @@ mod task_app_create {
         press(app, KeyCode::Char(character))
     }
 
+    /// `Alt+digit`: the view at that place of the view menu.
+    fn alt(app: &mut TaskApp, digit: char) -> Request {
+        app.on_key(KeyEvent::new(KeyCode::Char(digit), KeyModifiers::ALT))
+    }
+
     fn typed(app: &mut TaskApp, text: &str) {
         for character in text.chars() {
             ch(app, character);
@@ -11168,7 +11237,7 @@ mod task_app_create {
 
     /// `n`, with the answers of the server given by hand.
     fn open_form(app: &mut TaskApp) {
-        assert_eq!(ch(app, 'n'), Request::OpenNewTask);
+        assert_eq!(ch(app, 'N'), Request::OpenNewTask);
         app.open_new_task(workflows(), narsor_registry());
         assert_eq!(app.view_kind(), ViewKind::NewTask);
     }
@@ -11190,7 +11259,7 @@ mod task_app_create {
             if at.selected_item().is_some_and(|item| item.label == label) {
                 return;
             }
-            ch(app, 'j');
+            press(app, KeyCode::Down);
         }
         panic!("{label} was not reached");
     }
@@ -11332,7 +11401,7 @@ mod task_app_create {
             workspaces: &[&str],
         ) -> Vec<String> {
             let mut app = app_with(vec![]);
-            ch(&mut app, 'n');
+            ch(&mut app, 'N');
             let workspaces = workspaces
                 .iter()
                 .map(|name| workspace(name, None))
@@ -11483,7 +11552,7 @@ mod task_app_create {
         #[test]
         fn a_repository_is_a_free_line_while_none_is_registered() {
             let mut app = app_with(vec![]);
-            ch(&mut app, 'n');
+            ch(&mut app, 'N');
             app.open_new_task(workflows(), registry(vec![]));
             let item = chooser_item(&app, "implement-feature");
             assert!(matches!(
@@ -11591,7 +11660,7 @@ mod task_app_create {
                 titled(queued("a", 1), "NAR-1"),
                 titled(queued("b", 2), "NAR-2"),
             ]);
-            ch(&mut app, 'g');
+            press(&mut app, KeyCode::Home);
             open_form(&mut app);
             fill_ticket(&mut app, "NAR-18");
             assert!(app.detail().has_drafts(), "typed data is an unsent draft");
@@ -11626,7 +11695,7 @@ mod task_app_create {
             press(&mut app, KeyCode::Esc);
             assert!(!app.should_quit());
 
-            ch(&mut app, 'n');
+            ch(&mut app, 'N');
             app.open_new_task(workflows(), narsor_registry());
             assert_eq!(
                 field_value(&app, "implement-feature", "ticket_id"),
@@ -11691,7 +11760,7 @@ mod task_app_create {
         fn a_closed_catalogue_with_no_answer_says_so_and_opens_nothing() {
             let mut app = app_with(vec![]);
             // Nothing listens where the client points.
-            let request = ch(&mut app, 'n');
+            let request = ch(&mut app, 'N');
             assert_eq!(request, Request::OpenNewTask);
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -11913,7 +11982,7 @@ mod task_app_create {
                 titled(queued("a", 1), "NAR-1"),
                 titled(queued("b", 2), "NAR-2"),
             ]);
-            ch(&mut app, 'g');
+            press(&mut app, KeyCode::Home);
             open_form(&mut app);
             fill_ticket(&mut app, "NAR-18");
             press(&mut app, KeyCode::Down);
@@ -12220,11 +12289,11 @@ mod task_app_create {
             let Request::SendTask(id) = submit_filled(&mut app) else {
                 panic!("a send was expected");
             };
-            ch(&mut app, 'k');
+            press(&mut app, KeyCode::Up);
             assert_eq!(app.list().selected_id(), Some("b"));
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Down);
             assert_eq!(app.list().selected_id(), Some(id.as_str()));
-            ch(&mut app, 'G');
+            press(&mut app, KeyCode::End);
             assert_eq!(app.list().selected_id(), Some(id.as_str()));
         }
     }
@@ -12236,7 +12305,7 @@ mod task_app_create {
 
         fn opened() -> TaskApp {
             let mut app = app_with(vec![titled(queued("a", 1), "NAR-1")]);
-            assert_eq!(ch(&mut app, 'H'), Request::SwitchView(MainView::History));
+            assert_eq!(alt(&mut app, '2'), Request::SwitchView(MainView::History));
             app.open_history(listing(
                 vec![archived("old", "NAR-9", 5), archived("older", "NAR-8", 1)],
                 "c",
@@ -12317,7 +12386,7 @@ mod task_app_create {
             let progress = history.selected_detail().unwrap().progress();
             assert!(progress.step_view().is_none(), "no step conversation opens");
             assert_eq!(selected_step(&app).as_deref(), Some("step01 #1"));
-            press(&mut app, KeyCode::Char('j'));
+            press(&mut app, KeyCode::Down);
             assert_eq!(selected_step(&app).as_deref(), Some("step02 #1"));
         }
 
@@ -12326,11 +12395,11 @@ mod task_app_create {
             let mut app = opened();
             app.on_history_timeline("old", Ok(archived_timeline("old", steps(30))));
             press(&mut app, KeyCode::Enter);
-            press(&mut app, KeyCode::Char('G'));
+            press(&mut app, KeyCode::End);
             assert_eq!(selected_step(&app).as_deref(), Some("step30 #1"));
-            press(&mut app, KeyCode::Char('j'));
+            press(&mut app, KeyCode::Down);
             assert_eq!(selected_step(&app).as_deref(), Some("step30 #1"));
-            press(&mut app, KeyCode::Char('g'));
+            press(&mut app, KeyCode::Home);
             assert_eq!(selected_step(&app).as_deref(), Some("step01 #1"));
             press(&mut app, KeyCode::Up);
             assert_eq!(selected_step(&app).as_deref(), Some("step01 #1"));
@@ -12345,7 +12414,7 @@ mod task_app_create {
             app.on_history_timeline("older", Ok(archived_timeline("older", steps(5))));
             press(&mut app, KeyCode::Enter);
             for _ in 0..2 {
-                press(&mut app, KeyCode::Char('j'));
+                press(&mut app, KeyCode::Down);
             }
             assert_eq!(selected_step(&app).as_deref(), Some("step03 #1"));
             // The same entry read again keeps its step.
@@ -12353,9 +12422,9 @@ mod task_app_create {
             assert_eq!(selected_step(&app).as_deref(), Some("step03 #1"));
             // Another entry has its own, and the first keeps its own.
             press(&mut app, KeyCode::Esc);
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Down);
             assert_eq!(selected_step(&app).as_deref(), Some("step01 #1"));
-            ch(&mut app, 'k');
+            press(&mut app, KeyCode::Up);
             assert_eq!(selected_step(&app).as_deref(), Some("step03 #1"));
             // A step that is gone from the read falls back to the first.
             app.on_history_timeline("old", Ok(archived_timeline("old", steps(2))));
@@ -12373,10 +12442,10 @@ mod task_app_create {
             nothing_kept.timeline = None;
             app.on_history_timeline("older", Ok(nothing_kept));
             press(&mut app, KeyCode::Enter);
-            press(&mut app, KeyCode::Char('j'));
+            press(&mut app, KeyCode::Down);
             assert_eq!(selected_step(&app), None);
             press(&mut app, KeyCode::Esc);
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Down);
             assert_eq!(selected_step(&app), None);
         }
 
@@ -12387,7 +12456,7 @@ mod task_app_create {
                 .iter()
                 .flat_map(|entry| entry.keys.split('/').map(str::to_string))
                 .collect::<Vec<_>>();
-            for key in ["j", "k", "g", "G"] {
+            for key in ["↓", "↑", "Home", "End"] {
                 assert!(keys.iter().any(|bound| bound == key), "{key}: {keys:?}");
             }
             assert!(!keys.iter().any(|bound| bound == "f"), "{keys:?}");
@@ -12418,8 +12487,8 @@ mod task_app_create {
                     .needs_read(revision)
             };
             assert!(!due(&app), "a failure is not read again on its own");
-            ch(&mut app, 'j');
-            ch(&mut app, 'k');
+            press(&mut app, KeyCode::Down);
+            press(&mut app, KeyCode::Up);
             assert!(due(&app), "selecting the entry anew reads it again");
         }
 
@@ -12456,7 +12525,7 @@ mod task_app_create {
         #[test]
         fn an_empty_history_is_an_empty_list_not_an_error() {
             let mut app = app_with(vec![]);
-            ch(&mut app, 'H');
+            alt(&mut app, '2');
             app.open_history(listing(vec![], "c"));
             assert!(titles(&app).is_empty());
             let screen = screen(&mut app, 120, 30);
@@ -12634,7 +12703,7 @@ mod task_app_create {
         /// The form over a workflow with a short field and a required prompt,
         /// the keys in the prompt.
         fn prompt_form(app: &mut TaskApp) {
-            ch(app, 'n');
+            ch(app, 'N');
             app.open_new_task(
                 catalogue(vec![catalogue_workflow(
                     "write",
@@ -12722,7 +12791,7 @@ mod task_app_create {
         #[test]
         fn a_path_pasted_into_the_repository_form_stays_on_one_line() {
             let mut app = app_with(vec![]);
-            ch(&mut app, 'R');
+            alt(&mut app, '4');
             app.open_repositories(narsor_registry());
             ch(&mut app, 'a');
             press(&mut app, KeyCode::Enter);
@@ -12736,14 +12805,14 @@ mod task_app_create {
         #[test]
         fn a_paste_on_the_list_of_repositories_or_in_the_history_is_ignored() {
             let mut app = app_with(vec![]);
-            ch(&mut app, 'R');
+            alt(&mut app, '4');
             app.open_repositories(narsor_registry());
             app.on_paste("a\nd\n");
             assert!(app.repositories().unwrap().form().is_none());
             assert_eq!(app.view_kind(), ViewKind::Repositories);
 
             let mut app = app_with(vec![]);
-            ch(&mut app, 'H');
+            alt(&mut app, '2');
             app.open_history(listing(vec![archived("old", "NAR-9", 5)], "c"));
             app.on_paste("q\nq\n");
             assert_eq!(app.view_kind(), ViewKind::History);
@@ -12834,7 +12903,7 @@ mod task_app_create {
             workflows: WorkflowListResponse,
             repositories: Vec<narsor_protocol::controller::RepositoryView>,
         ) {
-            ch(app, 'n');
+            ch(app, 'N');
             let request = app.open_new_task(workflows, registry(repositories));
             app.perform(request).await;
         }
@@ -13297,7 +13366,7 @@ mod task_app_create {
             let mut app = app_with(vec![]);
             app.set_capabilities(capabilities(false, Some("remote")));
             assert_eq!(
-                ch(&mut app, 'R'),
+                alt(&mut app, '4'),
                 Request::SwitchView(MainView::Repositories)
             );
             app.open_repositories(narsor_registry());
@@ -13331,9 +13400,9 @@ mod task_app_create {
         #[test]
         fn d_asks_y_n_and_n_removes_nothing() {
             let mut app = app_with(vec![]);
-            ch(&mut app, 'R');
+            alt(&mut app, '4');
             app.open_repositories(narsor_registry());
-            ch(&mut app, 'j');
+            press(&mut app, KeyCode::Down);
             ch(&mut app, 'd');
             let window = app
                 .overlay()
@@ -13360,7 +13429,7 @@ mod task_app_create {
         #[test]
         fn removing_is_blocked_without_a_connection_and_says_why() {
             let mut app = app_with(vec![]);
-            ch(&mut app, 'R');
+            alt(&mut app, '4');
             app.open_repositories(narsor_registry());
             ch(&mut app, 'd');
             app.on_stream(Some(Err(ClientError::Unavailable("gone".to_string()))));
@@ -13371,7 +13440,7 @@ mod task_app_create {
         #[test]
         fn esc_leaves_the_form_and_then_opens_the_view_menu() {
             let mut app = app_with(vec![titled(queued("a", 1), "NAR-1")]);
-            ch(&mut app, 'R');
+            alt(&mut app, '4');
             app.open_repositories(narsor_registry());
             ch(&mut app, 'a');
             press(&mut app, KeyCode::Enter);
@@ -13400,7 +13469,7 @@ mod task_app_harness {
     use serde_json::json;
 
     use narsor::api::ApiClient;
-    use narsor::tui::keymap::{self, Action, Context, BINDINGS};
+    use narsor::tui::keymap::Context;
 
     use narsor::tui::task_app::{DetailTab, Focus, Request, TaskApp};
     use narsor_engine::domain::ExecutionStatus;
@@ -13451,21 +13520,24 @@ mod task_app_harness {
         press(app, KeyCode::Char(character))
     }
 
-    fn c() -> KeyEvent {
-        KeyEvent::new(KeyCode::Char('C'), KeyModifiers::NONE)
-    }
-
+    /// R14: `C` and `h` no longer open the chooser, on the list or on any
+    /// tab of the details; the view menu does.
     #[test]
-    fn c_opens_the_choice_from_the_list_and_from_every_tab_of_the_details() {
+    fn c_and_h_open_nothing_from_the_list_or_any_tab_of_the_details() {
         let mut app = app(None);
         assert_eq!(app.focus(), Focus::List);
-        assert_eq!(ch(&mut app, 'C'), Request::OpenHarness);
+        for key in ['C', 'h'] {
+            assert_eq!(ch(&mut app, key), Request::None, "{key}");
+        }
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.focus(), Focus::Details);
         for tab in DetailTab::ALL {
             app.detail_mut().set_tab(tab);
-            assert_eq!(ch(&mut app, 'C'), Request::OpenHarness, "{tab:?}");
+            for key in ['C', 'h'] {
+                assert_eq!(ch(&mut app, key), Request::None, "{key} on {tab:?}");
+            }
         }
+        assert!(app.overlay().is_none());
     }
 
     /// KTD4: Harness in the view menu opens the chooser from any view, here
@@ -13491,26 +13563,6 @@ mod task_app_harness {
         app.perform(request).await;
         assert!(matches!(app.overlay(), Some(Overlay::Harness(_))));
         assert_eq!(app.main_view(), MainView::History);
-    }
-
-    #[test]
-    fn h_belongs_to_the_history_and_the_repositories_as_well() {
-        for context in [
-            Context::List,
-            Context::Details,
-            Context::History,
-            Context::HistoryDetails,
-            Context::Repositories,
-        ] {
-            assert_eq!(
-                keymap::lookup(context, &c()),
-                Some(Action::ChooseHarness),
-                "{context:?}"
-            );
-        }
-        let mut app = app(None);
-        app.open_repositories(registry(vec![]));
-        assert_eq!(ch(&mut app, 'C'), Request::OpenHarness);
     }
 
     #[test]
@@ -13575,7 +13627,7 @@ mod task_app_harness {
     fn ae4_h_types_a_letter_in_the_new_task_form() {
         let mut app = app(None);
         app.set_capabilities(capabilities(true, None));
-        assert_eq!(ch(&mut app, 'n'), Request::OpenNewTask);
+        assert_eq!(ch(&mut app, 'N'), Request::OpenNewTask);
         app.open_new_task(
             catalogue(vec![catalogue_workflow(
                 "fix-bug",
@@ -13594,26 +13646,6 @@ mod task_app_harness {
         assert_eq!(ch(&mut app, 'C'), Request::None);
         assert!(app.overlay().is_none());
         assert!(app.detail().has_drafts(), "the letter went into the field");
-    }
-
-    #[test]
-    fn the_key_map_stays_consistent_and_the_bar_and_help_name_c() {
-        assert_eq!(keymap::check_consistency(BINDINGS), Ok(()));
-        assert!(
-            keymap::hints(Context::List)
-                .iter()
-                .any(|(keys, label)| keys == "C" && *label == "harness"),
-            "{:?}",
-            keymap::hints(Context::List)
-        );
-        for context in [Context::List, Context::Details, Context::Repositories] {
-            assert!(
-                keymap::help_entries(context)
-                    .iter()
-                    .any(|entry| entry.keys == "C" && entry.description.contains("harness")),
-                "{context:?}"
-            );
-        }
     }
 }
 

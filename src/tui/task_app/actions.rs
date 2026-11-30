@@ -1,6 +1,6 @@
 //! The action panel and the operator's actions (U11, origin §3).
 //!
-//! `Ctrl+.` (and `.`, for a terminal that does not pass it) opens one panel of
+//! `.` opens one panel of
 //! everything the operator can do to the selected task. The server says what
 //! that is: [`TaskSummary::actions`] holds only the actions that can be done
 //! now, each described whole — its name, what it does, whether it cannot be
@@ -562,13 +562,13 @@ pub struct CommentForm {
 /// What sits over the screen, taking the keys.
 #[derive(Debug, Clone)]
 pub enum Overlay {
-    /// The action panel (`Ctrl+.`).
+    /// The action panel (`.`).
     Actions(Box<ActionPanel>),
     /// The links of the task (`o`).
     Links(LinkList),
-    /// The installation's default harness (`C`); about no task.
+    /// The installation's default harness (Harness in the view menu); about no task.
     Harness(HarnessList),
-    /// The limit of tasks processed at once (`L`); about no task.
+    /// The limit of tasks processed at once (Limit in the view menu); about no task.
     Limit(LimitList),
     /// The text of a comment (`c`).
     Comment(CommentForm),
@@ -802,7 +802,7 @@ impl TaskApp {
         }
     }
 
-    /// `Ctrl+.`: the action panel of the selected task.
+    /// `.`: the action panel of the selected task.
     pub(super) fn open_menu(&mut self) {
         let Some(task) = self.list.selected() else {
             return;
@@ -996,7 +996,7 @@ impl TaskApp {
         )))
     }
 
-    /// `Ctrl+↑` / `Ctrl+↓` inside the panel: moves one place, and closes the
+    /// `+` / `-` inside the panel: moves one place, and closes the
     /// panel once there is a move to make.
     fn on_move_shortcut(&mut self, up: bool) -> Request {
         let request = self.step_move(up);

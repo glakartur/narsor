@@ -292,7 +292,6 @@ impl TaskApp {
                 };
             }
             Action::Open => self.focus = Focus::Details,
-            Action::ChooseHarness => return Request::OpenHarness,
             Action::ToggleAxisRows => self.detail.toggle_axis_rows(),
             Action::PrevTab => self.with_history(|history| history.shift_tab(-1)),
             Action::NextTab => self.with_history(|history| history.shift_tab(1)),

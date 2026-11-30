@@ -244,7 +244,7 @@ impl TaskDetail {
     /// [`WHEEL_LINES`] lines, as far as its line keys take it; the
     /// conversations move by lines rather than by entries, as their page
     /// keys do, so a long entry does not jump past. On *Przebieg* a notch
-    /// over the axis moves the selection one step, as `j` and `k` move it,
+    /// over the axis moves the selection one step, as `↓` and `↑` move it,
     /// and a notch over the step's conversation scrolls it without entering
     /// it.
     pub fn on_wheel(&mut self, tab: DetailTab, by: isize, column: u16, row: u16) {
@@ -300,7 +300,7 @@ impl TaskDetail {
         }
     }
 
-    /// On the timeline `j` / `k` / `g` / `G` pick the step and `f` follows;
+    /// On the timeline `↑` / `↓` / `Home` / `End` pick the step and `f` follows;
     /// in the step's conversation the reading keys read it. Entering and
     /// leaving are the application's: they move the focus.
     fn on_progress_action(&mut self, step: StepFocus, action: Action) {

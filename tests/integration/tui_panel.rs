@@ -1161,8 +1161,8 @@ fn a_short_question_shows_whole_and_is_not_a_stop() {
     for line in ["pierwsza linia", "druga linia", "trzecia linia"] {
         assert!(before.contains(line), "{before}");
     }
-    key(&mut app, KeyCode::Char('g'));
-    key(&mut app, KeyCode::Char('G'));
+    key(&mut app, KeyCode::Home);
+    key(&mut app, KeyCode::End);
     key(&mut app, KeyCode::Up);
     assert_eq!(
         screen(&mut app, 120, 40),

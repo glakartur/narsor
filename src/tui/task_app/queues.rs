@@ -1,4 +1,4 @@
-//! The application's part of the queues view (U12, U9): `A` opens it; the
+//! The application's part of the queues view (U12, U9): Automatyzacje in the view menu opens it; the
 //! keys and the reads. The state and the drawing are
 //! [`crate::tui::queues`].
 //!
@@ -58,7 +58,7 @@ impl TaskApp {
         }
     }
 
-    /// The read `A` started is back: opens the view over it.
+    /// The read of Automatyzacje is back: opens the view over it.
     pub(super) fn on_queues_read(
         &mut self,
         listing: Result<ObserverQueueListResponse, ClientError>,

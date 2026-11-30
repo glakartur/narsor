@@ -1308,7 +1308,7 @@ mod task_app_render {
     #[test]
     fn live_markers_keep_their_colours_inside_the_barred_selection() {
         let mut app = busy_app();
-        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Down);
         let buffer = render(120, 30, &mut app, &Styles::new(false));
         let row = list_row(&buffer, "NAR-12");
         let y = row as u16;
@@ -1444,8 +1444,8 @@ mod task_app_render {
     #[test]
     fn a_selected_problem_keeps_its_red_markers() {
         let mut app = busy_app();
-        press(&mut app, KeyCode::Char('j'));
-        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
         let buffer = render(120, 30, &mut app, &Styles::new(false));
         let row = list_row(&buffer, "NAR-9 ");
         let y = row as u16;
@@ -1459,7 +1459,7 @@ mod task_app_render {
     #[test]
     fn enter_greys_the_bar_and_moves_no_row() {
         let mut app = busy_app();
-        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Down);
         let titles = ["NAR-14", "NAR-12", "NAR-9 ", "NAR-16", "NAR-17", "NAR-8 "];
         let before = render(120, 30, &mut app, &Styles::new(false));
         let rows_before: Vec<usize> = titles.iter().map(|t| list_row(&before, t)).collect();
@@ -1477,7 +1477,7 @@ mod task_app_render {
     #[test]
     fn without_colour_every_marker_and_the_bar_survives() {
         let mut app = busy_app();
-        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Down);
         let buffer = render(120, 30, &mut app, &Styles::new(true));
         let screen = screen(&buffer);
         for marker in ["?  id:", "!  id:", "◷", "✓", "● live", "? 1", "! 1"] {
@@ -1512,11 +1512,11 @@ mod task_app_render {
         let mut app = busy_app();
         // The first queued row.
         press(&mut app, KeyCode::End);
-        press(&mut app, KeyCode::Char('k'));
-        press(&mut app, KeyCode::Char('k'));
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Up);
         press(&mut app, KeyCode::Char('.'));
         press(&mut app, KeyCode::Char('m'));
-        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Down);
         let buffer = render(120, 30, &mut app, &Styles::new(true));
         let screen = screen(&buffer);
         assert!(screen.contains("↕"), "the moved row is marked:\n{screen}");
@@ -1581,12 +1581,12 @@ mod task_app_render {
     #[test]
     fn the_notification_sits_on_the_bar() {
         let mut app = busy_app();
-        press(&mut app, KeyCode::Char('j'));
-        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::CONTROL));
-        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::CONTROL));
-        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::CONTROL));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('+'));
+        press(&mut app, KeyCode::Char('+'));
+        press(&mut app, KeyCode::Char('+'));
         press(&mut app, KeyCode::End);
-        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::CONTROL));
+        press(&mut app, KeyCode::Char('+'));
         let buffer = render(120, 30, &mut app, &Styles::new(false));
         // NAR-8 is finished, so it cannot be moved.
         assert!(
@@ -1789,7 +1789,7 @@ mod task_app_render {
             "nothing under the last task"
         );
 
-        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Down);
         let buffer = render(120, 30, &mut app, &Styles::new(false));
         assert_eq!(list_row(&buffer, "Refactor parser"), first);
         assert_eq!(list_row(&buffer, "Fix the lexer"), second);
@@ -2090,7 +2090,7 @@ mod task_app_render {
 
         // Going up does not scroll while the tasks fit; neither task moves.
         let top = content_text(&buffer, 2);
-        press(&mut app, KeyCode::Char('k'));
+        press(&mut app, KeyCode::Up);
         let buffer = render(120, 31, &mut app, &Styles::new(true));
         assert_eq!(content_text(&buffer, 2), top, "{}", screen(&buffer));
         assert_task_bar(&buffer, last - 3, marks(true, true));
@@ -2106,7 +2106,7 @@ mod task_app_render {
         app.load(listing(long_list(20), "c"));
         press(&mut app, KeyCode::End);
         for _ in 0..3 {
-            press(&mut app, KeyCode::Char('k'));
+            press(&mut app, KeyCode::Up);
         }
         let before = render(120, 31, &mut app, &Styles::new(false));
         let selected = list_row(&before, "T-17");
@@ -2178,7 +2178,7 @@ mod task_app_render {
         app.load(listing(tasks, "c"));
         press(&mut app, KeyCode::Char('.'));
         press(&mut app, KeyCode::Char('m'));
-        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Down);
         let buffer = render(120, 30, &mut app, &Styles::new(false));
         let moved = list_row(&buffer, "Queued 1");
         assert!(
@@ -3938,12 +3938,12 @@ mod task_app_detail_render {
         for (keys, words, role) in [
             (&[][..], "agent pracuje · śledzi", Role::Live),
             (
-                &[KeyCode::Char('k')][..],
+                &[KeyCode::Up][..],
                 "agent nie pracuje · f włącz śledzenie",
                 Role::Attention,
             ),
             (
-                &[KeyCode::Char('k'), KeyCode::Char('j'), KeyCode::Char('f')][..],
+                &[KeyCode::Up, KeyCode::Down, KeyCode::Char('f')][..],
                 "agent pracuje · śledzi",
                 Role::Live,
             ),
@@ -4314,7 +4314,7 @@ mod task_app_detail_render {
 
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.step_focus(), StepFocus::Conversation);
-        press(&mut app, KeyCode::Char('k'));
+        press(&mut app, KeyCode::Up);
         let reading = render(&mut app, &Styles::new(false));
         let cell = spot(&reading, "line 2");
         assert_eq!(bar_of(&reading, "line 2"), ("│".to_string(), Color::Cyan));
@@ -4456,10 +4456,10 @@ mod task_app_detail_render {
                 layout::render(frame, app, &Styles::new(false), Instant::now())
             })
         };
-        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::End);
         let bottom = small(&mut app);
         assert_axis_bracket(&bottom, "✓ ✨ s11 #1  ", marks(true, false));
-        press(&mut app, KeyCode::Char('g'));
+        press(&mut app, KeyCode::Home);
         let top = small(&mut app);
         assert_axis_bracket(&top, "✓ ✨ s0 #1  ", marks(true, false));
         assert!(!screen(&top).contains("s11 #1"), "{}", screen(&top));
@@ -4942,12 +4942,12 @@ mod task_app_detail_render {
                     interrupted("b", RunnerState::Running, 6, false),
                     "could not resume automatically: pod evicted",
                 ),
-                "nie udało się wznowić automatycznie: pod evicted, uruchom od nowa (Ctrl+.)",
+                "nie udało się wznowić automatycznie: pod evicted, uruchom od nowa (klawisz .)",
                 true,
             ),
             (
                 interrupted("b", RunnerState::PauseRequested, 0, false),
-                "utracone podczas wstrzymywania, czeka na Ciebie (Ctrl+.)",
+                "utracone podczas wstrzymywania, czeka na Ciebie (klawisz .)",
                 true,
             ),
         ];
@@ -5919,7 +5919,7 @@ mod task_app_waiting_render {
         );
 
         for _ in 0..5 {
-            press(&mut app, KeyCode::Char('j'));
+            press(&mut app, KeyCode::Down);
         }
         let after = draw_buffer(&mut app, 120, 24, false);
         assert_action_number(&after, "out6", 6);
@@ -5935,7 +5935,7 @@ mod task_app_waiting_render {
         assert_action_number(&buffer, "approved", 1);
         assert!(screen(&buffer).contains("comment"), "{}", screen(&buffer));
 
-        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Down);
         let buffer = draw_buffer(&mut app, 60, 20, false);
         assert_action_number(&buffer, "revise", 2);
     }
@@ -5947,7 +5947,7 @@ mod task_app_waiting_render {
         let mut app = opened(with_pending(running(), six_actions()));
         press(&mut app, KeyCode::Char('6'));
         draw_buffer(&mut app, 120, 24, false);
-        press(&mut app, KeyCode::Char('k'));
+        press(&mut app, KeyCode::Up);
         let before = draw_buffer(&mut app, 120, 24, false);
         assert!(screen(&before).contains("6   out6"), "{}", screen(&before));
 
@@ -6148,7 +6148,7 @@ mod task_app_actions_render {
             Color::Reset
         );
 
-        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Down);
         let buffer = draw(120, 40, |frame| {
             layout::render(frame, &mut app, &Styles::new(false), Instant::now())
         });
@@ -6543,7 +6543,7 @@ mod task_app_conductor_render {
             "pewność: low",
             "c napisz",
             "u cofnij decyzję",
-            "l dalsze wpisy",
+            "w dalsze wpisy",
         ] {
             assert!(text.contains(expected), "{expected:?} is missing:\n{text}");
         }
@@ -6752,6 +6752,11 @@ mod task_app_create_render {
         for character in text.chars() {
             press(app, KeyCode::Char(character));
         }
+    }
+
+    /// `Alt+digit`: the view at that place of the view menu.
+    fn alt(app: &mut TaskApp, digit: char) -> Request {
+        app.on_key(KeyEvent::new(KeyCode::Char(digit), KeyModifiers::ALT))
     }
 
     fn app() -> TaskApp {
@@ -7205,7 +7210,7 @@ mod task_app_create_render {
     #[test]
     fn the_repositories_are_bracketed_by_the_focus_of_their_chooser() {
         let mut app = app();
-        keys(&mut app, "R");
+        alt(&mut app, '4');
         app.open_repositories(registry(vec![
             repository("docs", "git@github.com:acme/docs.git"),
             repository("narsor", "git@github.com:acme/narsor.git"),
@@ -7230,7 +7235,8 @@ mod task_app_create_render {
             Some("serwer zdalny nie czyta plików z dysku"),
         ));
         open_form(&mut app);
-        keys(&mut app, "jj");
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
         let screen = draw_app(&mut app, 130, 34, false);
         assert!(
             screen.contains("niedostępne: serwer zdalny nie czyta plików z dysku"),
@@ -7242,7 +7248,8 @@ mod task_app_create_render {
     fn a_path_with_violations_lists_them_all_in_the_description() {
         let mut app = app();
         open_form(&mut app);
-        keys(&mut app, "jj");
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Enter);
         keys(&mut app, "/srv/bad.yaml");
         app.on_path_checked(
@@ -7329,7 +7336,7 @@ mod task_app_create_render {
     #[test]
     fn the_history_is_a_list_beside_read_only_details() {
         let mut app = app();
-        keys(&mut app, "H");
+        alt(&mut app, '2');
         app.open_history(listing(
             vec![archived("old", "NAR-9", 5), archived("older", "NAR-8", 1)],
             "c",
@@ -7395,7 +7402,7 @@ mod task_app_create_render {
     #[test]
     fn ae3_the_history_shows_the_archived_runs_total_cost_and_every_step() {
         let mut app = app();
-        keys(&mut app, "H");
+        alt(&mut app, '2');
         app.open_history(listing(vec![archived("old", "NAR-9", 5)], "c"));
         app.on_history_timeline(
             "old",
@@ -7445,7 +7452,7 @@ mod task_app_create_render {
     /// The history with `steps` of an archived run, the keys on its axis.
     fn history_axis(steps: Vec<narsor_protocol::api::Position>) -> TaskApp {
         let mut app = app();
-        keys(&mut app, "H");
+        alt(&mut app, '2');
         app.open_history(listing(vec![archived("old", "NAR-9", 5)], "c"));
         app.on_history_timeline("old", Ok(archived_timeline("old", steps)));
         press(&mut app, KeyCode::Enter);
@@ -7473,11 +7480,11 @@ mod task_app_create_render {
         let mut app = history_axis(many_steps(30));
         keys(&mut app, "v");
         assert!(axis_column(&mut app, 130, 20).contains("step01"));
-        keys(&mut app, "G");
+        press(&mut app, KeyCode::End);
         let axis = axis_column(&mut app, 130, 20);
         assert!(axis.contains("step30"), "{axis}");
         assert!(!axis.contains("step01"), "{axis}");
-        keys(&mut app, "g");
+        press(&mut app, KeyCode::Home);
         let axis = axis_column(&mut app, 130, 20);
         assert!(axis.contains("step01"), "{axis}");
         assert!(!axis.contains("step30"), "{axis}");
@@ -7487,12 +7494,12 @@ mod task_app_create_render {
     fn the_selected_history_step_stays_in_view_across_the_layout_and_the_size() {
         let mut app = history_axis(many_steps(30));
         for _ in 0..9 {
-            keys(&mut app, "j");
+            press(&mut app, KeyCode::Down);
         }
         assert!(axis_column(&mut app, 130, 20).contains("step10"));
         keys(&mut app, "v");
         assert!(axis_column(&mut app, 130, 20).contains("step10"));
-        keys(&mut app, "G");
+        press(&mut app, KeyCode::End);
         assert!(axis_column(&mut app, 130, 40).contains("step30"));
         assert!(axis_column(&mut app, 130, 20).contains("step30"));
     }
@@ -7535,7 +7542,7 @@ mod task_app_create_render {
     #[test]
     fn an_archived_task_without_a_kept_run_says_its_storage_is_gone() {
         let mut app = app();
-        keys(&mut app, "H");
+        alt(&mut app, '2');
         app.open_history(listing(vec![archived("old", "NAR-9", 5)], "c"));
         let mut nothing_kept = archived_timeline("old", Vec::new());
         nothing_kept.timeline = None;
@@ -7550,7 +7557,7 @@ mod task_app_create_render {
     #[test]
     fn a_failed_read_of_the_archived_run_says_why_not_that_the_storage_is_gone() {
         let mut app = app();
-        keys(&mut app, "H");
+        alt(&mut app, '2');
         app.open_history(listing(vec![archived("old", "NAR-9", 5)], "c"));
         app.on_history_timeline(
             "old",
@@ -7629,7 +7636,7 @@ mod task_app_create_render {
         assert!(rows(&buffer)[1].contains("Nowe zadanie"));
 
         let mut app = fresh();
-        keys(&mut app, "H");
+        alt(&mut app, '2');
         app.open_history(listing(vec![archived("old", "NAR-9", 5)], "c"));
         let buffer = draw_buffer(&mut app, 130, 30, false);
         assert!(rows(&buffer)[1].contains("Historia"));
@@ -7642,7 +7649,7 @@ mod task_app_create_render {
         assert!(rows(&buffer)[1].contains("NAR-9"));
 
         let mut app = fresh();
-        keys(&mut app, "R");
+        alt(&mut app, '4');
         app.open_repositories(registry(vec![repository(
             "docs",
             "git@github.com:acme/docs.git",
@@ -7655,7 +7662,7 @@ mod task_app_create_render {
     #[test]
     fn the_history_in_a_narrow_terminal_switches_between_the_list_and_the_details() {
         let mut app = app();
-        keys(&mut app, "H");
+        alt(&mut app, '2');
         app.open_history(listing(vec![archived("old", "NAR-9", 5)], "c"));
         let list = draw_app(&mut app, 80, 24, false);
         assert!(
@@ -7678,7 +7685,7 @@ mod task_app_create_render {
     #[test]
     fn the_repositories_are_a_list_and_a_description_and_the_form_shows_its_refusal() {
         let mut app = app();
-        keys(&mut app, "R");
+        alt(&mut app, '4');
         app.open_repositories(registry(vec![
             repository("docs", "git@github.com:acme/docs.git"),
             repository("narsor", "git@github.com:acme/narsor.git"),
@@ -7714,7 +7721,7 @@ mod task_app_create_render {
     #[test]
     fn removing_a_repository_asks_in_the_window_of_every_action_with_a_bang() {
         let mut app = app();
-        keys(&mut app, "R");
+        alt(&mut app, '4');
         app.open_repositories(registry(vec![repository(
             "docs",
             "git@github.com:acme/docs.git",
@@ -7861,7 +7868,7 @@ mod task_app_harness_render {
     }
 
     #[test]
-    fn the_list_help_offers_h_and_the_bar_only_help() {
+    fn the_list_help_has_no_harness_key_and_the_bar_only_menu_and_help() {
         let mut app = app(None);
         let buffer = draw(160, 24, |frame| {
             layout::render(frame, &mut app, &Styles::new(true), Instant::now())
@@ -7873,11 +7880,9 @@ mod task_app_harness_render {
         let buffer = draw(160, 50, |frame| {
             layout::render(frame, &mut app, &Styles::new(true), Instant::now())
         });
-        assert!(
-            screen(&buffer).contains("default agent harness"),
-            "{}",
-            screen(&buffer)
-        );
+        let help = screen(&buffer);
+        assert!(!help.contains("default agent harness"), "{help}");
+        assert!(help.contains("F5"), "{help}");
     }
 }
 
@@ -9652,14 +9657,18 @@ mod task_app_usage_render {
             (true, claude_len - 1, ""),
             (true, claude_len + 3, AE4),
             (true, two.chars().count(), two.as_str()),
-            (false, "mouse off [M] ".chars().count() + 3, "mouse off [M]"),
-            (false, "mouse off [M] ".chars().count() - 1, ""),
+            (
+                false,
+                "mouse off [F5] ".chars().count() + 3,
+                "mouse off [F5]",
+            ),
+            (false, "mouse off [F5] ".chars().count() - 1, ""),
         ];
         for (mouse_on, room, expected) in cases {
             let mut app = app();
             app.set_harness_usage(state(vec![claude(UsageStatus::Allowed), short("codex")]));
             if !mouse_on {
-                press(&mut app, KeyCode::Char('M'));
+                press(&mut app, KeyCode::F(5));
             }
             let detail = "y".repeat(usize::from(width) - prefix.chars().count() - 1 - room);
             notify(&mut app, &detail);
@@ -9773,7 +9782,7 @@ mod task_app_usage_render {
     async fn the_opening_screen_has_no_usage_limits() {
         let mut opening = app();
         opening.set_harness_usage(state(vec![claude(UsageStatus::Allowed)]));
-        let request = opening.on_key(KeyEvent::new(KeyCode::Char('H'), KeyModifiers::NONE));
+        let request = opening.on_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT));
         opening.dispatch(request).await;
         let row = bar_row(&render(&mut opening, 160, &Styles::new(false)));
         assert!(row.contains("wróć"), "{row:?}");
@@ -9800,7 +9809,7 @@ mod task_app_usage_render {
 
         let mut history = app();
         history.set_harness_usage(usage());
-        press(&mut history, KeyCode::Char('H'));
+        history.on_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT));
         history.open_history(listing(vec![archived("old", "NAR-9", 5)], "c"));
         let screen_text = screen(&render(&mut history, 160, &Styles::new(false)));
         assert!(screen_text.contains("Historia"), "{screen_text}");

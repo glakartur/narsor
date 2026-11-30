@@ -112,28 +112,31 @@ mod toggle {
     use super::*;
 
     #[test]
-    fn m_switches_mouse_reporting_off_and_on_and_the_bar_says_when_it_is_off() {
+    fn f5_switches_mouse_reporting_off_and_on_and_the_bar_says_when_it_is_off() {
         let mut app = listed(2);
         assert!(app.mouse_captured(), "the mouse is on at start");
         assert!(!bar(&draw(&mut app, 120, 30)).contains("mouse off"));
 
         key(&mut app, KeyCode::Char('M'));
+        assert!(app.mouse_captured(), "M is no longer the mouse key");
+        key(&mut app, KeyCode::F(5));
         assert!(!app.mouse_captured());
-        assert!(bar(&draw(&mut app, 120, 30)).contains("mouse off"));
+        assert!(bar(&draw(&mut app, 120, 30)).contains("mouse off [F5]"));
         key(&mut app, KeyCode::Char('?'));
         assert!(screen(&draw(&mut app, 120, 30)).contains("mouse off:"));
         key(&mut app, KeyCode::Esc);
 
-        key(&mut app, KeyCode::Char('M'));
+        key(&mut app, KeyCode::F(5));
         assert!(app.mouse_captured());
         let shown = bar(&draw(&mut app, 120, 30));
         assert!(!shown.contains("mouse off"), "{shown}");
     }
 
     #[test]
-    fn m_typed_into_a_field_is_text_and_leaves_the_mouse_as_it_was() {
+    fn f5_in_a_field_leaves_the_mouse_as_it_was() {
         let mut app = asking_app();
         key(&mut app, KeyCode::Enter);
+        key(&mut app, KeyCode::F(5));
         key(&mut app, KeyCode::Char('M'));
         assert!(app.mouse_captured());
         let draft = app.detail().view("a").unwrap().draft_text();
@@ -141,6 +144,7 @@ mod toggle {
 
         let mut app = listed(1);
         key(&mut app, KeyCode::Char('/'));
+        key(&mut app, KeyCode::F(5));
         key(&mut app, KeyCode::Char('M'));
         assert!(app.mouse_captured());
         assert_eq!(app.list().filter(), "M");
@@ -409,7 +413,7 @@ mod list {
     #[test]
     fn a_click_on_an_archived_task_selects_it_and_its_kept_run_follows() {
         let mut app = queue();
-        key(&mut app, KeyCode::Char('H'));
+        app.on_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT));
         app.open_history(listing(
             vec![archived("old", "NAR-9", 5), archived("older", "NAR-8", 1)],
             "c",
@@ -620,7 +624,7 @@ mod details {
                 }),
             },
         );
-        key(&mut app, KeyCode::Char('g'));
+        key(&mut app, KeyCode::Home);
         let cursor = |app: &TaskApp| app.detail().view("a").unwrap().events().cursor();
         assert_eq!(cursor(&app), 0);
         let buffer = draw(&mut app, 120, 30);
@@ -637,7 +641,7 @@ mod details {
 
         // Over the open detail of an event the notch scrolls the detail and
         // leaves the event selected.
-        key(&mut app, KeyCode::Char(' '));
+        key(&mut app, KeyCode::Enter);
         assert!(app.detail().view("a").unwrap().events().is_detail_open());
         let buffer = draw(&mut app, 120, 30);
         let (column, y) = find(&buffer, "szczegóły zdarzenia");

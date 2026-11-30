@@ -39,7 +39,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-use super::super::keymap::{self, Context};
+use super::super::keymap::{self, Action, Context};
 use super::super::scroll::one_line;
 use super::super::style::{Role, Styles};
 use super::detail::fit_cells;
@@ -251,7 +251,7 @@ fn overlay_area(screen: Rect) -> Rect {
 }
 
 /// Draws what the details area shows: the details of the selected task, or
-/// the view `n`, `H` or `R` opened.
+/// the view `N` or the view menu opened.
 fn render_view(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles, stale: bool) {
     let place = app.list.next_queue_place();
     let focused = app.focus == Focus::Details;
@@ -551,11 +551,13 @@ pub fn render_bar(
         return;
     }
     if matches!(app.view, View::Opening(_)) {
+        // `q` opens the view menu on Wyjście, as everywhere (R9).
+        let quit = keymap::key_of(Context::Global, Action::Quit).unwrap_or_default();
         let hints = Line::from(vec![
             Span::styled(" Esc ", styles.key_cap()),
             Span::raw("wróć  "),
-            Span::styled("q ", styles.key_cap()),
-            Span::raw("wyjdź"),
+            Span::styled(format!("{quit} "), styles.key_cap()),
+            Span::raw("wyjście"),
         ]);
         frame.render_widget(Paragraph::new(hints), area);
         return;
@@ -591,8 +593,8 @@ pub fn render_bar(
 }
 
 /// What the bar says while the mouse is not reported, before what else is on
-/// its right: the operator switched it off and `M` gives it back.
-const MOUSE_OFF_MARK: &str = "mouse off [M] ";
+/// its right: the operator switched it off and `F5` gives it back.
+const MOUSE_OFF_MARK: &str = "mouse off [F5] ";
 
 /// The right of the bar in at most `room` columns: the mouse-off mark when the
 /// mouse is off, then the usage limits. Beside a notification (`beside_news`)

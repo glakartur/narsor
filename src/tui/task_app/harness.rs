@@ -2,8 +2,8 @@
 //!
 //! The header says which harness is in force — `harness claude-code
 //! (konfiguracja)` while the configured value holds, `harness opencode` once
-//! an override replaced it — and `C`, from the list, the details, the history
-//! or the repositories, opens the list to change it. It is one setting of the
+//! an override replaced it — and Harness in the view menu, from any view,
+//! opens the list to change it. It is one setting of the
 //! daemon (`/settings/agent-harness`), not of a task: the same thing
 //! `narsor harness default get|set|reset` reads and changes.
 //!
@@ -50,7 +50,7 @@ enum Choice {
     Nothing,
 }
 
-/// The list `C` opens: the configured value, then the supported harnesses.
+/// The list Harness opens: the configured value, then the supported harnesses.
 #[derive(Debug, Clone)]
 pub struct HarnessList {
     choices: Vec<Choice>,
@@ -167,7 +167,7 @@ impl TaskApp {
         }
     }
 
-    /// The read `C` started is back: the list opens over what is known — the
+    /// The read Harness started is back: the list opens over what is known — the
     /// snapshot just read, or the one before it when the read failed. A
     /// failure keeps what was known and is told only when there is nothing to
     /// open the list over.

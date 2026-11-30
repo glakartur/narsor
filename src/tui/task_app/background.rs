@@ -67,13 +67,13 @@ pub(super) enum DetailJob {
 pub enum OpeningKind {
     /// `N`: the catalogue and the repositories.
     NewTask,
-    /// `H`: the archived tasks and the old executions.
+    /// Historia: the archived tasks and the old executions.
     History,
-    /// `R`: the registry.
+    /// Repozytoria: the registry.
     Repositories,
-    /// `C`: the default harness.
+    /// Harness of the view menu: the default harness.
     Harness,
-    /// `A`: the queues (read only).
+    /// Automatyzacje: the queues (read only).
     Queues,
 }
 
@@ -163,7 +163,7 @@ pub(super) enum JobKey {
     /// The read that brings an open view up to date after a write.
     Reload(OpeningKind),
     Branches(String),
-    /// The read of the limit of tasks processed at once (`L`).
+    /// The read of the limit of tasks processed at once (Limit of the view menu).
     Limit,
     /// The read of one queue of the queues view.
     Queue(String),

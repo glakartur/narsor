@@ -2,8 +2,8 @@
 //!
 //! A windowed, `lazygit`-shaped console: the alternate screen is taken over
 //! entirely, bordered panels fill it, one of them holds focus, and a bar of
-//! context-sensitive shortcuts sits at the bottom. Navigation is vim-flavoured
-//! (`j`/`k`, `g`/`G`, `q`). The mouse adds a way in — the wheel and a left
+//! context-sensitive shortcuts sits at the bottom. Navigation uses the arrows,
+//! `Home`/`End` and `PgUp`/`PgDn`; one key does one thing. The mouse adds a way in — the wheel and a left
 //! click on the panel under the pointer ([`task_app::mouse`]) — and the keys
 //! stay complete: nothing needs the mouse.
 //!
@@ -239,7 +239,7 @@ pub fn arm_mouse_capture(out: &mut impl Write) {
 }
 
 /// The bytes that switch mouse reporting on or off while the interface runs
-/// (`M`). They go through the screen's writer, never straight to the terminal.
+/// (`F5`). They go through the screen's writer, never straight to the terminal.
 fn mouse_capture_bytes(on: bool) -> Vec<u8> {
     if on {
         return MOUSE_ON.to_vec();

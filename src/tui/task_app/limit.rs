@@ -1,6 +1,6 @@
 //! The limit of tasks processed at once, changed in the running daemon.
 //!
-//! `L`, from the list or the details, reads the limit and opens a list: one
+//! Limit in the view menu, from any view, reads the limit and opens a list: one
 //! more or one less. The daemon holds the number and computes every figure
 //! the list shows; the interface adds and subtracts nothing but the step of
 //! one it offers. The change lasts until the daemon restarts, when the
@@ -38,7 +38,7 @@ enum Choice {
     Lower,
 }
 
-/// The list `L` opens, over the limit of tasks processed at once.
+/// The list Limit opens, over the limit of tasks processed at once.
 #[derive(Debug, Clone)]
 pub struct LimitList {
     view: ConcurrencyLimitView,
@@ -118,7 +118,7 @@ fn status(view: &ConcurrencyLimitView) -> String {
 }
 
 impl TaskApp {
-    /// `L`: reads the limit and opens the list. The marker shows while the
+    /// Limit: reads the limit and opens the list. The marker shows while the
     /// daemon answers.
     pub(super) fn start_limit_read(&mut self) {
         let client = self.client.clone();

@@ -10,7 +10,7 @@
 //! [`Conductor::apply`] and in the panel alike, so the conductor is never read
 //! twice for the same revision. The chat comes a page at a time, oldest first,
 //! continued `?after=<seq>` from the last entry held; `chat_has_more` says the
-//! history goes on and `M` asks for the next pages. While the conductor owes an
+//! history goes on and `w` asks for the next pages. While the conductor owes an
 //! answer (an unanswered message, an invocation under way) the tab is read
 //! again every [`POLL`], because the answer is a chat entry and no event says
 //! so.
@@ -78,7 +78,7 @@ use super::conversation::{
 };
 use super::READER_RETRY;
 
-/// Pages of the chat read in one go; a longer history is read on with `M`.
+/// Pages of the chat read in one go; a longer history is read on with `w`.
 pub const MAX_PAGES: usize = 10;
 
 /// How often the tab is read again while the conductor owes an answer.
@@ -1110,7 +1110,7 @@ impl TaskApp {
         None
     }
 
-    /// A key of the tab that is not about reading: `c`, `u`, `M`, and the
+    /// A key of the tab that is not about reading: `c`, `u`, `w`, and the
     /// arrows of the chat list, which do nothing on another tab.
     pub(in crate::tui::task_app) fn on_conductor_action(&mut self, action: Action) -> Request {
         let Some(id) = self.list.selected_id().map(str::to_string) else {
@@ -1158,7 +1158,7 @@ impl TaskApp {
         self.background.abort_where(|key| *key == job);
     }
 
-    /// `M`: the next page of the chat is read by the next sync.
+    /// `w`: the next page of the chat is read by the next sync.
     fn load_more(&mut self, id: &str) {
         if !self.detail.view_mut(id).conductor.request_more() {
             self.notify(Severity::Warning, "to cały czat — nie ma dalszych wpisów");

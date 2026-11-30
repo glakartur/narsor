@@ -63,7 +63,7 @@
 //!   height from [`detail::render`] and the tab content gives up the rows; the
 //!   keys of [`keymap::Context::Panel`] apply while it has the focus (`Tab` is
 //!   [`Action::SwitchFocus`], ignored until then).
-//! * **The action panel (U11)** is in: [`actions`]. `Ctrl+.` (or `.`) opens it, no action
+//! * **The action panel (U11)** is in: [`actions`]. `.` opens it, no action
 //!   has its own shortcut. The server's offer is the list: only what can be
 //!   done now, each action described whole; the panel draws it on the
 //!   multi-step form ([`super::stepped`]) in the place of the conversation's
@@ -522,9 +522,9 @@ pub enum Request {
     Act(Box<ActionRequest>),
     /// Point the browser at a link of the task.
     OpenLink(LinkRequest),
-    /// `C`: read the default harness and open the list to change it.
+    /// Harness of the view menu: read the default harness and open the list to change it.
     OpenHarness,
-    /// `L`: read the limit of tasks processed at once and open the list to
+    /// Limit of the view menu: read the limit of tasks processed at once and open the list to
     /// change it.
     OpenLimit,
     ReadBranches(Vec<String>),
@@ -657,7 +657,7 @@ pub struct TaskApp {
     /// Where `D` writes the problem log: the system's temporary directory.
     dump_dir: std::path::PathBuf,
     /// Whether the operator wants the terminal to report the mouse: on at
-    /// start, `M` switches it. The loop tells the terminal.
+    /// start, `F5` switches it. The loop tells the terminal.
     mouse_captured: bool,
     panels: mouse::Panels,
 }
@@ -1182,11 +1182,6 @@ impl TaskApp {
             Action::Cancel if context == Context::Move => self.list.cancel_move(),
             Action::ActionMenu => self.open_menu(),
             Action::NewTask => return Request::OpenNewTask,
-            Action::History => return Request::SwitchView(MainView::History),
-            Action::Repositories => return Request::SwitchView(MainView::Repositories),
-            Action::Queues => return Request::SwitchView(MainView::Queues),
-            Action::ChooseHarness => return Request::OpenHarness,
-            Action::ChooseLimit => return Request::OpenLimit,
             Action::RetrySend => return self.retry_selected(),
             other => {
                 if let Some(action) = TaskAction::of_key(other) {
@@ -1216,13 +1211,13 @@ impl TaskApp {
         );
     }
 
-    /// `M`: the mouse on or off. Off, a plain drag selects text again.
+    /// `F5`: the mouse on or off. Off, a plain drag selects text again.
     fn toggle_mouse(&mut self) {
         self.mouse_captured = !self.mouse_captured;
         let text = if self.mouse_captured {
-            "mouse on: wheel and click work (M turns it off)"
+            "mouse on: wheel and click work (F5 turns it off)"
         } else {
-            "mouse off: dragging selects text (M turns it on)"
+            "mouse off: dragging selects text (F5 turns it on)"
         };
         self.notify(Severity::Success, text);
     }
@@ -1409,7 +1404,7 @@ impl TaskApp {
         })
     }
 
-    /// `m`: previews a place with `j`/`k`.
+    /// `m`: previews a place with `↑`/`↓`.
     fn start_move_mode(&mut self) {
         if self.movable_selection() {
             self.begin_move();

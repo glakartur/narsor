@@ -1,4 +1,4 @@
-//! The new-task form (U13, origin §3): `n` opens it over the details; the task
+//! The new-task form (U13, origin §3): `N` opens it over the details; the task
 //! list is not touched.
 //!
 //! ```text
@@ -201,7 +201,7 @@ pub struct PathCheck {
     pub verdict: PathVerdict,
 }
 
-/// The new-task form while it is open — or remembered for the next `n`.
+/// The new-task form while it is open — or remembered for the next `N`.
 #[derive(Debug, Clone)]
 pub struct NewTaskForm {
     chooser: Chooser,
@@ -718,7 +718,7 @@ impl TaskApp {
         }
     }
 
-    /// What was typed in the form and left with `Esc`, kept for the next `n`.
+    /// What was typed in the form and left with `Esc`, kept for the next `N`.
     pub fn remembered_new_task(&self) -> Option<&NewTaskForm> {
         self.new_task_memory.as_ref()
     }
@@ -802,7 +802,7 @@ impl TaskApp {
         }
     }
 
-    /// `n`, after the catalogue and the repositories were read: opens the form
+    /// `N`, after the catalogue and the repositories were read: opens the form
     /// over the details. What was typed the last time is still in it. Returns
     /// the read of the branches of the repositories the form starts on.
     pub fn open_new_task(
@@ -835,7 +835,7 @@ impl TaskApp {
         self.enter_view(View::NewTask(Box::new(form)), Focus::Details);
     }
 
-    /// The read `n` started is back: opens the form over it. Without an
+    /// The read `N` started is back: opens the form over it. Without an
     /// answer the form of the last time opens as it was, or the bar says why
     /// not.
     pub(super) fn on_new_task_read(

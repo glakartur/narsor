@@ -37,6 +37,11 @@ fn key(app: &mut TaskApp, character: char) -> Request {
     press(app, KeyCode::Char(character))
 }
 
+/// `Alt+3`: Automatyzacje, the third view of the view menu.
+fn open_automations(app: &mut TaskApp) -> Request {
+    app.on_key(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::ALT))
+}
+
 fn app() -> TaskApp {
     let mut app = TaskApp::new(
         ApiClient::new("127.0.0.1:9".parse().unwrap(), "token"),
@@ -164,16 +169,21 @@ fn mr_review() -> ObserverQueueView {
 
 /// The list of `app`, open, with `mr-review` shown.
 fn open_mr_review(app: &mut TaskApp) {
-    assert_eq!(key(app, 'A'), Request::SwitchView(MainView::Queues));
+    assert_eq!(open_automations(app), Request::SwitchView(MainView::Queues));
     app.open_queues(listing_with_problems());
     app.show_queue(mr_review());
 }
 
 #[test]
-fn a_opens_the_automations_and_the_old_o_still_does() {
+fn alt_3_opens_the_automations_and_the_old_letters_do_nothing() {
     let mut app = app();
-    assert_eq!(key(&mut app, 'O'), Request::SwitchView(MainView::Queues));
-    assert_eq!(key(&mut app, 'A'), Request::SwitchView(MainView::Queues));
+    for old in ['A', 'O'] {
+        assert_eq!(key(&mut app, old), Request::None, "{old}");
+    }
+    assert_eq!(
+        open_automations(&mut app),
+        Request::SwitchView(MainView::Queues)
+    );
     assert!(keymap::check_consistency(keymap::BINDINGS).is_ok());
 
     app.open_queues(listing_with_problems());
@@ -191,7 +201,7 @@ fn a_opens_the_automations_and_the_old_o_still_does() {
 fn the_queue_list_shows_each_queue_its_schedule_and_the_files_that_failed_to_load() {
     for size in [WIDE, NARROW] {
         let mut app = app();
-        key(&mut app, 'O');
+        open_automations(&mut app);
         app.open_queues(listing_with_problems());
         let screen = draw_app(&mut app, size);
         assert_shows(
@@ -216,7 +226,7 @@ fn the_queue_list_shows_each_queue_its_schedule_and_the_files_that_failed_to_loa
 #[test]
 fn a_queue_that_does_not_run_says_why_in_its_description() {
     let mut app = app();
-    key(&mut app, 'O');
+    open_automations(&mut app);
     app.open_queues(listing_with_problems());
     press(&mut app, KeyCode::Down);
     let screen = draw_app(&mut app, (130, 40));
@@ -230,7 +240,7 @@ fn a_queue_that_does_not_run_says_why_in_its_description() {
 fn no_queue_shows_the_empty_state_with_the_catalogue_and_cli_hint() {
     for size in [WIDE, NARROW] {
         let mut app = app();
-        key(&mut app, 'O');
+        open_automations(&mut app);
         app.open_queues(ObserverQueueListResponse::default());
         let screen = draw_app(&mut app, size);
         assert_shows(

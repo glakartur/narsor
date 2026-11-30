@@ -179,8 +179,8 @@ pub struct SteppedForm {
     /// A refresh took away what the operator chose, and the form fell back
     /// to a choice they did not make. Until they press `↓` / `↑` or `Esc`, a
     /// key that chooses does nothing: the keys meant for the entry that is
-    /// gone must not choose another one. `j` / `k` do not count: they can be
-    /// letters of the text typed for the gone field.
+    /// gone must not choose another one. Letters do not count: they can be
+    /// the text typed for the gone field.
     disarmed: bool,
 }
 
@@ -390,7 +390,7 @@ impl SteppedForm {
 
     fn on_choice_key(&mut self, key: KeyEvent) -> SteppedOutcome {
         if self.disarmed {
-            // Only an arrow or `Esc` re-arms: `j` / `k` are letters of the
+            // Only an arrow or `Esc` re-arms: letters are part of the
             // text the operator may still be typing for the gone field.
             let arrow = key.modifiers.is_empty() && matches!(key.code, KeyCode::Up | KeyCode::Down);
             match keymap::lookup(Context::Panel, &key) {

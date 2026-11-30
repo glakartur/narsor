@@ -1,4 +1,4 @@
-//! The repositories (U13, origin §3): `R` shows what the server has
+//! The repositories (U13, origin §3): Repozytoria in the view menu shows what the server has
 //! registered, in the layout of a list and a description — the same chooser as
 //! the answer panel and the action menu.
 //!
@@ -245,7 +245,7 @@ impl TaskApp {
         }
     }
 
-    /// The read `R` started is back: opens the repositories over it.
+    /// The read of Repozytoria is back: opens the repositories over it.
     pub(super) fn on_repositories_read(
         &mut self,
         listing: Result<RepositoryListResponse, ClientError>,
@@ -375,7 +375,6 @@ impl TaskApp {
             Action::Quit => self.on_quit(),
             Action::AddRepository => repositories.open_form(),
             Action::RemoveRepository => self.ask_remove_repository(),
-            Action::ChooseHarness => return Request::OpenHarness,
             Action::Down | Action::Up | Action::Pick | Action::PageDown | Action::PageUp => {
                 // The chooser reads the same keys of the panel's context.
                 repositories.chooser.on_key(key);
