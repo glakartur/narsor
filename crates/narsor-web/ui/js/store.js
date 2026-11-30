@@ -96,21 +96,37 @@ export function refusalReason(error) {
   return message || error?.code || String(error ?? 'nie udało się');
 }
 
+/** The views of the application; each is a page with its own address. */
+export const PAGES = ['tasks', 'history', 'automations', 'repositories'];
+
 /**
- * The view an address names: `#/task/<id>/<tab>`, `#/queues` or
- * `#/queues/<queue>`. `null` for any other address.
+ * The view an address names: `#/tasks`, `#/task/<id>/<tab>`, `#/history`,
+ * `#/automations`, `#/automations/<queue>` or `#/repositories`. The old
+ * `#/queues…` addresses name the automations page. Any other address
+ * names the tasks page.
  */
 export function routeOf(hash) {
   const [, kind, id, tab] = String(hash ?? '').split('/');
-  if (kind === 'task' && id) return { page: 'tasks', taskId: decodeURIComponent(id), tab: tab ?? null };
-  if (kind === 'queues') return { page: 'queues', queue: id ? decodeURIComponent(id) : null };
-  return null;
+  const name = id ? decodeURIComponent(id) : null;
+  switch (kind) {
+    case 'task': if (name) return { page: 'tasks', taskId: name, tab: tab ?? null }; break;
+    case 'automations':
+    case 'queues': return { page: 'automations', queue: name };
+    case 'history':
+    case 'repositories': return { page: kind };
+    default: break;
+  }
+  return { page: 'tasks', taskId: null, tab: null };
 }
 
 /** The address of the view in `state`. The token is never in it. */
 export function hashOf(state) {
-  if (state.page === 'queues') return state.queue ? `#/queues/${encodeURIComponent(state.queue)}` : '#/queues';
-  return state.selectedTaskId ? `#/task/${encodeURIComponent(state.selectedTaskId)}/${state.tab}` : '#/';
+  switch (state.page) {
+    case 'automations': return state.queue ? `#/automations/${encodeURIComponent(state.queue)}` : '#/automations';
+    case 'history': return '#/history';
+    case 'repositories': return '#/repositories';
+    default: return state.selectedTaskId ? `#/task/${encodeURIComponent(state.selectedTaskId)}/${state.tab}` : '#/tasks';
+  }
 }
 
 /** The rows the list shows, in server order. */
@@ -165,6 +181,7 @@ export class Store {
       tab: 'conversation',
       page: 'tasks',
       queue: null,
+      historyTaskId: null,
       connection: { state: 'connecting', name: connectionName, lastData: null, retryAt: null },
       harness: null,
       harnessPending: null,
@@ -390,9 +407,24 @@ export class Store {
     this.set({ selectedTaskId: settleSelection(before, after, this.state.selectedTaskId) });
   }
 
-  /** Opens the queues page: the list of queues, or one queue. */
-  openQueues(queue = null) {
-    this.set({ page: 'queues', queue });
+  /**
+   * Opens the view `route` names (see `routeOf`). A page keeps its own state
+   * (the selected task and tab, the queue), so it shows its last selection
+   * when the route does not name one.
+   */
+  openRoute(route, tabs = null) {
+    const patch = { page: PAGES.includes(route?.page) ? route.page : 'tasks' };
+    if (patch.page === 'tasks' && route.taskId) {
+      patch.selectedTaskId = route.taskId;
+      if (route.tab && (!tabs || tabs.includes(route.tab))) patch.tab = route.tab;
+    }
+    if (patch.page === 'automations' && route.queue !== undefined) patch.queue = route.queue;
+    this.set(patch);
+  }
+
+  /** Opens the automations page: the list of queues, or one queue. */
+  openAutomations(queue = null) {
+    this.set({ page: 'automations', queue });
   }
 
   /** Back to the tasks, with `taskId` selected when given. */

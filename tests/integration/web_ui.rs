@@ -235,7 +235,8 @@ async fn the_queues_view_is_served_with_its_route_and_texts() {
     let server = server(&root).await;
     let base = format!("http://{}", web(&server, TokenMode::Server).await);
 
-    // The page module, reached from the shell and its address (`#/queues`).
+    // The page module, reached from the shell and its address
+    // (`#/automations`; the old `#/queues` still leads there).
     let app = served(&base, "/ui/js/ui/app.js").await;
     assert!(
         app.contains("from './queues.js'"),
@@ -243,14 +244,14 @@ async fn the_queues_view_is_served_with_its_route_and_texts() {
     );
     let store = served(&base, "/ui/js/store.js").await;
     assert!(
-        store.contains("#/queues"),
-        "store.js knows the queues route"
+        store.contains("#/automations") && store.contains("case 'queues'"),
+        "store.js knows the automations route and the old queues one"
     );
 
     // The queues are catalogue files: the view reads them and changes nothing.
     let queues = served(&base, "/ui/js/ui/queues.js").await;
     for text in [
-        "Kolejki automatyzacji",
+        "Automatyzacje",
         "Pliki katalogu, których nie wczytano",
         "Problemy pliku kolejki",
     ] {

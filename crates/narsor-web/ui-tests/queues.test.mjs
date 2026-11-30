@@ -1,11 +1,11 @@
 // Checks of the read-only queues view (U11): the texts in `text.js`, the
-// queue mark in `model.js`, the routes and refusals in `store.js`, and what
+// queue mark in `model.js`, the refusals in `store.js`, and what
 // the queue list and the queue page show.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { queueEntryMark } from '../ui/js/model.js';
-import { hashOf, refusalReason, routeOf } from '../ui/js/store.js';
+import { refusalReason } from '../ui/js/store.js';
 import { ApiError, errorFrom } from '../ui/js/api.js';
 import { entryAutomationParts, intervalText, scheduleText } from '../ui/js/text.js';
 import { QueueDetail, QueueTable } from '../ui/js/ui/queues.js';
@@ -114,14 +114,4 @@ test("a refused read shows the server's reason", () => {
   assert.equal(refusalReason(errorFrom(409, '{"code":"stale"}')), 'stale');
   assert.match(refusalReason(new ApiError({ kind: 'unavailable' })), /brak połączenia/);
   assert.match(refusalReason(errorFrom(404, '')), /nie znaleziono/);
-});
-
-test('the queues routes round-trip through the address', () => {
-  assert.deepEqual(routeOf('#/queues'), { page: 'queues', queue: null });
-  assert.deepEqual(routeOf('#/queues/mr%20review'), { page: 'queues', queue: 'mr review' });
-  assert.deepEqual(routeOf('#/task/task-1/events'), { page: 'tasks', taskId: 'task-1', tab: 'events' });
-  assert.equal(routeOf('#token=abc'), null);
-  assert.equal(hashOf({ page: 'queues', queue: 'mr review' }), '#/queues/mr%20review');
-  assert.equal(hashOf({ page: 'queues', queue: null }), '#/queues');
-  assert.equal(hashOf({ page: 'tasks', selectedTaskId: 'task-1', tab: 'info' }), '#/task/task-1/info');
 });

@@ -1,5 +1,6 @@
-// U10: history, repositories, the default harness and the task limit. Each
-// is a dialog over the shell, as in the TUI (`H`, `R`, `h`, `L`).
+// U10: history, repositories, the default harness and the task limit.
+// History and repositories are pages (views of the header menu); the
+// harness, the limit and an archived task are dialogs over the shell.
 
 import { html, useEffect, useRef, useState } from '../lib.js';
 import { shortIdentifier, stateIcon, titleOf } from '../model.js';
@@ -23,6 +24,16 @@ export function Dialog({ title, onClose, children, wide = false }) {
   </div>`;
 }
 
+/** A view page: a title over a body that scrolls. */
+export function Page({ title, children }) {
+  return html`<main class="view-page" aria-label=${title}>
+    <section class="pane view-pane">
+      <div class="pane-head"><h2 class="details-title">${title}</h2></div>
+      <div class="view-body">${children}</div>
+    </section>
+  </main>`;
+}
+
 function useLoad(load, deps = []) {
   const [state, setState] = useState({ loading: true });
   const reload = () => {
@@ -35,11 +46,17 @@ function useLoad(load, deps = []) {
 
 // ---------------------------------------------------------------------------
 
-export function History({ store, onClose, onOpen }) {
+/**
+ * The archived tasks. The last one opened (`state.historyTaskId`) stays
+ * marked and takes the focus, so the page comes back where it was left.
+ */
+export function History({ store, state, onOpen }) {
   const api = store.api;
   const [archived] = useLoad(() => api.tasks(true));
   const tasks = archived.data?.tasks ?? [];
-  return html`<${Dialog} title="Historia" onClose=${onClose} wide>
+  const chosen = state.historyTaskId;
+  useEffect(() => { if (archived.data) focusHistoryItem(chosen); }, [archived.data]);
+  return html`<${Page} title="Historia">
     <section>
       <h3>Zadania zarchiwizowane</h3>
       ${archived.loading && html`<p class="muted">wczytuję…</p>`}
@@ -47,13 +64,20 @@ export function History({ store, onClose, onOpen }) {
       ${!archived.loading && !tasks.length && html`<p class="muted">brak</p>`}
       <ul class="history-list">
         ${tasks.map((task) => html`<li key=${task.task_id}>
-          <button class="action-item" onClick=${() => onOpen(task)}>
+          <button class=${`action-item${task.task_id === chosen ? ' chosen' : ''}`} data-task-id=${task.task_id} onClick=${() => onOpen(task)}>
             <span class="action-label"><span class=${`role-${stateIcon(task).role}`}>${stateIcon(task).glyph}</span> ${titleOf(task)}</span>
             <span class="muted small-text">${shortIdentifier(task)} · ${task.workflow_id} v${task.workflow_version}${task.archive?.completed_at ? ` · ${new Date(task.archive.completed_at).toLocaleString('pl-PL')}` : ''}</span>
           </button></li>`)}
       </ul>
     </section>
-  </${Dialog}>`;
+  </${Page}>`;
+}
+
+/** Moves the focus to the history row of `taskId`, when it is shown. */
+export function focusHistoryItem(taskId) {
+  if (!taskId) return;
+  const rows = document.querySelectorAll('.history-list [data-task-id]');
+  [...rows].find((row) => row.dataset.taskId === taskId)?.focus();
 }
 
 // ---------------------------------------------------------------------------
@@ -67,7 +91,7 @@ const REPO_FIELDS = [
   ['description', false, null],
 ];
 
-export function Repositories({ store, onClose }) {
+export function Repositories({ store }) {
   const api = store.api;
   const [list, reload] = useLoad(() => api.repositories());
   const [adding, setAdding] = useState(false);
@@ -96,7 +120,7 @@ export function Repositories({ store, onClose }) {
   };
 
   const repos = list.data?.repositories ?? [];
-  return html`<${Dialog} title="Repozytoria" onClose=${onClose} wide>
+  return html`<${Page} title="Repozytoria">
     ${list.loading && html`<p class="muted">wczytuję…</p>`}
     ${list.error && html`<p class="role-problem">${list.error}</p>`}
     ${!list.loading && !repos.length && html`<p class="muted">brak zarejestrowanych repozytoriów</p>`}
@@ -120,7 +144,7 @@ export function Repositories({ store, onClose }) {
           <div class="buttons"><button type="submit" class="primary">Dodaj</button><button type="button" onClick=${() => setAdding(false)}>Anuluj</button></div>
         </form>`
       : html`<div class="buttons"><button class="primary" onClick=${() => setAdding(true)}>+ Dodaj repozytorium</button></div>`}
-  </${Dialog}>`;
+  </${Page}>`;
 }
 
 // ---------------------------------------------------------------------------

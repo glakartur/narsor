@@ -1,4 +1,4 @@
-// U11: the automation queues, read only. Automations and queues are files of
+// U11: the automations page (the automation queues), read only. Automations and queues are files of
 // the catalogue; Narsor only reads them, so the page has no forms. The list
 // of queues with their counts and the catalogue files that did not load; a
 // queue page with its automations (scripts, state, last run, recent errors),
@@ -39,7 +39,7 @@ export function Queues({ store, state, onOpenTask }) {
   // every 10 s: the queues follow it, since entries come and go with tasks.
   const tick = state.tasks;
   const known = new Set((state.tasks ?? []).map((task) => task.task_id));
-  return html`<main class="queues-page" aria-label="Kolejki automatyzacji">
+  return html`<main class="view-page" aria-label="Automatyzacje">
     ${state.queue === null
       ? html`<${QueueList} store=${store} tick=${tick} />`
       : html`<${QueuePage} key=${state.queue} store=${store} queue=${state.queue} tick=${tick} known=${known}
@@ -74,14 +74,13 @@ export function Problems({ problems, title }) {
 
 function QueueList({ store, tick }) {
   const read = useLoaded(() => store.api.observerQueues(), tick);
-  return html`<section class="pane queues-pane">
+  return html`<section class="pane view-pane">
     <div class="pane-head">
-      <button class="small" onClick=${() => store.openTasks()} aria-label="Wróć do zadań">←</button>
-      <h2 class="details-title">Kolejki automatyzacji<${Spinner} read=${read} /></h2>
+      <h2 class="details-title">Automatyzacje<${Spinner} read=${read} /></h2>
     </div>
-    <div class="queues-body">
+    <div class="view-body">
       <${ReadState} read=${read} />
-      ${read.data && html`<${QueueTable} list=${read.data} onOpen=${(queue) => store.openQueues(queue)} />`}
+      ${read.data && html`<${QueueTable} list=${read.data} onOpen=${(queue) => store.openAutomations(queue)} />`}
     </div>
   </section>`;
 }
@@ -114,12 +113,12 @@ export function QueueTable({ list, onOpen }) {
 
 function QueuePage({ store, queue, tick, known, onOpenTask }) {
   const read = useLoaded(() => store.api.observerQueue(queue), tick);
-  return html`<section class="pane queues-pane">
+  return html`<section class="pane view-pane">
     <div class="pane-head">
-      <button class="small" onClick=${() => store.openQueues(null)} aria-label="Wróć do listy kolejek">←</button>
+      <button class="small" onClick=${() => store.openAutomations(null)} aria-label="Wróć do listy kolejek">←</button>
       <h2 class="details-title">Kolejka <span class="mono">${queue}</span><${Spinner} read=${read} /></h2>
     </div>
-    <div class="queues-body">
+    <div class="view-body">
       <${ReadState} read=${read} />
       ${read.data && html`<${QueueDetail} view=${read.data} known=${known} onOpenTask=${onOpenTask} />`}
     </div>
