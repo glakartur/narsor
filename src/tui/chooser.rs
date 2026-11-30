@@ -48,7 +48,7 @@
 
 use std::cell::Cell;
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -419,6 +419,8 @@ impl ChooserField {
                 true
             }
             _ if newline => return false,
+            // A chord (`Alt+0`, `Ctrl+X`) is a command, not text (AE4).
+            (_, KeyCode::Char(_)) if is_chord(event.modifiers) => return false,
             (FieldKind::Text { .. } | FieldKind::Suggest(_), KeyCode::Char(character)) => {
                 if self.room() > 0 {
                     self.buffer.insert(character);
@@ -1866,4 +1868,11 @@ fn render_description(
         },
         inner,
     );
+}
+
+/// Whether a key with these modifiers is a chord rather than a typed
+/// character: `Ctrl` or `Alt`, but not both, which is how Windows reports
+/// `AltGr` (the Polish letters).
+fn is_chord(modifiers: KeyModifiers) -> bool {
+    modifiers.contains(KeyModifiers::CONTROL) != modifiers.contains(KeyModifiers::ALT)
 }

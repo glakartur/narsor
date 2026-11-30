@@ -623,7 +623,6 @@ pub static BINDINGS: &[Binding] = &[
         MOUSE_ON_DESCRIPTION,
     ),
 
-
     // The task list.
     bind(
         Context::List,
@@ -699,7 +698,6 @@ pub static BINDINGS: &[Binding] = &[
         "",
         "move the queued task one place down the queue",
     ),
-
 
     // The task details: what works on every tab. What reads the tab
     // itself is in a layer over these (below the history's).
@@ -795,8 +793,6 @@ pub static BINDINGS: &[Binding] = &[
         "",
         "zakładka Stan: odczytaj stan ponownie",
     ),
-
-
 
     // The "waiting for you" panel, focus on its actions. Focus in a field
     // types text; the chooser handles those keys.
@@ -898,7 +894,6 @@ pub static BINDINGS: &[Binding] = &[
         "",
         "scroll the context of the waiting to the end (not an agent's question with options: it folds)",
     ),
-
 
     // The action menu.
     bind(
@@ -1157,7 +1152,6 @@ pub static BINDINGS: &[Binding] = &[
         "",
         "następna zakładka",
     ),
-
 
     // The layers over the details, the task's and the history's: the keys of
     // what the tab shows. They change nothing on the server, so nothing of
@@ -1504,7 +1498,6 @@ pub static BINDINGS: &[Binding] = &[
         "przewiń opis w górę",
     ),
 
-
     // The queues (read only): the list, then one queue with its automations.
     bind(
         Context::Queues,
@@ -1596,7 +1589,8 @@ pub static BINDINGS: &[Binding] = &[
         Action::PageUp,
         "",
         "scroll the entries up",
-    ),    // The view menu: it takes every key while it is open (the modal
+    ),
+    // The view menu: it takes every key while it is open (the modal
     // contract), so it lists its own `q` and `Alt+1…4`.
     bind(
         Context::ViewMenu,
@@ -2029,7 +2023,9 @@ pub fn modal_hint_line(stack: impl Into<Stack>, styles: &Styles, width: usize) -
     hint_line_from(hints(stack), styles, width)
 }
 
-fn hint_line_from(
+/// The bar made of `hints`, each key in its cap and its label after it; the
+/// hints that do not fit `width` are dropped.
+pub(crate) fn hint_line_from(
     hints: Vec<(String, &'static str)>,
     styles: &Styles,
     width: usize,

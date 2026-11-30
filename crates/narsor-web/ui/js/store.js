@@ -96,8 +96,19 @@ export function refusalReason(error) {
   return message || error?.code || String(error ?? 'nie udało się');
 }
 
-/** The views of the application; each is a page with its own address. */
-export const PAGES = ['tasks', 'history', 'automations', 'repositories'];
+/**
+ * The views of the application, in the order of the view menu, each with its
+ * name; each is a page with its own address.
+ */
+export const VIEWS = [
+  ['tasks', 'Taski'],
+  ['history', 'Historia'],
+  ['automations', 'Automatyzacje'],
+  ['repositories', 'Repozytoria'],
+];
+
+/** The ids of the views, from `VIEWS`. */
+export const PAGES = VIEWS.map(([page]) => page);
 
 /**
  * The view an address names: `#/tasks`, `#/task/<id>/<tab>`, `#/history`,

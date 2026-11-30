@@ -40,7 +40,7 @@ use super::super::style::{Role, Styles};
 use super::actions::{chooser_context, Confirmation, Confirmed, Overlay};
 use super::background::{JobKey, OpeningKind, Outcome};
 use super::notify::Severity;
-use super::{failure_reason, Focus, MainView, Request, TaskApp, View};
+use super::{failure_reason, Focus, Request, TaskApp, View};
 
 /// The key the unsent data of the form is kept under in
 /// [`DetailState::set_draft`](super::DetailState::set_draft); not a task id.
@@ -271,11 +271,6 @@ impl TaskApp {
             .capabilities
             .as_ref()
             .is_some_and(|capabilities| capabilities.local_repository_paths);
-        if !matches!(self.view, View::Repositories(_)) && self.view_is_kept(MainView::Repositories)
-        {
-            self.stash_view();
-            self.show_kept(MainView::Repositories);
-        }
         if let View::Repositories(repositories) = &mut self.view {
             repositories.set_listing(listing, None);
             return;

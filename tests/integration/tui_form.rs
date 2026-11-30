@@ -59,6 +59,24 @@ fn value(chooser: &Chooser, field: usize) -> String {
 // -- editing ---------------------------------------------------------------
 
 #[test]
+fn a_ctrl_or_alt_chord_types_nothing_but_altgr_still_types() {
+    for mut chooser in forms() {
+        into_fields(&mut chooser);
+        type_text(&mut chooser, "a");
+        let field = (0..3)
+            .find(|&index| value(&chooser, index) == "a")
+            .expect("the typed field");
+        for modifiers in [KeyModifiers::ALT, KeyModifiers::CONTROL] {
+            chooser.on_key(KeyEvent::new(KeyCode::Char('1'), modifiers));
+        }
+        // `AltGr` comes as Ctrl+Alt on Windows: it types a Polish letter.
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        chooser.on_key(KeyEvent::new(KeyCode::Char('ą'), altgr));
+        assert_eq!(value(&chooser, field), "aą");
+    }
+}
+
+#[test]
 fn delete_home_and_end_work_in_every_text_field() {
     for mut chooser in forms() {
         into_fields(&mut chooser);

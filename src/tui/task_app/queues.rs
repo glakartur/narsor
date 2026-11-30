@@ -25,7 +25,7 @@ use super::super::queues::Queues;
 use super::super::scroll::one_line;
 use super::background::{JobKey, OpeningKind, Outcome};
 use super::notify::Severity;
-use super::{failure_reason, Focus, MainView, Request, TaskApp, View};
+use super::{failure_reason, Focus, Request, TaskApp, View};
 
 /// The lines a page key scrolls.
 const PAGE: isize = 10;
@@ -78,13 +78,8 @@ impl TaskApp {
         }
     }
 
-    /// Opens the view over `listing`, or brings the open one, or the one
-    /// kept from the last time, up to date.
+    /// Opens the view over `listing`, or brings the open one up to date.
     pub fn open_queues(&mut self, listing: ObserverQueueListResponse) {
-        if self.queues().is_none() && self.view_is_kept(MainView::Queues) {
-            self.stash_view();
-            self.show_kept(MainView::Queues);
-        }
         if let Some(queues) = self.queues_mut() {
             queues.set_listing(listing);
             return;

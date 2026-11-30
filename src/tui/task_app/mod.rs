@@ -421,6 +421,12 @@ impl MainView {
         Self::ALL.iter().position(|view| *view == self).unwrap_or(0)
     }
 
+    /// Whether the view draws over the whole body, with no task list beside
+    /// it, and so has the keys wherever the focus was (R20).
+    pub fn takes_whole_body(self) -> bool {
+        matches!(self, Self::Repositories | Self::Queues)
+    }
+
     /// The read the first open of the view waits for; Taski has none.
     fn opening_kind(self) -> Option<OpeningKind> {
         match self {
@@ -872,6 +878,17 @@ impl TaskApp {
             View::Queues(_) => MainView::Queues,
             View::Opening(kind) => kind.main_view().unwrap_or(self.opening_from),
         }
+    }
+
+    /// Whether the view shown draws over the whole body (R20), also while it
+    /// waits for its first read. The harness, a window over whichever view
+    /// is shown, never does.
+    pub(super) fn takes_whole_body(&self) -> bool {
+        let shown = match self.view {
+            View::Opening(kind) => kind.main_view(),
+            _ => Some(self.main_view()),
+        };
+        shown.is_some_and(MainView::takes_whole_body)
     }
 
     /// Whether the view shows what it kept from the last time, without a read
@@ -1469,11 +1486,6 @@ impl TaskApp {
         if self.main_view() == target {
             return;
         }
-        if target == MainView::Tasks {
-            self.stash_view();
-            self.show_kept(MainView::Tasks);
-            return;
-        }
         if self.view_is_kept(target) {
             self.stash_view();
             self.show_kept(target);
@@ -1520,18 +1532,22 @@ impl TaskApp {
                 Some((history, focus)) => (View::History(history), focus),
                 None => return false,
             },
-            // The whole body is theirs: the keys are always in it (R20).
             MainView::Repositories => match self.kept.repositories.take() {
-                Some(repositories) => (View::Repositories(repositories), Focus::Details),
+                Some(repositories) => (View::Repositories(repositories), self.focus),
                 None => return false,
             },
             MainView::Queues => match self.kept.queues.take() {
-                Some(queues) => (View::Queues(queues), Focus::Details),
+                Some(queues) => (View::Queues(queues), self.focus),
                 None => return false,
             },
         };
         self.view = shown;
-        self.focus = focus;
+        // The whole body is theirs: the keys are always in it (R20).
+        self.focus = if view.takes_whole_body() {
+            Focus::Details
+        } else {
+            focus
+        };
         self.panel_focus = false;
         self.overlay = None;
         true

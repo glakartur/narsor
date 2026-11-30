@@ -1,15 +1,7 @@
 import { html, useEffect, useRef, useState } from '../lib.js';
 import { counters, slots } from '../model.js';
-import { connectionText, hashOf, staleLabel } from '../store.js';
+import { VIEWS, connectionText, hashOf, staleLabel } from '../store.js';
 import { harnessText, usageGroups } from '../text.js';
-
-/** The views of the menu, in order, with their names. */
-export const VIEWS = [
-  ['tasks', 'Taski'],
-  ['history', 'Historia'],
-  ['automations', 'Automatyzacje'],
-  ['repositories', 'Repozytoria'],
-];
 
 export function Header({ state, now, onHelp, onSignOut, onDialog }) {
   const { connection, tasks } = state;

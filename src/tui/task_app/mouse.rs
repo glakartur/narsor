@@ -31,7 +31,6 @@ use ratatui::layout::{Position, Rect};
 
 use super::super::chooser::ListMouse;
 use super::tabs::progress::Spot;
-use super::view_menu::MenuItem;
 use super::{DetailTab, Focus, Request, StepFocus, TaskApp, View};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,7 +167,7 @@ impl TaskApp {
             if gesture != Gesture::Click || !on_name || matches!(self.hold(), Hold::Everything) {
                 return None;
             }
-            self.open_view_menu(MenuItem::View(self.main_view()));
+            self.open_view_menu_here();
             return Some(Request::None);
         }
         // Nothing is drawn where the mouse could reach on the too-small
@@ -330,9 +329,9 @@ impl TaskApp {
         if self.overlay.is_some() {
             return Hold::Inside(Panel::Overlay);
         }
-        let form_has_keys = matches!(self.view, View::Repositories(_))
+        let details_have_keys = self.takes_whole_body()
             || (self.focus == Focus::Details && matches!(self.view, View::NewTask(_)));
-        if form_has_keys {
+        if details_have_keys {
             return Hold::Inside(Panel::Details);
         }
         Hold::Free

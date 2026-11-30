@@ -46,9 +46,7 @@ use super::detail::{
 };
 use super::list::{history_row_text, title_of, RowText, StateIcon};
 use super::notify::Severity;
-use super::{
-    detail_keys, DetailTab, DetailView, Focus, MainView, Request, StepFocus, TaskApp, View,
-};
+use super::{detail_keys, DetailTab, DetailView, Focus, Request, StepFocus, TaskApp, View};
 
 /// The key an archived task's details are kept under.
 fn key_of(task: &TaskSummary) -> String {
@@ -240,14 +238,9 @@ impl TaskApp {
         }
     }
 
-    /// Opens the history over what was read: the history shown, or the one
-    /// kept from the last time, takes it in as a refresh (the selection and
-    /// the tab stay).
+    /// Opens the history over what was read: the history shown takes it in as
+    /// a refresh (the selection and the tab stay).
     pub fn open_history(&mut self, archived: TaskListResponse) {
-        if !matches!(self.view, View::History(_)) && self.view_is_kept(MainView::History) {
-            self.stash_view();
-            self.show_kept(MainView::History);
-        }
         if let View::History(history) = &mut self.view {
             history.set_entries(archived.tasks);
             return;

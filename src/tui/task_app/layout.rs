@@ -163,7 +163,7 @@ pub fn render_at(
     now: Instant,
     now_utc: DateTime<Utc>,
 ) {
-    let areas = areas_for(frame.area(), app.focus(), takes_whole_body(&app.view));
+    let areas = areas_for(frame.area(), app.focus(), app.takes_whole_body());
     // The mouse reaches only what this frame draws.
     app.panels_mut().clear();
     if areas.screen == Screen::TooSmall {
@@ -174,7 +174,7 @@ pub fn render_at(
         // The menu stays visible, at the corner; the view name it hangs
         // from is not drawn, and the mouse reaches nothing here.
         app.view_menu.set_name_area(None);
-        view_menu::render(frame, areas.outer, None, app, styles);
+        view_menu::render(frame, areas.outer, app, styles);
         return;
     }
 
@@ -223,20 +223,7 @@ pub fn render_at(
         keymap::render_help_entries(frame, body, entries, styles);
     }
     // Last, over everything; the view keeps drawing under it (AE1).
-    view_menu::render(frame, areas.outer, Some(name), app, styles);
-}
-
-/// Whether `view` draws over the whole body, with no task list beside it
-/// (R20): Repozytoria and Automatyzacje, and either while it waits for its
-/// first read.
-fn takes_whole_body(view: &View) -> bool {
-    use super::background::OpeningKind;
-    matches!(
-        view,
-        View::Repositories(_)
-            | View::Queues(_)
-            | View::Opening(OpeningKind::Repositories | OpeningKind::Queues)
-    )
+    view_menu::render(frame, areas.outer, app, styles);
 }
 
 /// Where the overlays go: between the header and the bar, a column in from
@@ -551,14 +538,19 @@ pub fn render_bar(
         return;
     }
     if matches!(app.view, View::Opening(_)) {
-        // `q` opens the view menu on Wyjście, as everywhere (R9).
-        let quit = keymap::key_of(Context::Global, Action::Quit).unwrap_or_default();
-        let hints = Line::from(vec![
-            Span::styled(" Esc ", styles.key_cap()),
-            Span::raw("wróć  "),
-            Span::styled(format!("{quit} "), styles.key_cap()),
-            Span::raw("wyjście"),
-        ]);
+        // The keys `on_opening_key` takes: `Esc`, and `q`, which opens the
+        // view menu on Wyjście, as everywhere (R9).
+        let hints = vec![
+            (
+                keymap::Key::code(crossterm::event::KeyCode::Esc).display(),
+                "wróć",
+            ),
+            (
+                keymap::key_of(Context::Global, Action::Quit).unwrap_or_default(),
+                "wyjście",
+            ),
+        ];
+        let hints = keymap::hint_line_from(hints, styles, usize::from(area.width));
         frame.render_widget(Paragraph::new(hints), area);
         return;
     }

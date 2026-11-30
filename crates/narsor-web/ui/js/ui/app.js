@@ -112,10 +112,8 @@ export function App({ store, onSignOut }) {
     const index = TAB_KEYS.indexOf(store.state.tab);
     store.set({ tab: TAB_KEYS[(index + delta + TAB_KEYS.length) % TAB_KEYS.length] });
   };
-  const queuedSelected = () => {
-    const task = rows.find((row) => row.task_id === store.state.selectedTaskId);
-    return task?.runner_state === 'queued' ? task : null;
-  };
+  // Only a row the list shows moves: its place in the queue is among them.
+  const queuedSelected = () => (selected?.runner_state === 'queued' && rows.includes(selected) ? selected : null);
   const jump = (to) => {
     if (!selected || !['conversation', 'progress'].includes(store.state.tab)) return false;
     window.dispatchEvent(new CustomEvent(JUMP_EVENT, { detail: to }));
@@ -180,7 +178,7 @@ export function App({ store, onSignOut }) {
   return html`
     <div class=${`shell${detailsOpen ? ' details-open' : ''}`}>
       <${Header} state=${state} now=${now} onHelp=${() => setHelp(true)} onSignOut=${onSignOut} onDialog=${(kind) => setDialog({ kind })} />
-      ${(pages[state.page] ?? pages.tasks)()}
+      ${pages[state.page]()}
       <${Toast} notification=${state.notification} />
       ${help && html`<${Help} onClose=${() => setHelp(false)} />`}
       ${newOpen && html`<${NewTask} store=${store} onClose=${() => setNewOpen(false)}

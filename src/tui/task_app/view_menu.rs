@@ -180,14 +180,12 @@ impl TaskApp {
     }
 
     /// `Alt+0`, `Alt+1…4` and the root `Esc`, before any view takes the key.
-    /// Where typed text must reach the field (`accepts_text`) they do
-    /// nothing: `Alt+digit` is not text, so the field does not get it either
-    /// (AE4). `None` leaves the key to the view.
+    /// Where typed text must reach the field (`accepts_text`) the key goes
+    /// to the field, which takes no `Alt` chord as text (AE4). `None` leaves
+    /// the key to the view.
     pub(super) fn on_view_keys(&mut self, key: &KeyEvent) -> Option<Request> {
         if self.accepts_text() {
-            let global = keymap::lookup(Context::Global, key);
-            return matches!(global, Some(Action::ViewMenu | Action::GoToView(_)))
-                .then_some(Request::None);
+            return None;
         }
         match keymap::lookup(self.key_context(), key)? {
             Action::ViewMenu => {
@@ -260,17 +258,13 @@ impl TaskApp {
     }
 }
 
-/// Draws the open menu over `screen`, right under `anchor` (the view name in
-/// the header); at the top left corner of `screen` when there is no anchor
-/// (the too-small screen). Where each item went is kept for the mouse, but
-/// only with an anchor: on the too-small screen the mouse does nothing.
-pub(super) fn render(
-    frame: &mut Frame,
-    screen: Rect,
-    anchor: Option<Rect>,
-    app: &mut TaskApp,
-    styles: &Styles,
-) {
+/// Draws the open menu over `screen`, right under the view name in the
+/// header ([`ViewMenu::name_area`], set by the caller first); at the top left
+/// corner of `screen` when there is none (the too-small screen). Where each
+/// item went is kept for the mouse, but only under the name: on the
+/// too-small screen the mouse does nothing.
+pub(super) fn render(frame: &mut Frame, screen: Rect, app: &mut TaskApp, styles: &Styles) {
+    let anchor = app.view_menu.name_area();
     app.view_menu.item_areas.clear();
     app.view_menu.area = None;
     let Some(cursor) = app.view_menu.selected() else {
