@@ -1,4 +1,4 @@
-//! The Historia (U13, origin §3): `H` shows the tasks that were archived,
+//! The Historia (U13, origin §3; a main view, `Alt+2`) shows the tasks that were archived,
 //! newest first, in the layout of the task list and its details.
 //!
 //! ```text
@@ -223,7 +223,7 @@ impl TaskApp {
         }
     }
 
-    /// The read `H` started is back: opens the history over it.
+    /// The read the switch to the Historia started is back: opens the history over it.
     pub(super) fn on_history_read(&mut self, archived: Result<TaskListResponse, ClientError>) {
         match archived {
             Ok(archived) => self.open_history(archived),

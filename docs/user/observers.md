@@ -564,13 +564,13 @@ catalogue, the files that cannot be used, and from the state the entries,
 the runs and the errors. To change a queue or an automation, change its
 file in the catalogue.
 
-- **TUI**: press `A` on the task list. The list shows each queue with its
+- **TUI**: the *Automatyzacje* view (the view menu, or `Alt+3`). The list shows each queue with its
   number of entries and a mark on a queue that does not run, and under it
   the catalogue files that cannot be used. `Enter` opens a queue: its
   automations (description, scripts, state, last and next run, errors,
   secret names), its entries (task, step, episode, start, params, and for
   each automation how it handled the entry), and the problem of its file.
-- **WebUI**: the queues page (`Q`, or the button in the header). It shows
+- **WebUI**: the *Automatyzacje* page (`#/automations`, from the view menu in the header). It shows
   the same data.
 - **CLI**: `narsor-cli queue list` and `narsor-cli queue show QUEUE`
   ([CLI reference](cli.md#queue)).

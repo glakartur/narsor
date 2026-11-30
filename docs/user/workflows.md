@@ -139,9 +139,9 @@ your version.
 
 ### Starting one from the interface
 
-`narsor`, then `n`: the catalogue opens as a list, each row naming its
+`narsor`, then `N` (`Shift+N`): the catalogue opens as a list, each row naming its
 source (`built-in`, `user`, `root`, and `overrides: …` where a copy shadows a
-built-in). `j` / `k` change the selection and the inputs of the highlighted
+built-in). `↓` / `↑` change the selection and the inputs of the highlighted
 workflow are described beside it. `Enter` on a workflow goes into its inputs and
 the list folds to a strip with the workflow's name: the short inputs (`string`,
 `integer`, `boolean`, `repository`) make a bar, and each `text` input is a

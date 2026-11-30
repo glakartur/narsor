@@ -78,14 +78,33 @@ The sign-in form says which token it needs (*Skąd wziąć token?*).
 
 ## The screen
 
+The interface has four views, as the TUI has: *Taski*, *Historia*,
+*Automatyzacje* and *Repozytoria*. Each view is a page with its own address:
+
+| View | Address |
+|---|---|
+| *Taski* | `#/tasks`, or `#/task/<id>/<tab>` with a task selected |
+| *Historia* | `#/history` |
+| *Automatyzacje* | `#/automations`, or `#/automations/<queue>` with a queue open |
+| *Repozytoria* | `#/repositories` |
+
+A new view is a new entry in the browser history, so the browser's back and
+forward buttons switch the views, and a reload comes back to the same place.
+Each view keeps its last selection while another one is shown. The old
+addresses `#/queues…` still work and open *Automatyzacje*; an address the
+interface does not know opens *Taski*.
+
 - **Header:** connection state (`live`, `ponawiam (Ns)`, `brak połączenia`,
-  with the age of the data when not live), the default harness, the slots,
-  the counters `?` (tasks that ask) and `!` (tasks with a problem), the usage
-  limits of the harnesses, and buttons for history, repositories and the
-  automation queues.
+  with the age of the data when not live), the name of the view shown, the
+  default harness, the slots, the counters `?` (tasks that ask) and `!`
+  (tasks with a problem) and the usage limits of the harnesses. The view name
+  (`Taski ▾`) is a button: it drops down a menu with the four views, a
+  separator, then *Harness*, *Limit* and *Pomoc*. There is no *Wyjście*: close
+  the browser tab. In the menu `↓` / `↑` / `Home` / `End` move, `Enter`
+  chooses, and `Esc` or a click outside closes it.
 - **Task list:** the queue in server order, with the same state icons as the
   TUI, a text filter, *ukryj ✓* (hide finished tasks) and *następne ?* (the
-  next task that waits for you). ▲ ▼ move a queued task.
+  next task that waits for you). ▲ ▼ (or `+` / `-`) move a queued task.
 - **Details:** the workspaces, the status row, the usage row, and six tabs —
   *Rozmowa* (the agent conversation, tool calls folded, subagents grouped),
   *Przebieg* (the steps; a chosen step shows its conversation), *Zdarzenia*
@@ -125,7 +144,8 @@ The sign-in form says which token it needs (*Skąd wziąć token?*).
   you type for a selected `agent` or `profile` step goes to the end of the
   prompt of the first agent attempt of that step, under "Operator recovery
   note:", and does not stay for later runs.
-- **Historia** (`H`): the archived tasks. An archived task opens with its
+- **Historia** (a page): the archived tasks. An archived task opens in a
+  dialog over the page with its
   header (workspaces, final status, workflow, the usage row with the total
   cost) and *Przebieg*: one row per step with harness, model, effort, cost,
   tokens and subagents, as the run reported them at archive. The steps do not
@@ -133,13 +153,15 @@ The sign-in form says which token it needs (*Skąd wziąć token?*).
   storage. A task without a reported timeline says *storage usunięty przy
   archiwizacji*; a failed read shows its error.
 
-- **Kolejki automatyzacji** (the queues page, read-only): the queues of the
+- **Automatyzacje** (a page, read-only): the queues of the
   catalogue with their entries and the catalogue files that cannot be used,
   and in a queue its automations (scripts, state, last run, errors) and the
   tasks that wait on it. The page has no forms: to change a queue or an
   automation, change its file in the catalogue. A task with a queue entry
   has one mark on its row. See
   [Automations and queues](observers.md#9-queue-views).
+- **Repozytoria** (a page): the registered repositories; add one or remove
+  the selected one.
 - **A gate that watches a queue:** while a `human` gate waits, *Akcje*
   offers *Uruchom od nowa*, which closes the wait and asks again in a new
   episode (the queue's `out` scripts run first, then its `in` scripts; an
@@ -149,7 +171,8 @@ The sign-in form says which token it needs (*Skąd wziąć token?*).
   an event of the step there. You can still answer the gate. See
   [Automations and queues](observers.md#4-entry-and-exit-scripts).
 
-Below 900 px of width the list and the details are shown one at a time.
+Below 900 px of width the list and the details are shown one at a time;
+the `←` button in the details goes back to the list (`Esc` does not).
 The address follows the selection (`#/task/<id>/<tab>`), so a reload comes
 back to the same place.
 
@@ -158,32 +181,35 @@ Changes are blocked while the connection is not live, as in the TUI.
 ## Keyboard
 
 Shortcuts do nothing while the focus is in a text field. `?` shows them.
+The views, the default harness and the task limit have no keys: use the menu
+under the view name in the header (or the browser's back and forward). There
+are no `Alt+digit` shortcuts. As in the TUI, one action has one key, and
+movement is the arrows only.
 
 | Key | Action |
 |---|---|
-| `j` / `↓`, `k` / `↑` | next / previous task |
-| `g` / `G` | first / last task |
-| `Space` | next task that waits for you |
-| `/` | filter |
-| `z` | hide finished tasks |
-| `Enter` / `Esc` | open / close the details (narrow screen) |
-| `[` / `]` | previous / next tab |
-| `.` | actions of the task |
-| `n` | new task |
-| `K` / `J` | move a queued task up / down |
-| `H` | history |
-| `R` | repositories |
-| `h` | default harness |
-| `L` | task limit |
-| `Q` | automation queues (`Esc`: back) |
+| `↓` / `↑` | next / previous task (*Taski*) |
+| `Space` | next task that waits for you (*Taski*) |
+| `/` | filter (*Taski*) |
+| `z` | hide finished tasks (*Taski*) |
+| `Enter` | open the details (narrow screen, *Taski*) |
+| `[` / `]` | previous / next tab (*Taski*) |
+| `Home` / `End` | start / end of the conversation (*Rozmowa*, *Przebieg*) |
+| `.` | actions of the task (*Taski*) |
+| `Shift+N` | new task (*Taski*) |
+| `+` / `-` | move a queued task up (it runs earlier) / down (*Taski*) |
 | `u` | refresh now |
+| `?` | the list of shortcuts |
+| `Esc` | close a dialog or the view menu (only that) |
 | `Ctrl+Enter` | send a message (in a message field) |
 
 ## Differences from the TUI
 
-- `u` refreshes the list (`R` opens the repositories, as in the TUI).
+- `u` refreshes the list.
+- The views are pages with addresses, and the menu under the view name has
+  no *Wyjście*; `Esc` does not open it, and there are no `Alt+digit` keys.
 - A new task that is being sent is shown in the new-task dialog
   (*wysyłanie…*, *nie wysłano* with *Ponów*), not as a row of the list.
-- History shows an archived task in one dialog (header, step rows, *Info*), not in the details pane with tabs.
-- No drag and drop in the queue; use ▲ ▼ or `K` / `J`.
+- *Historia* shows an archived task in one dialog over the page (header, step rows, *Info*), not in the details pane with tabs.
+- No drag and drop in the queue; use ▲ ▼ or `+` / `-`.
 - No OIDC sign-in in the browser (paste a token).

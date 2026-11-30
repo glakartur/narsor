@@ -433,7 +433,7 @@ Launches an AI agent (e.g. Claude Code, Codex, OpenCode).
 action:
   type: agent
   harness: <claude-code|codex|github-copilot|opencode> # Optional — without it the installation harness:
-                                      # the operator's choice (`narsor harness default set`, `h` in the TUI),
+                                      # the operator's choice (`narsor harness default set`, Harness in the TUI view menu),
                                       # otherwise the configuration (`server.agent_harness`, see README →
                                       # Configuration), and failing that `claude-code`.
                                       # Only an explicit `harness:` pins the action; without it the action

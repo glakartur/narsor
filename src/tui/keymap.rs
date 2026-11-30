@@ -10,9 +10,9 @@
 //! # Contexts
 //!
 //! A [`Context`] is "where the operator is": the list, the task details, the
-//! answer panel, the action menu, the confirmation window, a form, the move
-//! mode, the history (its list and its read-only details) and the
-//! repositories. [`Context::Global`]
+//! answer panel, the action menu, the confirmation window, a form, the view
+//! menu, the history (its list and its read-only details), the repositories
+//! and the queues. [`Context::Global`]
 //! holds what works everywhere and is inherited by every context that is not
 //! taking typed text ([`Context::inherits_global`]). A form (or a panel whose
 //! focus is in a field) must be able to type `q` and `?`, so it inherits
