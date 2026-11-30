@@ -278,14 +278,10 @@ mod routing {
     }
 
     #[test]
-    fn while_a_dialog_a_filter_or_a_move_is_open_the_mouse_does_nothing() {
+    fn while_a_dialog_or_a_filter_is_open_the_mouse_does_nothing() {
         let mut filtering = queue();
         key(&mut filtering, KeyCode::Char('/'));
         key(&mut filtering, KeyCode::Char('N'));
-        let mut moving = queue();
-        key(&mut moving, KeyCode::Char('.'));
-        key(&mut moving, KeyCode::Char('m'));
-        assert!(moving.list().moving().is_some());
         let mut help = queue();
         key(&mut help, KeyCode::Char('?'));
         assert!(help.is_help_open());
@@ -301,7 +297,6 @@ mod routing {
         let answer_cell = find(&draw(&mut asking_app(), 120, 30), "NAR-12");
         let cases = [
             (filtering, task_cell),
-            (moving, task_cell),
             (help, task_cell),
             (confirming, answer_cell),
         ];

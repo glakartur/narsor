@@ -82,8 +82,6 @@ pub enum Context {
     Form,
     /// The `Enter` / `Esc` window a form shows before it sends.
     FormConfirm,
-    /// A queued task is being moved.
-    Move,
     /// The history's list has the focus.
     History,
     /// The details of an entry of the history have the focus (read only).
@@ -113,7 +111,7 @@ pub enum Context {
 
 impl Context {
     /// Every context, in the order help and tests walk them.
-    pub const ALL: [Context; 20] = [
+    pub const ALL: [Context; 19] = [
         Context::Global,
         Context::List,
         Context::Details,
@@ -122,7 +120,6 @@ impl Context {
         Context::Confirm,
         Context::Form,
         Context::FormConfirm,
-        Context::Move,
         Context::History,
         Context::HistoryDetails,
         Context::Repositories,
@@ -147,7 +144,6 @@ impl Context {
             Self::Confirm => "potwierdzenie",
             Self::Form => "formularz",
             Self::FormConfirm => "potwierdzenie formularza",
-            Self::Move => "przesuwanie",
             Self::History => "historia",
             Self::HistoryDetails => "historia: szczegóły",
             Self::Repositories => "repozytoria",
@@ -312,8 +308,6 @@ pub enum Action {
     MoveUp,
     /// Move a queued task one place down.
     MoveDown,
-    /// Enter the move mode.
-    MoveMode,
     /// Open a link.
     OpenLink,
     /// Comment to the agent.
@@ -407,7 +401,7 @@ pub fn section_of(action: Action) -> Section {
         Open | ActionMenu | NewTask | OpenLink | Comment | RetrySend | Pick | Submit | Newline
         | PrevPending | NextPending | NextField | PrevField | Step | Confirm | Accept | Compose
         | UndoDecision | AddRepository | RemoveRepository => Section::Task,
-        MoveUp | MoveDown | MoveMode => Section::TaskManagement,
+        MoveUp | MoveDown => Section::TaskManagement,
         Help | Quit | Back | Cancel | DumpProblems | ToggleMouse => Section::Other,
     }
 }
@@ -760,13 +754,6 @@ pub static BINDINGS: &[Binding] = &[
     ),
     bind(
         Context::Details,
-        Key::char('m'),
-        Action::MoveMode,
-        "",
-        "tryb przesuwania: wybierz miejsce w kolejce",
-    ),
-    bind(
-        Context::Details,
         Key::char('o'),
         Action::OpenLink,
         "",
@@ -796,7 +783,7 @@ pub static BINDINGS: &[Binding] = &[
     ),
     bind(
         Context::Details,
-        Key::char('w'),
+        Key::char('m'),
         Action::LoadMore,
         "",
         "zakładka Dyrygent: wczytaj dalsze wpisy czatu",
@@ -965,13 +952,6 @@ pub static BINDINGS: &[Binding] = &[
     ),
     bind(
         Context::Menu,
-        Key::char('m'),
-        Action::MoveMode,
-        "",
-        "tryb przesuwania: wybierz miejsce w kolejce",
-    ),
-    bind(
-        Context::Menu,
         Key::char('o'),
         Action::OpenLink,
         "",
@@ -1077,35 +1057,6 @@ pub static BINDINGS: &[Binding] = &[
         Action::Cancel,
         "wstecz",
         "wróć z pola formularza nowego zadania do listy albo zamknij formularz; wpisane dane zostają",
-    ),
-    // Moving a queued task.
-    bind(
-        Context::Move,
-        Key::code(KeyCode::Down),
-        Action::Down,
-        "miejsce",
-        "miejsce niżej, z podglądem",
-    ),
-    bind(
-        Context::Move,
-        Key::code(KeyCode::Up),
-        Action::Up,
-        "",
-        "miejsce wyżej, z podglądem",
-    ),
-    bind(
-        Context::Move,
-        Key::code(KeyCode::Enter),
-        Action::Confirm,
-        "zatwierdź",
-        "zatwierdź nowe miejsce (move --before/--after)",
-    ),
-    bind(
-        Context::Move,
-        Key::code(KeyCode::Esc),
-        Action::Cancel,
-        "anuluj",
-        "anuluj przesuwanie",
     ),
     // The history: the list, then the details of an entry (read only).
     bind(

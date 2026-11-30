@@ -1266,8 +1266,7 @@ pub fn title_is_cut(task: &TaskSummary, edge: &PanelEdge) -> bool {
 
 /// Draws the details of the selected task into `area`: a frame named after
 /// the task, lit while the keys are in the details — in the answer panel too
-/// (R4), but not in the move mode, whose keys move the list's row — and what
-/// it holds inside it.
+/// (R4) — and what it holds inside it.
 pub fn render(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles, stale: bool) {
     let frame_focused = !app.keys_on_list();
     let keys = match (frame_focused, app.panel_focused()) {

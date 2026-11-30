@@ -938,7 +938,7 @@ mod colour_discipline {
 }
 
 /// U8: the task application's screens — the wide and the narrow layout, the
-/// request for room, the connection states and the move preview.
+/// request for room and the connection states.
 mod task_app_render {
     use super::*;
 
@@ -1505,31 +1505,6 @@ mod task_app_render {
         assert!(dim(1, y) && dim(1, y + 1));
         assert!(!bold_at(&buffer, 1, y));
         assert!(no_reversed_in_list(&buffer));
-    }
-
-    #[test]
-    fn the_move_mode_shows_the_preview_and_its_own_keys() {
-        let mut app = busy_app();
-        // The first queued row.
-        press(&mut app, KeyCode::End);
-        press(&mut app, KeyCode::Up);
-        press(&mut app, KeyCode::Up);
-        press(&mut app, KeyCode::Char('.'));
-        press(&mut app, KeyCode::Char('m'));
-        press(&mut app, KeyCode::Down);
-        let buffer = render(120, 30, &mut app, &Styles::new(true));
-        let screen = screen(&buffer);
-        assert!(screen.contains("↕"), "the moved row is marked:\n{screen}");
-        assert!(
-            list_row(&buffer, "NAR-17") < list_row(&buffer, "NAR-16"),
-            "the preview put NAR-16 after NAR-17"
-        );
-        press(&mut app, KeyCode::Char('?'));
-        let help = super::screen(&render(120, 40, &mut app, &Styles::new(true)));
-        assert!(
-            help.contains("zatwierdź") && help.contains("anuluj"),
-            "the keys of the move mode are in help:\n{help}"
-        );
     }
 
     #[test]
@@ -2165,29 +2140,6 @@ mod task_app_render {
         assert_eq!(cell(1, 6), ("│".to_string(), Color::Cyan));
         assert_eq!(cell(1, 1).0, " ");
         assert!(none_reversed(buffer.content()));
-    }
-
-    /// R8: the move preview takes the place of the label, inside a bracket
-    /// in the focus role.
-    #[test]
-    fn the_move_preview_is_on_the_second_line() {
-        let mut app = app();
-        let tasks = (1..=5)
-            .map(|rank| titled(queued(&format!("q{rank}"), rank), &format!("Queued {rank}")))
-            .collect();
-        app.load(listing(tasks, "c"));
-        press(&mut app, KeyCode::Char('.'));
-        press(&mut app, KeyCode::Char('m'));
-        press(&mut app, KeyCode::Down);
-        let buffer = render(120, 30, &mut app, &Styles::new(false));
-        let moved = list_row(&buffer, "Queued 1");
-        assert!(
-            content_text(&buffer, moved + 2).contains("↕ 2/5"),
-            "{}",
-            screen(&buffer)
-        );
-        assert!(list_row(&buffer, "Queued 2") < moved);
-        assert_task_bar(&buffer, moved, marks(true, false));
     }
 }
 
@@ -4369,64 +4321,6 @@ mod task_app_detail_render {
         assert_axis_bracket(&buffer, "● ✨ review #1  ", marks(false, false));
     }
 
-    /// `m` from the details moves the list's row: the keys are on the list,
-    /// so its bar is in the focus role and the axis's grey until the move
-    /// ends.
-    #[test]
-    fn the_move_mode_from_the_details_lights_the_list_and_greys_the_axis() {
-        let mut app = app();
-        // Queued again after it ran: its timeline stays readable.
-        let requeued = with_runner(queued("a", 1), ExecutionStatus::Running, "review");
-        app.load(listing(
-            vec![
-                titled(requeued, "Requeued one"),
-                titled(queued("b", 2), "Queued two"),
-            ],
-            "c",
-        ));
-        app.on_detail_read(
-            "a",
-            1,
-            DetailRead::Timeline(Ok(timeline(
-                "a",
-                vec![position("review", PositionStatus::InProgress)],
-                Some("review #1"),
-            ))),
-        );
-        app.detail_mut()
-            .set_tab(narsor::tui::task_app::DetailTab::Progress);
-        press(&mut app, KeyCode::Enter);
-        let list_row = |buffer: &Buffer| {
-            (0..buffer.area.height)
-                .find(|&y| {
-                    row_cells(buffer, y, 0..layout::LIST_WIDTH)
-                        .map(|cell| cell.symbol())
-                        .collect::<String>()
-                        .contains("Requeued one")
-                })
-                .expect("the row on the list")
-        };
-        let details = render(&mut app, &Styles::new(false));
-        assert_axis_bracket(&details, "● ✨ review #1  ", marks(true, false));
-        let y = list_row(&details);
-        for row in y..y + 2 {
-            assert!(is_mark(&details[(1, row)], "│", marks(false, false)));
-        }
-
-        press(&mut app, KeyCode::Char('m'));
-        assert!(app.list().moving().is_some(), "the move mode is on");
-        let moving = render(&mut app, &Styles::new(false));
-        let y = list_row(&moving);
-        for row in y..y + 2 {
-            assert!(is_mark(&moving[(1, row)], "│", marks(true, false)));
-        }
-        assert_axis_bracket(&moving, "● ✨ review #1  ", marks(false, false));
-
-        press(&mut app, KeyCode::Esc);
-        let back = render(&mut app, &Styles::new(false));
-        assert_axis_bracket(&back, "● ✨ review #1  ", marks(true, false));
-    }
-
     /// R11: at 60×20, with more steps than fit, the selected step is in
     /// view with both of its rules after `G` and after `g`.
     #[test]
@@ -6543,7 +6437,7 @@ mod task_app_conductor_render {
             "pewność: low",
             "c napisz",
             "u cofnij decyzję",
-            "w dalsze wpisy",
+            "m dalsze wpisy",
         ] {
             assert!(text.contains(expected), "{expected:?} is missing:\n{text}");
         }

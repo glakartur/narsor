@@ -323,7 +323,6 @@ impl TaskApp {
             || self.view_menu.is_open()
             || self.form_confirming()
             || typing_filter
-            || self.list.moving().is_some()
             || matches!(self.view, View::Opening(_))
         {
             return Hold::Everything;

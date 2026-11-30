@@ -14,7 +14,7 @@
 //! details ([`super::detail::render`]); where the details are not drawn it
 //! sits in the middle of the screen.
 //!
-//! Two actions are the client's own: moving a queued task (`+` / `-` / `m`)
+//! Two actions are the client's own: moving a queued task (`+` / `-`)
 //! is not in the panel, and opening a link of the task is its
 //! last entry, done without a confirmation. A comment is the conversation's.
 //!
@@ -81,8 +81,6 @@ use super::{failure_reason, idempotency_key, is_transport, Request, TaskApp};
 /// of the panel are the server's ([`ActionPanel`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskAction {
-    /// `+` / `-` / `m`: another place in the queue.
-    Move,
     /// `o`: open a link of the task.
     OpenLink,
     /// `c`: a comment to the agent; the server picks what it does by the
@@ -94,7 +92,6 @@ impl TaskAction {
     /// The action a key of the map asks for.
     pub fn of_key(action: Action) -> Option<Self> {
         match action {
-            Action::MoveUp | Action::MoveDown | Action::MoveMode => Some(Self::Move),
             Action::OpenLink => Some(Self::OpenLink),
             Action::Comment => Some(Self::Comment),
             _ => None,
@@ -168,17 +165,11 @@ fn offered(task: &TaskSummary, id: TaskActionId) -> Availability {
 /// Whether `action` can be done to `task` now, and if not, why.
 ///
 /// A comment is the server's to allow (it offers it, or it does not);
-/// moving and opening a link are the client's own. A pure function of the
+/// opening a link is the client's own. A pure function of the
 /// summary, so the shortcuts and the notifications cannot disagree. It knows
 /// nothing of the connection — that gate is [`TaskApp::mutation_allowed`].
 pub fn availability(task: &TaskSummary, action: TaskAction) -> Availability {
     match action {
-        // Moving is an operation on the queue itself: only a task that waits
-        // there (not one admitted and about to start) can be moved.
-        TaskAction::Move => match task.runner_state {
-            RunnerState::Queued => Availability::Available,
-            _ => Availability::because("the task is not queued"),
-        },
         TaskAction::OpenLink => {
             if openable_links(task).next().is_some() {
                 Availability::Available
@@ -187,6 +178,18 @@ pub fn availability(task: &TaskSummary, action: TaskAction) -> Availability {
             }
         }
         TaskAction::Comment => offered(task, TaskActionId::Comment),
+    }
+}
+
+/// Whether `task` can be moved in the queue with `+` / `-`, and if not, why.
+///
+/// Moving is an operation on the queue itself: only a task that waits there
+/// (not one admitted and about to start) can be moved. The client's own, like
+/// [`availability`] it knows nothing of the connection.
+pub fn movability(task: &TaskSummary) -> Availability {
+    match task.runner_state {
+        RunnerState::Queued => Availability::Available,
+        _ => Availability::because("the task is not queued"),
     }
 }
 
@@ -201,10 +204,9 @@ fn openable_links(task: &TaskSummary) -> impl Iterator<Item = (&str, String, Str
 }
 
 /// The word that opens a notification about `action`
-/// ("move: the task is not queued").
+/// ("link: zadanie nie ma jeszcze linku do PR").
 pub fn verb(action: TaskAction) -> &'static str {
     match action {
-        TaskAction::Move => "move",
         TaskAction::OpenLink => "link",
         TaskAction::Comment => "komentarz",
     }
@@ -906,7 +908,7 @@ impl TaskApp {
             match keymap::lookup(Context::Menu, &key) {
                 Some(Action::MoveUp) => return self.on_move_shortcut(true),
                 Some(Action::MoveDown) => return self.on_move_shortcut(false),
-                Some(other @ (Action::MoveMode | Action::OpenLink)) => {
+                Some(other @ Action::OpenLink) => {
                     if let Some(action) = TaskAction::of_key(other) {
                         return self.invoke(action);
                     }
@@ -1135,9 +1137,6 @@ impl TaskApp {
         }
         self.overlay = None;
         match action {
-            TaskAction::Move => {
-                self.begin_move();
-            }
             TaskAction::OpenLink => {
                 self.overlay = Some(Overlay::Links(link_list(&task)));
             }

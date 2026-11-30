@@ -407,34 +407,6 @@ pub struct Slots {
     pub limit: Option<usize>,
 }
 
-/// A place in the queue chosen by the move mode (`m`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MoveMode {
-    task_id: String,
-    backend: BackendId,
-    /// Where the task sits among the other visible rows of its backend.
-    origin: usize,
-    /// Where the preview puts it.
-    slot: usize,
-}
-
-impl MoveMode {
-    /// The task being moved.
-    pub fn task_id(&self) -> &str {
-        &self.task_id
-    }
-
-    /// The previewed place, 0-based among the backend's visible rows.
-    pub fn slot(&self) -> usize {
-        self.slot
-    }
-
-    /// Whether the preview is where the task already is.
-    pub fn is_unchanged(&self) -> bool {
-        self.slot == self.origin
-    }
-}
-
 /// A task that left the list, and where the selection went.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Removal {
@@ -572,7 +544,6 @@ pub struct TaskList {
     hide_done: bool,
     filter: String,
     filter_original: Option<String>,
-    moving: Option<MoveMode>,
     /// The first row in view, kept between frames so that a refresh does not
     /// scroll the list.
     top: usize,
@@ -598,7 +569,6 @@ impl TaskList {
             hide_done: false,
             filter: String::new(),
             filter_original: None,
-            moving: None,
             top: 0,
             drawn: DrawnItems::default(),
             drawn_ids: Vec::new(),
@@ -615,11 +585,6 @@ impl TaskList {
     /// Every task, in the server's order, finished ones included.
     pub fn tasks(&self) -> &[TaskSummary] {
         &self.tasks
-    }
-
-    /// The move mode, while it is on.
-    pub fn moving(&self) -> Option<&MoveMode> {
-        self.moving.as_ref()
     }
 
     /// The selected task's id.
@@ -643,41 +608,15 @@ impl TaskList {
     }
 
     /// Indices into [`Self::tasks`] of the rows shown, top to bottom: the
-    /// server's order minus the hidden finished tasks, and — while the move
-    /// mode previews a place — with the moved row at that place.
+    /// server's order minus the hidden finished tasks.
     pub fn visible(&self) -> Vec<usize> {
-        let mut shown: Vec<usize> = self
-            .tasks
+        self.tasks
             .iter()
             .enumerate()
             .filter(|(_, task)| !(self.hide_done && is_done(task)))
             .filter(|(_, task)| self.matches_task(task))
             .map(|(index, _)| index)
-            .collect();
-        let Some(mode) = &self.moving else {
-            return shown;
-        };
-        let group: Vec<usize> = shown
-            .iter()
-            .copied()
-            .filter(|&index| self.tasks[index].backend_id == mode.backend)
-            .collect();
-        let Some(moved) = group
-            .iter()
-            .copied()
-            .find(|&index| self.tasks[index].task_id.as_str() == mode.task_id)
-        else {
-            return shown;
-        };
-        let mut reordered: Vec<usize> = group.iter().copied().filter(|&i| i != moved).collect();
-        reordered.insert(mode.slot.min(reordered.len()), moved);
-        let mut next = reordered.into_iter();
-        for index in &mut shown {
-            if self.tasks[*index].backend_id == mode.backend {
-                *index = next.next().expect("as many rows as the group had");
-            }
-        }
-        shown
+            .collect()
     }
 
     /// The ids of the rows shown, top to bottom: the tasks, then the ones
@@ -1048,7 +987,6 @@ impl TaskList {
                 .all(|task| task.task_id.as_str() != row.task_id)
         });
         self.tasks = tasks;
-        self.cancel_move_if_gone();
         self.settle_selection_with(&before, departed_title)
     }
 
@@ -1163,7 +1101,6 @@ impl TaskList {
             let before = self.all_ids();
             let departed_title = self.selected().map(title_of);
             self.tasks.remove(index);
-            self.cancel_move_if_gone();
             effect.removal = self.settle_selection_with(&before, departed_title);
             return effect;
         }
@@ -1295,79 +1232,6 @@ impl TaskList {
         rest.get(at).map(|&index| &self.tasks[index])
     }
 
-    /// Enters the move mode on the selected task.
-    pub fn start_move(&mut self) -> bool {
-        let Some((origin, _)) = self.group_without_selected() else {
-            return false;
-        };
-        let Some(task) = self.selected() else {
-            return false;
-        };
-        self.moving = Some(MoveMode {
-            task_id: task.task_id.to_string(),
-            backend: task.backend_id.clone(),
-            origin,
-            slot: origin,
-        });
-        true
-    }
-
-    /// Previews the place `by` rows further, within the backend's rows.
-    pub fn step_move(&mut self, by: isize) {
-        let limit = self
-            .group_without_selected()
-            .map_or(0, |(_, rest)| rest.len());
-        if let Some(mode) = &mut self.moving {
-            mode.slot = mode.slot.saturating_add_signed(by).min(limit);
-        }
-    }
-
-    /// Leaves the move mode without moving anything.
-    pub fn cancel_move(&mut self) {
-        self.moving = None;
-    }
-
-    /// Drops the move mode when the task it moves is gone or no longer queued.
-    fn cancel_move_if_gone(&mut self) {
-        let still_movable = self.moving.as_ref().is_none_or(|mode| {
-            self.tasks.iter().any(|task| {
-                task.task_id.as_str() == mode.task_id && task.runner_state == RunnerState::Queued
-            })
-        });
-        if !still_movable {
-            self.moving = None;
-        }
-    }
-
-    /// Ends the move mode and says what to send for the previewed place, or
-    /// `None` when the preview is where the task already was.
-    ///
-    /// A task moved down goes *after* the row above the place it lands on, one
-    /// moved up goes *before* the row that place is taken from.
-    pub fn finish_move(&mut self) -> Option<MoveRequest> {
-        let mode = self.moving.take()?;
-        if mode.is_unchanged() {
-            return None;
-        }
-        self.selected = Some(mode.task_id.clone());
-        let (origin, rest) = self.group_without_selected()?;
-        let task = self.selected()?;
-        let (target, anchor) = if mode.slot > origin {
-            let anchor = &self.tasks[*rest.get(mode.slot - 1)?];
-            (MoveTaskTarget::After(anchor.task_id.to_string()), anchor)
-        } else {
-            let anchor = &self.tasks[*rest.get(mode.slot)?];
-            (MoveTaskTarget::Before(anchor.task_id.to_string()), anchor)
-        };
-        Some(MoveRequest {
-            task_id: task.task_id.to_string(),
-            title: title_of(task),
-            generation: task.generation,
-            target,
-            anchor_title: title_of(anchor),
-        })
-    }
-
     // -----------------------------------------------------------------
     // Drawing
     // -----------------------------------------------------------------
@@ -1406,24 +1270,14 @@ impl TaskList {
 
         let shown = self.visible();
         let positions = self.queue_positions();
-        let moving = self.moving.clone();
-        let group_len = moving.as_ref().map(|mode| {
-            shown
-                .iter()
-                .filter(|&&index| self.tasks[index].backend_id == mode.backend)
-                .count()
-        });
         let rows: Vec<(String, RowText)> = shown
             .iter()
             .map(|&index| {
                 let task = &self.tasks[index];
-                let mut text = self.row_text_with(index, &positions);
-                if let (Some(mode), Some(len)) = (&moving, group_len) {
-                    if mode.task_id == task.task_id.as_str() {
-                        text.label = format!("↕ {}/{len}", mode.slot + 1);
-                    }
-                }
-                (task.task_id.to_string(), text)
+                (
+                    task.task_id.to_string(),
+                    self.row_text_with(index, &positions),
+                )
             })
             .collect();
         let rows: Vec<(String, RowText)> = rows

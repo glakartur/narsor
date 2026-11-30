@@ -667,9 +667,8 @@ mod foundations {
                 step_conversation(),
                 reading,
             ];
-            let moving_only: [Stack; 7] = [
+            let moving_only: [Stack; 6] = [
                 Context::Menu.into(),
-                Context::Move.into(),
                 Context::Repositories.into(),
                 Context::Queues.into(),
                 Context::QueueDetail.into(),
@@ -729,7 +728,7 @@ mod foundations {
                 (Stack::from(Context::List), Action::MoveUp, "+"),
                 (Stack::from(Context::List), Action::ToggleMouse, "F5"),
                 (Stack::from(Context::Details), Action::ActionMenu, "."),
-                (Stack::from(Context::Details), Action::LoadMore, "w"),
+                (Stack::from(Context::Details), Action::LoadMore, "m"),
                 (Stack::from(Context::Panel), Action::Bottom, "End"),
                 (Stack::from(Context::Menu), Action::Down, "↓"),
                 (Stack::from(Context::History), Action::Top, "Home"),
@@ -1100,13 +1099,13 @@ mod foundations {
                     context.name()
                 );
             }
+            // The queue order has only `+`/`-`; `m` reads on in the Dyrygent tab.
+            assert_eq!(lookup(Context::Menu, &press(KeyCode::Char('m'))), None);
+            assert_eq!(
+                lookup(Context::Details, &press(KeyCode::Char('m'))),
+                Some(Action::LoadMore)
+            );
             for context in [Context::Details, Context::Menu] {
-                assert_eq!(
-                    lookup(context, &press(KeyCode::Char('m'))),
-                    Some(Action::MoveMode),
-                    "m in {}",
-                    context.name()
-                );
                 assert_eq!(
                     lookup(context, &press(KeyCode::Char('o'))),
                     Some(Action::OpenLink),
@@ -3093,12 +3092,6 @@ mod task_app_list {
             ))
         }
 
-        /// Move mode is reached through the task context menu (`.`, then `m`).
-        fn begin_move(app: &mut TaskApp) {
-            ch(app, '.');
-            ch(app, 'm');
-        }
-
         fn expect_move(request: Request) -> narsor::tui::task_app::list::MoveRequest {
             match request {
                 Request::Move(request) => request,
@@ -3173,95 +3166,6 @@ mod task_app_list {
             assert_eq!(ch(&mut app, '-'), Request::None);
             assert_eq!(note(&app), "move: the task is not queued");
             assert_eq!(app.notifier().latest().unwrap().severity, Severity::Warning);
-            assert_eq!(ch(&mut app, 'm'), Request::None);
-            assert!(
-                app.list().moving().is_none(),
-                "no move mode for a running task"
-            );
-        }
-
-        #[test]
-        fn m_previews_the_place_and_enter_sends_after_for_a_task_moved_down() {
-            let mut app = app();
-            app.load(listing(
-                vec![
-                    queued("a", 1),
-                    queued("b", 2),
-                    queued("c", 3),
-                    queued("d", 4),
-                ],
-                "c",
-            ));
-            begin_move(&mut app);
-            press(&mut app, KeyCode::Down);
-            press(&mut app, KeyCode::Down);
-            assert_eq!(
-                titles(&app),
-                ["b", "c", "a", "d"],
-                "the preview moves the row"
-            );
-            assert_eq!(
-                app.list().tasks()[0].task_id.as_str(),
-                "a",
-                "the data does not"
-            );
-            assert_eq!(app.list().selected_id(), Some("a"));
-            let request = expect_move(press(&mut app, KeyCode::Enter));
-            assert_eq!(request.task_id, "a");
-            assert_eq!(request.target, MoveTaskTarget::After("c".into()));
-            assert!(app.list().moving().is_none());
-            assert_eq!(
-                titles(&app),
-                ["a", "b", "c", "d"],
-                "nothing moves before the server says so"
-            );
-        }
-
-        #[test]
-        fn moving_up_goes_before_the_row_it_takes_the_place_of() {
-            let mut app = app();
-            app.load(listing(
-                vec![queued("a", 1), queued("b", 2), queued("c", 3)],
-                "c",
-            ));
-            press(&mut app, KeyCode::End);
-            begin_move(&mut app);
-            press(&mut app, KeyCode::Up);
-            press(&mut app, KeyCode::Up);
-            assert_eq!(titles(&app), ["c", "a", "b"]);
-            let request = expect_move(press(&mut app, KeyCode::Enter));
-            assert_eq!(request.target, MoveTaskTarget::Before("a".into()));
-        }
-
-        #[test]
-        fn esc_and_an_unchanged_place_send_nothing() {
-            let mut app = app();
-            app.load(listing(vec![queued("a", 1), queued("b", 2)], "c"));
-            begin_move(&mut app);
-            press(&mut app, KeyCode::Down);
-            press(&mut app, KeyCode::Esc);
-            assert!(app.list().moving().is_none());
-            assert_eq!(titles(&app), ["a", "b"]);
-
-            begin_move(&mut app);
-            press(&mut app, KeyCode::Down);
-            press(&mut app, KeyCode::Up);
-            assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
-        }
-
-        #[test]
-        fn the_preview_stops_at_the_ends_of_the_queue() {
-            let mut app = app();
-            app.load(listing(vec![queued("a", 1), queued("b", 2)], "c"));
-            begin_move(&mut app);
-            for _ in 0..5 {
-                press(&mut app, KeyCode::Down);
-            }
-            assert_eq!(titles(&app), ["b", "a"]);
-            for _ in 0..5 {
-                press(&mut app, KeyCode::Up);
-            }
-            assert_eq!(titles(&app), ["a", "b"]);
         }
 
         #[test]
@@ -7651,9 +7555,9 @@ mod task_app_actions {
     use narsor::tui::keymap::{self, Action, Context};
     use narsor::tui::stepped::Stage;
     use narsor::tui::task_app::actions::{
-        availability, environment_refresh_notice, refusal_reason, verb, ActionPanel, ActionRequest,
-        ActionSend, Availability, Overlay, PanelContent, TaskAction, NOTHING_TEXT, NOT_OFFERED,
-        NO_DATA_TEXT, NO_OFFER,
+        availability, environment_refresh_notice, movability, refusal_reason, verb, ActionPanel,
+        ActionRequest, ActionSend, Availability, Overlay, PanelContent, TaskAction, NOTHING_TEXT,
+        NOT_OFFERED, NO_DATA_TEXT, NO_OFFER,
     };
     use narsor::tui::task_app::notify::Severity;
     use narsor::tui::task_app::{Request, TaskApp};
@@ -7950,11 +7854,11 @@ mod task_app_actions {
 
         #[test]
         fn move_is_for_queued_tasks_only() {
-            assert!(available(&queued("a", 1), TaskAction::Move));
+            assert!(movability(&queued("a", 1)).is_available());
             for word in ["running", "paused", "interrupted", "provisioning"] {
                 assert_eq!(
-                    unavailable(&runner_state(word), TaskAction::Move),
-                    "the task is not queued",
+                    movability(&runner_state(word)).reason(),
+                    Some("the task is not queued"),
                     "{word}"
                 );
             }
@@ -8081,10 +7985,7 @@ mod task_app_actions {
             task.actions = None;
             assert_eq!(unavailable(&task, TaskAction::Comment), NO_OFFER);
             // Moving and opening a link are the client's own.
-            assert_eq!(
-                unavailable(&task, TaskAction::Move),
-                "the task is not queued"
-            );
+            assert_eq!(movability(&task).reason(), Some("the task is not queued"));
             let mut app = app();
             app.load(listing(vec![titled_as_served(task)], "c"));
             ch(&mut app, '.');
@@ -8346,11 +8247,6 @@ mod task_app_actions {
             let request = ch(&mut app, '-');
             assert!(matches!(request, Request::Move(_)), "{request:?}");
             assert!(app.overlay().is_none(), "a move to make closes the menu");
-
-            ch(&mut app, '.');
-            ch(&mut app, 'm');
-            assert!(app.overlay().is_none());
-            assert!(app.list().moving().is_some(), "m enters the move mode");
         }
 
         #[test]
@@ -9107,9 +9003,6 @@ mod task_app_actions {
                 app.overlay().and_then(Overlay::actions).is_some(),
                 "o does not replace the panel with the links"
             );
-            assert_eq!(ch(&mut app, 'm'), Request::None);
-            assert!(app.list().moving().is_none(), "m starts no move");
-            assert!(app.overlay().and_then(Overlay::actions).is_some());
         }
 
         #[test]
@@ -9122,9 +9015,6 @@ mod task_app_actions {
                 matches!(app.overlay(), Some(Overlay::Actions(_))),
                 "o after j does not replace the panel with the links"
             );
-            assert_eq!(ch(&mut app, 'k'), Request::None);
-            assert_eq!(ch(&mut app, 'm'), Request::None);
-            assert!(app.list().moving().is_none(), "m after k starts no move");
 
             let mut app = exits_gone();
             assert_eq!(ch(&mut app, 'j'), Request::None);
@@ -9164,7 +9054,6 @@ mod task_app_actions {
                     "{sign} keeps the panel"
                 );
             }
-            assert!(app.list().moving().is_none());
 
             press(&mut app, KeyCode::Down);
             let request = ch(&mut app, '-');
@@ -10581,7 +10470,7 @@ mod task_app_conductor {
         fn the_tab_keys_say_they_belong_to_the_tab_elsewhere() {
             let mut app = tab_app();
             app.detail_mut().set_tab(DetailTab::Progress);
-            for key in ['c', 'u', 'w'] {
+            for key in ['c', 'u', 'm'] {
                 ch(&mut app, key);
                 assert!(
                     note(&app).contains("zakładce Dyrygent"),
@@ -10683,11 +10572,11 @@ mod task_app_conductor {
             assert_eq!(conductor(&app).last_sequence(), 2);
             let revision = revision(&app);
             assert!(!conductor(&app).needs_read(revision, Instant::now()));
-            assert!(screen(&mut app, 120, 30).contains("w dalsze wpisy"));
+            assert!(screen(&mut app, 120, 30).contains("m dalsze wpisy"));
 
             ch(&mut app, 'l');
             assert!(!conductor(&app).wants_more(), "l no longer reads on");
-            ch(&mut app, 'w');
+            ch(&mut app, 'm');
             assert!(conductor(&app).wants_more());
             assert!(
                 conductor(&app).needs_read(revision, Instant::now()),
@@ -10700,9 +10589,9 @@ mod task_app_conductor {
             assert_eq!(conductor(&app).last_sequence(), 3);
             assert!(!conductor(&app).has_more());
             assert!(!conductor(&app).wants_more());
-            assert!(!screen(&mut app, 120, 30).contains("w dalsze wpisy"));
+            assert!(!screen(&mut app, 120, 30).contains("m dalsze wpisy"));
 
-            ch(&mut app, 'w');
+            ch(&mut app, 'm');
             assert!(note(&app).contains("to cały czat"), "{}", note(&app));
         }
 
@@ -10742,7 +10631,7 @@ mod task_app_conductor {
         for (action, key) in [
             (Action::Compose, "c"),
             (Action::UndoDecision, "u"),
-            (Action::LoadMore, "w"),
+            (Action::LoadMore, "m"),
         ] {
             assert_eq!(
                 keymap::key_of(Context::Details, action).as_deref(),

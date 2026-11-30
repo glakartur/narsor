@@ -44,7 +44,7 @@ use super::super::scroll::one_line;
 use super::super::style::{Role, Styles};
 use super::detail::fit_cells;
 use super::harness::HarnessHeader;
-use super::list::{Counters, Slots, TaskList};
+use super::list::{Counters, Slots};
 use super::mouse::Panel;
 use super::{actions, detail, history, new_task, repositories, usage, view_menu};
 use super::{Focus, TaskApp, View};
@@ -674,10 +674,7 @@ fn fit_path(text: &str, width: usize) -> String {
 }
 
 /// The context whose keys the bar and help describe.
-pub fn context_of(focus: Focus, list: &TaskList) -> Context {
-    if list.moving().is_some() {
-        return Context::Move;
-    }
+pub fn context_of(focus: Focus) -> Context {
     match focus {
         Focus::List => Context::List,
         Focus::Details => Context::Details,

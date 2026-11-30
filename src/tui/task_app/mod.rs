@@ -13,7 +13,7 @@
 //! * [`TaskApp`] — all it knows, and what a key or an event does to it. It
 //!   never touches a terminal, which is why `tests/tui_state.rs` drives it.
 //! * [`list`] — the tasks in server order, how events patch a row, how a row
-//!   reads, the move mode.
+//!   reads, where `+` / `-` move a queued task.
 //! * [`layout`] — the three layouts and the frame (header, details, bar).
 //! * [`detail`] and [`tabs`] — the details of the selected task: the fixed
 //!   header and the tabs, what they remember per task and how they read.
@@ -142,7 +142,7 @@ use super::keymap::{self, Action, Context, Stack};
 use super::refresh::RefreshSchedule;
 use super::scroll::one_line;
 use super::spinner::Spinner;
-use actions::{availability, ActionRequest, Availability, LinkRequest, Overlay, TaskAction};
+use actions::{movability, ActionRequest, Availability, LinkRequest, Overlay, TaskAction};
 use background::{read_for_opening, Background, JobKey, OpeningKind, OpeningRead, Outcome};
 use detail::{requires_explicit_open, StepLevel, TaskDetail};
 use history::History;
@@ -796,10 +796,9 @@ impl TaskApp {
         self.focus
     }
 
-    /// Whether the keys work the task list: it has the focus, or the move
-    /// mode is on — that moves the list's row whichever side started it.
+    /// Whether the keys work the task list: it has the focus.
     pub fn keys_on_list(&self) -> bool {
-        self.focus == Focus::List || self.list.moving().is_some()
+        self.focus == Focus::List
     }
 
     /// The level of the focus on *Przebieg* of the task details: the timeline
@@ -953,7 +952,7 @@ impl TaskApp {
             }
             .into();
         }
-        match layout::context_of(self.focus, &self.list) {
+        match layout::context_of(self.focus) {
             Context::Details => detail_keys(Context::Details, self.detail.tab, self.step_focus()),
             context => context.into(),
         }
@@ -1177,9 +1176,6 @@ impl TaskApp {
             Action::NextTab => self.shift_tab(1),
             Action::MoveUp => return self.step_move(true),
             Action::MoveDown => return self.step_move(false),
-            Action::MoveMode => self.start_move_mode(),
-            Action::Confirm if context == Context::Move => return self.finish_move_mode(),
-            Action::Cancel if context == Context::Move => self.list.cancel_move(),
             Action::ActionMenu => self.open_menu(),
             Action::NewTask => return Request::OpenNewTask,
             Action::RetrySend => return self.retry_selected(),
@@ -1242,8 +1238,6 @@ impl TaskApp {
 
     fn on_cursor(&mut self, context: Context, action: Action) {
         match (context, action) {
-            (Context::Move, Action::Down) => self.list.step_move(1),
-            (Context::Move, Action::Up) => self.list.step_move(-1),
             (Context::List, Action::Down) => self.change_list(|list| list.step(1)),
             (Context::List, Action::Up) => self.change_list(|list| list.step(-1)),
             (Context::List, Action::Top) => self.change_list(TaskList::first),
@@ -1364,9 +1358,8 @@ impl TaskApp {
         let Some(task) = self.list.selected() else {
             return false;
         };
-        if let Availability::Unavailable(reason) = availability(task, TaskAction::Move) {
-            let word = actions::verb(TaskAction::Move);
-            self.notify(Severity::Warning, format!("{word}: {reason}"));
+        if let Availability::Unavailable(reason) = movability(task) {
+            self.notify(Severity::Warning, format!("move: {reason}"));
             return false;
         }
         self.mutation_allowed()
@@ -1402,32 +1395,6 @@ impl TaskApp {
             },
             anchor_title,
         })
-    }
-
-    /// `m`: previews a place with `↑`/`↓`.
-    fn start_move_mode(&mut self) {
-        if self.movable_selection() {
-            self.begin_move();
-        }
-    }
-
-    /// Enters the move mode on the selected task, which must be movable.
-    fn begin_move(&mut self) {
-        if !self.list.start_move() {
-            self.notify(Severity::Warning, "move: the task is not on the list");
-        }
-    }
-
-    /// `Enter` in the move mode.
-    fn finish_move_mode(&mut self) -> Request {
-        if !self.mutation_allowed() {
-            self.list.cancel_move();
-            return Request::None;
-        }
-        match self.list.finish_move() {
-            Some(request) => Request::Move(request),
-            None => Request::None,
-        }
     }
 
     // -----------------------------------------------------------------
@@ -1694,8 +1661,8 @@ impl TaskApp {
     }
 
     /// Re-reads the task list (and the server's name, once) and the default
-    /// harness, and waits for the answer. The selection, the focus, the tab,
-    /// the drafts and the move mode are not touched; the selection stays on
+    /// harness, and waits for the answer. The selection, the focus, the tab
+    /// and the drafts are not touched; the selection stays on
     /// its `task_id`. The harness is taken in only with the list, and a failed
     /// read of it keeps the last value known. The loop uses
     /// [`Self::start_refresh`], which does not wait.
