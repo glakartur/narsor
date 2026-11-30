@@ -46,8 +46,8 @@ function Row({ task, places, selected, stale, now, canMoveUp, canMoveDown, onSel
       </div>
       ${queued && html`
         <span class="move" onClick=${(event) => event.stopPropagation()}>
-          <button class="icon small" title="Wyżej w kolejce" aria-label="Wyżej w kolejce" disabled=${!canMoveUp} onClick=${() => onMove(task, -1)}>▲</button>
-          <button class="icon small" title="Niżej w kolejce" aria-label="Niżej w kolejce" disabled=${!canMoveDown} onClick=${() => onMove(task, 1)}>▼</button>
+          <button class="icon small" title="Wyżej w kolejce (+)" aria-label="Wyżej w kolejce" disabled=${!canMoveUp} onClick=${() => onMove(task, -1)}>▲</button>
+          <button class="icon small" title="Niżej w kolejce (-)" aria-label="Niżej w kolejce" disabled=${!canMoveDown} onClick=${() => onMove(task, 1)}>▼</button>
         </span>`}
     </li>`;
 }
@@ -81,7 +81,7 @@ export function TaskList({ store, state, rows, now, filterRef, onOpen, onMove, o
         <h2>Zadania${state.loading && state.tasks?.length ? html` <span class="spinner" aria-hidden="true">⠋</span>` : ''}</h2>
         <span class="buttons">
           <button class="small" title="Następne czekające (Spacja)" onClick=${() => store.selectNextWaiting()}>następne ?</button>
-          <button class="small primary" title="Nowe zadanie (n)" onClick=${onNew}>+ Nowe</button>
+          <button class="small primary" title="Nowe zadanie (Shift+N)" onClick=${onNew}>+ Nowe</button>
         </span>
       </div>
       <div class="list-tools">

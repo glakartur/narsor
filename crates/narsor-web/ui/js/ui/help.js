@@ -1,25 +1,19 @@
 import { html, useEffect, useRef } from '../lib.js';
 
 const KEYS = [
-  ['j / ↓', 'następne zadanie'],
-  ['k / ↑', 'poprzednie zadanie'],
-  ['g / G', 'pierwsze / ostatnie'],
+  ['↓ / ↑', 'następne / poprzednie zadanie'],
   ['Spacja', 'następne czekające na Ciebie'],
   ['/', 'filtr'],
   ['z', 'ukryj zakończone'],
-  ['Enter / Esc', 'otwórz / zamknij szczegóły (wąski ekran)'],
-  ['n', 'nowe zadanie'],
+  ['Enter', 'otwórz szczegóły (wąski ekran)'],
+  ['Shift+N', 'nowe zadanie'],
   ['.', 'akcje zadania'],
   ['[ / ]', 'poprzednia / następna zakładka'],
   ['Home / End', 'początek / koniec rozmowy (Rozmowa, Przebieg)'],
-  ['K / J', 'wyżej / niżej w kolejce'],
-  ['H', 'historia'],
-  ['R', 'repozytoria'],
-  ['h', 'domyślny harness'],
-  ['L', 'limit zadań'],
-  ['Q', 'kolejki automatyzacji (Esc: wstecz)'],
+  ['+ / -', 'wyżej / niżej w kolejce'],
   ['u', 'odśwież teraz'],
   ['?', 'ta pomoc'],
+  ['Esc', 'zamknij okno albo menu widoków'],
 ];
 
 export function Help({ onClose }) {
@@ -33,6 +27,7 @@ export function Help({ onClose }) {
         <dl class="keys">
           ${KEYS.map(([key, text]) => html`<dt><kbd>${key}</kbd></dt><dd>${text}</dd>`)}
         </dl>
+        <p class="muted small-text">Widoki (Taski, Historia, Automatyzacje, Repozytoria), harness i limit: menu pod nazwą widoku w nagłówku.</p>
         <button class="primary" onClick=${onClose}>Zamknij</button>
       </div>
     </div>`;
