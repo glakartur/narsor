@@ -14,11 +14,10 @@ execution: code
   control plane while runners report, at any number of active runners. When
   the control plane is slow, runners do not add to its load. Both sides
   follow one written runner report contract.
-- **Product authority:** The repository owner. The task named only this file
-  path, so the scope in this document is an assumption (see Q1). It is open
-  for the owner's correction on the pull request.
-- **Open blockers:** None for planning. Q1–Q3 are open on the pull request.
-  Planning goes on with the assumptions written next to them.
+- **Product authority:** The repository owner. The owner set the scope, the
+  heartbeat history rule and the new runner API answer on the pull request
+  (Q1–Q3 in Key Decisions).
+- **Open blockers:** None. No question is open.
 
 ## Product Contract
 
@@ -110,15 +109,16 @@ control plane stalls, the scheduler, the controller and the TUI all stop.
   task. The only exception is the scheduling decision at a limit-driven safe
   point (`runner_poll.rs:33-43`), which stays.
 - R7. A heartbeat that changes nothing except its observation time adds no
-  task-history event and does not wake the task's waiters. The control plane
-  still sees that the runner is alive, and lost-runner detection works as
-  before.
+  task-history event, causes no task-record write and does not wake the
+  task's waiters. The control plane still sees that the runner is alive, and
+  lost-runner detection works as before.
 
 **Answers under trouble**
 
 - R8. When the control plane cannot serve a runner request because its store
-  fails or it is overloaded, it answers "unavailable, try later", not "not
-  authorized". A store stall never makes runners renew their credentials.
+  fails or it is overloaded, it answers "unavailable, try later": `503` with
+  a retry delay, not `401`. A store stall never makes runners renew their
+  credentials.
 - R9. A snapshot larger than the stated limit is refused with a clear
   reason, and the runner logs that reason. In normal use a runner keeps its
   snapshots under the limit, also on a long task.
@@ -179,7 +179,8 @@ control plane stalls, the scheduler, the controller and the TUI all stop.
   awaited inside the runner loop for up to 10 s
   (`crates/narsor-runner/src/runner/mod.rs:1785-1790`), and
   `finish_at_safe_point` retries without a deadline (`mod.rs:2168-2199`).
-  These stall the runner, not the control plane. See Q1.
+  These stall the runner, not the control plane. The owner deferred them
+  (Q1).
 - The cost on the runner of building a snapshot from the whole event log
   (`snapshot.rs:95`), unless R9 needs it.
 
@@ -194,8 +195,10 @@ control plane stalls, the scheduler, the controller and the TUI all stop.
 
 ### Key Decisions
 
-Each decision is also an `[A<n>]` thread on the pull request. Reopen the
-thread to change it.
+`A<n>` entries are decisions taken without the owner. Each is also an
+`[A<n>]` thread on the pull request; reopen the thread to change it. `Q<n>`
+entries are questions that the owner answered in a `[Q<n>]` thread on the
+pull request.
 
 - A1. **Changes to the runner protocol are additive only (R2).** Not taken:
   a versioned `/runner/v2` protocol, because it needs every runner and server
@@ -221,6 +224,20 @@ thread to change it.
 - A6. **The contract document lives under `docs/dev/` (R1)**, next to
   `components.md` and `workflow-schema.md`. Not taken: a solution note under
   `docs/solutions/`, because a contract is a reference, not a lesson.
+- Q1. **Scope: control-plane stalls caused by runner traffic, plus the
+  contract (R1–R12).** Runner-side stalls caused by a slow control plane are
+  deferred, as Scope Boundaries states. (session-settled: user-approved — chosen over
+  also fixing the runner-side stalls here, and over a contract-only change:
+  one piece of work keeps one goal.)
+- Q2. **A heartbeat that changes nothing leaves no task-history entry and no
+  record write (R7).** `narsor-cli` prints `RunnerReported` entries
+  (`src/cli/task_text.rs:1221`), so users see fewer history lines.
+  (session-settled: user-approved — chosen over one entry per heartbeat as
+  today, and over at most one entry per minute: liveness already comes from
+  the session's last contact.)
+- Q3. **The runner API gets a `503` answer with a retry delay (R8, R11).**
+  (session-settled: user-approved — chosen over a plain `500` with no retry
+  hint: the change is additive, and older runners back off on it, AE4.)
 
 ---
 
@@ -239,27 +256,15 @@ thread to change it.
 
 ### Outstanding Questions
 
-Open on the pull request. Planning goes on with the assumption given.
+**Resolve Before Planning**
 
-- Q1. **Scope.** The task gave only a file path. Assumption: this work fixes
-  stalls of the control plane caused by runner traffic and writes the
-  contract. Runner-side stalls caused by a slow control plane are deferred.
-  Options: (a) as assumed, recommended; (b) also fix the runner-side stalls
-  in this work; (c) only write the contract, with no change in behavior.
-- Q2. **Heartbeats leave the task history (R7).** `narsor-cli` prints
-  `RunnerReported` entries (`src/cli/task_text.rs:1221`), so users see fewer
-  history lines. Assumption: yes. Options: (a) no history entry for a
-  heartbeat, recommended; (b) one entry per heartbeat as today, which keeps
-  the write cost; (c) one entry per minute at most.
-- Q3. **A new "unavailable, try later" answer in the runner API (R8, R11).**
-  Assumption: yes, as `503` with a retry delay. Options: (a) add it,
-  recommended, because it is additive and old runners back off on it;
-  (b) keep the current answers and only stop turning store errors into
-  `401`, using a plain `500`.
+- None.
 
-### Deferred to Planning
+**Deferred to Planning**
 
 - Which handlers move off the async workers, and how (R4).
 - The exact time limits and the snapshot size limit (R5, R9, A2).
+- The retry delay that the `503` answer asks for, and how it is sent (R8,
+  R11).
 - How the control plane records liveness without a record write (R7).
 - The jitter formula (R10).
