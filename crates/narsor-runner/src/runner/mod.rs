@@ -87,6 +87,7 @@
 //! harnesses report ([`usage`], R8) are sent once, the latest of each
 //! harness only, one at a time, and dropped when that fails.
 
+mod backoff;
 pub mod cli;
 mod commands;
 mod conductor;
@@ -1002,11 +1003,12 @@ impl Link {
             self.renewal_wanted = true;
         }
         self.failures = self.failures.saturating_add(1);
-        let factor = 2u32.saturating_pow(self.failures.saturating_sub(1).min(16));
-        let delay = timing
-            .retry_min
-            .saturating_mul(factor)
-            .min(timing.retry_max);
+        let delay = backoff::retry_wait(
+            timing,
+            self.failures,
+            backoff::retry_after(error),
+            &mut backoff::random_unit,
+        );
         self.next_attempt = Instant::now() + delay;
         tracing::debug!(%error, ?delay, "control plane unreachable or refusing; retrying later");
     }

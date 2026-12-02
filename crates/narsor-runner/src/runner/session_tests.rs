@@ -759,11 +759,12 @@ fn a_refused_credential_is_renewed_and_failures_back_off() {
             link.next_attempt - before
         })
         .collect();
-    // Doubled from the shortest, then capped at the longest.
-    for (delay, expected) in delays.iter().zip([200, 250, 250]) {
-        let expected = Duration::from_millis(expected);
+    // Doubled from the shortest, then capped at the longest, and spread
+    // over the upper half of each step.
+    for (delay, step) in delays.iter().zip([200, 250, 250]) {
+        let step = Duration::from_millis(step);
         assert!(
-            *delay >= expected && *delay < expected + Duration::from_millis(50),
+            *delay >= step / 2 && *delay < step + Duration::from_millis(50),
             "{delays:?}"
         );
     }
@@ -781,6 +782,207 @@ fn a_refused_credential_is_renewed_and_failures_back_off() {
         link.renew_due(Duration::from_secs(5 * 60)),
         "renewed ahead of its expiry"
     );
+}
+
+/// A `503` as the control plane sends it when the task store fails: the
+/// code, and `Retry-After` when `retry_after` is set.
+fn store_unavailable(retry_after: Option<u64>) -> ClientError {
+    ClientError::Degraded {
+        code: "store_unavailable".to_string(),
+        message: "the task store cannot be read".to_string(),
+        retry_after: retry_after.map(Duration::from_secs),
+    }
+}
+
+/// Runs `wait` a thousand times and returns the shortest and longest.
+fn spread_of(mut wait: impl FnMut() -> Duration) -> (Duration, Duration) {
+    let waits: Vec<Duration> = (0..1000).map(|_| wait()).collect();
+    let shortest = *waits.iter().min().unwrap();
+    let longest = *waits.iter().max().unwrap();
+    (shortest, longest)
+}
+
+/// Without a `Retry-After` the wait lies between half the base and the base
+/// of its step, so runners that failed together do not return together.
+#[test]
+fn a_failed_request_waits_a_spread_part_of_its_backoff_step() {
+    let timing = RunnerTiming {
+        retry_min: Duration::from_millis(100),
+        retry_max: Duration::from_secs(1),
+        ..RunnerTiming::default()
+    };
+    let steps = [
+        (1, 100),
+        (2, 200),
+        (3, 400),
+        (4, 800),
+        (5, 1000),
+        (40, 1000),
+    ];
+    for (failures, base) in steps {
+        let base = Duration::from_millis(base);
+        let (shortest, longest) =
+            spread_of(|| backoff::retry_wait(&timing, failures, None, &mut backoff::random_unit));
+        assert!(shortest >= base / 2, "attempt {failures}: {shortest:?}");
+        assert!(longest <= base, "attempt {failures}: {longest:?}");
+        assert_ne!(shortest, longest, "attempt {failures} does not spread");
+    }
+}
+
+/// A `Retry-After` is a lower limit, and the wait still spreads above it, so
+/// runners that got the same answer do not return at the same moment. The
+/// credential is not asked to be renewed for it.
+#[test]
+fn a_retry_after_is_the_least_a_runner_waits_and_it_asks_for_no_renewal() {
+    let root = TempRoot::new();
+    let mut config = offline_config(&root, &root.dir("storage"), "pod-1");
+    config.timing.retry_min = Duration::from_millis(500);
+    config.timing.retry_max = Duration::from_secs(30);
+    fs::write(&config.credential_file, "token\n").unwrap();
+    let mut link = Link::new(&config);
+    assert!(link.client().is_some());
+
+    let asked = Some(Duration::from_secs(5));
+    let (shortest, longest) =
+        spread_of(|| backoff::retry_wait(&config.timing, 1, asked, &mut backoff::random_unit));
+    assert!(shortest >= Duration::from_secs(5), "{shortest:?}");
+    assert!(longest <= Duration::from_millis(7500), "{longest:?}");
+    assert_ne!(shortest, longest, "the wait does not spread");
+
+    let before = Instant::now();
+    link.failed(&store_unavailable(Some(5)), &config.timing);
+    let wait = link.next_attempt - before;
+    assert!(
+        wait >= Duration::from_secs(5) && wait < Duration::from_millis(7550),
+        "{wait:?}"
+    );
+    assert!(link.client.is_some(), "the credential stays");
+    assert!(!link.renewal_wanted, "no renewal is asked for");
+
+    // A later failure goes on with the series: once its base is above the
+    // asked delay, the base leads.
+    let (shortest, _) =
+        spread_of(|| backoff::retry_wait(&config.timing, 8, asked, &mut backoff::random_unit));
+    assert!(shortest >= Duration::from_secs(15), "{shortest:?}");
+}
+
+/// A runner of the previous release decodes the `503` of a store failure
+/// with the same code as any other: as a failed request. It backs off, keeps
+/// its credential and asks for no renewal; the header only lengthens the
+/// wait.
+#[tokio::test]
+async fn a_503_with_a_retry_after_is_a_failed_request_for_the_runner_client() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let root = TempRoot::new();
+    let mut config = offline_config(&root, &root.dir("storage"), "pod-1");
+    config.timing.retry_min = Duration::from_millis(500);
+    config.timing.retry_max = Duration::from_secs(30);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut with_header = true;
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buffer = vec![0u8; 65536];
+            let _ = socket.read(&mut buffer).await;
+            let body = r#"{"code":"store_unavailable","message":"the task store cannot be read"}"#;
+            let header = if with_header {
+                "retry-after: 5\r\n"
+            } else {
+                ""
+            };
+            with_header = false;
+            let reply = format!(
+                "HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\n{header}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(reply.as_bytes()).await;
+        }
+    });
+    config.control_plane = format!("http://{address}");
+    fs::write(&config.credential_file, "token\n").unwrap();
+    let mut link = Link::new(&config);
+    let client = link.client().unwrap();
+
+    // With the header: at least what it asks for.
+    let error = client.launch_spec().await.unwrap_err();
+    assert!(
+        matches!(&error, ClientError::Degraded { code, .. } if code == "store_unavailable"),
+        "{error:?}"
+    );
+    let before = Instant::now();
+    link.failed(&error, &config.timing);
+    assert!(link.next_attempt - before >= Duration::from_secs(5));
+    assert!(link.client.is_some() && !link.renewal_wanted);
+
+    // Without it, as an older server answers: the normal spread backoff.
+    link.failures = 0;
+    let error = client.launch_spec().await.unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            ClientError::Degraded {
+                retry_after: None,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    let before = Instant::now();
+    link.failed(&error, &config.timing);
+    let wait = link.next_attempt - before;
+    assert!(
+        wait >= Duration::from_millis(250) && wait < Duration::from_millis(550),
+        "{wait:?}"
+    );
+    assert!(link.client.is_some() && !link.renewal_wanted);
+}
+
+/// The material backoff waits at least what a `503` asks for, as the link
+/// does.
+#[tokio::test]
+async fn a_material_that_gets_a_retry_after_is_retried_no_sooner() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let root = TempRoot::new();
+    let storage = root.dir("storage");
+    let mut fixture = resumed(&root, &storage, None);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buffer = vec![0u8; 65536];
+            let _ = socket.read(&mut buffer).await;
+            let body = r#"{"code":"store_unavailable","message":"the task store cannot be read"}"#;
+            let reply = format!(
+                "HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\nretry-after: 5\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(reply.as_bytes()).await;
+        }
+    });
+    fixture.session.link.base_url = format!("http://{address}");
+    fs::write(&fixture.session.link.credential_file, "token").unwrap();
+
+    let before = tokio::time::Instant::now();
+    fixture
+        .session
+        .receive_materials(vec![crate::materials::MaterialAnnouncement {
+            material_id: "mat-1".to_string(),
+            manifest_digest: "digest".to_string(),
+            file_count: 1,
+            total_bytes: 1,
+        }])
+        .await;
+
+    let retry_at = fixture.session.material_retry_at.expect("backed off");
+    assert!(retry_at - before >= Duration::from_secs(5));
+    assert!(fixture.session.materials_deferred());
 }
 
 // ---------------------------------------------------------------------------

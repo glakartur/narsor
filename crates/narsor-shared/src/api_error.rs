@@ -1,5 +1,7 @@
 //! Shared error values and HTTP response decoding for API clients.
 
+use std::time::Duration;
+
 use narsor_protocol::api::RequestErrorResponse;
 use serde::de::DeserializeOwned;
 
@@ -11,9 +13,22 @@ pub enum ClientError {
     Credential(String),
     NotFound,
     Conflict,
-    Refused { code: String, message: String },
-    Degraded { code: String, message: String },
-    Request { code: String, message: String },
+    Refused {
+        code: String,
+        message: String,
+    },
+    /// The server could not answer right now (`503`). `retry_after` is the
+    /// delay its `Retry-After` header asks for; `None` when the header is
+    /// missing or is not a whole number of seconds.
+    Degraded {
+        code: String,
+        message: String,
+        retry_after: Option<Duration>,
+    },
+    Request {
+        code: String,
+        message: String,
+    },
     Server(String),
 }
 
@@ -30,7 +45,7 @@ impl std::fmt::Display for ClientError {
             Self::NotFound => write!(f, "API: not found"),
             Self::Conflict => write!(f, "API: conflict (409)"),
             Self::Refused { code, message } => write!(f, "API refused the request ({code}): {message}"),
-            Self::Degraded { code, message } => write!(f, "API could not answer ({code}): {message}"),
+            Self::Degraded { code, message, .. } => write!(f, "API could not answer ({code}): {message}"),
             Self::Request { code, message } => write!(f, "API request rejected ({code}): {message}"),
             Self::Server(detail) => write!(f, "API error: {detail}"),
         }
@@ -38,6 +53,20 @@ impl std::fmt::Display for ClientError {
 }
 
 impl std::error::Error for ClientError {}
+
+/// The delay of a `Retry-After` header in whole seconds. A missing header,
+/// an HTTP date or any other value gives `None`: the caller then backs off
+/// as it does for an older server that sends no header.
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let seconds = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    Some(Duration::from_secs(seconds))
+}
 
 pub async fn handle_json_response<T: DeserializeOwned>(
     response: reqwest::Response,
@@ -59,13 +88,17 @@ pub async fn handle_json_response<T: DeserializeOwned>(
             }),
             Err(_) => Err(ClientError::Conflict),
         },
-        StatusCode::SERVICE_UNAVAILABLE => match response.json::<RequestErrorResponse>().await {
-            Ok(error) => Err(ClientError::Degraded {
-                code: error.code,
-                message: error.message,
-            }),
-            Err(_) => Err(ClientError::Server("unexpected status 503".into())),
-        },
+        StatusCode::SERVICE_UNAVAILABLE => {
+            let retry_after = retry_after(response.headers());
+            match response.json::<RequestErrorResponse>().await {
+                Ok(error) => Err(ClientError::Degraded {
+                    code: error.code,
+                    message: error.message,
+                    retry_after,
+                }),
+                Err(_) => Err(ClientError::Server("unexpected status 503".into())),
+            }
+        }
         StatusCode::BAD_REQUEST => {
             let error = response
                 .json::<RequestErrorResponse>()
@@ -79,5 +112,50 @@ pub async fn handle_json_response<T: DeserializeOwned>(
             })
         }
         status => Err(ClientError::Server(format!("unexpected status {status}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `503` answer as the control plane sends it, with the optional
+    /// `Retry-After` header.
+    fn unavailable(retry_after: Option<&str>, body: &str) -> reqwest::Response {
+        let mut builder = http::Response::builder().status(503);
+        if let Some(value) = retry_after {
+            builder = builder.header("Retry-After", value);
+        }
+        reqwest::Response::from(builder.body(body.to_string()).unwrap())
+    }
+
+    const STORE_UNAVAILABLE: &str =
+        r#"{"code":"store_unavailable","message":"the task store cannot be read"}"#;
+
+    #[tokio::test]
+    async fn a_503_carries_the_delay_of_its_retry_after_header() {
+        let cases = [
+            (Some("5"), Some(Duration::from_secs(5))),
+            (Some(" 12 "), Some(Duration::from_secs(12))),
+            // An older server sends no header; a date or junk is not read.
+            (None, None),
+            (Some("Wed, 21 Oct 2026 07:28:00 GMT"), None),
+            (Some("soon"), None),
+            (Some("-3"), None),
+        ];
+        for (header, expected) in cases {
+            let result =
+                handle_json_response::<serde_json::Value>(unavailable(header, STORE_UNAVAILABLE))
+                    .await;
+            match result {
+                Err(ClientError::Degraded {
+                    code, retry_after, ..
+                }) => {
+                    assert_eq!(code, "store_unavailable");
+                    assert_eq!(retry_after, expected, "header {header:?}");
+                }
+                other => panic!("expected Degraded for {header:?}, got {other:?}"),
+            }
+        }
     }
 }

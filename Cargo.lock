@@ -2105,6 +2105,7 @@ dependencies = [
  "narsor-controller-client",
  "narsor-exec",
  "narsor-protocol",
+ "rand 0.10.4",
  "serde",
  "serde_json",
  "sha2 0.11.2",
@@ -2146,6 +2147,7 @@ name = "narsor-shared"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "http",
  "ipnet",
  "libc",
  "narsor-protocol",
@@ -2154,6 +2156,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

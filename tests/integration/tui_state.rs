@@ -3497,6 +3497,7 @@ mod task_app_detail {
                 DetailRead::Timeline(Err(ClientError::Degraded {
                     code: "runner_timeout".into(),
                     message: "the runner did not answer".into(),
+                    retry_after: None,
                 })),
             );
             let view = app.detail().view("a").unwrap();
@@ -3888,6 +3889,7 @@ mod task_app_detail {
                     result: Err(ClientError::Degraded {
                         code: "runner_timeout".into(),
                         message: "the runner did not answer".into(),
+                        retry_after: None,
                     }),
                 },
             );
@@ -4954,6 +4956,7 @@ mod task_app_detail {
                     result: Err(ClientError::Degraded {
                         code: "runner_timeout".into(),
                         message: "the runner did not answer in time".into(),
+                        retry_after: None,
                     }),
                 },
             );
@@ -10439,6 +10442,7 @@ mod task_app_conductor {
                 Err(ClientError::Degraded {
                     code: "runner_timeout".to_string(),
                     message: "runner nie odpowiedział na czas".to_string(),
+                    retry_after: None,
                 }),
             );
             let text = screen(&mut app, 120, 30);
@@ -10471,6 +10475,7 @@ mod task_app_conductor {
                 Err(ClientError::Degraded {
                     code: "runner_timeout".to_string(),
                     message: "runner nie odpowiedział".to_string(),
+                    retry_after: None,
                 }),
             );
             let text = screen(&mut app, 120, 30);
@@ -12834,6 +12839,7 @@ mod task_app_create {
                         Some(Err(reason)) => Err(ClientError::Degraded {
                             code: "branches_unavailable".to_string(),
                             message: reason,
+                            retry_after: None,
                         }),
                         None => Err(ClientError::NotFound),
                     }
@@ -14597,6 +14603,7 @@ mod task_app_state {
             Err(ClientError::Degraded {
                 code: "runner_timeout".to_string(),
                 message: "runner nie odpowiada".to_string(),
+                retry_after: None,
             }),
         );
         let state = app.detail().view("a").unwrap().state();

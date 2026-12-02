@@ -651,6 +651,7 @@ pub fn runner_not_answering() -> ClientError {
     ClientError::Degraded {
         code: "runner_timeout".to_string(),
         message: "runner nie odpowiada — spróbuję ponownie przy następnej zmianie".to_string(),
+        retry_after: None,
     }
 }
 
