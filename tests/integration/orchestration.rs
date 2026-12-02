@@ -1507,6 +1507,15 @@ fn reading_the_event_log_while_the_task_is_archived_never_fails() {
     fx.command("task-1", OwnerCommand::Archive, "archive-0");
     let done = std::sync::atomic::AtomicBool::new(false);
 
+    /// Sets the flag when the writer ends, also by a panic, so the reader
+    /// stops and the scope shows the panic instead of hanging.
+    struct StopReader<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for StopReader<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     std::thread::scope(|scope| {
         let reader = fx.reopen();
         let done = &done;
@@ -1524,6 +1533,7 @@ fn reading_the_event_log_while_the_task_is_archived_never_fails() {
         let writer = fx.reopen();
         let lease = &lease;
         scope.spawn(move || {
+            let _stop_reader = StopReader(done);
             let record = writer.task(&task("task-1")).unwrap();
             writer
                 .report(report(
@@ -1542,7 +1552,6 @@ fn reading_the_event_log_while_the_task_is_archived_never_fails() {
                     )
                     .expect("repeat archive");
             }
-            done.store(true, std::sync::atomic::Ordering::SeqCst);
         });
         reading.join().unwrap();
     });
