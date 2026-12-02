@@ -27,6 +27,7 @@ install it.
 - [Building and testing](dev/building-and-testing.md) — also known limitations.
 - [Architecture decisions](dev/architecture.md)
 - [Components](dev/components.md) — the crates, the binaries and their dependencies.
+- [Runner report contract](dev/runner-report-contract.md) — what a runner sends to the control plane, and what it gets back.
 - [Domain model](dev/domain-model.md)
 - [Workflow schema](dev/workflow-schema.md)
 - [CONTRIBUTING.md](../CONTRIBUTING.md)
