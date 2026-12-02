@@ -6,6 +6,57 @@ listed here need no special order. The update notes of the remote backends
 (automatic resume, the read-only runner) are in
 [Remote execution backends](remote-backends.md).
 
+## Update to the runner report contract
+
+This update keeps runner traffic from stalling the control plane. It also
+writes down the rules of the runner requests in the
+[runner report contract](../dev/runner-report-contract.md). The change is
+additive: no request or answer of `/runner/v1` loses a field, and no stored
+data changes.
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| Runner requests on the server | Some ran on the async workers and could hold them while a task lock was busy. | All run on the blocking pool. A step has a limit of 5 s. At most 128 run at once, and 4 for one task. |
+| A runner request that the server cannot serve | A store failure gave `401`. The runner then asked for a renewal. | `503` with `Retry-After` (5 s) and the code `store_unavailable`, `overloaded` or `slow_store`. A `401` is only for a credential that is refused or expired. |
+| Heartbeat of an idle runner | Every 30 s: a task record write and a `RunnerReported` line in the task history. | Absorbed: no history line, no record write, no wake-up. The last contact of the runner is still recorded. |
+| Largest snapshot | 2 MiB (the default limit of the web framework). | 8 MiB. A larger one gets `413`. The server and the runner log the reason. |
+| Retries of a runner | Exponential, with no jitter. | Equal jitter. A `Retry-After` is a lower limit. |
+| Runner line in the CLI, the TUI and the web UI | "Observed N ago", from the last snapshot. | "Last contact N ago". |
+| Task history of an idle task | A `RunnerReported` line every 30 s. | A line only when a snapshot changes something. |
+
+### Update order
+
+Update the server first, then the runners, then the clients.
+
+- A runner of the earlier release gets the new `503` from the new server. It
+  reads it as a failed request and backs off. It ignores `Retry-After`. Its
+  task goes on.
+- A runner of this release talks to a server of the earlier release. It gets
+  no `Retry-After` and uses the jittered wait. It reads the `413` of the
+  earlier limit of 2 MiB as `snapshot_too_large` and logs it.
+- The server absorbs the heartbeats of runners of any release. The history of
+  an idle task shows fewer `RunnerReported` lines at once, after the server
+  update.
+- A CLI, a TUI or a web UI of the earlier release still shows the age of the
+  last snapshot. On an idle live task this age grows, although the runner is
+  live. Update the clients soon after the server.
+
+### Rollback
+
+A server of the earlier release refuses a snapshot over 2 MiB again. A task
+whose snapshot grew past 2 MiB freezes at the rollback. The control plane
+applies no snapshot of it, and it keeps its slot. It stays frozen until the
+server is updated again. The section "A task whose snapshot goes over the
+limit" of the
+[runner report contract](../dev/runner-report-contract.md#a-task-whose-snapshot-goes-over-the-limit)
+states what an operator can do meanwhile.
+
+The earlier server also answers a store failure with `401` again, writes
+the record for every heartbeat again, and has no admission limit. The task
+history of an idle task gets a `RunnerReported` line every 30 s again.
+
 ## Update to the usage-limit wait
 
 This update lets a task wait for an exhausted harness usage limit and go on

@@ -131,9 +131,24 @@ pub struct ProtocolConfig {
     /// connect before it answers "starting" and leaves the retry to the
     /// client (D63).
     pub reader_connect_wait: std::time::Duration,
+    /// How long a runner waits before it retries after the control plane
+    /// answered `503` (sent as `Retry-After`, in whole seconds).
+    pub store_retry_after: std::time::Duration,
     /// How long the observer worker's claim waits for a due run before it
     /// answers "nothing" (U6). Below the worker's request timeout.
     pub observer_claim_wait: std::time::Duration,
+    /// How long a runner request waits for each of its store steps (and the
+    /// long-poll for each of its checks) before it answers `503`
+    /// `slow_store`. Half of the runner's own request timeout. The work is
+    /// not cancelled: it ends later and keeps its admission permit until
+    /// then.
+    pub runner_request_limit: std::time::Duration,
+    /// Most runner requests in flight in the whole process. A request over
+    /// the limit gets `503` `overloaded` at once.
+    pub runner_max_in_flight: usize,
+    /// Most runner requests in flight for one task. Keeps one stuck task
+    /// from using the limit of the process.
+    pub runner_max_in_flight_per_task: usize,
 }
 
 impl Default for ProtocolConfig {
@@ -152,7 +167,11 @@ impl Default for ProtocolConfig {
             resume: ResumePolicy::default(),
             slot_release: true,
             reader_connect_wait: std::time::Duration::from_secs(2),
+            store_retry_after: std::time::Duration::from_secs(5),
             observer_claim_wait: std::time::Duration::from_secs(25),
+            runner_request_limit: std::time::Duration::from_secs(5),
+            runner_max_in_flight: 128,
+            runner_max_in_flight_per_task: 4,
         }
     }
 }
@@ -189,6 +208,8 @@ pub struct ProtocolService {
     max_concurrent_tasks: Mutex<Option<u32>>,
     /// The desired state delivered to each controller, in memory only.
     deliveries: runner_channel::Deliveries,
+    /// The runner requests in flight, for the admission limits.
+    runner_admission: runner_channel::RunnerAdmission,
 }
 
 impl std::fmt::Debug for ProtocolService {
@@ -239,7 +260,6 @@ impl ProtocolService {
             runner_auth: Arc::new(credentials.clone()),
             control,
             credentials,
-            config,
             changes,
             launch,
             pages: Mutex::new(PageRelay::default()),
@@ -250,6 +270,11 @@ impl ProtocolService {
             harness_usages: Mutex::default(),
             max_concurrent_tasks: Mutex::new(Some(DEFAULT_MAX_CONCURRENT_TASKS)),
             deliveries: runner_channel::Deliveries::default(),
+            runner_admission: runner_channel::RunnerAdmission::new(
+                config.runner_max_in_flight,
+                config.runner_max_in_flight_per_task,
+            ),
+            config,
         }
     }
 
@@ -303,6 +328,23 @@ impl ProtocolService {
     pub fn notify(&self, task_id: &TaskId) {
         // No receiver is not an error: nobody is listening right now.
         let _ = self.changes.send(task_id.clone());
+    }
+
+    /// Runs store work of an owner or controller request on the blocking
+    /// pool, so that a wait for a task's lock holds a blocking thread and
+    /// never an async worker. Unlike a runner step, it has no admission and
+    /// no time limit: an owner read of a locked task may wait.
+    pub async fn run_blocking<T>(
+        self: &Arc<Self>,
+        work: impl FnOnce(&ProtocolService) -> ProtocolResult<T> + Send + 'static,
+    ) -> ProtocolResult<T>
+    where
+        T: Send + 'static,
+    {
+        let service = Arc::clone(self);
+        tokio::task::spawn_blocking(move || work(&service))
+            .await
+            .map_err(ProtocolError::from)?
     }
 }
 

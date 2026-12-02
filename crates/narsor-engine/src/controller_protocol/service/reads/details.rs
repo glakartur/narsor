@@ -6,6 +6,8 @@
 //! The same shape as the execution events (see [`super::events`]); only
 //! the payload differs.
 
+use std::sync::Arc;
+
 use narsor_protocol::display::without_unsafe_chars;
 
 use super::events::not_running;
@@ -28,12 +30,11 @@ impl ProtocolService {
     /// the answer is `reader_starting`, and the client asks again. Every
     /// other state is an ordinary answer saying why nothing can be read.
     pub async fn execution_details(
-        &self,
+        self: &Arc<Self>,
         owner: &OwnerRef,
         task_id: &str,
     ) -> ProtocolResult<ExecutionDetailsResponse> {
-        let record = self.owned_task(owner, task_id)?;
-        self.note_details_read(&record);
+        let record = self.owned_task_for_read(owner, task_id, || Ok(())).await?;
         let has_execution = record
             .runner
             .as_ref()
@@ -44,7 +45,7 @@ impl ProtocolService {
                 "the task has no execution yet",
             ));
         }
-        match self.live_read_blocker(&record, self.control.now())? {
+        match self.live_read_blocker_now(&record).await? {
             None => self.relayed_details(&record.task_id).await,
             Some(ReadBlocker::Unavailable(ConversationUnavailableReason::Archived)) => {
                 Ok(unavailable(

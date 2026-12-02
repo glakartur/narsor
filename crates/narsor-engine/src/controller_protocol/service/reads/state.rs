@@ -3,6 +3,8 @@
 //! through the relay: the task's own while it runs, a read-only runner's
 //! while it is stopped (D63).
 
+use std::sync::Arc;
+
 use narsor_protocol::display::{without_unsafe_chars_json, without_unsafe_chars_multiline};
 
 use super::events::not_running;
@@ -25,12 +27,11 @@ impl ProtocolService {
     /// ordinary answer saying why for every other state. Reading it counts
     /// as a details read for the slot of a stopped task.
     pub async fn execution_state(
-        &self,
+        self: &Arc<Self>,
         owner: &OwnerRef,
         task_id: &str,
     ) -> ProtocolResult<ExecutionStateResponse> {
-        let record = self.owned_task(owner, task_id)?;
-        self.note_details_read(&record);
+        let record = self.owned_task_for_read(owner, task_id, || Ok(())).await?;
         let has_execution = record
             .runner
             .as_ref()
@@ -41,7 +42,7 @@ impl ProtocolService {
                 "the task has no execution yet",
             ));
         }
-        match self.live_read_blocker(&record, self.control.now())? {
+        match self.live_read_blocker_now(&record).await? {
             None => self.relayed_state(&record.task_id).await,
             Some(ReadBlocker::Unavailable(ConversationUnavailableReason::Archived)) => {
                 Ok(unavailable(

@@ -5941,6 +5941,120 @@ fn a_redelivered_snapshot_changes_no_episode() {
     assert!(again.gate_change.is_empty());
 }
 
+/// The runner of the task sends its last snapshot again, as a later report:
+/// the next sequence, the observation time of the clock, and `change` applied.
+fn runner_heartbeat(
+    fx: &Fixture,
+    id: &str,
+    change: impl FnOnce(&mut RunnerSnapshot),
+) -> narsor_engine::orchestration::RunnerReportOutcome {
+    let record = fx.control.task(&task(id)).unwrap();
+    let mut snapshot = record.runner.clone().expect("a runner reported").snapshot;
+    snapshot.snapshot_sequence += 1;
+    snapshot.observed_at = fx.clock.now();
+    change(&mut snapshot);
+    send_snapshot(fx, id, snapshot).expect("runner snapshot")
+}
+
+fn send_snapshot(
+    fx: &Fixture,
+    id: &str,
+    snapshot: RunnerSnapshot,
+) -> Result<narsor_engine::orchestration::RunnerReportOutcome, OrchestrationError> {
+    let launch_generation = launch_generation_of(&fx.control.task(&task(id)).unwrap());
+    fx.control.record_runner_snapshot(
+        &task(id),
+        &format!("pod-g{launch_generation}"),
+        launch_generation,
+        snapshot,
+    )
+}
+
+fn reported_events(fx: &Fixture, id: &str) -> usize {
+    fx.control
+        .events_since(&task(id), 0)
+        .unwrap()
+        .iter()
+        .filter(|event| matches!(event.kind, TaskEventKind::RunnerReported { .. }))
+        .count()
+}
+
+#[test]
+fn a_changed_snapshot_is_applied_between_heartbeats_that_change_nothing() {
+    let fx = Fixture::new();
+    let lease = long_lease(&fx, "controller-a");
+    fx.running("task-1", &lease);
+    let applied = runner_reports(&fx, "task-1", ExecutionStatus::Running, None);
+
+    fx.clock.advance(Duration::seconds(25));
+    let heartbeat = runner_heartbeat(&fx, "task-1", |_| {});
+    fx.clock.advance(Duration::seconds(25));
+    let changed = runner_heartbeat(&fx, "task-1", |snapshot| {
+        snapshot.execution_status = ExecutionStatus::Failed;
+    });
+
+    assert!(!heartbeat.applied);
+    assert_eq!(heartbeat.task.revision, applied.revision);
+    assert!(changed.applied);
+    assert_eq!(changed.task.revision, applied.revision + 1);
+    assert_eq!(reported_events(&fx, "task-1"), 2);
+}
+
+#[test]
+fn a_pause_request_makes_an_equal_snapshot_the_safe_point_it_waits_for() {
+    let fx = Fixture::new();
+    let lease = long_lease(&fx, "controller-a");
+    fx.running("task-1", &lease);
+    // The runner stands at a safe point before any pause is asked for.
+    runner_reports(&fx, "task-1", ExecutionStatus::Running, None);
+    runner_heartbeat(&fx, "task-1", |snapshot| snapshot.safe_point = true);
+    let paused = fx.command("task-1", OwnerCommand::Pause, "pause-1");
+    assert_eq!(paused.runner_state, RunnerState::PauseRequested);
+    assert_eq!(paused.runner.as_ref().unwrap().safe_point_generation, None);
+    let reports = reported_events(&fx, "task-1");
+
+    fx.clock.advance(Duration::seconds(25));
+    let acknowledged = runner_heartbeat(&fx, "task-1", |_| {});
+
+    assert!(acknowledged.applied);
+    let observation = acknowledged.task.runner.as_ref().unwrap();
+    assert_eq!(observation.safe_point_generation, Some(paused.generation));
+    assert_eq!(acknowledged.task.revision, paused.revision + 1);
+    assert_eq!(reported_events(&fx, "task-1"), reports + 1);
+}
+
+#[test]
+fn an_older_snapshot_stays_refused_after_heartbeats_were_absorbed() {
+    let fx = Fixture::new();
+    let lease = long_lease(&fx, "controller-a");
+    fx.running("task-1", &lease);
+    runner_reports(&fx, "task-1", ExecutionStatus::Running, None);
+    runner_heartbeat(&fx, "task-1", |snapshot| snapshot.event_cursor = 5);
+    let stored = fx.control.task(&task("task-1")).unwrap();
+    let stored_snapshot = stored.runner.clone().unwrap().snapshot;
+    for _ in 0..3 {
+        fx.clock.advance(Duration::seconds(25));
+        assert!(!runner_heartbeat(&fx, "task-1", |_| {}).applied);
+    }
+    assert_eq!(
+        fx.control.task(&task("task-1")).unwrap().revision,
+        stored.revision
+    );
+
+    let mut lower_sequence = stored_snapshot.clone();
+    lower_sequence.snapshot_sequence -= 1;
+    let mut cursor_back = stored_snapshot;
+    cursor_back.snapshot_sequence += 10;
+    cursor_back.event_cursor = 4;
+
+    for refused in [lower_sequence, cursor_back] {
+        assert!(matches!(
+            send_snapshot(&fx, "task-1", refused),
+            Err(OrchestrationError::StaleRunnerSnapshot { .. })
+        ));
+    }
+}
+
 #[test]
 fn pause_loss_and_restarts_keep_the_watched_episode() {
     // R17: none of them ends the episode. A runner that is still starting

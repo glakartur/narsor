@@ -265,6 +265,12 @@ pub enum ExecutionEventsSource {
 /// a closed connection.
 pub const MAX_EXECUTION_STATE_BODY: usize = 4 * 1024 * 1024;
 
+/// Largest snapshot body the control plane takes from a runner: 8 MiB. A
+/// snapshot grows with the task's timeline, by about 160 bytes per event, so
+/// a normal task stays far below it. A larger body is refused with a bare
+/// `413`, and the runner logs the reason.
+pub const MAX_SNAPSHOT_BODY: usize = 8 * 1024 * 1024;
+
 pub const CONVERSATION_UNAVAILABLE: &str = "conversation_unavailable";
 
 /// The code of the `409` a conversation page is refused with while the

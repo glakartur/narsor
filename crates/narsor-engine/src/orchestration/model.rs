@@ -1237,7 +1237,8 @@ pub struct OperatorCommandOutcome {
 pub struct RunnerReportOutcome {
     /// The task as it is now.
     pub task: TaskRecord,
-    /// False when the snapshot was a duplicate and changed nothing.
+    /// False when the snapshot changed nothing: a duplicate, or a heartbeat
+    /// that only repeated the last report.
     pub applied: bool,
     /// The watched gate episodes this snapshot ended and began; empty when
     /// the task still waits in the episode it was known to wait in.

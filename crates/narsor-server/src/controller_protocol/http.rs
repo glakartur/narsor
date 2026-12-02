@@ -30,8 +30,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::body::Bytes;
+use axum::extract::rejection::{JsonRejection, MissingJsonContentType};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -54,6 +56,7 @@ use narsor_engine::materials::{
     MaterialUploadResponse, MaterialView, BUNDLE_CONTENT_TYPE,
 };
 use narsor_engine::orchestration::{OwnerRef, TaskEvent};
+use narsor_protocol::controller::MAX_SNAPSHOT_BODY;
 
 pub use super::observer_http::observer_routes;
 
@@ -71,11 +74,56 @@ where
     T: Send + 'static,
     F: FnOnce(&ProtocolService) -> Result<T, ProtocolError> + Send + 'static,
 {
-    let service = Arc::clone(service);
-    tokio::task::spawn_blocking(move || work(&service))
-        .await
-        .map_err(|error| HttpProtocolError(ProtocolError::Internal(error.to_string())))?
-        .map_err(HttpProtocolError)
+    service.run_blocking(work).await.map_err(HttpProtocolError)
+}
+
+/// Runs the store work of a runner request on the blocking pool, under
+/// admission and the time limit (see
+/// [`ProtocolService::run_runner_step`]). The permits are those of the
+/// task of the verified `identity`. The work gets the identity back, so a
+/// handler need not clone it. `kind` names the request in the warning of a
+/// request over its time limit.
+async fn runner_work<T, F>(
+    service: &Service,
+    identity: RunnerIdentity,
+    kind: &'static str,
+    work: F,
+) -> ProtocolResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&ProtocolService, &RunnerIdentity) -> Result<T, ProtocolError> + Send + 'static,
+{
+    let task_id = identity.task_id.clone();
+    ProtocolService::run_runner_step(service, Some(&task_id), kind, move |service| {
+        work(service, &identity)
+    })
+    .await
+    .map_err(HttpProtocolError)
+}
+
+/// Marks the response of a [`ProtocolError::Store`], so that the runner
+/// routes can answer it as `503`.
+#[derive(Debug, Clone, Copy)]
+struct StoreFailed;
+
+/// The layer of the runner routes: a store failure, in a handler or in the
+/// credential gate, becomes `503` with the retry delay and a fixed body. The
+/// error itself was logged where it happened. Owner and controller routes
+/// have no such layer and keep their bare `500`: the controller treats a
+/// `503` differently.
+async fn runner_store_failures(
+    State(service): State<Service>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let response = next.run(request).await;
+    if response.extensions().get::<StoreFailed>().is_none() {
+        return response;
+    }
+    HttpProtocolError(ProtocolError::store_unavailable(
+        service.config().store_retry_after,
+    ))
+    .into_response()
 }
 
 impl From<ProtocolError> for HttpProtocolError {
@@ -106,17 +154,39 @@ impl IntoResponse for HttpProtocolError {
                 }),
             )
                 .into_response(),
-            ProtocolError::Unavailable { code, message } => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(RequestErrorResponse {
-                    code: code.into(),
-                    message,
-                }),
-            )
-                .into_response(),
+            ProtocolError::Unavailable {
+                code,
+                message,
+                retry_after,
+            } => {
+                let mut response = (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(RequestErrorResponse {
+                        code: code.into(),
+                        message,
+                    }),
+                )
+                    .into_response();
+                if let Some(delay) = retry_after {
+                    // Whole seconds, rounded up: never asks for less.
+                    let seconds = delay.as_secs() + u64::from(delay.subsec_nanos() > 0);
+                    response
+                        .headers_mut()
+                        .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+                }
+                response
+            }
             ProtocolError::Internal(message) => {
                 tracing::warn!(message, "control plane: internal error serving request");
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
+            ProtocolError::Store(message) => {
+                tracing::warn!(message, "control plane: store error serving request");
+                // Owner and controller routes answer this as it stands. The
+                // runner routes find the mark and answer `503` instead.
+                let mut response = StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                response.extensions_mut().insert(StoreFailed);
+                response
             }
         }
     }
@@ -264,7 +334,10 @@ where
     S: Clone + Send + Sync + 'static,
 {
     Router::new()
-        .route("/runner/v1/snapshots", post(post_snapshot))
+        .route(
+            "/runner/v1/snapshots",
+            post(post_snapshot).layer(DefaultBodyLimit::max(MAX_SNAPSHOT_BODY)),
+        )
         .route("/runner/v1/poll", get(get_poll))
         .route("/runner/v1/launch-spec", get(get_runner_launch_spec))
         .route(
@@ -328,6 +401,10 @@ where
                     require_runner_renewal,
                 )),
         )
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&service),
+            runner_store_failures,
+        ))
         .with_state(service)
 }
 
@@ -383,34 +460,57 @@ fn require_operator(operator: Option<Extension<Operator>>) -> ProtocolResult<()>
 }
 
 /// The renewal gate: [`require_runner`], but a credential that expired
-/// within the renewal grace still passes.
+/// within the renewal grace still passes. Its store work runs under the
+/// permit of the process only: the identity is not verified yet.
 async fn require_runner_renewal(
     State(service): State<Service>,
-    mut request: Request,
+    request: Request,
     next: Next,
 ) -> Response {
-    match bearer(&request).and_then(|token| service.authenticate_runner_renewal(token)) {
-        Some(identity) => {
-            request.extensions_mut().insert(identity);
-            next.run(request).await
+    let checked = match bearer(&request) {
+        Some(token) => {
+            let token = token.to_string();
+            ProtocolService::run_runner_step(&service, None, "renewal_gate", move |service| {
+                service.authenticate_runner_renewal(&token)
+            })
+            .await
         }
-        None => StatusCode::UNAUTHORIZED.into_response(),
-    }
+        None => Ok(None),
+    };
+    runner_gate(checked, request, next).await
 }
 
 /// The runner credential gate: a bare `401` for anything but the current,
-/// unexpired credential of a current launch.
-async fn require_runner(
-    State(service): State<Service>,
+/// unexpired credential of a current launch; `503` when the store fails.
+async fn require_runner(State(service): State<Service>, request: Request, next: Next) -> Response {
+    let checked = match bearer(&request) {
+        Some(token) => {
+            let token = token.to_string();
+            ProtocolService::run_runner_step(&service, None, "credential_gate", move |service| {
+                service.authenticate_runner(&token)
+            })
+            .await
+        }
+        None => Ok(None),
+    };
+    runner_gate(checked, request, next).await
+}
+
+/// Lets the request through for an identity and refuses it with a bare
+/// `401` for none. A failed check is no refusal: it answers as the error it
+/// is, and the runner layer turns a store failure into the `503`.
+async fn runner_gate(
+    checked: Result<Option<RunnerIdentity>, ProtocolError>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    match bearer(&request).and_then(|token| service.authenticate_runner(token)) {
-        Some(identity) => {
+    match checked {
+        Ok(Some(identity)) => {
             request.extensions_mut().insert(identity);
             next.run(request).await
         }
-        None => StatusCode::UNAUTHORIZED.into_response(),
+        Ok(None) => StatusCode::UNAUTHORIZED.into_response(),
+        Err(error) => HttpProtocolError(error).into_response(),
     }
 }
 
@@ -746,7 +846,11 @@ async fn get_stream(
     let only = match query.task_id {
         Some(task_id) => {
             let task_id = TaskId::parse(task_id).map_err(|_| ProtocolError::NotFound)?;
-            if !service.owns(&owner, &task_id) {
+            let owned = {
+                let (owner, task_id) = (owner.clone(), task_id.clone());
+                blocking(&service, move |s| Ok(s.owns(&owner, &task_id))).await?
+            };
+            if !owned {
                 return Err(ProtocolError::NotFound.into());
             }
             Some(task_id)
@@ -975,18 +1079,68 @@ async fn get_runner_launch_spec(
     Extension(identity): Extension<RunnerIdentity>,
 ) -> ProtocolResult<Json<narsor_engine::domain::TaskLaunchSpec>> {
     Ok(Json(
-        blocking(&service, move |s| s.runner_launch_spec(&identity)).await?,
+        runner_work(&service, identity, "launch_spec", |s, identity| {
+            s.runner_launch_spec(identity)
+        })
+        .await?,
     ))
 }
 
+/// `POST /runner/v1/snapshots`. The body can be as large as
+/// [`MAX_SNAPSHOT_BODY`], so the handler reads and decodes it itself, in
+/// this order: the content type, the permits of the task, the body, and then
+/// the decode on the blocking pool. A decode of up to 8 MiB never holds an
+/// async worker, and a task holds at most its permits' worth of bodies.
+/// The rejections of a request that cannot be decoded are those of the
+/// [`Json`] extractor, which this route used before.
 async fn post_snapshot(
     State(service): State<Service>,
     Extension(identity): Extension<RunnerIdentity>,
-    Json(snapshot): Json<RunnerSnapshotRequest>,
-) -> ProtocolResult<Json<RunnerSnapshotResponse>> {
-    Ok(Json(
-        blocking(&service, move |s| s.runner_snapshot(&identity, snapshot)).await?,
-    ))
+    request: Request,
+) -> Response {
+    if !is_json_content_type(request.headers()) {
+        return JsonRejection::from(MissingJsonContentType::default()).into_response();
+    }
+    let task_id = identity.task_id.clone();
+    let outcome = ProtocolService::run_runner_step_with_input(
+        &service,
+        &task_id,
+        "snapshot",
+        Bytes::from_request(request, &()),
+        move |s, body| match Json::<RunnerSnapshotRequest>::from_bytes(&body) {
+            Ok(Json(snapshot)) => s.runner_snapshot(&identity, snapshot).map(Ok),
+            Err(rejection) => Ok(Err(rejection)),
+        },
+    )
+    .await;
+    match outcome {
+        Ok(Ok(Ok(response))) => Json(response).into_response(),
+        Ok(Ok(Err(rejection))) => rejection.into_response(),
+        Ok(Err(error)) => HttpProtocolError(error).into_response(),
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            tracing::warn!(
+                task = %task_id,
+                kind = "snapshot",
+                limit = MAX_SNAPSHOT_BODY,
+                "runner protocol: snapshot over the size limit, refused"
+            );
+            StatusCode::PAYLOAD_TOO_LARGE.into_response()
+        }
+        Err(rejection) => rejection.into_response(),
+    }
+}
+
+/// Whether the request says it carries JSON, as [`Json`] decides it: a
+/// `application/json` type, or a `+json` suffix.
+fn is_json_content_type(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<mime::Mime>().ok())
+        .is_some_and(|mime| {
+            mime.type_() == "application"
+                && (mime.subtype() == "json" || mime.suffix().is_some_and(|name| name == "json"))
+        })
 }
 
 async fn post_usage(
@@ -994,7 +1148,10 @@ async fn post_usage(
     Extension(identity): Extension<RunnerIdentity>,
     Json(report): Json<HarnessUsageReport>,
 ) -> ProtocolResult<StatusCode> {
-    blocking(&service, move |s| s.runner_usage(&identity, report)).await?;
+    runner_work(&service, identity, "usage", move |s, identity| {
+        s.runner_usage(identity, report)
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1003,7 +1160,9 @@ async fn get_poll(
     Extension(identity): Extension<RunnerIdentity>,
     Query(query): Query<RunnerPollQuery>,
 ) -> ProtocolResult<Json<RunnerPollResponse>> {
-    Ok(Json(service.runner_poll(&identity, query).await?))
+    Ok(Json(
+        Arc::clone(&service).runner_poll(&identity, query).await?,
+    ))
 }
 
 async fn post_renew(
@@ -1011,7 +1170,10 @@ async fn post_renew(
     Extension(identity): Extension<RunnerIdentity>,
 ) -> ProtocolResult<Json<RunnerRenewResponse>> {
     Ok(Json(
-        blocking(&service, move |s| s.runner_renew(&identity)).await?,
+        runner_work(&service, identity, "renew", |s, identity| {
+            s.runner_renew(identity)
+        })
+        .await?,
     ))
 }
 
@@ -1022,8 +1184,8 @@ async fn post_input_ack(
     Json(request): Json<InputAckRequest>,
 ) -> ProtocolResult<Json<InputAckResponse>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_ack_input(&identity, &input_id, request)
+        runner_work(&service, identity, "input_ack", move |s, identity| {
+            s.runner_ack_input(identity, &input_id, request)
         })
         .await?,
     ))
@@ -1036,8 +1198,8 @@ async fn post_command_ack(
     Json(request): Json<OperatorCommandAckRequest>,
 ) -> ProtocolResult<Json<OperatorCommandAckResponse>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_ack_command(&identity, &command_id, request)
+        runner_work(&service, identity, "command_ack", move |s, identity| {
+            s.runner_ack_command(identity, &command_id, request)
         })
         .await?,
     ))
@@ -1050,9 +1212,12 @@ async fn post_conversation_page(
     Json(page): Json<ConversationPage>,
 ) -> ProtocolResult<Json<ConversationPageAccepted>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_conversation_page(&identity, &request_id, page)
-        })
+        runner_work(
+            &service,
+            identity,
+            "conversation_page",
+            move |s, identity| s.runner_conversation_page(identity, &request_id, page),
+        )
         .await?,
     ))
 }
@@ -1064,8 +1229,8 @@ async fn post_conductor_read(
     Json(view): Json<narsor_engine::conductor::ConductorView>,
 ) -> ProtocolResult<Json<ConversationPageAccepted>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_conductor_read(&identity, &request_id, view)
+        runner_work(&service, identity, "conductor_read", move |s, identity| {
+            s.runner_conductor_read(identity, &request_id, view)
         })
         .await?,
     ))
@@ -1078,8 +1243,8 @@ async fn post_relay_failure(
     Json(failure): Json<RelayFailure>,
 ) -> ProtocolResult<Json<ConversationPageAccepted>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_relay_failure(&identity, &request_id, &failure.reason)
+        runner_work(&service, identity, "relay_failure", move |s, identity| {
+            s.runner_relay_failure(identity, &request_id, &failure.reason)
         })
         .await?,
     ))
@@ -1092,9 +1257,12 @@ async fn post_execution_details(
     Json(details): Json<ExecutionDetails>,
 ) -> ProtocolResult<Json<ConversationPageAccepted>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_execution_details(&identity, &request_id, details)
-        })
+        runner_work(
+            &service,
+            identity,
+            "execution_details",
+            move |s, identity| s.runner_execution_details(identity, &request_id, details),
+        )
         .await?,
     ))
 }
@@ -1106,8 +1274,8 @@ async fn post_execution_state(
     Json(state): Json<ExecutionState>,
 ) -> ProtocolResult<Json<ConversationPageAccepted>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_execution_state(&identity, &request_id, state)
+        runner_work(&service, identity, "execution_state", move |s, identity| {
+            s.runner_execution_state(identity, &request_id, state)
         })
         .await?,
     ))
@@ -1120,9 +1288,12 @@ async fn post_execution_events(
     Json(page): Json<ExecutionEventsPage>,
 ) -> ProtocolResult<Json<ConversationPageAccepted>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_execution_events(&identity, &request_id, page)
-        })
+        runner_work(
+            &service,
+            identity,
+            "execution_events",
+            move |s, identity| s.runner_execution_events(identity, &request_id, page),
+        )
         .await?,
     ))
 }
@@ -1236,7 +1407,7 @@ async fn post_runner_material(
     body: Body,
 ) -> ProtocolResult<(StatusCode, Json<MaterialUploadResponse>)> {
     require_bundle(&headers)?;
-    let response = service
+    let response = Arc::clone(&service)
         .runner_publish_material(&identity, body.into_data_stream())
         .await?;
     let status = if response.replayed {
@@ -1253,8 +1424,8 @@ async fn get_runner_material(
     Path(material_id): Path<String>,
 ) -> ProtocolResult<Json<MaterialView>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_material(&identity, &material_id)
+        runner_work(&service, identity, "material_read", move |s, identity| {
+            s.runner_material(identity, &material_id)
         })
         .await?,
     ))
@@ -1265,8 +1436,8 @@ async fn get_runner_material_blob(
     Extension(identity): Extension<RunnerIdentity>,
     Path((material_id, sha256)): Path<(String, String)>,
 ) -> ProtocolResult<Response> {
-    let path = blocking(&service, move |s| {
-        s.runner_material_blob(&identity, &material_id, &sha256)
+    let path = runner_work(&service, identity, "material_blob", move |s, identity| {
+        s.runner_material_blob(identity, &material_id, &sha256)
     })
     .await?;
     blob_response(path).await
@@ -1279,8 +1450,8 @@ async fn post_runner_material_ack(
     Json(request): Json<MaterialAckRequest>,
 ) -> ProtocolResult<Json<MaterialAckResponse>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_ack_material(&identity, &material_id, request)
+        runner_work(&service, identity, "material_ack", move |s, identity| {
+            s.runner_ack_material(identity, &material_id, request)
         })
         .await?,
     ))

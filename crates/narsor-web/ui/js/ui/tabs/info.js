@@ -18,6 +18,14 @@ function ago(task, at) {
   return at ? `${shortAge(secondsBetween(at, task.as_of))} temu` : '';
 }
 
+// The newer of the runner's last contact and its last snapshot: a heartbeat
+// that changes nothing moves only the contact, so the snapshot time alone
+// grows old on an idle task. Without a contact time: the snapshot time.
+function lastHeardAt(runner) {
+  const contact = runner.last_contact_at;
+  return contact && Date.parse(contact) > Date.parse(runner.observed_at) ? contact : runner.observed_at;
+}
+
 function slotText(task) {
   if (task.holds_slot) return 'zajęty';
   if (task.queue && task.state === 'queued' && task.resume?.next_attempt_at) return 'w kolejce po wznowieniu — dostanie slot jako pierwsze';
@@ -93,7 +101,7 @@ export function Info({ api, task }) {
       ['status', runner.execution_status],
       ['krok', runner.execution_cursor?.current_state],
       ['incarnacja', runner.incarnation, 'done'],
-      ['zgłoszenie', `${runner.freshness === 'live' ? 'aktualne' : 'nieaktualne'} · ${ago(task, runner.observed_at)}`],
+      ['ostatni kontakt', `${runner.freshness === 'live' ? 'aktualne' : 'nieaktualne'} · ${ago(task, lastHeardAt(runner))}`],
       ['problem', runner.problem ? `${runner.problem.code}: ${runner.problem.message}` : null, 'problem'],
       ['dyrygent', runner.conductor_available ? 'dostępny' : `niedostępny: ${runner.conductor_unavailable_reason ?? ''}`],
       ['harness', runner.default_harness_unavailable ? `${runner.default_harness_unavailable.harness} niedostępny — zostaje ${runner.default_harness_unavailable.kept}` : null, 'attention'],

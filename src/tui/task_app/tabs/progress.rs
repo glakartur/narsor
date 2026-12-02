@@ -32,7 +32,7 @@ use crate::task_usage_text::{step_cells, StepCells};
 use crate::tui::keymap::{key_of, Action, Context, Stack};
 use crate::tui::style::{Role, Styles};
 use narsor_protocol::api::{ConversationState, Position, PositionStatus};
-use narsor_protocol::controller::TaskGateAutomationView;
+use narsor_protocol::controller::{newer_of_contact, TaskGateAutomationView};
 
 use super::super::super::scroll::one_line;
 use super::super::super::selection::{render_bracketed_list_plain, DrawnItems, PREFIX_WIDTH};
@@ -783,6 +783,20 @@ impl AxisLayout {
     }
 }
 
+/// The clock the axis counts a running step against: the time of the
+/// runner's report. `last_contact` is the runner's last contact from the task
+/// summary; it moves on while the runner only sends heartbeats and the report
+/// stays as it was, so a step that waits at a gate keeps counting.
+fn report_clock(
+    timeline: Option<&TimelineResponse>,
+    last_contact: Option<chrono::DateTime<chrono::Utc>>,
+) -> chrono::DateTime<chrono::Utc> {
+    match timeline.and_then(|response| response.observed_at) {
+        Some(reported) => newer_of_contact(reported, last_contact),
+        None => last_contact.unwrap_or_else(chrono::Utc::now),
+    }
+}
+
 /// How long a step took, or has been taking.
 fn duration_of(position: &Position, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
     let started = position.started_at?;
@@ -852,6 +866,8 @@ fn step_lines(
 /// tab's content: the axis's bracket and the step conversation's bar are in
 /// the focus role only on that level (R12, R16). `gate` is the task's gate
 /// automation overlay ([`super::gate`]), `None` from a server before it.
+/// `last_contact` is the runner's last contact from the task summary
+/// ([`report_clock`]).
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     frame: &mut Frame,
@@ -859,6 +875,7 @@ pub fn render(
     styles: &Styles,
     progress: &mut Progress,
     gate: Option<&TaskGateAutomationView>,
+    last_contact: Option<chrono::DateTime<chrono::Utc>>,
     stale: bool,
     keys: Option<StepFocus>,
     glyphs: Glyphs,
@@ -912,10 +929,7 @@ pub fn render(
         return;
     }
 
-    let now = progress
-        .timeline()
-        .and_then(|response| response.observed_at)
-        .unwrap_or_else(chrono::Utc::now);
+    let now = report_clock(progress.timeline(), last_contact);
     let positions = super::gate::overlay(progress.positions(), gate);
     let layout = AxisLayout::new(&positions, area.width, now, styles, stale, axis_rows);
     let axis_width = layout.width.min(area.width);
@@ -949,6 +963,7 @@ pub fn render(
         styles,
         progress,
         (&positions, gate),
+        now,
         stale,
         conversation_focused,
         glyph,
@@ -999,6 +1014,7 @@ fn render_step(
     styles: &Styles,
     progress: &mut Progress,
     overlaid: (&[Position], Option<&TaskGateAutomationView>),
+    now: chrono::DateTime<chrono::Utc>,
     stale: bool,
     focused: bool,
     glyph: &str,
@@ -1011,10 +1027,6 @@ fn render_step(
     let Some(position) = positions.iter().find(|position| position.label == label) else {
         return;
     };
-    let now = progress
-        .timeline()
-        .and_then(|response| response.observed_at)
-        .unwrap_or_else(chrono::Utc::now);
     let mut lines = step_lines(position, now, styles);
     if let Some(gate) =
         gate.filter(|_| super::gate::is_gate_position(positions, gate, &position.label))
@@ -1404,6 +1416,39 @@ mod tests {
         let row = text(&axis.rows[0][0]);
         assert!(row.starts_with("● run"), "{row:?}");
         assert!(row.ends_with("2m"), "{row:?}");
+    }
+
+    #[test]
+    fn a_step_at_a_gate_keeps_counting_while_the_runner_only_sends_heartbeats() {
+        let reported = chrono::Utc::now();
+        let mut steps = [step("gate", None)];
+        steps[0].status = PositionStatus::AwaitingDecision;
+        steps[0].started_at = Some(reported - chrono::Duration::minutes(2));
+        let timeline = TimelineResponse {
+            task_id: "t-1".into(),
+            freshness: crate::controller_protocol::Freshness::Live,
+            observed_at: Some(reported),
+            timeline: None,
+            execution_status: None,
+            current_state: None,
+            current_position: None,
+        };
+        let duration_at = |contact: Option<chrono::Duration>| {
+            let now = report_clock(Some(&timeline), contact.map(|after| reported + after));
+            let axis =
+                AxisLayout::new(&steps, 200, now, &Styles::new(false), false, AxisRows::Full);
+            text(&axis.rows[0][0])
+        };
+        assert!(
+            duration_at(None).ends_with("2m"),
+            "no contact time: the report time"
+        );
+        assert!(duration_at(Some(chrono::Duration::minutes(10))).ends_with("12m"));
+        assert!(duration_at(Some(chrono::Duration::minutes(20))).ends_with("22m"));
+        assert!(
+            duration_at(Some(chrono::Duration::minutes(-1))).ends_with("2m"),
+            "a contact older than the report does not move the clock back"
+        );
     }
 
     #[test]

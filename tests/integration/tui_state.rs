@@ -3497,6 +3497,7 @@ mod task_app_detail {
                 DetailRead::Timeline(Err(ClientError::Degraded {
                     code: "runner_timeout".into(),
                     message: "the runner did not answer".into(),
+                    retry_after: None,
                 })),
             );
             let view = app.detail().view("a").unwrap();
@@ -3888,6 +3889,7 @@ mod task_app_detail {
                     result: Err(ClientError::Degraded {
                         code: "runner_timeout".into(),
                         message: "the runner did not answer".into(),
+                        retry_after: None,
                     }),
                 },
             );
@@ -4045,6 +4047,32 @@ mod task_app_detail {
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
+        }
+
+        /// The runner row counts from the last contact: an idle task's last
+        /// snapshot is old, its heartbeats are not. Without a contact time
+        /// the row falls back to the snapshot time.
+        #[test]
+        fn info_shows_the_age_of_the_last_contact_and_falls_back_to_the_snapshot() {
+            let mut idle = super::super::task_app_support::with_runner(
+                queued("a", 1),
+                narsor_engine::domain::ExecutionStatus::Running,
+                "review",
+            );
+            let runner = idle.runner.as_mut().unwrap();
+            runner.observed_at = idle.as_of - chrono::Duration::minutes(10);
+            runner.last_contact_at = Some(idle.as_of - chrono::Duration::seconds(5));
+            let row = |task: &_| {
+                flatten(&info::lines(task, None, &Styles::new(false), false))
+                    .lines()
+                    .find(|line| line.contains("ostatni kontakt"))
+                    .map(str::to_owned)
+                    .expect("a last-contact row")
+            };
+            assert!(row(&idle).contains("5s temu"), "{}", row(&idle));
+
+            idle.runner.as_mut().unwrap().last_contact_at = None;
+            assert!(row(&idle).contains("10m temu"), "{}", row(&idle));
         }
 
         #[test]
@@ -4928,6 +4956,7 @@ mod task_app_detail {
                     result: Err(ClientError::Degraded {
                         code: "runner_timeout".into(),
                         message: "the runner did not answer in time".into(),
+                        retry_after: None,
                     }),
                 },
             );
@@ -10413,6 +10442,7 @@ mod task_app_conductor {
                 Err(ClientError::Degraded {
                     code: "runner_timeout".to_string(),
                     message: "runner nie odpowiedział na czas".to_string(),
+                    retry_after: None,
                 }),
             );
             let text = screen(&mut app, 120, 30);
@@ -10445,6 +10475,7 @@ mod task_app_conductor {
                 Err(ClientError::Degraded {
                     code: "runner_timeout".to_string(),
                     message: "runner nie odpowiedział".to_string(),
+                    retry_after: None,
                 }),
             );
             let text = screen(&mut app, 120, 30);
@@ -12808,6 +12839,7 @@ mod task_app_create {
                         Some(Err(reason)) => Err(ClientError::Degraded {
                             code: "branches_unavailable".to_string(),
                             message: reason,
+                            retry_after: None,
                         }),
                         None => Err(ClientError::NotFound),
                     }
@@ -14571,6 +14603,7 @@ mod task_app_state {
             Err(ClientError::Degraded {
                 code: "runner_timeout".to_string(),
                 message: "runner nie odpowiada".to_string(),
+                retry_after: None,
             }),
         );
         let state = app.detail().view("a").unwrap().state();

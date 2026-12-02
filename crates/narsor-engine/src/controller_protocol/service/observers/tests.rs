@@ -33,7 +33,7 @@ use narsor_protocol::controller::{GateWatch, GateWatchChoice};
 
 /// A clock the test moves by hand.
 #[derive(Debug)]
-pub(super) struct ManualClock(Mutex<DateTime<Utc>>);
+pub(in crate::controller_protocol::service) struct ManualClock(Mutex<DateTime<Utc>>);
 
 impl Clock for ManualClock {
     fn now(&self) -> DateTime<Utc> {
@@ -124,10 +124,10 @@ const INTERVAL: u64 = 300;
 
 /// A service over a temporary state root, a catalogue next to it and a
 /// manual clock.
-pub(super) struct Fixture {
-    pub(super) root: PathBuf,
-    pub(super) clock: Arc<ManualClock>,
-    pub(super) service: ProtocolService,
+pub(in crate::controller_protocol::service) struct Fixture {
+    pub(in crate::controller_protocol::service) root: PathBuf,
+    pub(in crate::controller_protocol::service) clock: Arc<ManualClock>,
+    pub(in crate::controller_protocol::service) service: ProtocolService,
 }
 
 impl Drop for Fixture {
@@ -137,7 +137,7 @@ impl Drop for Fixture {
 }
 
 impl Fixture {
-    pub(super) fn new() -> Self {
+    pub(in crate::controller_protocol::service) fn new() -> Self {
         let root = std::env::temp_dir().join(format!("narsor-schedule-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let clock = Arc::new(ManualClock(Mutex::new(
@@ -158,11 +158,11 @@ impl Fixture {
         }
     }
 
-    pub(super) fn now(&self) -> DateTime<Utc> {
+    pub(in crate::controller_protocol::service) fn now(&self) -> DateTime<Utc> {
         self.clock.now()
     }
 
-    pub(super) fn advance(&self, secs: i64) {
+    pub(in crate::controller_protocol::service) fn advance(&self, secs: i64) {
         *self.clock.0.lock().unwrap() += Duration::seconds(secs);
     }
 
@@ -170,14 +170,14 @@ impl Fixture {
         self.root.join("catalog")
     }
 
-    pub(super) fn write(&self, relative: &str, text: &str) {
+    pub(in crate::controller_protocol::service) fn write(&self, relative: &str, text: &str) {
         let path = self.catalog().join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
 
     /// The automation `name` with a `check` script and one secret.
-    pub(super) fn automation(&self, name: &str) {
+    pub(in crate::controller_protocol::service) fn automation(&self, name: &str) {
         self.write(
             &format!("automations/{name}/automation.yaml"),
             "description: test\nsecrets:\n  - {name: jira-token, env: JIRA_TOKEN}\n",
@@ -189,7 +189,12 @@ impl Fixture {
     }
 
     /// Queue `queue` served by `automation`, every 300 s.
-    pub(super) fn queue(&self, queue: &str, automation: &str, mode: ObserverMode) {
+    pub(in crate::controller_protocol::service) fn queue(
+        &self,
+        queue: &str,
+        automation: &str,
+        mode: ObserverMode,
+    ) {
         self.automation(automation);
         self.write(
             &format!("queues/{queue}.yaml"),
@@ -200,7 +205,10 @@ impl Fixture {
         );
     }
 
-    pub(super) fn record(&self, key: &AutomationKey) -> AutomationRecord {
+    pub(in crate::controller_protocol::service) fn record(
+        &self,
+        key: &AutomationKey,
+    ) -> AutomationRecord {
         self.service
             .observers()
             .load(key)
@@ -208,23 +216,30 @@ impl Fixture {
             .expect("the pair has a record")
     }
 
-    pub(super) fn claim(&self) -> Option<ClaimedObserverRun> {
+    pub(in crate::controller_protocol::service) fn claim(&self) -> Option<ClaimedObserverRun> {
         self.service.claim_observer_run().unwrap()
     }
 
-    pub(super) fn finish(&self, claimed: &ClaimedObserverRun, report: RunReport) -> LastRun {
+    pub(in crate::controller_protocol::service) fn finish(
+        &self,
+        claimed: &ClaimedObserverRun,
+        report: RunReport,
+    ) -> LastRun {
         self.service
             .finish_observer_run(&claimed.run_id, report)
             .unwrap()
     }
 
     /// The kept execution errors of a pair, newest first.
-    pub(super) fn failures(&self, key: &AutomationKey) -> Vec<RunFailure> {
+    pub(in crate::controller_protocol::service) fn failures(
+        &self,
+        key: &AutomationKey,
+    ) -> Vec<RunFailure> {
         self.service.observers().list_failures(key).unwrap()
     }
 
     /// A queued task an entry can point at.
-    pub(super) fn task(&self, id: &str) -> TaskId {
+    pub(in crate::controller_protocol::service) fn task(&self, id: &str) -> TaskId {
         let workspace = TaskWorkspace::single(TaskRepository::new(
             "narsor",
             TaskRepositorySource::Git(Box::new(GitIdentity {
@@ -259,7 +274,12 @@ impl Fixture {
 
     /// Makes `task_id` wait at the gate `review_work` in episode `episode`,
     /// its `watch` naming `queue`: the runner's snapshot adds the entry.
-    pub(super) fn entry(&self, queue: &str, task_id: &TaskId, episode: &str) -> QueueEntry {
+    pub(in crate::controller_protocol::service) fn entry(
+        &self,
+        queue: &str,
+        task_id: &TaskId,
+        episode: &str,
+    ) -> QueueEntry {
         self.report_gate(task_id, Some((episode, review_gate(queue, task_id))));
         self.service
             .observers()
@@ -270,7 +290,11 @@ impl Fixture {
 
     /// The task's runner reports a snapshot through the runner channel:
     /// waiting at `gate` in its episode, or (`None`) past every gate.
-    pub(super) fn report_gate(&self, task_id: &TaskId, gate: Option<(&str, GateWatch)>) {
+    pub(in crate::controller_protocol::service) fn report_gate(
+        &self,
+        task_id: &TaskId,
+        gate: Option<(&str, GateWatch)>,
+    ) {
         let identity = RunnerIdentity {
             role: RunnerRole::Worker,
             task_id: task_id.clone(),
@@ -336,7 +360,10 @@ impl Fixture {
 }
 
 /// The `watch` of the gate `review_work` of `task_id`, on `queue`.
-pub(super) fn review_gate(queue: &str, task_id: &TaskId) -> GateWatch {
+pub(in crate::controller_protocol::service) fn review_gate(
+    queue: &str,
+    task_id: &TaskId,
+) -> GateWatch {
     GateWatch {
         step: "review_work".into(),
         queue: queue.into(),
@@ -370,7 +397,7 @@ fn pending_input(episode: &str) -> PendingInputRef {
     }
 }
 
-pub(super) fn owner() -> OwnerRef {
+pub(in crate::controller_protocol::service) fn owner() -> OwnerRef {
     OwnerRef::new("owner")
 }
 

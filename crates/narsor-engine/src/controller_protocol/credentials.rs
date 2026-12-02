@@ -201,9 +201,13 @@ pub trait ControllerAuthenticator: Send + Sync {
 
 /// Turns a presented runner bearer token into an identity, or `None`
 /// (unknown, expired, an old incarnation, a superseded launch).
+///
+/// `None` is a refusal of the credential. A failure of the store that holds
+/// the session is an `Err`: it says nothing about the credential, so the
+/// HTTP layer must not answer it as a refusal.
 pub trait RunnerAuthenticator: Send + Sync {
     /// The identity `bearer` proves, if any.
-    fn authenticate_runner(&self, bearer: &str) -> Option<RunnerIdentity>;
+    fn authenticate_runner(&self, bearer: &str) -> Result<Option<RunnerIdentity>>;
 
     /// The identity `bearer` proves for a renewal: like
     /// [`Self::authenticate_runner`], but a credential that expired at most
@@ -211,7 +215,11 @@ pub trait RunnerAuthenticator: Send + Sync {
     /// sleeps or the control plane is down; past either it would be locked
     /// out for good. Being current is still required, so a superseded or
     /// replaced credential is never revived.
-    fn authenticate_runner_renewal(&self, bearer: &str, grace: Duration) -> Option<RunnerIdentity> {
+    fn authenticate_runner_renewal(
+        &self,
+        bearer: &str,
+        grace: Duration,
+    ) -> Result<Option<RunnerIdentity>> {
         let _ = grace;
         self.authenticate_runner(bearer)
     }
@@ -693,7 +701,10 @@ impl CredentialStore {
 
     fn session_of(&self, role: RunnerRole, task_id: &TaskId) -> Result<Option<RunnerSession>> {
         let path = self.session_path(role, task_id);
-        if !path.exists() {
+        let exists = path
+            .try_exists()
+            .map_err(|source| crate::persistence::PersistenceError::io(&path, source))?;
+        if !exists {
             return Ok(None);
         }
         let session: RunnerSession = read_json(&path)?;
@@ -818,15 +829,25 @@ impl ControllerAuthenticator for CredentialStore {
 }
 
 impl RunnerAuthenticator for CredentialStore {
-    fn authenticate_runner(&self, bearer: &str) -> Option<RunnerIdentity> {
+    fn authenticate_runner(&self, bearer: &str) -> Result<Option<RunnerIdentity>> {
         self.authenticate_runner_renewal(bearer, Duration::zero())
     }
 
-    fn authenticate_runner_renewal(&self, bearer: &str, grace: Duration) -> Option<RunnerIdentity> {
-        self.verify_runner(bearer, grace).unwrap_or_else(|error| {
-            tracing::warn!(error = %error, "runner protocol: credential check failed");
-            None
-        })
+    fn authenticate_runner_renewal(
+        &self,
+        bearer: &str,
+        grace: Duration,
+    ) -> Result<Option<RunnerIdentity>> {
+        match self.verify_runner(bearer, grace) {
+            // The store failed: the credential is neither confirmed nor
+            // refused. The error reaches the HTTP layer, which logs it.
+            Err(error) if error.is_store_error() => Err(error),
+            Err(error) => {
+                tracing::warn!(error = %error, "runner protocol: credential check failed");
+                Ok(None)
+            }
+            checked => checked,
+        }
     }
 }
 
@@ -925,5 +946,29 @@ mod tests {
         assert_ne!(first, second);
         assert!(key.matches(second.expose()));
         assert!(!key.matches(first.expose()), "a new key ends the old one");
+    }
+
+    /// A session file that cannot be checked says nothing about the
+    /// credential: it is a store error, not a refusal. A task with no
+    /// session at all is a refusal.
+    #[test]
+    fn a_session_that_cannot_be_checked_is_a_store_error_not_a_refusal() {
+        let root = std::env::temp_dir().join(format!("narsor-session-{}", uuid::Uuid::new_v4()));
+        let store = CredentialStore::new(ControlPlane::new(ServerStatePaths::new(&root)));
+        let broken = TaskId::parse("task-broken").unwrap();
+        let unknown = TaskId::parse("task-unknown").unwrap();
+        // The task's directory is a regular file: nothing under it can be
+        // looked up, and `Path::exists` would call that "no such file".
+        let dir = store.paths().orchestration_task_dir(broken.as_str());
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        std::fs::write(&dir, b"not a directory").unwrap();
+        let token = |task: &TaskId| BearerToken::issue(RUNNER_PREFIX, task.as_str());
+
+        let broken_result = store.authenticate_runner(token(&broken).expose());
+        let unknown_result = store.authenticate_runner(token(&unknown).expose());
+
+        assert!(broken_result.is_err_and(|error| error.is_store_error()));
+        assert!(matches!(unknown_result, Ok(None)));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

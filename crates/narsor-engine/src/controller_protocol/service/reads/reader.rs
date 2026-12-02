@@ -8,6 +8,7 @@
 //! moment for the reader to connect, ending leases that ran idle, and
 //! issuing the reader's credential while the lease holds.
 
+use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
 use crate::controller_protocol::credentials::{ControllerIdentity, RunnerRole};
@@ -47,23 +48,40 @@ impl ProtocolService {
     /// not waited for — the owner is told so ([`ReaderReady::Starting`]) and
     /// asks again. The control plane leases and waits; it starts nothing
     /// itself.
-    pub(super) async fn reader_ready(&self, record: &TaskRecord) -> ProtocolResult<ReaderReady> {
-        let idle = self
-            .slot_release_timings(&record.assignment.backend_id)
-            .reader_idle;
-        let Some((lease, written)) = self
-            .control
-            .lease_reader(&record.task_id, chrono_duration(idle))?
-        else {
+    pub(super) async fn reader_ready(
+        self: &Arc<Self>,
+        record: &TaskRecord,
+    ) -> ProtocolResult<ReaderReady> {
+        let task_id = record.task_id.clone();
+        let backend_id = record.assignment.backend_id.clone();
+        let leased = self
+            .run_blocking({
+                let task_id = task_id.clone();
+                move |service| {
+                    let idle = service.slot_release_timings(&backend_id).reader_idle;
+                    let leased = service
+                        .control
+                        .lease_reader(&task_id, chrono_duration(idle))?;
+                    if let Some((_, true)) = leased {
+                        // Wakes a controller waiting on its backend's commands.
+                        service.notify(&task_id);
+                    }
+                    Ok(leased)
+                }
+            })
+            .await?;
+        let Some((lease, _)) = leased else {
             return Ok(ReaderReady::NotReadable);
         };
-        if written {
-            // Wakes a controller waiting on its backend's commands.
-            self.notify(&record.task_id);
-        }
         let deadline = tokio::time::Instant::now() + self.config.reader_connect_wait;
         loop {
-            if self.reader_connected(&record.task_id, &lease)? {
+            let connected = self
+                .run_blocking({
+                    let task_id = task_id.clone();
+                    move |service| service.reader_connected(&task_id, &lease)
+                })
+                .await?;
+            if connected {
                 return Ok(ReaderReady::Ready);
             }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());

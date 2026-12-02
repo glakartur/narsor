@@ -7458,6 +7458,7 @@ mod task_app_create_render {
             Err(narsor::api::ClientError::Degraded {
                 code: "busy".to_string(),
                 message: "serwer zajęty".to_string(),
+                retry_after: None,
             }),
         );
         let screen = draw_app(&mut app, 130, 30, false);
@@ -9829,6 +9830,7 @@ mod task_app_state_render {
             Err(ClientError::Degraded {
                 code: "runner_timeout".to_string(),
                 message: "runner nie odpowiada".to_string(),
+                retry_after: None,
             }),
         );
         let failed = draw_app(&mut app, 130, 30);

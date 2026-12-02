@@ -334,10 +334,10 @@ pub fn lines(
             }
             sheet.row("incarnacja", runner.incarnation.clone(), Role::Done);
             sheet.row(
-                "zgłoszenie",
+                "ostatni kontakt",
                 format!(
                     "{}, {}",
-                    ago(task, runner.observed_at),
+                    ago(task, runner.last_heard_at()),
                     freshness_word(runner.freshness)
                 ),
                 if runner.freshness == Freshness::Stale {

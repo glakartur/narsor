@@ -287,9 +287,11 @@ fn protocol_error_as_api(error: ProtocolError) -> ApiError {
         ProtocolError::NotFound => ApiError::NotFound,
         ProtocolError::BadRequest { code, message } => ApiError::Request { code, message },
         ProtocolError::Conflict { code, message } => ApiError::Refused { code, message },
-        ProtocolError::Unavailable { code, message } => ApiError::Unavailable { code, message },
+        ProtocolError::Unavailable { code, message, .. } => ApiError::Unavailable { code, message },
         ProtocolError::Unauthorized | ProtocolError::Forbidden => ApiError::NotFound,
-        ProtocolError::Internal(message) => ApiError::Internal(message),
+        ProtocolError::Internal(message) | ProtocolError::Store(message) => {
+            ApiError::Internal(message)
+        }
     }
 }
 

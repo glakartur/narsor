@@ -13,6 +13,7 @@
 //! [`MaterialStore`](crate::materials::MaterialStore).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::Stream;
@@ -22,10 +23,12 @@ use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::lease::bounded_ttl;
 use crate::controller_protocol::service::ProtocolService;
 use crate::domain::TaskId;
+use crate::materials::Staging;
 use crate::materials::{
     bundle, manifest_digest, new_material_id, MaterialAckRequest, MaterialAckResponse,
-    MaterialAnnouncement, MaterialError, MaterialListResponse, MaterialOrigin, MaterialRecord,
-    MaterialResult, MaterialSummary, MaterialUploadResponse, MaterialView, MATERIAL_RECORD_VERSION,
+    MaterialAnnouncement, MaterialError, MaterialLimits, MaterialListResponse, MaterialOrigin,
+    MaterialRecord, MaterialResult, MaterialSummary, MaterialUploadResponse, MaterialView,
+    UploadManifest, MATERIAL_RECORD_VERSION,
 };
 use crate::orchestration::{MaterialChange, OrchestrationError, OwnerRef};
 
@@ -35,8 +38,12 @@ impl ProtocolService {
     // -----------------------------------------------------------------
 
     /// Receives a material the owner uploads to one of its tasks.
+    ///
+    /// The store steps before and after the body run on the blocking pool,
+    /// so a wait for the task's lock holds no async worker. The body
+    /// transfer between them holds neither a worker nor a lock.
     pub async fn upload_material<S, E>(
-        &self,
+        self: &Arc<Self>,
         owner: &OwnerRef,
         task_id: &str,
         body: S,
@@ -45,9 +52,20 @@ impl ProtocolService {
         S: Stream<Item = Result<Bytes, E>> + Unpin,
         E: std::fmt::Display,
     {
-        let record = self.owned_task(owner, task_id)?;
-        self.receive_material(&record.task_id, MaterialOrigin::Owner, body)
-            .await
+        let (task_id, limits, staging) = {
+            let (owner, task_id) = (owner.clone(), task_id.to_string());
+            self.run_blocking(move |service| {
+                let record = service.owned_task(&owner, &task_id)?;
+                let (limits, staging) = service.begin_material(&record.task_id)?;
+                Ok((record.task_id, limits, staging))
+            })
+            .await?
+        };
+        let manifest = Self::receive_bundle(&limits, MaterialOrigin::Owner, &staging, body).await?;
+        self.run_blocking(move |service| {
+            service.commit_material(&task_id, MaterialOrigin::Owner, manifest, staging)
+        })
+        .await
     }
 
     /// The task's materials.
@@ -115,8 +133,13 @@ impl ProtocolService {
     // -----------------------------------------------------------------
 
     /// Receives a material the runner publishes from its task's outbox.
+    ///
+    /// The store steps before and after the body run on the blocking pool,
+    /// each under admission and the time limit of a store step. The body
+    /// transfer between them holds no permit and no worker: the transfer is
+    /// bounded by the client's own timeout.
     pub async fn runner_publish_material<S, E>(
-        &self,
+        self: Arc<Self>,
         identity: &RunnerIdentity,
         body: S,
     ) -> ProtocolResult<MaterialUploadResponse>
@@ -124,12 +147,26 @@ impl ProtocolService {
         S: Stream<Item = Result<Bytes, E>> + Unpin,
         E: std::fmt::Display,
     {
-        Self::require_worker(identity)?;
-        self.credentials
-            .touch_runner(identity, None)?
-            .ok_or(ProtocolError::Unauthorized)?;
-        self.receive_material(&identity.task_id, MaterialOrigin::Runner, body)
-            .await
+        let task_id = &identity.task_id;
+        let (limits, staging) = {
+            let identity = identity.clone();
+            Self::run_runner_step(&self, Some(task_id), "material_publish", move |service| {
+                Self::require_worker(&identity)?;
+                service
+                    .credentials
+                    .touch_runner(&identity, None)?
+                    .ok_or(ProtocolError::Unauthorized)?;
+                service.begin_material(&identity.task_id)
+            })
+            .await?
+        };
+        let manifest =
+            Self::receive_bundle(&limits, MaterialOrigin::Runner, &staging, body).await?;
+        let task_id_owned = task_id.clone();
+        Self::run_runner_step(&self, Some(task_id), "material_publish", move |service| {
+            service.commit_material(&task_id_owned, MaterialOrigin::Runner, manifest, staging)
+        })
+        .await
     }
 
     /// A material of the runner's own task, with its manifest.
@@ -237,28 +274,45 @@ impl ProtocolService {
         }
     }
 
-    /// Receives, verifies and commits one bundle for `task_id`.
-    async fn receive_material<S, E>(
-        &self,
-        task_id: &TaskId,
+    /// The store steps before a bundle's body is read: the upload is
+    /// refused here, before a single byte is staged, and checked again at
+    /// commit.
+    fn begin_material(&self, task_id: &TaskId) -> ProtocolResult<(MaterialLimits, Staging)> {
+        self.expire_materials(task_id);
+        self.admit_material(task_id)?;
+        let limits = self.materials.limits().clone();
+        let staging = self.materials.begin()?;
+        Ok((limits, staging))
+    }
+
+    /// Reads the bundle's body into the staging directory and verifies it.
+    /// Holds no store lock: a slow sender costs time, nothing else.
+    async fn receive_bundle<S, E>(
+        limits: &MaterialLimits,
         origin: MaterialOrigin,
+        staging: &Staging,
         body: S,
-    ) -> ProtocolResult<MaterialUploadResponse>
+    ) -> ProtocolResult<UploadManifest>
     where
         S: Stream<Item = Result<Bytes, E>> + Unpin,
         E: std::fmt::Display,
     {
-        self.expire_materials(task_id);
-        // Refused before a single byte is staged; checked again at commit.
-        self.admit_material(task_id)?;
-        let limits = self.materials.limits().clone();
         let max_total = match origin {
             MaterialOrigin::Owner => limits.max_total_bytes,
             MaterialOrigin::Runner => limits.max_published_bytes,
         };
-        let staging = self.materials.begin()?;
-        let manifest = bundle::receive(body, &limits, max_total, &staging.blobs_dir()).await?;
+        Ok(bundle::receive(body, limits, max_total, &staging.blobs_dir()).await?)
+    }
 
+    /// Commits a received bundle for `task_id`.
+    fn commit_material(
+        &self,
+        task_id: &TaskId,
+        origin: MaterialOrigin,
+        manifest: UploadManifest,
+        staging: Staging,
+    ) -> ProtocolResult<MaterialUploadResponse> {
+        let limits = self.materials.limits().clone();
         let now = self.control.now();
         let ttl = bounded_ttl(manifest.ttl_secs, limits.default_ttl, limits.max_ttl);
         let mut files = manifest.files;

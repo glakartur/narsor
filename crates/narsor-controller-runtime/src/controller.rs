@@ -300,7 +300,7 @@ impl From<ClientError> for CallError {
             }
             ClientError::Refused { code, message }
             | ClientError::Request { code, message }
-            | ClientError::Degraded { code, message } => {
+            | ClientError::Degraded { code, message, .. } => {
                 Self::Refused(format!("{code}: {message}"))
             }
             ClientError::Conflict => Self::Refused("conflict".into()),

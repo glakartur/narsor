@@ -118,6 +118,61 @@ pub struct RunnerSnapshot {
 }
 
 impl RunnerSnapshot {
+    /// Whether `other` says what this snapshot says, when only the time and
+    /// the order of the report differ: the sequence, the observation time and
+    /// the `since` time of the attention items are not compared. An
+    /// attention item is its kind and what it waits on; the runner counts a
+    /// problem from the snapshot that reports it, so its `since` follows the
+    /// observation time.
+    ///
+    /// Every field is named, so a field added later cannot be left out of the
+    /// comparison without a compile error here.
+    pub fn repeats(&self, other: &Self) -> bool {
+        let Self {
+            snapshot_sequence: _,
+            execution_status,
+            execution_cursor,
+            event_cursor,
+            pending_input,
+            gate_watch,
+            conversation,
+            timeline,
+            safe_point,
+            problem,
+            attention,
+            conductor_available,
+            conductor_unavailable_reason,
+            agent_session_resumable,
+            default_harness_unavailable,
+            workspaces,
+            generated_title,
+            usage_wait,
+            observed_at: _,
+        } = self;
+        *execution_status == other.execution_status
+            && *execution_cursor == other.execution_cursor
+            && *event_cursor == other.event_cursor
+            && *pending_input == other.pending_input
+            && *gate_watch == other.gate_watch
+            && *conversation == other.conversation
+            && *timeline == other.timeline
+            && *safe_point == other.safe_point
+            && *problem == other.problem
+            && attention.len() == other.attention.len()
+            && attention.iter().zip(&other.attention).all(|(own, theirs)| {
+                own.kind == theirs.kind
+                    && own.state_id == theirs.state_id
+                    && own.waiting_id == theirs.waiting_id
+            })
+            && *conductor_available == other.conductor_available
+            && *conductor_unavailable_reason == other.conductor_unavailable_reason
+            && *agent_session_resumable == other.agent_session_resumable
+            && *default_harness_unavailable == other.default_harness_unavailable
+            && *workspaces == other.workspaces
+            && *generated_title == other.generated_title
+            && *usage_wait == other.usage_wait
+    }
+
     /// Whether the snapshot reports an execution and no problem.
     pub fn speaks_of_execution(&self) -> bool {
         self.execution_cursor.execution_id.is_some() && self.problem.is_none()

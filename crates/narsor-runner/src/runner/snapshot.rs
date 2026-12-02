@@ -685,4 +685,132 @@ mod tests {
         assert_eq!(attempts.len(), 2);
         assert_eq!(attempts, stored.attempts);
     }
+
+    /// The size of the snapshot of a long task, so that the limit of the
+    /// snapshot route can be judged: 5 000 events, one state visit (one
+    /// position, one attempt summary, one harness session with its use) for
+    /// about every seven events. The test records what it measures.
+    #[test]
+    fn the_snapshot_of_a_task_with_five_thousand_events_is_far_below_the_limit() {
+        use crate::engine::timeline_file::{record_reading, ReadingBasis, UsageReading};
+        use narsor_protocol::api::TokenCounts;
+
+        const EVENTS: usize = 5_000;
+        let root = TempRoot(
+            std::env::temp_dir().join(format!("narsor-snapshot-size-{}", uuid::Uuid::new_v4())),
+        );
+        let store = ExecutionStore::new(&root.0);
+        let execution = execution("exec-1");
+        store.save_execution(&execution).expect("execution");
+        let log = store.event_log("exec-1");
+        let conversations = store.conversation_store("exec-1");
+        let states = ["plan", "implement", "review", "verify"];
+        let mut events = 0;
+        let mut visit = 0;
+        while events + 7 <= EVENTS {
+            let state = states[visit % states.len()];
+            let attempt = format!("act-{visit:04}");
+            let session = format!("session-{visit:04}");
+            let append = |data| {
+                log.append_next(&execution.id, data).expect("event");
+            };
+            append(EventData::StateEntered {
+                state_id: state.to_string(),
+            });
+            append(EventData::ActionStarted {
+                action_execution_id: attempt.clone(),
+                state_id: state.to_string(),
+                action_type: "agent".to_string(),
+                decision_by: None,
+            });
+            append(EventData::AgentSessionStarted {
+                session_id: session.clone(),
+                harness: "claude-code".to_string(),
+                action_execution_id: Some(attempt.clone()),
+                resumed_session: None,
+                model: Some("claude-opus-4".to_string()),
+                effort: None,
+            });
+            append(EventData::AgentMessage {
+                session_id: session.clone(),
+                content: "Working on it.".to_string(),
+                role: "assistant".to_string(),
+                action_execution_id: Some(attempt.clone()),
+            });
+            append(EventData::AgentSessionCompleted {
+                session_id: session,
+                action_execution_id: Some(attempt.clone()),
+                harness_session_id: Some(uuid::Uuid::new_v4().to_string()),
+            });
+            append(EventData::ActionCompleted {
+                action_execution_id: attempt.clone(),
+                output_label: "done".to_string(),
+                reason: None,
+                additional_data: Default::default(),
+                warnings: Vec::new(),
+            });
+            append(EventData::TransitionTaken {
+                from_state: state.to_string(),
+                to_state: states[(visit + 1) % states.len()].to_string(),
+                output_label: "done".to_string(),
+            });
+            events += 7;
+            record_reading(
+                &store,
+                "exec-1",
+                &attempt,
+                UsageReading {
+                    basis: ReadingBasis::SessionTotal,
+                    harness: Some("claude-code".to_string()),
+                    model: Some("claude-opus-4".to_string()),
+                    total: Some(TokenCounts {
+                        input: 120_345,
+                        output: 4_321,
+                        cache_read: 987_654,
+                        cache_write: 23_456,
+                    }),
+                    cost_usd: Some(1.2345),
+                    ..UsageReading::default()
+                },
+            )
+            .expect("reading");
+            let mut writer = conversations.writer(&attempt).expect("writer");
+            writer.append_narsor("a line", &[]).expect("line");
+            writer.finish().expect("finish");
+            conversations.close_attempt(&attempt).expect("close");
+            visit += 1;
+        }
+
+        let engine = Engine::new(store.clone());
+        let workspaces = WorkspaceTracker::new(
+            &crate::runner::storage::TaskStorage::new(&root.0),
+            &crate::domain::TaskWorkspace::none(),
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+        );
+        let snapshot = build(
+            &engine,
+            &mut ConversationCache::default(),
+            SnapshotContext {
+                workspaces: &workspaces,
+                execution_id: Some("exec-1"),
+                pass_active: false,
+                problem: None,
+                stopping: false,
+                conductor_unavailable: Some("no conductor in this test"),
+                default_harness_unavailable: None,
+            },
+        )
+        .expect("snapshot");
+        let body = serde_json::to_vec(&snapshot.to_request().expect("request")).expect("json");
+
+        println!(
+            "snapshot of {events} events ({visit} visits): {} bytes, {:.1} bytes per event, \
+             {:.2}% of the {} byte limit",
+            body.len(),
+            body.len() as f64 / events as f64,
+            100.0 * body.len() as f64 / narsor_protocol::controller::MAX_SNAPSHOT_BODY as f64,
+            narsor_protocol::controller::MAX_SNAPSHOT_BODY
+        );
+        assert!(body.len() < narsor_protocol::controller::MAX_SNAPSHOT_BODY);
+    }
 }

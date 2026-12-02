@@ -751,6 +751,7 @@ mod tests {
                 ClientError::Degraded {
                     code: "busy".to_string(),
                     message: "later".to_string(),
+                    retry_after: None,
                 },
                 None,
             ),

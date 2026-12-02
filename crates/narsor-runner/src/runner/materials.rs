@@ -31,6 +31,7 @@ use crate::materials::{
     MaterialAnnouncement, MaterialError, MaterialFile, MaterialLimits, MaterialView, WriteMode,
 };
 
+use super::backoff;
 use super::storage::TaskStorage;
 use super::Session;
 
@@ -80,6 +81,7 @@ impl Session {
     /// materials, instead of in a tight loop of immediate poll answers.
     pub(super) async fn receive_materials(&mut self, announcements: Vec<MaterialAnnouncement>) {
         let mut failed = false;
+        let mut asked = None;
         for announcement in announcements {
             let Some(client) = self.link.client() else {
                 return;
@@ -100,6 +102,9 @@ impl Session {
                 ),
                 Err(error) => {
                     failed = true;
+                    if let DeliveryError::Client(error) = &error {
+                        asked = asked.max(backoff::retry_after(error));
+                    }
                     tracing::warn!(material = %announcement.material_id, %error, "material not delivered");
                     if let DeliveryError::Client(error @ ClientError::Unauthorized) = &error {
                         self.link.failed(error, &self.timing);
@@ -109,12 +114,12 @@ impl Session {
         }
         if failed {
             self.material_failures = self.material_failures.saturating_add(1);
-            let factor = 2u32.saturating_pow(self.material_failures.saturating_sub(1).min(16));
-            let delay = self
-                .timing
-                .retry_min
-                .saturating_mul(factor)
-                .min(self.timing.retry_max);
+            let delay = backoff::retry_wait(
+                &self.timing,
+                self.material_failures,
+                asked,
+                &mut backoff::random_unit,
+            );
             self.material_retry_at = Some(tokio::time::Instant::now() + delay);
         } else {
             self.material_failures = 0;

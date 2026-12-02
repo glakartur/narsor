@@ -6,6 +6,8 @@
 //! A stopped task's summary is the last one its runner reported (and says
 //! why it is not live); the pages of its attempts come from the reader.
 
+use std::sync::Arc;
+
 use chrono::{DateTime, Utc};
 
 use super::reader::ReaderReady;
@@ -26,13 +28,11 @@ impl ProtocolService {
     /// last safe summary the runner reported (R12). It does not start a
     /// read-only runner: its pages, which a client reads next, do.
     pub async fn conversation(
-        &self,
+        self: &Arc<Self>,
         owner: &OwnerRef,
         task_id: &str,
     ) -> ProtocolResult<ConversationResponse> {
-        let record = self.owned_task(owner, task_id)?;
-        self.note_details_read(&record);
-        let now = self.control.now();
+        let record = self.owned_task_for_read(owner, task_id, || Ok(())).await?;
         let runner = record.runner.as_ref();
         let last_attempts: Vec<ConversationAttemptSummary> =
             match runner.map(|runner| &runner.snapshot.conversation) {
@@ -40,7 +40,7 @@ impl ProtocolService {
                 _ => Vec::new(),
             };
         let observed_at: Option<DateTime<Utc>> = runner.map(|runner| runner.snapshot.observed_at);
-        let reason = match self.live_read_blocker(&record, now)? {
+        let reason = match self.live_read_blocker_now(&record).await? {
             None => {
                 if let Some(observed_at) = observed_at {
                     return Ok(ConversationResponse::Available {
@@ -74,18 +74,17 @@ impl ProtocolService {
     /// numbers are the same whichever runner answers, so a reader continues
     /// from `next_entry`. Refused at once for any state nobody can serve.
     pub async fn conversation_page(
-        &self,
+        self: &Arc<Self>,
         owner: &OwnerRef,
         task_id: &str,
         attempt_id: &str,
         query: ConversationPageQuery,
     ) -> ProtocolResult<ConversationPage> {
-        let record = self.owned_task(owner, task_id)?;
-        self.note_details_read(&record);
+        let record = self.owned_task_for_read(owner, task_id, || Ok(())).await?;
         if !is_attempt_id(attempt_id) {
             return Err(invalid_attempt());
         }
-        let blocker = match self.live_read_blocker(&record, self.control.now())? {
+        let blocker = match self.live_read_blocker_now(&record).await? {
             None => return self.relayed_page(&record.task_id, attempt_id, query).await,
             Some(ReadBlocker::Unavailable(reason)) => reason,
             Some(ReadBlocker::Reader(reason)) => match self.reader_ready(&record).await? {

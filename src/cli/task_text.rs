@@ -22,7 +22,7 @@ use crate::domain::{without_unsafe_chars, without_unsafe_chars_json};
 use crate::task_usage_text::{self, step_cells};
 use crate::tui::task_app::list::{attention_of, Attention};
 use narsor_protocol::api::{Position, PositionStatus};
-use narsor_protocol::controller::PendingInputRefView;
+use narsor_protocol::controller::{newer_of_contact, PendingInputRefView};
 use narsor_protocol::controller::{
     AttentionItem, AttentionKind, ConversationAttemptSummary, EnvironmentDiff, EnvironmentDrift,
     EnvironmentRefreshResult, GateAutomationPhase, GateHookView, InputStatus, NamedChanges,
@@ -834,14 +834,14 @@ pub fn detail_lines(
     match &task.runner {
         Some(runner) => {
             let mut text = format!(
-                "Runner     {} in {} — observed {} ago",
+                "Runner     {} in {} — last contact {} ago",
                 runner.execution_status.as_str(),
                 runner
                     .execution_cursor
                     .current_state
                     .as_deref()
                     .unwrap_or("-"),
-                age(now, runner.observed_at)
+                age(now, runner.last_heard_at())
             );
             let tone = if runner.freshness == Freshness::Stale {
                 text.push_str(" · stale");
@@ -905,6 +905,10 @@ pub fn detail_lines(
     }
 
     let archived = task.state == TaskState::Archived;
+    let last_contact = task
+        .runner
+        .as_ref()
+        .and_then(|runner| runner.last_contact_at);
     if let Some(timeline) = timeline {
         match &timeline.timeline {
             Some(steps) if archived => {
@@ -928,6 +932,7 @@ pub fn detail_lines(
                     text.push_str(&format!(", at {position}"));
                 }
                 if let Some(at) = timeline.observed_at {
+                    let at = newer_of_contact(at, last_contact);
                     text.push_str(&format!(" — reported {} ago", age(now, at)));
                 }
                 let tone = if timeline.freshness == Freshness::Stale {
@@ -947,7 +952,7 @@ pub fn detail_lines(
     }
 
     if let Some(conversation) = conversation {
-        lines.extend(conversation_lines(now, conversation));
+        lines.extend(conversation_lines(now, conversation, last_contact));
     }
     lines
 }
@@ -1065,9 +1070,12 @@ pub fn unavailable_reason(reason: ConversationUnavailableReason) -> &'static str
 
 /// The conversation summary: its attempts when the runner can serve them,
 /// otherwise an explicit "unavailable" with the last safe summary (KTD4).
+/// `last_contact` is the runner's last contact from the task summary: the
+/// age of a report is counted from it when it is newer than the report.
 pub fn conversation_lines(
     now: DateTime<Utc>,
     conversation: &ConversationResponse,
+    last_contact: Option<DateTime<Utc>>,
 ) -> Vec<ToneLine> {
     let mut lines = Vec::new();
     match conversation {
@@ -1081,7 +1089,7 @@ pub fn conversation_lines(
                 format!(
                     "Conversation live — {} attempt(s), reported {} ago (c: read)",
                     attempts.len(),
-                    age(now, *observed_at)
+                    age(now, newer_of_contact(*observed_at, last_contact))
                 ),
                 Tone::Good,
             ));
@@ -1111,7 +1119,10 @@ pub fn conversation_lines(
             message,
         } => {
             let since = observed_at
-                .map(|at| format!("; last safe summary from {} ago", age(now, at)))
+                .map(|at| {
+                    let at = newer_of_contact(at, last_contact);
+                    format!("; last safe summary from {} ago", age(now, at))
+                })
                 .unwrap_or_default();
             let detail = message
                 .as_deref()
