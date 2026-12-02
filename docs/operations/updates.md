@@ -11,8 +11,9 @@ listed here need no special order. The update notes of the remote backends
 This update keeps runner traffic from stalling the control plane. It also
 writes down the rules of the runner requests in the
 [runner report contract](../dev/runner-report-contract.md). The change is
-additive: no request or answer of `/runner/v1` loses a field, and no stored
-data changes.
+additive: no request or answer of `/runner/v1` loses a field. One stored thing
+changes: the server deletes old events from the event log of archived tasks
+(see the table and "Rollback").
 
 ### What changes
 
@@ -25,6 +26,7 @@ data changes.
 | Retries of a runner | Exponential, with no jitter. | Equal jitter. A `Retry-After` is a lower limit. |
 | Runner line in the CLI, the TUI and the web UI | "Observed N ago", from the last snapshot. | "Last contact N ago". |
 | Task history of an idle task | A `RunnerReported` line every 30 s. | A line only when a snapshot changes something. |
+| Event log of an archived task | All events stay. | When the task becomes `Archived`, the server deletes all events except the last one. At the next start it does the same for each task archived earlier. The deletion cannot be undone. |
 
 ### Update order
 
@@ -39,6 +41,10 @@ Update the server first, then the runners, then the clients.
 - The server absorbs the heartbeats of runners of any release. The history of
   an idle task shows fewer `RunnerReported` lines at once, after the server
   update.
+- The first start of the new server deletes the old events of all archived
+  tasks. It logs one line for each task. Back up the state directory first if
+  you need these events. The timeline of an archived task is not in this log:
+  it stays in the task record.
 - A CLI, a TUI or a web UI of the earlier release still shows the age of the
   last snapshot. On an idle live task this age grows, although the runner is
   live. Update the clients soon after the server.
@@ -52,6 +58,11 @@ server is updated again. The section "A task whose snapshot goes over the
 limit" of the
 [runner report contract](../dev/runner-report-contract.md#a-task-whose-snapshot-goes-over-the-limit)
 states what an operator can do meanwhile.
+
+A server of the earlier release reads the event log of an archived task as
+corrupt, because the log no longer starts at sequence 1. The event reads of
+these tasks fail with a log error, until the server is updated again or the
+state directory is restored from the backup.
 
 The earlier server also answers a store failure with `401` again, writes
 the record for every heartbeat again, and has no admission limit. The task

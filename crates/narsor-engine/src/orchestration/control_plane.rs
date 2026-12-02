@@ -71,6 +71,9 @@ pub struct OrchestrationRecovery {
     /// loss was read from their event log so the resume policy can judge
     /// it like any other.
     pub adopted_losses: Vec<TaskId>,
+    /// Archived tasks whose old events were deleted from the event log:
+    /// `(task, number of events)`.
+    pub pruned_event_logs: Vec<(TaskId, usize)>,
 }
 
 /// Whether a mutation changed the record.
@@ -1125,11 +1128,23 @@ impl ControlPlane {
         let removed_temp_files = self.store.cleanup_orphaned_temp_files()?;
         let mut republished_events = Vec::new();
         let mut adopted_losses = Vec::new();
+        let mut pruned_event_logs = Vec::new();
         for task_id in self.store.list_task_ids()? {
             let _lock = self.store.lock_task(&task_id)?;
             let mut record = self.store.load_task(&task_id)?;
             if self.store.publish_last_event(&record)? {
                 republished_events.push((task_id.clone(), record.revision));
+            }
+            // A task archived before the log was cut keeps its old events
+            // until now. A failure leaves them for the next start.
+            match self.store.prune_archived_log(&record) {
+                Ok(0) => {}
+                Ok(removed) => pruned_event_logs.push((task_id.clone(), removed)),
+                Err(error) => tracing::warn!(
+                    task_id = %task_id,
+                    %error,
+                    "recovery: cannot delete the old events of an archived task; skipped"
+                ),
             }
             // One task's unreadable history must not cost every other task
             // its material cleanup: it is skipped, and
@@ -1165,6 +1180,7 @@ impl ControlPlane {
             republished_events,
             removed_material_leftovers,
             adopted_losses,
+            pruned_event_logs,
         })
     }
 
@@ -1239,6 +1255,15 @@ impl ControlPlane {
                 };
                 self.store.save_task(&mut record)?;
                 self.store.publish_last_event(&record)?;
+                // The record is committed, so a failure here costs nothing
+                // but disk space: the next start deletes the events again.
+                if let Err(error) = self.store.prune_archived_log(&record) {
+                    tracing::warn!(
+                        task_id = %record.task_id,
+                        %error,
+                        "cannot delete the old events of an archived task"
+                    );
+                }
                 Ok((record, value))
             }
         }

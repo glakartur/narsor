@@ -507,6 +507,13 @@ pub fn recover_orchestration_at_startup(control: ControlPlane) -> ControlPlane {
                     "daemon: republished a control-plane event a crash kept out of the log"
                 );
             }
+            for (task_id, removed) in &recovery.pruned_event_logs {
+                tracing::info!(
+                    task_id = %task_id,
+                    removed,
+                    "daemon: deleted the old events of an archived task"
+                );
+            }
             for task_id in &recovery.adopted_losses {
                 tracing::info!(
                     task_id = %task_id,

@@ -43,6 +43,15 @@
 //! the previous record complete plus an orphaned `.tmp` file, so a torn
 //! record is never half-applied. Readers of the log see the missing event
 //! too, synthesized from the record, so an SSE replay never skips it.
+//!
+//! # Archived tasks
+//!
+//! The log of a task that reached `Archived` keeps only its last event, the
+//! one of the record's own revision ([`OrchestrationStore::prune_archived_log`]).
+//! The older files are deleted when the task becomes archived and, for tasks
+//! archived earlier, at the next startup. The last event stays so that the
+//! repair above still finds the log complete. The log of such a task starts
+//! at a sequence above 1; a log of any other task must still start at 1.
 
 use super::error::{OrchestrationError, Result};
 use super::model::{
@@ -190,6 +199,40 @@ impl OrchestrationStore {
             }
             .into())
         }
+    }
+
+    /// Deletes the event files of an archived task below its record's
+    /// revision, oldest first, and returns how many it removed. A task that
+    /// is not `Archived` is left alone. Call only under the task's lock.
+    ///
+    /// The event of the record's own revision stays: it is also in
+    /// `record.last_event`, and [`Self::publish_last_event`] would write it
+    /// again anyway. Deleting from the oldest keeps the rest of the log
+    /// gapless if a crash stops the work, and a second run finishes it.
+    pub(crate) fn prune_archived_log(&self, record: &TaskRecord) -> Result<usize> {
+        if record.runner_state != super::model::RunnerState::Archived {
+            return Ok(0);
+        }
+        // The last event must be on disk before anything older goes.
+        self.publish_last_event(record)?;
+        let dir = self
+            .paths
+            .orchestration_task_events_dir(record.task_id.as_str());
+        let mut removed = 0;
+        for sequence in event_sequences(&dir)? {
+            if sequence >= record.last_event.sequence {
+                break;
+            }
+            let path = self
+                .paths
+                .orchestration_task_event_file(record.task_id.as_str(), sequence);
+            match fs::remove_file(&path) {
+                Ok(()) => removed += 1,
+                Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => return Err(PersistenceError::io(&path, source).into()),
+            }
+        }
+        Ok(removed)
     }
 
     /// Identifiers of every task with a record, sorted.
@@ -377,7 +420,8 @@ impl OrchestrationStore {
 
     /// The events of a task with a sequence greater than `after`, in order.
     ///
-    /// `after = 0` reads the whole log, which must be gapless from 1. Takes
+    /// `after = 0` reads the whole log, which must be gapless from 1 (from
+    /// its first event, for an archived task). Takes
     /// no lock: the log is listed *before* the record is read, and the record
     /// is always committed before its event, so a concurrent mutation can
     /// only make the record newer than the listing — never the reverse. When
@@ -392,8 +436,15 @@ impl OrchestrationStore {
         let dir = self.paths.orchestration_task_events_dir(task_id.as_str());
         let sequences = event_sequences(&dir)?;
         let record = self.load_task(task_id)?;
+        // The log of an archived task is cut at its head
+        // ([`Self::prune_archived_log`]); every other log starts at 1.
+        let first = if record.runner_state == super::model::RunnerState::Archived {
+            sequences.first().copied().unwrap_or(1)
+        } else {
+            1
+        };
         for (index, sequence) in sequences.iter().copied().enumerate() {
-            let expected = index as u64 + 1;
+            let expected = first + index as u64;
             if sequence != expected {
                 return Err(PersistenceError::SequenceGap {
                     path: dir,

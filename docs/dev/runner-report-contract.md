@@ -239,12 +239,22 @@ records, also the reads of other tasks. A snapshot of 8 384 598 bytes takes
 about 40 ms with that record. One read of the controller commands took about
 190 ms.
 
-While a task lives, nothing removes events from its timeline, and an old task
-does not have its timeline cut. The operator confirmed this. So the snapshot of
-a task never gets smaller. Archive deletes the workload and its storage, with
-the event log, but the task record keeps the last stored snapshot in full and
-adds a trimmed copy of its timeline. So an archived task keeps its cost on the
-reads of the task records.
+Two things hold events of a task, and they differ:
+
+- The timeline in the snapshot. Nothing cuts it, while the task lives or
+  after. So the snapshot of a task never gets smaller. Archive keeps the last
+  stored snapshot in full in the task record and adds a trimmed copy of its
+  timeline. An archived task keeps its cost on the reads of the task records.
+- The event log of the control plane (`events/` in the task directory). Archive
+  deletes all of its events except the last one, when the task becomes
+  `Archived`. The last event stays because it is also in the record, and the
+  startup repair expects it in the log. A task archived by an earlier release
+  has its old events deleted at the next start of the server. The log of an
+  archived task thus starts at a sequence above 1; the log of any other task
+  must start at 1.
+
+Archive also deletes the workload and its storage, with the runner's own event
+log.
 
 ## A task whose snapshot goes over the limit
 
