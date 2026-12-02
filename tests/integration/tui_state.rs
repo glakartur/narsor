@@ -4047,6 +4047,32 @@ mod task_app_detail {
                 .join("\n")
         }
 
+        /// The runner row counts from the last contact: an idle task's last
+        /// snapshot is old, its heartbeats are not. Without a contact time
+        /// the row falls back to the snapshot time.
+        #[test]
+        fn info_shows_the_age_of_the_last_contact_and_falls_back_to_the_snapshot() {
+            let mut idle = super::super::task_app_support::with_runner(
+                queued("a", 1),
+                narsor_engine::domain::ExecutionStatus::Running,
+                "review",
+            );
+            let runner = idle.runner.as_mut().unwrap();
+            runner.observed_at = idle.as_of - chrono::Duration::minutes(10);
+            runner.last_contact_at = Some(idle.as_of - chrono::Duration::seconds(5));
+            let row = |task: &_| {
+                flatten(&info::lines(task, None, &Styles::new(false), false))
+                    .lines()
+                    .find(|line| line.contains("ostatni kontakt"))
+                    .map(str::to_owned)
+                    .expect("a last-contact row")
+            };
+            assert!(row(&idle).contains("5s temu"), "{}", row(&idle));
+
+            idle.runner.as_mut().unwrap().last_contact_at = None;
+            assert!(row(&idle).contains("10m temu"), "{}", row(&idle));
+        }
+
         #[test]
         fn a_queued_task_says_it_has_not_started_and_info_shows_what_it_was_sealed_with() {
             let mut app = app();

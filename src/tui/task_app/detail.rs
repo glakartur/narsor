@@ -1597,6 +1597,10 @@ pub(super) fn render_view(
                 styles,
                 &mut view.detail.progress,
                 view.task.gate_automation.as_ref(),
+                view.task
+                    .runner
+                    .as_ref()
+                    .and_then(|runner| runner.last_contact_at),
                 stale,
                 content_keys,
                 Glyphs {

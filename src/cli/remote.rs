@@ -1432,7 +1432,13 @@ pub async fn task(
                     .control_task(&task_id)
                     .await
                     .map_err(|error| failure(&format!("Could not load task '{task_id}'"), error))?;
-                for line in conversation_lines(task.as_of, &summary) {
+                for line in conversation_lines(
+                    task.as_of,
+                    &summary,
+                    task.runner
+                        .as_ref()
+                        .and_then(|runner| runner.last_contact_at),
+                ) {
                     println!("{}", line.text);
                 }
                 return Ok(());

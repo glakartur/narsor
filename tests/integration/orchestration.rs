@@ -6036,7 +6036,10 @@ fn an_older_snapshot_stays_refused_after_heartbeats_were_absorbed() {
         fx.clock.advance(Duration::seconds(25));
         assert!(!runner_heartbeat(&fx, "task-1", |_| {}).applied);
     }
-    assert_eq!(fx.control.task(&task("task-1")).unwrap().revision, stored.revision);
+    assert_eq!(
+        fx.control.task(&task("task-1")).unwrap().revision,
+        stored.revision
+    );
 
     let mut lower_sequence = stored_snapshot.clone();
     lower_sequence.snapshot_sequence -= 1;

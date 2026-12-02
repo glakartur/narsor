@@ -179,3 +179,21 @@ pub struct RunnerView {
     pub last_contact_at: Option<DateTime<Utc>>,
     pub freshness: Freshness,
 }
+
+impl RunnerView {
+    /// When the runner was last heard from: the newer of its last contact
+    /// and its last snapshot. A heartbeat that changes nothing moves only
+    /// the contact, so the snapshot time alone grows old on an idle task.
+    pub fn last_heard_at(&self) -> DateTime<Utc> {
+        newer_of_contact(self.observed_at, self.last_contact_at)
+    }
+}
+
+/// The newer of a report time and the runner's last contact; the report
+/// time when the session has no contact time.
+pub fn newer_of_contact(
+    observed_at: DateTime<Utc>,
+    last_contact_at: Option<DateTime<Utc>>,
+) -> DateTime<Utc> {
+    last_contact_at.map_or(observed_at, |contact| contact.max(observed_at))
+}

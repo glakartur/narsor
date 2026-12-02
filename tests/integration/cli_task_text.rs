@@ -145,7 +145,7 @@ fn runner_text_never_reaches_a_terminal_as_control_sequences() {
         source: Default::default(),
         recorded_at: None,
     };
-    for line in conversation_lines(Utc::now(), &conversation) {
+    for line in conversation_lines(Utc::now(), &conversation, None) {
         assert!(clean(&line.text), "{:?}", line.text);
     }
 }
@@ -374,6 +374,7 @@ fn a_conversation_from_storage_says_how_old_its_record_is() {
     let lines = conversation_lines(
         at(),
         &stored(vec![attempt("a-1", 3)], Some(at() - Duration::minutes(5))),
+        None,
     );
     assert_eq!(
         lines[0].text,
@@ -415,12 +416,108 @@ fn a_conversation_from_the_runner_is_live() {
         source: ExecutionEventsSource::Runner,
         recorded_at: None,
     };
-    let lines = conversation_lines(at(), &live);
+    let lines = conversation_lines(at(), &live, None);
     assert_eq!(
         lines[0].text,
         "Conversation live — 1 attempt(s), reported 4s ago (c: read)"
     );
     assert_eq!(lines[0].tone, Tone::Good);
+}
+
+/// A task whose runner took its last snapshot 10 min ago and last made
+/// contact `contact` seconds ago (or has no contact time).
+fn quiet_runner_task(contact: Option<i64>) -> narsor_engine::controller_protocol::TaskSummary {
+    let mut subject = with_runner(
+        task("t-1", "local", "running", 1),
+        ExecutionStatus::Running,
+        "review",
+    );
+    let runner = subject.runner.as_mut().unwrap();
+    runner.observed_at = at() - Duration::minutes(10);
+    runner.last_contact_at = contact.map(|seconds| at() - Duration::seconds(seconds));
+    subject
+}
+
+#[test]
+fn an_idle_runner_shows_its_last_contact_not_its_old_snapshot() {
+    let subject = quiet_runner_task(Some(5));
+    let mut old_timeline = timeline(
+        "t-1",
+        vec![position("review", PositionStatus::Succeeded)],
+        None,
+    );
+    old_timeline.observed_at = Some(at() - Duration::minutes(10));
+    let live = ConversationResponse::Available {
+        attempts: Vec::new(),
+        observed_at: at() - Duration::minutes(10),
+        source: ExecutionEventsSource::Runner,
+        recorded_at: None,
+    };
+    let unavailable = ConversationResponse::Unavailable {
+        reason: ConversationUnavailableReason::RunnerUnreachable,
+        last_attempts: Vec::new(),
+        observed_at: Some(at() - Duration::minutes(10)),
+        message: None,
+    };
+
+    let detail: Vec<String> = detail_lines(&subject, Some(&old_timeline), Some(&live))
+        .into_iter()
+        .map(|line| line.text)
+        .collect();
+    let find = |prefix: &str| {
+        detail
+            .iter()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("{prefix}: {detail:?}"))
+    };
+    assert!(
+        find("Runner").ends_with("— last contact 5s ago"),
+        "{detail:?}"
+    );
+    assert!(find("Timeline").contains("reported 5s ago"), "{detail:?}");
+    assert!(
+        find("Conversation").contains("reported 5s ago"),
+        "{detail:?}"
+    );
+
+    let contact = subject.runner.as_ref().unwrap().last_contact_at;
+    let lines = conversation_lines(at(), &unavailable, contact);
+    assert!(
+        lines[0].text.ends_with("last safe summary from 5s ago"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_runner_without_a_contact_time_shows_the_age_of_its_snapshot() {
+    let subject = quiet_runner_task(None);
+    let mut old_timeline = timeline(
+        "t-1",
+        vec![position("review", PositionStatus::Succeeded)],
+        None,
+    );
+    old_timeline.observed_at = Some(at() - Duration::minutes(10));
+    let live = ConversationResponse::Available {
+        attempts: Vec::new(),
+        observed_at: at() - Duration::minutes(10),
+        source: ExecutionEventsSource::Runner,
+        recorded_at: None,
+    };
+
+    let detail: Vec<String> = detail_lines(&subject, Some(&old_timeline), Some(&live))
+        .into_iter()
+        .map(|line| line.text)
+        .collect();
+    let find = |prefix: &str| detail.iter().find(|line| line.starts_with(prefix)).unwrap();
+    assert!(
+        find("Runner").ends_with("— last contact 10m ago"),
+        "{detail:?}"
+    );
+    assert!(find("Timeline").contains("reported 10m ago"), "{detail:?}");
+    assert!(
+        find("Conversation").contains("reported 10m ago"),
+        "{detail:?}"
+    );
 }
 
 #[test]
@@ -431,13 +528,13 @@ fn a_conversation_without_a_source_from_an_older_server_is_live() {
         "observed_at": at(),
     }))
     .unwrap();
-    let lines = conversation_lines(at(), &older);
+    let lines = conversation_lines(at(), &older, None);
     assert!(lines[0].text.starts_with("Conversation live"), "{lines:?}");
 }
 
 #[test]
 fn an_empty_record_says_nothing_was_recorded() {
-    let lines = conversation_lines(at(), &stored(Vec::new(), None));
+    let lines = conversation_lines(at(), &stored(Vec::new(), None), None);
     assert_eq!(lines.len(), 1);
     assert_eq!(
         lines[0].text,
@@ -456,7 +553,7 @@ fn an_unreadable_record_shows_what_went_wrong_once() {
             "{CONVERSATION_RECORD_UNREADABLE_PREFIX}permission denied\u{1b}[2J"
         )),
     };
-    let lines = conversation_lines(at(), &unreadable);
+    let lines = conversation_lines(at(), &unreadable, None);
     assert_eq!(
         lines[0].text,
         "Conversation unavailable: its record could not be read: permission denied[2J"
@@ -470,7 +567,7 @@ fn an_unreadable_record_shows_what_went_wrong_once() {
         message: None,
     };
     assert_eq!(
-        conversation_lines(at(), &plain)[0].text,
+        conversation_lines(at(), &plain, None)[0].text,
         "Conversation unavailable: the task is paused; its compute is gone"
     );
 }
