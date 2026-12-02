@@ -1068,7 +1068,7 @@ impl TaskApp {
             _ => return Request::None,
         };
         match chooser.on_key(key) {
-            ChooserAction::None => Request::None,
+            ChooserAction::None | ChooserAction::Cleared => Request::None,
             ChooserAction::Cancel => {
                 self.overlay = None;
                 Request::None

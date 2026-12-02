@@ -8,6 +8,7 @@ use ratatui::Frame;
 use super::Chat;
 use crate::tui::chooser;
 use crate::tui::form::events::{Direction, Growth};
+use crate::tui::keymap::{self, Action, Context};
 use crate::tui::scroll::one_line;
 use crate::tui::style::{Role, Styles};
 
@@ -52,7 +53,15 @@ impl Chat {
         .areas(area);
         let line = match &self.error {
             Some(error) => Line::styled(format!("✗ {}", one_line(error)), styles.of(Role::Problem)),
-            None => Line::styled("Ctrl+J nowa linia · Enter wysyła", styles.of(Role::Done)),
+            None => {
+                let clear = keymap::key_of(Context::Panel, Action::ClearDraft)
+                    .map(|key| format!(" · {key} clear draft"))
+                    .unwrap_or_default();
+                Line::styled(
+                    format!("Ctrl+J nowa linia · Enter wysyła{clear}"),
+                    styles.of(Role::Done),
+                )
+            }
         };
         frame.render_widget(Paragraph::new(line), notice);
         chooser::render_fields(frame, text_box, &self.chooser, styles, focused);

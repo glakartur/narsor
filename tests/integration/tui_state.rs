@@ -597,6 +597,25 @@ mod foundations {
         }
 
         #[test]
+        fn shift_delete_clears_a_draft_only_with_shift_alone_and_only_in_the_panel() {
+            let with = |modifiers| KeyEvent::new(KeyCode::Delete, modifiers);
+            let panel = Stack::from(Context::Panel);
+            assert_eq!(
+                lookup(panel, &with(KeyModifiers::SHIFT)),
+                Some(Action::ClearDraft)
+            );
+            for modifiers in [
+                KeyModifiers::NONE,
+                KeyModifiers::SHIFT | KeyModifiers::CONTROL,
+                KeyModifiers::SHIFT | KeyModifiers::ALT,
+            ] {
+                assert_eq!(lookup(panel, &with(modifiers)), None, "{modifiers:?}");
+            }
+            assert!(stack_keys(panel).contains(&"Shift+Delete".to_string()));
+            assert!(!stack_keys(Context::Form).contains(&"Shift+Delete".to_string()));
+        }
+
+        #[test]
         fn a_second_n_in_the_list_context_breaks_the_consistency_check() {
             let mut table: Vec<Binding> = keymap::BINDINGS.to_vec();
             table.push(bind(
@@ -1194,6 +1213,77 @@ mod foundations {
             let mut chooser = typing_into(field);
             chooser.paste(text);
             chooser.fields_of(0)[0].clone()
+        }
+
+        fn shift_delete() -> KeyEvent {
+            KeyEvent::new(KeyCode::Delete, KeyModifiers::SHIFT)
+        }
+
+        #[test]
+        fn shift_delete_empties_only_the_field_with_the_keys_in_a_chooser_that_opts_in() {
+            let mut chooser = Chooser::new(vec![ChooserItem::new("go", "Start.")
+                .with_field(ChooserField::text("first"))
+                .with_field(ChooserField::text("second"))])
+            .clearing_drafts();
+            chooser.enter_fields();
+            type_text(&mut chooser, "one");
+            chooser.on_key(press(KeyCode::Down));
+            type_text(&mut chooser, "two");
+            assert_eq!(chooser.on_key(shift_delete()), ChooserAction::Cleared);
+            assert_eq!(chooser.fields_of(0)[0].value(), "one");
+            assert_eq!(chooser.fields_of(0)[1].value(), "");
+            assert!(chooser.is_typing(), "the field keeps the keys");
+            // Nothing is left to clear: no action, no notice.
+            assert_eq!(chooser.on_key(shift_delete()), ChooserAction::None);
+        }
+
+        #[test]
+        fn shift_delete_leaves_a_proposed_value_and_a_chooser_that_does_not_opt_in() {
+            let mut proposing = Chooser::new(vec![ChooserItem::new("go", "Start.")
+                .with_field(ChooserField::text("name").proposed("suggested"))])
+            .clearing_drafts();
+            proposing.enter_fields();
+            assert_eq!(proposing.on_key(shift_delete()), ChooserAction::None);
+            assert_eq!(proposing.fields_of(0)[0].value(), "suggested");
+
+            // Without the opt-in the key is the edit it was: `Delete`.
+            let mut plain = typing_into(ChooserField::text("name"));
+            type_text(&mut plain, "abc");
+            plain.on_key(press(KeyCode::Left));
+            plain.on_key(press(KeyCode::Left));
+            assert_eq!(plain.on_key(shift_delete()), ChooserAction::None);
+            assert_eq!(plain.fields_of(0)[0].value(), "ac");
+        }
+
+        #[test]
+        fn plain_delete_removes_one_character_even_where_shift_delete_clears() {
+            let mut chooser = Chooser::new(vec![
+                ChooserItem::new("go", "Start.").with_field(ChooserField::text("name"))
+            ])
+            .clearing_drafts();
+            chooser.enter_fields();
+            type_text(&mut chooser, "abc");
+            chooser.on_key(press(KeyCode::Left));
+            chooser.on_key(press(KeyCode::Left));
+            chooser.on_key(press(KeyCode::Delete));
+            assert_eq!(chooser.fields_of(0)[0].value(), "ac");
+        }
+
+        #[test]
+        fn shift_delete_does_nothing_while_the_send_confirmation_is_open() {
+            let mut chooser = Chooser::new(vec![ChooserItem::new("go", "Start.")
+                .with_field(ChooserField::multiline("text").required())])
+            .confirming_submit()
+            .clearing_drafts();
+            chooser.enter_fields();
+            type_text(&mut chooser, "keep");
+            chooser.on_key(press(KeyCode::Enter));
+            assert!(chooser.is_confirming());
+            assert_eq!(chooser.on_key(shift_delete()), ChooserAction::None);
+            assert!(chooser.is_confirming());
+            chooser.on_key(press(KeyCode::Esc));
+            assert!(!chooser.is_confirming());
+            assert_eq!(chooser.fields_of(0)[0].value(), "keep");
         }
 
         #[test]
@@ -5732,6 +5822,10 @@ mod task_app_waiting {
         }
     }
 
+    fn shift_delete(app: &mut TaskApp) -> Request {
+        app.on_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::SHIFT))
+    }
+
     fn sent(request: Request) -> AnswerRequest {
         match request {
             Request::Answer(answer) => *answer,
@@ -7266,12 +7360,35 @@ mod task_app_waiting {
             .text
             .contains("oczekiwanie zniknęło"));
 
-        // The box is dismissed on purpose.
+        // `Esc` only folds; the draft stays.
         press(&mut app, KeyCode::Tab);
         assert!(app.panel_focused());
+        assert!(screen(&mut app, 120, 40).contains("Shift+Delete go usuwa"));
         press(&mut app, KeyCode::Esc);
+        assert!(!app.panel_focused());
+        assert!(app.detail().has_drafts());
+        press(&mut app, KeyCode::Tab);
+        assert!(app.panel_focused());
+
+        // `Shift+Delete` dismisses the box on purpose.
+        shift_delete(&mut app);
         assert!(!app.detail().has_drafts());
         assert!(!app.detail().view("a").unwrap().waiting().is_present());
+        assert_eq!(app.notifier().latest().unwrap().text, "draft cleared");
+    }
+
+    #[test]
+    fn shift_delete_clears_the_typed_field_of_a_waiting_and_the_draft_with_it() {
+        let mut app = gate_app();
+        press(&mut app, KeyCode::Enter);
+        typed(&mut app, "moja odpowiedź");
+        assert!(app.detail().has_drafts());
+        shift_delete(&mut app);
+        assert_eq!(chooser_of(&app).fields_of(1)[0].value(), "");
+        assert!(!app.detail().has_drafts(), "a cleared field is no draft");
+        assert_eq!(app.notifier().latest().unwrap().text, "draft cleared");
+        typed(&mut app, "x");
+        assert_eq!(chooser_of(&app).fields_of(1)[0].value(), "x", "keys stay");
     }
 
     /// R8: the waiting comes back under the same id — a task resumed after
@@ -9708,6 +9825,26 @@ mod task_app_conductor {
             app.detail().view("a").unwrap().conductor().draft(),
             "zachowaj tę wiadomość"
         );
+    }
+
+    #[test]
+    fn shift_delete_clears_the_conductor_box_while_typing_and_not_the_kept_draft() {
+        let mut app = tab_app();
+        read(&mut app, conductor_view(vec![], json!({})));
+        ch(&mut app, 'c');
+        typed(&mut app, "napisane");
+        assert!(screen(&mut app, 120, 40).contains("Shift+Delete clear draft"));
+        app.on_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::SHIFT));
+        assert_eq!(conductor(&app).draft(), "");
+        assert!(conductor(&app).is_typing(), "the box keeps the keys");
+        assert_eq!(note(&app), "draft cleared");
+        assert!(!app.detail().has_drafts());
+
+        typed(&mut app, "zostaje");
+        press(&mut app, KeyCode::Esc);
+        assert!(!conductor(&app).is_typing());
+        app.on_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::SHIFT));
+        assert_eq!(conductor(&app).draft(), "zostaje");
     }
 
     fn revision(app: &TaskApp) -> u64 {

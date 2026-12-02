@@ -207,6 +207,46 @@ fn a_message_in_the_chat_is_sent_as_a_comment_after_the_confirmation() {
     assert_eq!(request.submit, Submit::Comment("sprawdź logi".to_string()));
 }
 
+fn shift_delete(app: &mut TaskApp) -> Request {
+    app.on_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::SHIFT))
+}
+
+#[test]
+fn shift_delete_clears_the_agent_message_only_and_keeps_the_answer_draft() {
+    let mut app = opened(asking());
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "odpowiedź");
+    key(&mut app, KeyCode::PageDown);
+    assert!(screen(&mut app, 120, 40).contains("Shift+Delete"));
+    typed(&mut app, "pierwsza\nlinia");
+    shift_delete(&mut app);
+    let waiting = app.detail().view("a").unwrap().waiting();
+    assert_eq!(waiting.chat_draft(), "");
+    assert!(waiting.is_typing(), "the box keeps the keys");
+    assert_eq!(app.notifier().latest().unwrap().text, "draft cleared");
+    assert!(
+        app.detail().draft("a").unwrap().contains("odpowiedź"),
+        "the draft of the other form stays"
+    );
+}
+
+#[test]
+fn shift_delete_does_nothing_while_the_agent_message_is_confirmed() {
+    let mut app = opened(asking());
+    key(&mut app, KeyCode::PageDown);
+    typed(&mut app, "sprawdź logi");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.form_confirming());
+    shift_delete(&mut app);
+    assert!(app.form_confirming());
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.form_confirming());
+    assert_eq!(
+        app.detail().view("a").unwrap().waiting().chat_draft(),
+        "sprawdź logi"
+    );
+}
+
 /// The timeline read that follows every change of the row's revision.
 fn timeline_read(app: &mut TaskApp) {
     app.on_detail_read(

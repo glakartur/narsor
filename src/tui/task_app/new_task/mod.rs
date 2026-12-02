@@ -939,7 +939,7 @@ impl TaskApp {
         let action = form.chooser.on_key(key);
         let unasked = form.after_key(&slots_before);
         let request = match action {
-            ChooserAction::None => Self::reading(unasked),
+            ChooserAction::None | ChooserAction::Cleared => Self::reading(unasked),
             ChooserAction::Cancel => {
                 self.close_new_task();
                 Request::None

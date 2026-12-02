@@ -401,7 +401,7 @@ impl SteppedForm {
             }
         }
         match self.level_mut().chooser.on_key(key) {
-            ChooserAction::None => SteppedOutcome::None,
+            ChooserAction::None | ChooserAction::Cleared => SteppedOutcome::None,
             ChooserAction::Blocked(reason) => SteppedOutcome::Blocked(reason),
             ChooserAction::Cancel => self.back(),
             ChooserAction::Submit(submission) => self.choose(submission.index),
@@ -456,7 +456,7 @@ impl SteppedForm {
             return SteppedOutcome::None;
         };
         match leaf.fields.on_key(key) {
-            ChooserAction::None => SteppedOutcome::None,
+            ChooserAction::None | ChooserAction::Cleared => SteppedOutcome::None,
             ChooserAction::Blocked(reason) => SteppedOutcome::Blocked(reason),
             ChooserAction::Cancel => {
                 self.leave_leaf();

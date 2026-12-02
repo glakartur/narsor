@@ -328,6 +328,14 @@ before it sends.
 the panel back on the form shown last, and a new waiting unfolds it. In a
 confirmation, `Esc` only closes the confirmation.
 
+`Shift+Delete` throws a reply draft away: in a text field of the panel (the
+message to the agent, a waiting's text field) it empties that field and only
+that field, and on *Szkic bez oczekiwania* it removes the drafts listed there.
+The bar says `draft cleared`. `Esc` never removes a draft. The terminal must
+report `Shift` with `Delete`; if it does not, the key is a plain `Delete` and
+removes one character. The same key clears the text box of the conductor on
+*Dyrygent*.
+
 **An agent question with options.** Each option is a choice of its own, and
 one `note` field under them goes with the option highlighted when you send;
 the note stays when you move the highlight and may be empty. To write freely
@@ -489,9 +497,9 @@ letter is the key with `Shift`.
 | — *Przebieg* in the history | `Esc` list, `↓` / `↑` `Home` / `End` pick a step, `v` one row or full rows per step (the steps of an archived run cannot be opened or followed) |
 | — *Przebieg*, a step's conversation | `Esc` back to the steps, `↓` / `↑` `PgUp` / `PgDn` pick and scroll, `Home` / `End` start / end, `Enter` expand an entry (a subagent's group `▸` / `▾` too), `v` next view (rendered → chronology → raw), `r` raw source of the entry |
 | — *Rozmowa* | `Esc` list, `←` / `→` newer / older step on the step strip, `↓` / `↑` `PgUp` / `PgDn` `Home` / `End` scroll, `Enter` expand an entry, `v` next view, `r` raw source of the entry, `Ctrl+V` raw all, `f` follow the newest step |
-| — *Dyrygent* | `←` / `→` previous / next chat on the chat list (the first one is *nowy czat*), `c` write in the chosen chat, `u` undo the selected decision, `m` load more entries, `Esc` list, `↓` / `↑` `PgUp` / `PgDn` `Home` / `End` scroll, `Enter` expand an entry, `v` raw entry, `Ctrl+V` raw all, `f` to the end and follow |
+| — *Dyrygent* | `←` / `→` previous / next chat on the chat list (the first one is *nowy czat*), `c` write in the chosen chat (`Shift+Delete` in the text box clears it), `u` undo the selected decision, `m` load more entries, `Esc` list, `↓` / `↑` `PgUp` / `PgDn` `Home` / `End` scroll, `Enter` expand an entry, `v` raw entry, `Ctrl+V` raw all, `f` to the end and follow |
 | — *Zdarzenia*, *Stan*, *Info* | `Esc` list, `↓` / `↑` `PgUp` / `PgDn` `Home` / `End` scroll, `Enter` expand an entry, `v` raw entry, `Ctrl+V` raw all, `f` to the end and follow, `Ctrl+R` read the state again (*Stan*) |
-| Panel | `↓` / `↑` actions and fields, `Tab` back to the details, `Enter` send, `Ctrl+J` new line (also `Shift+Enter` / `Alt+Enter` where the terminal reports modifiers), `Esc` fold (with the server's forms: next form), `1`–`9` choose, `PgDn` / `PgUp` next / previous kind of reply, `Home` / `End` scroll the context of the waiting, `[` / `]` previous / next waiting (not with the server's forms) |
+| Panel | `↓` / `↑` actions and fields, `Tab` back to the details, `Enter` send, `Ctrl+J` new line (also `Shift+Enter` / `Alt+Enter` where the terminal reports modifiers), `Shift+Delete` clear the text field (or the drafts of *Szkic bez oczekiwania*), `Esc` fold (with the server's forms: next form), `1`–`9` choose, `PgDn` / `PgUp` next / previous kind of reply, `Home` / `End` scroll the context of the waiting, `[` / `]` previous / next waiting (not with the server's forms) |
 | Menu (the action panel) | `↓` / `↑`, `1`–`9`, `Enter`, `Esc`, `+` / `-` move in the queue, `o` open a link |
 | Confirmation | `y` confirm, `n` / `Esc` take it back |
 | Forms | `↓` / `↑` fields, `←` / `→` options or cursor, `Tab` the neighbouring panel, `Enter` send, `Ctrl+J` new line, `Esc` back (from a new-task field to the list, then close; what was typed stays) |

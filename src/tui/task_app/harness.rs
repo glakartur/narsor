@@ -209,7 +209,7 @@ impl TaskApp {
             return Request::None;
         };
         match list.chooser.on_key(key) {
-            ChooserAction::None => Request::None,
+            ChooserAction::None | ChooserAction::Cleared => Request::None,
             // The entry in force, or none at all: choosing it changes nothing.
             ChooserAction::Cancel | ChooserAction::Blocked(_) => {
                 self.overlay = None;

@@ -313,7 +313,7 @@ impl TaskApp {
                     }
                 }
                 match form.on_key(key) {
-                    ChooserAction::None => Request::None,
+                    ChooserAction::None | ChooserAction::Cleared => Request::None,
                     ChooserAction::Cancel => {
                         // What was typed is not kept: the form is cheap to fill.
                         repositories.adding = None;

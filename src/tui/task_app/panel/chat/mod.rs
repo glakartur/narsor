@@ -42,7 +42,8 @@ impl Chat {
         let item = ChooserItem::new(LABEL, "").with_field(ChooserField::multiline(MESSAGE_FIELD));
         let mut chooser = Chooser::new(vec![item])
             .with_inputs_layout()
-            .confirming_submit();
+            .confirming_submit()
+            .clearing_drafts();
         chooser.enter_fields();
         Self {
             chooser,
