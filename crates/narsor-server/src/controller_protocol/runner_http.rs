@@ -649,11 +649,17 @@ async fn a_task_over_its_permits_is_refused_at_once_and_other_tasks_and_forged_t
     // holds at most its permits' worth of bodies in memory.
     let body_polled = Arc::new(AtomicBool::new(false));
     let started = Instant::now();
-    let fifth = router
-        .clone()
-        .oneshot(stalled_snapshot_request(stuck_runner, &body_polled))
-        .await
-        .unwrap();
+    // A bounded wait: if the read moves before admission again, the stalled
+    // body never completes, and the test must fail instead of hanging.
+    let fifth = tokio::time::timeout(
+        StdDuration::from_secs(5),
+        router
+            .clone()
+            .oneshot(stalled_snapshot_request(stuck_runner, &body_polled)),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("the body was read before the permit was taken"))
+    .unwrap();
     let refused_in = started.elapsed();
     let other_task = send_snapshot(router.clone(), other).await;
     let forged = send_snapshot(router.clone(), &forged_for(stuck_runner)).await;
