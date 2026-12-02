@@ -1953,6 +1953,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.2",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "uuid",
 ]
@@ -2110,6 +2111,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -2122,6 +2124,7 @@ dependencies = [
  "clap",
  "futures",
  "libc",
+ "mime",
  "narsor-api-client",
  "narsor-controller-runtime",
  "narsor-engine",

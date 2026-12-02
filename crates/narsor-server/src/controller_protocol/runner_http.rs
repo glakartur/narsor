@@ -1091,3 +1091,274 @@ async fn an_owner_read_that_leases_a_reader_waits_for_a_locked_task_and_leaves_o
         assert_eq!(read.await.unwrap(), StatusCode::CONFLICT);
     }
 }
+
+// ---------------------------------------------------------------------------
+// The size limit of the snapshot route
+// ---------------------------------------------------------------------------
+
+const SNAPSHOT_LIMIT: usize = narsor_protocol::controller::MAX_SNAPSHOT_BODY;
+
+/// A snapshot request with `sequence` and `links` entries in its timeline,
+/// as bytes. Nothing but the timeline grows with a long task.
+fn snapshot_json(sequence: u64, links: u64) -> Vec<u8> {
+    let reason = "entering a state is not itself part of an agent conversation";
+    let links: serde_json::Map<String, Value> = (0..links)
+        .map(|event| {
+            (
+                (100_000 + event).to_string(),
+                json!({ "link": "no_link", "value": { "reason": reason } }),
+            )
+        })
+        .collect();
+    serde_json::to_vec(&json!({
+        "snapshot_sequence": sequence,
+        "execution_status": "running",
+        "event_cursor": sequence,
+        "observed_at": Utc::now(),
+        "timeline": { "positions": [], "links": links, "default_position": null },
+    }))
+    .unwrap()
+}
+
+/// The next snapshot of `runner` with `links` timeline entries.
+fn snapshot_with_links(runner: &Runner, links: u64) -> Vec<u8> {
+    snapshot_json(runner.sequence.fetch_add(1, Ordering::SeqCst) + 1, links)
+}
+
+/// A valid snapshot of `len` bytes at most and not much less, its size made
+/// by the timeline.
+fn snapshot_of_about(runner: &Runner, len: usize) -> Vec<u8> {
+    let per_link = (snapshot_json(0, 1100).len() - snapshot_json(0, 100).len()) / 1000;
+    let links = ((len - 4096) / per_link) as u64;
+    let body = snapshot_with_links(runner, links);
+    assert!(
+        body.len() <= len && body.len() > len - 64 * 1024,
+        "{}",
+        body.len()
+    );
+    body
+}
+
+/// A snapshot of exactly `len` bytes: valid JSON, with blanks after it.
+fn snapshot_padded_to(runner: &Runner, len: usize) -> Vec<u8> {
+    let mut body = snapshot_with_links(runner, 0);
+    body.resize(len, b' ');
+    body
+}
+
+async fn post_snapshot_bytes(
+    router: Router,
+    token: &str,
+    content_type: Option<&str>,
+    body: Vec<u8>,
+) -> Response {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri("/runner/v1/snapshots")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    if let Some(content_type) = content_type {
+        builder = builder.header(header::CONTENT_TYPE, content_type);
+    }
+    router
+        .oneshot(builder.body(Body::from(body)).unwrap())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_snapshot_over_eight_mib_is_refused_with_413_and_the_task_keeps_its_last_good_snapshot() {
+    let fx = Fixture::new(1);
+    let router = fx.router();
+    let runner = &fx.runners[0];
+    logged();
+    assert_eq!(
+        send_snapshot(router.clone(), runner).await.status(),
+        StatusCode::OK
+    );
+
+    let refused = post_snapshot_bytes(
+        router.clone(),
+        &runner.token,
+        Some("application/json"),
+        snapshot_padded_to(runner, SNAPSHOT_LIMIT + 1),
+    )
+    .await;
+
+    assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(body_text(refused).await.is_empty(), "a bare 413");
+    assert_eq!(stored_sequence(&fx, runner), Some(1));
+    let log = logged();
+    let task = runner.task_id.as_str();
+    let warnings: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains(task) && line.contains("over the size limit"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{log}");
+    assert!(warnings[0].contains("snapshot"), "{}", warnings[0]);
+
+    // The same body at the limit is taken: it is the size that is refused.
+    let at_the_limit = post_snapshot_bytes(
+        router,
+        &runner.token,
+        Some("application/json"),
+        snapshot_padded_to(runner, SNAPSHOT_LIMIT),
+    )
+    .await;
+    assert_eq!(at_the_limit.status(), StatusCode::OK);
+}
+
+/// What the `Json` extractor, which this route used before, answers: status
+/// and body text.
+async fn json_extractor_answer(content_type: Option<&str>, body: &[u8]) -> (StatusCode, String) {
+    let reference = Router::new().route(
+        "/",
+        axum::routing::post(
+            |_: axum::Json<narsor_engine::controller_protocol::wire::RunnerSnapshotRequest>| async {
+                StatusCode::OK
+            },
+        ),
+    );
+    let mut builder = Request::builder().method("POST").uri("/");
+    if let Some(content_type) = content_type {
+        builder = builder.header(header::CONTENT_TYPE, content_type);
+    }
+    let response = reference
+        .oneshot(builder.body(Body::from(body.to_vec())).unwrap())
+        .await
+        .unwrap();
+    (response.status(), body_text(response).await)
+}
+
+#[tokio::test]
+async fn a_snapshot_that_cannot_be_read_gets_the_answer_of_the_json_extractor() {
+    let fx = Fixture::new(1);
+    let router = fx.router();
+    let runner = &fx.runners[0];
+    let valid = snapshot_with_links(runner, 0);
+    let cases: [(&str, Option<&str>, Vec<u8>, StatusCode); 6] = [
+        (
+            "malformed JSON",
+            Some("application/json"),
+            b"{".to_vec(),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "trailing text",
+            Some("application/json"),
+            [valid.clone(), b" x".to_vec()].concat(),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "a field missing",
+            Some("application/json"),
+            b"{}".to_vec(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "no content type",
+            None,
+            valid.clone(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ),
+        (
+            "a text content type",
+            Some("text/plain"),
+            valid.clone(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ),
+        (
+            "a JSON suffix type",
+            Some("application/vnd.narsor+json"),
+            valid,
+            StatusCode::OK,
+        ),
+    ];
+
+    for (name, content_type, body, expected) in cases {
+        let (status, text) = json_extractor_answer(content_type, &body).await;
+        let answer = post_snapshot_bytes(router.clone(), &runner.token, content_type, body).await;
+
+        assert_eq!(status, expected, "{name}: the reference answer");
+        assert_eq!(answer.status(), status, "{name}");
+        if status != StatusCode::OK {
+            assert_eq!(body_text(answer).await, text, "{name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_snapshot_just_under_eight_mib_is_taken_and_stored() {
+    let fx = Fixture::new(1);
+    let runner = &fx.runners[0];
+    let body = snapshot_of_about(runner, SNAPSHOT_LIMIT);
+
+    let response =
+        post_snapshot_bytes(fx.router(), &runner.token, Some("application/json"), body).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(stored_sequence(&fx, runner), Some(1));
+}
+
+/// What a record of the size of a snapshot just under the limit costs the
+/// reads of all tasks (the owner task list, a controller's commands).
+///
+/// Run it in a release build, where the cost is the one an installation
+/// pays: `cargo test --release -p narsor-server near_limit -- --ignored
+/// --nocapture`. A build for tests is not optimized and overstates it.
+#[tokio::test]
+#[ignore = "a measurement for a release build, see its comment"]
+async fn the_reads_of_all_tasks_with_a_near_limit_record_in_the_store_are_timed() {
+    let fx = Fixture::new(3);
+    let router = fx.router();
+    let (credential, controller_id) = enrolled_controller(&fx);
+    fx.service
+        .control_plane()
+        .acquire_lease(
+            &BackendId::parse("k8s").unwrap(),
+            &controller_id,
+            Duration::minutes(5),
+        )
+        .unwrap();
+    let runner = &fx.runners[0];
+    let body = snapshot_of_about(runner, SNAPSHOT_LIMIT);
+    let stored = body.len();
+    let response = post_snapshot_bytes(
+        router.clone(),
+        &runner.token,
+        Some("application/json"),
+        body,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let on_disk =
+        std::fs::metadata(state_paths(&fx).orchestration_task_file(runner.task_id.as_str()))
+            .map(|file| file.len())
+            .unwrap_or_default();
+
+    let mut task_list = Vec::new();
+    let mut commands = Vec::new();
+    for _ in 0..5 {
+        let started = Instant::now();
+        let list = router
+            .clone()
+            .oneshot(request("GET", "/control/v1/tasks", OWNER_TOKEN, None))
+            .await
+            .unwrap();
+        task_list.push(started.elapsed());
+        assert_eq!(list.status(), StatusCode::OK);
+        let started = Instant::now();
+        let read = send_commands_poll(router.clone(), &credential, None, 0).await;
+        commands.push(started.elapsed());
+        assert_eq!(read.status(), StatusCode::OK);
+    }
+    println!(
+        "near-limit record: snapshot {stored} bytes, {on_disk} bytes on disk; \
+         owner task list {task_list:?}; controller commands read {commands:?}"
+    );
+    assert!(
+        task_list
+            .iter()
+            .all(|took| *took < StdDuration::from_secs(5)),
+        "the owner task list took {task_list:?}"
+    );
+}

@@ -30,7 +30,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::body::Bytes;
+use axum::extract::rejection::{JsonRejection, MissingJsonContentType};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -54,6 +56,7 @@ use narsor_engine::materials::{
     MaterialUploadResponse, MaterialView, BUNDLE_CONTENT_TYPE,
 };
 use narsor_engine::orchestration::{OwnerRef, TaskEvent};
+use narsor_protocol::controller::MAX_SNAPSHOT_BODY;
 
 pub use super::observer_http::observer_routes;
 
@@ -335,7 +338,10 @@ where
     S: Clone + Send + Sync + 'static,
 {
     Router::new()
-        .route("/runner/v1/snapshots", post(post_snapshot))
+        .route(
+            "/runner/v1/snapshots",
+            post(post_snapshot).layer(DefaultBodyLimit::max(MAX_SNAPSHOT_BODY)),
+        )
         .route("/runner/v1/poll", get(get_poll))
         .route("/runner/v1/launch-spec", get(get_runner_launch_spec))
         .route(
@@ -1084,17 +1090,61 @@ async fn get_runner_launch_spec(
     ))
 }
 
+/// `POST /runner/v1/snapshots`. The body can be as large as
+/// [`MAX_SNAPSHOT_BODY`], so the handler reads and decodes it itself, in
+/// this order: the content type, the permits of the task, the body, and then
+/// the decode on the blocking pool. A decode of up to 8 MiB never holds an
+/// async worker, and a task holds at most its permits' worth of bodies.
+/// The rejections of a request that cannot be decoded are those of the
+/// [`Json`] extractor, which this route used before.
 async fn post_snapshot(
     State(service): State<Service>,
     Extension(identity): Extension<RunnerIdentity>,
-    Json(snapshot): Json<RunnerSnapshotRequest>,
-) -> ProtocolResult<Json<RunnerSnapshotResponse>> {
-    Ok(Json(
-        runner_work(&service, identity, "snapshot", move |s, identity| {
-            s.runner_snapshot(identity, snapshot)
+    request: Request,
+) -> Response {
+    if !is_json_content_type(request.headers()) {
+        return JsonRejection::from(MissingJsonContentType::default()).into_response();
+    }
+    let task_id = identity.task_id.clone();
+    let outcome = ProtocolService::run_runner_step_with_input(
+        &service,
+        &task_id,
+        "snapshot",
+        Bytes::from_request(request, &()),
+        move |s, body| match Json::<RunnerSnapshotRequest>::from_bytes(&body) {
+            Ok(Json(snapshot)) => s.runner_snapshot(&identity, snapshot).map(Ok),
+            Err(rejection) => Ok(Err(rejection)),
+        },
+    )
+    .await;
+    match outcome {
+        Ok(Ok(Ok(response))) => Json(response).into_response(),
+        Ok(Ok(Err(rejection))) => rejection.into_response(),
+        Ok(Err(error)) => HttpProtocolError(error).into_response(),
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            tracing::warn!(
+                task = %task_id,
+                kind = "snapshot",
+                limit = MAX_SNAPSHOT_BODY,
+                "runner protocol: snapshot over the size limit, refused"
+            );
+            StatusCode::PAYLOAD_TOO_LARGE.into_response()
+        }
+        Err(rejection) => rejection.into_response(),
+    }
+}
+
+/// Whether the request says it carries JSON, as [`Json`] decides it: a
+/// `application/json` type, or a `+json` suffix.
+fn is_json_content_type(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<mime::Mime>().ok())
+        .is_some_and(|mime| {
+            mime.type_() == "application"
+                && (mime.subtype() == "json" || mime.suffix().is_some_and(|name| name == "json"))
         })
-        .await?,
-    ))
 }
 
 async fn post_usage(

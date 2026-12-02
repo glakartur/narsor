@@ -11,5 +11,7 @@ pub mod controller_runtime;
 pub mod pop;
 pub mod wire;
 
-pub use client::{ClientOptions, ControllerClient, RunnerClient, STATE_TOO_LARGE};
+pub use client::{
+    ClientOptions, ControllerClient, RunnerClient, SNAPSHOT_TOO_LARGE, STATE_TOO_LARGE,
+};
 pub use wire::*;

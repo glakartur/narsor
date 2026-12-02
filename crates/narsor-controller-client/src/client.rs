@@ -28,6 +28,10 @@ const MATERIAL_TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 /// larger than the control plane takes.
 pub const STATE_TOO_LARGE: &str = "state_too_large";
 
+/// The code of the request error a snapshot gets when it is larger than the
+/// control plane takes ([`narsor_protocol::controller::MAX_SNAPSHOT_BODY`]).
+pub const SNAPSHOT_TOO_LARGE: &str = "snapshot_too_large";
+
 /// How a controller's client behaves beyond its URL and credential.
 #[derive(Debug, Clone, Default)]
 pub struct ClientOptions {
@@ -508,12 +512,24 @@ impl RunnerClient {
         }
     }
 
-    /// `POST /runner/v1/snapshots`.
+    /// `POST /runner/v1/snapshots`. A snapshot larger than the route takes
+    /// is refused with `413`, which reads as the request error
+    /// [`SNAPSHOT_TOO_LARGE`].
     pub async fn snapshot(
         &self,
         request: &RunnerSnapshotRequest,
     ) -> Result<RunnerSnapshotResponse, ClientError> {
-        self.transport.post("/runner/v1/snapshots", request).await
+        let (http_request, body) =
+            self.transport
+                .json_post("/runner/v1/snapshots", request, REQUEST_TIMEOUT)?;
+        let response = self.transport.send_raw(http_request, body).await?;
+        if response.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+            return Err(ClientError::Request {
+                code: SNAPSHOT_TOO_LARGE.to_string(),
+                message: "the snapshot is larger than the control plane takes".to_string(),
+            });
+        }
+        handle_json_response(response).await
     }
 
     /// `GET /runner/v1/poll` — waits up to `wait_secs` for an answer to
@@ -726,5 +742,47 @@ impl RunnerClient {
                 &InputAckRequest { accepted, detail },
             )
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// The control plane refuses a snapshot over its size limit with a bare
+    /// `413`; the runner's client reads that as its own request error, not as
+    /// a failure of the connection or of the server.
+    #[tokio::test]
+    async fn a_snapshot_refused_with_413_is_the_request_error_snapshot_too_large() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0u8; 65536];
+            let _ = socket.read(&mut buffer).await;
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 413 Payload Too Large\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .await;
+        });
+        let request: RunnerSnapshotRequest = serde_json::from_value(serde_json::json!({
+            "snapshot_sequence": 1,
+            "execution_status": "running",
+            "event_cursor": 1,
+            "observed_at": chrono::Utc::now(),
+        }))
+        .unwrap();
+
+        let error = RunnerClient::new(url, "token")
+            .snapshot(&request)
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(&error, ClientError::Request { code, .. } if code == SNAPSHOT_TOO_LARGE),
+            "{error:?}"
+        );
     }
 }

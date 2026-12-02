@@ -4235,3 +4235,115 @@ async fn a_relaunched_runner_reports_the_same_watch_for_the_same_episode() {
     assert_eq!(after.gate_watch, Some(expected_gate_watch()));
     assert!(fixture.agent.calls().is_empty(), "the work is not redone");
 }
+
+// ---------------------------------------------------------------------------
+// A snapshot the control plane refuses as too large
+// ---------------------------------------------------------------------------
+
+/// A control plane that answers every request with the `413` of a snapshot
+/// over the size limit, and keeps the request lines it got.
+async fn plane_refusing_every_snapshot() -> (String, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&requests);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buffer = vec![0u8; 65536];
+            let n = socket.read(&mut buffer).await.unwrap_or(0);
+            let text = String::from_utf8_lossy(&buffer[..n]);
+            seen.lock()
+                .unwrap()
+                .push(text.lines().next().unwrap_or_default().to_string());
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 413 Payload Too Large\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .await;
+        }
+    });
+    (url, requests)
+}
+
+/// What the runner logs while the guard lives. The runtime of a test has
+/// one thread, so a subscriber set for the thread sees every event.
+fn capture_logs() -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::DefaultGuard) {
+    struct LogWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let writer = Arc::clone(&logs);
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || LogWriter(Arc::clone(&writer)))
+        .with_ansi(false)
+        .finish();
+    (logs, tracing::subscriber::set_default(subscriber))
+}
+
+/// The runner adds no size check: it sends the snapshot, and when the control
+/// plane refuses it as too large, it logs the reason, waits as after any
+/// failed request, and does not ask for a new credential. A pause that waits
+/// for its safe point to be taken goes on sending it.
+#[tokio::test]
+async fn a_snapshot_refused_as_too_large_is_logged_and_sent_again_later_without_a_renewal() {
+    let (logs, _guard) = capture_logs();
+    for sender in ["report", "finish_at_safe_point"] {
+        let root = TempRoot::new();
+        let mut fixture = Fixture::start(
+            &root,
+            &spec(ONE_STEP, "claude-code"),
+            Agent::new(vec![], Reply::Hang),
+        );
+        let (url, requests) = plane_refusing_every_snapshot().await;
+        fixture.session.link.base_url = url;
+        fs::write(&fixture.session.link.credential_file, "token").unwrap();
+        logs.lock().unwrap().clear();
+
+        if sender == "report" {
+            assert!(!fixture.session.report().await.expect("report"), "{sender}");
+        } else {
+            let finished = tokio::time::timeout(
+                Duration::from_millis(300),
+                fixture.session.finish_at_safe_point(),
+            )
+            .await;
+            assert!(finished.is_err(), "{sender}: the safe point is never taken");
+        }
+
+        let link = &fixture.session.link;
+        assert!(link.failures >= 1, "{sender}: the failure backs off");
+        assert!(!link.renewal_wanted, "{sender}: no renewal is asked for");
+        assert!(link.client.is_some(), "{sender}: the credential stays");
+        let requests = requests.lock().unwrap().clone();
+        assert!(!requests.is_empty(), "{sender}: the snapshot was sent");
+        assert!(
+            requests
+                .iter()
+                .all(|line| line.starts_with("POST /runner/v1/snapshots")),
+            "{sender}: {requests:?}"
+        );
+        let log = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let refusals = log
+            .lines()
+            .filter(|line| line.contains("WARN") && line.contains("snapshot_too_large"))
+            .count();
+        assert!(refusals >= 1, "{sender}: {log}");
+        if sender == "report" {
+            assert_eq!((requests.len(), refusals, link.failures), (1, 1, 1));
+        }
+    }
+}

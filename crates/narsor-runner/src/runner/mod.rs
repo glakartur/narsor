@@ -121,6 +121,7 @@ use crate::controller_client::{
     ConversationPageRequest, DeliveredInput, DeliveredOperatorCommand, ExecutionDetailsRequest,
     ExecutionEventsRequest, ExecutionStateRequest, RunnerClient, RunnerDirective, RunnerLaunchView,
     RunnerPollQuery, RunnerPollResponse, RunnerSnapshotResponse, TaskDefaultHarness,
+    SNAPSHOT_TOO_LARGE,
 };
 use crate::domain::runner_snapshot::RunnerSnapshot;
 use crate::domain::{
@@ -848,6 +849,10 @@ async fn report_problem(
 
 /// Reports `snapshot`; a snapshot that cannot be encoded fails like a
 /// server error, so the link handles it as any other failed report.
+///
+/// The snapshot is sent whatever its size. When the control plane refuses it
+/// as too large, the reason is logged here, for every caller; the caller
+/// then fails the request as any other.
 async fn send_snapshot(
     client: &RunnerClient,
     snapshot: &RunnerSnapshot,
@@ -855,7 +860,20 @@ async fn send_snapshot(
     let request = snapshot
         .to_request()
         .map_err(|error| ClientError::Server(format!("cannot encode the snapshot: {error}")))?;
-    client.snapshot(&request).await
+    let result = client.snapshot(&request).await;
+    if let Err(ClientError::Request { code, message }) = &result {
+        if code == SNAPSHOT_TOO_LARGE {
+            tracing::warn!(
+                code = %code,
+                snapshot_sequence = snapshot.snapshot_sequence,
+                event_cursor = snapshot.event_cursor,
+                "the control plane refused the snapshot: {message}; \
+                 the task's state is not reported until the snapshot is smaller or the \
+                 control plane takes larger ones"
+            );
+        }
+    }
+    result
 }
 
 /// Sends `snapshot` until it is accepted or the problem deadline passes.

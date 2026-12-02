@@ -22,6 +22,10 @@
 //!                       keeps its permits until it ends
 //! ```
 //!
+//! A request with a large body (the snapshot) reads it between the permits
+//! and the store work ([`ProtocolService::run_runner_step_with_input`]), so
+//! the bodies a task holds in memory are bounded by its permits.
+//!
 //! Getting a permit never waits. The per-task permit is keyed by the task of
 //! the *authenticated* identity, never by a task a token names before it is
 //! verified: a caller with forged tokens cannot use up the permits of the
@@ -149,6 +153,50 @@ impl ProtocolService {
     where
         T: Send + 'static,
     {
+        let permit = Self::admit_runner_step(service, task)?;
+        Self::run_admitted(service, permit, task, kind, work).await
+    }
+
+    /// [`Self::run_runner_step`] for a request whose body is read after the
+    /// permits are taken. `read` is the read; it runs under the permits and
+    /// is not under the time limit (a body takes as long as its sender's
+    /// link). The work gets what `read` returned and runs on the blocking
+    /// pool, so a decode of a large body there never holds an async worker.
+    /// A task therefore has at most its own limit of such bodies in memory.
+    ///
+    /// The answer is `Err` with what `read` refused with, `Ok` with the
+    /// answer of [`Self::run_runner_step`] otherwise. Admission comes first:
+    /// over a limit in flight, `read` does not run.
+    pub async fn run_runner_step_with_input<I, T, E>(
+        service: &Arc<Self>,
+        task: &TaskId,
+        kind: &'static str,
+        read: impl std::future::Future<Output = Result<I, E>>,
+        work: impl FnOnce(&ProtocolService, I) -> ProtocolResult<T> + Send + 'static,
+    ) -> Result<ProtocolResult<T>, E>
+    where
+        I: Send + 'static,
+        T: Send + 'static,
+    {
+        let permit = match Self::admit_runner_step(service, Some(task)) {
+            Ok(permit) => permit,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let input = read.await?;
+        Ok(
+            Self::run_admitted(service, permit, Some(task), kind, move |service| {
+                work(service, input)
+            })
+            .await,
+        )
+    }
+
+    /// The permits of one runner request: the process's, and the task's when
+    /// `task` is the task of a verified identity. Never waits.
+    fn admit_runner_step(
+        service: &Arc<Self>,
+        task: Option<&TaskId>,
+    ) -> ProtocolResult<RunnerPermit> {
         let retry_after = service.config.store_retry_after;
         let mut permit = service
             .runner_admission
@@ -159,6 +207,22 @@ impl ProtocolService {
                 return Err(ProtocolError::overloaded(retry_after));
             }
         }
+        Ok(permit)
+    }
+
+    /// Runs `work` on the blocking pool with `permit` moved into it, and
+    /// waits for it up to the time limit.
+    async fn run_admitted<T>(
+        service: &Arc<Self>,
+        permit: RunnerPermit,
+        task: Option<&TaskId>,
+        kind: &'static str,
+        work: impl FnOnce(&ProtocolService) -> ProtocolResult<T> + Send + 'static,
+    ) -> ProtocolResult<T>
+    where
+        T: Send + 'static,
+    {
+        let retry_after = service.config.store_retry_after;
         let started = Instant::now();
         let worker = Arc::clone(service);
         let step = tokio::task::spawn_blocking(move || {
