@@ -277,7 +277,10 @@ async fn a_message_sent_after_shift_delete_is_a_new_message_under_a_new_key() {
     // The link is back: a send is allowed again.
     app.load(listing(vec![titled(asking(), "NAR-12")], "back"));
 
+    assert!(app.detail().view("a").unwrap().waiting().error().is_some());
+
     shift_delete(&mut app);
+    assert_eq!(app.detail().view("a").unwrap().waiting().error(), None);
     typed(&mut app, "nowy");
     assert_eq!(app.detail().view("a").unwrap().waiting().chat_draft(), "nowy");
     key(&mut app, KeyCode::Enter);
