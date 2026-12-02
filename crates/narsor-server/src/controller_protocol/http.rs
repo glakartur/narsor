@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -78,6 +78,31 @@ where
         .map_err(HttpProtocolError)
 }
 
+/// Marks the response of a [`ProtocolError::Store`], so that the runner
+/// routes can answer it as `503`.
+#[derive(Debug, Clone, Copy)]
+struct StoreFailed;
+
+/// The layer of the runner routes: a store failure, in a handler or in the
+/// credential gate, becomes `503` with the retry delay and a fixed body. The
+/// error itself was logged where it happened. Owner and controller routes
+/// have no such layer and keep their bare `500`: the controller treats a
+/// `503` differently.
+async fn runner_store_failures(
+    State(service): State<Service>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let response = next.run(request).await;
+    if response.extensions().get::<StoreFailed>().is_none() {
+        return response;
+    }
+    HttpProtocolError(ProtocolError::store_unavailable(
+        service.config().store_retry_after,
+    ))
+    .into_response()
+}
+
 impl From<ProtocolError> for HttpProtocolError {
     fn from(error: ProtocolError) -> Self {
         Self(error)
@@ -106,17 +131,39 @@ impl IntoResponse for HttpProtocolError {
                 }),
             )
                 .into_response(),
-            ProtocolError::Unavailable { code, message } => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(RequestErrorResponse {
-                    code: code.into(),
-                    message,
-                }),
-            )
-                .into_response(),
+            ProtocolError::Unavailable {
+                code,
+                message,
+                retry_after,
+            } => {
+                let mut response = (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(RequestErrorResponse {
+                        code: code.into(),
+                        message,
+                    }),
+                )
+                    .into_response();
+                if let Some(delay) = retry_after {
+                    // Whole seconds, rounded up: never asks for less.
+                    let seconds = delay.as_secs() + u64::from(delay.subsec_nanos() > 0);
+                    response
+                        .headers_mut()
+                        .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+                }
+                response
+            }
             ProtocolError::Internal(message) => {
                 tracing::warn!(message, "control plane: internal error serving request");
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
+            ProtocolError::Store(message) => {
+                tracing::warn!(message, "control plane: store error serving request");
+                // Owner and controller routes answer this as it stands. The
+                // runner routes find the mark and answer `503` instead.
+                let mut response = StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                response.extensions_mut().insert(StoreFailed);
+                response
             }
         }
     }
@@ -328,6 +375,10 @@ where
                     require_runner_renewal,
                 )),
         )
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&service),
+            runner_store_failures,
+        ))
         .with_state(service)
 }
 
@@ -386,31 +437,41 @@ fn require_operator(operator: Option<Extension<Operator>>) -> ProtocolResult<()>
 /// within the renewal grace still passes.
 async fn require_runner_renewal(
     State(service): State<Service>,
-    mut request: Request,
+    request: Request,
     next: Next,
 ) -> Response {
-    match bearer(&request).and_then(|token| service.authenticate_runner_renewal(token)) {
-        Some(identity) => {
-            request.extensions_mut().insert(identity);
-            next.run(request).await
-        }
-        None => StatusCode::UNAUTHORIZED.into_response(),
-    }
+    let checked = match bearer(&request) {
+        Some(token) => service.authenticate_runner_renewal(token),
+        None => Ok(None),
+    };
+    runner_gate(checked, request, next).await
 }
 
 /// The runner credential gate: a bare `401` for anything but the current,
-/// unexpired credential of a current launch.
-async fn require_runner(
-    State(service): State<Service>,
+/// unexpired credential of a current launch; `503` when the store fails.
+async fn require_runner(State(service): State<Service>, request: Request, next: Next) -> Response {
+    let checked = match bearer(&request) {
+        Some(token) => service.authenticate_runner(token),
+        None => Ok(None),
+    };
+    runner_gate(checked, request, next).await
+}
+
+/// Lets the request through for an identity and refuses it with a bare
+/// `401` for none. A failed check is no refusal: it answers as the error it
+/// is, and the runner layer turns a store failure into the `503`.
+async fn runner_gate(
+    checked: Result<Option<RunnerIdentity>, ProtocolError>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    match bearer(&request).and_then(|token| service.authenticate_runner(token)) {
-        Some(identity) => {
+    match checked {
+        Ok(Some(identity)) => {
             request.extensions_mut().insert(identity);
             next.run(request).await
         }
-        None => StatusCode::UNAUTHORIZED.into_response(),
+        Ok(None) => StatusCode::UNAUTHORIZED.into_response(),
+        Err(error) => HttpProtocolError(error).into_response(),
     }
 }
 

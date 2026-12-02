@@ -8,7 +8,17 @@
 //! machine-readable `code`, in the same [`RequestErrorResponse`] shape the
 //! rest of the API uses.
 
+use std::time::Duration;
+
 use crate::orchestration::OrchestrationError;
+
+/// The `code` of the `503` that answers a runner when the control plane's
+/// store fails.
+pub const STORE_UNAVAILABLE: &str = "store_unavailable";
+
+/// The fixed text of that answer. It carries no path and no error text: the
+/// error goes to the log only.
+const STORE_UNAVAILABLE_MESSAGE: &str = "the control plane store is unavailable; try again later";
 
 /// Why a protocol request was refused.
 #[derive(Debug)]
@@ -41,7 +51,15 @@ pub enum ProtocolError {
         code: &'static str,
         /// Explanation without secrets.
         message: String,
+        /// How long the caller should wait before it retries; sent as the
+        /// `Retry-After` header.
+        retry_after: Option<Duration>,
     },
+    /// The file store failed (a persistence or lock error). Bare `500`,
+    /// details in the log only, on owner and controller routes. Runner
+    /// routes answer it as [`Self::store_unavailable`], which tells the
+    /// runner to wait and send again.
+    Store(String),
     /// The server failed. Bare `500`, details in the log only.
     Internal(String),
 }
@@ -60,6 +78,17 @@ impl ProtocolError {
         Self::Unavailable {
             code,
             message: message.into(),
+            retry_after: None,
+        }
+    }
+
+    /// The answer a runner gets when the store fails: `503` with the fixed
+    /// text of [`STORE_UNAVAILABLE`] and the delay before it tries again.
+    pub fn store_unavailable(retry_after: Duration) -> Self {
+        Self::Unavailable {
+            code: STORE_UNAVAILABLE,
+            message: STORE_UNAVAILABLE_MESSAGE.to_string(),
+            retry_after: Some(retry_after),
         }
     }
 
@@ -80,10 +109,11 @@ impl std::fmt::Display for ProtocolError {
             Self::NotFound => f.write_str("not found"),
             Self::BadRequest { code, message }
             | Self::Conflict { code, message }
-            | Self::Unavailable { code, message } => {
+            | Self::Unavailable { code, message, .. } => {
                 write!(f, "{code}: {message}")
             }
             Self::Internal(message) => write!(f, "internal error: {message}"),
+            Self::Store(message) => write!(f, "store error: {message}"),
         }
     }
 }
@@ -143,10 +173,10 @@ impl From<OrchestrationError> for ProtocolError {
             E::TaskNotQueued { .. } => Self::conflict("task_not_queued", message),
             E::InvalidMoveAnchor { .. } => Self::bad_request("invalid_move_anchor", message),
             E::NoRoomToMove { .. } => Self::conflict("no_room_to_move", message),
-            E::Persistence(_)
-            | E::UnsupportedRecordVersion { .. }
-            | E::LegacyRecordAppeared { .. }
-            | E::Lock { .. } => Self::Internal(message),
+            E::Persistence(_) | E::Lock { .. } => Self::Store(message),
+            E::UnsupportedRecordVersion { .. } | E::LegacyRecordAppeared { .. } => {
+                Self::Internal(message)
+            }
         }
     }
 }

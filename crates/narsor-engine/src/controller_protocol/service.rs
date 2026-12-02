@@ -131,6 +131,9 @@ pub struct ProtocolConfig {
     /// connect before it answers "starting" and leaves the retry to the
     /// client (D63).
     pub reader_connect_wait: std::time::Duration,
+    /// How long a runner waits before it retries after the control plane
+    /// answered `503` (sent as `Retry-After`, in whole seconds).
+    pub store_retry_after: std::time::Duration,
     /// How long the observer worker's claim waits for a due run before it
     /// answers "nothing" (U6). Below the worker's request timeout.
     pub observer_claim_wait: std::time::Duration,
@@ -152,6 +155,7 @@ impl Default for ProtocolConfig {
             resume: ResumePolicy::default(),
             slot_release: true,
             reader_connect_wait: std::time::Duration::from_secs(2),
+            store_retry_after: std::time::Duration::from_secs(5),
             observer_claim_wait: std::time::Duration::from_secs(25),
         }
     }

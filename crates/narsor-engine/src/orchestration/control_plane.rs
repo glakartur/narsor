@@ -137,7 +137,7 @@ impl ControlPlane {
             return Err(OrchestrationError::InvalidLaunchSpec(request.task_id));
         }
         let _creation = self.store.lock_creation()?;
-        if self.store.task_exists(&request.task_id) {
+        if self.store.task_exists(&request.task_id)? {
             let existing = self.store.load_task(&request.task_id)?;
             return if same_creation(&existing, &request) || same_request(&existing, &request) {
                 Ok(existing)
@@ -1208,7 +1208,7 @@ impl ControlPlane {
     ) -> Result<(TaskRecord, T)> {
         // Checked before locking so a typo never leaves an empty task
         // directory behind.
-        if !self.store.task_exists(task_id) {
+        if !self.store.task_exists(task_id)? {
             return Err(OrchestrationError::TaskNotFound(task_id.clone()));
         }
         let _lock = self.store.lock_task(task_id)?;

@@ -94,11 +94,12 @@ impl OrchestrationStore {
         &self.paths
     }
 
-    /// True when a record for `task_id` exists.
-    pub fn task_exists(&self, task_id: &TaskId) -> bool {
-        self.paths
-            .orchestration_task_file(task_id.as_str())
-            .exists()
+    /// True when a record for `task_id` exists. A file that cannot be
+    /// checked is an error, not a missing record.
+    pub fn task_exists(&self, task_id: &TaskId) -> Result<bool> {
+        let path = self.paths.orchestration_task_file(task_id.as_str());
+        path.try_exists()
+            .map_err(|source| PersistenceError::io(&path, source).into())
     }
 
     /// Loads a task record, migrating it first when it is an older one.
@@ -128,7 +129,10 @@ impl OrchestrationStore {
     /// not know.
     fn load_task_unmigrated(&self, task_id: &TaskId) -> Result<TaskRecord> {
         let path = self.paths.orchestration_task_file(task_id.as_str());
-        if !path.exists() {
+        let exists = path
+            .try_exists()
+            .map_err(|source| PersistenceError::io(&path, source))?;
+        if !exists {
             return Err(OrchestrationError::TaskNotFound(task_id.clone()));
         }
         let record: TaskRecord = read_json(&path)?;
@@ -224,7 +228,9 @@ impl OrchestrationStore {
             let Ok(task_id) = TaskId::parse(name) else {
                 continue;
             };
-            if entry.path().is_dir() && self.task_exists(&task_id) {
+            // A task whose record cannot be checked is left out, so one
+            // damaged task does not hide the others.
+            if entry.path().is_dir() && matches!(self.task_exists(&task_id), Ok(true)) {
                 ids.push(task_id);
             }
         }
@@ -380,7 +386,7 @@ impl OrchestrationStore {
     /// anything newer still is simply returned to the next call of a
     /// cursor-following reader.
     pub fn events_since(&self, task_id: &TaskId, after: u64) -> Result<Vec<TaskEvent>> {
-        if !self.task_exists(task_id) {
+        if !self.task_exists(task_id)? {
             return Err(OrchestrationError::TaskNotFound(task_id.clone()));
         }
         let dir = self.paths.orchestration_task_events_dir(task_id.as_str());
@@ -505,7 +511,7 @@ impl OrchestrationStore {
 
     /// Exclusive lock for mutating one existing task.
     pub(crate) fn lock_task(&self, task_id: &TaskId) -> Result<FileLock> {
-        if self.task_exists(task_id) {
+        if self.task_exists(task_id)? {
             // Migrates an older record before this lock is held.
             self.load_task(task_id)?;
         }

@@ -192,6 +192,7 @@ impl Fixture {
         .expect("a runner credential");
         self.service
             .authenticate_runner(&issued.credential)
+            .expect("the store answers")
             .expect("the credential authenticates")
     }
 
@@ -302,7 +303,10 @@ impl Fixture {
                             },
                         )
                         .expect("a reader credential");
-                    let reader = service.authenticate_runner(&issued.credential).unwrap();
+                    let reader = service
+                        .authenticate_runner(&issued.credential)
+                        .unwrap()
+                        .unwrap();
                     serve_reads(service, reader, store, execution).await;
                     return;
                 }

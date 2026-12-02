@@ -33,7 +33,7 @@ use narsor_engine::persistence::ServerStatePaths;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-use super::http::{owner_routes, runner_routes};
+use super::http::{controller_routes, owner_routes, runner_routes};
 use super::test_support::NoLaunches;
 use crate::auth_gate::{require_owner, OwnerAuth};
 
@@ -121,17 +121,19 @@ impl Fixture {
         }
     }
 
-    /// The daemon's arrangement: runner routes behind their gate, owner
-    /// routes behind the owner gate.
+    /// The daemon's arrangement: runner routes behind their gate, controller
+    /// routes behind theirs, owner routes behind the owner gate.
     fn router(&self) -> Router {
-        runner_routes(Arc::clone(&self.service)).merge(
-            owner_routes(Arc::clone(&self.service)).layer(middleware::from_fn_with_state(
-                OwnerAuth::Trusted {
-                    token: OWNER_TOKEN.to_string(),
-                },
-                require_owner,
-            )),
-        )
+        runner_routes(Arc::clone(&self.service))
+            .merge(controller_routes(Arc::clone(&self.service)))
+            .merge(
+                owner_routes(Arc::clone(&self.service)).layer(middleware::from_fn_with_state(
+                    OwnerAuth::Trusted {
+                        token: OWNER_TOKEN.to_string(),
+                    },
+                    require_owner,
+                )),
+            )
     }
 
     /// Holds the task's store lock until the guard drops or `at_most` passes.
@@ -367,4 +369,124 @@ async fn a_snapshot_of_one_task_is_accepted_while_another_tasks_lock_is_held() {
     for poll in polls {
         poll.await.unwrap();
     }
+}
+
+/// Makes every use of `path` fail the way a damaged store does: a directory
+/// stands where the file should be.
+fn replace_with_directory(path: PathBuf) {
+    let _ = std::fs::remove_file(&path);
+    std::fs::create_dir(&path).unwrap();
+}
+
+fn state_paths(fx: &Fixture) -> ServerStatePaths {
+    ServerStatePaths::new(fx.root.join("state"))
+}
+
+async fn body_text(response: Response) -> String {
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn a_store_error_answers_a_runner_503_with_a_retry_delay_and_spares_other_tasks() {
+    let fx = Fixture::new(2);
+    let router = fx.router();
+    let (broken, healthy) = (&fx.runners[0], &fx.runners[1]);
+    replace_with_directory(state_paths(&fx).orchestration_task_lock_file(broken.task_id.as_str()));
+
+    let snapshot = send_snapshot(router.clone(), broken).await;
+    let poll = send_poll(router.clone(), broken).await;
+    let other_task = send_snapshot(router.clone(), healthy).await;
+
+    for response in [snapshot, poll] {
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "5");
+        let text = body_text(response).await;
+        let body: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(body["code"], "store_unavailable");
+        // The body names neither a path nor the text of the error.
+        let root = fx.root.to_str().unwrap();
+        assert!(!text.contains(root), "the body leaks a path: {text}");
+        assert!(!text.to_lowercase().contains("directory"), "{text}");
+    }
+    assert_eq!(other_task.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_runner_session_that_cannot_be_read_answers_503_while_a_stale_credential_stays_401() {
+    let fx = Fixture::new(1);
+    let router = fx.router();
+    let runner = &fx.runners[0];
+    // A newer incarnation replaces the session: the first credential is stale.
+    let (_, newer) = fx
+        .service
+        .credentials()
+        .issue_runner_session(
+            RunnerRole::Worker,
+            &runner.task_id,
+            "pod-2",
+            1,
+            0,
+            Duration::hours(1),
+        )
+        .unwrap();
+    let current = Runner {
+        task_id: runner.task_id.clone(),
+        token: newer.expose().to_string(),
+        sequence: Arc::clone(&runner.sequence),
+    };
+
+    let stale = send_snapshot(router.clone(), runner).await.status();
+    let before = send_snapshot(router.clone(), &current).await.status();
+    replace_with_directory(state_paths(&fx).runner_session_file(runner.task_id.as_str()));
+    let after = send_snapshot(router.clone(), &current).await;
+
+    assert_eq!(stale, StatusCode::UNAUTHORIZED);
+    assert_eq!(before, StatusCode::OK);
+    assert_eq!(after.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(after.headers()[header::RETRY_AFTER], "5");
+}
+
+#[tokio::test]
+async fn a_controller_that_meets_a_store_error_still_gets_a_bare_500() {
+    let fx = Fixture::new(1);
+    let router = fx.router();
+    let key = narsor_engine::auth::ControllerKey::generate();
+    let (_, code) = fx
+        .service
+        .credentials()
+        .create_enrollment(
+            &BackendId::parse("k8s").unwrap(),
+            None,
+            Duration::minutes(5),
+        )
+        .unwrap();
+    let enrolled = fx
+        .service
+        .enroll(narsor_engine::auth::pop::signed_enrollment_request(
+            code.expose(),
+            &key,
+        ))
+        .unwrap();
+    let credential = narsor_engine::auth::ControllerCredential::new(enrolled.controller_id, key);
+    replace_with_directory(state_paths(&fx).backend_lease_lock_file("k8s"));
+
+    let body = json!({});
+    let uri = "/controller/v1/lease";
+    let signed = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(
+            header::AUTHORIZATION,
+            credential.authorization("POST", uri, &serde_json::to_vec(&body).unwrap()),
+        )
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+        .unwrap();
+    let response = router.oneshot(signed).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(body_text(response).await.is_empty());
 }

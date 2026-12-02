@@ -379,6 +379,15 @@ pub enum OrchestrationError {
     },
 }
 
+impl OrchestrationError {
+    /// True when the file store itself failed (a file cannot be read,
+    /// written or locked), as opposed to a request the store answered with
+    /// a refusal. Such a failure may pass; the caller can try again later.
+    pub fn is_store_error(&self) -> bool {
+        matches!(self, Self::Persistence(_) | Self::Lock { .. })
+    }
+}
+
 impl From<crate::persistence::lock::FileLockError> for OrchestrationError {
     fn from(error: crate::persistence::lock::FileLockError) -> Self {
         use crate::persistence::lock::FileLockError;
