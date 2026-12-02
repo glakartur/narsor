@@ -231,7 +231,7 @@ impl ProtocolService {
             work(&worker)
         });
         match tokio::time::timeout(service.config.runner_request_limit, step).await {
-            Ok(joined) => joined.map_err(|error| ProtocolError::Internal(error.to_string()))?,
+            Ok(joined) => joined.map_err(ProtocolError::from)?,
             Err(_elapsed) => {
                 tracing::warn!(
                     task = %task.map_or("unknown", TaskId::as_str),

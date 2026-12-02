@@ -74,11 +74,7 @@ where
     T: Send + 'static,
     F: FnOnce(&ProtocolService) -> Result<T, ProtocolError> + Send + 'static,
 {
-    let service = Arc::clone(service);
-    tokio::task::spawn_blocking(move || work(&service))
-        .await
-        .map_err(|error| HttpProtocolError(ProtocolError::Internal(error.to_string())))?
-        .map_err(HttpProtocolError)
+    service.run_blocking(work).await.map_err(HttpProtocolError)
 }
 
 /// Runs the store work of a runner request on the blocking pool, under

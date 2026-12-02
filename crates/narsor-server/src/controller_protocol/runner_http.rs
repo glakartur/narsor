@@ -227,6 +227,23 @@ async fn send_snapshot(router: Router, runner: &Runner) -> Response {
     send_snapshot_with(router, runner, json!({})).await
 }
 
+/// A snapshot request whose body never yields; `polled` records whether
+/// anyone read it.
+fn stalled_snapshot_request(runner: &Runner, polled: &Arc<AtomicBool>) -> Request {
+    let polled = Arc::clone(polled);
+    let stream = futures::stream::poll_fn(move |_| {
+        polled.store(true, Ordering::SeqCst);
+        std::task::Poll::<Option<Result<axum::body::Bytes, std::io::Error>>>::Pending
+    });
+    Request::builder()
+        .method("POST")
+        .uri("/runner/v1/snapshots")
+        .header(header::AUTHORIZATION, format!("Bearer {}", runner.token))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from_stream(stream))
+        .unwrap()
+}
+
 /// A snapshot with the next sequence and the fields of `extra` added.
 async fn send_snapshot_with(router: Router, runner: &Runner, extra: Value) -> Response {
     let sequence = runner.sequence.fetch_add(1, Ordering::SeqCst) + 1;
@@ -627,8 +644,16 @@ async fn a_task_over_its_permits_is_refused_at_once_and_other_tasks_and_forged_t
         .collect();
     tokio::time::sleep(SETTLE).await;
 
+    // The fifth request's body never yields. It is refused all the same, and
+    // its body is never polled: the permit comes before the read, so a task
+    // holds at most its permits' worth of bodies in memory.
+    let body_polled = Arc::new(AtomicBool::new(false));
     let started = Instant::now();
-    let fifth = send_snapshot(router.clone(), stuck_runner).await;
+    let fifth = router
+        .clone()
+        .oneshot(stalled_snapshot_request(stuck_runner, &body_polled))
+        .await
+        .unwrap();
     let refused_in = started.elapsed();
     let other_task = send_snapshot(router.clone(), other).await;
     let forged = send_snapshot(router.clone(), &forged_for(stuck_runner)).await;
@@ -637,6 +662,10 @@ async fn a_task_over_its_permits_is_refused_at_once_and_other_tasks_and_forged_t
     assert_eq!(fifth.headers()[header::RETRY_AFTER], "5");
     assert_eq!(error_code(fifth).await, "overloaded");
     assert!(refused_in < SETTLE, "the refusal took {refused_in:?}");
+    assert!(
+        !body_polled.load(Ordering::SeqCst),
+        "the body was read before the permit was taken"
+    );
     assert_eq!(other_task.status(), StatusCode::OK);
     // The credential is judged first; the permits of the task it names mean
     // nothing before it is verified.

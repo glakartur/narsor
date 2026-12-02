@@ -153,10 +153,22 @@ impl std::fmt::Display for ProtocolError {
 
 impl std::error::Error for ProtocolError {}
 
+/// A blocking-pool step that panicked or was cancelled.
+impl From<tokio::task::JoinError> for ProtocolError {
+    fn from(error: tokio::task::JoinError) -> Self {
+        Self::Internal(error.to_string())
+    }
+}
+
 impl From<OrchestrationError> for ProtocolError {
     fn from(error: OrchestrationError) -> Self {
         use OrchestrationError as E;
         let message = error.to_string();
+        // One predicate owns the store classification; the credential gate
+        // tells an error from a refusal by the same predicate.
+        if error.is_store_error() {
+            return Self::Store(message);
+        }
         match error {
             // A task of another backend is indistinguishable from none.
             E::TaskNotFound(_)
@@ -206,10 +218,12 @@ impl From<OrchestrationError> for ProtocolError {
             E::TaskNotQueued { .. } => Self::conflict("task_not_queued", message),
             E::InvalidMoveAnchor { .. } => Self::bad_request("invalid_move_anchor", message),
             E::NoRoomToMove { .. } => Self::conflict("no_room_to_move", message),
-            E::Persistence(_) | E::Lock { .. } => Self::Store(message),
             E::UnsupportedRecordVersion { .. } | E::LegacyRecordAppeared { .. } => {
                 Self::Internal(message)
             }
+            // Answered by the `is_store_error` check above; the arm keeps
+            // the match exhaustive, so a new variant must be placed here.
+            E::Persistence(_) | E::Lock { .. } => Self::Store(message),
         }
     }
 }
