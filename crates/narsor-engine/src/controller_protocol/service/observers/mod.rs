@@ -26,7 +26,7 @@ mod hooks;
 mod queues;
 mod schedule;
 #[cfg(test)]
-mod tests;
+pub(in crate::controller_protocol::service) mod tests;
 
 pub use effects::MAX_EFFECT_DATA_BYTES;
 pub(crate) use entries::gate_scripts;

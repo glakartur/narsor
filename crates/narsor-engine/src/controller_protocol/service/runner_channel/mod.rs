@@ -3,6 +3,8 @@
 
 mod admission;
 mod controller_commands;
+#[cfg(test)]
+mod heartbeat_tests;
 mod long_poll;
 mod reports;
 mod runner_poll;

@@ -133,10 +133,13 @@ impl ProtocolService {
             Some(&entry_scripts),
         )?;
         self.follow_gate_episode(&outcome.task, &outcome.gate_change, catalog.as_ref());
-        if outcome.applied {
-            if let Some(task) = self.schedule_usage_wait(&outcome.task) {
-                outcome.task = task;
-            }
+        // Also after a snapshot that changed nothing: a heartbeat is not
+        // written, so the wait it reports is planned here when the record
+        // has none yet. That is a change of the record, and it is announced
+        // and answered like an applied snapshot.
+        if let Some(task) = self.schedule_usage_wait(&outcome.task) {
+            outcome.task = task;
+            outcome.applied = true;
         }
         Ok(outcome)
     }

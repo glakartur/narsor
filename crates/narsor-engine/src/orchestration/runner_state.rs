@@ -45,7 +45,11 @@ impl ControlPlane {
     /// the event cursor goes backwards (task storage outlives incarnations,
     /// so it never may), or when the snapshot is older than the last one of
     /// the same incarnation. An exact redelivery is absorbed with
-    /// `applied: false`. Queued answers to a request the runner no longer
+    /// `applied: false`, and so is a heartbeat: a snapshot of the same launch
+    /// that only has a newer sequence and observation time ([`RunnerSnapshot::repeats`])
+    /// and changes nothing the update derives. It adds no history event,
+    /// writes no record and leaves the stored sequence at the last applied
+    /// one. Queued answers to a request the runner no longer
     /// waits on become obsolete without ever reaching it; answers already
     /// handed over are left alone — the runner settles those itself.
     pub fn record_runner_snapshot(
@@ -147,6 +151,26 @@ impl ControlPlane {
                 }
             }
 
+            // A report that only repeats the last one (same launch, newer
+            // time) is a heartbeat, if it also leaves what this update
+            // derives as it is: known only after the steps below ran. Taken
+            // before them, with what they may change.
+            let heartbeat_of = record
+                .runner
+                .as_ref()
+                .filter(|previous| {
+                    previous.incarnation == incarnation
+                        && previous.launch_generation == launch_generation
+                        && previous.snapshot.repeats(&snapshot)
+                })
+                .map(|previous| {
+                    (
+                        previous.safe_point_generation,
+                        record.usage_wait.clone(),
+                        record.slot_release_due_at,
+                    )
+                });
+
             let pending = snapshot.pending_input.as_ref().map(|p| p.id.clone());
             // A runner without an execution yet (it is still starting) says
             // nothing of a gate, and neither does one that reports a
@@ -172,7 +196,7 @@ impl ControlPlane {
             // the gate is followed: an answer the gate still holds is not
             // obsolete (its runner may send no pending input meanwhile),
             // one of an episode the runner left is.
-            obsolete_undelivered(record, pending.as_deref(), now);
+            let obsoleted = obsolete_undelivered(record, pending.as_deref(), now);
             let reopened = reopen_unused_exit(record);
             let safe_point_generation = if snapshot.safe_point {
                 if record.runner_state == RunnerState::PauseRequested {
@@ -187,6 +211,26 @@ impl ControlPlane {
             } else {
                 None
             };
+            // A heartbeat that leaves every derived field as it was has no
+            // news: no history event, no write, no wake-up. The runner's
+            // liveness is the session's last contact, not this record. The
+            // stored snapshot keeps the last sequence that was applied; the
+            // content of a skipped heartbeat is the stored content, so the
+            // order check above stays right.
+            if let Some((generation_before, usage_wait_before, due_before)) = heartbeat_of {
+                // Its class is that of the stored snapshot, which has the
+                // same status.
+                refresh_slot_release_due(record, now, grace);
+                if gate_change.is_empty()
+                    && obsoleted.is_empty()
+                    && reopened.is_none()
+                    && safe_point_generation == generation_before
+                    && record.usage_wait == usage_wait_before
+                    && record.slot_release_due_at == due_before
+                {
+                    return Ok(Mutation::Unchanged((false, GateChange::default(), None)));
+                }
+            }
             let kind = TaskEventKind::RunnerReported {
                 incarnation: incarnation.to_string(),
                 event_cursor: snapshot.event_cursor,
