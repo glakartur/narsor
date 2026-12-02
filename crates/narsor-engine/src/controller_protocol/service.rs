@@ -329,6 +329,23 @@ impl ProtocolService {
         // No receiver is not an error: nobody is listening right now.
         let _ = self.changes.send(task_id.clone());
     }
+
+    /// Runs store work of an owner or controller request on the blocking
+    /// pool, so that a wait for a task's lock holds a blocking thread and
+    /// never an async worker. Unlike a runner step, it has no admission and
+    /// no time limit: an owner read of a locked task may wait.
+    pub(crate) async fn run_blocking<T>(
+        self: &Arc<Self>,
+        work: impl FnOnce(&ProtocolService) -> ProtocolResult<T> + Send + 'static,
+    ) -> ProtocolResult<T>
+    where
+        T: Send + 'static,
+    {
+        let service = Arc::clone(self);
+        tokio::task::spawn_blocking(move || work(&service))
+            .await
+            .map_err(|error| ProtocolError::Internal(error.to_string()))?
+    }
 }
 
 fn parse_identifier<T>(parsed: Result<T, crate::domain::InvalidIdentifier>) -> ProtocolResult<T> {

@@ -23,23 +23,35 @@ impl ProtocolService {
     /// left the desired state, which is answered with a `Forget` — and
     /// empty after `query.wait_secs`. A reader lease running out changes a
     /// task's desired state with no mutation: the wait ends then, too.
+    ///
+    /// Each read runs on the blocking pool: it reschedules and scans every
+    /// task, and so can wait for a task's lock. The wait between reads
+    /// holds no thread.
     pub async fn wait_for_commands(
-        &self,
+        self: &Arc<Self>,
         identity: &ControllerIdentity,
         query: CommandsQuery,
     ) -> ProtocolResult<CommandsResponse> {
         let wait = self.long_poll(query.wait_secs);
+        let since = query.since;
         let found = self
             .wait_for_or_until(wait, None, || {
-                std::future::ready(self.read_commands(identity, query.since, true))
+                let identity = identity.clone();
+                self.run_blocking(move |service| service.read_commands(&identity, since, true))
             })
             .await?;
         match found {
             Some(response) => Ok(response),
-            None => match self.read_commands(identity, query.since, false)? {
-                Checked::Found(response) => Ok(response),
-                Checked::NotYet { .. } => unreachable!("a read that does not wait answers"),
-            },
+            None => {
+                let identity = identity.clone();
+                let checked = self
+                    .run_blocking(move |service| service.read_commands(&identity, since, false))
+                    .await?;
+                match checked {
+                    Checked::Found(response) => Ok(response),
+                    Checked::NotYet { .. } => unreachable!("a read that does not wait answers"),
+                }
+            }
         }
     }
 

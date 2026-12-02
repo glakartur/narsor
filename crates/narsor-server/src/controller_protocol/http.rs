@@ -844,7 +844,11 @@ async fn get_stream(
     let only = match query.task_id {
         Some(task_id) => {
             let task_id = TaskId::parse(task_id).map_err(|_| ProtocolError::NotFound)?;
-            if !service.owns(&owner, &task_id) {
+            let owned = {
+                let (owner, task_id) = (owner.clone(), task_id.clone());
+                blocking(&service, move |s| Ok(s.owns(&owner, &task_id))).await?
+            };
+            if !owned {
                 return Err(ProtocolError::NotFound.into());
             }
             Some(task_id)

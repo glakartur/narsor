@@ -469,24 +469,7 @@ async fn a_runner_session_that_cannot_be_read_answers_503_while_a_stale_credenti
 async fn a_controller_that_meets_a_store_error_still_gets_a_bare_500() {
     let fx = Fixture::new(1);
     let router = fx.router();
-    let key = narsor_engine::auth::ControllerKey::generate();
-    let (_, code) = fx
-        .service
-        .credentials()
-        .create_enrollment(
-            &BackendId::parse("k8s").unwrap(),
-            None,
-            Duration::minutes(5),
-        )
-        .unwrap();
-    let enrolled = fx
-        .service
-        .enroll(narsor_engine::auth::pop::signed_enrollment_request(
-            code.expose(),
-            &key,
-        ))
-        .unwrap();
-    let credential = narsor_engine::auth::ControllerCredential::new(enrolled.controller_id, key);
+    let (credential, _) = enrolled_controller(&fx);
     replace_with_directory(state_paths(&fx).backend_lease_lock_file("k8s"));
 
     let body = json!({});
@@ -877,5 +860,234 @@ async fn long_polls_hold_no_permit_while_they_wait() {
 
     for poll in polls {
         assert_eq!(poll.await.unwrap(), StatusCode::OK);
+    }
+}
+
+/// A controller enrolled for the backend of the fixture's tasks, with its id.
+fn enrolled_controller(fx: &Fixture) -> (narsor_engine::auth::ControllerCredential, String) {
+    let key = narsor_engine::auth::ControllerKey::generate();
+    let (_, code) = fx
+        .service
+        .credentials()
+        .create_enrollment(
+            &BackendId::parse("k8s").unwrap(),
+            None,
+            Duration::minutes(5),
+        )
+        .unwrap();
+    let enrolled = fx
+        .service
+        .enroll(narsor_engine::auth::pop::signed_enrollment_request(
+            code.expose(),
+            &key,
+        ))
+        .unwrap();
+    let controller_id = enrolled.controller_id.clone();
+    (
+        narsor_engine::auth::ControllerCredential::new(enrolled.controller_id, key),
+        controller_id,
+    )
+}
+
+/// A signed long-poll of the controller's commands.
+async fn send_commands_poll(
+    router: Router,
+    credential: &narsor_engine::auth::ControllerCredential,
+    since: Option<u64>,
+    wait_secs: u64,
+) -> Response {
+    let uri = match since {
+        Some(since) => format!("/controller/v1/commands?wait_secs={wait_secs}&since={since}"),
+        None => format!("/controller/v1/commands?wait_secs={wait_secs}"),
+    };
+    let signed = Request::builder()
+        .method("GET")
+        .uri(&uri)
+        .header(
+            header::AUTHORIZATION,
+            credential.authorization("GET", &uri, b""),
+        )
+        .body(Body::empty())
+        .unwrap();
+    router.oneshot(signed).await.unwrap()
+}
+
+/// Pauses the running task at a safe point, so that it is `Stopped`.
+async fn stop_task(fx: &Fixture, runner: &Runner) {
+    use narsor_engine::orchestration::{
+        CommandRequest, ControllerReport, Observation, ObservedSummary, OwnerCommand,
+    };
+
+    start_task(fx, runner);
+    let control = fx.service.control_plane();
+    let backend = BackendId::parse("k8s").unwrap();
+    let lease = control
+        .acquire_lease(&backend, "controller-a", Duration::minutes(5))
+        .unwrap();
+    control
+        .command(
+            &runner.task_id,
+            CommandRequest::new(OwnerCommand::Pause, "pause-1"),
+        )
+        .unwrap();
+    // The runner acknowledges the safe point; only then the pause completes.
+    let acknowledged = send_snapshot_with(fx.router(), runner, json!({ "safe_point": true })).await;
+    assert_eq!(acknowledged.status(), StatusCode::OK);
+    let generation = control.task(&runner.task_id).unwrap().generation;
+    control
+        .report(ControllerReport {
+            task_id: runner.task_id.clone(),
+            lease: lease.token(),
+            desired_generation: generation,
+            observation: Observation::PausedAtSafePoint,
+            resource: None,
+            summary: ObservedSummary {
+                workload_present: false,
+                storage_present: true,
+                runner_status: None,
+                detail: None,
+            },
+            observed_at: Utc::now(),
+        })
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_task_list_answers_in_time_while_waking_controller_long_polls_meet_a_locked_task()
+{
+    // Only the first task is admitted (the limit is one), so the last stays
+    // queued, and every admission pass takes its lock.
+    let fx = Fixture::new(3);
+    let router = fx.router();
+    let (credential, controller_id) = enrolled_controller(&fx);
+    let backend = BackendId::parse("k8s").unwrap();
+    fx.service
+        .control_plane()
+        .acquire_lease(&backend, &controller_id, Duration::minutes(5))
+        .unwrap();
+    let (changing, locked) = (&fx.runners[0], &fx.runners[2]);
+
+    let full = send_commands_poll(router.clone(), &credential, None, 0).await;
+    assert_eq!(full.status(), StatusCode::OK);
+    let full: Value = serde_json::from_str(&body_text(full).await).unwrap();
+    let cursor = full["cursor"].as_u64().unwrap();
+    let queued = fx.service.control_plane().task(&locked.task_id).unwrap();
+    assert_eq!(
+        queued.runner_state,
+        narsor_engine::orchestration::RunnerState::Queued
+    );
+
+    // Two controller long-polls wait for a change, as many as the runtime
+    // has workers.
+    let polls: Vec<_> = (0..WORKERS)
+        .map(|_| {
+            let (router, credential) = (router.clone(), credential.clone());
+            tokio::spawn(async move {
+                send_commands_poll(router, &credential, Some(cursor), 3)
+                    .await
+                    .status()
+            })
+        })
+        .collect();
+    std::thread::sleep(SETTLE);
+
+    let held = fx.hold_lock(locked, SLOW_WRITE);
+    for _ in 0..100 {
+        fx.service.notify(&changing.task_id);
+    }
+    std::thread::sleep(SETTLE);
+
+    // Timed from here on the test thread: the wait for a free worker counts.
+    let started = Instant::now();
+    let owner = {
+        let router = router.clone();
+        tokio::spawn(async move {
+            router
+                .oneshot(request("GET", "/control/v1/tasks", OWNER_TOKEN, None))
+                .await
+                .unwrap()
+                .status()
+        })
+    };
+    let status = owner.await.unwrap();
+    let elapsed = started.elapsed();
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        elapsed < OWNER_LIMIT,
+        "the task list took {elapsed:?} while woken controller polls met a locked task"
+    );
+
+    drop(held);
+    for poll in polls {
+        poll.await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owner_read_that_leases_a_reader_waits_for_a_locked_task_and_leaves_other_tasks_unhindered(
+) {
+    let fx = Fixture::configured(2, |config| {
+        config.reader_connect_wait = StdDuration::from_millis(100);
+    });
+    let router = fx.router();
+    let (locked, other) = (&fx.runners[0], &fx.runners[1]);
+    // A stopped task is read by a reader that the read leases: the lease
+    // is a write under the task's lock.
+    stop_task(&fx, locked).await;
+    stop_task(&fx, other).await;
+    let held = fx.hold_lock(locked, SLOW_WRITE);
+
+    let page_of = |runner: &Runner| {
+        format!(
+            "/control/v1/tasks/{}/attempts/act-1/conversation",
+            runner.task_id
+        )
+    };
+    // More reads of the locked task than the runtime has workers.
+    let waiting: Vec<_> = (0..2 * WORKERS)
+        .map(|_| {
+            let (router, uri) = (router.clone(), page_of(locked));
+            tokio::spawn(async move {
+                router
+                    .oneshot(request("GET", &uri, OWNER_TOKEN, None))
+                    .await
+                    .unwrap()
+                    .status()
+            })
+        })
+        .collect();
+    std::thread::sleep(SETTLE);
+
+    // Timed from here on the test thread: the wait for a free worker counts.
+    let started = Instant::now();
+    let uri = page_of(other);
+    let answer = {
+        let router = router.clone();
+        tokio::spawn(async move {
+            router
+                .oneshot(request("GET", &uri, OWNER_TOKEN, None))
+                .await
+                .unwrap()
+                .status()
+        })
+    };
+    let status = answer.await.unwrap();
+    let elapsed = started.elapsed();
+
+    // The other task's reader is not connected yet: its owner is told so.
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        elapsed < OWNER_LIMIT,
+        "the read of task B took {elapsed:?} while the lock of task A was held"
+    );
+    assert!(
+        waiting.iter().all(|read| !read.is_finished()),
+        "a read of the locked task answered before its lock was free"
+    );
+
+    drop(held);
+    for read in waiting {
+        assert_eq!(read.await.unwrap(), StatusCode::CONFLICT);
     }
 }

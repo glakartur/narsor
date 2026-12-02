@@ -2,6 +2,8 @@
 //! — the task's own while it runs, a read-only runner's while it is stopped
 //! (D63). The control plane never reads task storage itself.
 
+use std::sync::Arc;
+
 use super::reader::ReaderReady;
 use super::relay::RelayGuard;
 use super::ReadBlocker;
@@ -24,13 +26,12 @@ impl ProtocolService {
     /// the answer is `reader_starting`, and the client asks again. Every
     /// other state is an ordinary answer saying why nothing can be read.
     pub async fn execution_events(
-        &self,
+        self: &Arc<Self>,
         owner: &OwnerRef,
         task_id: &str,
         query: ExecutionEventsQuery,
     ) -> ProtocolResult<ExecutionEventsResponse> {
-        let record = self.owned_task(owner, task_id)?;
-        self.note_details_read(&record);
+        let record = self.owned_task_for_read(owner, task_id, || Ok(())).await?;
         let limit = query
             .limit
             .unwrap_or(DEFAULT_EVENTS_LIMIT)
@@ -45,7 +46,7 @@ impl ProtocolService {
                 "the task has no execution yet",
             ));
         }
-        match self.live_read_blocker(&record, self.control.now())? {
+        match self.live_read_blocker_now(&record).await? {
             None => {
                 self.relayed_events(&record.task_id, query.after, limit)
                     .await

@@ -1,13 +1,45 @@
 //! Whether a read of a task's content can go to its live runner.
 
+use std::sync::Arc;
+
 use chrono::{DateTime, Utc};
 
 use crate::controller_protocol::error::ProtocolResult;
 use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::*;
-use crate::orchestration::{ConversationAvailability, RunnerState, TaskRecord};
+use crate::orchestration::{ConversationAvailability, OwnerRef, RunnerState, TaskRecord};
 
 impl ProtocolService {
+    /// The owner's task for a read of its content, on the blocking pool.
+    /// `check` validates the request; it runs after the ownership check, so
+    /// that a task of another owner stays `NotFound`, and before the read
+    /// counts as one.
+    pub(super) async fn owned_task_for_read(
+        self: &Arc<Self>,
+        owner: &OwnerRef,
+        task_id: &str,
+        check: impl FnOnce() -> ProtocolResult<()> + Send + 'static,
+    ) -> ProtocolResult<TaskRecord> {
+        let (owner, task_id) = (owner.clone(), task_id.to_string());
+        self.run_blocking(move |service| {
+            let record = service.owned_task(&owner, &task_id)?;
+            check()?;
+            service.note_details_read(&record);
+            Ok(record)
+        })
+        .await
+    }
+
+    /// [`Self::live_read_blocker`] as of now, on the blocking pool.
+    pub(super) async fn live_read_blocker_now(
+        self: &Arc<Self>,
+        record: &TaskRecord,
+    ) -> ProtocolResult<Option<ReadBlocker>> {
+        let record = record.clone();
+        self.run_blocking(move |service| service.live_read_blocker(&record, service.control.now()))
+            .await
+    }
+
     /// Why the task's own runner cannot be asked for content right now (a
     /// conversation page, execution events), or `None` when it is live.
     ///

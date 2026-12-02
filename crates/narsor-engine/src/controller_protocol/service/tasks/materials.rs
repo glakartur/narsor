@@ -38,8 +38,12 @@ impl ProtocolService {
     // -----------------------------------------------------------------
 
     /// Receives a material the owner uploads to one of its tasks.
+    ///
+    /// The store steps before and after the body run on the blocking pool,
+    /// so a wait for the task's lock holds no async worker. The body
+    /// transfer between them holds neither a worker nor a lock.
     pub async fn upload_material<S, E>(
-        &self,
+        self: &Arc<Self>,
         owner: &OwnerRef,
         task_id: &str,
         body: S,
@@ -48,9 +52,20 @@ impl ProtocolService {
         S: Stream<Item = Result<Bytes, E>> + Unpin,
         E: std::fmt::Display,
     {
-        let record = self.owned_task(owner, task_id)?;
-        self.receive_material(&record.task_id, MaterialOrigin::Owner, body)
-            .await
+        let (task_id, limits, staging) = {
+            let (owner, task_id) = (owner.clone(), task_id.to_string());
+            self.run_blocking(move |service| {
+                let record = service.owned_task(&owner, &task_id)?;
+                let (limits, staging) = service.begin_material(&record.task_id)?;
+                Ok((record.task_id, limits, staging))
+            })
+            .await?
+        };
+        let manifest = Self::receive_bundle(&limits, MaterialOrigin::Owner, &staging, body).await?;
+        self.run_blocking(move |service| {
+            service.commit_material(&task_id, MaterialOrigin::Owner, manifest, staging)
+        })
+        .await
     }
 
     /// The task's materials.
@@ -257,22 +272,6 @@ impl ProtocolService {
             }
             Err(error) => tracing::warn!(task_id = %task_id, %error, "materials: expiry failed"),
         }
-    }
-
-    /// Receives, verifies and commits one bundle for `task_id`.
-    async fn receive_material<S, E>(
-        &self,
-        task_id: &TaskId,
-        origin: MaterialOrigin,
-        body: S,
-    ) -> ProtocolResult<MaterialUploadResponse>
-    where
-        S: Stream<Item = Result<Bytes, E>> + Unpin,
-        E: std::fmt::Display,
-    {
-        let (limits, staging) = self.begin_material(task_id)?;
-        let manifest = Self::receive_bundle(&limits, origin, &staging, body).await?;
-        self.commit_material(task_id, origin, manifest, staging)
     }
 
     /// The store steps before a bundle's body is read: the upload is

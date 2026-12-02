@@ -5,6 +5,8 @@
 //! The same shape as the execution events (see [`super::events`]); only
 //! the payload differs.
 
+use std::sync::Arc;
+
 use super::super::operator::check_thread_id;
 use super::events::not_running;
 use super::reader::ReaderReady;
@@ -31,16 +33,18 @@ impl ProtocolService {
     /// A thread named by an id no runner takes is refused (`400`), as a
     /// message to it is.
     pub async fn conductor(
-        &self,
+        self: &Arc<Self>,
         owner: &OwnerRef,
         task_id: &str,
         query: ConductorReadQuery,
     ) -> ProtocolResult<ConductorReadResponse> {
-        let record = self.owned_task(owner, task_id)?;
-        if let Some(thread) = &query.thread {
-            check_thread_id(thread)?;
-        }
-        self.note_details_read(&record);
+        let thread = query.thread.clone();
+        let record = self
+            .owned_task_for_read(owner, task_id, move || match &thread {
+                Some(thread) => check_thread_id(thread),
+                None => Ok(()),
+            })
+            .await?;
         let limit = query
             .limit
             .map_or(DEFAULT_CHAT_PAGE, |limit| limit as usize)
@@ -55,7 +59,7 @@ impl ProtocolService {
                 "the task has no execution yet",
             ));
         }
-        match self.live_read_blocker(&record, self.control.now())? {
+        match self.live_read_blocker_now(&record).await? {
             None => {
                 self.relayed_conductor(&record.task_id, query.thread.clone(), query.after, limit)
                     .await
