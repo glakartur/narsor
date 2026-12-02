@@ -55,6 +55,8 @@ pub enum PanelEffect {
     None,
     /// Collapse the panel.
     Collapse,
+    /// `Shift+Delete` threw a draft away.
+    Cleared,
     /// Say something on the bar.
     Notice(String),
     /// Send the chosen action.

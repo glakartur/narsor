@@ -28,7 +28,8 @@
 //! # What the operator can do
 //!
 //! * `c` writes to the conductor: a text box (the shared [`Chooser`] field, so
-//!   `Ctrl+J` is a new line and `Esc` leaves it with the text kept);
+//!   `Ctrl+J` is a new line, `Esc` leaves it with the text kept and `Shift+Delete`
+//!   clears it);
 //!   `Enter` sends `ConductorChat` through the operator commands. What is typed
 //!   survives a refresh and a move to another task, and counts as a draft when
 //!   the operator quits.
@@ -640,7 +641,7 @@ fn new_composer(text: &str) -> Chooser {
          „Czeka na Ciebie”.",
     )
     .with_field(ChooserField::multiline(MESSAGE).required().with_value(text))]);
-    composer.confirming_submit()
+    composer.confirming_submit().clearing_drafts()
 }
 
 fn unavailable_text(reason: Option<&str>) -> String {
@@ -905,6 +906,9 @@ fn key_line(conductor: &Conductor, ready: bool, styles: &Styles) -> Line<'static
             |action, what: &str| key_of(Context::Form, action).map(|key| format!("{key} {what}"));
         parts.extend(named(Action::Submit, "wyślij"));
         parts.extend(named(Action::Newline, "nowa linia"));
+        parts.extend(
+            key_of(Context::Panel, Action::ClearDraft).map(|key| format!("{key} clear draft")),
+        );
         parts.extend(named(Action::Cancel, "koniec pisania"));
     } else {
         let named =
@@ -1019,6 +1023,10 @@ impl TaskApp {
         };
         let action = self.detail.view_mut(&id).conductor.compose_key(key);
         let request = match action {
+            ChooserAction::Cleared => {
+                self.notify(Severity::Success, "draft cleared");
+                Request::None
+            }
             ChooserAction::None => Request::None,
             ChooserAction::Cancel => {
                 self.detail.view_mut(&id).conductor.end_compose();

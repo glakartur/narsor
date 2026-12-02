@@ -207,7 +207,8 @@ impl Entry {
         let model = Self::model(item, task, positions, conductor);
         let mut chooser = Chooser::new(Self::items_of(&model, task, forms))
             .enter_fields_on_activate()
-            .confirming_submit();
+            .confirming_submit()
+            .clearing_drafts();
         if forms && model.has_option_menu() {
             // One note for the whole menu: it goes with the option chosen.
             chooser = chooser.sharing_fields();
@@ -217,6 +218,7 @@ impl Entry {
             Chooser::new(vec![item])
                 .with_inputs_layout()
                 .confirming_submit()
+                .clearing_drafts()
         });
         Self {
             item: item.clone(),
@@ -440,7 +442,8 @@ impl Entry {
         } else if model.has_composer() {
             let mut composer = Chooser::new(vec![model.composer_item().expect("composer spec")])
                 .with_inputs_layout()
-                .confirming_submit();
+                .confirming_submit()
+                .clearing_drafts();
             composer.leave_fields();
             self.composer = Some(composer);
         }
@@ -470,6 +473,7 @@ impl Entry {
         self.chooser = Chooser::new(items)
             .enter_fields_on_activate()
             .confirming_submit()
+            .clearing_drafts()
             .selecting(selected);
     }
 
@@ -1082,10 +1086,8 @@ impl WaitingPanel {
         }
         if self.entries.is_empty() {
             return match keymap::lookup(Context::Panel, &key) {
-                Some(Action::Cancel) => {
-                    self.released.clear();
-                    PanelEffect::Collapse
-                }
+                Some(Action::Cancel) => PanelEffect::Collapse,
+                Some(Action::ClearDraft) => self.clear_leftovers(),
                 _ => PanelEffect::None,
             };
         }
@@ -1123,6 +1125,12 @@ impl WaitingPanel {
                         .map_or(PanelEffect::None, PanelEffect::Submit),
                     ChooserAction::Cancel => PanelEffect::Collapse,
                     ChooserAction::Blocked(reason) => PanelEffect::Notice(reason),
+                    ChooserAction::Cleared => {
+                        entry.sent = false;
+                        entry.key = None;
+                        entry.error = None;
+                        PanelEffect::Cleared
+                    }
                     ChooserAction::None => {
                         entry.sent = false;
                         entry.key = None;
@@ -1155,11 +1163,15 @@ impl WaitingPanel {
         }
         let action = entry.chooser.on_key(key);
         match action {
-            ChooserAction::None => {
+            ChooserAction::None | ChooserAction::Cleared => {
                 entry.sent = false;
                 entry.key = None;
                 entry.error = None;
-                PanelEffect::None
+                if action == ChooserAction::Cleared {
+                    PanelEffect::Cleared
+                } else {
+                    PanelEffect::None
+                }
             }
             ChooserAction::Cancel => PanelEffect::Collapse,
             ChooserAction::Blocked(reason) => PanelEffect::Notice(reason),
@@ -1290,6 +1302,7 @@ impl WaitingPanel {
         match self.slot() {
             Slot::Chat => Some(match self.chat.on_key(key) {
                 ChatEffect::None => PanelEffect::None,
+                ChatEffect::Cleared => PanelEffect::Cleared,
                 ChatEffect::Notice(text) => PanelEffect::Notice(text),
                 ChatEffect::Send(text) => PanelEffect::Comment(text),
             }),
@@ -1306,7 +1319,9 @@ impl WaitingPanel {
                         .manual_action(submission.index)
                         .map_or(PanelEffect::None, PanelEffect::Action),
                     ChooserAction::Blocked(reason) => PanelEffect::Notice(reason),
-                    ChooserAction::Cancel | ChooserAction::None => PanelEffect::None,
+                    ChooserAction::Cancel | ChooserAction::None | ChooserAction::Cleared => {
+                        PanelEffect::None
+                    }
                 })
             }
             Slot::Nothing => Some(PanelEffect::None),
@@ -1765,7 +1780,10 @@ impl WaitingPanel {
     fn render_released(&self, frame: &mut Frame, area: Rect, styles: &Styles) {
         frame.render_widget(
             Paragraph::new(Line::styled(
-                "Szkic bez oczekiwania — skopiuj; Esc go usuwa",
+                format!(
+                    "Szkic bez oczekiwania — skopiuj; {} go usuwa",
+                    keymap::key_of(Context::Panel, Action::ClearDraft).unwrap_or_default()
+                ),
                 styles.strong(Role::Attention),
             )),
             Rect::new(
@@ -1789,6 +1807,23 @@ impl WaitingPanel {
             }
         }
         frame.render_widget(Paragraph::new(lines), inner);
+    }
+
+    /// `Shift+Delete` on the box of drafts without a waiting: every draft it
+    /// lists is removed, and the box goes away with them.
+    fn clear_leftovers(&mut self) -> PanelEffect {
+        if self.leftovers().is_empty() {
+            return PanelEffect::None;
+        }
+        self.released.clear();
+        if self
+            .forms
+            .as_ref()
+            .is_some_and(|forms| forms.switcher.is_empty())
+        {
+            self.chat = Chat::new();
+        }
+        PanelEffect::Cleared
     }
 
     /// The drafts that have no waiting to go with: the ones of waitings that

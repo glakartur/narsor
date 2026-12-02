@@ -179,6 +179,10 @@ impl TaskApp {
                 self.panel_focus = false;
                 Request::None
             }
+            PanelEffect::Cleared => {
+                self.notify(Severity::Success, "draft cleared");
+                Request::None
+            }
             PanelEffect::Notice(text) => {
                 self.notify(Severity::Warning, text);
                 Request::None

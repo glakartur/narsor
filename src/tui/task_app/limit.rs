@@ -147,7 +147,7 @@ impl TaskApp {
             return Request::None;
         };
         match list.chooser.on_key(key) {
-            ChooserAction::None => Request::None,
+            ChooserAction::None | ChooserAction::Cleared => Request::None,
             ChooserAction::Cancel | ChooserAction::Blocked(_) => {
                 self.overlay = None;
                 Request::None

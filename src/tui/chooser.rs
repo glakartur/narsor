@@ -382,6 +382,14 @@ impl ChooserField {
         true
     }
 
+    /// Empties the value, so that no draft, proposal or complaint is left.
+    fn clear(&mut self) {
+        self.buffer.set("");
+        self.narrowed_by = None;
+        self.proposed = false;
+        self.error = None;
+    }
+
     /// The width the text was last wrapped to.
     pub(crate) fn wrap_width(&self) -> &WrapWidth {
         &self.wrap_width
@@ -665,6 +673,8 @@ pub enum ChooserAction {
     Cancel,
     /// The entry cannot be chosen; tell the operator why.
     Blocked(String),
+    /// `Shift+Delete` emptied the field in focus; the keys stay on it.
+    Cleared,
 }
 
 /// The state of one chooser.
@@ -690,6 +700,8 @@ pub struct Chooser {
     /// Whether the entries share their fields: what was typed belongs to
     /// the highlighted entry and moves with the highlight.
     shared_fields: bool,
+    /// Whether `Shift+Delete` empties the field in focus (a reply draft).
+    clears_drafts: bool,
     /// How the fields may grow, as the owner last said.
     growth: Cell<Option<Growth>>,
     /// The width the fields were last drawn in.
@@ -713,6 +725,7 @@ impl Chooser {
             form: FormEngine::new(),
             confirms_submit: false,
             shared_fields: false,
+            clears_drafts: false,
             growth: Cell::new(None),
             area_width: Cell::new(0),
             list_area: Rect::default(),
@@ -770,6 +783,13 @@ impl Chooser {
     /// moves and is sent with the entry highlighted at the time.
     pub fn sharing_fields(mut self) -> Self {
         self.shared_fields = true;
+        self
+    }
+
+    /// The same chooser where `Shift+Delete` empties the field in focus, for
+    /// a form whose text is a reply that can be thrown away.
+    pub fn clearing_drafts(mut self) -> Self {
+        self.clears_drafts = true;
         self
     }
 
@@ -1289,6 +1309,7 @@ impl Chooser {
                 self.edit_field(&event, true);
                 return ChooserAction::None;
             }
+            Some(Action::ClearDraft) if self.clears_drafts => return self.clear_field(),
             _ => {}
         }
         match event.code {
@@ -1300,6 +1321,22 @@ impl Chooser {
             }
         }
         ChooserAction::None
+    }
+
+    /// Empties the field with the keys when it holds a draft; a field with
+    /// none is left alone.
+    fn clear_field(&mut self) -> ChooserAction {
+        let index = self.field;
+        let Some(field) = self
+            .items
+            .get_mut(self.selected)
+            .and_then(|item| item.fields.get_mut(index))
+            .filter(|field| field.is_drafted())
+        else {
+            return ChooserAction::None;
+        };
+        field.clear();
+        ChooserAction::Cleared
     }
 
     /// The keys of the confirmation popup, and no others: `Enter` sends,

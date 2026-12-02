@@ -10,6 +10,8 @@ use crate::tui::chooser::ChooserAction;
 pub enum ChatEffect {
     /// The key was folded into the box.
     None,
+    /// `Shift+Delete` emptied the box.
+    Cleared,
     /// Say something on the bar.
     Notice(String),
     /// Send the text to the agent: the operator confirmed.
@@ -32,6 +34,10 @@ impl Chat {
             ChooserAction::Blocked(reason) => ChatEffect::Notice(reason),
             // `Esc` folds the panel and never reaches here.
             ChooserAction::Cancel => ChatEffect::None,
+            ChooserAction::Cleared => {
+                self.edited();
+                ChatEffect::Cleared
+            }
             ChooserAction::None => {
                 if self.text() != before {
                     self.edited();

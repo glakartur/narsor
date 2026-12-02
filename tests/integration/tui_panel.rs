@@ -207,6 +207,108 @@ fn a_message_in_the_chat_is_sent_as_a_comment_after_the_confirmation() {
     assert_eq!(request.submit, Submit::Comment("sprawdź logi".to_string()));
 }
 
+fn shift_delete(app: &mut TaskApp) -> Request {
+    app.on_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::SHIFT))
+}
+
+#[test]
+fn shift_delete_clears_the_agent_message_only_and_keeps_the_answer_draft() {
+    let mut app = opened(asking());
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "odpowiedź");
+    key(&mut app, KeyCode::PageDown);
+    assert!(screen(&mut app, 120, 40).contains("Shift+Delete"));
+    typed(&mut app, "pierwsza\nlinia");
+    shift_delete(&mut app);
+    let waiting = app.detail().view("a").unwrap().waiting();
+    assert_eq!(waiting.chat_draft(), "");
+    assert!(waiting.is_typing(), "the box keeps the keys");
+    assert_eq!(app.notifier().latest().unwrap().text, "draft cleared");
+    assert!(
+        app.detail().draft("a").unwrap().contains("odpowiedź"),
+        "the draft of the other form stays"
+    );
+}
+
+#[test]
+fn shift_delete_on_the_box_of_leftovers_removes_the_answer_and_the_agent_message_drafts() {
+    let mut app = opened(asking());
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "odpowiedź");
+    key(&mut app, KeyCode::PageDown);
+    typed(&mut app, "wiadomość");
+    // The waiting goes away and no form is on offer: both drafts are left.
+    app.load(listing(vec![titled(with_panel(running()), "NAR-12")], "gone"));
+    assert!(shown(&app).is_none(), "no form is on offer");
+    assert!(app.detail().has_drafts());
+
+    // The focus is not taken from the details; Tab gives it to the box, and
+    // both drafts are listed.
+    assert!(!app.panel_focused());
+    key(&mut app, KeyCode::Tab);
+    assert!(app.panel_focused(), "Tab gives the keys to the box");
+    let drawn = screen(&mut app, 120, 40);
+    assert!(
+        drawn.contains("odpowiedź") && drawn.contains("wiadomość"),
+        "{drawn}"
+    );
+
+    shift_delete(&mut app);
+    assert!(
+        !app.detail().view("a").unwrap().waiting().is_present(),
+        "{}",
+        screen(&mut app, 120, 40)
+    );
+    assert!(!app.detail().has_drafts(), "both drafts are gone");
+    assert_eq!(app.notifier().latest().unwrap().text, "draft cleared");
+}
+
+#[tokio::test]
+async fn a_message_sent_after_shift_delete_is_a_new_message_under_a_new_key() {
+    let mut app = opened(asking());
+    key(&mut app, KeyCode::PageDown);
+    typed(&mut app, "stary");
+    key(&mut app, KeyCode::Enter);
+    let Request::Answer(first) = key(&mut app, KeyCode::Enter) else {
+        panic!("the confirmed message is sent");
+    };
+    // The server is not reachable: the failure is retryable and keeps the key.
+    app.dispatch(Request::Answer(first.clone())).await;
+    // The link is back: a send is allowed again.
+    app.load(listing(vec![titled(asking(), "NAR-12")], "back"));
+
+    assert!(app.detail().view("a").unwrap().waiting().error().is_some());
+
+    shift_delete(&mut app);
+    assert_eq!(app.detail().view("a").unwrap().waiting().error(), None);
+    typed(&mut app, "nowy");
+    assert_eq!(app.detail().view("a").unwrap().waiting().chat_draft(), "nowy");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.form_confirming(), "{}", screen(&mut app, 120, 40));
+    let Request::Answer(second) = key(&mut app, KeyCode::Enter) else {
+        panic!("the new message is sent");
+    };
+    assert_eq!(second.submit, Submit::Comment("nowy".to_string()));
+    assert_ne!(second.key, first.key, "a cleared draft is not a retry");
+}
+
+#[test]
+fn shift_delete_does_nothing_while_the_agent_message_is_confirmed() {
+    let mut app = opened(asking());
+    key(&mut app, KeyCode::PageDown);
+    typed(&mut app, "sprawdź logi");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.form_confirming());
+    shift_delete(&mut app);
+    assert!(app.form_confirming());
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.form_confirming());
+    assert_eq!(
+        app.detail().view("a").unwrap().waiting().chat_draft(),
+        "sprawdź logi"
+    );
+}
+
 /// The timeline read that follows every change of the row's revision.
 fn timeline_read(app: &mut TaskApp) {
     app.on_detail_read(

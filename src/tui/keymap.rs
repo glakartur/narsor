@@ -319,6 +319,9 @@ pub enum Action {
     Submit,
     /// A new line in a text field.
     Newline,
+    /// Throw away a reply draft: empty the text field in focus, or remove
+    /// the drafts of the box without a waiting.
+    ClearDraft,
     /// Collapse the panel, close the menu, leave the form.
     Cancel,
     /// The previous waiting item of the task.
@@ -399,8 +402,8 @@ pub fn section_of(action: Action) -> Section {
         | RawEntry | RawAll | NextConversationView | ToggleAxisRows | EnterStep | LeaveStep
         | NewerStep | OlderStep | PrevChat | NextChat | LoadMore | RereadState => Section::View,
         Open | ActionMenu | NewTask | OpenLink | Comment | RetrySend | Pick | Submit | Newline
-        | PrevPending | NextPending | NextField | PrevField | Step | Confirm | Accept | Compose
-        | UndoDecision | AddRepository | RemoveRepository => Section::Task,
+        | ClearDraft | PrevPending | NextPending | NextField | PrevField | Step | Confirm
+        | Accept | Compose | UndoDecision | AddRepository | RemoveRepository => Section::Task,
         MoveUp | MoveDown => Section::TaskManagement,
         Help | Quit | Back | Cancel | DumpProblems | ToggleMouse => Section::Other,
     }
@@ -410,8 +413,12 @@ pub fn section_of(action: Action) -> Section {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     /// A key with the modifiers (Control, Alt) it needs. Shift is never
-    /// listed: an upper-case letter is its own character.
+    /// listed here: an upper-case letter is its own character. A
+    /// non-character key that needs Shift is [`Key::Shifted`].
     Press(KeyCode, KeyModifiers),
+    /// A non-character key that needs Shift and no other modifier
+    /// (`Shift+Delete`).
+    Shifted(KeyCode),
     /// Any of `1`–`9`.
     Digit,
 }
@@ -437,26 +444,42 @@ impl Key {
         Self::Press(code, KeyModifiers::CONTROL)
     }
 
+    /// A non-character key with Shift held and nothing else.
+    pub const fn shift_code(code: KeyCode) -> Self {
+        Self::Shifted(code)
+    }
+
     /// A character with Control held.
     pub const fn ctrl(character: char) -> Self {
         Self::Press(KeyCode::Char(character), KeyModifiers::CONTROL)
     }
 
-    /// Whether `event` is this key. Shift is ignored on both sides.
+    /// Whether `event` is this key. Shift is ignored on both sides, except
+    /// for a [`Key::Shifted`] key, which needs it.
     pub fn matches(self, event: &KeyEvent) -> bool {
         let held = event.modifiers - KeyModifiers::SHIFT;
         match self {
             Self::Digit => digit_of(event).is_some(),
+            Self::Shifted(code) => {
+                event.code == code
+                    && event.modifiers.contains(KeyModifiers::SHIFT)
+                    && held.is_empty()
+            }
             Self::Press(code, modifiers) => event.code == code && held == modifiers,
         }
     }
 
     /// How the key is written in the bar and in help.
     pub fn display(self) -> String {
-        let Self::Press(code, modifiers) = self else {
-            return "1-9".to_string();
+        let (code, modifiers) = match self {
+            Self::Press(code, modifiers) => (code, modifiers),
+            Self::Shifted(code) => (code, KeyModifiers::NONE),
+            Self::Digit => return "1-9".to_string(),
         };
         let mut text = String::new();
+        if matches!(self, Self::Shifted(_)) {
+            text.push_str("Shift+");
+        }
         if modifiers.contains(KeyModifiers::CONTROL) {
             text.push_str("Ctrl+");
         }
@@ -489,6 +512,7 @@ impl Key {
     pub fn to_event(self) -> KeyEvent {
         let (code, modifiers) = match self {
             Self::Press(code, modifiers) => (code, modifiers),
+            Self::Shifted(code) => (code, KeyModifiers::SHIFT),
             Self::Digit => (KeyCode::Char('1'), KeyModifiers::NONE),
         };
         KeyEvent {
@@ -823,6 +847,13 @@ pub static BINDINGS: &[Binding] = &[
         Action::Newline,
         "↵",
         "nowa linia w polu tekstowym (także Shift+Enter i Alt+Enter, gdy terminal je rozróżnia)",
+    ),
+    bind(
+        Context::Panel,
+        Key::shift_code(KeyCode::Delete),
+        Action::ClearDraft,
+        "",
+        "reply to the agent or the conductor: clear the text of the field, or remove the drafts of `Szkic bez oczekiwania` (the terminal must report Shift)",
     ),
     bind(
         Context::Panel,
