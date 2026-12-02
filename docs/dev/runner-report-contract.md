@@ -239,10 +239,12 @@ records, also the reads of other tasks. A snapshot of 8 384 598 bytes takes
 about 40 ms with that record. One read of the controller commands took about
 190 ms.
 
-Nothing removes events from a task. Archive does not delete them, and an old
-task does not have its timeline cut. The operator confirmed this. So the
-snapshot of a task never gets smaller, and an archived task keeps its cost on
-the reads of the task records.
+While a task lives, nothing removes events from its timeline, and an old task
+does not have its timeline cut. The operator confirmed this. So the snapshot of
+a task never gets smaller. Archive deletes the workload and its storage, with
+the event log, but the task record keeps the last stored snapshot in full and
+adds a trimmed copy of its timeline. So an archived task keeps its cost on the
+reads of the task records.
 
 ## A task whose snapshot goes over the limit
 
