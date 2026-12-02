@@ -1238,6 +1238,27 @@ mod foundations {
         }
 
         #[test]
+        fn shift_delete_with_shared_fields_clears_the_note_and_keeps_the_highlight() {
+            let mut chooser = Chooser::new(vec![
+                ChooserItem::new("approved", "Akceptuje.")
+                    .with_field(ChooserField::multiline("comment")),
+                ChooserItem::new("revise", "Zwraca.")
+                    .with_field(ChooserField::multiline("comment")),
+            ])
+            .sharing_fields()
+            .clearing_drafts();
+            chooser.on_key(press(KeyCode::Down));
+            chooser.enter_fields();
+            type_text(&mut chooser, "uwaga");
+            assert_eq!(chooser.on_key(shift_delete()), ChooserAction::Cleared);
+            assert_eq!(chooser.fields_of(1)[0].value(), "");
+            assert_eq!(chooser.selected(), 1, "the highlight stays");
+
+            chooser.leave_fields();
+            assert_eq!(chooser.on_key(shift_delete()), ChooserAction::None);
+        }
+
+        #[test]
         fn shift_delete_leaves_a_proposed_value_and_a_chooser_that_does_not_opt_in() {
             let mut proposing = Chooser::new(vec![ChooserItem::new("go", "Start.")
                 .with_field(ChooserField::text("name").proposed("suggested"))])
