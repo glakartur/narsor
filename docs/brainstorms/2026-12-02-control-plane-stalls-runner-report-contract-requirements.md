@@ -301,7 +301,7 @@ pull request.
 
 ### Product Contract preservation
 
-The meaning and IDs of the Product Contract are unchanged. Planning made three additions. Outstanding Questions now points each deferred question to the KTD that answers it, and it adds Q4. Scope Boundaries now lists the follow-ups and the mechanisms not built that planning found.
+The meaning and IDs of the Product Contract are unchanged. Planning made three additions. Outstanding Questions now points each deferred question to the KTD that answers it, and it adds Q4. Scope Boundaries now lists the follow-ups and the mechanisms not built that planning found. The plan is added to this file, and no second plan file is made under `docs/plans/` (A7).
 
 ### Key Technical Decisions
 
