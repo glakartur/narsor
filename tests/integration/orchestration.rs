@@ -823,9 +823,10 @@ fn repeating_archive_converges_on_the_tombstone_and_keeps_the_audit_trail() {
 
     let record = fx.control.task(&task("task-1")).unwrap();
     assert_eq!(record.commands.len(), 3, "every archive stays on record");
+    // Once archived, the log keeps only the last event.
     let events = fx.control.events_since(&task("task-1"), 0).unwrap();
-    assert_eq!(events.len() as u64, record.revision);
-    assert_eq!(events[0].kind, TaskEventKind::Created);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].sequence, record.revision);
 }
 
 /// A timeline of `steps` finished steps, each with the attempt, session and
@@ -1126,7 +1127,9 @@ fn a_reconnect_cannot_bootstrap_a_second_runner_on_initialized_task_storage() {
 #[test]
 fn concurrent_mutations_from_threads_serialize_without_lost_updates() {
     let fx = Fixture::new();
-    fx.create("task-1");
+    // Archiving, not archived: an archived task's log is cut.
+    let lease = fx.lease("k8s", "controller-a");
+    let running = fx.running("task-1", &lease);
     fx.command("task-1", OwnerCommand::Archive, "archive-0");
 
     const THREADS: usize = 8;
@@ -1153,7 +1156,10 @@ fn concurrent_mutations_from_threads_serialize_without_lost_updates() {
 
     let record = fx.control.task(&task("task-1")).unwrap();
     assert_eq!(record.commands.len(), 1 + THREADS * PER_THREAD);
-    assert_eq!(record.revision, 2 + (THREADS * PER_THREAD) as u64);
+    assert_eq!(
+        record.revision,
+        running.revision + 1 + (THREADS * PER_THREAD) as u64
+    );
     let events = fx.control.events_since(&task("task-1"), 0).unwrap();
     let sequences: Vec<u64> = events.iter().map(|event| event.sequence).collect();
     assert_eq!(sequences, (1..=record.revision).collect::<Vec<_>>());
@@ -1339,6 +1345,88 @@ fn recovery_repairs_an_unpublished_event_and_removes_orphaned_temp_files() {
     assert_eq!(fx.control.recover().unwrap(), Default::default());
 }
 
+/// The sequences of the event files of `id`, ascending.
+fn logged_sequences(fx: &Fixture, id: &str) -> Vec<u64> {
+    let mut sequences: Vec<u64> = fs::read_dir(fx.root.paths().orchestration_task_events_dir(id))
+        .unwrap()
+        .filter_map(|entry| {
+            let name = entry.unwrap().file_name();
+            narsor_engine::persistence::paths::parse_event_file_name(name.to_str()?)
+        })
+        .collect();
+    sequences.sort_unstable();
+    sequences
+}
+
+#[test]
+fn archiving_a_task_deletes_its_old_events_and_keeps_the_log_readable() {
+    let fx = Fixture::new();
+    let lease = fx.lease("k8s", "controller-a");
+    fx.running("task-1", &lease);
+    fx.command("task-1", OwnerCommand::Archive, "archive-1");
+    assert!(
+        logged_sequences(&fx, "task-1").len() > 1,
+        "an archiving task still has its history"
+    );
+
+    let archived = fx
+        .observe("task-1", &lease, Observation::ResourcesDeleted)
+        .unwrap();
+
+    assert_eq!(archived.runner_state, RunnerState::Archived);
+    assert_eq!(logged_sequences(&fx, "task-1"), vec![archived.revision]);
+    let events = fx.reopen().events_since(&task("task-1"), 0).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].sequence, archived.revision);
+    assert!(fx
+        .control
+        .events_since(&task("task-1"), archived.revision)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn startup_deletes_the_old_events_of_a_task_archived_before_the_log_was_cut() {
+    let fx = Fixture::new();
+    let lease = fx.lease("k8s", "controller-a");
+    fx.running("task-1", &lease);
+    let dir = fx.root.paths().orchestration_task_events_dir("task-1");
+    let before: Vec<(PathBuf, Vec<u8>)> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let bytes = fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect();
+    fx.command("task-1", OwnerCommand::Archive, "archive-1");
+    let archived = fx
+        .observe("task-1", &lease, Observation::ResourcesDeleted)
+        .unwrap();
+    // The log as an earlier build left it: every event still there.
+    for (path, bytes) in &before {
+        fs::write(path, bytes).unwrap();
+    }
+    assert!(logged_sequences(&fx, "task-1").len() > 1);
+
+    let recovery = fx.reopen().recover().unwrap();
+
+    assert_eq!(recovery.pruned_event_logs.len(), 1);
+    assert_eq!(recovery.pruned_event_logs[0].0, task("task-1"));
+    assert_eq!(logged_sequences(&fx, "task-1"), vec![archived.revision]);
+    assert!(fx.reopen().recover().unwrap().pruned_event_logs.is_empty());
+}
+
+#[test]
+fn a_live_task_with_a_hole_at_the_head_of_its_log_is_still_refused() {
+    let fx = Fixture::new();
+    let lease = fx.lease("k8s", "controller-a");
+    fx.running("task-1", &lease);
+    fs::remove_file(fx.root.paths().orchestration_task_event_file("task-1", 1)).unwrap();
+
+    assert!(fx.control.events_since(&task("task-1"), 0).is_err());
+}
+
 #[test]
 fn a_mutation_after_an_interrupted_publish_keeps_the_log_gapless() {
     let fx = Fixture::new();
@@ -1380,7 +1468,10 @@ fn an_unknown_task_is_reported_as_not_found_without_creating_debris() {
 #[test]
 fn reading_the_event_log_while_a_writer_appends_never_sees_a_gap() {
     let fx = Fixture::new();
-    fx.create("task-1");
+    // Archiving, not archived: an archived task's log is cut.
+    let lease = fx.lease("k8s", "controller-a");
+    let running = fx.running("task-1", &lease);
+    let last = running.revision + 1 + 50;
     fx.command("task-1", OwnerCommand::Archive, "archive-0");
 
     std::thread::scope(|scope| {
@@ -1398,7 +1489,7 @@ fn reading_the_event_log_while_a_writer_appends_never_sees_a_gap() {
         let reader = fx.reopen();
         scope.spawn(move || {
             let mut cursor = 0;
-            while cursor < 52 {
+            while cursor < last {
                 for event in reader.events_since(&task("task-1"), cursor).expect("read") {
                     assert_eq!(event.sequence, cursor + 1, "cursor replay is gapless");
                     cursor = event.sequence;
@@ -1406,6 +1497,70 @@ fn reading_the_event_log_while_a_writer_appends_never_sees_a_gap() {
             }
         });
     });
+}
+
+#[test]
+fn reading_the_event_log_while_the_task_is_archived_never_fails() {
+    let fx = Fixture::new();
+    let lease = fx.lease("k8s", "controller-a");
+    fx.running("task-1", &lease);
+    fx.command("task-1", OwnerCommand::Archive, "archive-0");
+    let done = std::sync::atomic::AtomicBool::new(false);
+
+    /// Sets the flag when the writer ends, also by a panic, so the reader
+    /// stops and the scope shows the panic instead of hanging.
+    struct StopReader<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for StopReader<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    std::thread::scope(|scope| {
+        let reader = fx.reopen();
+        let done = &done;
+        let reading = scope.spawn(move || {
+            // At least one read after the writer finished, so the archived
+            // state is read too, not only the states before it.
+            let mut after_done = false;
+            while !after_done {
+                after_done = done.load(std::sync::atomic::Ordering::SeqCst);
+                reader
+                    .events_since(&task("task-1"), 0)
+                    .expect("a read during the archive never fails");
+            }
+        });
+        let writer = fx.reopen();
+        let lease = &lease;
+        scope.spawn(move || {
+            let _stop_reader = StopReader(done);
+            let record = writer.task(&task("task-1")).unwrap();
+            writer
+                .report(report(
+                    "task-1",
+                    lease,
+                    record.generation,
+                    Observation::ResourcesDeleted,
+                    None,
+                ))
+                .expect("archive");
+            for index in 0..50 {
+                writer
+                    .command(
+                        &task("task-1"),
+                        CommandRequest::new(OwnerCommand::Archive, format!("repeat-{index}")),
+                    )
+                    .expect("repeat archive");
+            }
+        });
+        reading.join().unwrap();
+    });
+
+    let archived = fx.control.task(&task("task-1")).unwrap();
+    assert_eq!(archived.runner_state, RunnerState::Archived);
+    let events = fx.control.events_since(&task("task-1"), 0).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].sequence, archived.revision);
 }
 
 // ---------------------------------------------------------------------------

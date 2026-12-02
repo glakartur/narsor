@@ -43,6 +43,20 @@
 //! the previous record complete plus an orphaned `.tmp` file, so a torn
 //! record is never half-applied. Readers of the log see the missing event
 //! too, synthesized from the record, so an SSE replay never skips it.
+//!
+//! # Archived tasks
+//!
+//! The log of a task that reached `Archived` keeps only its last event, the
+//! one of the record's own revision ([`OrchestrationStore::prune_archived_log`]).
+//! The older files are deleted when the task becomes archived and, for tasks
+//! archived earlier, at the next startup. The last event stays so that the
+//! repair above still finds the log complete. The log of such a task starts
+//! at a sequence above 1; a log of any other task must still start at 1.
+//! [`OrchestrationStore::events_since`] takes no lock and the cut can run
+//! while it reads, so for an archived task it does not read the log: it
+//! returns the last event from the record. If the cut happens after the
+//! record was read, the missing event file makes it read the record again and
+//! give the same answer.
 
 use super::error::{OrchestrationError, Result};
 use super::model::{
@@ -190,6 +204,40 @@ impl OrchestrationStore {
             }
             .into())
         }
+    }
+
+    /// Deletes the event files of an archived task below its record's
+    /// revision, oldest first, and returns how many it removed. A task that
+    /// is not `Archived` is left alone. Call only under the task's lock.
+    ///
+    /// The event of the record's own revision stays: it is also in
+    /// `record.last_event`, and [`Self::publish_last_event`] would write it
+    /// again anyway. Deleting from the oldest keeps the rest of the log
+    /// gapless if a crash stops the work, and a second run finishes it.
+    pub(crate) fn prune_archived_log(&self, record: &TaskRecord) -> Result<usize> {
+        if record.runner_state != super::model::RunnerState::Archived {
+            return Ok(0);
+        }
+        // The last event must be on disk before anything older goes.
+        self.publish_last_event(record)?;
+        let dir = self
+            .paths
+            .orchestration_task_events_dir(record.task_id.as_str());
+        let mut removed = 0;
+        for sequence in event_sequences(&dir)? {
+            if sequence >= record.last_event.sequence {
+                break;
+            }
+            let path = self
+                .paths
+                .orchestration_task_event_file(record.task_id.as_str(), sequence);
+            match fs::remove_file(&path) {
+                Ok(()) => removed += 1,
+                Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => return Err(PersistenceError::io(&path, source).into()),
+            }
+        }
+        Ok(removed)
     }
 
     /// Identifiers of every task with a record, sorted.
@@ -385,6 +433,14 @@ impl OrchestrationStore {
     /// one in flight) that event is taken from the record, without writing;
     /// anything newer still is simply returned to the next call of a
     /// cursor-following reader.
+    ///
+    /// An `Archived` task is the exception. Its log is cut by
+    /// [`Self::prune_archived_log`], possibly while this call runs, so the
+    /// files are not read at all: the log holds only the last event, and the
+    /// record carries it. The call returns that event when it is above
+    /// `after`, and nothing otherwise. A task archived after the record was
+    /// read is caught too: when an event file is gone, the record is read
+    /// again, and a task that is now `Archived` gets the same answer.
     pub fn events_since(&self, task_id: &TaskId, after: u64) -> Result<Vec<TaskEvent>> {
         if !self.task_exists(task_id)? {
             return Err(OrchestrationError::TaskNotFound(task_id.clone()));
@@ -392,8 +448,11 @@ impl OrchestrationStore {
         let dir = self.paths.orchestration_task_events_dir(task_id.as_str());
         let sequences = event_sequences(&dir)?;
         let record = self.load_task(task_id)?;
+        if let Some(events) = archived_events(&record, after) {
+            return Ok(events);
+        }
         for (index, sequence) in sequences.iter().copied().enumerate() {
-            let expected = index as u64 + 1;
+            let expected = 1 + index as u64;
             if sequence != expected {
                 return Err(PersistenceError::SequenceGap {
                     path: dir,
@@ -419,7 +478,21 @@ impl OrchestrationStore {
             let path = self
                 .paths
                 .orchestration_task_event_file(task_id.as_str(), sequence);
-            let event: TaskEvent = read_json(&path)?;
+            let event: TaskEvent = match read_json(&path) {
+                Ok(event) => event,
+                Err(PersistenceError::Io { source, .. })
+                    if source.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    // The archive committed and cut the log after the record
+                    // above was read. Without that, the file is a real loss.
+                    let record = self.load_task(task_id)?;
+                    return match archived_events(&record, after) {
+                        Some(events) => Ok(events),
+                        None => Err(PersistenceError::Io { path, source }.into()),
+                    };
+                }
+                Err(error) => return Err(error.into()),
+            };
             if event.sequence != sequence {
                 return Err(PersistenceError::SequenceMismatch {
                     path,
@@ -614,6 +687,19 @@ fn skip_unreadable_archive(
         }
         loaded => loaded.map(|record| Scanned::Read(Box::new(record))),
     }
+}
+
+/// What [`OrchestrationStore::events_since`] returns for an archived task:
+/// the last event, from the record, when it is above `after`, otherwise
+/// nothing. `None` when the task is not archived.
+fn archived_events(record: &TaskRecord, after: u64) -> Option<Vec<TaskEvent>> {
+    (record.runner_state == super::model::RunnerState::Archived).then(|| {
+        if record.revision > after {
+            vec![record.last_event.clone()]
+        } else {
+            Vec::new()
+        }
+    })
 }
 
 /// Whether `raw` is a task record, of any shape, marked archived.
