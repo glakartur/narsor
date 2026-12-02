@@ -1,8 +1,11 @@
 //! What a runner reads: its snapshot, its long-poll and the acknowledgements
 //! of what it delivered.
 
+use std::sync::{Arc, Mutex};
+
 use chrono::{DateTime, Utc};
 
+use super::long_poll::Checked;
 use crate::controller_protocol::credentials::{RunnerIdentity, RunnerRole};
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::observers::gate_scripts;
@@ -168,126 +171,141 @@ impl ProtocolService {
 
     /// The runner's long-poll: answers as soon as there is an answer to
     /// deliver or the directive is anything but `Continue`.
+    ///
+    /// Each look at the store runs on the blocking pool, under admission and
+    /// the time limit of a store step; the wait between looks is async and
+    /// holds nothing. A step over its limit ends the poll with `503`
+    /// `slow_store`. A poll therefore never hangs on a task lock: it answers
+    /// within its wait plus the limit of the steps that follow it.
     pub async fn runner_poll(
-        &self,
+        self: Arc<Self>,
         identity: &RunnerIdentity,
         query: RunnerPollQuery,
     ) -> ProtocolResult<RunnerPollResponse> {
-        let session = self
-            .credentials
-            .touch_runner(identity, None)?
-            .ok_or(ProtocolError::Unauthorized)?;
-        let pending = query.pending_input_id.as_deref();
-        let defer_materials = query.defer_materials;
+        let task_id = &identity.task_id;
         let reader = identity.role == RunnerRole::Reader;
-        // The runner that gave the comment on the pause to its agent says
-        // so; only then is the record rid of it.
-        if let (false, Some(key)) = (reader, query.resume_message_taken.as_deref()) {
-            if self.control.take_resume_message(&identity.task_id, key)? {
-                self.notify(&identity.task_id);
-            }
-        }
-        let poll = || -> ProtocolResult<RunnerPollResponse> {
-            // A reader is handed nothing it would have to act on:
-            // delivering an answer or a command to it would spend them.
-            let (inputs, commands, materials) = if reader {
-                (Vec::new(), Vec::new(), Vec::new())
-            } else {
-                let (inputs, changed) = self.control.deliver_inputs(
-                    &identity.task_id,
-                    &identity.incarnation,
-                    identity.launch_generation,
-                    pending,
-                )?;
-                let (commands, commands_changed) = self.control.deliver_operator_commands(
-                    &identity.task_id,
-                    &identity.incarnation,
-                    identity.launch_generation,
-                )?;
-                if changed || commands_changed {
-                    self.notify(&identity.task_id);
+        let session = {
+            let identity = identity.clone();
+            let resume_message_taken = query.resume_message_taken.clone();
+            Self::run_runner_step(&self, Some(task_id), "poll", move |service| {
+                let session = service
+                    .credentials
+                    .touch_runner(&identity, None)?
+                    .ok_or(ProtocolError::Unauthorized)?;
+                // The runner that gave the comment on the pause to its agent
+                // says so; only then is the record rid of it.
+                if let (false, Some(key)) = (reader, resume_message_taken.as_deref()) {
+                    if service
+                        .control
+                        .take_resume_message(&identity.task_id, key)?
+                    {
+                        service.notify(&identity.task_id);
+                    }
                 }
-                (
-                    inputs,
-                    commands,
-                    self.material_announcements(&identity.task_id),
-                )
-            };
-            let record = self.control.task(&identity.task_id)?;
-            let now = self.control.now();
-            Ok(RunnerPollResponse {
-                directive: directive_for(identity, &record, now),
-                generation: record.generation,
-                runner_state: record.runner_state,
-                inputs: inputs
-                    .into_iter()
-                    .filter_map(|input| {
-                        let delivery = input.delivery?;
-                        Some(DeliveredInput {
-                            delivery: protocol_delivery(&delivery),
-                            input_id: input.input_id,
-                            pending_input_id: input.pending_input_id,
-                            observer: input.observer,
-                        })
-                    })
-                    .collect(),
-                commands: commands
-                    .into_iter()
-                    .map(|queued| DeliveredOperatorCommand {
-                        command_id: queued.command_id,
-                        requested_by: queued.requested_by.0,
-                        command: queued.command,
-                    })
-                    .collect(),
-                credential_expires_at: session.expires_at,
-                launch: launch_view(identity, &record),
-                conversation_pages: self.lock_pages().requests_of(&identity.task_id),
-                execution_events: self.lock_event_reads().requests_of(&identity.task_id),
-                conductor_reads: self.lock_conductor_reads().requests_of(&identity.task_id),
-                execution_details: self.lock_detail_reads().requests_of(&identity.task_id),
-                execution_states: self.lock_state_reads().requests_of(&identity.task_id),
-                materials,
-                default_harness: self.default_harness_of(&record),
+                Ok(session)
             })
+            .await?
         };
-        // A change of the default while the runner waits is an answer too:
-        // it should not wait out the long-poll to hear of it (U7). The
-        // runner says which harness it settled on; one behind a default it
-        // can switch to is answered at once. Without it (older runners) the
-        // first look says which default the runner is waiting with.
-        let runner_harness = query.harness;
-        let behind_default = |default: &Option<TaskDefaultHarness>| {
-            matches!(
-                (default, runner_harness.as_deref()),
-                (Some(TaskDefaultHarness::Available { harness }), Some(on)) if harness != on
-            )
-        };
-        let mut asked_with = None;
+        let credential_expires_at = session.expires_at;
+        let look = Arc::new(PollLook {
+            service: Arc::clone(&self),
+            identity: identity.clone(),
+            pending_input_id: query.pending_input_id.clone(),
+            credential_expires_at,
+            defer_materials: query.defer_materials,
+            runner_harness: query.harness.clone(),
+            asked_with: Mutex::new(None),
+        });
         let wait = self.long_poll(query.wait_secs);
         let found = self
-            .wait_for(wait, Some(&identity.task_id), || {
-                let response = poll()?;
-                let asked_with = asked_with.get_or_insert_with(|| response.default_harness.clone());
-                let actionable = response.default_harness != *asked_with
-                    || behind_default(&response.default_harness)
-                    || !response.inputs.is_empty()
-                    || !response.commands.is_empty()
-                    || !response.conversation_pages.is_empty()
-                    || !response.execution_events.is_empty()
-                    || !response.conductor_reads.is_empty()
-                    || !response.execution_details.is_empty()
-                    || !response.execution_states.is_empty()
-                    || (!defer_materials && !response.materials.is_empty())
-                    || response.directive != RunnerDirective::Continue;
-                Ok(actionable.then_some(response))
+            .wait_for_or_until(wait, Some(task_id), || {
+                let look = Arc::clone(&look);
+                async move { look.check().await }
             })
             .await?;
-        let response = match found {
-            Some(response) => response,
-            None => poll()?,
+        // The last step: the answer when the wait ran out, and the runner's
+        // contact in any case.
+        let (identity, pending) = (identity.clone(), query.pending_input_id.clone());
+        Self::run_runner_step(&self, Some(task_id), "poll", move |service| {
+            let response = match found {
+                Some(response) => response,
+                None => service.poll_once(&identity, pending.as_deref(), credential_expires_at)?,
+            };
+            service.credentials.touch_runner(&identity, None)?;
+            Ok(response)
+        })
+        .await
+    }
+
+    /// One look of a runner's long-poll at what there is to deliver to it.
+    fn poll_once(
+        &self,
+        identity: &RunnerIdentity,
+        pending: Option<&str>,
+        credential_expires_at: DateTime<Utc>,
+    ) -> ProtocolResult<RunnerPollResponse> {
+        let reader = identity.role == RunnerRole::Reader;
+        // A reader is handed nothing it would have to act on: delivering an
+        // answer or a command to it would spend them.
+        let (inputs, commands, materials) = if reader {
+            (Vec::new(), Vec::new(), Vec::new())
+        } else {
+            let (inputs, changed) = self.control.deliver_inputs(
+                &identity.task_id,
+                &identity.incarnation,
+                identity.launch_generation,
+                pending,
+            )?;
+            let (commands, commands_changed) = self.control.deliver_operator_commands(
+                &identity.task_id,
+                &identity.incarnation,
+                identity.launch_generation,
+            )?;
+            if changed || commands_changed {
+                self.notify(&identity.task_id);
+            }
+            (
+                inputs,
+                commands,
+                self.material_announcements(&identity.task_id),
+            )
         };
-        self.credentials.touch_runner(identity, None)?;
-        Ok(response)
+        let record = self.control.task(&identity.task_id)?;
+        let now = self.control.now();
+        Ok(RunnerPollResponse {
+            directive: directive_for(identity, &record, now),
+            generation: record.generation,
+            runner_state: record.runner_state,
+            inputs: inputs
+                .into_iter()
+                .filter_map(|input| {
+                    let delivery = input.delivery?;
+                    Some(DeliveredInput {
+                        delivery: protocol_delivery(&delivery),
+                        input_id: input.input_id,
+                        pending_input_id: input.pending_input_id,
+                        observer: input.observer,
+                    })
+                })
+                .collect(),
+            commands: commands
+                .into_iter()
+                .map(|queued| DeliveredOperatorCommand {
+                    command_id: queued.command_id,
+                    requested_by: queued.requested_by.0,
+                    command: queued.command,
+                })
+                .collect(),
+            credential_expires_at,
+            launch: launch_view(identity, &record),
+            conversation_pages: self.lock_pages().requests_of(&identity.task_id),
+            execution_events: self.lock_event_reads().requests_of(&identity.task_id),
+            conductor_reads: self.lock_conductor_reads().requests_of(&identity.task_id),
+            execution_details: self.lock_detail_reads().requests_of(&identity.task_id),
+            execution_states: self.lock_state_reads().requests_of(&identity.task_id),
+            materials,
+            default_harness: self.default_harness_of(&record),
+        })
     }
 
     /// The runner's verdict on a delivered answer.
@@ -335,6 +353,72 @@ impl ProtocolService {
         }
         Ok(OperatorCommandAckResponse {
             command: OperatorCommandView::from(&command),
+        })
+    }
+}
+
+/// What a long-poll's looks share: who asks, and what the first look found.
+struct PollLook {
+    service: Arc<ProtocolService>,
+    identity: RunnerIdentity,
+    pending_input_id: Option<String>,
+    credential_expires_at: DateTime<Utc>,
+    defer_materials: bool,
+    /// The harness the runner settled on, when it says.
+    runner_harness: Option<String>,
+    /// The default harness the first look found: the runner is waiting with
+    /// that one, so a later change of it is an answer.
+    asked_with: Mutex<Option<Option<TaskDefaultHarness>>>,
+}
+
+impl PollLook {
+    /// One look at the store, on the blocking pool, and whether what it
+    /// found is an answer.
+    ///
+    /// A change of the default while the runner waits is an answer too: it
+    /// should not wait out the long-poll to hear of it. The runner says
+    /// which harness it settled on; one behind a default it can switch to is
+    /// answered at once. Without it (older runners) the first look says
+    /// which default the runner is waiting with.
+    async fn check(&self) -> ProtocolResult<Checked<RunnerPollResponse>> {
+        let response = {
+            let (identity, pending) = (self.identity.clone(), self.pending_input_id.clone());
+            let expires_at = self.credential_expires_at;
+            ProtocolService::run_runner_step(
+                &self.service,
+                Some(&self.identity.task_id),
+                "poll",
+                move |service| service.poll_once(&identity, pending.as_deref(), expires_at),
+            )
+            .await?
+        };
+        let behind_default = matches!(
+            (&response.default_harness, self.runner_harness.as_deref()),
+            (Some(TaskDefaultHarness::Available { harness }), Some(on)) if harness != on
+        );
+        let changed_default = {
+            let mut asked_with = self
+                .asked_with
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let asked_with = asked_with.get_or_insert_with(|| response.default_harness.clone());
+            response.default_harness != *asked_with
+        };
+        let actionable = changed_default
+            || behind_default
+            || !response.inputs.is_empty()
+            || !response.commands.is_empty()
+            || !response.conversation_pages.is_empty()
+            || !response.execution_events.is_empty()
+            || !response.conductor_reads.is_empty()
+            || !response.execution_details.is_empty()
+            || !response.execution_states.is_empty()
+            || (!self.defer_materials && !response.materials.is_empty())
+            || response.directive != RunnerDirective::Continue;
+        Ok(if actionable {
+            Checked::Found(response)
+        } else {
+            Checked::NotYet { recheck_at: None }
         })
     }
 }

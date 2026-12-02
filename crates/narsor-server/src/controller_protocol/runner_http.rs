@@ -74,6 +74,15 @@ impl Drop for Fixture {
 impl Fixture {
     /// A control plane with `tasks` queued tasks, each with a runner session.
     fn new(tasks: usize) -> Self {
+        Self::configured(tasks, |_| {})
+    }
+
+    /// [`Self::new`] with a changed protocol policy: shorter limits, so a
+    /// test need not wait out the real ones.
+    fn configured(tasks: usize, change: impl FnOnce(&mut ProtocolConfig)) -> Self {
+        let mut config = ProtocolConfig::default();
+        change(&mut config);
+        let unique = uuid::Uuid::new_v4().simple().to_string();
         let root =
             std::env::temp_dir().join(format!("narsor-runner-http-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -82,11 +91,12 @@ impl Fixture {
             Arc::new(NoLaunches {
                 catalog: root.join("catalog"),
             }),
-            ProtocolConfig::default(),
+            config,
         ));
         let runners = (0..tasks)
             .map(|index| {
-                let task_id = TaskId::parse(format!("task-{index:02}")).unwrap();
+                // Unique, so that a test finds its own lines in the shared log.
+                let task_id = TaskId::parse(format!("task-{index:02}-{}", &unique[..8])).unwrap();
                 service
                     .control_plane()
                     .create_task(NewTask::new(
@@ -214,13 +224,21 @@ fn request(method: &str, uri: &str, token: &str, body: Option<Value>) -> Request
 
 /// What a runner sends as a heartbeat: the next sequence, nothing else new.
 async fn send_snapshot(router: Router, runner: &Runner) -> Response {
+    send_snapshot_with(router, runner, json!({})).await
+}
+
+/// A snapshot with the next sequence and the fields of `extra` added.
+async fn send_snapshot_with(router: Router, runner: &Runner, extra: Value) -> Response {
     let sequence = runner.sequence.fetch_add(1, Ordering::SeqCst) + 1;
-    let body = json!({
+    let mut body = json!({
         "snapshot_sequence": sequence,
         "execution_status": "running",
         "event_cursor": sequence,
         "observed_at": Utc::now(),
     });
+    body.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
     let uri = "/runner/v1/snapshots";
     router
         .oneshot(request("POST", uri, &runner.token, Some(body)))
@@ -264,7 +282,6 @@ fn spawn_loop(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "red until runner requests leave the async workers"]
 async fn the_owner_task_list_answers_in_time_while_runners_wait_on_a_locked_task() {
     let fx = Fixture::new(20);
     let router = fx.router();
@@ -320,7 +337,6 @@ async fn the_owner_task_list_answers_in_time_while_runners_wait_on_a_locked_task
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "red until runner requests leave the async workers"]
 async fn a_snapshot_of_one_task_is_accepted_while_another_tasks_lock_is_held() {
     // The time limit of a store step of a runner request.
     const ANSWER_LIMIT: StdDuration = StdDuration::from_secs(5);
@@ -489,4 +505,377 @@ async fn a_controller_that_meets_a_store_error_still_gets_a_bare_500() {
 
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert!(body_text(response).await.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Time limit and admission
+// ---------------------------------------------------------------------------
+
+/// A time limit short enough for a test to wait out.
+const SHORT_LIMIT: StdDuration = StdDuration::from_millis(200);
+
+/// A time limit no test reaches: its requests wait for the lock instead.
+const NO_LIMIT: StdDuration = StdDuration::from_secs(60);
+
+/// The log lines of every test of this module, kept in one buffer.
+///
+/// The subscriber is installed once for the whole process. A subscriber set
+/// for one thread only would miss events whenever tests that run in parallel
+/// reach the same call site first: tracing caches whether a call site is
+/// enabled. A test therefore finds its own lines by the id of its task.
+fn logged() -> String {
+    struct LogWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    static LOGS: std::sync::OnceLock<Arc<std::sync::Mutex<Vec<u8>>>> = std::sync::OnceLock::new();
+    let logs = LOGS.get_or_init(|| {
+        let logs = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = Arc::clone(&logs);
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || LogWriter(Arc::clone(&writer)))
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).expect("no other global subscriber");
+        logs
+    });
+    String::from_utf8_lossy(&logs.lock().unwrap()).into_owned()
+}
+
+fn copy_of(runner: &Runner) -> Runner {
+    Runner {
+        task_id: runner.task_id.clone(),
+        token: runner.token.clone(),
+        sequence: Arc::clone(&runner.sequence),
+    }
+}
+
+/// A token that names the runner's task and carries a wrong secret.
+fn forged_for(runner: &Runner) -> Runner {
+    let mut forged = copy_of(runner);
+    forged.token.push_str("-forged");
+    forged
+}
+
+async fn error_code(response: Response) -> String {
+    let body: Value = serde_json::from_str(&body_text(response).await).unwrap();
+    body["code"].as_str().unwrap().to_string()
+}
+
+/// Waits until `condition` holds, for at most five seconds.
+async fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !condition() {
+        assert!(
+            started.elapsed() < StdDuration::from_secs(5),
+            "gave up waiting for {what}"
+        );
+        tokio::time::sleep(StdDuration::from_millis(20)).await;
+    }
+}
+
+fn stored_sequence(fx: &Fixture, runner: &Runner) -> Option<u64> {
+    let record = fx.service.control_plane().task(&runner.task_id).unwrap();
+    record
+        .runner
+        .map(|runner| runner.snapshot.snapshot_sequence)
+}
+
+#[tokio::test]
+async fn a_snapshot_over_its_time_limit_is_refused_with_slow_store_and_still_commits() {
+    let fx = Fixture::configured(1, |config| config.runner_request_limit = SHORT_LIMIT);
+    let router = fx.router();
+    let runner = &fx.runners[0];
+    logged();
+    let held = fx.hold_lock(runner, StdDuration::from_secs(10));
+
+    let started = Instant::now();
+    let response = send_snapshot(router.clone(), runner).await;
+    let elapsed = started.elapsed();
+
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()[header::RETRY_AFTER], "5");
+    assert_eq!(error_code(response).await, "slow_store");
+    assert!(elapsed < StdDuration::from_secs(1), "took {elapsed:?}");
+    let log = logged();
+    let task = runner.task_id.as_str();
+    let warnings: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("request over its time limit") && line.contains(task))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{log}");
+    assert!(warnings[0].contains("snapshot"), "{}", warnings[0]);
+
+    // The work was not cancelled: it commits when the lock is free, and the
+    // runner's next report, with the same content, is accepted as usual.
+    assert_eq!(stored_sequence(&fx, runner), None);
+    drop(held);
+    wait_until("the late snapshot to commit", || {
+        stored_sequence(&fx, runner) == Some(1)
+    })
+    .await;
+    let next = send_snapshot(router.clone(), runner).await;
+    assert_eq!(next.status(), StatusCode::OK);
+    assert_eq!(stored_sequence(&fx, runner), Some(2));
+}
+
+#[tokio::test]
+async fn a_task_over_its_permits_is_refused_at_once_and_other_tasks_and_forged_tokens_are_not_affected(
+) {
+    let fx = Fixture::configured(2, |config| config.runner_request_limit = NO_LIMIT);
+    let router = fx.router();
+    let (stuck_runner, other) = (&fx.runners[0], &fx.runners[1]);
+    let held = fx.hold_lock(stuck_runner, StdDuration::from_secs(30));
+    // The task's four permits go to requests that wait for the lock.
+    let stuck: Vec<_> = (0..4)
+        .map(|_| {
+            let (router, runner) = (router.clone(), copy_of(stuck_runner));
+            tokio::spawn(async move { send_snapshot(router, &runner).await.status() })
+        })
+        .collect();
+    tokio::time::sleep(SETTLE).await;
+
+    let started = Instant::now();
+    let fifth = send_snapshot(router.clone(), stuck_runner).await;
+    let refused_in = started.elapsed();
+    let other_task = send_snapshot(router.clone(), other).await;
+    let forged = send_snapshot(router.clone(), &forged_for(stuck_runner)).await;
+
+    assert_eq!(fifth.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(fifth.headers()[header::RETRY_AFTER], "5");
+    assert_eq!(error_code(fifth).await, "overloaded");
+    assert!(refused_in < SETTLE, "the refusal took {refused_in:?}");
+    assert_eq!(other_task.status(), StatusCode::OK);
+    // The credential is judged first; the permits of the task it names mean
+    // nothing before it is verified.
+    assert_eq!(forged.status(), StatusCode::UNAUTHORIZED);
+
+    drop(held);
+    for request in stuck {
+        request.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn requests_with_forged_tokens_never_take_the_permits_of_the_real_runner() {
+    let fx = Fixture::configured(1, |config| config.runner_max_in_flight_per_task = 1);
+    let router = fx.router();
+    let runner = &fx.runners[0];
+    let forged = forged_for(runner);
+
+    let (forged_answers, real) = tokio::join!(
+        futures::future::join_all((0..20).map(|_| send_snapshot(router.clone(), &forged))),
+        send_snapshot(router.clone(), runner),
+    );
+
+    assert!(forged_answers
+        .iter()
+        .all(|response| response.status() == StatusCode::UNAUTHORIZED));
+    assert_eq!(real.status(), StatusCode::OK);
+}
+
+/// Drives the runner's task to `Running` through its backend's controller,
+/// so that commands can be queued for it.
+fn start_task(fx: &Fixture, runner: &Runner) {
+    use narsor_engine::orchestration::{
+        BackendAvailability, ControllerReport, Observation, ObservedSummary, SchedulingPolicy,
+    };
+
+    let control = fx.service.control_plane();
+    let backend = BackendId::parse("k8s").unwrap();
+    let lease = control
+        .acquire_lease(&backend, "controller-a", Duration::minutes(5))
+        .unwrap();
+    for observation in [Observation::StartAccepted, Observation::RunnerReady] {
+        if observation == Observation::StartAccepted {
+            let policy = SchedulingPolicy {
+                backend: BackendAvailability::Available,
+                max_concurrent_tasks: Some(16),
+            };
+            control.schedule(&backend, &policy).unwrap();
+        }
+        let generation = control.task(&runner.task_id).unwrap().generation;
+        control
+            .report(ControllerReport {
+                task_id: runner.task_id.clone(),
+                lease: lease.token(),
+                desired_generation: generation,
+                observation,
+                resource: None,
+                summary: ObservedSummary {
+                    workload_present: true,
+                    storage_present: true,
+                    runner_status: None,
+                    detail: None,
+                },
+                observed_at: Utc::now(),
+            })
+            .unwrap();
+    }
+}
+
+/// A snapshot that shows a request for an answer, so that one can be queued.
+async fn show_pending_input(fx: &Fixture, router: Router, runner: &Runner) {
+    let pending = json!({
+        "id": "ask-1",
+        "attempt_id": "act-7",
+        "form": {
+            "execution_id": "exec-1",
+            "state_id": "review",
+            "action_execution_id": "act-7",
+            "instruction": "Approve the plan?",
+            "fields": [],
+            "outputs": [],
+            "episode": "ask-1",
+            "requested_at": "2026-10-03T12:00:00Z",
+        },
+    });
+    let response = send_snapshot_with(router, runner, json!({ "pending_input": pending })).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(stored_sequence(fx, runner), Some(1));
+}
+
+async fn owner_event_count(router: Router, runner: &Runner) -> usize {
+    let uri = format!("/control/v1/tasks/{}/events", runner.task_id);
+    let response = router
+        .oneshot(request("GET", &uri, OWNER_TOKEN, None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let events: Value = serde_json::from_str(&body_text(response).await).unwrap();
+    events.as_array().unwrap().len()
+}
+
+#[tokio::test]
+async fn an_acknowledgement_that_commits_late_changes_nothing_when_it_is_sent_again() {
+    use narsor_engine::orchestration::{
+        InputRequest, InputStatus, OperatorCommand, OperatorCommandRequest, OperatorCommandStatus,
+    };
+
+    let fx = Fixture::configured(1, |config| config.runner_request_limit = SHORT_LIMIT);
+    let router = fx.router();
+    let runner = &fx.runners[0];
+    start_task(&fx, runner);
+    show_pending_input(&fx, router.clone(), runner).await;
+    let control = fx.service.control_plane();
+    let input_id = control
+        .queue_input(
+            &runner.task_id,
+            InputRequest {
+                pending_input_id: "ask-1".to_string(),
+                idempotency_key: "answer-1".to_string(),
+                delivery: Default::default(),
+            },
+        )
+        .unwrap()
+        .input
+        .input_id;
+    control
+        .deliver_inputs(&runner.task_id, "pod-1", 1, Some("ask-1"))
+        .unwrap();
+    let command_id = control
+        .queue_operator_command(
+            &runner.task_id,
+            OperatorCommandRequest {
+                command: OperatorCommand::Interrupt,
+                idempotency_key: "interrupt-1".to_string(),
+                expected_generation: None,
+                requested_by: OwnerRef::new(LOCAL_OWNER),
+            },
+        )
+        .unwrap()
+        .command
+        .command_id;
+    let input_ack = (
+        format!("/runner/v1/inputs/{input_id}/ack"),
+        json!({ "accepted": true }),
+    );
+    let command_ack = (
+        format!("/runner/v1/commands/{command_id}/ack"),
+        json!({ "applied": true }),
+    );
+    let post_ack = |(uri, body): &(String, Value)| {
+        router
+            .clone()
+            .oneshot(request("POST", uri, &runner.token, Some(body.clone())))
+    };
+
+    let held = fx.hold_lock(runner, StdDuration::from_secs(10));
+    let late = [
+        post_ack(&input_ack).await.unwrap().status(),
+        post_ack(&command_ack).await.unwrap().status(),
+    ];
+    drop(held);
+    wait_until("both acknowledgements to commit", || {
+        let record = control.task(&runner.task_id).unwrap();
+        record.inputs[0].status == InputStatus::Consumed
+            && record.operator_command(&command_id).unwrap().status
+                == OperatorCommandStatus::Applied
+    })
+    .await;
+    let events_before = owner_event_count(router.clone(), runner).await;
+    let again = [
+        post_ack(&input_ack).await.unwrap().status(),
+        post_ack(&command_ack).await.unwrap().status(),
+    ];
+
+    assert_eq!(late, [StatusCode::SERVICE_UNAVAILABLE; 2]);
+    assert_eq!(again, [StatusCode::OK; 2]);
+    assert_eq!(
+        owner_event_count(router.clone(), runner).await,
+        events_before
+    );
+}
+
+#[tokio::test]
+async fn a_long_poll_on_a_locked_task_answers_within_its_wait_plus_the_limit() {
+    let fx = Fixture::configured(1, |config| config.runner_request_limit = SHORT_LIMIT);
+    let router = fx.router();
+    let runner = &fx.runners[0];
+    let held = fx.hold_lock(runner, StdDuration::from_secs(10));
+
+    let started = Instant::now();
+    let response = send_poll(router.clone(), runner).await;
+    let elapsed = started.elapsed();
+    drop(held);
+
+    // The poll asked for a wait of one second.
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(error_code(response).await, "slow_store");
+    assert!(
+        elapsed < StdDuration::from_secs(1) + SHORT_LIMIT + SETTLE,
+        "the poll took {elapsed:?}"
+    );
+}
+
+#[tokio::test]
+async fn long_polls_hold_no_permit_while_they_wait() {
+    let fx = Fixture::new(1);
+    let router = fx.router();
+    let runner = &fx.runners[0];
+
+    // More waiting polls than a task has permits. Each is started after the
+    // store step of the one before ended, so only a permit held during the
+    // wait could refuse one.
+    let mut polls = Vec::new();
+    for _ in 0..6 {
+        let (router, runner) = (router.clone(), copy_of(runner));
+        polls.push(tokio::spawn(async move {
+            send_poll(router, &runner).await.status()
+        }));
+        tokio::time::sleep(StdDuration::from_millis(50)).await;
+    }
+
+    for poll in polls {
+        assert_eq!(poll.await.unwrap(), StatusCode::OK);
+    }
 }

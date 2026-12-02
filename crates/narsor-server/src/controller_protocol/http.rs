@@ -78,6 +78,30 @@ where
         .map_err(HttpProtocolError)
 }
 
+/// Runs the store work of a runner request on the blocking pool, under
+/// admission and the time limit (see
+/// [`ProtocolService::run_runner_step`]). The permits are those of the
+/// task of the verified `identity`. The work gets the identity back, so a
+/// handler need not clone it. `kind` names the request in the warning of a
+/// request over its time limit.
+async fn runner_work<T, F>(
+    service: &Service,
+    identity: RunnerIdentity,
+    kind: &'static str,
+    work: F,
+) -> ProtocolResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&ProtocolService, &RunnerIdentity) -> Result<T, ProtocolError> + Send + 'static,
+{
+    let task_id = identity.task_id.clone();
+    ProtocolService::run_runner_step(service, Some(&task_id), kind, move |service| {
+        work(service, &identity)
+    })
+    .await
+    .map_err(HttpProtocolError)
+}
+
 /// Marks the response of a [`ProtocolError::Store`], so that the runner
 /// routes can answer it as `503`.
 #[derive(Debug, Clone, Copy)]
@@ -434,14 +458,21 @@ fn require_operator(operator: Option<Extension<Operator>>) -> ProtocolResult<()>
 }
 
 /// The renewal gate: [`require_runner`], but a credential that expired
-/// within the renewal grace still passes.
+/// within the renewal grace still passes. Its store work runs under the
+/// permit of the process only: the identity is not verified yet.
 async fn require_runner_renewal(
     State(service): State<Service>,
     request: Request,
     next: Next,
 ) -> Response {
     let checked = match bearer(&request) {
-        Some(token) => service.authenticate_runner_renewal(token),
+        Some(token) => {
+            let token = token.to_string();
+            ProtocolService::run_runner_step(&service, None, "renewal_gate", move |service| {
+                service.authenticate_runner_renewal(&token)
+            })
+            .await
+        }
         None => Ok(None),
     };
     runner_gate(checked, request, next).await
@@ -451,7 +482,13 @@ async fn require_runner_renewal(
 /// unexpired credential of a current launch; `503` when the store fails.
 async fn require_runner(State(service): State<Service>, request: Request, next: Next) -> Response {
     let checked = match bearer(&request) {
-        Some(token) => service.authenticate_runner(token),
+        Some(token) => {
+            let token = token.to_string();
+            ProtocolService::run_runner_step(&service, None, "credential_gate", move |service| {
+                service.authenticate_runner(&token)
+            })
+            .await
+        }
         None => Ok(None),
     };
     runner_gate(checked, request, next).await
@@ -1036,7 +1073,10 @@ async fn get_runner_launch_spec(
     Extension(identity): Extension<RunnerIdentity>,
 ) -> ProtocolResult<Json<narsor_engine::domain::TaskLaunchSpec>> {
     Ok(Json(
-        blocking(&service, move |s| s.runner_launch_spec(&identity)).await?,
+        runner_work(&service, identity, "launch_spec", |s, identity| {
+            s.runner_launch_spec(identity)
+        })
+        .await?,
     ))
 }
 
@@ -1046,7 +1086,10 @@ async fn post_snapshot(
     Json(snapshot): Json<RunnerSnapshotRequest>,
 ) -> ProtocolResult<Json<RunnerSnapshotResponse>> {
     Ok(Json(
-        blocking(&service, move |s| s.runner_snapshot(&identity, snapshot)).await?,
+        runner_work(&service, identity, "snapshot", move |s, identity| {
+            s.runner_snapshot(identity, snapshot)
+        })
+        .await?,
     ))
 }
 
@@ -1055,7 +1098,10 @@ async fn post_usage(
     Extension(identity): Extension<RunnerIdentity>,
     Json(report): Json<HarnessUsageReport>,
 ) -> ProtocolResult<StatusCode> {
-    blocking(&service, move |s| s.runner_usage(&identity, report)).await?;
+    runner_work(&service, identity, "usage", move |s, identity| {
+        s.runner_usage(identity, report)
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1064,7 +1110,9 @@ async fn get_poll(
     Extension(identity): Extension<RunnerIdentity>,
     Query(query): Query<RunnerPollQuery>,
 ) -> ProtocolResult<Json<RunnerPollResponse>> {
-    Ok(Json(service.runner_poll(&identity, query).await?))
+    Ok(Json(
+        Arc::clone(&service).runner_poll(&identity, query).await?,
+    ))
 }
 
 async fn post_renew(
@@ -1072,7 +1120,10 @@ async fn post_renew(
     Extension(identity): Extension<RunnerIdentity>,
 ) -> ProtocolResult<Json<RunnerRenewResponse>> {
     Ok(Json(
-        blocking(&service, move |s| s.runner_renew(&identity)).await?,
+        runner_work(&service, identity, "renew", |s, identity| {
+            s.runner_renew(identity)
+        })
+        .await?,
     ))
 }
 
@@ -1083,8 +1134,8 @@ async fn post_input_ack(
     Json(request): Json<InputAckRequest>,
 ) -> ProtocolResult<Json<InputAckResponse>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_ack_input(&identity, &input_id, request)
+        runner_work(&service, identity, "input_ack", move |s, identity| {
+            s.runner_ack_input(identity, &input_id, request)
         })
         .await?,
     ))
@@ -1097,8 +1148,8 @@ async fn post_command_ack(
     Json(request): Json<OperatorCommandAckRequest>,
 ) -> ProtocolResult<Json<OperatorCommandAckResponse>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_ack_command(&identity, &command_id, request)
+        runner_work(&service, identity, "command_ack", move |s, identity| {
+            s.runner_ack_command(identity, &command_id, request)
         })
         .await?,
     ))
@@ -1111,9 +1162,12 @@ async fn post_conversation_page(
     Json(page): Json<ConversationPage>,
 ) -> ProtocolResult<Json<ConversationPageAccepted>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_conversation_page(&identity, &request_id, page)
-        })
+        runner_work(
+            &service,
+            identity,
+            "conversation_page",
+            move |s, identity| s.runner_conversation_page(identity, &request_id, page),
+        )
         .await?,
     ))
 }
@@ -1125,8 +1179,8 @@ async fn post_conductor_read(
     Json(view): Json<narsor_engine::conductor::ConductorView>,
 ) -> ProtocolResult<Json<ConversationPageAccepted>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_conductor_read(&identity, &request_id, view)
+        runner_work(&service, identity, "conductor_read", move |s, identity| {
+            s.runner_conductor_read(identity, &request_id, view)
         })
         .await?,
     ))
@@ -1139,8 +1193,8 @@ async fn post_relay_failure(
     Json(failure): Json<RelayFailure>,
 ) -> ProtocolResult<Json<ConversationPageAccepted>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_relay_failure(&identity, &request_id, &failure.reason)
+        runner_work(&service, identity, "relay_failure", move |s, identity| {
+            s.runner_relay_failure(identity, &request_id, &failure.reason)
         })
         .await?,
     ))
@@ -1153,9 +1207,12 @@ async fn post_execution_details(
     Json(details): Json<ExecutionDetails>,
 ) -> ProtocolResult<Json<ConversationPageAccepted>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_execution_details(&identity, &request_id, details)
-        })
+        runner_work(
+            &service,
+            identity,
+            "execution_details",
+            move |s, identity| s.runner_execution_details(identity, &request_id, details),
+        )
         .await?,
     ))
 }
@@ -1167,8 +1224,8 @@ async fn post_execution_state(
     Json(state): Json<ExecutionState>,
 ) -> ProtocolResult<Json<ConversationPageAccepted>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_execution_state(&identity, &request_id, state)
+        runner_work(&service, identity, "execution_state", move |s, identity| {
+            s.runner_execution_state(identity, &request_id, state)
         })
         .await?,
     ))
@@ -1181,9 +1238,12 @@ async fn post_execution_events(
     Json(page): Json<ExecutionEventsPage>,
 ) -> ProtocolResult<Json<ConversationPageAccepted>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_execution_events(&identity, &request_id, page)
-        })
+        runner_work(
+            &service,
+            identity,
+            "execution_events",
+            move |s, identity| s.runner_execution_events(identity, &request_id, page),
+        )
         .await?,
     ))
 }
@@ -1297,7 +1357,7 @@ async fn post_runner_material(
     body: Body,
 ) -> ProtocolResult<(StatusCode, Json<MaterialUploadResponse>)> {
     require_bundle(&headers)?;
-    let response = service
+    let response = Arc::clone(&service)
         .runner_publish_material(&identity, body.into_data_stream())
         .await?;
     let status = if response.replayed {
@@ -1314,8 +1374,8 @@ async fn get_runner_material(
     Path(material_id): Path<String>,
 ) -> ProtocolResult<Json<MaterialView>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_material(&identity, &material_id)
+        runner_work(&service, identity, "material_read", move |s, identity| {
+            s.runner_material(identity, &material_id)
         })
         .await?,
     ))
@@ -1326,8 +1386,8 @@ async fn get_runner_material_blob(
     Extension(identity): Extension<RunnerIdentity>,
     Path((material_id, sha256)): Path<(String, String)>,
 ) -> ProtocolResult<Response> {
-    let path = blocking(&service, move |s| {
-        s.runner_material_blob(&identity, &material_id, &sha256)
+    let path = runner_work(&service, identity, "material_blob", move |s, identity| {
+        s.runner_material_blob(identity, &material_id, &sha256)
     })
     .await?;
     blob_response(path).await
@@ -1340,8 +1400,8 @@ async fn post_runner_material_ack(
     Json(request): Json<MaterialAckRequest>,
 ) -> ProtocolResult<Json<MaterialAckResponse>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            s.runner_ack_material(&identity, &material_id, request)
+        runner_work(&service, identity, "material_ack", move |s, identity| {
+            s.runner_ack_material(identity, &material_id, request)
         })
         .await?,
     ))

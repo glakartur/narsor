@@ -339,7 +339,10 @@ async fn serve_reads(
         defer_materials: true,
         ..RunnerPollQuery::default()
     };
-    while let Ok(response) = service.runner_poll(&identity, query.clone()).await {
+    while let Ok(response) = Arc::clone(&service)
+        .runner_poll(&identity, query.clone())
+        .await
+    {
         // A runner told to go goes, as `narsor-runner` does.
         if response.directive != RunnerDirective::Continue {
             return;
@@ -1132,8 +1135,7 @@ async fn a_state_request_is_answered_only_by_the_runner_of_its_task_and_times_ou
     let read = tokio::spawn(async move { service.execution_state(&owner, "task-a").await });
 
     let runner_a = fx.credential("task-a", &BackendId::parse("local").unwrap(), false);
-    let polled = fx
-        .service
+    let polled = Arc::clone(&fx.service)
         .runner_poll(
             &runner_a,
             RunnerPollQuery {

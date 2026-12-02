@@ -17,32 +17,23 @@ impl ProtocolService {
     /// task is ignored: the check reads that one task, so another's change
     /// cannot have given it anything to find.
     ///
+    /// A check can also tell when what it looks at changes without a
+    /// notification (a lease running out): it is run again then, too.
+    ///
+    /// A check is async so that it can run its store work off the async
+    /// workers; the wait between checks never holds one.
+    ///
     /// Subscribes *before* the first check, so a change landing between the
     /// check and the wait is never missed.
-    pub(super) async fn wait_for<T>(
+    pub(super) async fn wait_for_or_until<T, Fut>(
         &self,
         wait: std::time::Duration,
         only: Option<&TaskId>,
-        mut check: impl FnMut() -> ProtocolResult<Option<T>>,
-    ) -> ProtocolResult<Option<T>> {
-        self.wait_for_or_until(wait, only, || {
-            Ok(match check()? {
-                Some(found) => Checked::Found(found),
-                None => Checked::NotYet { recheck_at: None },
-            })
-        })
-        .await
-    }
-
-    /// [`Self::wait_for`] for a check that can also tell when what it looks
-    /// at changes without a notification (a lease running out): it is run
-    /// again then, too.
-    pub(super) async fn wait_for_or_until<T>(
-        &self,
-        wait: std::time::Duration,
-        only: Option<&TaskId>,
-        mut check: impl FnMut() -> ProtocolResult<Checked<T>>,
-    ) -> ProtocolResult<Option<T>> {
+        mut check: impl FnMut() -> Fut,
+    ) -> ProtocolResult<Option<T>>
+    where
+        Fut: std::future::Future<Output = ProtocolResult<Checked<T>>>,
+    {
         let mut changes = self.changes.subscribe();
         // The installation's default harness, which every task sees (U7):
         // a runner hears of a change now rather than when its long-poll
@@ -53,7 +44,7 @@ impl ProtocolService {
         let mut relevant = true;
         loop {
             if relevant {
-                match check()? {
+                match check().await? {
                     Checked::Found(found) => return Ok(Some(found)),
                     Checked::NotYet { recheck_at: at } => recheck_at = at,
                 }

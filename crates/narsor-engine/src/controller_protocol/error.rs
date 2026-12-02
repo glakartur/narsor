@@ -20,6 +20,19 @@ pub const STORE_UNAVAILABLE: &str = "store_unavailable";
 /// error goes to the log only.
 const STORE_UNAVAILABLE_MESSAGE: &str = "the control plane store is unavailable; try again later";
 
+/// The `code` of the `503` that answers a runner request over an admission
+/// limit: too many runner requests are in flight.
+pub const OVERLOADED: &str = "overloaded";
+
+const OVERLOADED_MESSAGE: &str =
+    "the control plane has too many runner requests in flight; try again later";
+
+/// The `code` of the `503` that answers a runner request whose store work
+/// did not end within the time limit. The work goes on in the background.
+pub const SLOW_STORE: &str = "slow_store";
+
+const SLOW_STORE_MESSAGE: &str = "the control plane store is slow; try again later";
+
 /// Why a protocol request was refused.
 #[derive(Debug)]
 pub enum ProtocolError {
@@ -88,6 +101,26 @@ impl ProtocolError {
         Self::Unavailable {
             code: STORE_UNAVAILABLE,
             message: STORE_UNAVAILABLE_MESSAGE.to_string(),
+            retry_after: Some(retry_after),
+        }
+    }
+
+    /// The answer a runner gets over an admission limit: `503` and the delay
+    /// before it tries again.
+    pub fn overloaded(retry_after: Duration) -> Self {
+        Self::Unavailable {
+            code: OVERLOADED,
+            message: OVERLOADED_MESSAGE.to_string(),
+            retry_after: Some(retry_after),
+        }
+    }
+
+    /// The answer a runner gets when the store work of its request went
+    /// over the time limit: `503` and the delay before it tries again.
+    pub fn slow_store(retry_after: Duration) -> Self {
+        Self::Unavailable {
+            code: SLOW_STORE,
+            message: SLOW_STORE_MESSAGE.to_string(),
             retry_after: Some(retry_after),
         }
     }

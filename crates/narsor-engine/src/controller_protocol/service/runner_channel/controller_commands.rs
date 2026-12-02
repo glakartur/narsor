@@ -31,7 +31,7 @@ impl ProtocolService {
         let wait = self.long_poll(query.wait_secs);
         let found = self
             .wait_for_or_until(wait, None, || {
-                self.read_commands(identity, query.since, true)
+                std::future::ready(self.read_commands(identity, query.since, true))
             })
             .await?;
         match found {
