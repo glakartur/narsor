@@ -52,6 +52,9 @@
 //! archived earlier, at the next startup. The last event stays so that the
 //! repair above still finds the log complete. The log of such a task starts
 //! at a sequence above 1; a log of any other task must still start at 1.
+//! [`OrchestrationStore::events_since`] takes no lock and the cut can run
+//! while it reads, so for an archived task it does not read the log: it
+//! returns the last event from the record.
 
 use super::error::{OrchestrationError, Result};
 use super::model::{
@@ -420,8 +423,7 @@ impl OrchestrationStore {
 
     /// The events of a task with a sequence greater than `after`, in order.
     ///
-    /// `after = 0` reads the whole log, which must be gapless from 1 (from
-    /// its first event, for an archived task). Takes
+    /// `after = 0` reads the whole log, which must be gapless from 1. Takes
     /// no lock: the log is listed *before* the record is read, and the record
     /// is always committed before its event, so a concurrent mutation can
     /// only make the record newer than the listing — never the reverse. When
@@ -429,6 +431,12 @@ impl OrchestrationStore {
     /// one in flight) that event is taken from the record, without writing;
     /// anything newer still is simply returned to the next call of a
     /// cursor-following reader.
+    ///
+    /// An `Archived` task is the exception. Its log is cut by
+    /// [`Self::prune_archived_log`], possibly while this call runs, so the
+    /// files are not read at all: the log holds only the last event, and the
+    /// record carries it. The call returns that event when it is above
+    /// `after`, and nothing otherwise.
     pub fn events_since(&self, task_id: &TaskId, after: u64) -> Result<Vec<TaskEvent>> {
         if !self.task_exists(task_id)? {
             return Err(OrchestrationError::TaskNotFound(task_id.clone()));
@@ -436,15 +444,15 @@ impl OrchestrationStore {
         let dir = self.paths.orchestration_task_events_dir(task_id.as_str());
         let sequences = event_sequences(&dir)?;
         let record = self.load_task(task_id)?;
-        // The log of an archived task is cut at its head
-        // ([`Self::prune_archived_log`]); every other log starts at 1.
-        let first = if record.runner_state == super::model::RunnerState::Archived {
-            sequences.first().copied().unwrap_or(1)
-        } else {
-            1
-        };
+        if record.runner_state == super::model::RunnerState::Archived {
+            return Ok(if record.revision > after {
+                vec![record.last_event]
+            } else {
+                Vec::new()
+            });
+        }
         for (index, sequence) in sequences.iter().copied().enumerate() {
-            let expected = first + index as u64;
+            let expected = 1 + index as u64;
             if sequence != expected {
                 return Err(PersistenceError::SequenceGap {
                     path: dir,

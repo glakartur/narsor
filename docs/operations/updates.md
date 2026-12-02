@@ -61,8 +61,12 @@ states what an operator can do meanwhile.
 
 A server of the earlier release reads the event log of an archived task as
 corrupt, because the log no longer starts at sequence 1. The event reads of
-these tasks fail with a log error, until the server is updated again or the
-state directory is restored from the backup.
+these tasks fail. The event stream of each owner who has such a task
+(`/control/v1/events/stream` without a task filter, as the CLI, the TUI and
+the web UI use it) cannot open and delivers no events. The earlier server
+replays every task of the owner and stops at the first log error. This lasts
+until the server is updated again or the state directory is restored from the
+backup.
 
 The earlier server also answers a store failure with `401` again, writes
 the record for every heartbeat again, and has no admission limit. The task

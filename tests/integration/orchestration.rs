@@ -1499,6 +1499,61 @@ fn reading_the_event_log_while_a_writer_appends_never_sees_a_gap() {
     });
 }
 
+#[test]
+fn reading_the_event_log_while_the_task_is_archived_never_fails() {
+    let fx = Fixture::new();
+    let lease = fx.lease("k8s", "controller-a");
+    fx.running("task-1", &lease);
+    fx.command("task-1", OwnerCommand::Archive, "archive-0");
+    let done = std::sync::atomic::AtomicBool::new(false);
+
+    std::thread::scope(|scope| {
+        let reader = fx.reopen();
+        let done = &done;
+        let reading = scope.spawn(move || {
+            // At least one read after the writer finished, so the archived
+            // state is read too, not only the states before it.
+            let mut after_done = false;
+            while !after_done {
+                after_done = done.load(std::sync::atomic::Ordering::SeqCst);
+                reader
+                    .events_since(&task("task-1"), 0)
+                    .expect("a read during the archive never fails");
+            }
+        });
+        let writer = fx.reopen();
+        let lease = &lease;
+        scope.spawn(move || {
+            let record = writer.task(&task("task-1")).unwrap();
+            writer
+                .report(report(
+                    "task-1",
+                    lease,
+                    record.generation,
+                    Observation::ResourcesDeleted,
+                    None,
+                ))
+                .expect("archive");
+            for index in 0..50 {
+                writer
+                    .command(
+                        &task("task-1"),
+                        CommandRequest::new(OwnerCommand::Archive, format!("repeat-{index}")),
+                    )
+                    .expect("repeat archive");
+            }
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        reading.join().unwrap();
+    });
+
+    let archived = fx.control.task(&task("task-1")).unwrap();
+    assert_eq!(archived.runner_state, RunnerState::Archived);
+    let events = fx.control.events_since(&task("task-1"), 0).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].sequence, archived.revision);
+}
+
 // ---------------------------------------------------------------------------
 // Admission by backend capacity (U10)
 // ---------------------------------------------------------------------------
