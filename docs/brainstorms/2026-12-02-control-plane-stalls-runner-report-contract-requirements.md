@@ -18,12 +18,12 @@ execution: code
   follow one written runner report contract.
 - **Means:** Runner requests run on the blocking pool behind admission limits and a time limit (KTD1–KTD3). Owner and controller paths that can wait on a task lock also run on the blocking pool, without admission (KTD1). Store trouble answers runners with `503` and `Retry-After` (KTD4, KTD5). A heartbeat that changes nothing is absorbed without a write (KTD6). Runners back off with jitter and honor the retry delay (KTD9).
 - **Product authority:** The repository owner. The owner set the scope, the
-  heartbeat history rule and the new runner API answer on the pull request
-  (Q1–Q3 in Key Decisions).
+  heartbeat history rule, the new runner API answer and the snapshot size
+  rule on the pull request (Q1–Q4 in Key Decisions).
 - **Planning authority:** The agent took the KTDs and Assumptions below without the owner. Each one that carries an `A<n>` mark is a resolved `[A<n>]` thread on the pull request. Reopen a thread to change its decision.
 - **Execution profile:** One implementation pull request with nine units, built in the order U1 to U9. U1 writes the tests that reproduce today's stalls before any fix lands.
-- **Stop conditions:** Stop and ask the owner when a unit would change `/runner/v1` in a way that is not additive (R2), or when the owner answers Q4 with an option other than option 1. When a U1 test passes on today's code, do not stop: record in the pull request that this inferred cause was not reproduced, and still deliver the requirement.
-- **Open blockers:** None. Q4 is open on the pull request. It does not block: the plan follows its recommended option until the owner answers.
+- **Stop conditions:** Stop and ask the owner when a unit would change `/runner/v1` in a way that is not additive (R2). When a U1 test passes on today's code, do not stop: record in the pull request that this inferred cause was not reproduced, and still deliver the requirement.
+- **Open blockers:** None for U1–U6, U8 and U9. The owner answered Q4 (no snapshot size check in the runner, KTD10, A18). The review then found that an oversized snapshot freezes its task, not only its status reports, so a follow-up question is open on the `[Q4]` thread. U7 builds the steps that every answer needs, and adds one step if the owner picks option 1 or 3 of the follow-up.
 - **Who finishes:** `ce-work` implements the units on a new branch and opens the implementation pull request. The owner reviews and merges it.
 
 ---
@@ -131,6 +131,8 @@ control plane stalls, the scheduler, the controller and the TUI all stop.
 - R9. A snapshot larger than the stated limit is refused with a clear
   reason, and the runner logs that reason. In normal use a runner keeps its
   snapshots under the limit, also on a long task.
+  (Narrowed by Q4: the runner does no work to stay under the limit. A task
+  whose snapshot goes over it stops reporting, see KTD10.)
 
 **Runner pacing**
 
@@ -191,7 +193,7 @@ control plane stalls, the scheduler, the controller and the TUI all stop.
   These stall the runner, not the control plane. The owner deferred them
   (Q1).
 - The cost on the runner of building a snapshot from the whole event log
-  (`snapshot.rs:95`), unless R9 needs it.
+  (`snapshot.rs:95`). R9 does not need it (Q4).
 
 **Outside this work**
 
@@ -212,6 +214,7 @@ control plane stalls, the scheduler, the controller and the TUI all stop.
 - An in-memory high-water mark of snapshot sequences. A skipped heartbeat has the stored content, so a late snapshot can never be applied over newer content (KTD6). Build it only if a test shows a reordered snapshot that is applied.
 - A server-wide `tower` concurrency or load-shed layer. It cannot see tasks, so one stuck task would use up the whole limit (KTD2).
 - Metrics. The repository has no metrics stack (A4). The warning of R12 is the signal for operators.
+- A runner-side size check before a snapshot is sent: no timeline left out, no oldest links dropped. The owner chose no limiting in the runner and judged the case rare and unlikely (Q4, KTD10). A follow-up on the `[Q4]` thread asks the owner to confirm this against the full consequence.
 - Fewer writes of the session contact time (`touch_runner`, `credentials.rs:712-742`). R7 forbids only the task-record write, and a write at most every 30 s would mark a stopped runner stale up to 30 s earlier than today, against AE2. Build it only if a measurement shows the session write as a real cost (KTD7).
 
 ---
@@ -261,6 +264,17 @@ pull request.
 - Q3. **The runner API gets a `503` answer with a retry delay (R8, R11).**
   (session-settled: user-approved — chosen over a plain `500` with no retry
   hint: the change is additive, and older runners back off on it, AE4.)
+- Q4. **The runner does not limit the size of its snapshots (R9).** It sends
+  each snapshot as today, with no check before the send. A snapshot over the
+  limit gets the clear refusal of R9, and the runner logs the reason. This
+  narrows R9: a task whose snapshot goes over the limit freezes in the control
+  plane (KTD10), and for that task R3's "the next report carries the latest
+  state" no longer holds. The review found this consequence after the owner
+  answered, so a follow-up on the `[Q4]` thread asks the owner to confirm the
+  answer or pick another option. (session-settled: user-directed — chosen
+  over a snapshot sent without its timeline and over dropping the oldest
+  timeline links, options 1 and 2 of the `[Q4]` thread: the owner judged the
+  case rare and unlikely and asked for no limiting.)
 
 ---
 
@@ -286,14 +300,14 @@ pull request.
 **Answered in planning**
 
 - Which handlers move off the async workers, and how (R4): KTD1, KTD2.
-- The time limits (R5, A2): KTD3. The snapshot size limit (R9): KTD10.
+- The time limits (R5, A2): KTD3. The snapshot size limit (R9): KTD10, Q4.
 - The retry delay of the `503` answer and how it is sent (R8, R11): KTD4.
 - How the control plane keeps liveness without a record write (R7): KTD6, KTD7.
 - The jitter formula (R10): KTD9.
 
 **Open, not blocking**
 
-- Q4. What does a runner do when its snapshot would go over the size limit (R9)? The timeline grows by one link per event, so only a very long task can reach the limit of 2 MiB. The options are on the `[Q4]` thread of the pull request. Until the owner answers, the plan follows option 1: the runner sends that snapshot without its timeline and logs a warning (KTD10).
+- Q4 follow-up. Does the owner keep the answer "no limiting in the runner" now that the review found that an oversized snapshot freezes its task (KTD10)? The options are on the `[Q4]` thread of the pull request: 1. the runner sends a snapshot over the limit without its timeline (recommended); 2. keep the answer as it is; 3. raise the limit to 8 MiB. Until the owner answers, U7 follows option 2. Every option needs the same server and client steps.
 
 ---
 
@@ -301,7 +315,7 @@ pull request.
 
 ### Product Contract preservation
 
-The meaning and IDs of the Product Contract are unchanged. Planning made three additions. Outstanding Questions now points each deferred question to the KTD that answers it, and it adds Q4. Scope Boundaries now lists the follow-ups and the mechanisms not built that planning found. The plan is added to this file, and no second plan file is made under `docs/plans/` (A7).
+The IDs of the Product Contract are unchanged. Its meaning is unchanged except where the owner's answer to Q4 narrows R9 (and, for an oversized task, R3); R9 carries a note. Planning made four additions. Outstanding Questions now points each deferred question to the KTD that answers it. Key Decisions adds Q4, which the owner answered on the pull request. Scope Boundaries now lists the follow-ups and the mechanisms not built that planning found, and the follow-up on the cost of building a snapshot no longer depends on R9. The plan is added to this file, and no second plan file is made under `docs/plans/` (A7).
 
 ### Key Technical Decisions
 
@@ -314,7 +328,7 @@ The meaning and IDs of the Product Contract are unchanged. Planning made three a
 - KTD7. **The session contact write stays as it is: `touch_runner` writes `last_contact_at` on each contact (A14).** R7 forbids only the task-record write, the history event and the wake-up; the session file is not the task record. The write keeps liveness exact: freshness stays the 90 s window after the real last contact (`summary.rs:175-201`), so AE2 holds. After KTD6 a heartbeat costs one small session write instead of a record write, an event file, a wake-up of every long-poll, and a scan of all tasks by every controller. Not taken: a write at most every 30 s, because it marks a stopped runner stale up to 30 s early. A last-contact map in memory is also not taken: a restart loses it, and it adds state.
 - KTD8. **Owner views use the time of the last contact where they show or use the age of the runner's report (A15).** They use the newer of `last_contact_at` and `observed_at`. This covers the runner line of the CLI and the TUI (`src/cli/task_text.rs:836-845`, `src/tui/task_app/tabs/info.rs:334-347`), the CLI timeline and conversation lines (`src/cli/task_text.rs:930, 1084, 1113`), the TUI progress axis, which takes the report time as "now" (`src/tui/task_app/tabs/progress.rs:917, 1016`), and the runner row of the web UI (`crates/narsor-web/ui/js/ui/tabs/info.js:96`). `RunnerView` already carries `last_contact_at` (`summary.rs:39-42, 68`). Rationale: after KTD6, `observed_at` of an idle live task stops at its last change, so its age would grow without limit. Not taken: no change to the views.
 - KTD9. **Runner retries use equal jitter, and a `Retry-After` is a lower limit for the wait (A16).** The base is `b = min(retry_max, retry_min * 2^(n-1))`, as today (`crates/narsor-runner/src/runner/mod.rs:977-994`). The wait is `b/2 + random(0, b/2)`. With a `Retry-After` of `r`, the wait is the larger of `r` and the jittered value, plus `random(0, r/2)`. The added spread keeps runners that got the same answer at the same moment from coming back together. A later failure goes on with the next step of the normal series. This applies to `Link::failed` and to the material backoff (`crates/narsor-runner/src/runner/materials.rs:110-121`). `narsor-runner` gets `rand = "0.10"`, which the workspace already uses (`crates/narsor-controller-client/src/pop.rs:81`). Usage reports keep their rule of no retry (R3), so a `503` on a usage report only drops that report. Not taken: full jitter, because it has no lower limit. The larger of `r` and the jittered value alone is also not taken: for the first four failures the jittered value is below 5 s, so every runner would come back exactly 5 s later.
-- KTD10. **The snapshot body limit is 2 MiB, stated and enforced on the snapshot route (Q4 open).** A shared constant in `narsor-protocol` sets it, and a per-route `DefaultBodyLimit` applies it. A larger body gets axum's bare `413`, as the execution-state route does. The client maps a `413` on the snapshot route to the request error `snapshot_too_large`, and the runner logs the reason (R9, AE5). Before it sends, the runner checks the size. Until the owner answers Q4, an oversized snapshot is sent without its timeline, with a warning. The execution-state limit is the pattern (`crates/narsor-protocol/src/controller/relay.rs:263-266`, `crates/narsor-controller-client/src/client.rs:600-623`, `crates/narsor-runner/src/runner/reader.rs:395-425`). Rationale: today the snapshot route has no limit of its own, so the axum default of 2 MiB applies. The same value refuses no snapshot that works today, and an older runner sees no new refusal; only the answer and its reason are new. Not taken: 4 MiB like the execution state, because it raises the limit with no need found.
+- KTD10. **The snapshot body limit is 2 MiB, stated and enforced on the snapshot route. The runner adds no size check (Q4, A18).** A shared constant in `narsor-protocol` sets it, and a per-route `DefaultBodyLimit` applies it. A larger body gets axum's bare `413`, as the execution-state route does. The status `413` is the reason that R9 and AE5 ask for. The client maps a `413` on the snapshot route to the request error `snapshot_too_large`, and the runner logs the reason on every path that sends a snapshot (R9, AE5). The execution-state limit is the pattern for the server and the client (`crates/narsor-protocol/src/controller/relay.rs:263-266`, `crates/narsor-controller-client/src/client.rs:600-623`). The runner sends each snapshot as today and handles the refusal as a failed request with backoff (`crates/narsor-runner/src/runner/mod.rs:1900-1919`). Consequence: a task whose snapshot is over the limit freezes in the control plane, because its timeline only grows and the control plane reads the task's state only from the last applied snapshot. Its end is never seen (`at_workflow_terminal_state`, `crates/narsor-engine/src/controller_protocol/service/tasks/view.rs:164-177`), so it keeps its scheduler slot (`slot_release_class`, `crates/narsor-engine/src/orchestration/model.rs:530-537`); with the default of 1 concurrent task, every other task waits. An owner cannot answer a new input request, because it is not in the stored snapshot. A pause never completes: `finish_at_safe_point` (`mod.rs:2168-2199`) resends the refused snapshot without end and does not poll. The runner stays live, because each refused send still passes the credential gate. It sends the oversized body again each time its backoff ends, and logs the reason each time. The operator recovers by stopping or archiving the task. The `[Q4]` question showed the owner only "status updates of that task then stop", so the follow-up on that thread gives this consequence and the options. Rationale: today the snapshot route has no limit of its own, so the axum default of 2 MiB applies. The same value refuses no snapshot that works today, and an older runner sees no new refusal; only the answer and its reason are new. Not taken: 4 MiB like the execution state, because it raises the limit with no need found. Reading of the owner's answer (A18): "no limiting" means no limiting in the runner, and the server keeps today's limit. Not taken: reading it as "no body limit on the snapshot route". That reading would let one caller fill the memory of the control plane with a single request, and it would drop the refusal that R9 asks for.
 
 ### High-Level Technical Design
 
@@ -370,7 +384,7 @@ flowchart TB
 These are agent bets that nobody has confirmed. Tests in the named units confirm or refute them.
 
 - The load test uses 20 runners (A8). Success Criteria 1 asks for a count derived from the default backend limits: the default is 1 concurrent task (`DEFAULT_MAX_CONCURRENT_TASKS`, `crates/narsor-engine/src/controller_protocol/service.rs:204`), and one runner cannot show runner traffic competing with owner requests. The plan therefore records 20, the count of AE1, as the derived number. U1.
-- No normal task reaches a snapshot of 2 MiB. One timeline link is about 50 bytes of JSON, so the limit is reached at about 40 000 events. U7 measures the snapshot of a long test task.
+- No normal task reaches a snapshot of 2 MiB. A snapshot grows by about 160 bytes per event: a link of about 60 bytes per event, plus a position of about 700 bytes and an attempt summary per state visit, at about one visit per 7 events. The review measured this on one local execution (73 events, 10 positions, a timeline of 11.7 KB). The limit is then reached at about 13 000 events. The earlier figure of 40 000 counted only links. U7 measures the snapshot of a long test task.
 - The conversation summaries in a snapshot do not change while a runner is idle (`snapshot.rs:123-126`). This was not traced. If they change, such heartbeats are still written. The AE2 test in U5 shows it.
 - `lock_task` never takes the lock of another task, also when it first runs a backend migration (`crates/narsor-engine/src/orchestration/store.rs:507-514`). The R6 test in U1 shows it.
 - A retried input or command acknowledgement after a late commit changes nothing. Materials state this (`materials.rs:159-175`). U3 tests it for inputs and commands.
@@ -491,17 +505,16 @@ U1 comes first, so that the stalls are visible before they are fixed. U2 adds th
 
 ### U7. Snapshot size limit
 
-- **Goal:** The control plane refuses a snapshot over 2 MiB with a clear reason, and the runner keeps its snapshots under the limit (R9).
+- **Goal:** The control plane refuses a snapshot over 2 MiB with a clear reason, and the runner logs that reason (R9). The runner adds no size check (Q4).
 - **Requirements:** R9; AE5; KTD10; Q4.
 - **Dependencies:** U2.
 - **Files:** a new constant next to `MAX_EXECUTION_STATE_BODY` in `crates/narsor-protocol/src/controller/relay.rs` (or next to the snapshot request type in `crates/narsor-protocol/src/controller/`), `crates/narsor-server/src/controller_protocol/http.rs`, `crates/narsor-controller-client/src/client.rs`, `crates/narsor-runner/src/runner/mod.rs`; tests in `http.rs` (body-limit tests at `http.rs:1309-1370`), `crates/narsor-controller-client/src/client.rs` and `crates/narsor-runner/src/runner/session_tests.rs`.
-- **Approach:** Follow the execution-state limit step by step (KTD10). The runner checks the serialized size in `report()` (`mod.rs:1900-1919`) before it sends.
+- **Approach:** Follow the execution-state limit on the server and in the client (KTD10). In the runner, `send_snapshot` (`mod.rs:851-859`), which every snapshot send uses (`report()`, `finish_at_safe_point` and `send_until`), logs a warning with the reason when the error is `snapshot_too_large`. The caller then fails the request as it does today. Add no check before the send. If the owner answers the Q4 follow-up with option 1, `send_snapshot` sends a snapshot over the limit without its timeline instead. If the owner picks option 3, only the constant changes.
 - **Test scenarios:**
   - Covers AE5. A snapshot body of 2 MiB plus one byte gets `413`. The task record keeps the last good snapshot.
-  - The client maps that `413` to the request error `snapshot_too_large`. The runner logs the reason and does not ask for a renewal.
-  - A snapshot that would go over the limit is sent without its timeline, with one warning. A snapshot under the limit is sent unchanged.
-  - The snapshot of a test task with 5 000 events is far below the limit. Record its size in the pull request.
-- **Verification:** The snapshot route has its own body limit, and the runner never sends a body over it.
+  - The client maps that `413` to the request error `snapshot_too_large`. The runner logs the reason, backs off, and does not ask for a renewal. This holds for a send from `report()` and from `finish_at_safe_point`.
+  - The snapshot of a test task with 5 000 events, which visits states at a realistic rate (about one position per 7 events), is below the limit. Record its size and its bytes per event in the pull request.
+- **Verification:** The snapshot route has its own body limit, and a refused snapshot leaves a log line that names the reason.
 
 ### U8. Runner jitter and the retry delay
 
@@ -528,7 +541,7 @@ U1 comes first, so that the stalls are visible before they are fixed. U2 adds th
 - **Files:** `docs/dev/runner-report-contract.md` (new), `docs/dev/components.md`, `docs/operations/updates.md`.
 - **Approach:**
   1. The contract has one table row for each runner request: snapshot, usage, long-poll, renew, input and command acknowledgements, relay uploads, materials. Each row gives the pacing, the largest size, the possible answers, and what each answer means for the runner.
-  2. Sections state the time limits (KTD3), the admission limits (KTD2), `Retry-After` (KTD4), the no-change heartbeat (R7), the rules that stay (R3), what each side does when the other is slow or away, and the additive-only rule (A1).
+  2. Sections state the time limits (KTD3), the admission limits (KTD2), `Retry-After` (KTD4), the no-change heartbeat (R7), the snapshot size limit and what happens to a task whose snapshot goes over it (KTD10), the rules that stay (R3), what each side does when the other is slow or away, and the additive-only rule (A1).
   3. Link the contract from the `/runner/v1` row of `docs/dev/components.md:153`.
   4. Add a section "Update to the runner report contract" to `docs/operations/updates.md`, in the shape of the usage-limit section: what changes, the update order (server first, then runners), and rollback.
 - **Test expectation:** The docs link test `docs_links::relative_links_and_anchors_resolve` (`tests/integration/docs_links.rs`) covers the new links.
