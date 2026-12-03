@@ -15,7 +15,9 @@
 //!     conversations/{attempt_id}.jsonl        -- open attempt, see conversation
 //!     conversations/{attempt_id}.jsonl.zst    -- closed attempt, compressed
 //!     step-profile.json           -- the latest result of a `profile` step, see step_profile
-//!     conductor/                  -- the conductor's store, see narsor_engine::conductor
+//!     conductor/                  -- the conductor's chat and threads, see narsor_engine::conductor
+//! {internal}/conductor/{execution_id}/   -- the conductor's state, title and annotations
+//! {internal}/checkpoints/{execution_id}/ -- workspace checkpoints
 //! ```
 //!
 //! Every write goes through [`atomic`]: a temporary file in the *same*

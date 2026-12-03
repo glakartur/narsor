@@ -7,7 +7,7 @@ use crate::atomic::{
 };
 use crate::conversation::ConversationStore;
 use crate::event_log::EventLog;
-use crate::paths::{StatePaths, DEFAULT_ROOT};
+use crate::paths::{StatePaths, CHECKPOINT_PREFIX, DEFAULT_ROOT};
 use crate::step_profile::{
     StepProfileEntry, StepProfileResult, MAX_STEP_PROFILE_BYTES, STEP_PROFILE_VERSION,
 };
@@ -15,7 +15,7 @@ use narsor_model::domain::{Context, ExecutionId, TaskId, TaskLaunchSpec, Workflo
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// File holding the input request an execution is currently waiting on.
 ///
@@ -29,6 +29,38 @@ pub const PENDING_INPUT_FILE: &str = "pending_input.json";
 /// Nothing writes it any more; an execution from an older build may still
 /// have one, so a cancel or a manual transition removes it.
 pub const PENDING_EVENT_FILE: &str = "pending_event.json";
+
+/// The conductor's state file name (see `narsor_exec::conductor`).
+const CONDUCTOR_STATE_NAME: &str = "state.json";
+
+/// The conductor's generated-title file name.
+const CONDUCTOR_TITLE_NAME: &str = "title.json";
+
+/// Moves `from` to `to` when `from` exists and `to` does not; drops `from`
+/// when both exist. Returns 1 for a move or a drop, else 0.
+fn move_entry(from: &Path, to: &Path) -> Result<usize> {
+    if fs::symlink_metadata(from).is_err() {
+        return Ok(0);
+    }
+    if fs::symlink_metadata(to).is_ok() {
+        remove_path(from)?;
+        return Ok(1);
+    }
+    if let Some(parent) = to.parent() {
+        ensure_dir(parent)?;
+    }
+    fs::rename(from, to).map_err(|source| PersistenceError::io(from, source))?;
+    Ok(1)
+}
+
+fn remove_path(path: &Path) -> Result<()> {
+    let result = if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    };
+    result.map_err(|source| PersistenceError::io(path, source))
+}
 
 /// Filesystem store for workflow executions.
 ///
@@ -54,6 +86,14 @@ impl ExecutionStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             paths: StatePaths::new(root),
+        }
+    }
+
+    /// Creates a store rooted at `root` whose internal files (conductor
+    /// bookkeeping, checkpoints) live under `internal_root`.
+    pub fn with_internal_root(root: impl Into<PathBuf>, internal_root: impl Into<PathBuf>) -> Self {
+        Self {
+            paths: StatePaths::with_internal_root(root, internal_root),
         }
     }
 
@@ -376,10 +416,51 @@ impl ExecutionStore {
                 &self.paths.conductor_dir(&execution_id),
             )?);
             removed.extend(cleanup_orphaned_temp_files(
+                &self.paths.conductor_internal_dir(&execution_id),
+            )?);
+            removed.extend(cleanup_orphaned_temp_files(
                 &self.paths.conductor_annotations_dir(&execution_id),
             )?);
         }
         Ok(removed)
+    }
+
+    /// Moves the internal files of a storage with the old layout out of the
+    /// execution directories: the conductor's `state.json`, `title.json`
+    /// and `annotations/`, and every `checkpoint.*` entry. Returns how many
+    /// entries moved.
+    ///
+    /// Idempotent and safe to repeat after a stop halfway: each entry moves
+    /// on its own, and only while the old path exists. Where the new path
+    /// exists too, it is the newer one: the old entry is dropped, so that
+    /// nothing internal stays in the readable part. Call this at start-up,
+    /// before anything reads or writes the conductor's files or checkpoints.
+    pub fn migrate_internal_layout(&self) -> Result<usize> {
+        let mut moved = 0;
+        for execution_id in self.list_execution_ids()? {
+            let old_conductor = self.paths.conductor_dir(&execution_id);
+            let new_conductor = self.paths.conductor_internal_dir(&execution_id);
+            for name in [CONDUCTOR_STATE_NAME, CONDUCTOR_TITLE_NAME] {
+                moved += move_entry(&old_conductor.join(name), &new_conductor.join(name))?;
+            }
+            moved += move_entry(
+                &self.paths.legacy_conductor_annotations_dir(&execution_id),
+                &self.paths.conductor_annotations_dir(&execution_id),
+            )?;
+
+            let execution_dir = self.paths.execution_dir(&execution_id);
+            let checkpoints = self.paths.checkpoints_dir(&execution_id);
+            for entry in fs::read_dir(&execution_dir)
+                .map_err(|source| PersistenceError::io(&execution_dir, source))?
+            {
+                let entry = entry.map_err(|source| PersistenceError::io(&execution_dir, source))?;
+                let name = entry.file_name();
+                if name.to_string_lossy().starts_with(CHECKPOINT_PREFIX) {
+                    moved += move_entry(&entry.path(), &checkpoints.join(&name))?;
+                }
+            }
+        }
+        Ok(moved)
     }
 
     /// The directory holding one execution.

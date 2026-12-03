@@ -155,8 +155,33 @@ pub const CONVERSATION_ZST_SUFFIX: &str = ".jsonl.zst";
 /// Directory of the conductor's own store inside an execution (D55, KTD2).
 pub const CONDUCTOR_DIR: &str = "conductor";
 
-/// Directory of gate annotations inside [`CONDUCTOR_DIR`] (R30).
+/// Directory of gate annotations inside the conductor's internal directory
+/// (R30).
 pub const CONDUCTOR_ANNOTATIONS_DIR: &str = "annotations";
+
+/// Directory, inside the internal root, of the conductor's bookkeeping:
+/// `{internal}/conductor/{execution_id}/` holds `state.json`, `title.json`
+/// and `annotations/`. The chat and the thread list stay in the readable
+/// `{execution}/conductor/` ([`CONDUCTOR_DIR`]).
+pub const INTERNAL_CONDUCTOR_DIR: &str = "conductor";
+
+/// Directory, inside the internal root, of the checkpoints:
+/// `{internal}/checkpoints/{execution_id}/checkpoint.*`.
+pub const INTERNAL_CHECKPOINTS_DIR: &str = "checkpoints";
+
+/// Prefix of a checkpoint file or directory name.
+pub const CHECKPOINT_PREFIX: &str = "checkpoint.";
+
+/// The default name of the internal root, below the state root, for a store
+/// that is not part of a task storage (tests, local tools). A task storage
+/// names its own internal root ([`StatePaths::with_internal_root`]).
+pub const DEFAULT_INTERNAL_DIR: &str = "internal";
+
+/// Directory of delivered materials, beside the state root on a task storage.
+pub const STORAGE_MATERIALS_DIR: &str = "materials";
+
+/// Directory of documents left for the owner, beside the state root.
+pub const STORAGE_OUTBOX_DIR: &str = "outbox";
 
 /// Durable control-plane records (KTD1), directly under the state root.
 ///
@@ -339,12 +364,46 @@ const SEQUENCE_WIDTH: usize = 8;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatePaths {
     root: PathBuf,
+    internal_root: PathBuf,
 }
 
 impl StatePaths {
-    /// Creates a layout rooted at `root`.
+    /// Creates a layout rooted at `root`, with the internal root at
+    /// `{root}/internal`.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        let root = root.into();
+        let internal_root = root.join(DEFAULT_INTERNAL_DIR);
+        Self {
+            root,
+            internal_root,
+        }
+    }
+
+    /// Creates a layout rooted at `root` whose internal files (conductor
+    /// bookkeeping, checkpoints) live under `internal_root`, outside what
+    /// the conductor may read.
+    pub fn with_internal_root(root: impl Into<PathBuf>, internal_root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            internal_root: internal_root.into(),
+        }
+    }
+
+    /// The root of the files only narsor reads and writes.
+    pub fn internal_root(&self) -> &Path {
+        &self.internal_root
+    }
+
+    /// The directories the conductor may read for one execution: the
+    /// execution directory, and the `materials/` and `outbox/` directories
+    /// of the task storage `storage_root`. Nothing else of the state root
+    /// is readable.
+    pub fn readable_paths(&self, storage_root: &Path, execution_id: &str) -> Vec<PathBuf> {
+        vec![
+            self.execution_dir(execution_id),
+            storage_root.join(STORAGE_MATERIALS_DIR),
+            storage_root.join(STORAGE_OUTBOX_DIR),
+        ]
     }
 
     /// The state root itself.
@@ -394,18 +453,25 @@ impl StatePaths {
         self.launch_specs_dir().join(format!("{task_id}.json"))
     }
 
-    /// `{state}/executions/{id}/checkpoint.{name}.bundle`: the checkpoint of
-    /// the workflow repository `name`.
-    pub fn checkpoint_file(&self, execution_id: &str, repository: &str) -> PathBuf {
-        self.execution_dir(execution_id)
-            .join(format!("checkpoint.{repository}.bundle"))
+    /// `{internal}/checkpoints/{id}`: the checkpoints of one execution.
+    pub fn checkpoints_dir(&self, execution_id: &str) -> PathBuf {
+        self.internal_root
+            .join(INTERNAL_CHECKPOINTS_DIR)
+            .join(execution_id)
     }
 
-    /// `{state}/executions/{id}/checkpoint.{name}.git`: scratch of
+    /// `{internal}/checkpoints/{id}/checkpoint.{name}.bundle`: the checkpoint
+    /// of the workflow repository `name`.
+    pub fn checkpoint_file(&self, execution_id: &str, repository: &str) -> PathBuf {
+        self.checkpoints_dir(execution_id)
+            .join(format!("{CHECKPOINT_PREFIX}{repository}.bundle"))
+    }
+
+    /// `{internal}/checkpoints/{id}/checkpoint.{name}.git`: scratch of
     /// [`Self::checkpoint_file`].
     pub fn checkpoint_scratch(&self, execution_id: &str, repository: &str) -> PathBuf {
-        self.execution_dir(execution_id)
-            .join(format!("checkpoint.{repository}.git"))
+        self.checkpoints_dir(execution_id)
+            .join(format!("{CHECKPOINT_PREFIX}{repository}.git"))
     }
 
     /// `{state}/executions/{id}/definition.yaml`.
@@ -436,14 +502,31 @@ impl StatePaths {
 
     /// `{root}/executions/{execution_id}/conductor`
     ///
-    /// The conductor's state, chat and annotations (KTD2): beside the
-    /// execution's own files, written by nobody but the conductor.
+    /// The conductor's chat and thread list: readable by the conductor
+    /// (R6). Its own bookkeeping is in [`Self::conductor_internal_dir`].
     pub fn conductor_dir(&self, execution_id: &str) -> PathBuf {
         self.execution_dir(execution_id).join(CONDUCTOR_DIR)
     }
 
-    /// `{root}/executions/{execution_id}/conductor/annotations`
+    /// `{internal}/conductor/{execution_id}`
+    ///
+    /// The conductor's `state.json`, `title.json` and annotations (KTD2):
+    /// written by nobody but the conductor, and not readable by it.
+    pub fn conductor_internal_dir(&self, execution_id: &str) -> PathBuf {
+        self.internal_root
+            .join(INTERNAL_CONDUCTOR_DIR)
+            .join(execution_id)
+    }
+
+    /// `{internal}/conductor/{execution_id}/annotations`
     pub fn conductor_annotations_dir(&self, execution_id: &str) -> PathBuf {
+        self.conductor_internal_dir(execution_id)
+            .join(CONDUCTOR_ANNOTATIONS_DIR)
+    }
+
+    /// The annotations directory of a storage from before the split:
+    /// `{root}/executions/{execution_id}/conductor/annotations`.
+    pub fn legacy_conductor_annotations_dir(&self, execution_id: &str) -> PathBuf {
         self.conductor_dir(execution_id)
             .join(CONDUCTOR_ANNOTATIONS_DIR)
     }

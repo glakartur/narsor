@@ -1,13 +1,23 @@
 //! The conductor's own durable record of one execution (KTD2).
 //!
 //! ```text
-//! {state}/executions/{execution_id}/conductor/
-//!     state.json                    -- ConductorState, versioned, atomic
+//! {state}/executions/{execution_id}/conductor/        -- readable by the conductor
 //!     chat.jsonl                    -- one ChatEntry per line, append-only
+//!     threads.json                  -- the chat threads, versioned, atomic
+//! {internal}/conductor/{execution_id}/                -- internal, never readable by it
+//!     state.json                    -- ConductorState, versioned, atomic
 //!     annotations/{key}.json        -- Annotation of one human gate (R30)
 //!     title.json                    -- the title the conductor gave the task
-//!     threads.json                  -- the chat threads, versioned, atomic
 //! ```
+//!
+//! # Old layout
+//!
+//! A storage from before the split keeps `state.json`, `title.json` and
+//! `annotations/` in the readable directory. The runner moves them at
+//! start-up ([`crate::persistence::ExecutionStore::migrate_internal_layout`]).
+//! Every read here falls back to the old path while the new one is missing,
+//! so a reader that cannot move anything (a read-only mount) still sees
+//! them. Writes always go to the new path.
 //!
 //! # Why beside the execution, not inside its `state.json`
 //!
@@ -482,7 +492,9 @@ struct GeneratedTitle {
 pub struct ConductorStore {
     execution_id: ExecutionId,
     dir: PathBuf,
+    internal_dir: PathBuf,
     annotations_dir: PathBuf,
+    legacy_annotations_dir: PathBuf,
 }
 
 impl ConductorStore {
@@ -491,7 +503,9 @@ impl ConductorStore {
         Self {
             execution_id: execution_id.to_string(),
             dir: paths.conductor_dir(execution_id),
+            internal_dir: paths.conductor_internal_dir(execution_id),
             annotations_dir: paths.conductor_annotations_dir(execution_id),
+            legacy_annotations_dir: paths.legacy_conductor_annotations_dir(execution_id),
         }
     }
 
@@ -500,17 +514,22 @@ impl ConductorStore {
         &self.execution_id
     }
 
-    /// `{execution}/conductor`
+    /// `{execution}/conductor`: the readable chat directory.
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
     /// Whether anything was ever written for this execution.
     pub fn exists(&self) -> bool {
-        self.dir.is_dir()
+        self.dir.is_dir() || self.internal_dir.is_dir()
     }
 
     fn state_file(&self) -> PathBuf {
+        self.internal_dir.join(CONDUCTOR_STATE_FILE)
+    }
+
+    /// Where an old-layout storage keeps `state.json`.
+    fn legacy_state_file(&self) -> PathBuf {
         self.dir.join(CONDUCTOR_STATE_FILE)
     }
 
@@ -523,11 +542,19 @@ impl ConductorStore {
     }
 
     fn title_file(&self) -> PathBuf {
+        self.internal_dir.join(TITLE_FILE)
+    }
+
+    fn legacy_title_file(&self) -> PathBuf {
         self.dir.join(TITLE_FILE)
     }
 
     fn annotation_file(&self, key: &str) -> PathBuf {
         self.annotations_dir.join(format!("{key}.json"))
+    }
+
+    fn legacy_annotation_file(&self, key: &str) -> PathBuf {
+        self.legacy_annotations_dir.join(format!("{key}.json"))
     }
 
     /// The conductor's state; the default when nothing was written yet.
@@ -536,7 +563,7 @@ impl ConductorStore {
     /// binary may have written something this one would misread.
     pub fn load_state(&self) -> Result<ConductorState> {
         let path = self.state_file();
-        let state: ConductorState = match read_json(&path) {
+        let state: ConductorState = match read_json_or_legacy(&path, &self.legacy_state_file()) {
             Ok(state) => state,
             Err(PersistenceError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
                 return Ok(ConductorState::default());
@@ -822,7 +849,7 @@ impl ConductorStore {
 
     /// The title the conductor generated, if it did.
     pub fn load_generated_title(&self) -> Result<Option<String>> {
-        match read_json::<GeneratedTitle>(&self.title_file()) {
+        match read_json_or_legacy::<GeneratedTitle>(&self.title_file(), &self.legacy_title_file()) {
             Ok(saved) => Ok(Some(saved.title).filter(|title| !title.is_empty())),
             Err(PersistenceError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
                 Ok(None)
@@ -833,13 +860,27 @@ impl ConductorStore {
 
     /// The annotation of the gate `key`, if there is one.
     pub fn load_annotation(&self, key: &str) -> Result<Option<Annotation>> {
-        match read_json(&self.annotation_file(key)) {
+        match read_json_or_legacy(
+            &self.annotation_file(key),
+            &self.legacy_annotation_file(key),
+        ) {
             Ok(annotation) => Ok(Some(annotation)),
             Err(PersistenceError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
                 Ok(None)
             }
             Err(error) => Err(error),
         }
+    }
+}
+
+/// Reads `path`, or `legacy` (the place of an old-layout storage) when
+/// `path` does not exist.
+fn read_json_or_legacy<T: serde::de::DeserializeOwned>(path: &Path, legacy: &Path) -> Result<T> {
+    match read_json(path) {
+        Err(PersistenceError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
+            read_json(legacy)
+        }
+        other => other,
     }
 }
 
