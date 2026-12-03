@@ -37,6 +37,8 @@ impl ProtocolService {
         let index = store.archive_index()?;
         // Positions count every owner's tasks: the queue is the backend's.
         let positions = crate::orchestration::scheduler::queue_positions(&all);
+        // So does the order of backends: every owner's oldest task counts.
+        let order = crate::orchestration::store::BackendOrder::of(&all, &index);
         let listed: std::collections::HashSet<TaskId> =
             all.iter().map(|record| record.task_id.clone()).collect();
         for record in all {
@@ -64,7 +66,7 @@ impl ProtocolService {
             }
         }
         // Backends keep the order of their oldest task, archived or not.
-        crate::orchestration::store::sort_for_listing(&mut kept, &index);
+        crate::orchestration::store::sort_for_listing(&mut kept, &order);
         if archived == Some(true) {
             kept.sort_by(|a, b| {
                 archived_at(b)

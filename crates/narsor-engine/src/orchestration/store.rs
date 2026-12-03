@@ -510,7 +510,8 @@ impl OrchestrationStore {
         for task_id in self.task_ids_on_disk()? {
             tasks.extend(self.scanned(&task_id, self.load_task(&task_id))?);
         }
-        sort_for_listing(&mut tasks, &[]);
+        let order = BackendOrder::of(&tasks, &[]);
+        sort_for_listing(&mut tasks, &order);
         Ok(tasks)
     }
 
@@ -1105,27 +1106,46 @@ impl OrchestrationStore {
     }
 }
 
-/// Sorts `tasks` for a listing: backends in the order their oldest task was
-/// created, the archived tasks of `index` counted too — stable, so a new
+/// The order of the backends in a listing: each backend by its oldest
+/// task, of every owner and in every state, archived ones counted through
+/// their line in the index. Build it from every record, before a filter.
+pub struct BackendOrder(std::collections::HashMap<String, u64>);
+
+impl BackendOrder {
+    /// The order of the backends of `tasks` and of `index`.
+    pub fn of(tasks: &[TaskRecord], index: &[ArchiveRow]) -> Self {
+        let mut oldest: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+        let created = index
+            .iter()
+            .map(|row| (&row.backend_id, row.queue_sequence))
+            .chain(
+                tasks
+                    .iter()
+                    .map(|task| (&task.assignment.backend_id, task.queue_sequence)),
+            );
+        for (backend, queue_sequence) in created {
+            let seen = oldest.entry(backend.to_string()).or_insert(queue_sequence);
+            *seen = (*seen).min(queue_sequence);
+        }
+        Self(oldest)
+    }
+
+    fn rank(&self, task: &TaskRecord) -> u64 {
+        self.0
+            .get(task.assignment.backend_id.as_str())
+            .copied()
+            .unwrap_or(task.queue_sequence)
+    }
+}
+
+/// Sorts `tasks` for a listing: backends in `order` — stable, so a new
 /// task never reorders another backend's rows — and each backend's tasks
 /// in queue order.
-pub fn sort_for_listing(tasks: &mut [TaskRecord], index: &[ArchiveRow]) {
-    let mut group: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
-    let created = index
-        .iter()
-        .map(|row| (&row.backend_id, row.queue_sequence))
-        .chain(
-            tasks
-                .iter()
-                .map(|task| (&task.assignment.backend_id, task.queue_sequence)),
-        );
-    for (backend, queue_sequence) in created {
-        let seen = group.entry(backend.to_string()).or_insert(queue_sequence);
-        *seen = (*seen).min(queue_sequence);
-    }
+pub fn sort_for_listing(tasks: &mut [TaskRecord], order: &BackendOrder) {
     tasks.sort_by(|left, right| {
-        group[left.assignment.backend_id.as_str()]
-            .cmp(&group[right.assignment.backend_id.as_str()])
+        order
+            .rank(left)
+            .cmp(&order.rank(right))
             .then_with(|| queue_order(left, right))
     });
 }

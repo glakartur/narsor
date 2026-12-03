@@ -55,13 +55,28 @@ impl Store {
 
     /// Creates the queued task `id` on `backend`.
     fn queued_on(&self, id: &str, backend: &str) {
+        self.queued_for(id, backend, OWNER);
+    }
+
+    /// Creates the queued task `id` of `owner` on `backend`.
+    fn queued_for(&self, id: &str, backend: &str, owner: &str) {
         self.control
             .create_task(NewTask::new(
                 task(id),
-                OwnerRef::new(OWNER),
+                OwnerRef::new(owner),
                 BackendId::parse(backend).unwrap(),
                 launch_spec(),
             ))
+            .unwrap();
+    }
+
+    /// The owner's archive of `id`.
+    fn archive(&self, id: &str) {
+        self.control
+            .command(
+                &task(id),
+                CommandRequest::new(OwnerCommand::Archive, "archive-1"),
+            )
             .unwrap();
     }
 
@@ -461,33 +476,39 @@ fn an_archived_task_keeps_its_queue_number_its_key_and_its_place_in_the_stream()
 }
 
 #[test]
-fn the_owner_list_keeps_the_order_of_backends_whose_oldest_task_is_archived() {
-    let store = Store::new();
-    store.queued_on("old-docker", "docker");
-    store.queued_on("old-k8s", "k8s");
-    store.queued_on("new-k8s", "k8s");
-    store.queued_on("new-docker", "docker");
-    for id in ["old-docker", "old-k8s"] {
-        store
-            .control
-            .command(
-                &task(id),
-                CommandRequest::new(OwnerCommand::Archive, "archive-1"),
-            )
-            .unwrap();
+fn the_owner_list_orders_backends_by_their_oldest_task_even_when_it_is_not_listed() {
+    // The oldest task of `k8s` is not in the owner's list of active tasks.
+    type Oldest = fn(&Store);
+    let cases: [(&str, Oldest); 3] = [
+        ("archived", |store| {
+            store.queued_on("old-k8s", "k8s");
+            store.archive("old-k8s");
+        }),
+        ("of another owner", |store| {
+            store.queued_for("old-k8s", "k8s", "oidc:https://issuer|other");
+        }),
+        ("still archiving", |store| {
+            store.running("old-k8s");
+            store.archive("old-k8s");
+        }),
+    ];
+    for (case, oldest) in cases {
+        let store = Store::new();
+        oldest(&store);
+        store.queued_on("docker-1", "docker");
+        store.queued_on("new-k8s", "k8s");
+
+        let listed: Vec<_> = store
+            .service()
+            .list_tasks_where(&OwnerRef::new(OWNER), Some(false))
+            .unwrap()
+            .tasks
+            .into_iter()
+            .map(|summary| summary.task_id.to_string())
+            .collect();
+
+        assert_eq!(listed, ["new-k8s", "docker-1"], "oldest task {case}");
     }
-
-    let listed: Vec<_> = store
-        .service()
-        .list_tasks_where(&OwnerRef::new(OWNER), Some(false))
-        .unwrap()
-        .tasks
-        .into_iter()
-        .map(|summary| summary.task_id.to_string())
-        .collect();
-
-    assert!(!store.active_folder_exists("old-docker"));
-    assert_eq!(listed, ["new-docker", "new-k8s"]);
 }
 
 #[test]

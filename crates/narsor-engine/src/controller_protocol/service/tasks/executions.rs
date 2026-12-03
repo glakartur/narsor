@@ -75,16 +75,15 @@ impl ProtocolService {
     /// control plane's order.
     fn owned_records(&self, owner: &OwnerRef) -> ProtocolResult<Vec<TaskRecord>> {
         let store = self.control.store();
-        let mut records: Vec<_> = self
-            .control
-            .list_tasks()?
+        let all = self.control.list_tasks()?;
+        let index = store.archive_index()?;
+        // Backends keep the order of their oldest task, whoever owns it.
+        let order = crate::orchestration::store::BackendOrder::of(&all, &index);
+        let listed: std::collections::HashSet<_> =
+            all.iter().map(|record| record.task_id.clone()).collect();
+        let mut records: Vec<_> = all
             .into_iter()
             .filter(|record| record.owner == *owner)
-            .collect();
-        let index = store.archive_index()?;
-        let listed: std::collections::HashSet<_> = records
-            .iter()
-            .map(|record| record.task_id.clone())
             .collect();
         records.extend(
             store.archived_tasks(
@@ -93,7 +92,7 @@ impl ProtocolService {
                     .filter(|row| row.owner == *owner && !listed.contains(&row.task_id)),
             )?,
         );
-        crate::orchestration::store::sort_for_listing(&mut records, &index);
+        crate::orchestration::store::sort_for_listing(&mut records, &order);
         Ok(records)
     }
 }
