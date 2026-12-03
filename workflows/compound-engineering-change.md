@@ -76,11 +76,12 @@ flowchart TD
 `brainstorm` and `plan` are pinned to `large`/`high`: a mistake in the
 requirements or the plan goes through every later step, and the `profile`
 step runs only after the plan. `profile` (`medium`/`low`) sets the later
-steps, which start on `medium`/`medium`. It raises `work` only when the plan
+steps, which start on `medium`/`medium` unless they set their own values. It raises `work` only when the plan
 leaves real design choices to it or the change is risky, because an entry
-applies to every run of `work`, also each small fix. It gives `code_review`
+applies to every run of `work`, also each small fix. `work` starts on the
+`low` effort, and its own ceiling keeps its effort at `medium` at most. `profile` gives `code_review`
 the `large` model for a change that is not trivial. `globals.ceiling`
-(`large`/`high`) limits both.
+(`large`/`high`) limits the rest.
 
 ## How much the person is asked
 
