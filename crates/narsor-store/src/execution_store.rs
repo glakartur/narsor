@@ -36,14 +36,38 @@ const CONDUCTOR_STATE_NAME: &str = "state.json";
 /// The conductor's generated-title file name.
 const CONDUCTOR_TITLE_NAME: &str = "title.json";
 
+/// What an old-layout entry must be to be moved.
+#[derive(Clone, Copy, PartialEq)]
+enum EntryKind {
+    File,
+    Dir,
+    /// A file or a directory (checkpoints are bundles or git directories).
+    Any,
+}
+
 /// Moves `from` to `to` when `from` exists and `to` does not; drops `from`
 /// when both exist. Returns 1 for a move or a drop, else 0.
-fn move_entry(from: &Path, to: &Path) -> Result<usize> {
-    if fs::symlink_metadata(from).is_err() {
+///
+/// Never follows links. An entry that is a symlink, or is not of the
+/// expected `kind`, is not trusted: it is removed (the link itself, not its
+/// target) with a warning, and nothing moves.
+fn move_entry(from: &Path, to: &Path, kind: EntryKind) -> Result<usize> {
+    let Ok(meta) = fs::symlink_metadata(from) else {
+        return Ok(0);
+    };
+    let file_type = meta.file_type();
+    let expected = match kind {
+        EntryKind::File => file_type.is_file(),
+        EntryKind::Dir => file_type.is_dir(),
+        EntryKind::Any => file_type.is_file() || file_type.is_dir(),
+    };
+    if !expected {
+        tracing::warn!(path = %from.display(), "migration: skipped an unexpected legacy entry (symlink or wrong kind) and removed it");
+        remove_path(from, &meta)?;
         return Ok(0);
     }
     if fs::symlink_metadata(to).is_ok() {
-        remove_path(from)?;
+        remove_path(from, &meta)?;
         return Ok(1);
     }
     if let Some(parent) = to.parent() {
@@ -53,8 +77,9 @@ fn move_entry(from: &Path, to: &Path) -> Result<usize> {
     Ok(1)
 }
 
-fn remove_path(path: &Path) -> Result<()> {
-    let result = if path.is_dir() {
+/// Removes `path` without following it when it is a symlink.
+fn remove_path(path: &Path, meta: &fs::Metadata) -> Result<()> {
+    let result = if meta.file_type().is_dir() {
         fs::remove_dir_all(path)
     } else {
         fs::remove_file(path)
@@ -438,17 +463,38 @@ impl ExecutionStore {
     pub fn migrate_internal_layout(&self) -> Result<usize> {
         let mut moved = 0;
         for execution_id in self.list_execution_ids()? {
+            let execution_dir = self.paths.execution_dir(&execution_id);
+            let real_dir = fs::symlink_metadata(&execution_dir)
+                .map(|meta| meta.file_type().is_dir())
+                .unwrap_or(false);
+            if !real_dir {
+                tracing::warn!(path = %execution_dir.display(), "migration: skipped an execution directory that is not a real directory");
+                continue;
+            }
             let old_conductor = self.paths.conductor_dir(&execution_id);
             let new_conductor = self.paths.conductor_internal_dir(&execution_id);
-            for name in [CONDUCTOR_STATE_NAME, CONDUCTOR_TITLE_NAME] {
-                moved += move_entry(&old_conductor.join(name), &new_conductor.join(name))?;
+            let conductor_is_link = fs::symlink_metadata(&old_conductor)
+                .map(|meta| meta.file_type().is_symlink())
+                .unwrap_or(false);
+            let names: &[&str] = if conductor_is_link {
+                tracing::warn!(path = %old_conductor.display(), "migration: skipped a conductor directory that is a symlink");
+                &[]
+            } else {
+                &[CONDUCTOR_STATE_NAME, CONDUCTOR_TITLE_NAME]
+            };
+            for name in names {
+                moved += move_entry(
+                    &old_conductor.join(name),
+                    &new_conductor.join(name),
+                    EntryKind::File,
+                )?;
             }
             moved += move_entry(
                 &self.paths.legacy_conductor_annotations_dir(&execution_id),
                 &self.paths.conductor_annotations_dir(&execution_id),
+                EntryKind::Dir,
             )?;
 
-            let execution_dir = self.paths.execution_dir(&execution_id);
             let checkpoints = self.paths.checkpoints_dir(&execution_id);
             for entry in fs::read_dir(&execution_dir)
                 .map_err(|source| PersistenceError::io(&execution_dir, source))?
@@ -456,7 +502,7 @@ impl ExecutionStore {
                 let entry = entry.map_err(|source| PersistenceError::io(&execution_dir, source))?;
                 let name = entry.file_name();
                 if name.to_string_lossy().starts_with(CHECKPOINT_PREFIX) {
-                    moved += move_entry(&entry.path(), &checkpoints.join(&name))?;
+                    moved += move_entry(&entry.path(), &checkpoints.join(&name), EntryKind::Any)?;
                 }
             }
         }
@@ -653,5 +699,30 @@ mod tests {
 
         store.replace_task_launch_spec(&task, &new).unwrap();
         assert_eq!(store.load_task_launch_spec(&task).unwrap(), Some(new));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migration_neither_moves_nor_follows_symlinked_legacy_entries() {
+        let root = TempRoot::new();
+        let store = store(&root);
+        let secret = root.path.join("secret");
+        fs::create_dir_all(&secret).unwrap();
+        fs::write(secret.join("keep.json"), "{}").unwrap();
+        let dir = store.execution_dir(EXECUTION);
+        let checkpoint = dir.join(format!("{CHECKPOINT_PREFIX}repo.git"));
+        std::os::unix::fs::symlink(&secret, &checkpoint).unwrap();
+        let annotations = store.paths().legacy_conductor_annotations_dir(EXECUTION);
+        ensure_dir(annotations.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&secret, &annotations).unwrap();
+
+        let moved = store.migrate_internal_layout().unwrap();
+
+        assert_eq!(moved, 0);
+        assert!(fs::symlink_metadata(&checkpoint).is_err());
+        assert!(fs::symlink_metadata(&annotations).is_err());
+        assert!(!store.paths().checkpoints_dir(EXECUTION).exists());
+        assert!(!store.paths().conductor_annotations_dir(EXECUTION).exists());
+        assert!(secret.join("keep.json").exists(), "target must stay intact");
     }
 }
