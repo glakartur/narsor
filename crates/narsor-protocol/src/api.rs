@@ -376,6 +376,13 @@ pub enum ChatEntryKindDto {
     Error,
     Decision,
     Proposal,
+    /// An operation the conductor called on the task.
+    Operation,
+    /// A remark of the runner to the operator.
+    Notice,
+    /// A kind this version does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One conductor chat entry exposed through the REST API.

@@ -95,6 +95,7 @@ pub mod home;
 pub mod home_sources;
 pub mod init;
 mod materials;
+mod operations;
 pub mod preflight;
 pub mod profile;
 mod reader;
@@ -587,6 +588,7 @@ fn assemble_session(
         starting: true,
         attempt: None,
         state_written: None,
+        operations: operations::Operations::new(),
     }
 }
 
@@ -1104,6 +1106,9 @@ struct Session {
     /// What the runner-state file says now: it is written only when the
     /// state differs.
     state_written: Option<RunnerState>,
+    /// The endpoint the conductor calls operations on during a chat turn
+    /// (U4).
+    operations: operations::Operations,
 }
 
 /// How the work on this storage continues.
@@ -1186,6 +1191,8 @@ impl Session {
 
     /// Decides how to continue, starts the work and drives it.
     async fn begin(&mut self, spec: &TaskLaunchSpec) -> Result<RunnerExit, RunnerError> {
+        self.operations
+            .listen(self.storage.root(), &self.storage.bookkeeping_dir());
         if let Some(exit) = self.start_work(spec).await? {
             return Ok(exit);
         }
@@ -1865,6 +1872,11 @@ impl Session {
                         Err(error) if error.is_cancelled() => tracing::info!("the engine pass was stopped"),
                         Err(error) => tracing::error!(%error, "the engine pass panicked"),
                     }
+                }
+                Some(call) = self.operations.calls.recv() => {
+                    let reply = self.run_operation(&call.request);
+                    let _ = call.reply.send(reply);
+                    dirty = true;
                 }
                 _ = self.conductor.passes().ended() => {
                     self.attempt = None;

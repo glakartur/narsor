@@ -256,7 +256,9 @@ pub fn tab_entry(item: &ChatItem, proposal: Option<&ProposalView>) -> Transcript
             }
             None => lines.push("(decyzja)".to_string()),
         },
-        ChatEntryKind::Message | ChatEntryKind::Error => {}
+        ChatEntryKind::Operation => lines.push("(operation)".to_string()),
+        ChatEntryKind::Notice => lines.push("(notice)".to_string()),
+        ChatEntryKind::Message | ChatEntryKind::Error | ChatEntryKind::Unknown => {}
     }
     if conductor
         && matches!(

@@ -1,0 +1,159 @@
+//! The operations the conductor calls on its task, as the runner and the
+//! MCP helper exchange them.
+//!
+//! The helper (`narsor-runner conductor-tools`) takes no decision: it
+//! forwards each tool call of the conductor as one [`OperationRequest`],
+//! and the runner answers with one [`OperationReply`]. The runner checks
+//! every request against the state of the task. Transport: one JSON object
+//! per line on the runner's Unix socket, one request and one reply per
+//! connection.
+//!
+//! The set of operations is closed ([`OperationName`]): there is no
+//! operation that moves the task, answers a gate or changes it in any other
+//! way than the ones listed here.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// The operations the conductor may call, and no others (R19).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperationName {
+    /// The live state of the task.
+    TaskStatus,
+    /// The model and effort a step starts on.
+    SetStepProfile,
+    /// Global variables of the task.
+    SetVariables,
+    /// A clone of a workspace repository for the conductor.
+    RepoClone,
+    /// A push of a new branch to the workspace's remote.
+    RepoPushBranch,
+    /// A merge request (or pull request) for a pushed branch.
+    RepoOpenMergeRequest,
+}
+
+impl OperationName {
+    /// Every operation, in the order the helper lists them.
+    pub const ALL: [OperationName; 6] = [
+        Self::TaskStatus,
+        Self::SetStepProfile,
+        Self::SetVariables,
+        Self::RepoClone,
+        Self::RepoPushBranch,
+        Self::RepoOpenMergeRequest,
+    ];
+
+    /// The name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TaskStatus => "task_status",
+            Self::SetStepProfile => "set_step_profile",
+            Self::SetVariables => "set_variables",
+            Self::RepoClone => "repo_clone",
+            Self::RepoPushBranch => "repo_push_branch",
+            Self::RepoOpenMergeRequest => "repo_open_merge_request",
+        }
+    }
+
+    /// The operation named `name`; `None` for any other name.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|known| known.as_str() == name)
+    }
+}
+
+/// One call of the conductor, as the helper passes it on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OperationRequest {
+    /// The token of the chat turn that makes the call.
+    pub token: String,
+    /// The operation's name; the runner refuses a name it does not know.
+    pub operation: String,
+    /// The arguments of the call.
+    #[serde(default)]
+    pub arguments: Value,
+}
+
+/// The arguments of `set_step_profile`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetStepProfileArguments {
+    /// The step to profile.
+    pub step_id: String,
+    /// The model tier, if it changes.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// The effort, if it changes.
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+/// The arguments of `set_variables`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetVariablesArguments {
+    /// The global variables to set, by their declared names.
+    pub values: Map<String, Value>,
+}
+
+/// What became of an operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationStatus {
+    /// The operation is done, or the change is in effect.
+    Applied,
+    /// The change waits until the running step ends.
+    Queued,
+    /// Nothing was done; the message says why.
+    Refused,
+}
+
+/// The runner's answer to one [`OperationRequest`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OperationReply {
+    /// What became of the operation.
+    pub status: OperationStatus,
+    /// A sentence for the conductor: what happened, or why not.
+    pub message: String,
+    /// The result, for an operation that returns one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+
+impl OperationReply {
+    /// A refusal.
+    pub fn refused(message: impl Into<String>) -> Self {
+        Self {
+            status: OperationStatus::Refused,
+            message: message.into(),
+            data: None,
+        }
+    }
+
+    /// A completed operation with its result.
+    pub fn applied(message: impl Into<String>, data: Option<Value>) -> Self {
+        Self {
+            status: OperationStatus::Applied,
+            message: message.into(),
+            data,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_six_operations_parse() {
+        for operation in OperationName::ALL {
+            assert_eq!(OperationName::parse(operation.as_str()), Some(operation));
+        }
+        for other in [
+            "transition",
+            "move_to_state",
+            "answer_gate",
+            "TASK_STATUS",
+            "",
+        ] {
+            assert_eq!(OperationName::parse(other), None, "{other}");
+        }
+    }
+}

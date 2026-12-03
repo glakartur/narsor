@@ -4724,3 +4724,245 @@ async fn a_started_runner_leaves_no_stale_attempt_in_the_state_file() {
     assert_eq!(state["pass_active"], false);
     assert!(state.get("attempt").is_none(), "{state}");
 }
+
+// ---------------------------------------------------------------------------
+// Operations of the conductor (U4, R14, R17-R19)
+// ---------------------------------------------------------------------------
+
+/// Two agent steps and a global variable the conductor may set.
+const PLAN_AND_IMPLEMENT: &str = r#"
+schema: v2
+name: plan-and-implement
+version: 1
+states:
+  plan:
+    action:
+      type: agent
+      prompt: Plan.
+    variables:
+      - name: mode
+        type: select
+        options: [fast, careful]
+    choices:
+      done:
+        next: implement
+  implement:
+    action:
+      type: agent
+      prompt: Implement.
+    choices:
+      done:
+        next: completed
+  completed:
+    description: Done.
+terminal_states:
+  completed: completed
+"#;
+
+fn operation(
+    token: &str,
+    name: &str,
+    arguments: Value,
+) -> narsor_protocol::conductor_ops::OperationRequest {
+    narsor_protocol::conductor_ops::OperationRequest {
+        token: token.to_string(),
+        operation: name.to_string(),
+        arguments,
+    }
+}
+
+/// The operation entries of `thread`, with their payloads.
+fn operation_entries(fixture: &Fixture, thread: &str) -> Vec<crate::conductor::ChatEntry> {
+    fixture
+        .conductor_view_of(Some(thread))
+        .chat
+        .into_iter()
+        .filter(|entry| entry.kind == crate::conductor::ChatEntryKind::Operation)
+        .collect()
+}
+
+/// Covers AE4: `task_status` answers from the live state, not from what the
+/// turn started with. A refused call (no turn) leaves the task alone.
+#[tokio::test]
+async fn task_status_follows_the_task_from_plan_to_implement() {
+    let root = TempRoot::new();
+    let gate = Arc::new(Notify::new());
+    let agent = Agent::new(vec![Reply::After(Arc::clone(&gate), "done")], Reply::Hang);
+    let mut fixture = Fixture::start(&root, &spec(PLAN_AND_IMPLEMENT, "claude-code"), agent);
+    fixture.begin().await;
+    fixture.agent_called(1).await;
+    let turn = fixture.session.operations.tokens.issue_turn_token("main");
+
+    let before =
+        fixture
+            .session
+            .run_operation(&operation(turn.token(), "task_status", Value::Null));
+    gate.notify_one();
+    fixture.agent_called(2).await;
+    let after = fixture
+        .session
+        .run_operation(&operation(turn.token(), "task_status", Value::Null));
+    let ended = turn.token().to_string();
+    turn.revoke();
+    let late = fixture
+        .session
+        .run_operation(&operation(&ended, "task_status", Value::Null));
+
+    let before = before.data.expect("a status");
+    let after = after.data.expect("a status");
+    assert_eq!(before["workflow_state"], "plan");
+    assert_eq!(after["workflow_state"], "implement");
+    assert_eq!(after["runner"]["pass_active"], true);
+    assert_eq!(
+        late.status,
+        narsor_protocol::conductor_ops::OperationStatus::Refused
+    );
+}
+
+/// A variable set during a turn: the reply, one `Operation` entry in the
+/// thread of the turn (and none in the main thread), one event; a call
+/// that names a transition changes nothing (AE5) and a late token neither.
+#[tokio::test]
+async fn a_queued_edit_and_a_transition_call_are_recorded_in_the_thread_of_the_turn() {
+    let root = TempRoot::new();
+    let agent = Agent::new(vec![], Reply::Hang);
+    let mut fixture = Fixture::start(&root, &spec(PLAN_AND_IMPLEMENT, "claude-code"), agent);
+    fixture.begin().await;
+    fixture.agent_called(1).await;
+    let thread = fixture
+        .session
+        .conductor
+        .registry()
+        .unwrap()
+        .actor(&fixture.execution_id())
+        .unwrap()
+        .create_thread()
+        .unwrap();
+    let turn = fixture
+        .session
+        .operations
+        .tokens
+        .issue_turn_token(&thread.id);
+    let state_before = fixture.execution().current_state;
+
+    let set = fixture.session.run_operation(&operation(
+        turn.token(),
+        "set_variables",
+        json!({ "values": { "mode": "careful" } }),
+    ));
+    let transition = fixture.session.run_operation(&operation(
+        turn.token(),
+        "transition",
+        json!({ "to": "completed" }),
+    ));
+    let ended = turn.token().to_string();
+    turn.revoke();
+    let late = fixture.session.run_operation(&operation(
+        &ended,
+        "set_variables",
+        json!({ "values": { "mode": "fast" } }),
+    ));
+
+    use narsor_protocol::conductor_ops::OperationStatus::{Queued, Refused};
+    assert_eq!(
+        set.status, Queued,
+        "the step runs, so the edit waits for its end"
+    );
+    assert_eq!((transition.status, late.status), (Refused, Refused));
+    assert_eq!(fixture.execution().current_state, state_before);
+    let entries = operation_entries(&fixture, &thread.id);
+    assert_eq!(
+        entries.len(),
+        2,
+        "the edit and the refused transition: {entries:?}"
+    );
+    assert!(
+        entries[0].text.starts_with("set_variables: queued"),
+        "{}",
+        entries[0].text
+    );
+    assert!(
+        entries[1].text.starts_with("transition: refused"),
+        "{}",
+        entries[1].text
+    );
+    assert!(operation_entries(&fixture, crate::conductor::MAIN_THREAD_ID).is_empty());
+    let changed: Vec<_> = fixture
+        .events()
+        .into_iter()
+        .filter(|event| matches!(event, EventData::VariableChangedByConductor { .. }))
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "queued: the pass writes the event at its boundary"
+    );
+    assert!(fixture
+        .session
+        .engine
+        .store()
+        .paths()
+        .pending_edits_file(&fixture.execution_id())
+        .exists());
+}
+
+/// With no pass running the edit is applied at once, and each of two calls
+/// of the turn gets its own record, in order.
+#[tokio::test]
+async fn set_variables_without_a_pass_is_applied_with_one_event_and_one_record_each() {
+    let root = TempRoot::new();
+    let gate = Arc::new(Notify::new());
+    let agent = Agent::new(vec![Reply::After(Arc::clone(&gate), "done")], Reply::Hang);
+    let mut fixture = Fixture::start(&root, &spec(PLAN_AND_IMPLEMENT, "claude-code"), agent);
+    fixture.begin().await;
+    fixture.agent_called(1).await;
+    fixture.session.engine.pause(&fixture.execution_id());
+    gate.notify_one();
+    fixture.settled().await;
+    assert_eq!(fixture.status(), ExecutionStatus::Paused);
+    let turn = fixture.session.operations.tokens.issue_turn_token("main");
+
+    let first = fixture.session.run_operation(&operation(
+        turn.token(),
+        "set_variables",
+        json!({ "values": { "mode": "careful" } }),
+    ));
+    let second = fixture.session.run_operation(&operation(
+        turn.token(),
+        "set_variables",
+        json!({ "values": { "mode": "fast" } }),
+    ));
+
+    use narsor_protocol::conductor_ops::OperationStatus::Applied;
+    assert_eq!((first.status, second.status), (Applied, Applied));
+    let entries = operation_entries(&fixture, "main");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        entries[0].payload.as_ref().unwrap()["changes"][0]["to"],
+        "careful"
+    );
+    assert_eq!(
+        entries[1].payload.as_ref().unwrap()["changes"][0]["from"],
+        "careful"
+    );
+    let events: Vec<_> = fixture
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            EventData::VariableChangedByConductor { to, .. } => Some(to),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(events, vec![json!("careful"), json!("fast")]);
+}
+
+/// A chat file from a newer version that holds an entry kind this one does
+/// not know still loads.
+#[test]
+fn a_chat_entry_of_an_unknown_kind_still_loads() {
+    let entry: crate::conductor::ChatEntry = serde_json::from_value(json!({
+        "id": "e-1", "sequence": 1, "at": "2026-12-04T10:00:00Z",
+        "author": "conductor", "kind": "from_the_future", "text": "hi"
+    }))
+    .unwrap();
+    assert_eq!(entry.kind, crate::conductor::ChatEntryKind::Unknown);
+}

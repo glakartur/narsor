@@ -354,6 +354,16 @@ pub enum ChatEntryKind {
     Decision,
     /// A proposal waiting for the operator's confirmation (R28).
     Proposal,
+    /// One operation the conductor called on the task, executed or
+    /// refused (R18). The `payload` says what changed.
+    Operation,
+    /// A remark of the runner to the operator, such as "a new session
+    /// started".
+    Notice,
+    /// A kind this version does not know, written by a newer one. It is
+    /// read and shown as a plain line, never written.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One line of `chat.jsonl`.
@@ -568,21 +578,18 @@ impl ConductorStore {
     /// binary may have written something this one would misread.
     pub fn load_state(&self) -> Result<ConductorState> {
         let path = self.state_file();
-        let state: ConductorState =
-            match read_json_or_legacy(
-                &path,
-                &self.internal_dir,
-                &self.legacy_state_file(),
-                self.execution_dir(),
-            ) {
-                Ok(state) => state,
-                Err(PersistenceError::Io { source, .. })
-                    if source.kind() == ErrorKind::NotFound =>
-                {
-                    return Ok(ConductorState::default());
-                }
-                Err(error) => return Err(error),
-            };
+        let state: ConductorState = match read_json_or_legacy(
+            &path,
+            &self.internal_dir,
+            &self.legacy_state_file(),
+            self.execution_dir(),
+        ) {
+            Ok(state) => state,
+            Err(PersistenceError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
+                return Ok(ConductorState::default());
+            }
+            Err(error) => return Err(error),
+        };
         if state.version != CONDUCTOR_STATE_VERSION {
             return Err(PersistenceError::Deserialize {
                 path,
