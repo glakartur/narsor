@@ -128,16 +128,33 @@ impl StepScope {
     }
 
     /// The prompt block naming each repository, its path and its mode (R13).
-    /// Empty when the workflow has a single repository.
+    ///
+    /// Empty when it would tell the agent nothing new: the step sees no
+    /// repository, or it sees only the one it starts in and may write it (or
+    /// the workflow has only that one repository). A sole read-only starting
+    /// repository of a multi-repository workflow gets one line that says it
+    /// is read-only. Otherwise the block lists every repository with its
+    /// path, mode and description, and ends with the read-only rule only
+    /// when it lists a read-only repository.
     pub fn prompt_block(&self) -> String {
-        if !self.multi_repository {
-            return String::new();
+        match (&self.write[..], &self.read[..]) {
+            ([], []) => return String::new(),
+            ([sole], []) if sole.path == self.start_dir => return String::new(),
+            ([], [sole]) if sole.path == self.start_dir => {
+                return if self.multi_repository {
+                    "\n\nRepo read-only: never modify.".to_string()
+                } else {
+                    String::new()
+                };
+            }
+            _ => {}
         }
-        let mut block = String::from("\n\nRepositories available to this step:\n");
+
+        let mut block = String::from("\n\nRepos:");
         for (repositories, mode) in [(&self.write, "write"), (&self.read, "read-only")] {
             for repository in repositories {
                 block.push_str(&format!(
-                    "- {} ({}): {}",
+                    "\n- {} ({}): {}",
                     repository.name,
                     repository.path.display(),
                     mode
@@ -152,10 +169,11 @@ impl StepScope {
                     block.push_str(" — ");
                     block.push_str(&description);
                 }
-                block.push('\n');
             }
         }
-        block.push_str("Do not modify the read-only repositories.");
+        if !self.read.is_empty() {
+            block.push_str("\nRead-only repos: never modify.");
+        }
         block
     }
 }
@@ -218,9 +236,13 @@ mod tests {
         let workspace = workspace(&["code", "docs"]);
         let scope = StepScope::resolve(Some(&section("docs", &[], &["code"])), &workspace);
         assert_eq!(scope.start_dir, PathBuf::from("/task/workspace/docs"));
-        let block = scope.prompt_block();
-        assert!(block.contains("- code (/task/workspace/code): read-only"));
-        assert!(block.contains("- docs (/task/workspace/docs): write"));
+        assert_eq!(
+            scope.prompt_block(),
+            "\n\nRepos:\n\
+             - docs (/task/workspace/docs): write\n\
+             - code (/task/workspace/code): read-only\n\
+             Read-only repos: never modify."
+        );
     }
 
     #[test]
@@ -271,10 +293,81 @@ mod tests {
     }
 
     #[test]
-    fn a_single_repository_with_a_description_still_has_no_block() {
-        let workspace = Workspace::local_folder("/task/workspace/app".to_string());
-        let descriptions = BTreeMap::from([("app".to_string(), "the app".to_string())]);
-        let scope = StepScope::resolve(None, &workspace).with_descriptions(&descriptions);
-        assert_eq!(scope.prompt_block(), "");
+    fn the_block_is_left_out_when_it_tells_the_agent_nothing_new() {
+        let local_folder = Workspace::local_folder("/task/workspace/app".to_string());
+        let descriptions = BTreeMap::from([
+            ("a".to_string(), "service a".to_string()),
+            ("app".to_string(), "the app".to_string()),
+        ]);
+        let cases = [
+            (
+                "sole writable root of a multi-repository workspace",
+                StepScope::resolve(Some(&section("a", &[], &[])), &workspace(&["a", "b", "c"]))
+                    .with_descriptions(&descriptions),
+            ),
+            (
+                "sole read-only root of a one-repository workspace",
+                StepScope::resolve(None, &workspace(&["app"])).read_only(),
+            ),
+            (
+                "local folder with a description",
+                StepScope::resolve(None, &local_folder).with_descriptions(&descriptions),
+            ),
+            (
+                "local folder started at `.`",
+                StepScope::resolve(Some(&section(".", &["app"], &[])), &local_folder),
+            ),
+            (
+                "no repository in scope",
+                StepScope::resolve(Some(&section(".", &[], &[])), &workspace(&["a", "b"])),
+            ),
+        ];
+        for (case, scope) in cases {
+            assert_eq!(scope.prompt_block(), "", "{case}");
+        }
+    }
+
+    #[test]
+    fn a_sole_read_only_root_gets_only_the_read_only_note() {
+        let descriptions = BTreeMap::from([("a".to_string(), "service a".to_string())]);
+        let scope = StepScope::resolve(Some(&section("a", &[], &["a"])), &workspace(&["a", "b"]))
+            .with_descriptions(&descriptions);
+        assert_eq!(scope.prompt_block(), "\n\nRepo read-only: never modify.");
+    }
+
+    #[test]
+    fn a_step_not_started_in_its_only_repository_gets_the_list() {
+        let cases = [
+            (
+                "one-repository workspace, writable",
+                StepScope::resolve(Some(&section(".", &["app"], &[])), &workspace(&["app"])),
+                "\n\nRepos:\n- app (/task/workspace/app): write",
+            ),
+            (
+                "one-repository workspace, read-only",
+                StepScope::resolve(Some(&section(".", &[], &["app"])), &workspace(&["app"])),
+                "\n\nRepos:\n- app (/task/workspace/app): read-only\nRead-only repos: never modify.",
+            ),
+            (
+                "multi-repository workspace, writable",
+                StepScope::resolve(Some(&section(".", &["a"], &[])), &workspace(&["a", "b"])),
+                "\n\nRepos:\n- a (/task/workspace/a): write",
+            ),
+        ];
+        for (case, scope, expected) in cases {
+            assert_eq!(scope.prompt_block(), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn an_all_writable_list_has_no_read_only_rule() {
+        let scope = StepScope::resolve(
+            Some(&section("a", &["c"], &[])),
+            &workspace(&["a", "b", "c"]),
+        );
+        assert_eq!(
+            scope.prompt_block(),
+            "\n\nRepos:\n- a (/task/workspace/a): write\n- c (/task/workspace/c): write"
+        );
     }
 }
