@@ -26,7 +26,11 @@ changes, and the first start of the server converts it.
 The warning has these fields: `kind` (the route), `task` (`none` for a
 route without a task), `total_ms`, `read_ms` (reading files), `lock_wait_ms`
 (waiting for task locks and other file locks), `other_ms` (the rest),
-`files_read`, `bytes_read` and `bytes_written`. The event stream
+`files_read`, `bytes_read`, `bytes_written` and `cancelled`. When the
+client gave up before the answer (`cancelled=true`), for example at the
+800 ms limit of the owner client, the warning comes when the work of the
+request ends. Then `client_left_ms` tells when the client left, and
+`total_ms` is the time until the work ended. The event stream
 (`/control/v1/events/stream`) stays open by design and gets no warning.
 
 ### The conversion
