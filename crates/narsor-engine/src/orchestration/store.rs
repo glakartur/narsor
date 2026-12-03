@@ -168,10 +168,22 @@ impl OrchestrationStore {
 
     /// True when a record for `task_id` exists, active or archived. A file
     /// that cannot be checked is an error, not a missing record.
+    ///
+    /// The folder of active tasks is checked first: a task only ever moves
+    /// from there into the archive, so a task that moves between the two
+    /// checks is still found.
     pub fn task_exists(&self, task_id: &TaskId) -> Result<bool> {
-        let path = self.task_dir(task_id).join(TASK_RECORD_FILE);
-        path.try_exists()
-            .map_err(|source| PersistenceError::io(&path, source).into())
+        let active = self.paths.orchestration_task_dir(task_id.as_str());
+        let archived = self.paths.orchestration_archived_task_dir(task_id.as_str());
+        for path in [active, archived].map(|dir| dir.join(TASK_RECORD_FILE)) {
+            if path
+                .try_exists()
+                .map_err(|source| PersistenceError::io(&path, source))?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The folder of `task_id`: in the folder of active tasks, else in the
@@ -225,11 +237,16 @@ impl OrchestrationStore {
     /// not know.
     fn load_task_unmigrated(&self, task_id: &TaskId) -> Result<TaskRecord> {
         let mut path = self.task_dir(task_id).join(TASK_RECORD_FILE);
-        let exists = path
-            .try_exists()
-            .map_err(|source| PersistenceError::io(&path, source))?;
-        if !exists {
-            return Err(OrchestrationError::TaskNotFound(task_id.clone()));
+        let exists = |path: &Path| {
+            path.try_exists()
+                .map_err(|source| PersistenceError::io(path, source))
+        };
+        if !exists(&path)? {
+            // The task moved into the archive since its folder was found.
+            path = self.task_dir(task_id).join(TASK_RECORD_FILE);
+            if !exists(&path)? {
+                return Err(OrchestrationError::TaskNotFound(task_id.clone()));
+            }
         }
         let record: TaskRecord = match read_json(&path) {
             // The task moved into the archive since its folder was found.
@@ -1287,17 +1304,26 @@ mod tests {
         assert!(is_archived_record(ARCHIVED_V3));
     }
 
-    #[test]
-    fn an_archived_record_from_before_the_frozen_run_was_kept_still_loads() {
+    /// A store in a fresh temporary state root, with the control plane
+    /// that creates its tasks.
+    fn temp_store() -> (
+        PathBuf,
+        ServerStatePaths,
+        crate::orchestration::ControlPlane,
+    ) {
+        let root = std::env::temp_dir().join(format!("narsor-store-{}", uuid::Uuid::new_v4()));
+        let paths = ServerStatePaths::new(&root);
+        let control = crate::orchestration::ControlPlane::new(paths.clone());
+        (root, paths, control)
+    }
+
+    /// Creates a queued task `task_id` through the control plane.
+    fn create_task(control: &crate::orchestration::ControlPlane, task_id: &TaskId) {
         use crate::domain::{
             GitIdentity, ResolvedEnvironment, ResourceProfile, TaskLaunchSpec, TaskRepository,
             TaskRepositorySource, TaskWorkspace,
         };
-        use crate::orchestration::{CommandRequest, ControlPlane, NewTask, OwnerCommand, OwnerRef};
-        let root = std::env::temp_dir().join(format!("narsor-store-{}", uuid::Uuid::new_v4()));
-        let paths = ServerStatePaths::new(&root);
-        let control = ControlPlane::new(paths.clone());
-        let task_id = TaskId::parse("task-1").unwrap();
+        use crate::orchestration::{NewTask, OwnerRef};
         let workspace = TaskWorkspace::single(TaskRepository::new(
             "narsor",
             TaskRepositorySource::Git(Box::new(GitIdentity {
@@ -1325,6 +1351,74 @@ mod tests {
                 spec,
             ))
             .unwrap();
+    }
+
+    #[test]
+    fn a_task_moving_into_the_archive_is_found_by_every_lookup() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let (root, paths, control) = temp_store();
+        let store = OrchestrationStore::new(paths);
+        let tasks: Vec<TaskId> = (0..100)
+            .map(|n| TaskId::parse(format!("task-{n}")).unwrap())
+            .collect();
+        for task_id in &tasks {
+            create_task(&control, task_id);
+        }
+        let mut missed = Vec::new();
+
+        // Several readers per lookup keep one of them, most of the time,
+        // between finding the folder and reading it when the folder moves.
+        for task_id in &tasks {
+            let moved = AtomicBool::new(false);
+            let lookups = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                let readers: Vec<_> = (0..8)
+                    .map(|reader| {
+                        let (store, moved, lookups) = (&store, &moved, &lookups);
+                        scope.spawn(move || {
+                            let mut missed = Vec::new();
+                            let mut after_move = 0;
+                            while after_move < 20 {
+                                if moved.load(Ordering::Acquire) {
+                                    after_move += 1;
+                                }
+                                if reader % 4 == 0 {
+                                    if !matches!(store.task_exists(task_id), Ok(true)) {
+                                        missed.push(format!("{task_id}: task_exists"));
+                                    }
+                                } else if let Err(error) = store.load_task(task_id) {
+                                    missed.push(format!("{task_id}: load_task: {error}"));
+                                }
+                                lookups.fetch_add(1, Ordering::Release);
+                            }
+                            missed
+                        })
+                    })
+                    .collect();
+                while lookups.load(Ordering::Acquire) < 16 {
+                    std::hint::spin_loop();
+                }
+                store.rename_into_archive(task_id).unwrap();
+                moved.store(true, Ordering::Release);
+                for reader in readers {
+                    missed.extend(reader.join().unwrap());
+                }
+            });
+        }
+        let _ = fs::remove_dir_all(&root);
+
+        assert!(
+            missed.is_empty(),
+            "lookups missed a moving task: {missed:?}"
+        );
+    }
+
+    #[test]
+    fn an_archived_record_from_before_the_frozen_run_was_kept_still_loads() {
+        use crate::orchestration::{CommandRequest, OwnerCommand};
+        let (root, paths, control) = temp_store();
+        let task_id = TaskId::parse("task-1").unwrap();
+        create_task(&control, &task_id);
         control
             .command(
                 &task_id,
