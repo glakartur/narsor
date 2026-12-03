@@ -27,7 +27,7 @@
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::body::Bytes;
@@ -48,7 +48,9 @@ use narsor_engine::api::RequestErrorResponse;
 use narsor_engine::auth::pop::SignedRequest;
 use narsor_engine::controller_protocol::credentials::{ControllerIdentity, RunnerIdentity};
 use narsor_engine::controller_protocol::error::ProtocolError;
-use narsor_engine::controller_protocol::service::{measure_request, ProtocolService};
+use narsor_engine::controller_protocol::service::{
+    measure_request_into, ProtocolService, RequestIo,
+};
 use narsor_engine::controller_protocol::wire::*;
 use narsor_engine::domain::TaskId;
 use narsor_engine::materials::{
@@ -345,28 +347,89 @@ async fn warn_on_slow_owner_request(request: Request, next: Next) -> Response {
         .extensions()
         .get::<axum::extract::MatchedPath>()
         .map(|matched| matched.as_str().to_string());
-    let path = request.uri().path().to_string();
-    let started = std::time::Instant::now();
-    let (response, io) = measure_request(next.run(request)).await;
-    let Some(template) = template.filter(|template| template != STREAM_ROUTE) else {
-        return response;
+    let Some(kind) = template.filter(|template| template != STREAM_ROUTE) else {
+        return next.run(request).await;
     };
-    if let Some(slow) = slow_owner_request(started.elapsed(), &io) {
-        let millis = |duration: Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
-        tracing::warn!(
-            kind = %template,
-            task = task_of(&template, &path).unwrap_or("none"),
-            total_ms = millis(slow.total),
-            read_ms = millis(slow.reading),
-            lock_wait_ms = millis(slow.lock_wait),
-            other_ms = millis(slow.rest),
-            files_read = slow.files_read,
-            bytes_read = slow.bytes_read,
-            bytes_written = slow.bytes_written,
-            "control plane: slow owner request"
-        );
-    }
+    let io = RequestIo::default();
+    let watch = OwnerRequestWatch {
+        kind,
+        path: request.uri().path().to_string(),
+        started: Instant::now(),
+        io: Some(io.clone()),
+    };
+    let response = measure_request_into(io, next.run(request)).await;
+    watch.answered();
     response
+}
+
+/// One owner request under measure. Dropped before [`Self::answered`] —
+/// the client left, as the owner client does at its limit — it still
+/// warns, once the work the request started has ended.
+struct OwnerRequestWatch {
+    kind: String,
+    path: String,
+    started: Instant,
+    io: Option<RequestIo>,
+}
+
+impl OwnerRequestWatch {
+    fn answered(mut self) {
+        if let Some(io) = self.io.take() {
+            warn_if_slow(
+                &self.kind,
+                &self.path,
+                self.started.elapsed(),
+                &io.stats(),
+                None,
+            );
+        }
+    }
+}
+
+impl Drop for OwnerRequestWatch {
+    fn drop(&mut self) {
+        let Some(io) = self.io.take() else {
+            return;
+        };
+        let (kind, path, started) = (
+            std::mem::take(&mut self.kind),
+            std::mem::take(&mut self.path),
+            self.started,
+        );
+        let client_left = started.elapsed();
+        io.when_settled(move |stats| {
+            warn_if_slow(&kind, &path, started.elapsed(), &stats, Some(client_left));
+        });
+    }
+}
+
+/// Logs one warning when the owner request of route `kind` on `path` took
+/// `total` — `client_left` after its start when its client gave up first.
+fn warn_if_slow(
+    kind: &str,
+    path: &str,
+    total: Duration,
+    io: &IoStats,
+    client_left: Option<Duration>,
+) {
+    let Some(slow) = slow_owner_request(total, io) else {
+        return;
+    };
+    let millis = |duration: Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+    tracing::warn!(
+        kind = %kind,
+        task = task_of(kind, path).unwrap_or("none"),
+        total_ms = millis(slow.total),
+        read_ms = millis(slow.reading),
+        lock_wait_ms = millis(slow.lock_wait),
+        other_ms = millis(slow.rest),
+        files_read = slow.files_read,
+        bytes_read = slow.bytes_read,
+        bytes_written = slow.bytes_written,
+        cancelled = client_left.is_some(),
+        client_left_ms = client_left.map(millis),
+        "control plane: slow owner request"
+    );
 }
 
 /// Controller-facing routes, behind the controller credential gate, plus

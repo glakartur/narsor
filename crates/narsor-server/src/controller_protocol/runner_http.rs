@@ -664,18 +664,65 @@ async fn a_slow_owner_request_leaves_one_warning_with_its_kind_task_and_lock_wai
         warning.contains("kind=/control/v1/tasks/{task_id}/commands"),
         "{warning}"
     );
-    let field = |name: &str| -> u64 {
-        let start = warning.find(&format!(" {name}=")).unwrap() + name.len() + 2;
-        warning[start..]
-            .split(|c: char| !c.is_ascii_digit())
-            .next()
-            .unwrap()
-            .parse()
-            .unwrap()
-    };
+    let field = |name| warning_field(warning, name);
     assert!(field("lock_wait_ms") >= 400, "{warning}");
     assert!(field("files_read") >= 1, "{warning}");
     assert!(field("bytes_written") > 0, "{warning}");
+    assert!(warning.contains(" cancelled=false"), "{warning}");
+}
+
+#[tokio::test]
+async fn an_owner_request_the_client_leaves_still_warns_with_its_lock_wait_when_its_work_ends() {
+    let fx = Fixture::new(1);
+    let router = fx.router();
+    let runner = &fx.runners[0];
+    start_task(&fx, runner);
+    logged();
+    let held = fx.hold_lock(runner, StdDuration::from_millis(600));
+    let uri = format!("/control/v1/tasks/{}/commands", runner.task_id);
+    let command = json!({ "command": "pause", "idempotency_key": "pause-1" });
+
+    // The client gives up before the answer, as the owner client does at
+    // its limit: the request's future is dropped.
+    let answered = tokio::time::timeout(
+        StdDuration::from_millis(200),
+        router.oneshot(request("POST", &uri, OWNER_TOKEN, Some(command))),
+    )
+    .await;
+
+    assert!(answered.is_err(), "the client left before the answer");
+    let task = runner.task_id.as_str();
+    let warnings = || -> Vec<String> {
+        logged()
+            .lines()
+            .filter(|line| line.contains("slow owner request") && line.contains(task))
+            .map(str::to_string)
+            .collect()
+    };
+    wait_until("the warning of the request the client left", || {
+        !warnings().is_empty()
+    })
+    .await;
+    drop(held);
+    let warnings = warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let warning = &warnings[0];
+    assert!(warning.contains(" cancelled=true"), "{warning}");
+    let field = |name| warning_field(warning, name);
+    assert!(field("client_left_ms") >= 200, "{warning}");
+    assert!(field("total_ms") >= field("client_left_ms"), "{warning}");
+    assert!(field("lock_wait_ms") >= 400, "{warning}");
+}
+
+/// The number of the field `name` of a logged warning.
+fn warning_field(warning: &str, name: &str) -> u64 {
+    let start = warning.find(&format!(" {name}=")).unwrap() + name.len() + 2;
+    warning[start..]
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap()
 }
 
 #[tokio::test]

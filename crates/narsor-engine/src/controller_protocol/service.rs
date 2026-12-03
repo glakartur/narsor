@@ -346,36 +346,104 @@ impl ProtocolService {
         T: Send + 'static,
     {
         let service = Arc::clone(self);
-        let (result, io) =
-            tokio::task::spawn_blocking(move || read_stats::measure(|| work(&service)))
-                .await
-                .map_err(ProtocolError::from)?;
         // Outside a measured request there is nothing to add to.
-        let _ = REQUEST_IO.try_with(|total| {
-            let mut sum = total.get();
-            sum.add(&io);
-            total.set(sum);
-        });
-        result
+        let request_io = REQUEST_IO.try_with(RequestIo::clone).ok();
+        tokio::task::spawn_blocking(move || {
+            let (result, io) = read_stats::measure(|| work(&service));
+            // Added here, on the blocking thread: a request whose client
+            // left still counts the work it started.
+            if let Some(request_io) = request_io {
+                request_io.add(&io);
+            }
+            result
+        })
+        .await
+        .map_err(ProtocolError::from)?
     }
 }
 
 tokio::task_local! {
     /// What the blocking work of the request in this task read, wrote and
     /// waited for so far.
-    static REQUEST_IO: std::cell::Cell<IoStats>;
+    static REQUEST_IO: RequestIo;
+}
+
+/// What the blocking work of one request read, wrote and waited for. The
+/// request and each piece of its blocking work hold it, so that work which
+/// goes on after the request was dropped still counts.
+#[derive(Clone, Default)]
+pub struct RequestIo(Arc<RequestIoShared>);
+
+/// What runs with the final counts of a request once its work has ended.
+type SettledReport = Box<dyn FnOnce(IoStats) + Send>;
+
+#[derive(Default)]
+struct RequestIoShared {
+    stats: Mutex<IoStats>,
+    settled: Mutex<Option<SettledReport>>,
+}
+
+impl RequestIo {
+    /// What the finished blocking work read, wrote and waited for so far.
+    pub fn stats(&self) -> IoStats {
+        *self
+            .0
+            .stats
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn add(&self, io: &IoStats) {
+        self.0
+            .stats
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .add(io);
+    }
+
+    /// Gives up this handle and runs `report` with the final counts once no
+    /// blocking work of the request runs any more: at once when none does,
+    /// else on the thread of the last work to end.
+    pub fn when_settled(self, report: impl FnOnce(IoStats) + Send + 'static) {
+        *self
+            .0
+            .settled
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(report));
+    }
+}
+
+impl Drop for RequestIoShared {
+    fn drop(&mut self) {
+        let settled = self
+            .settled
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(report) = settled {
+            let stats = *self
+                .stats
+                .get_mut()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            report(stats);
+        }
+    }
 }
 
 /// Runs `request` and returns its output with what all of its
-/// [`ProtocolService::run_blocking`] work read, wrote and waited for. The
-/// server measures each owner request with it.
+/// [`ProtocolService::run_blocking`] work read, wrote and waited for.
 pub async fn measure_request<F: std::future::Future>(request: F) -> (F::Output, IoStats) {
-    REQUEST_IO
-        .scope(std::cell::Cell::new(IoStats::default()), async {
-            let output = request.await;
-            (output, REQUEST_IO.with(std::cell::Cell::get))
-        })
-        .await
+    let io = RequestIo::default();
+    let output = measure_request_into(io.clone(), request).await;
+    (output, io.stats())
+}
+
+/// Runs `request` and adds to `io` what all of its
+/// [`ProtocolService::run_blocking`] work reads, writes and waits for —
+/// also the work that ends after `request` was dropped. The server
+/// measures each owner request with it.
+pub async fn measure_request_into<F: std::future::Future>(io: RequestIo, request: F) -> F::Output {
+    REQUEST_IO.scope(io, request).await
 }
 
 fn parse_identifier<T>(parsed: Result<T, crate::domain::InvalidIdentifier>) -> ProtocolResult<T> {
