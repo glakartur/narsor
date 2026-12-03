@@ -15,6 +15,17 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+/// Environment variable of the MCP helper: the path of the runner's
+/// operation socket. The MCP configuration of a chat turn sets it.
+pub const CONDUCTOR_SOCKET_ENV: &str = "NARSOR_CONDUCTOR_SOCKET";
+
+/// Environment variable of the MCP helper: the token of the chat turn. The
+/// MCP configuration sets it for the helper only, never for the conductor.
+pub const CONDUCTOR_TOKEN_ENV: &str = "NARSOR_CONDUCTOR_TOKEN";
+
+/// The subcommand of `narsor-runner` that runs the MCP helper.
+pub const CONDUCTOR_TOOLS_SUBCOMMAND: &str = "conductor-tools";
+
 /// The operations the conductor may call, and no others (R19).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationName {
