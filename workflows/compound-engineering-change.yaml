@@ -444,6 +444,10 @@ states:
     max_entries: 12
     action:
       type: agent
+      # Starts on low effort; the profile step or an escalation may raise
+      # the effort to medium at most. The model keeps the globals.
+      effort: low
+      ceiling: { effort: medium }
       message:
         - "Run the `ce-work` skill with these arguments: mode:return-to-caller {{ artifacts.plan_doc }}"
         - when: context.variables.review_findings
