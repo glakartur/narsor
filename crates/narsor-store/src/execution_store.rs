@@ -8,6 +8,7 @@ use crate::atomic::{
 use crate::conversation::ConversationStore;
 use crate::event_log::EventLog;
 use crate::paths::{StatePaths, CHECKPOINT_PREFIX, DEFAULT_ROOT};
+use crate::pending_edits::{PendingEdits, MAX_PENDING_EDITS_BYTES, PENDING_EDITS_VERSION};
 use crate::step_profile::{
     StepProfileEntry, StepProfileResult, MAX_STEP_PROFILE_BYTES, STEP_PROFILE_VERSION,
 };
@@ -393,6 +394,36 @@ impl ExecutionStore {
             });
         }
         Ok(result)
+    }
+
+    /// Reads the variable edits queued while a pass ran; empty when none.
+    ///
+    /// A damaged file, a file larger than [`MAX_PENDING_EDITS_BYTES`] and a
+    /// file of another version are errors: the caller must not drop edits it
+    /// cannot read.
+    pub fn read_pending_edits(&self, execution_id: &str) -> Result<Option<PendingEdits>> {
+        let path = self.paths.pending_edits_file(execution_id);
+        let Some(edits) = read_json_capped::<PendingEdits>(&path, MAX_PENDING_EDITS_BYTES)? else {
+            return Ok(None);
+        };
+        if edits.version != PENDING_EDITS_VERSION {
+            return Err(PersistenceError::UnsupportedVersion {
+                path,
+                found: edits.version,
+                supported: PENDING_EDITS_VERSION,
+            });
+        }
+        Ok(Some(edits))
+    }
+
+    /// Atomically replaces the file of queued variable edits.
+    pub fn write_pending_edits(&self, execution_id: &str, edits: &PendingEdits) -> Result<()> {
+        write_json_atomic(&self.paths.pending_edits_file(execution_id), edits)
+    }
+
+    /// Removes the file of queued variable edits; no error when it is gone.
+    pub fn remove_pending_edits(&self, execution_id: &str) -> Result<()> {
+        remove_file_if_exists(&self.paths.pending_edits_file(execution_id)).map(|_| ())
     }
 
     /// Creates and returns the directory for one artifact of an execution.

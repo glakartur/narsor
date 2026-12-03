@@ -158,6 +158,31 @@ pub fn event_line(event: &Event) -> String {
             from_state,
             to_state,
         } => format!("human_transition_selected  {from_state} → {to_state}"),
+        EventData::StepProfileChanged {
+            step_id,
+            to_model,
+            to_effort,
+            requested_model,
+            requested_effort,
+            clamped,
+            ..
+        } => format!(
+            "step_profile_changed  {step_id}: {} / {}{}",
+            to_model.as_deref().unwrap_or("default"),
+            to_effort.as_deref().unwrap_or("default"),
+            if *clamped {
+                format!(
+                    " (clamped, requested {} / {})",
+                    requested_model.as_deref().unwrap_or("-"),
+                    requested_effort.as_deref().unwrap_or("-")
+                )
+            } else {
+                String::new()
+            }
+        ),
+        EventData::VariableChangedByConductor { variable, to, .. } => {
+            format!("variable_changed  {variable} = {}", shown_value(to))
+        }
         EventData::VariableSetByWorkflow {
             variable,
             value,

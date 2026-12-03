@@ -16,7 +16,7 @@
 //!     conversations/{attempt_id}.jsonl.zst    -- closed attempt, compressed
 //!     step-profile.json           -- the latest result of a `profile` step, see step_profile
 //!     conductor/                  -- the conductor's chat and threads, see narsor_engine::conductor
-//! {internal}/conductor/{execution_id}/   -- the conductor's state, title and annotations
+//! {internal}/conductor/{execution_id}/   -- the conductor's state, title, annotations and pending-edits.json
 //! {internal}/checkpoints/{execution_id}/ -- workspace checkpoints
 //! ```
 //!
@@ -33,6 +33,7 @@ pub mod event_log;
 pub mod execution_store;
 pub mod lock;
 pub mod paths;
+pub mod pending_edits;
 pub mod read_stats;
 pub mod step_profile;
 
@@ -51,10 +52,13 @@ pub use event_log::EventLog;
 pub use execution_store::{ExecutionStore, PENDING_EVENT_FILE, PENDING_INPUT_FILE};
 pub use paths::{
     CatalogPaths, ServerStatePaths, StatePaths, WorkPaths, AGENT_HARNESS_SELECTION_FILE,
-    CONTEXT_FILE, DEFAULT_ROOT, RUNNER_STATE_FILE, STATE_FILE, STEP_PROFILE_FILE, TEMP_SUFFIX,
+    CONTEXT_FILE, DEFAULT_ROOT, PENDING_EDITS_FILE, RUNNER_STATE_FILE, STATE_FILE,
+    STEP_PROFILE_FILE, TEMP_SUFFIX,
 };
+pub use pending_edits::{PendingEdits, MAX_PENDING_EDITS_BYTES, PENDING_EDITS_VERSION};
 pub use step_profile::{
-    StepProfileEntry, StepProfileResult, MAX_STEP_PROFILE_BYTES, STEP_PROFILE_VERSION,
+    StepProfileEntry, StepProfileResult, MAX_STEP_PROFILE_BYTES, PROFILED_BY_CONDUCTOR,
+    STEP_PROFILE_VERSION,
 };
 
 use std::io;

@@ -481,6 +481,8 @@ pub fn build_timeline(
             // pinned to the visit it happened in, like a decision.
             EventData::DecisionMade { .. }
             | EventData::VariableSetByWorkflow { .. }
+            | EventData::StepProfileChanged { .. }
+            | EventData::VariableChangedByConductor { .. }
             | EventData::ArtifactCreated { .. }
             | EventData::ProblemRaised { .. }
             | EventData::ConductorStarted { .. }

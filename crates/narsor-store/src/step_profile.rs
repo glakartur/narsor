@@ -36,6 +36,11 @@ use narsor_model::domain::profile::Setting;
 /// The version of `step-profile.json` this binary writes and reads.
 pub const STEP_PROFILE_VERSION: u32 = 1;
 
+/// The `profiled_by` value of an entry that the conductor stored for the
+/// owner. A `profile` step that writes its result keeps these entries for the
+/// steps it does not name.
+pub const PROFILED_BY_CONDUCTOR: &str = "conductor";
+
 /// The largest `step-profile.json` the engine reads, in bytes. A larger file
 /// is a read error, which the caller treats as "no profile".
 pub const MAX_STEP_PROFILE_BYTES: u64 = 256 * 1024;
@@ -109,8 +114,57 @@ impl StepProfileResult {
         }
     }
 
+    /// The entries of `profile_step`'s own result `entries`, plus the entries
+    /// of this result that the conductor stored for steps `entries` does not
+    /// name. For a step that `entries` names, the newer entry wins.
+    pub fn merged_with_profile_result(
+        &self,
+        entries: &[StepProfileEntry],
+    ) -> Vec<StepProfileEntry> {
+        let kept = self.entries.iter().filter(|old| {
+            old.profiled_by == PROFILED_BY_CONDUCTOR
+                && !entries.iter().any(|new| new.step_id == old.step_id)
+        });
+        entries.iter().chain(kept).cloned().collect()
+    }
+
     /// The first entry for `step_id`, if there is one.
     pub fn lookup(&self, step_id: &str) -> Option<&StepProfileEntry> {
         self.entries.iter().find(|entry| entry.step_id == step_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(step: &str, by: &str) -> StepProfileEntry {
+        StepProfileEntry {
+            step_id: step.to_string(),
+            model: Some("large".to_string()),
+            effort: None,
+            rationale: String::new(),
+            requested_model: None,
+            requested_effort: None,
+            profiled_by: by.to_string(),
+            decided_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn a_profile_result_keeps_only_conductor_entries_it_does_not_name() {
+        let stored = StepProfileResult::new(vec![
+            entry("review", PROFILED_BY_CONDUCTOR),
+            entry("work", PROFILED_BY_CONDUCTOR),
+            entry("build", "profile"),
+        ]);
+
+        let merged = stored.merged_with_profile_result(&[entry("work", "profile")]);
+
+        let seen: Vec<_> = merged
+            .iter()
+            .map(|e| (e.step_id.as_str(), e.profiled_by.as_str()))
+            .collect();
+        assert_eq!(seen, [("work", "profile"), ("review", "conductor")]);
     }
 }

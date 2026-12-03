@@ -122,7 +122,7 @@ pub fn check_profile(
 }
 
 /// An entry for a step on the list, from a confident agent.
-fn checked_entry(
+pub(crate) fn checked_entry(
     candidate: &ProfileCandidate,
     proposed: &ProposedSetting,
     profiled_by: &str,

@@ -412,6 +412,42 @@ pub enum EventData {
         warning: Option<String>,
     },
 
+    /// The conductor changed the model or the effort of a step at the
+    /// owner's request. The values are the ones the step starts on:
+    /// `to_*` is the stored entry after the clamp to the ceiling, `from_*` the
+    /// setting before the change. `requested_*` is what was asked for.
+    StepProfileChanged {
+        step_id: String,
+        #[serde(default)]
+        from_model: Option<String>,
+        #[serde(default)]
+        from_effort: Option<String>,
+        #[serde(default)]
+        to_model: Option<String>,
+        #[serde(default)]
+        to_effort: Option<String>,
+        #[serde(default)]
+        requested_model: Option<String>,
+        #[serde(default)]
+        requested_effort: Option<String>,
+        /// Whether a requested value was above the ceiling and was lowered
+        /// to it.
+        #[serde(default)]
+        clamped: bool,
+    },
+    /// The conductor changed a global variable at the owner's request. The
+    /// event is recorded when the value reaches the context: at once, or at
+    /// the step boundary when a pass was running.
+    VariableChangedByConductor {
+        /// The variable, by its declared name.
+        variable: String,
+        /// The value before, `None` when the context had none.
+        #[serde(default)]
+        from: Option<serde_json::Value>,
+        /// The value written.
+        to: serde_json::Value,
+    },
+
     // External events
     ExternalEventReceived {
         event_type: String,
@@ -987,6 +1023,26 @@ impl Event {
                 state_id,
                 ..
             } => format!("Conductor decision {decision_id} undone: back to '{state_id}'"),
+
+            EventData::StepProfileChanged {
+                step_id,
+                to_model,
+                to_effort,
+                clamped,
+                ..
+            } => format!(
+                "Conductor set the profile of '{step_id}' to model {} and effort {}{}",
+                to_model.as_deref().unwrap_or("default"),
+                to_effort.as_deref().unwrap_or("default"),
+                if *clamped {
+                    " (clamped to the ceiling)"
+                } else {
+                    ""
+                }
+            ),
+            EventData::VariableChangedByConductor { variable, to, .. } => {
+                format!("Conductor set variable '{variable}' to {to}")
+            }
 
             EventData::ExternalEventReceived {
                 event_type, source, ..

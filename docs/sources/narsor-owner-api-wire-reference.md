@@ -875,6 +875,8 @@ When `has_more` is true, ask again with `after` = `sequence` of the last event. 
 | `conductor_decision` | `decision_id`, `kind`, `state_id?`, `output_label?`, `episode?`, `confidence` (`high`\|`low`, default `low`), `rationale?` |
 | `conductor_decision_undone` | `decision_id`, `state_id`, `warning?` |
 | `external_event_received` | `event_type`, `source`, `payload` |
+| `step_profile_changed` | `step_id`, `from_model?`, `from_effort?`, `to_model?`, `to_effort?`, `requested_model?`, `requested_effort?`, `clamped` (bool) |
+| `variable_changed_by_conductor` | `variable`, `from?`, `to` |
 | `variable_set_by_workflow` | `variable`, `value`, `state_id`, `output_label`, `local` (bool) |
 | `transition_taken` | `from_state`, `to_state`, `output_label` |
 | `entry_limit_reached` | `state_id`, `entries`, `max_entries` |

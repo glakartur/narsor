@@ -134,6 +134,10 @@ pub const STEP_PROFILE_FILE: &str = "step-profile.json";
 /// inside the readable execution directory. Written by the runner only.
 pub const RUNNER_STATE_FILE: &str = "runner-state.json";
 
+/// The name of the file that holds the variable edits queued while a pass
+/// ran, inside the conductor's internal directory.
+pub const PENDING_EDITS_FILE: &str = "pending-edits.json";
+
 /// The definition an execution was started from, pinned inside its directory.
 ///
 /// An execution is resumable from its own record alone, so the definition
@@ -525,6 +529,12 @@ impl StatePaths {
         self.internal_root
             .join(INTERNAL_CONDUCTOR_DIR)
             .join(execution_id)
+    }
+
+    /// `{internal}/conductor/{execution_id}/pending-edits.json`
+    pub fn pending_edits_file(&self, execution_id: &str) -> PathBuf {
+        self.conductor_internal_dir(execution_id)
+            .join(PENDING_EDITS_FILE)
     }
 
     /// `{internal}/conductor/{execution_id}/annotations`

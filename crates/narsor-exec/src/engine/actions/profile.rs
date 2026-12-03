@@ -47,11 +47,13 @@ mod contract;
 mod entries;
 mod report;
 
+pub(crate) use answer::ProposedSetting;
 pub use answer::{read_profile_answer, ProfileAnswer};
 pub use candidates::{profile_candidates, ProfileCandidate};
 use contract::{answer_contract, data_block};
 pub use contract::{answer_schema, PROFILE_REPROMPT};
 use entries::check_profile;
+pub(crate) use entries::checked_entry;
 use report::summary;
 
 /// The [`ActionResult::data`] key carrying the checked entries of a

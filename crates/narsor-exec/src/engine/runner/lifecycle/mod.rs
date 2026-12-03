@@ -9,6 +9,7 @@ mod pause;
 mod resume;
 mod run;
 pub(super) mod run_handle;
+pub(super) mod task_edits;
 
 pub(super) use claim::*;
 pub(super) use run_handle::*;
