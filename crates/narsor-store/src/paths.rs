@@ -606,17 +606,6 @@ impl ServerStatePaths {
         self.orchestration_task_dir(task_id).join(TASK_RECORD_FILE)
     }
 
-    /// `{state}/narsor-server/orchestration/tasks/{task_id}/steps.json`
-    pub fn orchestration_task_steps_file(&self, task_id: &str) -> PathBuf {
-        self.orchestration_task_dir(task_id).join(TASK_STEPS_FILE)
-    }
-
-    /// `{state}/narsor-server/orchestration/tasks/{task_id}/history-{generation}.jsonl`
-    pub fn orchestration_task_history_file(&self, task_id: &str, generation: u64) -> PathBuf {
-        self.orchestration_task_dir(task_id)
-            .join(task_history_file_name(generation))
-    }
-
     /// `{state}/narsor-server/orchestration/tasks/{task_id}/task.lock`
     pub fn orchestration_task_lock_file(&self, task_id: &str) -> PathBuf {
         self.orchestration_task_dir(task_id).join(TASK_LOCK_FILE)
