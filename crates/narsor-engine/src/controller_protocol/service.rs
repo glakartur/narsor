@@ -36,6 +36,7 @@ use crate::environment::LaunchResolver;
 use crate::materials::{MaterialLimits, MaterialStore};
 use crate::observers::ObserverStore;
 use crate::orchestration::{ControlPlane, OwnerRef, ResumePolicy};
+use crate::persistence::read_stats::{self, IoStats};
 use reads::Relay;
 
 /// Converts a configured period; one too large for the calendar counts as
@@ -334,6 +335,9 @@ impl ProtocolService {
     /// pool, so that a wait for a task's lock holds a blocking thread and
     /// never an async worker. Unlike a runner step, it has no admission and
     /// no time limit: an owner read of a locked task may wait.
+    ///
+    /// Inside [`measure_request`], what the work read, wrote and waited for
+    /// counts toward the request.
     pub async fn run_blocking<T>(
         self: &Arc<Self>,
         work: impl FnOnce(&ProtocolService) -> ProtocolResult<T> + Send + 'static,
@@ -342,10 +346,36 @@ impl ProtocolService {
         T: Send + 'static,
     {
         let service = Arc::clone(self);
-        tokio::task::spawn_blocking(move || work(&service))
-            .await
-            .map_err(ProtocolError::from)?
+        let (result, io) =
+            tokio::task::spawn_blocking(move || read_stats::measure(|| work(&service)))
+                .await
+                .map_err(ProtocolError::from)?;
+        // Outside a measured request there is nothing to add to.
+        let _ = REQUEST_IO.try_with(|total| {
+            let mut sum = total.get();
+            sum.add(&io);
+            total.set(sum);
+        });
+        result
     }
+}
+
+tokio::task_local! {
+    /// What the blocking work of the request in this task read, wrote and
+    /// waited for so far.
+    static REQUEST_IO: std::cell::Cell<IoStats>;
+}
+
+/// Runs `request` and returns its output with what all of its
+/// [`ProtocolService::run_blocking`] work read, wrote and waited for. The
+/// server measures each owner request with it.
+pub async fn measure_request<F: std::future::Future>(request: F) -> (F::Output, IoStats) {
+    REQUEST_IO
+        .scope(std::cell::Cell::new(IoStats::default()), async {
+            let output = request.await;
+            (output, REQUEST_IO.with(std::cell::Cell::get))
+        })
+        .await
 }
 
 fn parse_identifier<T>(parsed: Result<T, crate::domain::InvalidIdentifier>) -> ProtocolResult<T> {

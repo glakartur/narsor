@@ -13,11 +13,13 @@
 
 use super::{PersistenceError, Result};
 use crate::paths::{is_temp_file, unique_temp_path_for};
+use crate::read_stats::{record_read, record_write};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 /// Creates `dir` and all missing parents.
 pub fn ensure_dir(dir: &Path) -> Result<()> {
@@ -164,11 +166,14 @@ pub fn remove_file_if_exists(path: &Path) -> Result<bool> {
 
 /// Reads and deserializes a JSON file, naming the file in every error.
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    let started = Instant::now();
     let bytes = fs::read(path).map_err(|source| PersistenceError::io(path, source))?;
-    serde_json::from_slice(&bytes).map_err(|source| PersistenceError::Deserialize {
+    let parsed = serde_json::from_slice(&bytes).map_err(|source| PersistenceError::Deserialize {
         path: path.to_path_buf(),
         source,
-    })
+    });
+    record_read(bytes.len(), started);
+    parsed
 }
 
 /// Reads `path` as JSON, `None` when the file does not exist.
@@ -177,6 +182,7 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
 /// nothing past the limit is read, even from a file that grows while it is
 /// read.
 pub fn read_json_capped<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<Option<T>> {
+    let started = Instant::now();
     let file = match File::open(path) {
         Ok(file) => file,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -203,12 +209,15 @@ pub fn read_json_capped<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<
     if size > limit {
         return Err(too_large(size));
     }
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|source| PersistenceError::Deserialize {
-            path: path.to_path_buf(),
-            source,
-        })
+    let parsed =
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|source| PersistenceError::Deserialize {
+                path: path.to_path_buf(),
+                source,
+            });
+    record_read(bytes.len(), started);
+    parsed
 }
 
 /// Removes every `*.tmp` file directly inside `dir`.
@@ -257,6 +266,7 @@ pub fn write_and_sync(path: &Path, bytes: &[u8]) -> Result<()> {
         .map_err(|source| PersistenceError::io(path, source))?;
     file.sync_all()
         .map_err(|source| PersistenceError::io(path, source))?;
+    record_write(bytes.len());
     Ok(())
 }
 
@@ -280,6 +290,7 @@ pub fn write_and_sync_with_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<
         .map_err(|source| PersistenceError::io(path, source))?;
     file.sync_all()
         .map_err(|source| PersistenceError::io(path, source))?;
+    record_write(bytes.len());
     Ok(())
 }
 

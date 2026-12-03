@@ -629,6 +629,81 @@ async fn a_snapshot_over_its_time_limit_is_refused_with_slow_store_and_still_com
 }
 
 #[tokio::test]
+async fn a_slow_owner_request_leaves_one_warning_with_its_kind_task_and_lock_wait() {
+    let fx = Fixture::new(1);
+    let router = fx.router();
+    let runner = &fx.runners[0];
+    start_task(&fx, runner);
+    logged();
+    let held = fx.hold_lock(runner, StdDuration::from_millis(600));
+    let uri = format!("/control/v1/tasks/{}/commands", runner.task_id);
+    let command = json!({ "command": "pause", "idempotency_key": "pause-1" });
+
+    let response = router
+        .clone()
+        .oneshot(request("POST", &uri, OWNER_TOKEN, Some(command)))
+        .await
+        .unwrap();
+    drop(held);
+    let quick = router
+        .oneshot(request("GET", "/control/v1/tasks", OWNER_TOKEN, None))
+        .await
+        .unwrap();
+
+    assert_eq!(quick.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::OK);
+    let log = logged();
+    let task = runner.task_id.as_str();
+    let warnings: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("slow owner request") && line.contains(task))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{log}");
+    let warning = warnings[0];
+    assert!(
+        warning.contains("kind=/control/v1/tasks/{task_id}/commands"),
+        "{warning}"
+    );
+    let field = |name: &str| -> u64 {
+        let start = warning.find(&format!(" {name}=")).unwrap() + name.len() + 2;
+        warning[start..]
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    assert!(field("lock_wait_ms") >= 400, "{warning}");
+    assert!(field("files_read") >= 1, "{warning}");
+    assert!(field("bytes_written") > 0, "{warning}");
+}
+
+#[tokio::test]
+async fn the_measure_of_an_owner_list_counts_the_record_of_each_task() {
+    let fx = Fixture::new(3);
+    let owner = OwnerRef::new(LOCAL_OWNER);
+    let records: u64 = fx
+        .runners
+        .iter()
+        .map(|runner| {
+            std::fs::metadata(state_paths(&fx).orchestration_task_file(runner.task_id.as_str()))
+                .unwrap()
+                .len()
+        })
+        .sum();
+
+    let (listed, io) = narsor_engine::controller_protocol::service::measure_request(
+        fx.service
+            .run_blocking(move |service| service.list_tasks_where(&owner, None)),
+    )
+    .await;
+
+    assert_eq!(listed.unwrap().tasks.len(), 3);
+    assert!(io.files_read >= 3, "{io:?}");
+    assert!(io.bytes_read >= records, "{io:?}");
+}
+
+#[tokio::test]
 async fn a_task_over_its_permits_is_refused_at_once_and_other_tasks_and_forged_tokens_are_not_affected(
 ) {
     let fx = Fixture::configured(2, |config| config.runner_request_limit = NO_LIMIT);

@@ -47,10 +47,12 @@ impl FileLock {
             .truncate(false)
             .open(&path)
             .map_err(|source| PersistenceError::io(&path, source))?;
+        let started = std::time::Instant::now();
         loop {
             // SAFETY: `file` owns a valid descriptor for the duration of the call.
             let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
             if result == 0 {
+                crate::read_stats::record_lock_wait(started);
                 return Ok(Self { file });
             }
             let source = std::io::Error::last_os_error();
