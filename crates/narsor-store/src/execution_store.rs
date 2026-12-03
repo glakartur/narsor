@@ -67,6 +67,9 @@ fn move_entry(from: &Path, to: &Path, kind: EntryKind) -> Result<usize> {
         remove_path(from, &meta)?;
         return Ok(0);
     }
+    if file_type.is_dir() {
+        strip_unsafe_entries(from)?;
+    }
     if fs::symlink_metadata(to).is_ok() {
         remove_path(from, &meta)?;
         return Ok(1);
@@ -76,6 +79,27 @@ fn move_entry(from: &Path, to: &Path, kind: EntryKind) -> Result<usize> {
     }
     fs::rename(from, to).map_err(|source| PersistenceError::io(from, source))?;
     Ok(1)
+}
+
+/// Walks the directory `dir` without following links and removes every entry
+/// that is neither a regular file nor a directory (symlinks, sockets, ...).
+/// Only the entry itself is removed, never a link target.
+fn strip_unsafe_entries(dir: &Path) -> Result<()> {
+    let entries = fs::read_dir(dir).map_err(|source| PersistenceError::io(dir, source))?;
+    for entry in entries {
+        let entry = entry.map_err(|source| PersistenceError::io(dir, source))?;
+        let path = entry.path();
+        let meta =
+            fs::symlink_metadata(&path).map_err(|source| PersistenceError::io(&path, source))?;
+        let file_type = meta.file_type();
+        if file_type.is_dir() {
+            strip_unsafe_entries(&path)?;
+        } else if !file_type.is_file() {
+            tracing::warn!(path = %path.display(), "migration: removed a nested legacy entry that is not a regular file or directory");
+            remove_path(&path, &meta)?;
+        }
+    }
+    Ok(())
 }
 
 /// Removes `path` without following it when it is a symlink.
@@ -507,24 +531,22 @@ impl ExecutionStore {
             let conductor_is_link = fs::symlink_metadata(&old_conductor)
                 .map(|meta| meta.file_type().is_symlink())
                 .unwrap_or(false);
-            let names: &[&str] = if conductor_is_link {
+            if conductor_is_link {
                 tracing::warn!(path = %old_conductor.display(), "migration: skipped a conductor directory that is a symlink");
-                &[]
             } else {
-                &[CONDUCTOR_STATE_NAME, CONDUCTOR_TITLE_NAME]
-            };
-            for name in names {
+                for name in [CONDUCTOR_STATE_NAME, CONDUCTOR_TITLE_NAME] {
+                    moved += move_entry(
+                        &old_conductor.join(name),
+                        &new_conductor.join(name),
+                        EntryKind::File,
+                    )?;
+                }
                 moved += move_entry(
-                    &old_conductor.join(name),
-                    &new_conductor.join(name),
-                    EntryKind::File,
+                    &self.paths.legacy_conductor_annotations_dir(&execution_id),
+                    &self.paths.conductor_annotations_dir(&execution_id),
+                    EntryKind::Dir,
                 )?;
             }
-            moved += move_entry(
-                &self.paths.legacy_conductor_annotations_dir(&execution_id),
-                &self.paths.conductor_annotations_dir(&execution_id),
-                EntryKind::Dir,
-            )?;
 
             let checkpoints = self.paths.checkpoints_dir(&execution_id);
             for entry in fs::read_dir(&execution_dir)
@@ -755,5 +777,47 @@ mod tests {
         assert!(!store.paths().checkpoints_dir(EXECUTION).exists());
         assert!(!store.paths().conductor_annotations_dir(EXECUTION).exists());
         assert!(secret.join("keep.json").exists(), "target must stay intact");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migration_removes_nested_symlinks_and_skips_a_symlinked_conductor() {
+        let root = TempRoot::new();
+        let store = store(&root);
+        let secret = root.path.join("secret");
+        fs::create_dir_all(&secret).unwrap();
+        fs::write(secret.join("keep.json"), "{}").unwrap();
+
+        // Nested link inside a legacy annotations directory.
+        let annotations = store.paths().legacy_conductor_annotations_dir(EXECUTION);
+        let nested = annotations.join("sub");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(annotations.join("gate.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(&secret, nested.join("link")).unwrap();
+        std::os::unix::fs::symlink(secret.join("keep.json"), annotations.join("f.json")).unwrap();
+
+        assert_eq!(store.migrate_internal_layout().unwrap(), 1);
+
+        let moved = store.paths().conductor_annotations_dir(EXECUTION);
+        assert!(moved.join("gate.json").exists());
+        assert!(fs::symlink_metadata(moved.join("sub/link")).is_err());
+        assert!(fs::symlink_metadata(moved.join("f.json")).is_err());
+        assert!(secret.join("keep.json").exists(), "target must stay intact");
+
+        // A symlinked conductor directory: nothing moves, not even annotations.
+        let other = TempRoot::new();
+        let store = self::store(&other);
+        let real = other.path.join("real-conductor");
+        fs::create_dir_all(real.join("annotations")).unwrap();
+        fs::write(real.join("state.json"), "{}").unwrap();
+        fs::write(real.join("annotations/gate.json"), "{}").unwrap();
+        let conductor = store.paths().conductor_dir(EXECUTION);
+        let _ = fs::remove_dir_all(&conductor);
+        std::os::unix::fs::symlink(&real, &conductor).unwrap();
+
+        assert_eq!(store.migrate_internal_layout().unwrap(), 0);
+        assert!(real.join("state.json").exists());
+        assert!(real.join("annotations/gate.json").exists());
+        assert!(!store.paths().conductor_annotations_dir(EXECUTION).exists());
     }
 }

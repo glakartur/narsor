@@ -553,6 +553,11 @@ impl ConductorStore {
         self.annotations_dir.join(format!("{key}.json"))
     }
 
+    /// `{execution}`: the directory that holds the conductor directory.
+    fn execution_dir(&self) -> &Path {
+        self.dir.parent().unwrap_or(&self.dir)
+    }
+
     fn legacy_annotation_file(&self, key: &str) -> PathBuf {
         self.legacy_annotations_dir.join(format!("{key}.json"))
     }
@@ -564,7 +569,12 @@ impl ConductorStore {
     pub fn load_state(&self) -> Result<ConductorState> {
         let path = self.state_file();
         let state: ConductorState =
-            match read_json_or_legacy(&path, &self.internal_dir, &self.legacy_state_file()) {
+            match read_json_or_legacy(
+                &path,
+                &self.internal_dir,
+                &self.legacy_state_file(),
+                self.execution_dir(),
+            ) {
                 Ok(state) => state,
                 Err(PersistenceError::Io { source, .. })
                     if source.kind() == ErrorKind::NotFound =>
@@ -856,6 +866,7 @@ impl ConductorStore {
             &self.title_file(),
             &self.internal_dir,
             &self.legacy_title_file(),
+            self.execution_dir(),
         ) {
             Ok(saved) => Ok(Some(saved.title).filter(|title| !title.is_empty())),
             Err(PersistenceError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
@@ -867,10 +878,14 @@ impl ConductorStore {
 
     /// The annotation of the gate `key`, if there is one.
     pub fn load_annotation(&self, key: &str) -> Result<Option<Annotation>> {
+        if is_symlink(&self.annotation_file(key)) {
+            return Ok(None);
+        }
         match read_json_or_legacy(
             &self.annotation_file(key),
             &self.internal_dir,
             &self.legacy_annotation_file(key),
+            self.execution_dir(),
         ) {
             Ok(annotation) => Ok(Some(annotation)),
             Err(PersistenceError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
@@ -884,30 +899,39 @@ impl ConductorStore {
 /// Reads `path`. Falls back to `legacy` (the place of an old-layout storage)
 /// only when `internal_dir` does not exist at all: a storage that is not
 /// migrated yet. A missing file next to an existing `internal_dir` is just
-/// missing. A `legacy` that is a symlink counts as missing.
+/// missing. A `legacy` path counts as missing when any component from
+/// `execution_dir` down to it is a symlink.
 fn read_json_or_legacy<T: serde::de::DeserializeOwned>(
     path: &Path,
     internal_dir: &Path,
     legacy: &Path,
+    execution_dir: &Path,
 ) -> Result<T> {
     match read_json(path) {
         Err(PersistenceError::Io { source, .. })
             if source.kind() == ErrorKind::NotFound
                 && fs::symlink_metadata(internal_dir).is_err() =>
         {
-            let is_link = fs::symlink_metadata(legacy)
-                .map(|meta| meta.file_type().is_symlink())
-                .unwrap_or(false);
-            if is_link {
+            if legacy
+                .ancestors()
+                .take_while(|dir| dir.starts_with(execution_dir))
+                .any(is_symlink)
+            {
                 return Err(PersistenceError::io(
                     legacy,
-                    std::io::Error::new(ErrorKind::NotFound, "legacy path is a symlink"),
+                    std::io::Error::new(ErrorKind::NotFound, "legacy path contains a symlink"),
                 ));
             }
             read_json(legacy)
         }
         other => other,
     }
+}
+
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
 }
 
 /// Truncates the file at `path` to just after its last newline, dropping the
@@ -998,6 +1022,30 @@ mod tests {
             std::os::unix::fs::symlink(&target, store.legacy_title_file()).unwrap();
             assert_eq!(store.load_generated_title().unwrap(), None);
         }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_component_blocks_legacy_read_and_symlinked_annotation_is_missing() {
+        let root =
+            std::env::temp_dir().join(format!("narsor-conductor-store-{}", uuid::Uuid::new_v4()));
+        let paths = StatePaths::new(&root);
+        let store = ConductorStore::new(&paths, "exec-1");
+        let real = root.join("elsewhere");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("title.json"), r#"{"title":"linked"}"#).unwrap();
+        // `conductor/` itself is a link to a directory holding a legacy file.
+        fs::create_dir_all(store.dir.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&real, &store.dir).unwrap();
+        assert_eq!(store.load_generated_title().unwrap(), None);
+
+        // A symlinked annotation file is treated as missing.
+        fs::remove_file(&store.dir).unwrap();
+        fs::create_dir_all(&store.annotations_dir).unwrap();
+        fs::write(real.join("g.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(real.join("g.json"), store.annotation_file("g")).unwrap();
+        assert!(store.load_annotation("g").unwrap().is_none());
         let _ = fs::remove_dir_all(&root);
     }
 }
