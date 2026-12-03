@@ -220,6 +220,70 @@ pub fn read_json_capped<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<
     parsed
 }
 
+/// The first `len` bytes of `path`, or all of it when it is shorter; `None`
+/// when the file does not exist. For a file that only grows by appends: the
+/// bytes past `len` are an append nobody committed yet.
+pub fn read_prefix(path: &Path, len: u64) -> Result<Option<Vec<u8>>> {
+    let started = Instant::now();
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(PersistenceError::io(path, source)),
+    };
+    let mut bytes = Vec::new();
+    file.take(len)
+        .read_to_end(&mut bytes)
+        .map_err(|source| PersistenceError::io(path, source))?;
+    record_read(bytes.len(), started);
+    Ok(Some(bytes))
+}
+
+/// Appends `bytes` to `path` at offset `at`, after cutting whatever an
+/// earlier append left past it, and syncs the file. Returns the new length.
+///
+/// A file shorter than `at` lost bytes that were already counted on, so it
+/// is [`AppendError::Short`] and nothing is written.
+pub fn append_at(path: &Path, at: u64, bytes: &[u8]) -> std::result::Result<u64, AppendError> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|source| PersistenceError::io(path, source))?;
+    let len = file
+        .metadata()
+        .map_err(|source| PersistenceError::io(path, source))?
+        .len();
+    if len < at {
+        return Err(AppendError::Short { len });
+    }
+    if len > at {
+        file.set_len(at)
+            .map_err(|source| PersistenceError::io(path, source))?;
+    }
+    use std::io::Seek;
+    file.seek(std::io::SeekFrom::Start(at))
+        .map_err(|source| PersistenceError::io(path, source))?;
+    file.write_all(bytes)
+        .map_err(|source| PersistenceError::io(path, source))?;
+    file.sync_all()
+        .map_err(|source| PersistenceError::io(path, source))?;
+    record_write(bytes.len());
+    Ok(at + bytes.len() as u64)
+}
+
+/// Why [`append_at`] did not append.
+#[derive(Debug, thiserror::Error)]
+pub enum AppendError {
+    /// The file has fewer bytes than the offset of the append.
+    #[error("the file has {len} bytes, fewer than the offset of the append")]
+    Short {
+        /// Its length.
+        len: u64,
+    },
+    /// The file could not be opened, cut, written or synced.
+    #[error(transparent)]
+    Persistence(#[from] PersistenceError),
+}
+
 /// Removes every `*.tmp` file directly inside `dir`.
 ///
 /// A temporary file that outlived its writer is the trace of a crash between

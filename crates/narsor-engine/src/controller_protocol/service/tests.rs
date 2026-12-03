@@ -372,6 +372,7 @@ fn archived_with(
         .unwrap(),
         received_at: chrono::Utc::now(),
         safe_point_generation: None,
+        timeline_digest: None,
     });
     record.archived_run = frozen;
     record
@@ -380,6 +381,10 @@ fn archived_with(
 #[test]
 fn an_archived_task_serves_its_frozen_run_else_its_last_report_trimmed() {
     use super::tasks::served_timeline;
+    let store = crate::orchestration::OrchestrationStore::new(
+        crate::persistence::ServerStatePaths::new(std::env::temp_dir().join("narsor-unused")),
+    );
+    let served_timeline = |record: &TaskRecord| served_timeline(record, &store).unwrap();
     let frozen = crate::orchestration::ArchivedRun {
         timeline: Some(crate::orchestration::archived_timeline(&timeline_of(
             "plan",

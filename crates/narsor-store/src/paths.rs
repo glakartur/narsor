@@ -181,6 +181,16 @@ pub const TASK_RECORD_FILE: &str = "task.json";
 /// Advisory lock serializing every mutation of one task record.
 pub const TASK_LOCK_FILE: &str = "task.lock";
 
+/// The step headers of the last timeline a task's runner reported.
+pub const TASK_STEPS_FILE: &str = "steps.json";
+
+/// The name of generation `generation` of a task's history file: the event
+/// links and the step ids of the last reported timeline, one JSON line per
+/// append.
+pub fn task_history_file_name(generation: u64) -> String {
+    format!("history-{generation}.jsonl")
+}
+
 /// Advisory lock serializing task creation (identifier and queue sequence).
 pub const TASKS_CREATE_LOCK_FILE: &str = "create.lock";
 
@@ -546,6 +556,17 @@ impl ServerStatePaths {
     /// `{state}/narsor-server/orchestration/tasks/{task_id}/task.json`
     pub fn orchestration_task_file(&self, task_id: &str) -> PathBuf {
         self.orchestration_task_dir(task_id).join(TASK_RECORD_FILE)
+    }
+
+    /// `{state}/narsor-server/orchestration/tasks/{task_id}/steps.json`
+    pub fn orchestration_task_steps_file(&self, task_id: &str) -> PathBuf {
+        self.orchestration_task_dir(task_id).join(TASK_STEPS_FILE)
+    }
+
+    /// `{state}/narsor-server/orchestration/tasks/{task_id}/history-{generation}.jsonl`
+    pub fn orchestration_task_history_file(&self, task_id: &str, generation: u64) -> PathBuf {
+        self.orchestration_task_dir(task_id)
+            .join(task_history_file_name(generation))
     }
 
     /// `{state}/narsor-server/orchestration/tasks/{task_id}/task.lock`

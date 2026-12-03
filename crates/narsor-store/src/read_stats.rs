@@ -134,6 +134,25 @@ mod tests {
     }
 
     #[test]
+    fn an_append_and_a_prefix_read_count_their_bytes() {
+        use crate::atomic::{append_at, read_prefix};
+        let dir = temp_dir();
+        let file = dir.join("history.jsonl");
+        std::fs::write(&file, b"").unwrap();
+
+        let (len, stats) = measure(|| {
+            let len = append_at(&file, 0, b"0123456789").unwrap();
+            read_prefix(&file, 4).unwrap();
+            len
+        });
+
+        assert_eq!(len, 10);
+        assert_eq!(stats.bytes_written, 10);
+        assert_eq!((stats.files_read, stats.bytes_read), (1, 4));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn an_inner_scope_also_counts_in_the_outer_one() {
         let dir = temp_dir();
         let file = dir.join("file.json");

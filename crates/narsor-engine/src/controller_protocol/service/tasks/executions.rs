@@ -12,11 +12,12 @@ use narsor_protocol::api::{
     PendingHumanInputView,
 };
 
-use super::history::served_timeline;
+use super::history::served_steps;
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
 use crate::domain::ProblemKind;
 use crate::engine::{InputContinuation, PendingHumanInput};
+use crate::orchestration::OrchestrationStore;
 use crate::orchestration::{OwnerRef, TaskRecord};
 
 impl ProtocolService {
@@ -36,7 +37,7 @@ impl ProtocolService {
                 .filter(|other| execution_id_of(other) == Some(id))
                 .count();
             if reported == 1 {
-                executions.extend(execution_summary(record)?);
+                executions.extend(execution_summary(record, self.control.store())?);
             }
         }
         Ok(ExecutionListResponse { executions })
@@ -62,7 +63,8 @@ impl ProtocolService {
                 format!("execution '{execution_id}' is reported by more than one task"),
             ));
         }
-        let execution = execution_summary(&record)?.ok_or(ProtocolError::NotFound)?;
+        let execution =
+            execution_summary(&record, self.control.store())?.ok_or(ProtocolError::NotFound)?;
         Ok(ExecutionLookupResponse {
             task_id: record.task_id.to_string(),
             execution,
@@ -98,7 +100,10 @@ fn execution_id_of(record: &TaskRecord) -> Option<&str> {
 /// that of the last step once the execution is terminal. What only the
 /// task's storage holds — the context variables, the conductor's activity
 /// and summary — is not part of it.
-fn execution_summary(record: &TaskRecord) -> ProtocolResult<Option<ExecutionSummary>> {
+fn execution_summary(
+    record: &TaskRecord,
+    store: &OrchestrationStore,
+) -> ProtocolResult<Option<ExecutionSummary>> {
     let Some(runner) = record.runner.as_ref() else {
         return Ok(None);
     };
@@ -106,7 +111,8 @@ fn execution_summary(record: &TaskRecord) -> ProtocolResult<Option<ExecutionSumm
     let Some(id) = snapshot.execution_cursor.execution_id.clone() else {
         return Ok(None);
     };
-    let timeline = served_timeline(record);
+    // The start and end of each step are in the step headers.
+    let timeline = served_steps(record, store)?;
     let positions = timeline.as_ref().map(|t| t.positions.as_slice());
     let started_at = positions
         .and_then(|positions| positions.iter().find_map(|position| position.started_at))

@@ -1736,6 +1736,7 @@ terminal_states: { completed: completed, cancelled: cancelled }
             .expect("a snapshot"),
             received_at: chrono::Utc::now(),
             safe_point_generation: None,
+            timeline_digest: None,
         });
         record
     }
@@ -2040,7 +2041,14 @@ terminal_states: { completed: completed, cancelled: cancelled }
 
     /// `record` saved in the control plane as it stands.
     fn saved(service: &ProtocolService, mut record: TaskRecord) -> TaskRecord {
-        service.control.store().save_task(&mut record).unwrap();
+        service
+            .control
+            .store()
+            .save_task(
+                &mut record,
+                crate::orchestration::store::TimelineWrite::Keep,
+            )
+            .unwrap();
         record
     }
 

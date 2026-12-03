@@ -12,7 +12,7 @@ use narsor_engine::orchestration::{
     CommandActor, CommandRequest, ControlPlane, ControllerReport, LossState, MoveTarget, NewTask,
     Observation, ObservedSummary, OrchestrationError, OwnerCommand, OwnerRef, QueueReason,
     ResourceIdentity, ResumeExhaustion, ResumePolicy, ResumeState, RunnerSnapshot, RunnerState,
-    SchedulingPolicy, TaskEventKind, TaskRecord, WorkloadLoss,
+    SchedulingPolicy, TaskEventKind, TaskRecord, WorkloadLoss, TASK_RECORD_VERSION,
 };
 use narsor_engine::persistence::paths::{temp_path_for, ServerStatePaths};
 use narsor_engine::persistence::ExecutionStore;
@@ -2415,7 +2415,10 @@ fn version_one_records_get_keys_once_by_priority_then_arrival() {
             ("second".into(), third + 2)
         ]
     );
-    assert_eq!(reopened.task(&task("third")).unwrap().record_version, 3);
+    assert_eq!(
+        reopened.task(&task("third")).unwrap().record_version,
+        TASK_RECORD_VERSION
+    );
 
     // A second read changes nothing, on disk or in memory.
     let path = fx.root.paths().orchestration_task_file("third");
@@ -2475,7 +2478,7 @@ fn a_reordered_version_two_queue_keeps_its_order_and_an_archived_task_keeps_a_ke
         "the archived task takes no place"
     );
     let stored = stored_json(&fx, "c");
-    assert_eq!(stored["record_version"], 3);
+    assert_eq!(stored["record_version"], TASK_RECORD_VERSION);
     assert_eq!(stored["position_key"], z + 1);
     assert!(
         stored.get("rank").is_none(),
@@ -2538,7 +2541,10 @@ fn a_version_one_record_that_appears_after_the_backend_was_remembered_does_not_d
         "{first:?}"
     );
     second.expect("the retry migrates the backend first");
-    assert_eq!(control.task(&task("b")).unwrap().record_version, 3);
+    assert_eq!(
+        control.task(&task("b")).unwrap().record_version,
+        TASK_RECORD_VERSION
+    );
 }
 
 #[test]
@@ -2555,7 +2561,7 @@ fn a_task_started_under_version_one_is_migrated_before_it_is_mutated() {
         )
         .unwrap()
         .task;
-    assert_eq!(record.record_version, 3);
+    assert_eq!(record.record_version, TASK_RECORD_VERSION);
     assert!(record.position_key > 0, "the record has a key");
 }
 

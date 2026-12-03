@@ -80,6 +80,7 @@ mod secret_store;
 mod server_config;
 mod state_ownership;
 mod step_profile_flow;
+mod task_history;
 mod task_labels;
 mod task_workspaces;
 mod template;

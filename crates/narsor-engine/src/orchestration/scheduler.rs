@@ -69,7 +69,7 @@ use super::model::{
 };
 use super::position;
 use super::resume::limit_stop_key;
-use super::store::queue_order;
+use super::store::{queue_order, TimelineWrite};
 use super::{control_plane::Mutation, ControlPlane};
 use crate::domain::{BackendId, TaskId};
 use std::collections::HashMap;
@@ -503,7 +503,7 @@ impl ControlPlane {
         let _lock = self.store().lock_task(task_id)?;
         let mut record = self.store().load_task(task_id)?;
         record.position_key = key;
-        self.store().save_task(&mut record)
+        self.store().save_task(&mut record, TimelineWrite::Keep)
     }
 
     /// The 1-based position of `record` in its backend's queue, 0 for an

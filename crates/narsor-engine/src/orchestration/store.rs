@@ -59,12 +59,15 @@
 //! give the same answer.
 
 use super::error::{OrchestrationError, Result};
+use super::history::{self, PreparedTimeline};
 use super::model::{
-    BackendLease, DefaultBackendSelection, TaskEvent, TaskRecord, BACKEND_LEASE_VERSION,
-    DEFAULT_BACKEND_SELECTION_VERSION, TASK_RECORD_VERSION,
+    archived_timeline, ArchivedRun, BackendLease, DefaultBackendSelection, TaskEvent, TaskRecord,
+    BACKEND_LEASE_VERSION, DEFAULT_BACKEND_SELECTION_VERSION, QUEUE_KEY_VERSION,
+    TASK_RECORD_VERSION,
 };
 use super::position::{key_after, key_at};
 use crate::domain::{BackendId, TaskId};
+use crate::engine::Timeline;
 use crate::persistence::atomic::{
     cleanup_orphaned_temp_files, read_json, subdirectories, write_json_atomic,
     write_json_atomic_exclusive,
@@ -119,7 +122,7 @@ impl OrchestrationStore {
     /// Loads a task record, migrating it first when it is an older one.
     pub fn load_task(&self, task_id: &TaskId) -> Result<TaskRecord> {
         let record = self.load_task_unmigrated(task_id)?;
-        if record.record_version >= TASK_RECORD_VERSION {
+        if record.record_version >= QUEUE_KEY_VERSION {
             return Ok(record);
         }
         let backend_id = &record.assignment.backend_id;
@@ -166,9 +169,21 @@ impl OrchestrationStore {
         Ok(write_json_atomic_exclusive(&path, record)?)
     }
 
-    /// Atomically replaces a record. Call only under the task's lock.
-    pub(crate) fn save_task(&self, record: &mut TaskRecord) -> Result<()> {
+    /// Atomically replaces a record, with the timeline `timeline` says.
+    /// Call only under the task's lock.
+    ///
+    /// The record is saved at the current version: a timeline an older
+    /// record still holds in its snapshot moves into the files of
+    /// [`history`] first. An archival task keeps no timeline files: what it
+    /// shows is frozen in the record ([`TaskRecord::archived_run`]). The
+    /// files the record no longer names are deleted after it is committed.
+    pub(crate) fn save_task(
+        &self,
+        record: &mut TaskRecord,
+        timeline: TimelineWrite<'_>,
+    ) -> Result<()> {
         let path = self.paths.orchestration_task_file(record.task_id.as_str());
+        let dir = self.paths.orchestration_task_dir(record.task_id.as_str());
         let previous: TaskRecord = read_json(&path)?;
         record.state_since = if previous.task_state() != record.task_state()
             || (record.runner_state == super::model::RunnerState::Provisioning
@@ -178,7 +193,122 @@ impl OrchestrationStore {
         } else {
             previous.state_since
         };
-        Ok(write_json_atomic(&path, record)?)
+        // A record of an older version holds its timeline in the snapshot.
+        let mut converted = None;
+        if let Some(runner) = record.runner.as_mut() {
+            if let Some(inline) = runner.snapshot.timeline.take() {
+                // An archived task from before the frozen run was kept shows
+                // its last reported timeline trimmed: frozen now, so nothing
+                // is lost with the snapshot's copy.
+                if record.runner_state.is_archival() && record.archived_run.is_none() {
+                    record.archived_run = Some(ArchivedRun {
+                        timeline: Some(archived_timeline(&inline)),
+                        workspaces: runner.snapshot.workspaces.clone(),
+                    });
+                }
+                let prepared = PreparedTimeline::new(inline);
+                runner.timeline_digest = Some(prepared.digest());
+                converted = Some(prepared);
+            }
+        }
+        let mut stale = None;
+        if record.runner_state.is_archival() {
+            record.history = None;
+        } else {
+            let prepared = match timeline {
+                TimelineWrite::Report(report) => report,
+                TimelineWrite::Keep => converted.as_ref(),
+            };
+            match prepared {
+                Some(prepared) => {
+                    let (stored, old) = prepared.write(&dir, previous.history.as_ref())?;
+                    record.history = Some(stored);
+                    stale = old;
+                }
+                None if matches!(timeline, TimelineWrite::Report(None)) => record.history = None,
+                None => {}
+            }
+        }
+        if record.record_version >= QUEUE_KEY_VERSION {
+            record.record_version = TASK_RECORD_VERSION;
+        }
+        write_json_atomic(&path, record)?;
+        // Committed: a failure from here on costs disk space, not data.
+        let removed = match (&previous.history, &record.history) {
+            (Some(_), None) => previous.history.as_ref().map(|old| old.generation),
+            _ => stale,
+        };
+        if let Some(generation) = removed {
+            let cleaned = history::remove_history(&dir, generation).and_then(|()| {
+                if record.history.is_none() {
+                    history::remove_steps(&dir)
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(error) = cleaned {
+                tracing::warn!(
+                    task_id = %record.task_id,
+                    %error,
+                    "cannot delete a timeline file the task no longer uses"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The timeline the last runner snapshot of `record` reported, read
+    /// from its files; `None` when it reported none. Takes no lock: when a
+    /// full rewrite deleted the files `record` names, the record is read
+    /// again once.
+    pub fn reported_timeline(&self, record: &TaskRecord) -> Result<Option<Timeline>> {
+        let Some(runner) = &record.runner else {
+            return Ok(None);
+        };
+        if let Some(inline) = &runner.snapshot.timeline {
+            return Ok(Some(inline.clone()));
+        }
+        let Some(stored) = &record.history else {
+            return Ok(None);
+        };
+        let dir = self.paths.orchestration_task_dir(record.task_id.as_str());
+        if let Some(timeline) = history::read_timeline(&dir, stored)? {
+            return Ok(Some(timeline));
+        }
+        let again = self.load_task(&record.task_id)?;
+        match (&again.runner, &again.history) {
+            (Some(runner), _) if runner.snapshot.timeline.is_some() => {
+                Ok(runner.snapshot.timeline.clone())
+            }
+            (Some(_), Some(stored)) => match history::read_timeline(&dir, stored)? {
+                Some(timeline) => Ok(Some(timeline)),
+                None => Err(PersistenceError::io(
+                    dir.join(crate::persistence::paths::task_history_file_name(
+                        stored.generation,
+                    )),
+                    std::io::Error::from(std::io::ErrorKind::NotFound),
+                )
+                .into()),
+            },
+            _ => Ok(None),
+        }
+    }
+
+    /// The step headers of the last reported timeline of `record`: its
+    /// timeline without the event links and the ids of each step. Reads no
+    /// history file.
+    pub fn reported_steps(&self, record: &TaskRecord) -> Result<Option<Timeline>> {
+        let Some(runner) = &record.runner else {
+            return Ok(None);
+        };
+        if let Some(inline) = &runner.snapshot.timeline {
+            return Ok(Some(inline.clone()));
+        }
+        if record.history.is_none() {
+            return Ok(None);
+        }
+        let dir = self.paths.orchestration_task_dir(record.task_id.as_str());
+        Ok(history::read_steps(&dir)?)
     }
 
     /// Appends `record.last_event` to the log if it is not there yet.
@@ -327,7 +457,7 @@ impl OrchestrationStore {
         let (mut legacy, mut current): (Vec<_>, Vec<_>) = records
             .into_iter()
             .filter(|record| record.assignment.backend_id == *backend_id)
-            .partition(|record| record.record_version < TASK_RECORD_VERSION);
+            .partition(|record| record.record_version < QUEUE_KEY_VERSION);
         legacy.sort_by_key(|record| {
             (
                 record.record_version < 2,
@@ -339,7 +469,7 @@ impl OrchestrationStore {
         current.sort_by(queue_order);
         let mut previous: Option<u64> = None;
         for record in current.into_iter().chain(legacy) {
-            if record.record_version == TASK_RECORD_VERSION {
+            if record.record_version >= QUEUE_KEY_VERSION {
                 previous = Some(record.position_key);
                 continue;
             }
@@ -352,10 +482,10 @@ impl OrchestrationStore {
             )?;
             let mut record = self.load_task_unmigrated(&record.task_id)?;
             record.position_key = key;
-            record.record_version = TASK_RECORD_VERSION;
+            record.record_version = QUEUE_KEY_VERSION;
             record.legacy_rank = None;
             record.legacy_priority = None;
-            self.save_task(&mut record)?;
+            self.save_task(&mut record, TimelineWrite::Keep)?;
         }
         Ok(())
     }
@@ -375,7 +505,7 @@ impl OrchestrationStore {
                 continue;
             };
             if record.assignment.backend_id == *backend_id
-                && record.record_version < TASK_RECORD_VERSION
+                && record.record_version < QUEUE_KEY_VERSION
             {
                 legacy = true;
                 break;
@@ -630,6 +760,16 @@ impl OrchestrationStore {
     pub(crate) fn lock_enrollments(&self) -> Result<FileLock> {
         FileLock::acquire(self.paths.enrollments_lock_file()).map_err(Into::into)
     }
+}
+
+/// What a save does with the files of a task's timeline.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum TimelineWrite<'a> {
+    /// Keep the stored timeline; a timeline an older record still holds in
+    /// its snapshot is written to the files.
+    Keep,
+    /// A runner reported this timeline, or none.
+    Report(Option<&'a PreparedTimeline>),
 }
 
 /// Queue order within one backend: by key, creation order among equal keys.

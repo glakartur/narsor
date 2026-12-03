@@ -6,23 +6,45 @@ use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::*;
 use crate::domain::TaskId;
 use crate::engine::Timeline;
-use crate::orchestration::{archived_timeline, OwnerRef, TaskEvent, TaskRecord};
+use crate::orchestration::{
+    archived_timeline, OrchestrationStore, OwnerRef, TaskEvent, TaskRecord,
+};
 
-/// The timeline a task serves: the last one its runner reported, or for an
-/// archived task the copy frozen at archive, else (a task archived before
-/// that copy was kept) its last reported one trimmed the same way. Either
-/// comes from the record alone; no storage is read.
-pub(crate) fn served_timeline(record: &TaskRecord) -> Option<Timeline> {
-    let reported = record
-        .runner
-        .as_ref()
-        .and_then(|runner| runner.snapshot.timeline.as_ref());
-    if !record.runner_state.is_archival() {
-        return reported.cloned();
+/// The timeline a task serves: the last one its runner reported, read from
+/// its files, or for an archived task the copy frozen at archive in the
+/// record, else (a task archived before that copy was kept, in a record not
+/// yet converted) its last reported one trimmed the same way.
+pub(crate) fn served_timeline(
+    record: &TaskRecord,
+    store: &OrchestrationStore,
+) -> ProtocolResult<Option<Timeline>> {
+    if record.runner_state.is_archival() {
+        return Ok(frozen_timeline(record));
     }
+    Ok(store.reported_timeline(record)?)
+}
+
+/// [`served_timeline`] without the event links and the ids of each step:
+/// what the step headers alone hold. Reads no history file.
+pub(crate) fn served_steps(
+    record: &TaskRecord,
+    store: &OrchestrationStore,
+) -> ProtocolResult<Option<Timeline>> {
+    if record.runner_state.is_archival() {
+        return Ok(frozen_timeline(record));
+    }
+    Ok(store.reported_steps(record)?)
+}
+
+/// What an archival task shows of its run; see [`served_timeline`].
+fn frozen_timeline(record: &TaskRecord) -> Option<Timeline> {
     match &record.archived_run {
         Some(run) => run.timeline.clone(),
-        None => reported.map(archived_timeline),
+        None => record
+            .runner
+            .as_ref()
+            .and_then(|runner| runner.snapshot.timeline.as_ref())
+            .map(archived_timeline),
     }
 }
 
@@ -32,7 +54,7 @@ impl ProtocolService {
         let record = self.owned_task(owner, task_id)?;
         let now = self.control.now();
         let runner = record.runner.as_ref();
-        let timeline = served_timeline(&record);
+        let timeline = served_timeline(&record, self.control.store())?;
         Ok(TimelineResponse {
             freshness: match runner {
                 Some(runner) => self.runner_freshness(&record, runner, now)?,
