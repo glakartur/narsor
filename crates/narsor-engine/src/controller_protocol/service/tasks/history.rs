@@ -92,7 +92,27 @@ impl ProtocolService {
     ) -> ProtocolResult<Vec<ControlEventEnvelope>> {
         let task_ids = match only {
             Some(task_id) => vec![task_id.clone()],
-            None => self.control.store().list_task_ids()?,
+            None => {
+                // The active tasks first, the archive index second: a task
+                // that moves between the two is seen at least once. An
+                // archived task is opened only when it has an event the
+                // cursor has not seen.
+                let store = self.control.store();
+                let mut task_ids = store.list_task_ids()?;
+                let listed: std::collections::HashSet<TaskId> = task_ids.iter().cloned().collect();
+                task_ids.extend(
+                    store
+                        .archive_index()?
+                        .into_iter()
+                        .filter(|row| {
+                            row.owner == *owner
+                                && !listed.contains(&row.task_id)
+                                && cursor.position(&row.task_id) < row.revision
+                        })
+                        .map(|row| row.task_id),
+                );
+                task_ids
+            }
         };
         let mut per_task = Vec::new();
         for task_id in task_ids {

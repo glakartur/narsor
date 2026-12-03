@@ -16,14 +16,14 @@ use narsor_engine::orchestration::{
 use narsor_engine::persistence::read_stats::{measure, IoStats};
 use narsor_engine::persistence::ServerStatePaths;
 
-const OWNER: &str = "oidc:https://issuer|artur";
+pub(crate) const OWNER: &str = "oidc:https://issuer|artur";
 const STEPS: usize = 4;
 
 /// A control plane on a temporary state root, with running tasks.
-struct Store {
-    root: PathBuf,
-    control: ControlPlane,
-    lease: BackendLease,
+pub(crate) struct Store {
+    pub(crate) root: PathBuf,
+    pub(crate) control: ControlPlane,
+    pub(crate) lease: BackendLease,
 }
 
 impl Drop for Store {
@@ -33,7 +33,7 @@ impl Drop for Store {
 }
 
 impl Store {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = std::env::temp_dir().join(format!("narsor-history-{}", uuid::Uuid::new_v4()));
         let control = ControlPlane::new(ServerStatePaths::new(&root));
         let lease = control
@@ -46,11 +46,11 @@ impl Store {
         }
     }
 
-    fn paths(&self) -> ServerStatePaths {
+    pub(crate) fn paths(&self) -> ServerStatePaths {
         ServerStatePaths::new(&self.root)
     }
 
-    fn service(&self) -> ProtocolService {
+    pub(crate) fn service(&self) -> ProtocolService {
         ProtocolService::new(
             ControlPlane::new(self.paths()),
             crate::environment_support::seeded_resolver(&self.root),
@@ -58,7 +58,7 @@ impl Store {
     }
 
     /// Creates `id` and drives it to `Running`.
-    fn running(&self, id: &str) {
+    pub(crate) fn running(&self, id: &str) {
         self.control
             .create_task(NewTask::new(
                 task(id),
@@ -95,7 +95,7 @@ impl Store {
 
     /// The runner of `id` reports `timeline` with the next sequence;
     /// whether the report was applied.
-    fn report(&self, id: &str, timeline: Timeline) -> bool {
+    pub(crate) fn report(&self, id: &str, timeline: Timeline) -> bool {
         let sequence = self
             .control
             .task(&task(id))
@@ -105,7 +105,7 @@ impl Store {
         self.report_at(id, sequence, timeline)
     }
 
-    fn report_at(&self, id: &str, sequence: u64, timeline: Timeline) -> bool {
+    pub(crate) fn report_at(&self, id: &str, sequence: u64, timeline: Timeline) -> bool {
         let event_cursor = timeline.links.keys().last().copied().unwrap_or(0);
         self.control
             .record_runner_snapshot(
@@ -118,12 +118,12 @@ impl Store {
             .applied
     }
 
-    fn task_dir(&self, id: &str) -> PathBuf {
+    pub(crate) fn task_dir(&self, id: &str) -> PathBuf {
         self.paths().orchestration_task_dir(id)
     }
 
     /// The names of the history files of `id`.
-    fn history_files(&self, id: &str) -> Vec<String> {
+    pub(crate) fn history_files(&self, id: &str) -> Vec<String> {
         let mut names: Vec<_> = fs::read_dir(self.task_dir(id))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -133,21 +133,21 @@ impl Store {
         names
     }
 
-    fn stored_timeline(&self, id: &str) -> Option<Timeline> {
+    pub(crate) fn stored_timeline(&self, id: &str) -> Option<Timeline> {
         let record = self.control.task(&task(id)).unwrap();
         self.control.store().reported_timeline(&record).unwrap()
     }
 }
 
-fn task(id: &str) -> TaskId {
+pub(crate) fn task(id: &str) -> TaskId {
     TaskId::parse(id).unwrap()
 }
 
-fn backend() -> BackendId {
+pub(crate) fn backend() -> BackendId {
     BackendId::parse("k8s").unwrap()
 }
 
-fn launch_spec() -> TaskLaunchSpec {
+pub(crate) fn launch_spec() -> TaskLaunchSpec {
     use narsor_engine::domain::{
         GitIdentity, ResolvedEnvironment, ResourceProfile, TaskRepository, TaskRepositorySource,
         TaskWorkspace,
@@ -174,7 +174,7 @@ fn launch_spec() -> TaskLaunchSpec {
 
 /// A timeline of [`STEPS`] steps, each with its ids, and `links` event
 /// links, 1 to `links`, spread over the steps.
-fn timeline(links: u64) -> Timeline {
+pub(crate) fn timeline(links: u64) -> Timeline {
     let positions: Vec<_> = (0..STEPS)
         .map(|step| {
             serde_json::json!({

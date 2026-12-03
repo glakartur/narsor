@@ -30,9 +30,15 @@ impl ProtocolService {
     ) -> ProtocolResult<TaskListResponse> {
         let mut cursor = StreamCursor::default();
         let mut kept = Vec::new();
+        // The active tasks first, the archive index second: a task that
+        // moves into the archive between the two is seen at least once.
         let all = self.control.list_tasks()?;
+        let store = self.control.store();
+        let index = store.archive_index()?;
         // Positions count every owner's tasks: the queue is the backend's.
         let positions = crate::orchestration::scheduler::queue_positions(&all);
+        let listed: std::collections::HashSet<TaskId> =
+            all.iter().map(|record| record.task_id.clone()).collect();
         for record in all {
             if record.owner != *owner {
                 continue;
@@ -42,6 +48,23 @@ impl ProtocolService {
                 kept.push(record);
             }
         }
+        // An archived task counts in the cursor by its line in the index;
+        // its folder is opened only when it is listed.
+        let moved: Vec<_> = index
+            .iter()
+            .filter(|row| row.owner == *owner && !listed.contains(&row.task_id))
+            .collect();
+        for row in &moved {
+            cursor.advance(&row.task_id, row.revision);
+        }
+        if archived != Some(false) {
+            for record in store.archived_tasks(moved)? {
+                cursor.advance(&record.task_id, record.revision);
+                kept.push(record);
+            }
+        }
+        // Backends keep the order of their oldest task, archived or not.
+        crate::orchestration::store::sort_for_listing(&mut kept, &index);
         if archived == Some(true) {
             kept.sort_by(|a, b| {
                 archived_at(b)

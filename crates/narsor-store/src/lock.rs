@@ -40,6 +40,13 @@ impl FileLock {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|source| PersistenceError::io(parent, source))?;
         }
+        Self::acquire_in_existing_dir(path)
+    }
+
+    /// [`Self::acquire`] without creating the directory of `path`: when it
+    /// is gone, the error is a [`PersistenceError::Io`] of kind `NotFound`.
+    /// For a lock that belongs to a folder that can move away.
+    pub fn acquire_in_existing_dir(path: PathBuf) -> Result<Self, FileLockError> {
         let file = fs::OpenOptions::new()
             .read(true)
             .write(true)

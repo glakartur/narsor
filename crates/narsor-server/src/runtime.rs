@@ -514,6 +514,12 @@ pub fn recover_orchestration_at_startup(control: ControlPlane) -> ControlPlane {
                     "daemon: deleted the old events of an archived task"
                 );
             }
+            for task_id in &recovery.archived_moves {
+                tracing::info!(
+                    task_id = %task_id,
+                    "daemon: moved an archived task into the archive folder"
+                );
+            }
             for task_id in &recovery.adopted_losses {
                 tracing::info!(
                     task_id = %task_id,

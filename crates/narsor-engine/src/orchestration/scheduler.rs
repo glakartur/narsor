@@ -392,10 +392,16 @@ impl ControlPlane {
             .ok_or_else(|| OrchestrationError::TaskNotFound(task_id.clone()))?;
         check_movable(moved, expected_generation)?;
         if let MoveTarget::Before(anchor) | MoveTarget::After(anchor) = target {
-            if all
-                .iter()
-                .any(|task| task.task_id == *anchor && !in_queue(task))
-            {
+            let listed = all.iter().find(|task| task.task_id == *anchor);
+            let archived = match listed {
+                Some(task) => !in_queue(task),
+                None => self
+                    .store()
+                    .archive_index()?
+                    .iter()
+                    .any(|row| row.task_id == *anchor && row.backend_id == backend_id),
+            };
+            if archived {
                 return Err(OrchestrationError::InvalidMoveAnchor {
                     task_id: task_id.clone(),
                     anchor: anchor.clone(),

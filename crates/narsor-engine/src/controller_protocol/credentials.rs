@@ -692,10 +692,12 @@ impl CredentialStore {
         self.session_of(RunnerRole::Reader, task_id)
     }
 
+    /// The session file of `role` in the task's folder, active or archived.
     fn session_path(&self, role: RunnerRole, task_id: &TaskId) -> PathBuf {
+        let dir = self.control.store().task_dir(task_id);
         match role {
-            RunnerRole::Worker => self.paths().runner_session_file(task_id.as_str()),
-            RunnerRole::Reader => self.paths().reader_session_file(task_id.as_str()),
+            RunnerRole::Worker => dir.join(crate::persistence::paths::RUNNER_SESSION_FILE),
+            RunnerRole::Reader => dir.join(crate::persistence::paths::READER_SESSION_FILE),
         }
     }
 

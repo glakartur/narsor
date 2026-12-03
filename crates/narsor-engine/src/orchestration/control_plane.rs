@@ -75,6 +75,9 @@ pub struct OrchestrationRecovery {
     /// Archived tasks whose old events were deleted from the event log:
     /// `(task, number of events)`.
     pub pruned_event_logs: Vec<(TaskId, usize)>,
+    /// `Archived` tasks moved into the archive folder: their move was cut
+    /// short by a crash.
+    pub archived_moves: Vec<TaskId>,
 }
 
 /// Whether a mutation changed the record.
@@ -150,23 +153,37 @@ impl ControlPlane {
             };
         }
 
-        // Records are never deleted (archive keeps a tombstone), so the
-        // maximum over all of them only ever grows: no separate counter file
-        // that could drift from the records it numbers.
+        // Records are never deleted (archive keeps a tombstone, and the
+        // archive index a line), so the maximum over all of them only ever
+        // grows: no separate counter file that could drift from the records
+        // it numbers. The active tasks first, the index second: a task
+        // that moves between the two is counted at least once.
         let _schedule = self.store.lock_schedule(&request.backend_id)?;
         let tasks = self.store.list_tasks()?;
-        let queue_sequence = tasks
+        let archived = self.store.archive_index()?;
+        let numbered = tasks
             .iter()
-            .map(|task| task.queue_sequence)
-            .max()
-            .unwrap_or(0)
-            + 1;
+            .map(|task| {
+                (
+                    &task.assignment.backend_id,
+                    task.queue_sequence,
+                    task.position_key,
+                )
+            })
+            .chain(
+                archived
+                    .iter()
+                    .map(|row| (&row.backend_id, row.queue_sequence, row.position_key)),
+            );
+        let (mut queue_sequence, mut last_key) = (0, None);
+        for (backend_id, sequence, key) in numbered {
+            queue_sequence = queue_sequence.max(sequence);
+            if *backend_id == request.backend_id {
+                last_key = last_key.max(Some(key));
+            }
+        }
+        let queue_sequence = queue_sequence + 1;
         let now = self.clock.now();
-        let last_key = tasks
-            .iter()
-            .filter(|task| task.assignment.backend_id == request.backend_id)
-            .map(|task| task.position_key)
-            .max();
         let position_key = key_after(key_at(now), last_key);
         // An observer's task says so from its first event on (R19).
         let created = match &request.provenance {
@@ -231,7 +248,7 @@ impl ControlPlane {
             task_id: request.task_id,
         };
 
-        let _task = self.store.lock_task(&record.task_id)?;
+        let _task = self.store.lock_new_task(&record.task_id)?;
         if !self.store.create_task(&record)? {
             // Unreachable while every creator holds the creation lock, but a
             // record that appeared anyway must not be overwritten.
@@ -1165,6 +1182,7 @@ impl ControlPlane {
                 ),
             }
         }
+        let archived_moves = self.store.finish_archive_moves()?;
         let materials = crate::materials::MaterialStore::new(
             self.store.paths(),
             crate::materials::MaterialLimits::default(),
@@ -1187,6 +1205,7 @@ impl ControlPlane {
             removed_material_leftovers,
             adopted_losses,
             pruned_event_logs,
+            archived_moves,
         })
     }
 
@@ -1247,6 +1266,7 @@ impl ControlPlane {
         }
         let _lock = self.store.lock_task(task_id)?;
         let mut record = self.store.load_task(task_id)?;
+        let in_archive = self.store.is_in_archive(task_id);
         // A record of an older version is converted first, under the same
         // lock, so a mutation only meets the current layout.
         if record.record_version < TASK_RECORD_VERSION {
@@ -1276,6 +1296,9 @@ impl ControlPlane {
                     generation: record.generation,
                     kind,
                 };
+                if in_archive {
+                    self.store.mark_archive_write(task_id)?;
+                }
                 self.store.save_task(&mut record, timeline)?;
                 self.store.publish_last_event(&record)?;
                 // The record is committed, so a failure here costs nothing
@@ -1285,6 +1308,21 @@ impl ControlPlane {
                         task_id = %record.task_id,
                         %error,
                         "cannot delete the old events of an archived task"
+                    );
+                }
+                // Nor does one of the archive: the next start completes it.
+                let archived = if in_archive {
+                    self.store.finish_archive_write(&record)
+                } else if record.runner_state == RunnerState::Archived {
+                    self.store.move_to_archive(&record)
+                } else {
+                    Ok(())
+                };
+                if let Err(error) = archived {
+                    tracing::warn!(
+                        task_id = %record.task_id,
+                        %error,
+                        "cannot complete the archive of a task; the next start does"
                     );
                 }
                 Ok((record, value))

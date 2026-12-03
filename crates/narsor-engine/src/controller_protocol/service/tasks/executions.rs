@@ -71,14 +71,30 @@ impl ProtocolService {
         })
     }
 
-    /// Every task record of `owner`, in the control plane's order.
+    /// Every task record of `owner`, archived ones included, in the
+    /// control plane's order.
     fn owned_records(&self, owner: &OwnerRef) -> ProtocolResult<Vec<TaskRecord>> {
-        Ok(self
+        let store = self.control.store();
+        let mut records: Vec<_> = self
             .control
             .list_tasks()?
             .into_iter()
             .filter(|record| record.owner == *owner)
-            .collect())
+            .collect();
+        let index = store.archive_index()?;
+        let listed: std::collections::HashSet<_> = records
+            .iter()
+            .map(|record| record.task_id.clone())
+            .collect();
+        records.extend(
+            store.archived_tasks(
+                index
+                    .iter()
+                    .filter(|row| row.owner == *owner && !listed.contains(&row.task_id)),
+            )?,
+        );
+        crate::orchestration::store::sort_for_listing(&mut records, &index);
+        Ok(records)
     }
 }
 
