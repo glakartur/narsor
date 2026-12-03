@@ -925,6 +925,36 @@ impl OrchestrationStore {
         Ok(moved)
     }
 
+    /// Moves every archived record in the folder of active tasks that this
+    /// build cannot read into the archive, as it is and with no index line:
+    /// nothing will run it again, and no scan opens it from then on.
+    /// Returns the tasks it moved.
+    pub(crate) fn move_unreadable_archives(&self) -> Result<Vec<TaskId>> {
+        let mut moved = Vec::new();
+        for task_id in self.task_ids_on_disk()? {
+            let loaded = self.load_task_unmigrated(&task_id);
+            let unreadable = matches!(
+                skip_unreadable_archive(loaded, || {
+                    fs::read(self.task_dir(&task_id).join(TASK_RECORD_FILE))
+                        .is_ok_and(|raw| is_archived_record(&raw))
+                }),
+                Ok(Scanned::UnreadableArchive(_))
+            );
+            if !unreadable {
+                continue;
+            }
+            match self.rename_into_archive(&task_id) {
+                Ok(()) => moved.push(task_id),
+                Err(error) => tracing::warn!(
+                    task_id = %task_id,
+                    %error,
+                    "recovery: cannot move an unreadable archived task into the archive; skipped"
+                ),
+            }
+        }
+        Ok(moved)
+    }
+
     /// Appends the index line of the archived task of `record`.
     fn append_index_row(&self, record: &TaskRecord) -> Result<()> {
         let row = ArchiveRow {

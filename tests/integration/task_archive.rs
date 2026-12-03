@@ -21,7 +21,7 @@ impl Store {
     /// Runs `id` with a timeline of `links` links, then archives it to the
     /// end: the owner's archive, then the controller's report that its
     /// resources are gone.
-    fn archived(&self, id: &str, links: u64) {
+    pub(crate) fn archived(&self, id: &str, links: u64) {
         self.running(id);
         self.report(id, timeline(links));
         self.control

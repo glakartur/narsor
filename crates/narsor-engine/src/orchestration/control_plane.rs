@@ -75,9 +75,16 @@ pub struct OrchestrationRecovery {
     /// Archived tasks whose old events were deleted from the event log:
     /// `(task, number of events)`.
     pub pruned_event_logs: Vec<(TaskId, usize)>,
-    /// `Archived` tasks moved into the archive folder: their move was cut
-    /// short by a crash.
+    /// Tasks moved into the archive folder: `Archived` tasks whose move a
+    /// crash cut short or that an earlier build archived in place, and
+    /// archived records this build cannot read, moved as they are.
     pub archived_moves: Vec<TaskId>,
+    /// Records of an earlier version converted to the current one: the
+    /// timeline moved out of the record into files of its own.
+    pub converted_records: Vec<TaskId>,
+    /// Records of an earlier version whose conversion failed: they stay
+    /// readable as they are, and the next start tries again.
+    pub unconverted_records: Vec<TaskId>,
 }
 
 /// Whether a mutation changed the record.
@@ -1152,9 +1159,30 @@ impl ControlPlane {
         let mut republished_events = Vec::new();
         let mut adopted_losses = Vec::new();
         let mut pruned_event_logs = Vec::new();
+        let mut converted_records = Vec::new();
+        let mut unconverted_records = Vec::new();
+        // Nothing will run an archived record this build cannot read: it
+        // goes into the archive as it is, so no scan opens it again.
+        let mut archived_moves = self.store.move_unreadable_archives()?;
         for task_id in self.store.list_task_ids()? {
             let _lock = self.store.lock_task(&task_id)?;
             let mut record = self.store.load_task(&task_id)?;
+            // A record of an earlier version moves its timeline into the
+            // files of its own. A failure leaves it readable as it is.
+            if record.record_version < TASK_RECORD_VERSION {
+                match self.store.save_task(&mut record, TimelineWrite::Keep) {
+                    Ok(()) => converted_records.push(task_id.clone()),
+                    Err(error) => {
+                        tracing::warn!(
+                            task_id = %task_id,
+                            %error,
+                            "recovery: cannot convert the task record to the current version; skipped"
+                        );
+                        unconverted_records.push(task_id.clone());
+                        record = self.store.load_task(&task_id)?;
+                    }
+                }
+            }
             if self.store.publish_last_event(&record)? {
                 republished_events.push((task_id.clone(), record.revision));
             }
@@ -1182,7 +1210,7 @@ impl ControlPlane {
                 ),
             }
         }
-        let archived_moves = self.store.finish_archive_moves()?;
+        archived_moves.extend(self.store.finish_archive_moves()?);
         let materials = crate::materials::MaterialStore::new(
             self.store.paths(),
             crate::materials::MaterialLimits::default(),
@@ -1206,6 +1234,8 @@ impl ControlPlane {
             adopted_losses,
             pruned_event_logs,
             archived_moves,
+            converted_records,
+            unconverted_records,
         })
     }
 
