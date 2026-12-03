@@ -4,8 +4,14 @@
 //! ```text
 //! {state}/orchestration/tasks/create.lock
 //! {state}/orchestration/tasks/{task}/task.json         TaskRecord (atomic replace)
+//! {state}/orchestration/tasks/{task}/steps.json        step headers of the timeline
+//! {state}/orchestration/tasks/{task}/history-{n}.jsonl event links and step ids (append)
 //! {state}/orchestration/tasks/{task}/task.lock         per-task mutation lock
 //! {state}/orchestration/tasks/{task}/events/{seq}.json TaskEvent (exclusive create)
+//! {state}/orchestration/archive/tasks/{task}/          an archived task's folder, moved
+//! {state}/orchestration/archive/index.jsonl            one line per archived task
+//! {state}/orchestration/archive/index.lock             serializes the index appends
+//! {state}/orchestration/archive/pending/{task}         a write to an archived task
 //! {state}/orchestration/backends/{backend}/lease.json  BackendLease
 //! {state}/orchestration/backends/{backend}/lease.lock
 //! {state}/orchestration/backends/{backend}/schedule.lock  admission lock (U10)
@@ -44,7 +50,26 @@
 //! record is never half-applied. Readers of the log see the missing event
 //! too, synthesized from the record, so an SSE replay never skips it.
 //!
+//! # The timeline
+//!
+//! The record holds no timeline of its runner's last snapshot: it names the
+//! files that do, and the record stays the commit point
+//! (`super::history`). A record of a version before 4 still holds it, and
+//! is converted when it is next written, under the task's lock.
+//!
 //! # Archived tasks
+//!
+//! A task that reaches `Archived` moves into the archive folder, after its
+//! line in the archive index, in one rename at the end of the mutation.
+//! [`OrchestrationStore::list_tasks`], and so every scan, reads only the
+//! folder of active tasks; what the reads of active tasks need of archived
+//! ones (the stream cursor, the queue number, the order of backends) is in
+//! the index ([`OrchestrationStore::archive_index`]). A task is looked up in
+//! the folder of active tasks first, then in the archive. A crash before the
+//! move leaves the task readable where it is, and the next start completes
+//! the move. A later write to an archived task appends a new index line; a
+//! mark in `archive/pending/` lets the next start repair a crash between
+//! the commit and that line.
 //!
 //! The log of a task that reached `Archived` keeps only its last event, the
 //! one of the record's own revision ([`OrchestrationStore::prune_archived_log`]).

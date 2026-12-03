@@ -233,18 +233,25 @@ A runner has 10 s for one request. Sending 8 MiB in 10 s needs a link of
 about 7 Mbit/s. On a slower link the request times out before the limit is
 reached.
 
-A stored snapshot near the limit has a cost for every read of the task
-records, also the reads of other tasks. A snapshot of 8 384 598 bytes takes
-14.5 MB in the record on disk. In a release build the owner task list took
-about 40 ms with that record. One read of the controller commands took about
-190 ms.
+Before the timeline left the task record, a stored snapshot near the limit
+had a cost for every read of the task records, also the reads of other tasks.
+A snapshot of 8 384 598 bytes took 14.5 MB in the record on disk. In a release
+build the owner task list took about 40 ms with that record. One read of the
+controller commands took about 190 ms. With three tasks that report a timeline
+of about 5 MiB each second and fifty archived tasks, the task list took a
+median of 2.3 s and read 572 MB.
 
 Two things hold events of a task, and they differ:
 
-- The timeline in the snapshot. Nothing cuts it, while the task lives or
-  after. So the snapshot of a task never gets smaller. Archive keeps the last
-  stored snapshot in full in the task record and adds a trimmed copy of its
-  timeline. An archived task keeps its cost on the reads of the task records.
+- The timeline in the snapshot. Nothing cuts it while the task lives, so the
+  snapshot of a task never gets smaller. The control plane keeps it out of the
+  task record: `steps.json` holds the step headers and `history-{n}.jsonl` the
+  event links and the ids of each step. A report appends only the links above
+  the highest stored one; it writes the history file again only when an older
+  link changed. The task list and the scans read neither file. Archive keeps a
+  trimmed copy of the step headers in the record and deletes the history file,
+  and an archived task moves into the archive folder. It costs the reads of
+  active tasks one line of the archive index.
 - The event log of the control plane (`events/` in the task directory). Archive
   deletes all of its events except the last one, when the task becomes
   `Archived`. The last event stays because it is also in the record, and the

@@ -6,6 +6,57 @@ listed here need no special order. The update notes of the remote backends
 (automatic resume, the read-only runner) are in
 [Remote execution backends](remote-backends.md).
 
+## Update to the task store: history files and the archive folder
+
+This update keeps the owner task list, the task commands and the periodic
+scans from paying for the history of each task and for the archived tasks.
+The owner API, the runner API and the clients do not change. The stored data
+changes, and the first start of the server converts it.
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| Task record (`task.json`) | Version 3. It holds the whole timeline of the last runner snapshot: one link per event, up to 8 MiB. | Version 4. It holds no timeline: only the digests of it and the name of its history file. |
+| Timeline of a task | In the record. | `steps.json` holds one header row per step. `history-{n}.jsonl` holds the event links and the attempt, execution and session ids of each step. A runner report appends only what is new. |
+| Archived task | In `orchestration/tasks/{task}/`, with its full last snapshot. Every scan reads it. | In `orchestration/archive/tasks/{task}/`, with its record, its credentials and its last event. Its history file is deleted. The Historia shows the step headers frozen at archive, as before. |
+| Archive index | None. | `orchestration/archive/index.jsonl`: one line per archived task (task, owner, backend, queue number, position key, revision, archive time). The task list and the event stream take what they need of archived tasks from it. |
+| Slow owner request | Nothing in the server log. | A warning `control plane: slow owner request` for each owner request of 400 ms or more (half the owner client limit). |
+
+The warning has these fields: `kind` (the route), `task` (`none` for a
+route without a task), `total_ms`, `read_ms` (reading files), `lock_wait_ms`
+(waiting for task locks and other file locks), `other_ms` (the rest),
+`files_read`, `bytes_read` and `bytes_written`. The event stream
+(`/control/v1/events/stream`) stays open by design and gets no warning.
+
+### The conversion
+
+The first start of the server converts the store before the API serves:
+
+- Each version 3 record moves its timeline into `steps.json` and the history
+  file and is saved as version 4. The server logs `converted a task record to
+  the current version` for each task.
+- Each archived task gets no history file and moves into the archive folder,
+  with its line in the archive index. The server logs `moved an archived task
+  into the archive folder` for each task. Its event links, attempt ids and
+  session ids are deleted. No view showed them.
+- An archived record that this server cannot read moves into the archive
+  folder as it is, with no line in the index. It no longer shows in the
+  Historia, as before.
+- A conversion that fails leaves the record readable as version 3 and logs a
+  warning. The next start tries again. A write to such a task converts it
+  first.
+
+A large task needs about twice the size of its record on disk for a moment,
+because the new files are written before the record shrinks.
+
+### Rollback
+
+There is no rollback by downgrade. A server of the earlier release refuses a
+version 4 record (`UnsupportedRecordVersion`), so its task list fails, and it
+does not see the archive folder. Back up the state directory before the
+update if you may have to go back, and restore that backup to roll back.
+
 ## Update to the runner report contract
 
 This update keeps runner traffic from stalling the control plane. It also
@@ -44,7 +95,9 @@ Update the server first, then the runners, then the clients.
 - The first start of the new server deletes the old events of all archived
   tasks. It logs one line for each task. Back up the state directory first if
   you need these events. The timeline of an archived task is not in this log:
-  it stays in the task record.
+  it stays in the task record. (The later
+  [update to the task store](#update-to-the-task-store-history-files-and-the-archive-folder)
+  keeps only its step headers.)
 - A CLI, a TUI or a web UI of the earlier release still shows the age of the
   last snapshot. On an idle live task this age grows, although the runner is
   live. Update the clients soon after the server.
