@@ -1472,3 +1472,269 @@ async fn the_reads_of_all_tasks_with_a_near_limit_record_in_the_store_are_timed(
         "the owner task list took {task_list:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Owner reads under the load of long histories
+// ---------------------------------------------------------------------------
+
+/// The steps of each timeline of the load test.
+const LOAD_STEPS: usize = 30;
+
+/// A snapshot whose timeline has [`LOAD_STEPS`] steps and `links` event
+/// links, the shape a long run of a real runner reports.
+fn history_snapshot(sequence: u64, links: u64) -> Vec<u8> {
+    use std::fmt::Write as _;
+
+    let mut positions = String::new();
+    for step in 0..LOAD_STEPS {
+        if step > 0 {
+            positions.push(',');
+        }
+        write!(
+            positions,
+            r#"{{"label":"step-{step} #1","state_id":"step-{step}","visit":1,"action_execution_id":"act-{step}","action_type":"agent","status":"succeeded","started_at":"2026-12-03T10:00:00Z","ended_at":"2026-12-03T10:05:00Z","error":null,"resumed_harness_session":"session-{step}","harness_session_interrupted":false,"retry_pending":false,"conversation":{{"state":"recorded"}},"session_number":1,"attempts":["act-{step}"],"harness":"claude-code","model":"claude-opus","effort":"high","harness_session_id":"session-{step}","usage":{{"total":{{"input":1000,"output":200}},"cost_usd":0.25}}}}"#
+        )
+        .unwrap();
+    }
+    let mut body = String::with_capacity(links as usize * 50 + positions.len() + 512);
+    write!(
+        body,
+        r#"{{"snapshot_sequence":{sequence},"execution_status":"running","event_cursor":{sequence},"observed_at":"{}","timeline":{{"positions":[{positions}],"default_position":"step-0 #1","links":{{"#,
+        Utc::now().to_rfc3339()
+    )
+    .unwrap();
+    for event in 0..links {
+        if event > 0 {
+            body.push(',');
+        }
+        write!(
+            body,
+            r#""{}":{{"link":"position","value":"step-{} #1"}}"#,
+            100_000 + event,
+            event % LOAD_STEPS as u64,
+        )
+        .unwrap();
+    }
+    body.push_str("}}}");
+    body.into_bytes()
+}
+
+/// How many links make a [`history_snapshot`] of about `len` bytes.
+fn links_for(len: usize) -> u64 {
+    let per_link = (history_snapshot(0, 2000).len() - history_snapshot(0, 1000).len()) / 1000;
+    ((len - history_snapshot(0, 0).len()) / per_link) as u64
+}
+
+/// Sends the next [`history_snapshot`] of `runner`, built off the async
+/// workers.
+async fn send_history(router: Router, runner: &Runner, links: u64) -> StatusCode {
+    let sequence = runner.sequence.fetch_add(1, Ordering::SeqCst) + 1;
+    let body = tokio::task::spawn_blocking(move || history_snapshot(sequence, links))
+        .await
+        .unwrap();
+    post_snapshot_bytes(router, &runner.token, Some("application/json"), body)
+        .await
+        .status()
+}
+
+/// Archives the runner's task through its backend's controller, to the end:
+/// the owner's archive command, then the controller's report that the
+/// resources are gone.
+fn archive_task(fx: &Fixture, runner: &Runner) {
+    use narsor_engine::orchestration::{
+        CommandRequest, ControllerReport, Observation, ObservedSummary, OwnerCommand,
+    };
+
+    let control = fx.service.control_plane();
+    let lease = control
+        .acquire_lease(
+            &BackendId::parse("k8s").unwrap(),
+            "controller-a",
+            Duration::minutes(5),
+        )
+        .unwrap();
+    control
+        .command(
+            &runner.task_id,
+            CommandRequest::new(OwnerCommand::Archive, "archive"),
+        )
+        .unwrap();
+    let generation = control.task(&runner.task_id).unwrap().generation;
+    control
+        .report(ControllerReport {
+            task_id: runner.task_id.clone(),
+            lease: lease.token(),
+            desired_generation: generation,
+            observation: Observation::ResourcesDeleted,
+            resource: None,
+            summary: ObservedSummary {
+                workload_present: false,
+                storage_present: false,
+                runner_status: None,
+                detail: None,
+            },
+            observed_at: Utc::now(),
+        })
+        .unwrap();
+}
+
+fn median(times: &mut [StdDuration]) -> StdDuration {
+    times.sort();
+    times[times.len() / 2]
+}
+
+/// The owner reads of the operator's problem log, under the load the log
+/// suggests: three tasks whose runners report a timeline of about 5 MiB
+/// each second, and fifty tasks archived with such a timeline. The owner
+/// reads the task list every two seconds for five minutes and sends twenty
+/// operator commands to one busy task. The list must stay under the owner
+/// client's limit, with a median under 200 ms, and each command under the
+/// limit too.
+///
+/// Run it in a release build: `cargo test --release -p narsor-server
+/// owner_read_load -- --ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a five-minute measurement for a release build, see its comment"]
+async fn owner_read_load_with_busy_runners_and_a_large_archive_stays_under_the_client_limit() {
+    const ARCHIVED: usize = 50;
+    const BUSY: usize = 3;
+    const TIMELINE: usize = 5 * 1024 * 1024;
+    const READS: usize = 150;
+    const READ_EVERY: StdDuration = StdDuration::from_secs(2);
+    const COMMANDS: usize = 20;
+    const MEDIAN_BAR: StdDuration = StdDuration::from_millis(200);
+
+    let fx = Fixture::new(ARCHIVED + BUSY);
+    let router = fx.router();
+    logged();
+    let links = links_for(TIMELINE);
+    let setup = Instant::now();
+    for runner in &fx.runners[..ARCHIVED] {
+        start_task(&fx, runner);
+        assert_eq!(
+            send_history(router.clone(), runner, links).await,
+            StatusCode::OK
+        );
+        archive_task(&fx, runner);
+    }
+    let busy = &fx.runners[ARCHIVED..];
+    for runner in busy {
+        start_task(&fx, runner);
+        assert_eq!(
+            send_history(router.clone(), runner, links).await,
+            StatusCode::OK
+        );
+    }
+    println!(
+        "setup: {ARCHIVED} archived and {BUSY} busy tasks with {links} links each, in {:?}",
+        setup.elapsed()
+    );
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let _stop = StopOnDrop(Arc::clone(&stop));
+    let senders: Vec<_> = busy
+        .iter()
+        .map(|runner| {
+            let (router, runner, stop) = (router.clone(), copy_of(runner), Arc::clone(&stop));
+            tokio::spawn(async move {
+                let mut grown = links;
+                let mut refused = 0;
+                while !stop.load(Ordering::SeqCst) {
+                    let started = Instant::now();
+                    grown += 5;
+                    if send_history(router.clone(), &runner, grown).await != StatusCode::OK {
+                        refused += 1;
+                    }
+                    tokio::time::sleep(StdDuration::from_secs(1).saturating_sub(started.elapsed()))
+                        .await;
+                }
+                refused
+            })
+        })
+        .collect();
+    let commands = {
+        let (router, task_id) = (router.clone(), busy[0].task_id.clone());
+        tokio::spawn(async move {
+            let uri = format!("/control/v1/tasks/{task_id}/operator-commands");
+            let mut answers = Vec::new();
+            for index in 0..COMMANDS {
+                tokio::time::sleep(StdDuration::from_secs(5)).await;
+                let body = json!({
+                    "kind": "conductor_chat",
+                    "text": "sync the base",
+                    "idempotency_key": format!("sync-{index}"),
+                });
+                let started = Instant::now();
+                let response = router
+                    .clone()
+                    .oneshot(request("POST", &uri, OWNER_TOKEN, Some(body)))
+                    .await
+                    .unwrap();
+                answers.push((started.elapsed(), response.status()));
+            }
+            answers
+        })
+    };
+
+    let mut reads = Vec::new();
+    for _ in 0..READS {
+        let started = Instant::now();
+        let response = router
+            .clone()
+            .oneshot(request(
+                "GET",
+                "/control/v1/tasks?archived=false",
+                OWNER_TOKEN,
+                None,
+            ))
+            .await
+            .unwrap();
+        reads.push(started.elapsed());
+        assert_eq!(response.status(), StatusCode::OK);
+        tokio::time::sleep(READ_EVERY.saturating_sub(started.elapsed())).await;
+    }
+    let commands = commands.await.unwrap();
+    stop.store(true, Ordering::SeqCst);
+    let mut refused_reports = 0;
+    for sender in senders {
+        refused_reports += sender.await.unwrap();
+    }
+
+    let slowest_read = reads.iter().max().copied().unwrap_or_default();
+    let median_read = median(&mut reads.clone());
+    let mut command_times: Vec<_> = commands.iter().map(|(took, _)| *took).collect();
+    let slowest_command = command_times.iter().max().copied().unwrap_or_default();
+    let median_command = median(&mut command_times);
+    let log = logged();
+    let warnings: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("slow owner request"))
+        .collect();
+    println!(
+        "task list: {} reads, median {median_read:?}, slowest {slowest_read:?}; \
+         operator commands: median {median_command:?}, slowest {slowest_command:?}, \
+         statuses {:?}; refused runner reports: {refused_reports}; \
+         slow owner request warnings: {}",
+        reads.len(),
+        commands
+            .iter()
+            .map(|(_, status)| status.as_u16())
+            .collect::<Vec<_>>(),
+        warnings.len()
+    );
+    if let Some(slowest) = warnings.iter().max_by_key(|line| {
+        line.split(" total_ms=")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|millis| millis.parse::<u64>().ok())
+            .unwrap_or(0)
+    }) {
+        println!("slowest warning: {slowest}");
+    }
+    assert!(slowest_read < OWNER_LIMIT, "slowest read {slowest_read:?}");
+    assert!(median_read < MEDIAN_BAR, "median read {median_read:?}");
+    assert!(
+        slowest_command < OWNER_LIMIT,
+        "slowest command {slowest_command:?}"
+    );
+}
