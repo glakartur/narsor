@@ -193,7 +193,8 @@ error. The file is checked against its own schema: a `v2` file cannot use `v1` c
     optional: without it the task starts on the `default_branch` of the repository in the
     registry, else on the remote's `HEAD`. Narsor does not create a working branch: a step does.
     The task keeps for each repository its name and branch.
-*   `description`: optional text the new-task form shows for a repository chosen there.
+*   `description`: optional text the new-task form shows for a repository chosen there. The step
+    prompt shows it too, on the line of the repository, when the prompt lists the repository.
 
 **A repository chosen when the task is created.** The new-task form asks for every workspace
 without `repository` and `path`, in the order of the file: a registered repository and its branch.
@@ -235,9 +236,16 @@ globals:
 *   A step **with** the section gets only the repositories it names; the others are not offered.
 *   A read-only repository shows the current state of the task, including changes of earlier steps
     that are uncommitted or not pushed. It is the same directory, not a copy.
-*   Read-only is enforced where the harness can do it, and otherwise by the prompt. When the
-    workflow has more than one repository, the step prompt lists each repository with its absolute
-    path and whether it is `write` or `read-only`. `claude-code` is given the extra directories with
+*   Read-only is enforced where the harness can do it, and otherwise by the prompt. The step
+    prompt (agent and profile steps) lists each repository the step sees with its absolute path,
+    whether it is `write` or `read-only`, and its `description` when it has one. It ends with a
+    rule not to modify the read-only repositories only when it lists one. There is no list when it
+    tells the agent nothing new: the step sees no repository, or only the repository it starts in
+    and may write it, or the workflow has one repository and the step starts in it. A step that
+    starts in its only repository and may not write it, in a workflow with more repositories, gets
+    one line that says that the repository is read-only (no name or description). A step that does
+    not start in its only repository (`root: .`) gets the list, also when the workflow has one
+    repository. `claude-code` is given the extra directories with
     `--add-dir`; `codex` is given the writable ones with `--add-dir` and its sandbox keeps the rest
     read-only when they lie outside its starting directory; `github-copilot` and `opencode` rely on
     the prompt. Violations are not detected. The `read_only_paths` of an agent keep working,
