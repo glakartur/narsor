@@ -31,6 +31,7 @@ pub mod event_log;
 pub mod execution_store;
 pub mod lock;
 pub mod paths;
+pub mod read_stats;
 pub mod step_profile;
 
 pub use agent_harness::{DefaultHarnessSelector, HarnessSelectionError, HarnessSelectionSnapshot};

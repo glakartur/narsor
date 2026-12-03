@@ -14,6 +14,7 @@
 
 use super::control_plane::{refresh_slot_release_due, ControlPlane, Mutation};
 use super::error::{OrchestrationError, Result};
+use super::history::PreparedTimeline;
 use super::model::{
     GateAutomation, GateAutomationPhase, GateChange, GateExit, GateExitAuthor, GateHookAttemptLog,
     GateHookOutcome, GateHookStatus, GateScripts, HeldExitItem, InputOutcome, InputRequest,
@@ -21,6 +22,7 @@ use super::model::{
     RunnerReportOutcome, RunnerSnapshot, RunnerState, TaskEventKind, TaskProvenance, TaskRecord,
     WatchedGate, GATE_HOOK_RETRY_DELAYS_SECS,
 };
+use super::store::TimelineWrite;
 use crate::automations::HookPhase;
 use crate::domain::display::bounded_detail;
 use crate::domain::{one_line_label, without_unsafe_chars, TaskId, GENERATED_TITLE_MAX_CHARS};
@@ -126,128 +128,139 @@ impl ControlPlane {
             .generated_title
             .as_deref()
             .and_then(|title| one_line_label(title, GENERATED_TITLE_MAX_CHARS));
-        let (task, (applied, gate_change, reopened)) = self.mutate(task_id, |record, now| {
-            fence_runner(record, incarnation, launch_generation)?;
-            // A report without a title does not take back one already shown.
-            if snapshot.generated_title.is_none() {
-                snapshot.generated_title = record
-                    .runner
-                    .as_ref()
-                    .and_then(|previous| previous.snapshot.generated_title.clone());
-            }
-            if let Some(previous) = &record.runner {
-                if previous.incarnation == incarnation
-                    && previous.snapshot.snapshot_sequence == snapshot.snapshot_sequence
-                {
-                    if previous.snapshot == snapshot {
-                        return Ok(Mutation::Unchanged((false, GateChange::default(), None)));
-                    }
-                    return Err(stale_snapshot(record, previous, &snapshot));
-                }
-                let reordered = previous.incarnation == incarnation
-                    && snapshot.snapshot_sequence < previous.snapshot.snapshot_sequence;
-                if reordered || snapshot.event_cursor < previous.snapshot.event_cursor {
-                    return Err(stale_snapshot(record, previous, &snapshot));
-                }
-            }
-
-            // A report that only repeats the last one (same launch, newer
-            // time) is a heartbeat, if it also leaves what this update
-            // derives as it is: known only after the steps below ran. Taken
-            // before them, with what they may change.
-            let heartbeat_of = record
-                .runner
-                .as_ref()
-                .filter(|previous| {
-                    previous.incarnation == incarnation
-                        && previous.launch_generation == launch_generation
-                        && previous.snapshot.repeats(&snapshot)
-                })
-                .map(|previous| {
-                    (
-                        previous.safe_point_generation,
-                        record.usage_wait.clone(),
-                        record.slot_release_due_at,
-                    )
-                });
-
-            let pending = snapshot.pending_input.as_ref().map(|p| p.id.clone());
-            // A runner without an execution yet (it is still starting) says
-            // nothing of a gate, and neither does one that reports a
-            // problem: it sends its last execution id with no pending input,
-            // and the episode must outlive the problem (R17). Any other
-            // runner with an execution says where it waits, or that it
-            // waits at no watched gate.
-            let speaks_of_execution = snapshot.speaks_of_execution();
-            let gate_change = if speaks_of_execution {
-                follow_watched_gate(record, &snapshot, now, entry_scripts)
-            } else {
-                GateChange::default()
-            };
-            // The same holds for the wait for the usage limit: only a runner
-            // whose execution no longer waits ends it. A new wait is planned
-            // after this write ([`ControlPlane::schedule_usage_wait`]).
-            if speaks_of_execution && snapshot.usage_wait.is_none() {
-                record.usage_wait = None;
-            }
-            // Obsolete answers change in the same revision: the one event
-            // says what the runner reported, and the input statuses that
-            // follow from it are on the record that event points at. After
-            // the gate is followed: an answer the gate still holds is not
-            // obsolete (its runner may send no pending input meanwhile),
-            // one of an episode the runner left is.
-            let obsoleted = obsolete_undelivered(record, pending.as_deref(), now);
-            let reopened = reopen_unused_exit(record);
-            let safe_point_generation = if snapshot.safe_point {
-                if record.runner_state == RunnerState::PauseRequested {
-                    Some(record.generation)
-                } else {
-                    record
+        // The timeline is stored in files of its own. It is split and
+        // digested here, before the task's lock is taken; the record keeps
+        // its digest, which the checks below compare.
+        let timeline = snapshot.timeline.take().map(PreparedTimeline::new);
+        let timeline_digest = timeline.as_ref().map(PreparedTimeline::digest);
+        let write = TimelineWrite::Report(timeline.as_ref());
+        let (task, (applied, gate_change, reopened)) =
+            self.mutate_with(task_id, write, |record, now| {
+                fence_runner(record, incarnation, launch_generation)?;
+                // A report without a title does not take back one already shown.
+                if snapshot.generated_title.is_none() {
+                    snapshot.generated_title = record
                         .runner
                         .as_ref()
-                        .filter(|previous| previous.incarnation == incarnation)
-                        .and_then(|previous| previous.safe_point_generation)
+                        .and_then(|previous| previous.snapshot.generated_title.clone());
                 }
-            } else {
-                None
-            };
-            // A heartbeat that leaves every derived field as it was has no
-            // news: no history event, no write, no wake-up. The runner's
-            // liveness is the session's last contact, not this record. The
-            // stored snapshot keeps the last sequence that was applied; the
-            // content of a skipped heartbeat is the stored content, so the
-            // order check above stays right.
-            if let Some((generation_before, usage_wait_before, due_before)) = heartbeat_of {
-                // Its class is that of the stored snapshot, which has the
-                // same status.
+                if let Some(previous) = &record.runner {
+                    if previous.incarnation == incarnation
+                        && previous.snapshot.snapshot_sequence == snapshot.snapshot_sequence
+                    {
+                        if previous.snapshot == snapshot
+                            && previous.timeline_digest == timeline_digest
+                        {
+                            return Ok(Mutation::Unchanged((false, GateChange::default(), None)));
+                        }
+                        return Err(stale_snapshot(record, previous, &snapshot));
+                    }
+                    let reordered = previous.incarnation == incarnation
+                        && snapshot.snapshot_sequence < previous.snapshot.snapshot_sequence;
+                    if reordered || snapshot.event_cursor < previous.snapshot.event_cursor {
+                        return Err(stale_snapshot(record, previous, &snapshot));
+                    }
+                }
+
+                // A report that only repeats the last one (same launch, newer
+                // time) is a heartbeat, if it also leaves what this update
+                // derives as it is: known only after the steps below ran. Taken
+                // before them, with what they may change.
+                let heartbeat_of = record
+                    .runner
+                    .as_ref()
+                    .filter(|previous| {
+                        previous.incarnation == incarnation
+                            && previous.launch_generation == launch_generation
+                            && previous.snapshot.repeats(&snapshot)
+                            && previous.timeline_digest == timeline_digest
+                    })
+                    .map(|previous| {
+                        (
+                            previous.safe_point_generation,
+                            record.usage_wait.clone(),
+                            record.slot_release_due_at,
+                        )
+                    });
+
+                let pending = snapshot.pending_input.as_ref().map(|p| p.id.clone());
+                // A runner without an execution yet (it is still starting) says
+                // nothing of a gate, and neither does one that reports a
+                // problem: it sends its last execution id with no pending input,
+                // and the episode must outlive the problem (R17). Any other
+                // runner with an execution says where it waits, or that it
+                // waits at no watched gate.
+                let speaks_of_execution = snapshot.speaks_of_execution();
+                let gate_change = if speaks_of_execution {
+                    follow_watched_gate(record, &snapshot, now, entry_scripts)
+                } else {
+                    GateChange::default()
+                };
+                // The same holds for the wait for the usage limit: only a runner
+                // whose execution no longer waits ends it. A new wait is planned
+                // after this write ([`ControlPlane::schedule_usage_wait`]).
+                if speaks_of_execution && snapshot.usage_wait.is_none() {
+                    record.usage_wait = None;
+                }
+                // Obsolete answers change in the same revision: the one event
+                // says what the runner reported, and the input statuses that
+                // follow from it are on the record that event points at. After
+                // the gate is followed: an answer the gate still holds is not
+                // obsolete (its runner may send no pending input meanwhile),
+                // one of an episode the runner left is.
+                let obsoleted = obsolete_undelivered(record, pending.as_deref(), now);
+                let reopened = reopen_unused_exit(record);
+                let safe_point_generation = if snapshot.safe_point {
+                    if record.runner_state == RunnerState::PauseRequested {
+                        Some(record.generation)
+                    } else {
+                        record
+                            .runner
+                            .as_ref()
+                            .filter(|previous| previous.incarnation == incarnation)
+                            .and_then(|previous| previous.safe_point_generation)
+                    }
+                } else {
+                    None
+                };
+                // A heartbeat that leaves every derived field as it was has no
+                // news: no history event, no write, no wake-up. The runner's
+                // liveness is the session's last contact, not this record. The
+                // stored snapshot keeps the last sequence that was applied; the
+                // content of a skipped heartbeat is the stored content, so the
+                // order check above stays right.
+                if let Some((generation_before, usage_wait_before, due_before)) = heartbeat_of {
+                    // Its class is that of the stored snapshot, which has the
+                    // same status.
+                    refresh_slot_release_due(record, now, grace);
+                    if gate_change.is_empty()
+                        && obsoleted.is_empty()
+                        && reopened.is_none()
+                        && safe_point_generation == generation_before
+                        && record.usage_wait == usage_wait_before
+                        && record.slot_release_due_at == due_before
+                    {
+                        return Ok(Mutation::Unchanged((false, GateChange::default(), None)));
+                    }
+                }
+                let kind = TaskEventKind::RunnerReported {
+                    incarnation: incarnation.to_string(),
+                    event_cursor: snapshot.event_cursor,
+                    execution_status: snapshot.execution_status,
+                    pending_input_id: pending,
+                    attention: snapshot.attention.clone(),
+                };
+                record.runner = Some(RunnerObservation {
+                    incarnation: incarnation.to_string(),
+                    launch_generation,
+                    snapshot,
+                    received_at: now,
+                    safe_point_generation,
+                    timeline_digest,
+                });
                 refresh_slot_release_due(record, now, grace);
-                if gate_change.is_empty()
-                    && obsoleted.is_empty()
-                    && reopened.is_none()
-                    && safe_point_generation == generation_before
-                    && record.usage_wait == usage_wait_before
-                    && record.slot_release_due_at == due_before
-                {
-                    return Ok(Mutation::Unchanged((false, GateChange::default(), None)));
-                }
-            }
-            let kind = TaskEventKind::RunnerReported {
-                incarnation: incarnation.to_string(),
-                event_cursor: snapshot.event_cursor,
-                execution_status: snapshot.execution_status,
-                pending_input_id: pending,
-                attention: snapshot.attention.clone(),
-            };
-            record.runner = Some(RunnerObservation {
-                incarnation: incarnation.to_string(),
-                launch_generation,
-                snapshot,
-                received_at: now,
-                safe_point_generation,
-            });
-            refresh_slot_release_due(record, now, grace);
-            Ok(Mutation::Changed(kind, (true, gate_change, reopened)))
-        })?;
+                Ok(Mutation::Changed(kind, (true, gate_change, reopened)))
+            })?;
         self.note_reopened_gate(task_id, reopened.as_ref());
         Ok(RunnerReportOutcome {
             task,

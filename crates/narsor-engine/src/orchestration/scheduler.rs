@@ -69,7 +69,7 @@ use super::model::{
 };
 use super::position;
 use super::resume::limit_stop_key;
-use super::store::queue_order;
+use super::store::{queue_order, TimelineWrite};
 use super::{control_plane::Mutation, ControlPlane};
 use crate::domain::{BackendId, TaskId};
 use std::collections::HashMap;
@@ -392,10 +392,16 @@ impl ControlPlane {
             .ok_or_else(|| OrchestrationError::TaskNotFound(task_id.clone()))?;
         check_movable(moved, expected_generation)?;
         if let MoveTarget::Before(anchor) | MoveTarget::After(anchor) = target {
-            if all
-                .iter()
-                .any(|task| task.task_id == *anchor && !in_queue(task))
-            {
+            let listed = all.iter().find(|task| task.task_id == *anchor);
+            let archived = match listed {
+                Some(task) => !in_queue(task),
+                None => self
+                    .store()
+                    .archive_index()?
+                    .iter()
+                    .any(|row| row.task_id == *anchor && row.backend_id == backend_id),
+            };
+            if archived {
                 return Err(OrchestrationError::InvalidMoveAnchor {
                     task_id: task_id.clone(),
                     anchor: anchor.clone(),
@@ -503,7 +509,7 @@ impl ControlPlane {
         let _lock = self.store().lock_task(task_id)?;
         let mut record = self.store().load_task(task_id)?;
         record.position_key = key;
-        self.store().save_task(&mut record)
+        self.store().save_task(&mut record, TimelineWrite::Keep)
     }
 
     /// The 1-based position of `record` in its backend's queue, 0 for an

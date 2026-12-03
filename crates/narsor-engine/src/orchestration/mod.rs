@@ -23,6 +23,7 @@
 
 pub mod control_plane;
 pub mod error;
+pub(crate) mod history;
 pub(crate) mod lifecycle;
 pub mod model;
 mod operator_commands;
@@ -34,6 +35,7 @@ pub mod store;
 
 pub use control_plane::{Clock, ControlPlane, OrchestrationRecovery, SystemClock};
 pub use error::{OrchestrationError, Result};
+pub use history::StoredHistory;
 pub use model::*;
 pub use resume::{
     auto_resume_key, exhaustion_loss, limit_requeue_key, limit_stop_key, loss_state,

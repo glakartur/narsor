@@ -27,7 +27,7 @@
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::body::Bytes;
@@ -48,7 +48,9 @@ use narsor_engine::api::RequestErrorResponse;
 use narsor_engine::auth::pop::SignedRequest;
 use narsor_engine::controller_protocol::credentials::{ControllerIdentity, RunnerIdentity};
 use narsor_engine::controller_protocol::error::ProtocolError;
-use narsor_engine::controller_protocol::service::ProtocolService;
+use narsor_engine::controller_protocol::service::{
+    measure_request_into, ProtocolService, RequestIo,
+};
 use narsor_engine::controller_protocol::wire::*;
 use narsor_engine::domain::TaskId;
 use narsor_engine::materials::{
@@ -56,6 +58,7 @@ use narsor_engine::materials::{
     MaterialUploadResponse, MaterialView, BUNDLE_CONTENT_TYPE,
 };
 use narsor_engine::orchestration::{OwnerRef, TaskEvent};
+use narsor_engine::persistence::read_stats::IoStats;
 use narsor_protocol::controller::MAX_SNAPSHOT_BODY;
 
 pub use super::observer_http::observer_routes;
@@ -288,7 +291,145 @@ where
         .merge(super::observer_http::observer_owner_routes(Arc::clone(
             &service,
         )))
+        .route_layer(middleware::from_fn(warn_on_slow_owner_request))
         .with_state(service)
+}
+
+/// An owner request that takes this long or longer leaves a warning. Half
+/// of the owner client's limit of 800 ms (`narsor-api-client`): a request
+/// over it uses half of the operator's budget, and the warning still comes
+/// while the client waits, not only after it gave up.
+const SLOW_OWNER_REQUEST: Duration = Duration::from_millis(400);
+
+/// The live event stream stays open by design; its length is no fault.
+const STREAM_ROUTE: &str = "/control/v1/events/stream";
+
+/// Where the time of a slow owner request went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SlowOwnerRequest {
+    total: Duration,
+    reading: Duration,
+    lock_wait: Duration,
+    rest: Duration,
+    files_read: u64,
+    bytes_read: u64,
+    bytes_written: u64,
+}
+
+/// The split of a request that took `total` and did the file work of `io`,
+/// or `None` when the request was not slow.
+fn slow_owner_request(total: Duration, io: &IoStats) -> Option<SlowOwnerRequest> {
+    (total >= SLOW_OWNER_REQUEST).then(|| SlowOwnerRequest {
+        total,
+        reading: io.read_time,
+        lock_wait: io.lock_wait,
+        // Blocking work of one request can overlap, so the parts may add up
+        // to more than the whole.
+        rest: total.saturating_sub(io.read_time + io.lock_wait),
+        files_read: io.files_read,
+        bytes_read: io.bytes_read,
+        bytes_written: io.bytes_written,
+    })
+}
+
+/// The value of the `{task_id}` segment of `template` in `path`.
+fn task_of<'a>(template: &str, path: &'a str) -> Option<&'a str> {
+    template
+        .split('/')
+        .zip(path.split('/'))
+        .find_map(|(name, value)| (name == "{task_id}").then_some(value))
+}
+
+/// Measures each owner request and warns when it is slow, with the split
+/// of its time between reading files, waiting for locks and the rest.
+async fn warn_on_slow_owner_request(request: Request, next: Next) -> Response {
+    let template = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map(|matched| matched.as_str().to_string());
+    let Some(kind) = template.filter(|template| template != STREAM_ROUTE) else {
+        return next.run(request).await;
+    };
+    let io = RequestIo::default();
+    let watch = OwnerRequestWatch {
+        kind,
+        path: request.uri().path().to_string(),
+        started: Instant::now(),
+        io: Some(io.clone()),
+    };
+    let response = measure_request_into(io, next.run(request)).await;
+    watch.answered();
+    response
+}
+
+/// One owner request under measure. Dropped before [`Self::answered`] —
+/// the client left, as the owner client does at its limit — it still
+/// warns, once the work the request started has ended.
+struct OwnerRequestWatch {
+    kind: String,
+    path: String,
+    started: Instant,
+    io: Option<RequestIo>,
+}
+
+impl OwnerRequestWatch {
+    fn answered(mut self) {
+        if let Some(io) = self.io.take() {
+            warn_if_slow(
+                &self.kind,
+                &self.path,
+                self.started.elapsed(),
+                &io.stats(),
+                None,
+            );
+        }
+    }
+}
+
+impl Drop for OwnerRequestWatch {
+    fn drop(&mut self) {
+        let Some(io) = self.io.take() else {
+            return;
+        };
+        let (kind, path, started) = (
+            std::mem::take(&mut self.kind),
+            std::mem::take(&mut self.path),
+            self.started,
+        );
+        let client_left = started.elapsed();
+        io.when_settled(move |stats| {
+            warn_if_slow(&kind, &path, started.elapsed(), &stats, Some(client_left));
+        });
+    }
+}
+
+/// Logs one warning when the owner request of route `kind` on `path` took
+/// `total` — `client_left` after its start when its client gave up first.
+fn warn_if_slow(
+    kind: &str,
+    path: &str,
+    total: Duration,
+    io: &IoStats,
+    client_left: Option<Duration>,
+) {
+    let Some(slow) = slow_owner_request(total, io) else {
+        return;
+    };
+    let millis = |duration: Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+    tracing::warn!(
+        kind = %kind,
+        task = task_of(kind, path).unwrap_or("none"),
+        total_ms = millis(slow.total),
+        read_ms = millis(slow.reading),
+        lock_wait_ms = millis(slow.lock_wait),
+        other_ms = millis(slow.rest),
+        files_read = slow.files_read,
+        bytes_read = slow.bytes_read,
+        bytes_written = slow.bytes_written,
+        cancelled = client_left.is_some(),
+        client_left_ms = client_left.map(millis),
+        "control plane: slow owner request"
+    );
 }
 
 /// Controller-facing routes, behind the controller credential gate, plus
@@ -1537,6 +1678,34 @@ mod tests {
             post_to_the_usage_limit(&report_json()).await,
             StatusCode::NO_CONTENT
         );
+    }
+
+    #[test]
+    fn an_owner_request_of_400_ms_or_more_is_slow_and_its_time_is_split() {
+        let io = IoStats {
+            files_read: 3,
+            bytes_read: 4096,
+            read_time: Duration::from_millis(250),
+            bytes_written: 512,
+            lock_wait: Duration::from_millis(150),
+        };
+
+        let slow = slow_owner_request(Duration::from_millis(500), &io);
+
+        assert_eq!(
+            slow,
+            Some(SlowOwnerRequest {
+                total: Duration::from_millis(500),
+                reading: Duration::from_millis(250),
+                lock_wait: Duration::from_millis(150),
+                rest: Duration::from_millis(100),
+                files_read: 3,
+                bytes_read: 4096,
+                bytes_written: 512,
+            })
+        );
+        assert!(slow_owner_request(Duration::from_millis(400), &io).is_some());
+        assert_eq!(slow_owner_request(Duration::from_millis(100), &io), None);
     }
 
     #[tokio::test]

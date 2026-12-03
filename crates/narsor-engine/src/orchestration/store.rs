@@ -4,8 +4,14 @@
 //! ```text
 //! {state}/orchestration/tasks/create.lock
 //! {state}/orchestration/tasks/{task}/task.json         TaskRecord (atomic replace)
+//! {state}/orchestration/tasks/{task}/steps.json        step headers of the timeline
+//! {state}/orchestration/tasks/{task}/history-{n}.jsonl event links and step ids (append)
 //! {state}/orchestration/tasks/{task}/task.lock         per-task mutation lock
 //! {state}/orchestration/tasks/{task}/events/{seq}.json TaskEvent (exclusive create)
+//! {state}/orchestration/archive/tasks/{task}/          an archived task's folder, moved
+//! {state}/orchestration/archive/index.jsonl            one line per archived task
+//! {state}/orchestration/archive/index.lock             serializes the index appends
+//! {state}/orchestration/archive/pending/{task}         a write to an archived task
 //! {state}/orchestration/backends/{backend}/lease.json  BackendLease
 //! {state}/orchestration/backends/{backend}/lease.lock
 //! {state}/orchestration/backends/{backend}/schedule.lock  admission lock (U10)
@@ -44,7 +50,26 @@
 //! record is never half-applied. Readers of the log see the missing event
 //! too, synthesized from the record, so an SSE replay never skips it.
 //!
+//! # The timeline
+//!
+//! The record holds no timeline of its runner's last snapshot: it names the
+//! files that do, and the record stays the commit point
+//! (`super::history`). A record of a version before 4 still holds it, and
+//! is converted when it is next written, under the task's lock.
+//!
 //! # Archived tasks
+//!
+//! A task that reaches `Archived` moves into the archive folder, after its
+//! line in the archive index, in one rename at the end of the mutation.
+//! [`OrchestrationStore::list_tasks`], and so every scan, reads only the
+//! folder of active tasks; what the reads of active tasks need of archived
+//! ones (the stream cursor, the queue number, the order of backends) is in
+//! the index ([`OrchestrationStore::archive_index`]). A task is looked up in
+//! the folder of active tasks first, then in the archive. A crash before the
+//! move leaves the task readable where it is, and the next start completes
+//! the move. A later write to an archived task appends a new index line; a
+//! mark in `archive/pending/` lets the next start repair a crash between
+//! the commit and that line.
 //!
 //! The log of a task that reached `Archived` keeps only its last event, the
 //! one of the record's own revision ([`OrchestrationStore::prune_archived_log`]).
@@ -59,19 +84,28 @@
 //! give the same answer.
 
 use super::error::{OrchestrationError, Result};
+use super::history::{self, PreparedTimeline};
+use super::model::OwnerRef;
 use super::model::{
-    BackendLease, DefaultBackendSelection, TaskEvent, TaskRecord, BACKEND_LEASE_VERSION,
-    DEFAULT_BACKEND_SELECTION_VERSION, TASK_RECORD_VERSION,
+    archived_timeline, ArchivedRun, BackendLease, DefaultBackendSelection, TaskEvent, TaskRecord,
+    BACKEND_LEASE_VERSION, DEFAULT_BACKEND_SELECTION_VERSION, QUEUE_KEY_VERSION,
+    TASK_RECORD_VERSION,
 };
 use super::position::{key_after, key_at};
 use crate::domain::{BackendId, TaskId};
+use crate::engine::Timeline;
 use crate::persistence::atomic::{
     cleanup_orphaned_temp_files, read_json, subdirectories, write_json_atomic,
     write_json_atomic_exclusive,
 };
-use crate::persistence::lock::FileLock;
-use crate::persistence::paths::{parse_event_file_name, ServerStatePaths};
+use crate::persistence::lock::{FileLock, FileLockError};
+use crate::persistence::paths::{
+    event_file_name, parse_event_file_name, ServerStatePaths, EVENTS_DIR, TASK_LOCK_FILE,
+    TASK_RECORD_FILE,
+};
 use crate::persistence::PersistenceError;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -91,6 +125,29 @@ pub struct OrchestrationStore {
     /// Archived tasks this process already warned it leaves out of scans,
     /// so a poll every few seconds does not repeat the warning.
     skipped_archives: Arc<Mutex<HashSet<TaskId>>>,
+    /// Lines of the archive index this process already warned it cannot
+    /// read.
+    bad_index_lines: Arc<Mutex<HashSet<Vec<u8>>>>,
+}
+
+/// One line of the archive index: what the reads of active tasks need of an
+/// archived task, without opening its folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveRow {
+    /// The task.
+    pub task_id: TaskId,
+    /// Its owner.
+    pub owner: OwnerRef,
+    /// Its backend.
+    pub backend_id: BackendId,
+    /// Its number in the order of creation.
+    pub queue_sequence: u64,
+    /// Its key in its backend's order.
+    pub position_key: u64,
+    /// The revision of its record when the line was written.
+    pub revision: u64,
+    /// When its owner archived it.
+    pub archived_at: DateTime<Utc>,
 }
 
 impl OrchestrationStore {
@@ -100,6 +157,7 @@ impl OrchestrationStore {
             paths,
             migrated: Arc::default(),
             skipped_archives: Arc::default(),
+            bad_index_lines: Arc::default(),
         }
     }
 
@@ -108,18 +166,54 @@ impl OrchestrationStore {
         &self.paths
     }
 
-    /// True when a record for `task_id` exists. A file that cannot be
-    /// checked is an error, not a missing record.
+    /// True when a record for `task_id` exists, active or archived. A file
+    /// that cannot be checked is an error, not a missing record.
+    ///
+    /// The folder of active tasks is checked first: a task only ever moves
+    /// from there into the archive, so a task that moves between the two
+    /// checks is still found.
     pub fn task_exists(&self, task_id: &TaskId) -> Result<bool> {
-        let path = self.paths.orchestration_task_file(task_id.as_str());
-        path.try_exists()
-            .map_err(|source| PersistenceError::io(&path, source).into())
+        let active = self.paths.orchestration_task_dir(task_id.as_str());
+        let archived = self.paths.orchestration_archived_task_dir(task_id.as_str());
+        for path in [active, archived].map(|dir| dir.join(TASK_RECORD_FILE)) {
+            if path
+                .try_exists()
+                .map_err(|source| PersistenceError::io(&path, source))?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The folder of `task_id`: in the folder of active tasks, else in the
+    /// archive, else (no such task) where a new task would be.
+    ///
+    /// A task only ever moves from the first to the second, and the move is
+    /// one rename, so looking in this order finds a task that moves
+    /// meanwhile at least once.
+    pub fn task_dir(&self, task_id: &TaskId) -> PathBuf {
+        let active = self.paths.orchestration_task_dir(task_id.as_str());
+        if active.join(TASK_RECORD_FILE).exists() {
+            return active;
+        }
+        let archived = self.paths.orchestration_archived_task_dir(task_id.as_str());
+        if archived.join(TASK_RECORD_FILE).exists() {
+            archived
+        } else {
+            active
+        }
+    }
+
+    /// Whether `dir` is the folder of an archived task.
+    fn in_archive(&self, dir: &Path) -> bool {
+        dir.starts_with(self.paths.orchestration_archived_tasks_dir())
     }
 
     /// Loads a task record, migrating it first when it is an older one.
     pub fn load_task(&self, task_id: &TaskId) -> Result<TaskRecord> {
         let record = self.load_task_unmigrated(task_id)?;
-        if record.record_version >= TASK_RECORD_VERSION {
+        if record.record_version >= QUEUE_KEY_VERSION {
             return Ok(record);
         }
         let backend_id = &record.assignment.backend_id;
@@ -142,14 +236,28 @@ impl OrchestrationStore {
     /// Loads a record as stored, refusing only a version this build does
     /// not know.
     fn load_task_unmigrated(&self, task_id: &TaskId) -> Result<TaskRecord> {
-        let path = self.paths.orchestration_task_file(task_id.as_str());
-        let exists = path
-            .try_exists()
-            .map_err(|source| PersistenceError::io(&path, source))?;
-        if !exists {
-            return Err(OrchestrationError::TaskNotFound(task_id.clone()));
+        let mut path = self.task_dir(task_id).join(TASK_RECORD_FILE);
+        let exists = |path: &Path| {
+            path.try_exists()
+                .map_err(|source| PersistenceError::io(path, source))
+        };
+        if !exists(&path)? {
+            // The task moved into the archive since its folder was found.
+            path = self.task_dir(task_id).join(TASK_RECORD_FILE);
+            if !exists(&path)? {
+                return Err(OrchestrationError::TaskNotFound(task_id.clone()));
+            }
         }
-        let record: TaskRecord = read_json(&path)?;
+        let record: TaskRecord = match read_json(&path) {
+            // The task moved into the archive since its folder was found.
+            Err(PersistenceError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                path = self.task_dir(task_id).join(TASK_RECORD_FILE);
+                read_json(&path)?
+            }
+            read => read?,
+        };
         if record.record_version > TASK_RECORD_VERSION {
             return Err(OrchestrationError::UnsupportedRecordVersion {
                 what: path.display().to_string(),
@@ -166,9 +274,21 @@ impl OrchestrationStore {
         Ok(write_json_atomic_exclusive(&path, record)?)
     }
 
-    /// Atomically replaces a record. Call only under the task's lock.
-    pub(crate) fn save_task(&self, record: &mut TaskRecord) -> Result<()> {
-        let path = self.paths.orchestration_task_file(record.task_id.as_str());
+    /// Atomically replaces a record, with the timeline `timeline` says.
+    /// Call only under the task's lock.
+    ///
+    /// The record is saved at the current version: a timeline an older
+    /// record still holds in its snapshot moves into the files of
+    /// [`history`] first. An archival task keeps no timeline files: what it
+    /// shows is frozen in the record ([`TaskRecord::archived_run`]). The
+    /// files the record no longer names are deleted after it is committed.
+    pub(crate) fn save_task(
+        &self,
+        record: &mut TaskRecord,
+        timeline: TimelineWrite<'_>,
+    ) -> Result<()> {
+        let dir = self.task_dir(&record.task_id);
+        let path = dir.join(TASK_RECORD_FILE);
         let previous: TaskRecord = read_json(&path)?;
         record.state_since = if previous.task_state() != record.task_state()
             || (record.runner_state == super::model::RunnerState::Provisioning
@@ -178,7 +298,121 @@ impl OrchestrationStore {
         } else {
             previous.state_since
         };
-        Ok(write_json_atomic(&path, record)?)
+        // A record of an older version holds its timeline in the snapshot.
+        let mut converted = None;
+        if let Some(runner) = record.runner.as_mut() {
+            if let Some(inline) = runner.snapshot.timeline.take() {
+                // An archived task from before the frozen run was kept shows
+                // its last reported timeline trimmed: frozen now, so nothing
+                // is lost with the snapshot's copy.
+                if record.runner_state.is_archival() && record.archived_run.is_none() {
+                    record.archived_run = Some(ArchivedRun {
+                        timeline: Some(archived_timeline(&inline)),
+                        workspaces: runner.snapshot.workspaces.clone(),
+                    });
+                }
+                let prepared = PreparedTimeline::new(inline);
+                runner.timeline_digest = Some(prepared.digest());
+                converted = Some(prepared);
+            }
+        }
+        let mut stale = None;
+        if record.runner_state.is_archival() {
+            record.history = None;
+        } else {
+            let prepared = match timeline {
+                TimelineWrite::Report(report) => report,
+                TimelineWrite::Keep => converted.as_ref(),
+            };
+            match prepared {
+                Some(prepared) => {
+                    let (stored, old) = prepared.write(&dir, previous.history.as_ref())?;
+                    record.history = Some(stored);
+                    stale = old;
+                }
+                None if matches!(timeline, TimelineWrite::Report(None)) => record.history = None,
+                None => {}
+            }
+        }
+        if record.record_version >= QUEUE_KEY_VERSION {
+            record.record_version = TASK_RECORD_VERSION;
+        }
+        write_json_atomic(&path, record)?;
+        // Committed: a failure from here on costs disk space, not data.
+        let removed = match (&previous.history, &record.history) {
+            (Some(_), None) => previous.history.as_ref().map(|old| old.generation),
+            _ => stale,
+        };
+        if let Some(generation) = removed {
+            let cleaned = history::remove_history(&dir, generation).and_then(|()| {
+                if record.history.is_none() {
+                    history::remove_steps(&dir)
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(error) = cleaned {
+                tracing::warn!(
+                    task_id = %record.task_id,
+                    %error,
+                    "cannot delete a timeline file the task no longer uses"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The timeline the last runner snapshot of `record` reported, read
+    /// from its files; `None` when it reported none. Takes no lock: when a
+    /// full rewrite deleted the files `record` names, the record is read
+    /// again once.
+    pub fn reported_timeline(&self, record: &TaskRecord) -> Result<Option<Timeline>> {
+        let Some(runner) = &record.runner else {
+            return Ok(None);
+        };
+        if let Some(inline) = &runner.snapshot.timeline {
+            return Ok(Some(inline.clone()));
+        }
+        let Some(stored) = &record.history else {
+            return Ok(None);
+        };
+        let dir = self.task_dir(&record.task_id);
+        if let Some(timeline) = history::read_timeline(&dir, stored)? {
+            return Ok(Some(timeline));
+        }
+        let again = self.load_task(&record.task_id)?;
+        match (&again.runner, &again.history) {
+            (Some(runner), _) if runner.snapshot.timeline.is_some() => {
+                Ok(runner.snapshot.timeline.clone())
+            }
+            (Some(_), Some(stored)) => match history::read_timeline(&dir, stored)? {
+                Some(timeline) => Ok(Some(timeline)),
+                None => Err(PersistenceError::io(
+                    dir.join(crate::persistence::paths::task_history_file_name(
+                        stored.generation,
+                    )),
+                    std::io::Error::from(std::io::ErrorKind::NotFound),
+                )
+                .into()),
+            },
+            _ => Ok(None),
+        }
+    }
+
+    /// The step headers of the last reported timeline of `record`: its
+    /// timeline without the event links and the ids of each step. Reads no
+    /// history file.
+    pub fn reported_steps(&self, record: &TaskRecord) -> Result<Option<Timeline>> {
+        let Some(runner) = &record.runner else {
+            return Ok(None);
+        };
+        if let Some(inline) = &runner.snapshot.timeline {
+            return Ok(Some(inline.clone()));
+        }
+        if record.history.is_none() {
+            return Ok(None);
+        }
+        Ok(history::read_steps(&self.task_dir(&record.task_id))?)
     }
 
     /// Appends `record.last_event` to the log if it is not there yet.
@@ -189,8 +423,9 @@ impl OrchestrationStore {
     pub(crate) fn publish_last_event(&self, record: &TaskRecord) -> Result<bool> {
         let event = &record.last_event;
         let path = self
-            .paths
-            .orchestration_task_event_file(record.task_id.as_str(), event.sequence);
+            .task_dir(&record.task_id)
+            .join(EVENTS_DIR)
+            .join(event_file_name(event.sequence));
         if write_json_atomic_exclusive(&path, event)? {
             return Ok(true);
         }
@@ -220,17 +455,13 @@ impl OrchestrationStore {
         }
         // The last event must be on disk before anything older goes.
         self.publish_last_event(record)?;
-        let dir = self
-            .paths
-            .orchestration_task_events_dir(record.task_id.as_str());
+        let dir = self.task_dir(&record.task_id).join(EVENTS_DIR);
         let mut removed = 0;
         for sequence in event_sequences(&dir)? {
             if sequence >= record.last_event.sequence {
                 break;
             }
-            let path = self
-                .paths
-                .orchestration_task_event_file(record.task_id.as_str(), sequence);
+            let path = dir.join(event_file_name(sequence));
             match fs::remove_file(&path) {
                 Ok(()) => removed += 1,
                 Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
@@ -286,32 +517,35 @@ impl OrchestrationStore {
         Ok(ids)
     }
 
-    /// Every task record, grouped by backend and in key order within each
-    /// (creation order among equal keys, which only legacy data can have).
-    /// Archived tasks are listed at their key, but are not part of the
-    /// queue.
+    /// Every task record in the folder of active tasks, grouped by backend
+    /// and in key order within each (creation order among equal keys, which
+    /// only legacy data can have). A task archived and moved into the
+    /// archive is not listed ([`Self::archived_tasks`]); one still
+    /// archiving is listed at its key, but is not part of the queue.
     pub fn list_tasks(&self) -> Result<Vec<TaskRecord>> {
         let mut tasks = Vec::new();
         for task_id in self.task_ids_on_disk()? {
             tasks.extend(self.scanned(&task_id, self.load_task(&task_id))?);
         }
-        // Backends in the order their oldest task was created — stable, so
-        // a new task never reorders another backend's rows — and each
-        // backend's tasks in queue order.
-        let mut group: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
-        for task in &tasks {
-            match group.get_mut(task.assignment.backend_id.as_str()) {
-                Some(seen) => *seen = (*seen).min(task.queue_sequence),
-                None => {
-                    group.insert(task.assignment.backend_id.to_string(), task.queue_sequence);
-                }
+        let order = BackendOrder::of(&tasks, &[]);
+        sort_for_listing(&mut tasks, &order);
+        Ok(tasks)
+    }
+
+    /// The records of the archived tasks of `rows`, read from their
+    /// folders: only the small record of each, never its history. A task
+    /// that is gone, or whose record this build cannot read, is left out.
+    pub fn archived_tasks<'a>(
+        &self,
+        rows: impl IntoIterator<Item = &'a ArchiveRow>,
+    ) -> Result<Vec<TaskRecord>> {
+        let mut tasks = Vec::new();
+        for row in rows {
+            match self.load_task(&row.task_id) {
+                Err(OrchestrationError::TaskNotFound(_)) => {}
+                loaded => tasks.extend(self.scanned(&row.task_id, loaded)?),
             }
         }
-        tasks.sort_by(|left, right| {
-            group[left.assignment.backend_id.as_str()]
-                .cmp(&group[right.assignment.backend_id.as_str()])
-                .then_with(|| queue_order(left, right))
-        });
         Ok(tasks)
     }
 
@@ -327,7 +561,7 @@ impl OrchestrationStore {
         let (mut legacy, mut current): (Vec<_>, Vec<_>) = records
             .into_iter()
             .filter(|record| record.assignment.backend_id == *backend_id)
-            .partition(|record| record.record_version < TASK_RECORD_VERSION);
+            .partition(|record| record.record_version < QUEUE_KEY_VERSION);
         legacy.sort_by_key(|record| {
             (
                 record.record_version < 2,
@@ -339,23 +573,20 @@ impl OrchestrationStore {
         current.sort_by(queue_order);
         let mut previous: Option<u64> = None;
         for record in current.into_iter().chain(legacy) {
-            if record.record_version == TASK_RECORD_VERSION {
+            if record.record_version >= QUEUE_KEY_VERSION {
                 previous = Some(record.position_key);
                 continue;
             }
             let created = key_at(record.created_at);
             let key = key_after(created, previous);
             previous = Some(key);
-            let _task = FileLock::acquire(
-                self.paths
-                    .orchestration_task_lock_file(record.task_id.as_str()),
-            )?;
+            let _task = self.lock_existing_task(&record.task_id)?;
             let mut record = self.load_task_unmigrated(&record.task_id)?;
             record.position_key = key;
-            record.record_version = TASK_RECORD_VERSION;
+            record.record_version = QUEUE_KEY_VERSION;
             record.legacy_rank = None;
             record.legacy_priority = None;
-            self.save_task(&mut record)?;
+            self.save_task(&mut record, TimelineWrite::Keep)?;
         }
         Ok(())
     }
@@ -375,7 +606,7 @@ impl OrchestrationStore {
                 continue;
             };
             if record.assignment.backend_id == *backend_id
-                && record.record_version < TASK_RECORD_VERSION
+                && record.record_version < QUEUE_KEY_VERSION
             {
                 legacy = true;
                 break;
@@ -392,7 +623,7 @@ impl OrchestrationStore {
     /// The first time this process leaves a task out, it says so.
     fn scanned(&self, task_id: &TaskId, loaded: Result<TaskRecord>) -> Result<Option<TaskRecord>> {
         let scanned = skip_unreadable_archive(loaded, || {
-            fs::read(self.paths.orchestration_task_file(task_id.as_str()))
+            fs::read(self.task_dir(task_id).join(TASK_RECORD_FILE))
                 .is_ok_and(|raw| is_archived_record(&raw))
         })?;
         match scanned {
@@ -445,7 +676,7 @@ impl OrchestrationStore {
         if !self.task_exists(task_id)? {
             return Err(OrchestrationError::TaskNotFound(task_id.clone()));
         }
-        let dir = self.paths.orchestration_task_events_dir(task_id.as_str());
+        let dir = self.task_dir(task_id).join(EVENTS_DIR);
         let sequences = event_sequences(&dir)?;
         let record = self.load_task(task_id)?;
         if let Some(events) = archived_events(&record, after) {
@@ -475,9 +706,7 @@ impl OrchestrationStore {
 
         let mut events = Vec::new();
         for sequence in sequences.into_iter().filter(|sequence| *sequence > after) {
-            let path = self
-                .paths
-                .orchestration_task_event_file(task_id.as_str(), sequence);
+            let path = dir.join(event_file_name(sequence));
             let event: TaskEvent = match read_json(&path) {
                 Ok(event) => event,
                 Err(PersistenceError::Io { source, .. })
@@ -561,7 +790,11 @@ impl OrchestrationStore {
     /// target still holds its last complete version.
     pub fn cleanup_orphaned_temp_files(&self) -> Result<Vec<PathBuf>> {
         let mut removed = cleanup_orphaned_temp_files(&self.paths.orchestration_tasks_dir())?;
-        for task_dir in subdirectories(&self.paths.orchestration_tasks_dir())? {
+        let archived = subdirectories(&self.paths.orchestration_archived_tasks_dir())?;
+        for task_dir in subdirectories(&self.paths.orchestration_tasks_dir())?
+            .into_iter()
+            .chain(archived)
+        {
             removed.extend(cleanup_orphaned_temp_files(&task_dir)?);
             removed.extend(cleanup_orphaned_temp_files(
                 &task_dir.join(crate::persistence::paths::EVENTS_DIR),
@@ -579,17 +812,275 @@ impl OrchestrationStore {
         removed.extend(cleanup_orphaned_temp_files(
             &self.paths.orchestration_dir(),
         )?);
+        removed.extend(cleanup_orphaned_temp_files(
+            &self.paths.orchestration_archive_dir(),
+        )?);
         Ok(removed)
     }
 
-    /// Exclusive lock for mutating one existing task.
+    /// Exclusive lock for mutating one existing task, active or archived.
     pub(crate) fn lock_task(&self, task_id: &TaskId) -> Result<FileLock> {
         if self.task_exists(task_id)? {
             // Migrates an older record before this lock is held.
             self.load_task(task_id)?;
         }
+        self.lock_existing_task(task_id)
+    }
+
+    /// The lock of `task_id` in the folder it is in, without the migration
+    /// of [`Self::lock_task`]. Never creates a task folder.
+    ///
+    /// A task may move into the archive while the lock is awaited: the lock
+    /// then held is that of the moved task, but the task is looked up again
+    /// to be sure the lock is the one of the folder its record is in.
+    fn lock_existing_task(&self, task_id: &TaskId) -> Result<FileLock> {
+        // A task moves at most once, so a third look finds it settled.
+        for _ in 0..3 {
+            let dir = self.task_dir(task_id);
+            let lock = match FileLock::acquire_in_existing_dir(dir.join(TASK_LOCK_FILE)) {
+                Ok(lock) => lock,
+                Err(FileLockError::Persistence(PersistenceError::Io { source, .. }))
+                    if source.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    if !self.task_exists(task_id)? {
+                        return Err(OrchestrationError::TaskNotFound(task_id.clone()));
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            if self.task_dir(task_id) == dir {
+                return Ok(lock);
+            }
+        }
+        Err(OrchestrationError::TaskNotFound(task_id.clone()))
+    }
+
+    /// Exclusive lock for creating `task_id`, whose folder may not exist yet.
+    pub(crate) fn lock_new_task(&self, task_id: &TaskId) -> Result<FileLock> {
         FileLock::acquire(self.paths.orchestration_task_lock_file(task_id.as_str()))
             .map_err(Into::into)
+    }
+
+    /// Whether `task_id` is in the archive folder. A write to such a task
+    /// marks it pending first ([`Self::mark_archive_write`]).
+    pub(crate) fn is_in_archive(&self, task_id: &TaskId) -> bool {
+        self.in_archive(&self.task_dir(task_id))
+    }
+
+    /// Moves the `Archived` task of `record` into the archive, after its
+    /// line in the index. Call under the task's lock, after `record` is
+    /// committed. A crash before the move leaves the task readable in the
+    /// folder of active tasks; [`Self::finish_archive_moves`] completes it.
+    pub(crate) fn move_to_archive(&self, record: &TaskRecord) -> Result<()> {
+        self.append_index_row(record)?;
+        self.rename_into_archive(&record.task_id)
+    }
+
+    /// Renames the folder of `task_id` from the active tasks into the
+    /// archive: one atomic step on one file system. The lock file, the
+    /// runner and reader credentials and the event log go with it.
+    pub(crate) fn rename_into_archive(&self, task_id: &TaskId) -> Result<()> {
+        let from = self.paths.orchestration_task_dir(task_id.as_str());
+        let to = self.paths.orchestration_archived_task_dir(task_id.as_str());
+        let parent = self.paths.orchestration_archived_tasks_dir();
+        fs::create_dir_all(&parent).map_err(|source| PersistenceError::io(&parent, source))?;
+        fs::rename(&from, &to).map_err(|source| PersistenceError::io(&from, source))?;
+        crate::persistence::atomic::sync_parent_dir(&from);
+        crate::persistence::atomic::sync_parent_dir(&to);
+        Ok(())
+    }
+
+    /// Marks a write to the archived task `task_id` as begun, before its
+    /// record is committed: its index line follows the commit, and a crash
+    /// between the two is repaired from the mark.
+    pub(crate) fn mark_archive_write(&self, task_id: &TaskId) -> Result<()> {
+        let path = self.archive_mark(task_id);
+        crate::persistence::atomic::write_atomic(&path, b"")?;
+        Ok(())
+    }
+
+    /// Writes the index line of a committed write to the archived task of
+    /// `record`, and removes its mark.
+    pub(crate) fn finish_archive_write(&self, record: &TaskRecord) -> Result<()> {
+        self.append_index_row(record)?;
+        crate::persistence::atomic::remove_file_if_exists(&self.archive_mark(&record.task_id))?;
+        Ok(())
+    }
+
+    fn archive_mark(&self, task_id: &TaskId) -> PathBuf {
+        self.paths
+            .orchestration_archive_pending_dir()
+            .join(task_id.as_str())
+    }
+
+    /// Startup repair of the archive: the index line of every write a crash
+    /// interrupted, and the move of every `Archived` task still in the
+    /// folder of active tasks. Returns the tasks it moved. A task that
+    /// cannot be repaired is said so and left for the next start.
+    pub(crate) fn finish_archive_moves(&self) -> Result<Vec<TaskId>> {
+        let pending = self.paths.orchestration_archive_pending_dir();
+        let marks = match fs::read_dir(&pending) {
+            Ok(entries) => entries
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .filter_map(|name| TaskId::parse(name).ok())
+                .collect(),
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(source) => return Err(PersistenceError::io(&pending, source).into()),
+        };
+        for task_id in marks {
+            let repaired = self.lock_existing_task(&task_id).and_then(|_lock| {
+                let record = self.load_task_unmigrated(&task_id)?;
+                self.finish_archive_write(&record)
+            });
+            if let Err(error) = repaired {
+                tracing::warn!(task_id = %task_id, %error, "recovery: cannot index a write to an archived task; skipped");
+            }
+        }
+        let indexed: HashSet<(TaskId, u64)> = self
+            .archive_index()?
+            .into_iter()
+            .map(|row| (row.task_id, row.revision))
+            .collect();
+        let mut moved = Vec::new();
+        for task_id in self.task_ids_on_disk()? {
+            let Ok(record) = self.load_task_unmigrated(&task_id) else {
+                continue;
+            };
+            if record.runner_state != super::model::RunnerState::Archived
+                || record.record_version < TASK_RECORD_VERSION
+            {
+                continue;
+            }
+            let finished = self.lock_existing_task(&task_id).and_then(|_lock| {
+                if !indexed.contains(&(task_id.clone(), record.revision)) {
+                    self.append_index_row(&record)?;
+                }
+                self.rename_into_archive(&task_id)
+            });
+            match finished {
+                Ok(()) => moved.push(task_id),
+                Err(error) => {
+                    tracing::warn!(task_id = %task_id, %error, "recovery: cannot move an archived task into the archive; skipped")
+                }
+            }
+        }
+        Ok(moved)
+    }
+
+    /// Moves every archived record in the folder of active tasks that this
+    /// build cannot read into the archive, as it is and with no index line:
+    /// nothing will run it again, and no scan opens it from then on.
+    /// Returns the tasks it moved.
+    pub(crate) fn move_unreadable_archives(&self) -> Result<Vec<TaskId>> {
+        let mut moved = Vec::new();
+        for task_id in self.task_ids_on_disk()? {
+            let loaded = self.load_task_unmigrated(&task_id);
+            let unreadable = matches!(
+                skip_unreadable_archive(loaded, || {
+                    fs::read(self.task_dir(&task_id).join(TASK_RECORD_FILE))
+                        .is_ok_and(|raw| is_archived_record(&raw))
+                }),
+                Ok(Scanned::UnreadableArchive(_))
+            );
+            if !unreadable {
+                continue;
+            }
+            match self.rename_into_archive(&task_id) {
+                Ok(()) => moved.push(task_id),
+                Err(error) => tracing::warn!(
+                    task_id = %task_id,
+                    %error,
+                    "recovery: cannot move an unreadable archived task into the archive; skipped"
+                ),
+            }
+        }
+        Ok(moved)
+    }
+
+    /// Appends the index line of the archived task of `record`.
+    fn append_index_row(&self, record: &TaskRecord) -> Result<()> {
+        let row = ArchiveRow {
+            task_id: record.task_id.clone(),
+            owner: record.owner.clone(),
+            backend_id: record.assignment.backend_id.clone(),
+            queue_sequence: record.queue_sequence,
+            position_key: record.position_key,
+            revision: record.revision,
+            archived_at: record
+                .archive
+                .as_ref()
+                .map_or(record.last_event.at, |tombstone| tombstone.requested_at),
+        };
+        let mut line = serde_json::to_vec(&row).map_err(|source| PersistenceError::Serialize {
+            path: self.paths.orchestration_archive_index_file(),
+            source,
+        })?;
+        line.push(b'\n');
+        let _lock = FileLock::acquire(self.paths.orchestration_archive_index_lock_file())?;
+        let path = self.paths.orchestration_archive_index_file();
+        let complete = match fs::read(&path) {
+            // A torn last line, from a crash during an append, is cut.
+            Ok(bytes) => bytes
+                .iter()
+                .rposition(|byte| *byte == b'\n')
+                .map_or(0, |end| end as u64 + 1),
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+                crate::persistence::atomic::write_atomic(&path, b"")?;
+                0
+            }
+            Err(source) => return Err(PersistenceError::io(&path, source).into()),
+        };
+        match crate::persistence::atomic::append_at(&path, complete, &line) {
+            Ok(_) => Ok(()),
+            Err(crate::persistence::atomic::AppendError::Persistence(error)) => Err(error.into()),
+            Err(crate::persistence::atomic::AppendError::Short { .. }) => {
+                unreachable!("the index is never cut but under its lock")
+            }
+        }
+    }
+
+    /// The archived tasks, one row each, from the archive index: the last
+    /// line of each task. Takes no lock; a line that cannot be read is left
+    /// out, and said so once.
+    pub fn archive_index(&self) -> Result<Vec<ArchiveRow>> {
+        let path = self.paths.orchestration_archive_index_file();
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(source) => return Err(PersistenceError::io(&path, source).into()),
+        };
+        let mut rows: std::collections::HashMap<TaskId, ArchiveRow> =
+            std::collections::HashMap::new();
+        let complete = bytes
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |end| end + 1);
+        for line in bytes[..complete].split(|byte| *byte == b'\n') {
+            if line.is_empty() {
+                continue;
+            }
+            match serde_json::from_slice::<ArchiveRow>(line) {
+                Ok(row) => {
+                    rows.insert(row.task_id.clone(), row);
+                }
+                Err(error) => {
+                    if self.first_bad_index_line(line) {
+                        tracing::warn!(%error, "an unreadable line of the archive index is left out");
+                    }
+                }
+            }
+        }
+        let mut rows: Vec<_> = rows.into_values().collect();
+        rows.sort_by(|left, right| left.task_id.cmp(&right.task_id));
+        Ok(rows)
+    }
+
+    fn first_bad_index_line(&self, line: &[u8]) -> bool {
+        self.bad_index_lines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(line.to_vec())
     }
 
     /// Exclusive lock for creating tasks.
@@ -630,6 +1121,60 @@ impl OrchestrationStore {
     pub(crate) fn lock_enrollments(&self) -> Result<FileLock> {
         FileLock::acquire(self.paths.enrollments_lock_file()).map_err(Into::into)
     }
+}
+
+/// The order of the backends in a listing: each backend by its oldest
+/// task, of every owner and in every state, archived ones counted through
+/// their line in the index. Build it from every record, before a filter.
+pub struct BackendOrder(std::collections::HashMap<String, u64>);
+
+impl BackendOrder {
+    /// The order of the backends of `tasks` and of `index`.
+    pub fn of(tasks: &[TaskRecord], index: &[ArchiveRow]) -> Self {
+        let mut oldest: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+        let created = index
+            .iter()
+            .map(|row| (&row.backend_id, row.queue_sequence))
+            .chain(
+                tasks
+                    .iter()
+                    .map(|task| (&task.assignment.backend_id, task.queue_sequence)),
+            );
+        for (backend, queue_sequence) in created {
+            let seen = oldest.entry(backend.to_string()).or_insert(queue_sequence);
+            *seen = (*seen).min(queue_sequence);
+        }
+        Self(oldest)
+    }
+
+    fn rank(&self, task: &TaskRecord) -> u64 {
+        self.0
+            .get(task.assignment.backend_id.as_str())
+            .copied()
+            .unwrap_or(task.queue_sequence)
+    }
+}
+
+/// Sorts `tasks` for a listing: backends in `order` — stable, so a new
+/// task never reorders another backend's rows — and each backend's tasks
+/// in queue order.
+pub fn sort_for_listing(tasks: &mut [TaskRecord], order: &BackendOrder) {
+    tasks.sort_by(|left, right| {
+        order
+            .rank(left)
+            .cmp(&order.rank(right))
+            .then_with(|| queue_order(left, right))
+    });
+}
+
+/// What a save does with the files of a task's timeline.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum TimelineWrite<'a> {
+    /// Keep the stored timeline; a timeline an older record still holds in
+    /// its snapshot is written to the files.
+    Keep,
+    /// A runner reported this timeline, or none.
+    Report(Option<&'a PreparedTimeline>),
 }
 
 /// Queue order within one backend: by key, creation order among equal keys.
@@ -759,17 +1304,26 @@ mod tests {
         assert!(is_archived_record(ARCHIVED_V3));
     }
 
-    #[test]
-    fn an_archived_record_from_before_the_frozen_run_was_kept_still_loads() {
+    /// A store in a fresh temporary state root, with the control plane
+    /// that creates its tasks.
+    fn temp_store() -> (
+        PathBuf,
+        ServerStatePaths,
+        crate::orchestration::ControlPlane,
+    ) {
+        let root = std::env::temp_dir().join(format!("narsor-store-{}", uuid::Uuid::new_v4()));
+        let paths = ServerStatePaths::new(&root);
+        let control = crate::orchestration::ControlPlane::new(paths.clone());
+        (root, paths, control)
+    }
+
+    /// Creates a queued task `task_id` through the control plane.
+    fn create_task(control: &crate::orchestration::ControlPlane, task_id: &TaskId) {
         use crate::domain::{
             GitIdentity, ResolvedEnvironment, ResourceProfile, TaskLaunchSpec, TaskRepository,
             TaskRepositorySource, TaskWorkspace,
         };
-        use crate::orchestration::{CommandRequest, ControlPlane, NewTask, OwnerCommand, OwnerRef};
-        let root = std::env::temp_dir().join(format!("narsor-store-{}", uuid::Uuid::new_v4()));
-        let paths = ServerStatePaths::new(&root);
-        let control = ControlPlane::new(paths.clone());
-        let task_id = TaskId::parse("task-1").unwrap();
+        use crate::orchestration::{NewTask, OwnerRef};
         let workspace = TaskWorkspace::single(TaskRepository::new(
             "narsor",
             TaskRepositorySource::Git(Box::new(GitIdentity {
@@ -797,13 +1351,83 @@ mod tests {
                 spec,
             ))
             .unwrap();
+    }
+
+    #[test]
+    fn a_task_moving_into_the_archive_is_found_by_every_lookup() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let (root, paths, control) = temp_store();
+        let store = OrchestrationStore::new(paths);
+        let tasks: Vec<TaskId> = (0..100)
+            .map(|n| TaskId::parse(format!("task-{n}")).unwrap())
+            .collect();
+        for task_id in &tasks {
+            create_task(&control, task_id);
+        }
+        let mut missed = Vec::new();
+
+        // Several readers per lookup keep one of them, most of the time,
+        // between finding the folder and reading it when the folder moves.
+        for task_id in &tasks {
+            let moved = AtomicBool::new(false);
+            let lookups = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                let readers: Vec<_> = (0..8)
+                    .map(|reader| {
+                        let (store, moved, lookups) = (&store, &moved, &lookups);
+                        scope.spawn(move || {
+                            let mut missed = Vec::new();
+                            let mut after_move = 0;
+                            while after_move < 20 {
+                                if moved.load(Ordering::Acquire) {
+                                    after_move += 1;
+                                }
+                                if reader % 4 == 0 {
+                                    if !matches!(store.task_exists(task_id), Ok(true)) {
+                                        missed.push(format!("{task_id}: task_exists"));
+                                    }
+                                } else if let Err(error) = store.load_task(task_id) {
+                                    missed.push(format!("{task_id}: load_task: {error}"));
+                                }
+                                lookups.fetch_add(1, Ordering::Release);
+                            }
+                            missed
+                        })
+                    })
+                    .collect();
+                while lookups.load(Ordering::Acquire) < 16 {
+                    std::hint::spin_loop();
+                }
+                store.rename_into_archive(task_id).unwrap();
+                moved.store(true, Ordering::Release);
+                for reader in readers {
+                    missed.extend(reader.join().unwrap());
+                }
+            });
+        }
+        let _ = fs::remove_dir_all(&root);
+
+        assert!(
+            missed.is_empty(),
+            "lookups missed a moving task: {missed:?}"
+        );
+    }
+
+    #[test]
+    fn an_archived_record_from_before_the_frozen_run_was_kept_still_loads() {
+        use crate::orchestration::{CommandRequest, OwnerCommand};
+        let (root, paths, control) = temp_store();
+        let task_id = TaskId::parse("task-1").unwrap();
+        create_task(&control, &task_id);
         control
             .command(
                 &task_id,
                 CommandRequest::new(OwnerCommand::Archive, "archive-1"),
             )
             .unwrap();
-        let file = paths.orchestration_task_file(task_id.as_str());
+        let file = OrchestrationStore::new(paths.clone())
+            .task_dir(&task_id)
+            .join(TASK_RECORD_FILE);
         let mut stored: serde_json::Value =
             serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         stored.as_object_mut().unwrap().remove("archived_run");

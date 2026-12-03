@@ -171,6 +171,20 @@ pub const ORCHESTRATION_DIR: &str = "orchestration";
 /// [`ORCHESTRATION_DIR`].
 pub const ORCHESTRATION_TASKS_DIR: &str = "tasks";
 
+/// Directory of the archived tasks, inside [`ORCHESTRATION_DIR`]: their
+/// folders in [`ORCHESTRATION_TASKS_DIR`] below it, and the archive index.
+pub const ORCHESTRATION_ARCHIVE_DIR: &str = "archive";
+
+/// One line per archived task, inside [`ORCHESTRATION_ARCHIVE_DIR`].
+pub const ARCHIVE_INDEX_FILE: &str = "index.jsonl";
+
+/// Advisory lock serializing the appends to [`ARCHIVE_INDEX_FILE`].
+pub const ARCHIVE_INDEX_LOCK_FILE: &str = "index.lock";
+
+/// One empty file per archived task whose write is committed and whose
+/// index line may not be, inside [`ORCHESTRATION_ARCHIVE_DIR`].
+pub const ARCHIVE_PENDING_DIR: &str = "pending";
+
 /// Directory of one sub-directory per backend (its controller lease), inside
 /// [`ORCHESTRATION_DIR`].
 pub const ORCHESTRATION_BACKENDS_DIR: &str = "backends";
@@ -180,6 +194,16 @@ pub const TASK_RECORD_FILE: &str = "task.json";
 
 /// Advisory lock serializing every mutation of one task record.
 pub const TASK_LOCK_FILE: &str = "task.lock";
+
+/// The step headers of the last timeline a task's runner reported.
+pub const TASK_STEPS_FILE: &str = "steps.json";
+
+/// The name of generation `generation` of a task's history file: the event
+/// links and the step ids of the last reported timeline, one JSON line per
+/// append.
+pub fn task_history_file_name(generation: u64) -> String {
+    format!("history-{generation}.jsonl")
+}
 
 /// Advisory lock serializing task creation (identifier and queue sequence).
 pub const TASKS_CREATE_LOCK_FILE: &str = "create.lock";
@@ -531,6 +555,40 @@ impl ServerStatePaths {
     /// `{state}/narsor-server/orchestration/tasks`
     pub fn orchestration_tasks_dir(&self) -> PathBuf {
         self.orchestration_dir().join(ORCHESTRATION_TASKS_DIR)
+    }
+
+    /// `{state}/narsor-server/orchestration/archive`
+    pub fn orchestration_archive_dir(&self) -> PathBuf {
+        self.orchestration_dir().join(ORCHESTRATION_ARCHIVE_DIR)
+    }
+
+    /// `{state}/narsor-server/orchestration/archive/tasks`
+    pub fn orchestration_archived_tasks_dir(&self) -> PathBuf {
+        self.orchestration_archive_dir()
+            .join(ORCHESTRATION_TASKS_DIR)
+    }
+
+    /// `{state}/narsor-server/orchestration/archive/tasks/{task_id}`: the
+    /// folder of an archived task, moved there from
+    /// [`Self::orchestration_task_dir`].
+    pub fn orchestration_archived_task_dir(&self, task_id: &str) -> PathBuf {
+        self.orchestration_archived_tasks_dir().join(task_id)
+    }
+
+    /// `{state}/narsor-server/orchestration/archive/index.jsonl`
+    pub fn orchestration_archive_index_file(&self) -> PathBuf {
+        self.orchestration_archive_dir().join(ARCHIVE_INDEX_FILE)
+    }
+
+    /// `{state}/narsor-server/orchestration/archive/index.lock`
+    pub fn orchestration_archive_index_lock_file(&self) -> PathBuf {
+        self.orchestration_archive_dir()
+            .join(ARCHIVE_INDEX_LOCK_FILE)
+    }
+
+    /// `{state}/narsor-server/orchestration/archive/pending`
+    pub fn orchestration_archive_pending_dir(&self) -> PathBuf {
+        self.orchestration_archive_dir().join(ARCHIVE_PENDING_DIR)
     }
 
     /// `{state}/narsor-server/orchestration/tasks/create.lock`

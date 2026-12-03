@@ -4,6 +4,7 @@
 //! [`super::lifecycle`] and the durable mutation protocol in
 //! [`super::control_plane`].
 
+use super::history::StoredHistory;
 use crate::automations::HookPhase;
 use crate::domain::human_input::HumanInputDelivery;
 pub use crate::domain::runner_snapshot::{
@@ -24,8 +25,14 @@ pub use narsor_protocol::controller::{
     SlotReleaseReason, TaskEvent, TaskEventKind, TaskProvenance, TaskState, WorkloadLoss,
 };
 
-/// Current schema version of [`TaskRecord`].
-pub const TASK_RECORD_VERSION: u32 = 3;
+/// Current schema version of [`TaskRecord`]. Version 4 keeps the timeline
+/// of the last runner snapshot out of the record, in files of its own
+/// ([`StoredHistory`]); an older record holds it in the snapshot.
+pub const TASK_RECORD_VERSION: u32 = 4;
+
+/// The first version of [`TaskRecord`] whose queue order is a position key.
+/// An older record goes through the queue-key migration first.
+pub const QUEUE_KEY_VERSION: u32 = 3;
 
 /// How much a read of a task's details adds to its slot-release wait at
 /// least: a read that would move the deadline by less changes nothing, so
@@ -470,6 +477,12 @@ pub struct TaskRecord {
     /// before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_run: Option<ArchivedRun>,
+    /// Where the timeline of the last runner snapshot is stored; `None`
+    /// when that snapshot had none, when no runner reported yet, for an
+    /// archival task, and for a record of a version before 4, whose
+    /// snapshot still holds its timeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<StoredHistory>,
     /// The event of revision [`Self::revision`]: an outbox of one, so a crash
     /// between writing the record and appending the event is repaired from
     /// the record itself (see `OrchestrationStore::publish_last_event`).
@@ -1079,6 +1092,11 @@ pub struct RunnerObservation {
     /// safe point — the precondition for removing its compute (KTD2).
     #[serde(default)]
     pub safe_point_generation: Option<u64>,
+    /// The digest of the snapshot's timeline, which the record does not
+    /// hold ([`TaskRecord::history`]); `None` when it had none. With the
+    /// snapshot it tells whether a report repeats the last one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline_digest: Option<String>,
 }
 
 /// What an archived task keeps of its run: the step headers of the last
@@ -1091,16 +1109,6 @@ pub struct ArchivedRun {
     /// The last reported workspace headers, as reported.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<WorkspaceHeader>,
-}
-
-impl ArchivedRun {
-    /// The frozen copy of what `snapshot` reported.
-    pub fn of(snapshot: &RunnerSnapshot) -> Self {
-        Self {
-            timeline: snapshot.timeline.as_ref().map(archived_timeline),
-            workspaces: snapshot.workspaces.clone(),
-        }
-    }
 }
 
 /// `timeline` reduced to what outlives the task storage: one header row per

@@ -12,7 +12,7 @@ use narsor_engine::orchestration::{
     CommandActor, CommandRequest, ControlPlane, ControllerReport, LossState, MoveTarget, NewTask,
     Observation, ObservedSummary, OrchestrationError, OwnerCommand, OwnerRef, QueueReason,
     ResourceIdentity, ResumeExhaustion, ResumePolicy, ResumeState, RunnerSnapshot, RunnerState,
-    SchedulingPolicy, TaskEventKind, TaskRecord, WorkloadLoss,
+    SchedulingPolicy, TaskEventKind, TaskRecord, WorkloadLoss, TASK_RECORD_VERSION,
 };
 use narsor_engine::persistence::paths::{temp_path_for, ServerStatePaths};
 use narsor_engine::persistence::ExecutionStore;
@@ -1189,7 +1189,7 @@ fn concurrent_creations_get_distinct_queue_sequences() {
 }
 
 #[test]
-fn listing_returns_every_task_in_creation_order_including_tombstones() {
+fn listing_returns_the_active_tasks_in_creation_order_and_the_index_the_archived_ones() {
     let fx = Fixture::new();
     for id in ["zeta", "alpha", "mid"] {
         fx.create(id);
@@ -1205,13 +1205,25 @@ fn listing_returns_every_task_in_creation_order_including_tombstones() {
         .into_iter()
         .map(|task| (task.task_id.to_string(), task.runner_state))
         .collect();
+    let archived: Vec<String> = fx
+        .control
+        .store()
+        .archive_index()
+        .unwrap()
+        .into_iter()
+        .map(|row| row.task_id.to_string())
+        .collect();
     assert_eq!(
         listed,
         [
             ("zeta".to_string(), RunnerState::Queued),
-            ("alpha".to_string(), RunnerState::Archived),
             ("mid".to_string(), RunnerState::Queued),
         ]
+    );
+    assert_eq!(archived, ["alpha"]);
+    assert_eq!(
+        fx.control.task(&task("alpha")).unwrap().runner_state,
+        RunnerState::Archived
     );
 }
 
@@ -1347,13 +1359,14 @@ fn recovery_repairs_an_unpublished_event_and_removes_orphaned_temp_files() {
 
 /// The sequences of the event files of `id`, ascending.
 fn logged_sequences(fx: &Fixture, id: &str) -> Vec<u64> {
-    let mut sequences: Vec<u64> = fs::read_dir(fx.root.paths().orchestration_task_events_dir(id))
-        .unwrap()
-        .filter_map(|entry| {
-            let name = entry.unwrap().file_name();
-            narsor_engine::persistence::paths::parse_event_file_name(name.to_str()?)
-        })
-        .collect();
+    let mut sequences: Vec<u64> =
+        fs::read_dir(fx.control.store().task_dir(&task(id)).join("events"))
+            .unwrap()
+            .filter_map(|entry| {
+                let name = entry.unwrap().file_name();
+                narsor_engine::persistence::paths::parse_event_file_name(name.to_str()?)
+            })
+            .collect();
     sequences.sort_unstable();
     sequences
 }
@@ -1403,7 +1416,9 @@ fn startup_deletes_the_old_events_of_a_task_archived_before_the_log_was_cut() {
     let archived = fx
         .observe("task-1", &lease, Observation::ResourcesDeleted)
         .unwrap();
-    // The log as an earlier build left it: every event still there.
+    // The task and its log as an earlier build left them: in the folder of
+    // active tasks, every event still there.
+    archived_by_an_earlier_build(&fx, "task-1");
     for (path, bytes) in &before {
         fs::write(path, bytes).unwrap();
     }
@@ -1622,6 +1637,18 @@ fn downgrade_to_v1(fx: &Fixture, id: &str, priority: i32) {
         record.remove("position_key");
         record.insert("priority".into(), priority.into());
     });
+}
+
+/// Puts the archived task `id` back where a build before the archive folder
+/// kept it: in the folder of active tasks, with no archive index.
+fn archived_by_an_earlier_build(fx: &Fixture, id: &str) {
+    let paths = fx.root.paths();
+    fs::rename(
+        paths.orchestration_archived_task_dir(id),
+        paths.orchestration_task_dir(id),
+    )
+    .unwrap();
+    fs::remove_file(paths.orchestration_archive_index_file()).unwrap();
 }
 
 /// Rewrites a task's record on disk the way a version 2 build stored it: a
@@ -2079,13 +2106,14 @@ fn tasks_that_hold_a_slot_or_finished_keep_their_place_when_a_queued_one_passes_
     fx.command("running", OwnerCommand::Archive, "archive-1");
     fx.observe("running", &lease, Observation::ResourcesDeleted)
         .unwrap();
-    assert_eq!(queue_order(&fx, "k8s"), ["running", "queued", "late"]);
+    // The archived task left the listing of the queue for the archive.
+    assert_eq!(queue_order(&fx, "k8s"), ["queued", "late"]);
     let archived = fx.control.task(&task("running")).unwrap();
 
     move_to(&fx, "late", MoveTarget::Top).unwrap();
-    assert_eq!(queue_order(&fx, "k8s"), ["late", "running", "queued"]);
+    assert_eq!(queue_order(&fx, "k8s"), ["late", "queued"]);
     move_to(&fx, "late", MoveTarget::Bottom).unwrap();
-    assert_eq!(queue_order(&fx, "k8s"), ["running", "queued", "late"]);
+    assert_eq!(queue_order(&fx, "k8s"), ["queued", "late"]);
     let finished = fx.control.task(&task("running")).unwrap();
     assert_eq!(finished.runner_state, RunnerState::Archived);
     assert_eq!(
@@ -2415,7 +2443,10 @@ fn version_one_records_get_keys_once_by_priority_then_arrival() {
             ("second".into(), third + 2)
         ]
     );
-    assert_eq!(reopened.task(&task("third")).unwrap().record_version, 3);
+    assert_eq!(
+        reopened.task(&task("third")).unwrap().record_version,
+        TASK_RECORD_VERSION
+    );
 
     // A second read changes nothing, on disk or in memory.
     let path = fx.root.paths().orchestration_task_file("third");
@@ -2447,6 +2478,7 @@ fn a_reordered_version_two_queue_keeps_its_order_and_an_archived_task_keeps_a_ke
     let start = u64::try_from(fx.clock.now().timestamp_micros()).unwrap();
     create_spaced(&fx, &["a", "b", "c", "z"]);
     fx.command("z", OwnerCommand::Archive, "archive-z");
+    archived_by_an_earlier_build(&fx, "z");
     // The owner had moved `c` before `b`; `z` stood second when archived.
     for (id, rank) in [("a", 1), ("z", 2), ("c", 3), ("b", 4)] {
         downgrade_to_v2(&fx, id, rank);
@@ -2475,7 +2507,7 @@ fn a_reordered_version_two_queue_keeps_its_order_and_an_archived_task_keeps_a_ke
         "the archived task takes no place"
     );
     let stored = stored_json(&fx, "c");
-    assert_eq!(stored["record_version"], 3);
+    assert_eq!(stored["record_version"], TASK_RECORD_VERSION);
     assert_eq!(stored["position_key"], z + 1);
     assert!(
         stored.get("rank").is_none(),
@@ -2538,7 +2570,10 @@ fn a_version_one_record_that_appears_after_the_backend_was_remembered_does_not_d
         "{first:?}"
     );
     second.expect("the retry migrates the backend first");
-    assert_eq!(control.task(&task("b")).unwrap().record_version, 3);
+    assert_eq!(
+        control.task(&task("b")).unwrap().record_version,
+        TASK_RECORD_VERSION
+    );
 }
 
 #[test]
@@ -2555,7 +2590,7 @@ fn a_task_started_under_version_one_is_migrated_before_it_is_mutated() {
         )
         .unwrap()
         .task;
-    assert_eq!(record.record_version, 3);
+    assert_eq!(record.record_version, TASK_RECORD_VERSION);
     assert!(record.position_key > 0, "the record has a key");
 }
 

@@ -19,20 +19,21 @@
 use super::error::{OrchestrationError, Result};
 use super::lifecycle::{command_effect, observation_effect, CommandEffect, ObservationEffect};
 use super::model::{
-    slot_release_extension_threshold, ArchiveTombstone, ArchivedRun, BackendLease, CommandActor,
-    CommandOutcome, CommandReceipt, CommandRequest, ControllerReport, LeaseToken, MaterialChange,
-    NewTask, Observation, ObservedState, OwnerCommand, OwnerRef, ReaderLease, ReportOutcome,
-    ResumeState, RunnerState, SlotReleaseClass, SlotReleaseReason, TaskAssignment, TaskEvent,
-    TaskEventKind, TaskRecord, TaskUsageWait, WorkloadLoss, BACKEND_LEASE_VERSION,
-    TASK_RECORD_VERSION,
+    archived_timeline, slot_release_extension_threshold, ArchiveTombstone, ArchivedRun,
+    BackendLease, CommandActor, CommandOutcome, CommandReceipt, CommandRequest, ControllerReport,
+    LeaseToken, MaterialChange, NewTask, Observation, ObservedState, OwnerCommand, OwnerRef,
+    ReaderLease, ReportOutcome, ResumeState, RunnerState, SlotReleaseClass, SlotReleaseReason,
+    TaskAssignment, TaskEvent, TaskEventKind, TaskRecord, TaskUsageWait, WorkloadLoss,
+    BACKEND_LEASE_VERSION, TASK_RECORD_VERSION,
 };
 use super::position::{key_after, key_at};
 use super::resume::{
     auto_resume_key, count_loss, loss_from_history, owner_slot_release_key, slot_release_key,
     ResumePolicy,
 };
-use super::store::OrchestrationStore;
+use super::store::{OrchestrationStore, TimelineWrite};
 use crate::domain::{BackendId, ResolvedEnvironment, TaskId};
+use crate::engine::Timeline;
 use crate::persistence::{ExecutionStore, ServerStatePaths};
 use chrono::{DateTime, Duration, Utc};
 use narsor_protocol::controller::EnvironmentRefreshResult;
@@ -74,6 +75,16 @@ pub struct OrchestrationRecovery {
     /// Archived tasks whose old events were deleted from the event log:
     /// `(task, number of events)`.
     pub pruned_event_logs: Vec<(TaskId, usize)>,
+    /// Tasks moved into the archive folder: `Archived` tasks whose move a
+    /// crash cut short or that an earlier build archived in place, and
+    /// archived records this build cannot read, moved as they are.
+    pub archived_moves: Vec<TaskId>,
+    /// Records of an earlier version converted to the current one: the
+    /// timeline moved out of the record into files of its own.
+    pub converted_records: Vec<TaskId>,
+    /// Records of an earlier version whose conversion failed: they stay
+    /// readable as they are, and the next start tries again.
+    pub unconverted_records: Vec<TaskId>,
 }
 
 /// Whether a mutation changed the record.
@@ -149,23 +160,37 @@ impl ControlPlane {
             };
         }
 
-        // Records are never deleted (archive keeps a tombstone), so the
-        // maximum over all of them only ever grows: no separate counter file
-        // that could drift from the records it numbers.
+        // Records are never deleted (archive keeps a tombstone, and the
+        // archive index a line), so the maximum over all of them only ever
+        // grows: no separate counter file that could drift from the records
+        // it numbers. The active tasks first, the index second: a task
+        // that moves between the two is counted at least once.
         let _schedule = self.store.lock_schedule(&request.backend_id)?;
         let tasks = self.store.list_tasks()?;
-        let queue_sequence = tasks
+        let archived = self.store.archive_index()?;
+        let numbered = tasks
             .iter()
-            .map(|task| task.queue_sequence)
-            .max()
-            .unwrap_or(0)
-            + 1;
+            .map(|task| {
+                (
+                    &task.assignment.backend_id,
+                    task.queue_sequence,
+                    task.position_key,
+                )
+            })
+            .chain(
+                archived
+                    .iter()
+                    .map(|row| (&row.backend_id, row.queue_sequence, row.position_key)),
+            );
+        let (mut queue_sequence, mut last_key) = (0, None);
+        for (backend_id, sequence, key) in numbered {
+            queue_sequence = queue_sequence.max(sequence);
+            if *backend_id == request.backend_id {
+                last_key = last_key.max(Some(key));
+            }
+        }
+        let queue_sequence = queue_sequence + 1;
         let now = self.clock.now();
-        let last_key = tasks
-            .iter()
-            .filter(|task| task.assignment.backend_id == request.backend_id)
-            .map(|task| task.position_key)
-            .max();
         let position_key = key_after(key_at(now), last_key);
         // An observer's task says so from its first event on (R19).
         let created = match &request.provenance {
@@ -218,6 +243,7 @@ impl ControlPlane {
             exiting_gates: Vec::new(),
             provenance: request.provenance,
             archived_run: None,
+            history: None,
             last_event: TaskEvent {
                 sequence: 1,
                 task_id: request.task_id.clone(),
@@ -229,7 +255,7 @@ impl ControlPlane {
             task_id: request.task_id,
         };
 
-        let _task = self.store.lock_task(&record.task_id)?;
+        let _task = self.store.lock_new_task(&record.task_id)?;
         if !self.store.create_task(&record)? {
             // Unreachable while every creator holds the creation lock, but a
             // record that appeared anyway must not be overwritten.
@@ -460,7 +486,11 @@ impl ControlPlane {
                         self.order_launch(record)?;
                     }
                     if request.command == OwnerCommand::Archive {
-                        archive(record, &request.idempotency_key, now);
+                        let steps = match record.archived_run {
+                            Some(_) => None,
+                            None => self.store.reported_steps(record)?,
+                        };
+                        archive(record, steps.as_ref(), &request.idempotency_key, now);
                     }
                 }
             }
@@ -1129,9 +1159,30 @@ impl ControlPlane {
         let mut republished_events = Vec::new();
         let mut adopted_losses = Vec::new();
         let mut pruned_event_logs = Vec::new();
+        let mut converted_records = Vec::new();
+        let mut unconverted_records = Vec::new();
+        // Nothing will run an archived record this build cannot read: it
+        // goes into the archive as it is, so no scan opens it again.
+        let mut archived_moves = self.store.move_unreadable_archives()?;
         for task_id in self.store.list_task_ids()? {
             let _lock = self.store.lock_task(&task_id)?;
             let mut record = self.store.load_task(&task_id)?;
+            // A record of an earlier version moves its timeline into the
+            // files of its own. A failure leaves it readable as it is.
+            if record.record_version < TASK_RECORD_VERSION {
+                match self.store.save_task(&mut record, TimelineWrite::Keep) {
+                    Ok(()) => converted_records.push(task_id.clone()),
+                    Err(error) => {
+                        tracing::warn!(
+                            task_id = %task_id,
+                            %error,
+                            "recovery: cannot convert the task record to the current version; skipped"
+                        );
+                        unconverted_records.push(task_id.clone());
+                        record = self.store.load_task(&task_id)?;
+                    }
+                }
+            }
             if self.store.publish_last_event(&record)? {
                 republished_events.push((task_id.clone(), record.revision));
             }
@@ -1159,6 +1210,7 @@ impl ControlPlane {
                 ),
             }
         }
+        archived_moves.extend(self.store.finish_archive_moves()?);
         let materials = crate::materials::MaterialStore::new(
             self.store.paths(),
             crate::materials::MaterialLimits::default(),
@@ -1181,6 +1233,9 @@ impl ControlPlane {
             removed_material_leftovers,
             adopted_losses,
             pruned_event_logs,
+            archived_moves,
+            converted_records,
+            unconverted_records,
         })
     }
 
@@ -1202,7 +1257,7 @@ impl ControlPlane {
         if record.runner_state == RunnerState::Interrupted {
             count_loss(record, &self.resume_policy, self.clock.now());
         }
-        self.store.save_task(record)?;
+        self.store.save_task(record, TimelineWrite::Keep)?;
         Ok(true)
     }
 
@@ -1222,6 +1277,18 @@ impl ControlPlane {
         task_id: &TaskId,
         operation: impl FnOnce(&mut TaskRecord, DateTime<Utc>) -> Result<Mutation<T>>,
     ) -> Result<(TaskRecord, T)> {
+        self.mutate_with(task_id, TimelineWrite::Keep, operation)
+    }
+
+    /// [`Self::mutate`], with what a changed record does with the files of
+    /// the task's timeline: a runner report writes its timeline with the
+    /// record.
+    pub(crate) fn mutate_with<T>(
+        &self,
+        task_id: &TaskId,
+        timeline: TimelineWrite<'_>,
+        operation: impl FnOnce(&mut TaskRecord, DateTime<Utc>) -> Result<Mutation<T>>,
+    ) -> Result<(TaskRecord, T)> {
         // Checked before locking so a typo never leaves an empty task
         // directory behind.
         if !self.store.task_exists(task_id)? {
@@ -1229,6 +1296,12 @@ impl ControlPlane {
         }
         let _lock = self.store.lock_task(task_id)?;
         let mut record = self.store.load_task(task_id)?;
+        let in_archive = self.store.is_in_archive(task_id);
+        // A record of an older version is converted first, under the same
+        // lock, so a mutation only meets the current layout.
+        if record.record_version < TASK_RECORD_VERSION {
+            self.store.save_task(&mut record, TimelineWrite::Keep)?;
+        }
         // Repair an interrupted publish first, so the log never skips a
         // revision once a newer one is appended.
         self.store.publish_last_event(&record)?;
@@ -1253,7 +1326,10 @@ impl ControlPlane {
                     generation: record.generation,
                     kind,
                 };
-                self.store.save_task(&mut record)?;
+                if in_archive {
+                    self.store.mark_archive_write(task_id)?;
+                }
+                self.store.save_task(&mut record, timeline)?;
                 self.store.publish_last_event(&record)?;
                 // The record is committed, so a failure here costs nothing
                 // but disk space: the next start deletes the events again.
@@ -1262,6 +1338,21 @@ impl ControlPlane {
                         task_id = %record.task_id,
                         %error,
                         "cannot delete the old events of an archived task"
+                    );
+                }
+                // Nor does one of the archive: the next start completes it.
+                let archived = if in_archive {
+                    self.store.finish_archive_write(&record)
+                } else if record.runner_state == RunnerState::Archived {
+                    self.store.move_to_archive(&record)
+                } else {
+                    Ok(())
+                };
+                if let Err(error) = archived {
+                    tracing::warn!(
+                        task_id = %record.task_id,
+                        %error,
+                        "cannot complete the archive of a task; the next start does"
                     );
                 }
                 Ok((record, value))
@@ -1363,7 +1454,12 @@ fn reports_loss(observation: Observation) -> bool {
 }
 
 /// Sets the archive tombstone; completes at once when nothing was created.
-fn archive(record: &mut TaskRecord, idempotency_key: &str, now: DateTime<Utc>) {
+fn archive(
+    record: &mut TaskRecord,
+    steps: Option<&Timeline>,
+    idempotency_key: &str,
+    now: DateTime<Utc>,
+) {
     let never_created = !record.resources_may_exist;
     record.archive = Some(ArchiveTombstone {
         idempotency_key: idempotency_key.to_string(),
@@ -1374,10 +1470,10 @@ fn archive(record: &mut TaskRecord, idempotency_key: &str, now: DateTime<Utc>) {
     });
     // Frozen with the tombstone, so no later report reaches it (R8).
     if record.archived_run.is_none() {
-        record.archived_run = record
-            .runner
-            .as_ref()
-            .map(|runner| ArchivedRun::of(&runner.snapshot));
+        record.archived_run = record.runner.as_ref().map(|runner| ArchivedRun {
+            timeline: steps.map(archived_timeline),
+            workspaces: runner.snapshot.workspaces.clone(),
+        });
     }
     if never_created {
         record.runner_state = RunnerState::Archived;

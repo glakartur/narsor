@@ -91,6 +91,7 @@ fn reported(record: &mut TaskRecord, workspaces: Vec<WorkspaceHeader>) {
         },
         received_at: Utc::now(),
         safe_point_generation: None,
+        timeline_digest: None,
     });
 }
 
