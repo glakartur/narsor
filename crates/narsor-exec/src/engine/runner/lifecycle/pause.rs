@@ -45,6 +45,12 @@ impl Engine {
         Ok(())
     }
 
+    /// Whether a pause was requested for this execution and no pass has
+    /// consumed the request yet. Read-only: it never takes the request.
+    pub fn pause_requested(&self, execution_id: &str) -> bool {
+        self.lock_pause_requests().contains(execution_id)
+    }
+
     /// Consumes a pending pause request, if there is one.
     pub(crate) fn take_pause_request(&self, execution_id: &str) -> bool {
         self.lock_pause_requests().remove(execution_id)

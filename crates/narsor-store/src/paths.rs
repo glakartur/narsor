@@ -130,6 +130,10 @@ pub const CONTEXT_FILE: &str = "context.json";
 /// The latest result of a `profile` step, inside an execution directory.
 pub const STEP_PROFILE_FILE: &str = "step-profile.json";
 
+/// The runner's own state (pass, pause, model of the attempt, usage wait),
+/// inside the readable execution directory. Written by the runner only.
+pub const RUNNER_STATE_FILE: &str = "runner-state.json";
+
 /// The definition an execution was started from, pinned inside its directory.
 ///
 /// An execution is resumable from its own record alone, so the definition
@@ -441,6 +445,11 @@ impl StatePaths {
     /// `{root}/executions/{execution_id}/step-profile.json`
     pub fn step_profile_file(&self, execution_id: &str) -> PathBuf {
         self.execution_dir(execution_id).join(STEP_PROFILE_FILE)
+    }
+
+    /// `{root}/executions/{execution_id}/runner-state.json`
+    pub fn runner_state_file(&self, execution_id: &str) -> PathBuf {
+        self.execution_dir(execution_id).join(RUNNER_STATE_FILE)
     }
 
     /// `{root}/launch-specs`

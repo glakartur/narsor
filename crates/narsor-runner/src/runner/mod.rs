@@ -98,6 +98,7 @@ mod materials;
 pub mod preflight;
 pub mod profile;
 mod reader;
+mod runner_state;
 pub mod secrets;
 
 #[cfg(test)]
@@ -140,6 +141,7 @@ use home::CLAUDE_CONFIG_DIR_ENV;
 use narsor_protocol::controller::{
     CommandActor, HarnessUnavailable, OwnerCommand, ResumeMessage, RunnerProblem,
 };
+use runner_state::{AttemptModel, RunnerState};
 
 pub use home::{HarnessHome, HomeMode};
 pub use init::{initialize, Initialization};
@@ -582,6 +584,9 @@ fn assemble_session(
         startup_commands: Vec::new(),
         launching: false,
         launch_comment_wanted: false,
+        starting: true,
+        attempt: None,
+        state_written: None,
     }
 }
 
@@ -1091,6 +1096,14 @@ struct Session {
     /// Whether the move being settled at the launch is the last one, the
     /// only one that takes the comment left on the pause.
     launch_comment_wanted: bool,
+    /// The runner has not finished deciding how to continue (R11).
+    starting: bool,
+    /// The model and effort of the attempt's harness session now running,
+    /// from `AgentSessionStarted` until the attempt ends.
+    attempt: Option<AttemptModel>,
+    /// What the runner-state file says now: it is written only when the
+    /// state differs.
+    state_written: Option<RunnerState>,
 }
 
 /// How the work on this storage continues.
@@ -1211,6 +1224,8 @@ impl Session {
                 .as_ref()
                 .map(|launch| launch.launch_generation),
         ))?;
+        // The file says "starting" and nothing stale from an earlier run.
+        self.sync_runner_state(None);
         // A queued or paused task may have missed a change of the default:
         // its first action starts on the current one, not on the fallback.
         self.ask_default_harness().await?;
@@ -1253,6 +1268,8 @@ impl Session {
         self.conductor.restore_at_startup();
         self.request_title();
         self.workspaces.refresh();
+        self.starting = false;
+        self.sync_runner_state(None);
         Ok(None)
     }
 
@@ -1734,18 +1751,16 @@ impl Session {
         problem: Option<RunnerProblem>,
         stopping: bool,
     ) -> Result<RunnerSnapshot, RunnerError> {
-        let pass_active = self.pass_active();
+        let state = self.sync_runner_state(problem);
         snapshot::build(
             &self.engine,
             &mut self.cache,
             snapshot::SnapshotContext {
                 workspaces: &self.workspaces,
                 execution_id: self.execution_id.as_deref(),
-                pass_active,
-                problem,
+                state: &state,
                 stopping,
                 conductor_unavailable: self.conductor.unavailable_reason(),
-                default_harness_unavailable: self.harness_unavailable.as_ref(),
             },
         )
     }
@@ -1790,6 +1805,9 @@ impl Session {
                 }
                 RunnerDirective::Continue => pause_asked = false,
             }
+
+            // The file follows the state the loop just acted on.
+            self.sync_runner_state(None);
 
             // Before the report: a refused one would otherwise hold the
             // link back each time, and the renewal it needs never be made.
@@ -1837,6 +1855,7 @@ impl Session {
             tokio::select! {
                 finished = wait_for(&mut self.pass) => {
                     self.pass = None;
+                    self.attempt = None;
                     self.workspaces.refresh();
                     dirty = true;
                     self.outbox_due = true;
@@ -1848,6 +1867,7 @@ impl Session {
                     }
                 }
                 _ = self.conductor.passes().ended() => {
+                    self.attempt = None;
                     dirty = true;
                     self.outbox_due = true;
                 }
@@ -1863,6 +1883,9 @@ impl Session {
                     }
                 }
                 event = events.recv() => {
+                    if let Ok(event) = &event {
+                        self.follow_attempt(&event.data);
+                    }
                     if matches!(&event, Ok(event) if matches!(event.data, EventData::TransitionTaken { .. })) {
                         self.workspaces.refresh();
                     }
