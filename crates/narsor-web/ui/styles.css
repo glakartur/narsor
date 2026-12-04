@@ -312,6 +312,7 @@ button.danger { background: var(--problem); border-color: var(--problem); color:
 .dialog-head h2 { flex: 1; }
 .action-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .action-item { display: grid; gap: 2px; width: 100%; text-align: left; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: inherit; text-decoration: none; }
+.action-separator { border-top: 1px solid var(--border); margin: 4px 0; }
 .action-item:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
 .action-label { font-weight: 600; }
 .confirm { display: grid; gap: 8px; }

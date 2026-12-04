@@ -171,6 +171,7 @@ impl ProtocolService {
                     "an override needs a reason; it is recorded in the task's audit trail",
                 ));
             }
+            check_override_state(record, *forced)?;
             self.check_transition_legal(record, target, *forced)?;
         }
         if let OperatorCommand::SelectStep { target, note } = command {
@@ -222,6 +223,19 @@ impl ProtocolService {
                 other => ProtocolError::Internal(other.to_string()),
             })
     }
+}
+
+/// Refuses an override for a stopped task: it leaves by a declared exit,
+/// or changes its step ([`OperatorCommand::SelectStep`]). The offer drops the
+/// override for it too ([`super::super::tasks::manual_transitions`]).
+pub(crate) fn check_override_state(record: &TaskRecord, forced: bool) -> ProtocolResult<()> {
+    if forced && record.runner_state == RunnerState::Stopped {
+        return Err(ProtocolError::bad_request(
+            "override_not_allowed",
+            "a stopped task changes its step with SelectStep; an override needs a running task",
+        ));
+    }
+    Ok(())
 }
 
 /// Most characters of one chat message to the conductor: the text is kept

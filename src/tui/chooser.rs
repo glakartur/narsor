@@ -541,6 +541,9 @@ pub struct ChooserItem {
     pub unavailable: Option<String>,
     /// The fields choosing it needs.
     pub fields: Vec<ChooserField>,
+    /// A rule above it sets it apart from the entries before: the start of
+    /// a group of its own. Drawn by the compact list of the details footer.
+    pub separated: bool,
 }
 
 impl ChooserItem {
@@ -553,6 +556,7 @@ impl ChooserItem {
             && self.recommended == other.recommended
             && self.irreversible == other.irreversible
             && self.unavailable == other.unavailable
+            && self.separated == other.separated
             && self.same_fields(other)
     }
 
@@ -577,6 +581,7 @@ impl ChooserItem {
             irreversible: false,
             unavailable: None,
             fields: Vec::new(),
+            separated: false,
         }
     }
 
@@ -601,6 +606,12 @@ impl ChooserItem {
     /// The same entry, greyed out for `reason`.
     pub fn unavailable(mut self, reason: impl Into<String>) -> Self {
         self.unavailable = Some(reason.into());
+        self
+    }
+
+    /// The same entry, set apart from the entries before it by a rule.
+    pub fn separated(mut self) -> Self {
+        self.separated = true;
         self
     }
 
@@ -1022,7 +1033,7 @@ impl Chooser {
     /// list and the description (beside each other when wide, stacked when
     /// narrow) and the fields of the highlighted entry under them.
     pub fn preferred_height(&self, width: u16) -> u16 {
-        let list = list_rows(self.items.len(), false);
+        let list = list_rows(list_lines(&self.items), false);
         let top = if width >= SIDE_BY_SIDE_MIN_WIDTH {
             list.max(LIST_MIN_ROWS)
         } else {
@@ -1549,6 +1560,20 @@ fn list_rows(entries: usize, footer: bool) -> u16 {
     }
 }
 
+/// Whether a rule is drawn above entry `index`: it starts a group and there
+/// are entries before it.
+fn rule_above(items: &[ChooserItem], index: usize) -> bool {
+    index > 0 && items.get(index).is_some_and(|item| item.separated)
+}
+
+/// The lines of the list: one per entry and one per rule between groups.
+fn list_lines(items: &[ChooserItem]) -> usize {
+    items.len()
+        + (0..items.len())
+            .filter(|&index| rule_above(items, index))
+            .count()
+}
+
 /// The rows of the smallest list pane: one choice and its frame.
 const LIST_MIN_ROWS: u16 = bracketed_list_rows(1) + LIST_FRAME_ROWS;
 
@@ -1704,7 +1729,7 @@ fn render_with_style(
     } else {
         // The description gives way first while the numbered choices remain
         // visible; below that, the list uses all available rows.
-        let mut height = list_rows(chooser.items.len(), footer)
+        let mut height = list_rows(list_lines(&chooser.items), footer)
             .min(top.height.saturating_sub(3).max(LIST_MIN_ROWS))
             .min(top.height);
         if top.height - height < 3 {
@@ -1801,25 +1826,32 @@ fn render_list(
         chooser.list_area = inner;
         return;
     }
+    // `top` counts lines here, rules included.
     let selected = chooser.selected;
-    let height = usize::from(inner.height);
-    if selected < chooser.top {
-        chooser.top = selected;
-    } else if height > 0 && selected >= chooser.top.saturating_add(height) {
-        chooser.top = selected + 1 - height;
+    let mut lines: Vec<Line> = Vec::with_capacity(list_lines(&chooser.items));
+    let mut rows = Vec::with_capacity(chooser.items.len());
+    for (index, item) in chooser.items.iter().enumerate() {
+        if rule_above(&chooser.items, index) {
+            lines.push(Line::styled(
+                "─".repeat(usize::from(inner.width)),
+                styles.of(Role::Done),
+            ));
+        }
+        rows.push((index, lines.len()));
+        lines.push(list_line(item, index, selected, focused, styles));
     }
-    let items: Vec<Line> = chooser
-        .items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| list_line(item, index, selected, focused, styles))
-        .collect();
+    let selected_row = rows.get(selected).map_or(0, |&(_, row)| row);
+    let height = usize::from(inner.height);
+    if selected_row < chooser.top {
+        chooser.top = selected_row;
+    } else if height > 0 && selected_row >= chooser.top.saturating_add(height) {
+        chooser.top = selected_row + 1 - height;
+    }
     frame.render_widget(
-        Paragraph::new(items).scroll((chooser.top.min(u16::MAX as usize) as u16, 0)),
+        Paragraph::new(lines).scroll((chooser.top.min(u16::MAX as usize) as u16, 0)),
         inner,
     );
-    let shown = chooser.items.len().saturating_sub(chooser.top);
-    chooser.drawn = DrawnItems::one_row_each(inner, chooser.top, shown);
+    chooser.drawn = DrawnItems::at_rows(inner, chooser.top, rows);
     chooser.list_area = inner;
 }
 

@@ -148,14 +148,24 @@ fn reported_state(record: &TaskRecord) -> Option<(WorkflowDefinition, &str)> {
 }
 
 /// The transitions an owner can ask for out of the state the runner last
-/// reported: read from the sealed workflow snapshot, only while the task is
-/// running (nothing else can carry one out).
-pub(super) fn manual_transitions(record: &TaskRecord) -> Option<TransitionOffer> {
-    if record.runner_state != RunnerState::Running {
-        return None;
-    }
+/// reported, read from the sealed workflow snapshot. A running task offers
+/// its exits and, where the workflow allows it, the override. A stopped task
+/// offers its declared exits only: the runner of its next start carries the
+/// exit out, and a jump anywhere is the choice of a step. Any other state
+/// offers none.
+pub(crate) fn manual_transitions(record: &TaskRecord) -> Option<TransitionOffer> {
+    let declared_only = match record.runner_state {
+        RunnerState::Running => false,
+        RunnerState::Stopped => true,
+        _ => return None,
+    };
     let (definition, current) = reported_state(record)?;
-    transition_offer(&definition, current)
+    let mut offer = transition_offer(&definition, current)?;
+    if declared_only {
+        offer.override_allowed = false;
+        offer.override_targets.clear();
+    }
+    Some(offer)
 }
 
 /// Whether the execution of the task sits in a terminal state of its sealed

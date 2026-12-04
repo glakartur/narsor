@@ -376,17 +376,17 @@ says "Brak danych z serwera" and shows no action. An empty list says that no
 action is available.
 
 Each action goes through the same steps; the heading shows the path and the
-step (`Akcje › Wybierz krok · krok 2 z 3`):
+step (`Akcje › Zmień krok · krok 2 z 3`):
 
-1. **Choose** the action. An action with further choices (*Przejście ręczne*,
-   *Wybierz krok*) opens them in the same panel.
+1. **Choose** the action. An action with further choices (*Wybierz wyjście*,
+   *Zmień krok*) opens them in the same panel.
 2. **Fill in** what it needs, when it needs something (a comment for the
    agent, the reason of an override). This step is left out when there is
    nothing to fill in.
 3. **Confirm**: the panel shows the name, what the action does, what you typed
    and `! nieodwracalne` for an action that cannot be undone. `Enter` sends.
 
-**The comment of a chosen step.** In *Wybierz krok*, an `agent` or `profile`
+**The comment of a chosen step.** In *Zmień krok*, an `agent` or `profile`
 step has a field for a comment. The comment goes to the end of the prompt of
 the first agent attempt of that step, under "Operator recovery note:". It
 does not stay for later runs of the step. The task starts from the chosen
@@ -411,16 +411,19 @@ does not clear a field. When the chosen action is no longer available, the bar
 says so and the panel goes back one level, to its first entry. The keys you
 typed for the action that is gone do nothing there: `Enter`, the digits, `o`
 and `+` / `-` wait until you press `↓` / `↑` or `Esc`.
-*Otwórz link* (the last entry, when
-the task has a pull request) opens at once, without a confirmation.
+*Otwórz link* (the last entry, under a line that sets it apart from the
+server's actions, when the task has a pull request) opens a submenu with one
+entry per workspace that has a pull request address, such as `[code] PR #24`.
+Choosing one opens it in the browser at once, without a confirmation; `Esc`
+goes back to the actions. `o` opens the panel straight on this submenu.
 
 *Pause* waits for the work to end its step, then the task stops at a safe point
 and gives its slot back. *Stop* cuts the work at once; the task ends stopped
 too (never "interrupted", which is only what the system sets when a workload is
 lost), the agent's session stays, and a script starts its step from the
 beginning. A stopped task does not keep a slot, and it does not resume by
-itself. It goes on by a comment (agent), *Uruchom od nowa* (script step) or
-*Wybierz krok*. When there is no free slot, it waits in the queue first.
+itself. It goes on by a comment (agent), *Uruchom od nowa* (script step),
+*Wybierz wyjście* (a declared exit of its step) or *Zmień krok*. When there is no free slot, it waits in the queue first.
 
 | Key | Action | The CLI it stands for |
 |---|---|---|
@@ -428,10 +431,10 @@ itself. It goes on by a comment (agent), *Uruchom od nowa* (script step) or
 | the panel: *Pauza* | pause: the work ends its step | `narsor-cli task pause` |
 | the panel: *Stop* (`! nieodwracalne`) | stop: the work is cut at once | — |
 | the panel: *Zwolnij slot* | a task that waits for you: stop it now, not after the wait time | `narsor-cli task pause` |
-| the panel: *Przejście ręczne* | manual transition; with a reason, a forced jump (override) where the workflow allows it. A `schema: v2` workflow in the unified shape allows it from every state that is not terminal. A workflow in the older shape allows it only from a state with `allow_manual_override: true` | `narsor-cli task transition [--override --reason]` |
-| the panel: *Wybierz krok* | go on from any step of the workflow, a finished workflow too; for an agent step you may add a comment | — |
+| the panel: *Wybierz wyjście* | end the current step with a declared exit of the workflow, while the task runs or is stopped (a stopped task resumes and the exit is taken before any step runs); while the task runs, also a forced jump (override) with a reason, where the workflow allows it. A `schema: v2` workflow in the unified shape allows it from every state that is not terminal. A workflow in the older shape allows it only from a state with `allow_manual_override: true` | `narsor-cli task transition [--override --reason]` |
+| the panel: *Zmień krok* | force the task to any step of the workflow, a finished workflow too; only for a stopped task; for an agent step you may add a comment | — |
 | the panel: *Uruchom od nowa* | start again the script step of a stopped task, an interrupted task or a failed provisioning | `narsor-cli task start` |
-| the panel: *Archiwizuj* (`! nieodwracalne`) | archive; only when the run reached a terminal state of its workflow (move a stuck task there with *Przejście ręczne* first) | `narsor-cli task archive` |
+| the panel: *Archiwizuj* (`! nieodwracalne`) | archive; only when the run reached a terminal state of its workflow (move a stuck task there with *Wybierz wyjście* or *Zmień krok* first) | `narsor-cli task archive` |
 | `o` (task details, task context menu) | open a pull request link of a workspace in the browser; the list has no `o` | — |
 | the answer panel: *Napisz do agenta* | write to the agent, in one step; the list has no `c`: the server picks what it does by the way the task is stopped — a question: a message in the same session; an approval or a permission: a refusal with your note, never an approval; a stop: the note goes to the agent and the task resumes. A text that was not sent stays as a draft of the task | — |
 | `c` (*Dyrygent*) | write to the conductor | `narsor-cli task conductor chat` |
@@ -448,9 +451,11 @@ itself. It goes on by a comment (agent), *Uruchom od nowa* (script step) or
 | *Automatyzacje* (`Alt+3`, view menu) | automations (the queues, read-only): the queues of the catalogue with their number of entries, a mark on a queue that does not run, and the catalogue files that cannot be used; in a queue its automations (description, scripts, state, runs, errors) and the tasks that wait on it. A task with a queue entry has one mark on its row. See [Automations and queues](observers.md#9-queue-views) | `narsor-cli queue list` / `show`; to change a queue or an automation, change its catalogue file |
 | the header | what the connection offers | `narsor-cli task capabilities` |
 
-**A forced jump** (the panel's *Przejście ręczne*, with a reason) leaves the declared exits of the step and goes
-to any other state. It always needs a reason, and the reason is saved in the audit
-trail. A workflow in the unified shape (`schema: v2` with `choices` as a map) allows
+**A forced jump** (the panel's *Wybierz wyjście*, with a reason, while the
+task runs) leaves the declared exits of the step and goes to any other state.
+It always needs a reason, and the reason is saved in the audit trail. A
+stopped task has no forced jump: it uses *Zmień krok*, and the server refuses
+an override for it (`override_not_allowed`). A workflow in the unified shape (`schema: v2` with `choices` as a map) allows
 it from every state that is not terminal. A workflow in the older shape honors the
 field `allow_manual_override` of the state: without it the jump is refused, and the
 message says that the older shape needs that field. Choosing one of the declared

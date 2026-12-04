@@ -215,9 +215,10 @@ fn stop_description(task: &TaskSummary) -> String {
 fn transition_menu(task: &TaskSummary) -> TaskActionOffer {
     let mut menu = TaskActionOffer::described(
         TaskActionId::Transition,
-        "Przejście ręczne",
-        "Przenosi execution do innego stanu. Lista pokazuje wyjścia bieżącego stanu. Override \
-         (przejście do dowolnego stanu) wymaga powodu i trafia do audytu.",
+        "Wybierz wyjście",
+        "Kończy bieżący krok wybranym wyjściem workflow. Lista pokazuje wyjścia bieżącego \
+         stanu. Gdy zadanie działa, override (przejście do dowolnego stanu) wymaga powodu i \
+         trafia do audytu.",
     );
     menu.kind = TaskActionKind::Submenu;
     let Some(offer) = task.manual_transitions.as_ref() else {
@@ -275,9 +276,9 @@ fn transition_menu(task: &TaskSummary) -> TaskActionOffer {
 fn step_menu(task: &TaskSummary) -> TaskActionOffer {
     let mut menu = TaskActionOffer::described(
         TaskActionId::SelectStep,
-        "Wybierz krok",
-        "Wznawia zadanie od dowolnego kroku workflow, także po jego zakończeniu. Dla kroku \
-         agenta można dopisać komentarz.",
+        "Zmień krok",
+        "Wymusza przejście zadania do dowolnego kroku workflow, także po jego zakończeniu. Dla \
+         kroku agenta można dopisać komentarz.",
     );
     menu.kind = TaskActionKind::Submenu;
     for step in task.steps.iter().flatten() {
@@ -359,9 +360,13 @@ pub(super) fn unavailable_reason(task: &TaskSummary, id: TaskActionId) -> Option
             }
         }
         TaskActionId::SelectStep => select_step_reason(task),
+        // A stopped task has no runner to reach: its exit waits for the
+        // next start.
         TaskActionId::Transition => {
-            if let Some(reason) = not_running(task).or(runner_unreachable(task)) {
-                return Some(reason);
+            if task.runner_state != RunnerState::Stopped {
+                if let Some(reason) = not_running(task).or(runner_unreachable(task)) {
+                    return Some(reason);
+                }
             }
             match &task.manual_transitions {
                 None => Some("serwer nie podał wyjść bieżącego stanu".to_string()),
@@ -1346,7 +1351,7 @@ mod tests {
         ]);
         let select = offered(&task, TaskActionId::SelectStep).expect("offered");
         assert_eq!(select.kind, TaskActionKind::Submenu);
-        assert_eq!(select.label.as_deref(), Some("Wybierz krok"));
+        assert_eq!(select.label.as_deref(), Some("Zmień krok"));
         let labels: Vec<_> = select
             .children
             .iter()
@@ -1528,6 +1533,61 @@ mod tests {
         assert_eq!(comment.surface, TaskActionSurface::Conversation);
         assert!(comment.effect.is_some());
         assert!(!ids(&task, TaskActionSurface::Panel).contains(&TaskActionId::Comment));
+    }
+
+    /// A stopped task whose runner is no longer heard from, in state
+    /// `review` with `exits` (and no override, as the server serves it).
+    fn stopped_with_exits(exits: &[(&str, &str)]) -> TaskSummary {
+        let mut task = summary("stopped", "paused", false);
+        let mut silent = runner("review", "agent");
+        silent.freshness = narsor_protocol::controller::Freshness::Stale;
+        task.runner = Some(silent);
+        task.manual_transitions = Some(TransitionOffer {
+            from_state: "review".to_string(),
+            exits: exits
+                .iter()
+                .map(
+                    |(label, target)| narsor_protocol::controller::TransitionExit {
+                        label: label.to_string(),
+                        target: target.to_string(),
+                        description: None,
+                    },
+                )
+                .collect(),
+            override_allowed: false,
+            override_targets: Vec::new(),
+        });
+        task
+    }
+
+    #[test]
+    fn a_stopped_task_offers_the_exit_choice_even_without_a_live_runner() {
+        let task = stopped_with_exits(&[("done", "completed")]);
+
+        let menu = offered(&task, TaskActionId::Transition).expect("offered when stopped");
+
+        assert_eq!(menu.label.as_deref(), Some("Wybierz wyjście"));
+        let labels: Vec<_> = menu
+            .children
+            .iter()
+            .map(|child| child.label.clone())
+            .collect();
+        assert_eq!(labels, [Some("done → completed".to_string())]);
+        let panel = super::super::task_panel(&task).expect("a panel offer");
+        let choices: Vec<_> = panel
+            .forms
+            .iter()
+            .flat_map(|form| form.choices.iter().map(|choice| choice.label.as_str()))
+            .collect();
+        assert!(choices.contains(&"Wybierz wyjście"), "{choices:?}");
+    }
+
+    #[test]
+    fn a_finished_task_has_no_exit_to_choose() {
+        let task = stopped_with_exits(&[]);
+
+        assert!(reason(&task, TaskActionId::Transition).is_some());
+        assert!(offered(&task, TaskActionId::Transition).is_none());
     }
 
     #[test]

@@ -20,7 +20,7 @@ pub(crate) use history::{archived_run_totals, served_timeline};
 pub(crate) use view::step_kind;
 pub use view::task_workspaces;
 #[cfg(test)]
-pub(crate) use view::{transition_offer, workflow_steps};
+pub(crate) use view::{manual_transitions, transition_offer, workflow_steps};
 
 use crate::controller_protocol::wire::*;
 

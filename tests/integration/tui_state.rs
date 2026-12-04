@@ -8252,7 +8252,7 @@ mod task_app_actions {
         #[test]
         fn a_transition_needs_exits_or_an_override() {
             let exits = [("approved", "ship", Some("Wypuszczamy."))];
-            let transition = "Przejście ręczne";
+            let transition = "Wybierz wyjście";
             assert!(offers(
                 with_transitions(running("a", 1), "review", &exits, None),
                 transition
@@ -8331,6 +8331,16 @@ mod task_app_actions {
             // Moving and opening a link are the client's own.
             assert_eq!(movability(&task).reason(), Some("the task is not queued"));
             let mut app = app();
+            app.load(listing(vec![titled_as_served(task)], "c"));
+            ch(&mut app, '.');
+            assert_eq!(
+                panel_labels(&app),
+                ["Otwórz link"],
+                "only the client's own link"
+            );
+            let mut task = running("a", 1);
+            task.actions = None;
+            let mut app = self::app();
             app.load(listing(vec![titled_as_served(task)], "c"));
             ch(&mut app, '.');
             assert_eq!(panel(&app).content(), PanelContent::NoData);
@@ -8499,7 +8509,7 @@ mod task_app_actions {
                 &[("approved", "ship", None)],
                 None,
             );
-            assert!(panel_of(task).contains(&"Przejście ręczne".to_string()));
+            assert!(panel_of(task).contains(&"Wybierz wyjście".to_string()));
         }
 
         #[test]
@@ -8995,8 +9005,8 @@ mod task_app_actions {
         fn the_steps_are_a_submenu_in_the_same_panel() {
             // Covers AE2.
             let mut app = loaded(stopped_with_steps());
-            assert_eq!(open_entry(&mut app, "Wybierz krok"), Request::None);
-            assert_eq!(panel(&app).form().heading(), "Akcje › Wybierz krok");
+            assert_eq!(open_entry(&mut app, "Zmień krok"), Request::None);
+            assert_eq!(panel(&app).form().heading(), "Akcje › Zmień krok");
             assert_eq!(panel_labels(&app), ["profile", "work", "check"]);
             let text = screen(&mut app, 120, 40);
             let frame_row = |text: &str| {
@@ -9006,21 +9016,21 @@ mod task_app_actions {
                     .to_string()
             };
             assert!(
-                frame_row(&text).contains("Akcje › Wybierz krok · krok 1 z"),
+                frame_row(&text).contains("Akcje › Zmień krok · krok 1 z"),
                 "{text}"
             );
             press(&mut app, KeyCode::Esc);
             let text = screen(&mut app, 120, 40);
             assert!(frame_row(&text).contains("Akcje · krok 1"), "{text}");
-            assert!(!text.contains("Akcje › Wybierz krok"), "{text}");
+            assert!(!text.contains("Akcje › Zmień krok"), "{text}");
             assert_eq!(panel(&app).form().heading(), "Akcje");
-            assert!(panel_labels(&app).contains(&"Wybierz krok".to_string()));
+            assert!(panel_labels(&app).contains(&"Zmień krok".to_string()));
         }
 
         #[test]
         fn a_profile_step_takes_a_comment_like_an_agent_step() {
             let mut app = loaded(stopped_with_steps());
-            open_entry(&mut app, "Wybierz krok");
+            open_entry(&mut app, "Zmień krok");
             pick(&mut app, "check");
             assert_eq!(
                 stage(&app),
@@ -9050,7 +9060,7 @@ mod task_app_actions {
         fn the_comment_is_its_own_step_and_survives_going_back() {
             // Covers AE3.
             let mut app = loaded(stopped_with_steps());
-            open_entry(&mut app, "Wybierz krok");
+            open_entry(&mut app, "Zmień krok");
             pick(&mut app, "work");
             assert_eq!(panel(&app).form().step_text(), "krok 2 z 3");
             typed(&mut app, "popraw testy");
@@ -9080,7 +9090,7 @@ mod task_app_actions {
         fn a_refresh_keeps_the_field_its_text_and_the_focus() {
             // Covers AE7.
             let mut app = loaded(stopped_with_steps());
-            open_entry(&mut app, "Wybierz krok");
+            open_entry(&mut app, "Zmień krok");
             pick(&mut app, "work");
             typed(&mut app, "popraw");
             app.load(listing(vec![titled(stopped_with_steps(), "NAR-12")], "d"));
@@ -9094,7 +9104,7 @@ mod task_app_actions {
         #[test]
         fn an_action_gone_on_a_refresh_says_so_and_goes_back_a_level() {
             let mut app = loaded(stopped_with_steps());
-            open_entry(&mut app, "Wybierz krok");
+            open_entry(&mut app, "Zmień krok");
             app.load(listing(vec![titled(running("a", 1), "NAR-12")], "d"));
             assert!(
                 note(&app).contains("nie jest już dostępna"),
@@ -9111,7 +9121,7 @@ mod task_app_actions {
     mod transitions {
         use super::*;
 
-        const TRANSITION: &str = "Przejście ręczne";
+        const TRANSITION: &str = "Wybierz wyjście";
         const OVERRIDE: &str = "Override: dowolny stan";
 
         fn offered(override_targets: Option<&[&str]>) -> TaskSummary {
@@ -9425,8 +9435,9 @@ mod task_app_actions {
             );
             press(&mut app, KeyCode::Down);
             ch(&mut app, 'o');
-            assert!(
-                matches!(app.overlay(), Some(Overlay::Links(_))),
+            assert_eq!(
+                panel(&app).form().heading(),
+                "Akcje › Otwórz link",
                 "o is the link again after a move"
             );
         }
@@ -9477,7 +9488,7 @@ mod task_app_actions {
         }
 
         #[test]
-        fn the_menu_lists_the_links_with_a_value_and_enter_opens_one() {
+        fn the_link_submenu_lists_one_link_per_pull_request_and_opens_the_chosen_one() {
             let task = with_header_workspaces(
                 running("a", 1),
                 vec![
@@ -9493,22 +9504,33 @@ mod task_app_actions {
                 ],
             );
             let mut app = loaded(task);
-            open_links(&mut app);
-            let chooser = app.overlay().unwrap().chooser().unwrap();
+            ch(&mut app, '.');
+            let last = panel_labels(&app).len();
+            ch(&mut app, char::from_digit(last as u32, 10).unwrap());
+            assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
+            assert_eq!(panel(&app).form().heading(), "Akcje › Otwórz link");
             assert_eq!(
-                chooser.items().len(),
-                2,
-                "the unresolved one is not offered"
+                panel_labels(&app),
+                ["[code] PR #42", "[docs] PR"],
+                "the workspace without an address is not offered"
             );
-            assert!(chooser.items()[0].label.contains("code"));
             ch(&mut app, '2');
-            let request = press(&mut app, KeyCode::Enter);
-            let Request::OpenLink(link) = request else {
+            let Request::OpenLink(link) = press(&mut app, KeyCode::Enter) else {
                 panic!("a link was expected");
             };
             assert_eq!(link.url, "https://docs.example/x");
-            assert_eq!(link.label, "docs");
+            assert_eq!(link.label, "[docs] PR");
             assert!(app.overlay().is_none());
+        }
+
+        #[test]
+        fn esc_in_the_link_submenu_goes_back_to_the_actions() {
+            let mut app = loaded(with_pull_request(running("a", 1)));
+            open_links(&mut app);
+            assert_eq!(panel_labels(&app), ["[code] PR #42"]);
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(panel(&app).form().heading(), "Akcje");
+            assert_eq!(panel_labels(&app), ["Pauza", "Stop", "Otwórz link"]);
         }
 
         #[test]
@@ -9529,7 +9551,7 @@ mod task_app_actions {
             let mut app = loaded(task);
             open_links(&mut app);
             app.on_paste("2\n");
-            let Some(Overlay::Links(_)) = app.overlay() else {
+            let Some(Overlay::Actions(_)) = app.overlay() else {
                 panic!("a paste neither opens a link nor closes the list");
             };
             assert_eq!(
@@ -9540,7 +9562,10 @@ mod task_app_actions {
             let Request::OpenLink(link) = press(&mut app, KeyCode::Enter) else {
                 panic!("a link was expected");
             };
-            assert_eq!(link.label, "code", "the list's own keys still work");
+            assert_eq!(
+                link.label, "[code] PR #42",
+                "the list's own keys still work"
+            );
         }
 
         #[tokio::test]

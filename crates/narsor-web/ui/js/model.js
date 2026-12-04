@@ -346,6 +346,19 @@ export function pullRequest(workspace) {
   return { label: number ? `#${number}` : 'PR', url };
 }
 
+/**
+ * The pull request links of a task a browser can open, one per workspace
+ * with a safe address, labelled as in the TUI: `[workspace] PR #24`.
+ */
+export function pullRequestLinks(task) {
+  return (task.workspaces ?? []).flatMap((workspace) => {
+    const pr = pullRequest(workspace);
+    if (!pr?.url) return [];
+    const text = pr.label === 'PR' ? 'PR' : `PR ${pr.label}`;
+    return [{ label: `[${workspace.name ?? ''}] ${text}`, url: pr.url }];
+  });
+}
+
 /** `url` when it is an absolute http(s) address with a host; else `null`. */
 export function safeLinkUrl(url) {
   if (typeof url !== 'string' || /[\s\u0000-\u001f\u007f]/.test(url)) return null;

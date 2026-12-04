@@ -1,5 +1,5 @@
-use super::operator::{check_conductor_command, check_step_choice};
-use super::tasks::{transition_offer, workflow_steps};
+use super::operator::{check_conductor_command, check_override_state, check_step_choice};
+use super::tasks::{manual_transitions, transition_offer, workflow_steps};
 use super::*;
 use crate::domain::WorkflowDefinition;
 use crate::engine::{manual_override_allowed, plan_operator_transition};
@@ -204,6 +204,68 @@ fn record_of(yaml: Option<&str>, runner_state: RunnerState) -> TaskRecord {
     let _ = std::fs::remove_dir_all(&root);
     record.runner_state = runner_state;
     record
+}
+
+/// `record` with a runner that last reported the execution in `state`.
+fn with_reported_state(mut record: TaskRecord, state: &str) -> TaskRecord {
+    record.runner = Some(crate::orchestration::RunnerObservation {
+        incarnation: "pod-1".to_string(),
+        launch_generation: 1,
+        snapshot: serde_json::from_value(serde_json::json!({
+            "snapshot_sequence": 1,
+            "execution_status": "running",
+            "execution_cursor": {
+                "execution_id": "e",
+                "current_state": state,
+                "action_execution_id": null,
+                "current_action_type": "script"
+            },
+            "event_cursor": 0,
+            "observed_at": "2026-11-20T10:00:00Z"
+        }))
+        .unwrap(),
+        received_at: chrono::Utc::now(),
+        safe_point_generation: None,
+        timeline_digest: None,
+    });
+    record
+}
+
+/// A stopped task carries a declared exit out at its next start; the
+/// override is a running task's only — a stopped one changes its step.
+#[test]
+fn a_stopped_task_offers_its_declared_exits_without_the_override() {
+    let at_work = |state| with_reported_state(record_of(Some(STEPS), state), "work");
+
+    let live = manual_transitions(&at_work(RunnerState::Running)).unwrap();
+    let paused = manual_transitions(&at_work(RunnerState::Stopped)).unwrap();
+
+    assert!(live.has_override());
+    assert_eq!(paused.exits, live.exits);
+    assert!(!paused.exits.is_empty());
+    assert!(!paused.override_allowed);
+    assert!(paused.override_targets.is_empty());
+    for state in [
+        RunnerState::PauseRequested,
+        RunnerState::Interrupted,
+        RunnerState::Unknown,
+        RunnerState::Queued,
+    ] {
+        assert!(manual_transitions(&at_work(state)).is_none(), "{state:?}");
+    }
+}
+
+#[test]
+fn an_override_is_refused_for_a_stopped_task() {
+    let stopped = record_of(Some(STEPS), RunnerState::Stopped);
+    let running = record_of(Some(STEPS), RunnerState::Running);
+
+    match check_override_state(&stopped, true) {
+        Err(ProtocolError::BadRequest { code, .. }) => assert_eq!(code, "override_not_allowed"),
+        other => panic!("an override of a stopped task: {other:?}"),
+    }
+    assert!(check_override_state(&stopped, false).is_ok());
+    assert!(check_override_state(&running, true).is_ok());
 }
 
 #[test]
