@@ -8252,7 +8252,7 @@ mod task_app_actions {
         #[test]
         fn a_transition_needs_exits_or_an_override() {
             let exits = [("approved", "ship", Some("Wypuszczamy."))];
-            let transition = "Przejście ręczne";
+            let transition = "Wybierz wyjście";
             assert!(offers(
                 with_transitions(running("a", 1), "review", &exits, None),
                 transition
@@ -8509,7 +8509,7 @@ mod task_app_actions {
                 &[("approved", "ship", None)],
                 None,
             );
-            assert!(panel_of(task).contains(&"Przejście ręczne".to_string()));
+            assert!(panel_of(task).contains(&"Wybierz wyjście".to_string()));
         }
 
         #[test]
@@ -9005,8 +9005,8 @@ mod task_app_actions {
         fn the_steps_are_a_submenu_in_the_same_panel() {
             // Covers AE2.
             let mut app = loaded(stopped_with_steps());
-            assert_eq!(open_entry(&mut app, "Wybierz krok"), Request::None);
-            assert_eq!(panel(&app).form().heading(), "Akcje › Wybierz krok");
+            assert_eq!(open_entry(&mut app, "Zmień krok"), Request::None);
+            assert_eq!(panel(&app).form().heading(), "Akcje › Zmień krok");
             assert_eq!(panel_labels(&app), ["profile", "work", "check"]);
             let text = screen(&mut app, 120, 40);
             let frame_row = |text: &str| {
@@ -9016,21 +9016,21 @@ mod task_app_actions {
                     .to_string()
             };
             assert!(
-                frame_row(&text).contains("Akcje › Wybierz krok · krok 1 z"),
+                frame_row(&text).contains("Akcje › Zmień krok · krok 1 z"),
                 "{text}"
             );
             press(&mut app, KeyCode::Esc);
             let text = screen(&mut app, 120, 40);
             assert!(frame_row(&text).contains("Akcje · krok 1"), "{text}");
-            assert!(!text.contains("Akcje › Wybierz krok"), "{text}");
+            assert!(!text.contains("Akcje › Zmień krok"), "{text}");
             assert_eq!(panel(&app).form().heading(), "Akcje");
-            assert!(panel_labels(&app).contains(&"Wybierz krok".to_string()));
+            assert!(panel_labels(&app).contains(&"Zmień krok".to_string()));
         }
 
         #[test]
         fn a_profile_step_takes_a_comment_like_an_agent_step() {
             let mut app = loaded(stopped_with_steps());
-            open_entry(&mut app, "Wybierz krok");
+            open_entry(&mut app, "Zmień krok");
             pick(&mut app, "check");
             assert_eq!(
                 stage(&app),
@@ -9060,7 +9060,7 @@ mod task_app_actions {
         fn the_comment_is_its_own_step_and_survives_going_back() {
             // Covers AE3.
             let mut app = loaded(stopped_with_steps());
-            open_entry(&mut app, "Wybierz krok");
+            open_entry(&mut app, "Zmień krok");
             pick(&mut app, "work");
             assert_eq!(panel(&app).form().step_text(), "krok 2 z 3");
             typed(&mut app, "popraw testy");
@@ -9090,7 +9090,7 @@ mod task_app_actions {
         fn a_refresh_keeps_the_field_its_text_and_the_focus() {
             // Covers AE7.
             let mut app = loaded(stopped_with_steps());
-            open_entry(&mut app, "Wybierz krok");
+            open_entry(&mut app, "Zmień krok");
             pick(&mut app, "work");
             typed(&mut app, "popraw");
             app.load(listing(vec![titled(stopped_with_steps(), "NAR-12")], "d"));
@@ -9104,7 +9104,7 @@ mod task_app_actions {
         #[test]
         fn an_action_gone_on_a_refresh_says_so_and_goes_back_a_level() {
             let mut app = loaded(stopped_with_steps());
-            open_entry(&mut app, "Wybierz krok");
+            open_entry(&mut app, "Zmień krok");
             app.load(listing(vec![titled(running("a", 1), "NAR-12")], "d"));
             assert!(
                 note(&app).contains("nie jest już dostępna"),
@@ -9121,7 +9121,7 @@ mod task_app_actions {
     mod transitions {
         use super::*;
 
-        const TRANSITION: &str = "Przejście ręczne";
+        const TRANSITION: &str = "Wybierz wyjście";
         const OVERRIDE: &str = "Override: dowolny stan";
 
         fn offered(override_targets: Option<&[&str]>) -> TaskSummary {

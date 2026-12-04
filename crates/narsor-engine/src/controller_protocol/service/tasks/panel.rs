@@ -164,7 +164,7 @@ fn action_form(task: &TaskSummary) -> Option<PanelForm> {
         kind: PanelFormKind::Action,
         waiting_id: None,
         choices: vec![PanelChoice {
-            label: "Przejście ręczne".to_string(),
+            label: "Wybierz wyjście".to_string(),
             description: Some(exits),
             action: Some(TaskActionId::Transition),
         }],

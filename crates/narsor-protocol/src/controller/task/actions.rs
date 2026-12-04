@@ -470,7 +470,7 @@ mod tests {
             target: "work".to_string(),
             note: Some(placeholder("komentarz")),
         }));
-        let mut menu = TaskActionOffer::described(TaskActionId::SelectStep, "Wybierz krok", "…");
+        let mut menu = TaskActionOffer::described(TaskActionId::SelectStep, "Zmień krok", "…");
         menu.kind = TaskActionKind::Submenu;
         menu.order = 40;
         menu.children = vec![leaf];

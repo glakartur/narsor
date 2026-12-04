@@ -1514,6 +1514,48 @@ pub async fn operator_commands_reach_the_runner_and_come_back_with_a_verdict<T: 
     }
 }
 
+/// A stopped task leaves its step by a declared exit: the exit is queued for
+/// the next start, the task resumes, and the runner takes the exit before
+/// any step runs. An override is refused for it — it changes its step
+/// instead — and nothing is queued.
+pub async fn a_stopped_task_takes_a_declared_exit_and_refuses_an_override<T: ContractTarget>() {
+    let Some(mut h) = Harness::<T>::new().await else {
+        return;
+    };
+    h.start_controller();
+    h.stopped("task-1").await;
+    let owner = OwnerRef::new(LOCAL_OWNER);
+    let transition = |forced: bool, key: &str| SubmitOperatorCommandRequest {
+        command: OperatorCommand::Transition {
+            target: "completed".to_string(),
+            forced,
+            reason: forced.then(|| "pilne".to_string()),
+        },
+        idempotency_key: key.to_string(),
+        expected_generation: None,
+    };
+
+    match h
+        .service
+        .submit_operator_command(&owner, "task-1", transition(true, "override-1"))
+    {
+        Err(ProtocolError::BadRequest { code, .. }) => assert_eq!(code, "override_not_allowed"),
+        other => panic!("an override of a stopped task: {other:?}"),
+    }
+    assert!(h.record("task-1").operator_commands.is_empty());
+    assert_eq!(h.runner_state("task-1"), RunnerState::Stopped);
+
+    h.service
+        .submit_operator_command(&owner, "task-1", transition(false, "exit-1"))
+        .expect("a declared exit of a stopped task");
+    h.wait_for("the workflow to finish by the exit", |h| {
+        h.record("task-1").runner.is_some_and(|runner| {
+            runner.snapshot.execution_status == narsor_engine::domain::ExecutionStatus::Completed
+        })
+    })
+    .await;
+}
+
 /// A stop is a pause first, then the cut: the pause is made once however
 /// often the stop is retried, a stale generation does not fail the second
 /// step, and a task already pausing is not paused again.
@@ -1846,6 +1888,7 @@ macro_rules! contract_suite {
                 parallel_tasks_are_isolated,
                 the_controller_never_starts_more_than_the_limit,
                 operator_commands_reach_the_runner_and_come_back_with_a_verdict,
+                a_stopped_task_takes_a_declared_exit_and_refuses_an_override,
                 a_stop_pauses_once_and_then_queues_the_cut,
                 a_reader_reads_a_stopped_task_and_leaves_with_its_lease,
                 a_resume_removes_the_reader_before_the_work_starts,

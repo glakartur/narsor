@@ -6305,7 +6305,7 @@ mod task_app_actions_render {
         press(&mut app, KeyCode::Enter);
         let screen = draw_app(&mut app, 120, 40, false);
         for expected in [
-            "Akcje › Przejście ręczne",
+            "Akcje › Wybierz wyjście",
             "approved → ship",
             "revise → implement",
             "Override: dowolny stan",

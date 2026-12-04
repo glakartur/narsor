@@ -872,7 +872,7 @@ mod choosers {
     use crate::task_app_support::{catalogue, catalogue_workflow, registry, with_transitions};
 
     /// A running task whose action menu offers `Pauza`, `Stop` and
-    /// `Przejście ręczne`, with the menu open.
+    /// `Wybierz wyjście`, with the menu open.
     fn menu_app() -> TaskApp {
         let running = with_transitions(
             with_controller(with_runner(
@@ -901,7 +901,7 @@ mod choosers {
     fn a_click_on_the_third_action_of_the_menu_selects_it_without_running_it() {
         let mut app = menu_app();
         let buffer = draw(&mut app, 120, 30);
-        let (column, y) = find(&buffer, "Przejście ręczne");
+        let (column, y) = find(&buffer, "Wybierz wyjście");
 
         assert_eq!(click(&mut app, column, y), Request::None);
 

@@ -11,7 +11,7 @@
 //! [`SteppedForm::step_text`]:
 //!
 //! ```text
-//! Akcje › Wybierz krok · krok 1 z 3     Akcje › Wybierz krok › work · krok 2 z 3
+//! Akcje › Zmień krok · krok 1 z 3     Akcje › Zmień krok › work · krok 2 z 3
 //! | 1 | work        │ Opis              komentarz (opcjonalny)
 //!   2   lint        │ Wznawia …         > popraw testy
 //! ```
@@ -806,7 +806,7 @@ mod tests {
         vec![
             StepEntry::leaf(ChooserItem::new("Pauza", "Czeka na koniec kroku.")),
             StepEntry::submenu(
-                ChooserItem::new("Wybierz krok", "Wznawia od kroku."),
+                ChooserItem::new("Zmień krok", "Wznawia od kroku."),
                 vec![
                     StepEntry::leaf(
                         ChooserItem::new("work", "Krok agenta.")
@@ -840,7 +840,7 @@ mod tests {
         let mut form = form();
         form.on_key(key(KeyCode::Char('2')));
         assert_eq!(form.on_key(key(KeyCode::Enter)), SteppedOutcome::None);
-        assert_eq!(form.heading(), "Akcje › Wybierz krok");
+        assert_eq!(form.heading(), "Akcje › Zmień krok");
         assert_eq!(form.step_text(), "krok 1 z 3");
 
         assert_eq!(form.on_key(key(KeyCode::Enter)), SteppedOutcome::None);
@@ -853,7 +853,7 @@ mod tests {
 
         let submission = submitted(form.on_key(key(KeyCode::Enter)));
         assert_eq!(submission.path, [1, 0]);
-        assert_eq!(submission.labels, ["Wybierz krok", "work"]);
+        assert_eq!(submission.labels, ["Zmień krok", "work"]);
         assert_eq!(
             submission.values,
             [("komentarz".to_string(), "popraw".to_string())]
@@ -921,7 +921,7 @@ mod tests {
         let mut form = form();
         form.on_key(key(KeyCode::Char('2')));
         form.on_key(key(KeyCode::Enter));
-        assert_eq!(form.heading(), "Akcje › Wybierz krok");
+        assert_eq!(form.heading(), "Akcje › Zmień krok");
         assert_eq!(form.on_key(key(KeyCode::Esc)), SteppedOutcome::None);
         assert_eq!(form.heading(), "Akcje");
         assert_eq!(
@@ -996,7 +996,7 @@ mod tests {
         let mut smaller = tree();
         smaller.remove(1);
         let (form, lost) = form.rebuilt(smaller);
-        assert_eq!(lost.as_deref(), Some("Wybierz krok"));
+        assert_eq!(lost.as_deref(), Some("Zmień krok"));
         assert_eq!(form.stage(), Stage::Choice);
         assert_eq!(form.heading(), "Akcje");
     }
@@ -1078,7 +1078,7 @@ mod tests {
         let mut smaller = tree();
         smaller.remove(1);
         let (mut form, lost) = form.rebuilt(smaller);
-        assert_eq!(lost.as_deref(), Some("Wybierz krok"));
+        assert_eq!(lost.as_deref(), Some("Zmień krok"));
         assert!(form.is_disarmed());
         assert_eq!(form.on_key(key(KeyCode::Esc)), SteppedOutcome::Cancelled);
     }
@@ -1092,7 +1092,7 @@ mod tests {
         assert!(!form.is_disarmed());
         assert_eq!(form.chooser().selected(), 1);
         assert_eq!(form.on_key(key(KeyCode::Enter)), SteppedOutcome::None);
-        assert_eq!(form.heading(), "Akcje › Wybierz krok");
+        assert_eq!(form.heading(), "Akcje › Zmień krok");
     }
 
     #[test]
