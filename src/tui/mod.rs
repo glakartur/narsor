@@ -44,6 +44,7 @@ pub mod conversation;
 pub mod event_text;
 pub mod failure_form;
 pub mod form;
+pub mod help_window;
 pub mod input_form;
 pub mod keymap;
 pub mod paths;

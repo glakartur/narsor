@@ -891,21 +891,232 @@ mod foundations {
             }
         }
 
-        #[test]
-        fn list_help_has_four_sections() {
-            let entries = help_entries(Context::List);
-            let section_of = |keys: &str| {
-                entries
-                    .iter()
-                    .find(|entry| entry.keys == keys)
-                    .unwrap_or_else(|| panic!("{keys} is not in the help: {entries:?}"))
-                    .section()
+        /// The keys of `content`, each key of a row on its own (`↑/↓` is
+        /// two keys, `/` is one).
+        fn content_keys(content: &keymap::HelpContent) -> Vec<String> {
+            let split = |keys: &str| -> Vec<String> {
+                if keys == "/" {
+                    vec!["/".to_string()]
+                } else {
+                    keys.split('/').map(str::to_string).collect()
+                }
             };
-            assert_eq!(section_of("+"), Section::TaskManagement);
-            assert_eq!(section_of("z"), Section::View);
-            assert_eq!(section_of("Enter"), Section::Task);
-            assert_eq!(section_of("?"), Section::Other);
-            assert!(entries.iter().all(|entry| !entry.description.is_empty()));
+            content
+                .rows()
+                .flat_map(|row| split(&row.keys))
+                .chain(content.everywhere.iter().flat_map(|(keys, _)| split(keys)))
+                .collect()
+        }
+
+        /// The row of `content` that lists `key`.
+        fn row_of<'a>(content: &'a keymap::HelpContent, key: &str) -> Option<&'a keymap::HelpRow> {
+            content
+                .rows()
+                .find(|row| row.keys == key || row.keys.split('/').any(|one| one == key))
+        }
+
+        #[test]
+        fn list_help_has_navigation_actions_and_the_global_keys_with_short_labels() {
+            let content = keymap::help_content(Context::List, None, false, true);
+            let section = |key: &str| {
+                let row = row_of(&content, key).unwrap_or_else(|| panic!("{key}: {content:?}"));
+                Section::ALL
+                    .into_iter()
+                    .find(|section| {
+                        content
+                            .here
+                            .iter()
+                            .any(|listed| listed.section == *section && listed.rows.contains(row))
+                    })
+                    .unwrap()
+            };
+            for key in ["↑/↓", "Home/End", "z", "/", "f", "Enter"] {
+                assert_eq!(section(key), Section::Navigation, "{key}");
+            }
+            for key in [".", "N", "+/-"] {
+                assert_eq!(section(key), Section::Actions, "{key}");
+            }
+            let everywhere: Vec<(&str, &str)> = content
+                .everywhere
+                .iter()
+                .map(|(keys, label)| (keys.as_str(), *label))
+                .collect();
+            assert_eq!(
+                everywhere,
+                [
+                    ("?", "pomoc"),
+                    ("q", "wyjście"),
+                    ("Alt+0", "menu widoków"),
+                    ("Alt+1", "Taski"),
+                    ("Alt+2", "Historia"),
+                    ("Alt+3", "Automatyzacje"),
+                    ("Alt+4", "Repozytoria"),
+                    ("D", "zrzut logów"),
+                    ("F5", "wyłącz mysz"),
+                ]
+            );
+            let off = keymap::help_content(Context::List, None, false, false);
+            assert!(off.everywhere.contains(&("F5".to_string(), "włącz mysz")));
+        }
+
+        /// R1, R2, AE1–AE4: help lists only what acts at the focus, on the
+        /// shown tab, and never a key twice.
+        #[test]
+        fn help_lists_each_key_once_with_the_meaning_that_acts() {
+            use keymap::TabKeys;
+            let agent = Stack::layered(Context::AgentConversation, Context::Details);
+            let reading = Stack::layered(Context::Reading, Context::Details);
+            let action_of = |content: &keymap::HelpContent, key: &str| {
+                row_of(content, key).map(|row| row.actions.clone())
+            };
+
+            // AE1: the agent conversation, each key once, the conversation's.
+            let content = keymap::help_content(agent, None, false, true);
+            let keys = content_keys(&content);
+            for (key, action) in [
+                ("v", Action::NextConversationView),
+                ("f", Action::Follow),
+                ("r", Action::RawEntry),
+                ("←", Action::NewerStep),
+            ] {
+                assert_eq!(
+                    keys.iter().filter(|listed| *listed == key).count(),
+                    1,
+                    "{key}"
+                );
+                assert_eq!(action_of(&content, key).unwrap()[0], action, "{key}");
+            }
+            assert_eq!(keys.iter().filter(|listed| *listed == "→").count(), 1);
+
+            // AE2: the step conversation's `r` is the entry source only.
+            let content = keymap::help_content(step_conversation(), None, false, true);
+            assert_eq!(action_of(&content, "r"), Some(vec![Action::RawEntry]));
+            assert!(content
+                .rows()
+                .all(|row| !row.actions.contains(&Action::RetrySend)));
+
+            // R1 with R4: RAW hides the layer's `r`, and the details' `r` does
+            // not come back from under it.
+            for stack in [step_conversation(), agent] {
+                let content = keymap::help_content(stack, None, true, true);
+                assert_eq!(action_of(&content, "r"), None, "{stack:?}");
+                assert!(content.rows().all(|row| {
+                    !row.actions
+                        .iter()
+                        .any(|action| matches!(action, Action::Expand | Action::RawAll))
+                }));
+            }
+
+            // AE3: the conductor's and the state's keys only on their tab.
+            for (tab, present, absent) in [
+                (None, &[][..], &["c", "u", "m", "Ctrl+R", "←"][..]),
+                (
+                    Some(TabKeys::Conductor),
+                    &["c", "u", "m", "←/→"][..],
+                    &["Ctrl+R"][..],
+                ),
+                (Some(TabKeys::State), &["Ctrl+R"][..], &["c", "u", "m"][..]),
+            ] {
+                let content = keymap::help_content(reading, tab, false, true);
+                for key in present {
+                    assert!(row_of(&content, key).is_some(), "{key} on {tab:?}");
+                }
+                for key in absent {
+                    assert!(row_of(&content, key).is_none(), "{key} on {tab:?}");
+                }
+                assert!(content.rows().all(|row| {
+                    !row.description.contains("zakładka Dyrygent")
+                        && !row.description.contains("zakładka Stan")
+                }));
+            }
+
+            // AE4: the queue keys whatever the task's state.
+            assert!(row_of(&keymap::help_content(reading, None, false, true), "+/-").is_some());
+        }
+
+        /// R1 over the whole table: in every stack and on every tab a key is
+        /// listed once, and what it is listed with is what it does.
+        #[test]
+        fn every_listed_key_is_listed_once_and_does_what_help_says() {
+            let tabs = [
+                None,
+                Some(keymap::TabKeys::Conductor),
+                Some(keymap::TabKeys::State),
+            ];
+            for stack in Stack::all() {
+                for tab in tabs {
+                    let content = keymap::help_content(stack, tab, false, true);
+                    let mut keys = content_keys(&content);
+                    let all = keys.len();
+                    keys.sort();
+                    keys.dedup();
+                    assert_eq!(keys.len(), all, "{stack:?} on {tab:?}: {content:?}");
+                    for row in content.rows() {
+                        for binding in keymap::BINDINGS.iter().filter(|binding| {
+                            binding.context == row.context && row.actions.contains(&binding.action)
+                        }) {
+                            assert_eq!(
+                                lookup(stack, &binding.key.to_event()),
+                                Some(binding.action),
+                                "{stack:?}: {row:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        /// R7, R8: where nothing global is inherited there is no
+        /// "everywhere" block; opposite keys share one row.
+        #[test]
+        fn forms_have_no_everywhere_block_and_opposite_keys_share_a_row() {
+            for context in [Context::Form, Context::FormConfirm, Context::ViewMenu] {
+                assert!(keymap::help_content(context, None, false, true)
+                    .everywhere
+                    .is_empty());
+            }
+            let menu = keymap::help_content(Context::ViewMenu, None, false, true);
+            assert!(row_of(&menu, "q").is_some() && row_of(&menu, "Alt+1").is_some());
+            let opening = keymap::help_content(Context::Global, None, false, true);
+            assert!(opening.here.is_empty() && opening.everywhere.len() == 9);
+
+            let axis = keymap::help_content(
+                Stack::layered(Context::Axis, Context::Details),
+                None,
+                false,
+                true,
+            );
+            let row = row_of(&axis, "↑/↓").expect("one row for both arrows");
+            assert_eq!(row.description, "poprzedni krok / następny krok");
+            assert!(row_of(&axis, "Home/End").is_some());
+            assert!(row_of(&axis, "[/]").is_some());
+            // A pair is joined only when both of it are listed.
+            let lone = [bind(
+                Context::List,
+                Key::code(KeyCode::Down),
+                Action::Down,
+                "",
+                "down",
+            )];
+            let content = keymap::help_content_in(&lone, Context::List, None, false, true);
+            assert_eq!(content.rows().next().unwrap().keys, "↓");
+        }
+
+        #[test]
+        fn every_global_key_has_a_short_label() {
+            for binding in keymap::BINDINGS
+                .iter()
+                .filter(|binding| binding.context == Context::Global)
+            {
+                assert!(
+                    keymap::everywhere_label(binding.action, true).is_some(),
+                    "{binding:?}"
+                );
+            }
+            assert_eq!(
+                Stack::from(Context::Help).scopes().collect::<Vec<_>>(),
+                [Context::Help]
+            );
         }
 
         #[test]
@@ -1016,37 +1227,6 @@ mod foundations {
                 lookup(step_conversation(), &press(KeyCode::Char('f'))),
                 None
             );
-        }
-
-        #[test]
-        fn raw_conversation_shortcuts_keep_navigation_and_hide_unavailable_actions() {
-            for stack in [
-                step_conversation(),
-                Stack::layered(Context::AgentConversation, Context::Details),
-            ] {
-                let entries = keymap::raw_conversation_help_entries(stack);
-                assert!(
-                    entries.iter().any(|entry| entry.label == "widok"),
-                    "{entries:?}"
-                );
-                assert!(
-                    entries.iter().all(|entry| {
-                        !matches!(entry.label, "rozwiń" | "źródło" | "surowy całości")
-                    }),
-                    "{entries:?}"
-                );
-                assert!(
-                    entries.iter().all(|entry| {
-                        !matches!(
-                            entry.description,
-                            "rozwiń albo zwiń wpis"
-                                | "pokaż albo ukryj źródło wpisu"
-                                | "widok surowy całości"
-                        )
-                    }),
-                    "{entries:?}"
-                );
-            }
         }
 
         #[test]
@@ -10827,10 +11007,15 @@ mod task_app_conductor {
                 Some(key)
             );
             assert!(
-                keymap::help_entries(Context::Details)
-                    .iter()
-                    .any(|entry| entry.keys == key && entry.description.contains("Dyrygent")),
-                "{action:?} is in the help of the details"
+                keymap::help_content(
+                    keymap::Stack::layered(Context::Reading, Context::Details),
+                    Some(keymap::TabKeys::Conductor),
+                    false,
+                    true,
+                )
+                .rows()
+                .any(|row| row.keys == key && row.actions == [action]),
+                "{action:?} is in the help of the Dyrygent tab"
             );
         }
     }
@@ -14781,8 +14966,13 @@ mod task_app_state {
             keymap::key_of(Context::Details, Action::RereadState).as_deref(),
             Some("Ctrl+R")
         );
-        assert!(keymap::help_entries(Context::Details)
-            .iter()
-            .any(|entry| entry.keys == "Ctrl+R" && entry.description.contains("Stan")));
+        assert!(keymap::help_content(
+            keymap::Stack::layered(Context::Reading, Context::Details),
+            Some(keymap::TabKeys::State),
+            false,
+            true,
+        )
+        .rows()
+        .any(|row| row.keys == "Ctrl+R" && row.actions == [Action::RereadState]));
     }
 }

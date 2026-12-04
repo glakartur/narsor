@@ -199,6 +199,10 @@ pub fn render_at(
         if app.form_confirming() {
             crate::tui::form::confirm::render(frame, areas.outer, styles);
         }
+        // The help takes the keys here too, so it is drawn here too.
+        if app.is_help_open() {
+            app.render_help(frame, overlay_area(areas.outer), styles);
+        }
         // The menu stays visible, at the corner; the view name it hangs
         // from is not drawn, and the mouse reaches nothing here.
         app.view_menu.set_name_area(None);
@@ -240,15 +244,7 @@ pub fn render_at(
         crate::tui::form::confirm::render(frame, body, styles);
     }
     if app.is_help_open() {
-        let entries = if app.active_agent_transcript_mode()
-            == Some(crate::tui::transcript::DisplayMode::Raw)
-        {
-            keymap::raw_conversation_help_entries(app.key_context())
-        } else {
-            keymap::help_entries(app.key_context())
-        };
-        let entries = keymap::with_mouse_state(entries, app.mouse_captured());
-        keymap::render_help_entries(frame, body, entries, styles);
+        app.render_help(frame, body, styles);
     }
     // Last, over everything; the view keeps drawing under it (AE1).
     view_menu::render(frame, areas.outer, app, styles);

@@ -3,8 +3,9 @@
 //! A key means one thing in one context, and the table below is the single
 //! source of three things that used to be able to drift apart: what a key
 //! *does* ([`lookup`]), the hint at the bottom of the screen that names `?`
-//! ([`hint_line`]) and the `?` help, grouped in sections ([`help_entries`],
-//! [`render_help_entries`], [`Section`]).
+//! ([`hint_line`]) and the `?` help ([`help_content`], drawn by
+//! [`crate::tui::help_window`]): the keys of the place in [`Section`]s, then
+//! the global keys in a compact block.
 //! Handlers match on [`Action`], never on a raw key.
 //!
 //! # Contexts
@@ -56,12 +57,9 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
-use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph, Wrap};
-use ratatui::Frame;
 
-use super::style::{Role, Styles};
+use super::style::Styles;
 
 /// Where the operator is, as far as keys are concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -107,11 +105,14 @@ pub enum Context {
     /// The view menu under the view name in the header: it takes every key
     /// while it is open, so it inherits no global key.
     ViewMenu,
+    /// The `?` help window: its keys scroll it, any other key closes it, so
+    /// it inherits no global key.
+    Help,
 }
 
 impl Context {
     /// Every context, in the order help and tests walk them.
-    pub const ALL: [Context; 19] = [
+    pub const ALL: [Context; 20] = [
         Context::Global,
         Context::List,
         Context::Details,
@@ -131,6 +132,7 @@ impl Context {
         Context::Queues,
         Context::QueueDetail,
         Context::ViewMenu,
+        Context::Help,
     ];
 
     /// The name help uses.
@@ -154,6 +156,7 @@ impl Context {
             Self::Queues => "queues",
             Self::QueueDetail => "queue",
             Self::ViewMenu => "menu widoków",
+            Self::Help => "pomoc",
         }
     }
 
@@ -175,7 +178,7 @@ impl Context {
     pub fn inherits_global(self) -> bool {
         !matches!(
             self,
-            Self::Global | Self::Form | Self::FormConfirm | Self::ViewMenu
+            Self::Global | Self::Form | Self::FormConfirm | Self::ViewMenu | Self::Help
         )
     }
 }
@@ -360,35 +363,27 @@ pub enum Action {
     ToggleMouse,
 }
 
-/// The part of help a key is listed under.
+/// The part of help's "here" a key is listed under. The keys of
+/// [`Context::Global`] are in neither: help gathers them in its "everywhere"
+/// block ([`HelpContent::everywhere`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
-    /// Modes and navigation of the screen.
-    View,
-    /// Acting on the selected task.
-    Task,
-    /// Changing the queue and the limits.
-    TaskManagement,
-    /// Help, quit, dump logs, mouse and the rest.
-    Other,
+    /// What is seen and where the focus or the cursor is: moving, scrolling,
+    /// tabs, views, leaving a place and picking an item.
+    Navigation,
+    /// What changes the task, the server or the app, or opens a tool.
+    Actions,
 }
 
 impl Section {
     /// The sections in the order help shows them.
-    pub const ALL: [Section; 4] = [
-        Section::View,
-        Section::Task,
-        Section::TaskManagement,
-        Section::Other,
-    ];
+    pub const ALL: [Section; 2] = [Section::Navigation, Section::Actions];
 
-    /// The title help shows.
+    /// What help writes after the name of the place (`Przebieg — nawigacja`).
     pub fn title(self) -> &'static str {
         match self {
-            Self::View => "View",
-            Self::Task => "Task",
-            Self::TaskManagement => "Task management",
-            Self::Other => "Other",
+            Self::Navigation => "nawigacja",
+            Self::Actions => "akcje",
         }
     }
 }
@@ -397,15 +392,38 @@ impl Section {
 pub fn section_of(action: Action) -> Section {
     use Action::*;
     match action {
-        ViewMenu | GoToView(_) | Filter | Follow | FollowTask | ToggleDone | Down | Up | Top
-        | Bottom | PageDown | PageUp | NextWaiting | SwitchFocus | PrevTab | NextTab | Expand
-        | RawEntry | RawAll | NextConversationView | ToggleAxisRows | EnterStep | LeaveStep
-        | NewerStep | OlderStep | PrevChat | NextChat | LoadMore | RereadState => Section::View,
-        Open | ActionMenu | NewTask | OpenLink | Comment | RetrySend | Pick | Submit | Newline
-        | ClearDraft | PrevPending | NextPending | NextField | PrevField | Step | Confirm
-        | Accept | Compose | UndoDecision | AddRepository | RemoveRepository => Section::Task,
-        MoveUp | MoveDown => Section::TaskManagement,
-        Help | Quit | Back | Cancel | DumpProblems | ToggleMouse => Section::Other,
+        ViewMenu | GoToView(_) | Down | Up | Top | Bottom | PageDown | PageUp | NextWaiting
+        | Open | Filter | Follow | FollowTask | ToggleDone | PrevTab | NextTab | SwitchFocus
+        | Expand | RawEntry | RawAll | NextConversationView | ToggleAxisRows | EnterStep
+        | LeaveStep | NewerStep | OlderStep | Back | Cancel | PrevPending | NextPending
+        | NextField | PrevField | Step | Pick | PrevChat | NextChat | LoadMore => {
+            Section::Navigation
+        }
+        ActionMenu | NewTask | MoveUp | MoveDown | OpenLink | Comment | Submit | Newline
+        | ClearDraft | Confirm | Accept | Compose | UndoDecision | RereadState | RetrySend
+        | AddRepository | RemoveRepository | Quit | Help | DumpProblems | ToggleMouse => {
+            Section::Actions
+        }
+    }
+}
+
+/// A details tab whose own keys help lists only while that tab is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TabKeys {
+    /// *Dyrygent*: the conductor's chat and decisions.
+    Conductor,
+    /// *Stan*: the values the workflow sees.
+    State,
+}
+
+/// The tab `action` belongs to, when it acts on one tab only; `None` for an
+/// action of every tab (or of no tab at all).
+pub fn tab_of(action: Action) -> Option<TabKeys> {
+    use Action::*;
+    match action {
+        Compose | UndoDecision | LoadMore | PrevChat | NextChat => Some(TabKeys::Conductor),
+        RereadState => Some(TabKeys::State),
+        _ => None,
     }
 }
 
@@ -577,8 +595,6 @@ const GO_TO_REPOSITORIES: &str = "show Repozytoria";
 
 const MOUSE_ON_DESCRIPTION: &str =
     "mouse on: wheel and click; F5 turns it off so a drag selects text";
-
-const MOUSE_OFF_DESCRIPTION: &str = "mouse off: a drag selects text; F5 turns it on";
 
 /// The key map.
 pub static BINDINGS: &[Binding] = &[
@@ -788,34 +804,35 @@ pub static BINDINGS: &[Binding] = &[
         "",
         "ponów wysłanie nowego zadania, które nie dotarło do serwera",
     ),
-    // The *Dyrygent* tab. Help only: the tab draws its own line of them.
+    // The *Dyrygent* tab. Help only: the tab draws its own line of them, and
+    // help lists them only on that tab ([`tab_of`]); so `Ctrl+R` of *Stan*.
     bind(
         Context::Details,
         Key::char('c'),
         Action::Compose,
         "",
-        "zakładka Dyrygent: napisz do dyrygenta (Enter wysyła, Ctrl+J nowa linia, Esc kończy)",
+        "napisz do dyrygenta (Enter wysyła, Ctrl+J nowa linia, Esc kończy)",
     ),
     bind(
         Context::Details,
         Key::char('u'),
         Action::UndoDecision,
         "",
-        "zakładka Dyrygent: cofnij zaznaczoną decyzję dyrygenta (wymaga potwierdzenia)",
+        "cofnij zaznaczoną decyzję dyrygenta (wymaga potwierdzenia)",
     ),
     bind(
         Context::Details,
         Key::char('m'),
         Action::LoadMore,
         "",
-        "zakładka Dyrygent: wczytaj dalsze wpisy czatu",
+        "wczytaj dalsze wpisy czatu",
     ),
     bind(
         Context::Details,
         Key::ctrl('r'),
         Action::RereadState,
         "",
-        "zakładka Stan: odczytaj stan ponownie",
+        "odczytaj stan ponownie",
     ),
 
     // The "waiting for you" panel, focus on its actions. Focus in a field
@@ -1455,20 +1472,20 @@ pub static BINDINGS: &[Binding] = &[
         "włącz albo wyłącz podążanie za nowymi wpisami",
     ),
     // The chat list of the *Dyrygent* tab. Help only: the tab draws its own
-    // line of keys.
+    // line of keys, and help lists them only on that tab ([`tab_of`]).
     bind(
         Context::Reading,
         Key::code(KeyCode::Left),
         Action::PrevChat,
         "",
-        "zakładka Dyrygent: czat w lewo na liście czatów (pierwszy: nowy czat)",
+        "czat w lewo na liście czatów (pierwszy: nowy czat)",
     ),
     bind(
         Context::Reading,
         Key::code(KeyCode::Right),
         Action::NextChat,
         "",
-        "zakładka Dyrygent: czat w prawo na liście czatów",
+        "czat w prawo na liście czatów",
     ),
     // The repositories: a list and a description, `a` adds, `d` removes. The
     // list itself is the chooser, which reads the panel's keys for moving.
@@ -1685,6 +1702,23 @@ pub static BINDINGS: &[Binding] = &[
         Action::GoToView(3),
         "",
         GO_TO_REPOSITORIES,
+    ),
+    // The `?` help window: these keys scroll it; any other key closes it.
+    bind(Context::Help, Key::code(KeyCode::Up), Action::Up, "", "przewiń pomoc w górę"),
+    bind(Context::Help, Key::code(KeyCode::Down), Action::Down, "", "przewiń pomoc w dół"),
+    bind(
+        Context::Help,
+        Key::code(KeyCode::PageUp),
+        Action::PageUp,
+        "",
+        "przewiń pomoc o stronę w górę",
+    ),
+    bind(
+        Context::Help,
+        Key::code(KeyCode::PageDown),
+        Action::PageDown,
+        "",
+        "przewiń pomoc o stronę w dół",
     ),
 ];
 
@@ -1955,12 +1989,6 @@ pub fn help_entries(stack: impl Into<Stack>) -> Vec<HelpEntry> {
     help_entries_excluding(stack, &[])
 }
 
-/// The help for an agent conversation's RAW projection, where the payload is
-/// already visible and entry expansion is unavailable.
-pub fn raw_conversation_help_entries(stack: impl Into<Stack>) -> Vec<HelpEntry> {
-    help_entries_excluding(stack, &[Action::Expand, Action::RawEntry, Action::RawAll])
-}
-
 fn help_entries_excluding(stack: impl Into<Stack>, excluded: &[Action]) -> Vec<HelpEntry> {
     let stack = stack.into();
     let bindings: Vec<_> = BINDINGS
@@ -2029,7 +2057,7 @@ pub fn hints(stack: impl Into<Stack>) -> Vec<(String, &'static str)> {
 
 /// The shortcut bar for `stack`: the one key that opens help, where help
 /// opens. Where typed text must not be intercepted the bar is empty, since
-/// `?` is text there. Every other key is in help ([`render_help_entries`]).
+/// `?` is text there. Every other key is in help ([`help_content`]).
 /// The hint is dropped when it does not fit `width`.
 pub fn hint_line(stack: impl Into<Stack>, styles: &Styles, width: usize) -> Line<'static> {
     let stack = stack.into();
@@ -2075,54 +2103,211 @@ pub(crate) fn hint_line_from(
     Line::from(spans)
 }
 
-pub fn with_mouse_state(mut entries: Vec<HelpEntry>, captured: bool) -> Vec<HelpEntry> {
-    if !captured {
-        for entry in &mut entries {
-            if entry.action == Action::ToggleMouse {
-                entry.description = MOUSE_OFF_DESCRIPTION;
+/// The actions a conversation in its RAW projection does not take: the
+/// payload is already visible and entries do not expand.
+const RAW_HIDDEN: [Action; 3] = [Action::Expand, Action::RawEntry, Action::RawAll];
+
+/// Opposite actions that share one row of help, first key first (R8).
+const PAIRS: &[(Action, Action)] = &[
+    (Action::Up, Action::Down),
+    (Action::PrevField, Action::NextField),
+    (Action::PrevTab, Action::NextTab),
+    (Action::PrevPending, Action::NextPending),
+    (Action::MoveUp, Action::MoveDown),
+    (Action::PageUp, Action::PageDown),
+    (Action::Top, Action::Bottom),
+    (Action::NewerStep, Action::OlderStep),
+    (Action::PrevChat, Action::NextChat),
+];
+
+/// The short name of a global key in help's "everywhere" block; the mouse
+/// key names what it does now.
+pub fn everywhere_label(action: Action, mouse_captured: bool) -> Option<&'static str> {
+    Some(match action {
+        Action::Help => "pomoc",
+        Action::Quit => "wyjście",
+        Action::ViewMenu => "menu widoków",
+        Action::GoToView(0) => "Taski",
+        Action::GoToView(1) => "Historia",
+        Action::GoToView(2) => "Automatyzacje",
+        Action::GoToView(3) => "Repozytoria",
+        Action::DumpProblems => "zrzut logów",
+        Action::ToggleMouse if mouse_captured => "wyłącz mysz",
+        Action::ToggleMouse => "włącz mysz",
+        _ => return None,
+    })
+}
+
+/// One row of help: the keys, as written (`↑/↓`, `Tab/Shift+Tab`), and what
+/// they do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelpRow {
+    /// The context the keys belong to.
+    pub context: Context,
+    /// What the first key does; a pair's row carries its first action.
+    pub actions: Vec<Action>,
+    pub keys: String,
+    pub description: String,
+}
+
+/// The rows of one section of help's "here" part.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelpSection {
+    pub section: Section,
+    pub rows: Vec<HelpRow>,
+}
+
+/// What the `?` help shows: the keys of the place ("here"), in sections, and
+/// the global keys ("everywhere") as `key label` pairs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HelpContent {
+    /// The sections that have keys, in [`Section::ALL`] order.
+    pub here: Vec<HelpSection>,
+    /// The global keys with their short labels; empty where the place does
+    /// not inherit them (R7).
+    pub everywhere: Vec<(String, &'static str)>,
+}
+
+impl HelpContent {
+    /// Every row of the "here" part, section after section.
+    pub fn rows(&self) -> impl Iterator<Item = &HelpRow> {
+        self.here.iter().flat_map(|section| section.rows.iter())
+    }
+}
+
+/// What help shows for `stack` while `tab` is shown (`None`: a tab with no
+/// keys of its own, or no tab at all). `raw` is an agent conversation in its
+/// RAW projection; `mouse_captured` names what `F5` does now.
+pub fn help_content(
+    stack: impl Into<Stack>,
+    tab: Option<TabKeys>,
+    raw: bool,
+    mouse_captured: bool,
+) -> HelpContent {
+    help_content_in(BINDINGS, stack, tab, raw, mouse_captured)
+}
+
+/// [`help_content`] over an arbitrary table.
+///
+/// The rows are taken in lookup order over the whole table, and a row whose
+/// key an earlier row has is never reached, so it is not listed (R1). Only
+/// then are the rows of another tab and the actions RAW hides dropped: a key
+/// the layer takes does not fall through to its base because the layer
+/// ignores it now.
+pub fn help_content_in(
+    bindings: &[Binding],
+    stack: impl Into<Stack>,
+    tab: Option<TabKeys>,
+    raw: bool,
+    mouse_captured: bool,
+) -> HelpContent {
+    let stack = stack.into();
+    let mut reached: Vec<&Binding> = Vec::new();
+    for scope in stack.scopes() {
+        for binding in bindings.iter().filter(|binding| binding.context == scope) {
+            if !reached.iter().any(|earlier| earlier.key == binding.key) {
+                reached.push(binding);
             }
         }
     }
-    entries
-}
+    let shown = reached.into_iter().filter(|binding| {
+        let hidden_by_raw = raw && RAW_HIDDEN.contains(&binding.action);
+        let hidden_by_layer =
+            stack.layer == Some(Context::AgentConversation) && binding.action == Action::RawAll;
+        let other_tab = tab_of(binding.action).is_some_and(|only| Some(only) != tab);
+        !hidden_by_raw && !hidden_by_layer && !other_tab
+    });
 
-pub fn render_help_entries(
-    frame: &mut Frame,
-    area: Rect,
-    entries: Vec<HelpEntry>,
-    styles: &Styles,
-) {
-    let keys_width = entries
-        .iter()
-        .map(|entry| entry.keys.chars().count())
-        .max()
-        .unwrap_or(0);
-    let mut lines = Vec::new();
-    for section in Section::ALL {
-        let mut in_section = entries
-            .iter()
-            .filter(|entry| entry.section() == section)
-            .peekable();
-        if in_section.peek().is_none() {
-            continue;
-        }
-        lines.push(Line::styled(section.title(), styles.of(Role::Focus)));
-        for entry in in_section {
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("  {:<keys_width$}  ", entry.keys),
-                    styles.of(Role::Focus),
-                ),
-                Span::raw(entry.description),
-            ]));
+    // One row per action of a context, its keys and descriptions in order.
+    let mut rows: Vec<(HelpRow, Vec<&'static str>)> = Vec::new();
+    for binding in shown {
+        let key = binding.key.display();
+        match rows
+            .iter_mut()
+            .find(|(row, _)| row.context == binding.context && row.actions[0] == binding.action)
+        {
+            Some((row, descriptions)) => {
+                row.keys = format!("{}/{key}", row.keys);
+                descriptions.push(binding.description);
+            }
+            None => rows.push((
+                HelpRow {
+                    context: binding.context,
+                    actions: vec![binding.action],
+                    keys: key,
+                    description: String::new(),
+                },
+                vec![binding.description],
+            )),
         }
     }
-    let block = styles.popup("Help", Role::Focus);
-    frame.render_widget(Clear, area);
-    frame.render_widget(
-        Paragraph::new(lines)
-            .block(block)
-            .wrap(Wrap { trim: false }),
-        area,
-    );
+    let mut rows: Vec<HelpRow> = rows
+        .into_iter()
+        .map(|(mut row, descriptions)| {
+            if row.actions[0] == Action::Newline {
+                row.keys = newline_keys().join("/");
+            }
+            row.description = joined(&descriptions);
+            row
+        })
+        .collect();
+
+    let everywhere = rows
+        .iter()
+        .filter(|row| row.context == Context::Global)
+        .filter_map(|row| {
+            everywhere_label(row.actions[0], mouse_captured).map(|label| (row.keys.clone(), label))
+        })
+        .collect();
+    rows.retain(|row| row.context != Context::Global);
+    merge_pairs(&mut rows);
+
+    let here = Section::ALL
+        .into_iter()
+        .map(|section| HelpSection {
+            section,
+            rows: rows
+                .iter()
+                .filter(|row| section_of(row.actions[0]) == section)
+                .cloned()
+                .collect(),
+        })
+        .filter(|section| !section.rows.is_empty())
+        .collect();
+    HelpContent { here, everywhere }
+}
+
+/// The descriptions of one row: each once, joined with ` / `.
+fn joined(descriptions: &[&str]) -> String {
+    let mut unique: Vec<&str> = Vec::new();
+    for description in descriptions {
+        if !unique.contains(description) {
+            unique.push(description);
+        }
+    }
+    unique.join(" / ")
+}
+
+/// Puts each pair of [`PAIRS`] listed in one context on one row, where the
+/// earlier of the two was.
+fn merge_pairs(rows: &mut Vec<HelpRow>) {
+    for (first, second) in PAIRS {
+        while let Some((at_first, at_second)) = rows.iter().enumerate().find_map(|(at, row)| {
+            let second_at = rows
+                .iter()
+                .position(|other| other.context == row.context && other.actions == [*second]);
+            (row.actions == [*first])
+                .then_some(second_at?)
+                .map(|second_at| (at, second_at))
+        }) {
+            let (first_row, second_row) = (rows[at_first].clone(), rows[at_second].clone());
+            rows[at_first.min(at_second)] = HelpRow {
+                context: first_row.context,
+                actions: vec![*first, *second],
+                keys: format!("{}/{}", first_row.keys, second_row.keys),
+                description: joined(&[&first_row.description, &second_row.description]),
+            };
+            rows.remove(at_first.max(at_second));
+        }
+    }
 }

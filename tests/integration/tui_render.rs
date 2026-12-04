@@ -739,27 +739,59 @@ mod shortcut_bar_and_help {
     }
 
     #[test]
-    fn help_hides_a_section_that_has_no_keys_in_the_stack() {
-        let entries = keymap::help_entries(Context::HistoryDetails);
+    fn help_hides_a_section_that_has_no_keys_and_wraps_in_a_narrow_area() {
+        let content = keymap::help_content(Context::HistoryDetails, None, false, true);
         assert!(
-            entries
+            content
+                .here
                 .iter()
-                .all(|entry| keymap::section_of(entry.action) != keymap::Section::Task),
-            "the premise: the history details have no Task keys"
+                .all(|section| section.section != keymap::Section::Actions),
+            "the premise: the history details have no action key"
         );
         let buffer = draw(100, 40, |frame| {
-            keymap::render_help_entries(frame, frame.area(), entries, &Styles::new(false))
+            narsor::tui::help_window::render(
+                frame,
+                frame.area(),
+                "Historia: szczegóły",
+                &content,
+                0,
+                &Styles::new(false),
+            );
         });
         let shown = screen(&buffer);
-        for title in ["View", "Other"] {
-            assert!(shown.contains(title), "{title}:\n{shown}");
-        }
-        assert!(
-            !rows(&buffer)
-                .iter()
-                .any(|row| row.trim_matches(|c: char| c == '│' || c.is_whitespace()) == "Task"),
-            "an empty Task section is shown:\n{shown}"
-        );
+        assert!(shown.contains("Historia: szczegóły — nawigacja"), "{shown}");
+        assert!(!shown.contains("— akcje"), "{shown}");
+
+        let panel = keymap::help_content(Context::Panel, None, false, true);
+        let buffer = draw(30, 200, |frame| {
+            narsor::tui::help_window::render(
+                frame,
+                frame.area(),
+                "Panel odpowiedzi",
+                &panel,
+                0,
+                &Styles::new(false),
+            );
+        });
+        let words: String = screen(&buffer)
+            .split_whitespace()
+            .filter(|word| *word != "│")
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(words.contains("the terminal must report Shift"), "{words}");
+
+        // No room for a line: the border only, nothing to scroll.
+        draw(30, 2, |frame| {
+            let view = narsor::tui::help_window::render(
+                frame,
+                frame.area(),
+                "Panel odpowiedzi",
+                &panel,
+                5,
+                &Styles::new(false),
+            );
+            assert_eq!((view.visible, view.max_scroll), (0, 0));
+        });
     }
 
     #[test]
@@ -1508,49 +1540,93 @@ mod task_app_render {
     }
 
     #[test]
-    fn the_help_overlay_comes_from_the_key_map() {
+    fn the_help_is_a_centered_window_with_the_place_sections_and_the_global_keys() {
         let mut app = busy_app();
         press(&mut app, KeyCode::Char('?'));
         let buffer = render(120, 40, &mut app, &Styles::new(false));
         let screen = screen(&buffer);
-        assert!(screen.contains("Help"));
         let rows = rows(&buffer);
-        let inside = |row: &str| {
-            row.trim_matches(|c: char| c == '│' || c.is_whitespace())
-                .to_string()
-        };
-        let title_row = |title: &str| {
+        let row_with = |text: &str| {
             rows.iter()
-                .position(|row| inside(row) == title)
-                .unwrap_or_else(|| panic!("no `{title}` title:\n{screen}"))
+                .position(|row| row.contains(text))
+                .unwrap_or_else(|| panic!("no `{text}`:\n{screen}"))
         };
-        let (view, task, management, other) = (
-            title_row("View"),
-            title_row("Task"),
-            title_row("Task management"),
-            title_row("Other"),
+        let (navigation, actions, everywhere) = (
+            row_with("Lista zadań — nawigacja"),
+            row_with("Lista zadań — akcje"),
+            row_with("── wszędzie "),
         );
-        assert!(
-            view < task && task < management && management < other,
-            "sections out of order:\n{screen}"
+        assert!(navigation < actions && actions < everywhere, "{screen}");
+        assert!(rows[everywhere + 1].contains("? pomoc"), "{screen}");
+
+        // Centered and narrower than the screen: the list shows around it.
+        let top = rows.iter().position(|row| row.contains("Help")).unwrap();
+        let left = rows[top]
+            .chars()
+            .position(|c| c == '╭' || c == '┌')
+            .unwrap();
+        let right = rows[top].chars().count()
+            - 1
+            - rows[top]
+                .chars()
+                .rev()
+                .position(|c| c == '╮' || c == '┐')
+                .unwrap();
+        assert!(right - left + 1 < 120, "{screen}");
+        assert!(left.abs_diff(119 - right) <= 1, "not centered:\n{screen}");
+        assert!(screen.contains("NAR-"), "the list is hidden:\n{screen}");
+
+        // R11: the keys end in one column, the descriptions start in one.
+        let column = |text: &str| {
+            let row = &rows[row_with(text)];
+            row[..row.find(text).unwrap()].chars().count()
+        };
+        assert_eq!(
+            column("select the next task that waits for you"),
+            column("hide or show finished tasks")
         );
-        for (key, description) in [
-            ("+", "move the queued task one place up"),
-            ("-", "move the queued task one place down"),
-        ] {
-            let row = rows
-                .iter()
-                .position(|row| row.contains(description))
-                .unwrap_or_else(|| panic!("no `{key}` row:\n{screen}"));
-            assert!(inside(&rows[row]).starts_with(key), "{}", rows[row]);
-            assert!(
-                management < row && row < other,
-                "`{key}` is not under Task management:\n{screen}"
-            );
-        }
-        assert!(screen.contains("select the next task that waits for you"));
         press(&mut app, KeyCode::Char('x'));
-        assert!(!app.is_help_open(), "any key closes it");
+        assert!(!app.is_help_open(), "any other key closes it");
+    }
+
+    /// AE6, R12, R13: a help taller than the screen scrolls and says there
+    /// is more; any other key closes it, and it opens at the top again.
+    #[test]
+    fn a_help_taller_than_the_screen_scrolls_and_marks_what_is_hidden() {
+        let mut app = busy_app();
+        press(&mut app, KeyCode::Char('?'));
+        let shown = |app: &mut TaskApp| screen(&render(120, 20, app, &Styles::new(false)));
+        let first = shown(&mut app);
+        assert!(
+            first.contains("▼ więcej") && !first.contains("▲ więcej"),
+            "{first}"
+        );
+        let mut last = first.clone();
+        for _ in 0..40 {
+            press(&mut app, KeyCode::Down);
+            last = shown(&mut app);
+        }
+        assert!(app.is_help_open(), "scrolling keeps the help");
+        assert!(
+            last.contains("▲ więcej") && !last.contains("▼ więcej"),
+            "{last}"
+        );
+        press(&mut app, KeyCode::PageUp);
+        press(&mut app, KeyCode::PageUp);
+        assert!(shown(&mut app).contains("▼ więcej"));
+        press(&mut app, KeyCode::Char('x'));
+        assert!(!app.is_help_open());
+        press(&mut app, KeyCode::Char('?'));
+        let again = shown(&mut app);
+        assert!(!again.contains("▲ więcej"), "it opens at the top:\n{again}");
+    }
+
+    #[test]
+    fn the_help_is_drawn_on_a_screen_too_small_for_the_interface() {
+        let mut app = busy_app();
+        press(&mut app, KeyCode::Char('?'));
+        let small = screen(&render(50, 12, &mut app, &Styles::new(false)));
+        assert!(small.contains("Help"), "{small}");
     }
 
     #[test]
@@ -6421,6 +6497,26 @@ mod task_app_conductor_render {
         draw(width, height, |frame| {
             layout::render(frame, app, &Styles::new(no_color), Instant::now())
         })
+    }
+
+    /// R2 through the app: the help of the details lists the keys of the
+    /// shown tab and not those of another.
+    #[test]
+    fn the_help_lists_the_keys_of_the_shown_tab_only() {
+        let mut app = opened(running(), false);
+        app.on_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
+        assert!(app.is_help_open());
+        let text = screen(&draw_app(&mut app, 120, 40, false));
+        assert!(text.contains("Dyrygent — akcje"), "{text}");
+        assert!(text.contains("napisz do dyrygenta"), "{text}");
+        assert!(!text.contains("odczytaj stan ponownie"), "{text}");
+
+        app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        app.detail_mut().set_tab(DetailTab::State);
+        app.on_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
+        let text = screen(&draw_app(&mut app, 120, 40, false));
+        assert!(text.contains("odczytaj stan ponownie"), "{text}");
+        assert!(!text.contains("napisz do dyrygenta"), "{text}");
     }
 
     #[test]
