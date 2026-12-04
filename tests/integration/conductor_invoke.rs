@@ -261,6 +261,7 @@ impl Fixture {
             chat_message: None,
             thread_session: None,
             attempt: 1,
+            notes: Default::default(),
         }
     }
 
@@ -2171,4 +2172,691 @@ async fn a_chat_reply_stopped_on_the_usage_limit_fails_as_a_harness_failure() {
         error.starts_with("the conductor's harness 'claude-code' failed"),
         "{error}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Chat mode (U7)
+// ---------------------------------------------------------------------------
+
+mod chat_mode_support {
+    use super::*;
+    use narsor_engine::conductor::chat_mode::{ChatModeSetup, ChatOperations, TurnGrant};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The operation endpoint of a runner, as far as the invoker sees it: a
+    /// socket path and tokens that live until their grant is dropped.
+    #[derive(Debug, Default)]
+    pub struct FakeOperations {
+        pub live: Arc<AtomicUsize>,
+        pub issued: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    }
+
+    struct FakeGrant {
+        token: String,
+        live: Arc<AtomicUsize>,
+    }
+
+    impl TurnGrant for FakeGrant {
+        fn token(&self) -> &str {
+            &self.token
+        }
+    }
+
+    impl Drop for FakeGrant {
+        fn drop(&mut self) {
+            self.live.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    impl ChatOperations for FakeOperations {
+        fn socket(&self) -> Option<PathBuf> {
+            Some(PathBuf::from("/run/narsor/operations.sock"))
+        }
+
+        fn begin_turn(&self, thread_id: &str) -> Box<dyn TurnGrant> {
+            self.live.fetch_add(1, Ordering::SeqCst);
+            let token = format!("turn-token-{}", self.issued.lock().unwrap().len() + 1);
+            self.issued
+                .lock()
+                .unwrap()
+                .push((thread_id.to_string(), token.clone()));
+            Box::new(FakeGrant {
+                token,
+                live: Arc::clone(&self.live),
+            })
+        }
+    }
+
+    impl Fixture {
+        /// The storage root the chat-mode paths hang under: the harness root.
+        pub fn chat_setup(&self, operations: Arc<FakeOperations>) -> ChatModeSetup {
+            let root = self.harness.root().join("storage");
+            let mut setup = ChatModeSetup::new(
+                &root,
+                root.join("conductor-work"),
+                "/opt/narsor/narsor-runner",
+            );
+            setup.internal_dirs = vec![root.join("narsor")];
+            setup.operations = Some(operations);
+            setup
+        }
+
+        /// An invoker on `harness` that runs chat replies as a chat.
+        pub fn chat_invoker(
+            &self,
+            harness: &str,
+            operations: Arc<FakeOperations>,
+        ) -> HarnessInvoker {
+            self.invoker(harness)
+                .with_chat_mode(self.chat_setup(operations))
+        }
+
+        pub fn chat_registry(
+            &self,
+            harness: &str,
+            operations: Arc<FakeOperations>,
+        ) -> ConductorRegistry {
+            ConductorRegistry::new(
+                Arc::clone(&self.engine),
+                Arc::new(self.chat_invoker(harness, operations)),
+            )
+        }
+    }
+
+    /// A Claude Code `result` line in `session` whose text is plain.
+    pub fn claude_plain_reply(text: &str, session: &str) -> String {
+        format!(
+            "{}\n",
+            json!({
+                "type": "result",
+                "subtype": "success",
+                "is_error": false,
+                "session_id": session,
+                "result": text,
+            })
+        )
+    }
+}
+use chat_mode_support::{claude_plain_reply, FakeOperations};
+
+/// AE1: the second message of a thread with a live session sends exactly
+/// the operator's text into the session.
+#[tokio::test]
+async fn a_later_chat_message_sends_only_the_operators_text_into_the_session() {
+    let fixture = Fixture::new();
+    fixture
+        .claude
+        .answers_on_call(1, &claude_plain_reply("First answer.", "session-1"))
+        .answers_on_call(2, &claude_plain_reply("Second answer.", "session-1"));
+    let registry = fixture.chat_registry("claude-code", Arc::new(FakeOperations::default()));
+    let actor = registry.actor(&fixture.execution_id).expect("the actor");
+
+    let first = actor
+        .post_chat(MAIN_THREAD_ID, "what runs now?")
+        .expect("post");
+    reply_to(&fixture, &first).await;
+    let second = actor
+        .post_chat(MAIN_THREAD_ID, "and after it?")
+        .expect("post");
+    let reply = reply_to(&fixture, &second).await;
+
+    assert_eq!(reply.kind, ChatEntryKind::Message);
+    assert_eq!(reply.text, "Second answer.");
+    let args = fixture.claude.args(2);
+    assert_eq!(resumed_session(&args), Some("session-1"));
+    assert_eq!(
+        args.last().map(String::as_str),
+        Some("and after it?"),
+        "the operator's text is the whole prompt: {args:?}"
+    );
+    assert_eq!(fixture.claude.stdin(2), "");
+    assert!(
+        !fixture
+            .invoker("claude-code")
+            .context_dir(&fixture.execution_id)
+            .exists(),
+        "no context files are written in chat mode"
+    );
+    assert!(
+        fixture
+            .claude
+            .args(1)
+            .last()
+            .unwrap()
+            .contains("what runs now?"),
+        "the first message carries the opening prompt"
+    );
+}
+
+/// A chat invocation for the operator's `text`, in the main thread.
+fn chat_invocation(fixture: &Fixture, text: &str, session: Option<&str>) -> Invocation {
+    let message = ChatEntry::new(ChatAuthor::Operator, ChatEntryKind::Message, text);
+    Invocation {
+        invocation_id: "chat-1".to_string(),
+        request: QueuedRequest::for_chat(&message),
+        chat_message: Some(message),
+        thread_session: session.map(str::to_string),
+        ..fixture.rescue()
+    }
+}
+
+/// The value after `flag`, up to the next flag.
+fn values_of<'a>(args: &'a [String], flag: &str) -> Vec<&'a str> {
+    args.iter()
+        .skip_while(|arg| arg.as_str() != flag)
+        .skip(1)
+        .take_while(|arg| !arg.starts_with("--"))
+        .map(String::as_str)
+        .collect()
+}
+
+/// The one value that follows `flag`.
+fn value_of<'a>(args: &'a [String], flag: &str) -> &'a str {
+    let at = args
+        .iter()
+        .position(|arg| arg == flag)
+        .unwrap_or_else(|| panic!("no {flag} in {args:?}"));
+    &args[at + 1]
+}
+
+fn answer_text(outcome: InvocationOutcome) -> String {
+    match outcome {
+        InvocationOutcome::Answered(answer) => answer.message.expect("a message"),
+        other => panic!("expected an answer, got {other:?}"),
+    }
+}
+
+/// Every entry of the main thread, in order, as `(kind, text)`.
+fn thread_of_entries(fixture: &Fixture) -> Vec<(ChatEntryKind, String)> {
+    fixture
+        .conductor_store()
+        .read_chat_thread(MAIN_THREAD_ID, 0)
+        .expect("read the thread")
+        .into_iter()
+        .map(|entry| (entry.kind, entry.text))
+        .collect()
+}
+
+#[test]
+fn the_opening_prompt_reads_as_recorded() {
+    use narsor_engine::conductor::chat_mode::{opening_prompt, OpeningInput};
+    use narsor_engine::conductor::prompt::ConductorRepository;
+
+    let readable = [
+        PathBuf::from("/storage/state/executions/exec-1"),
+        PathBuf::from("/storage/materials"),
+        PathBuf::from("/storage/outbox"),
+    ];
+    let repositories = [
+        ConductorRepository {
+            name: "api".to_string(),
+            path: "/storage/workspace/api".to_string(),
+            description: Some("REST backend\n of the shop".to_string()),
+        },
+        ConductorRepository {
+            name: "docs".to_string(),
+            path: "/storage/workspace/docs".to_string(),
+            description: None,
+        },
+    ];
+    let state = r#"{"version":1,"pass_active":true,"harness":"claude-code"}"#;
+
+    let prompt = opening_prompt(&OpeningInput {
+        readable: &readable,
+        own_dir: Path::new("/storage/conductor-work"),
+        chat_file: Path::new("/storage/state/executions/exec-1/conductor/chat.jsonl"),
+        earlier_thread: None,
+        runner_state: Some(state),
+        repositories: &repositories,
+        has_tools: true,
+        message: "Use the large tier for review.",
+    });
+
+    assert_snapshot("chat_opening_prompt.txt", &prompt);
+    // R8: the picture of the task is the files', not a copy of a step.
+    for step_detail in [
+        "# Snapshot of the execution",
+        "Current state",
+        "last answer",
+    ] {
+        assert!(!prompt.contains(step_detail), "{step_detail}");
+    }
+    // R19, AE5: what only the operator does, and where.
+    for action in ["a transition", "answer the input", "restart", "abort"] {
+        assert!(prompt.contains(action), "{action}");
+    }
+    assert!(prompt.contains("do not try it"));
+    assert!(prompt.contains("REST backend of the shop"));
+    assert!(prompt.ends_with("Use the large tier for review."));
+}
+
+/// The first message opens a session: the opening prompt, a chat-mode
+/// permission set, and the operations server with the token of the turn.
+#[tokio::test]
+async fn the_first_message_opens_a_session_with_the_opening_prompt_and_chat_permissions() {
+    let fixture = Fixture::new_multi_repository();
+    fixture
+        .claude
+        .answers(&claude_plain_reply("Hello, operator.", "session-1"));
+    fs::write(
+        fixture
+            .harness
+            .store()
+            .paths()
+            .runner_state_file(&fixture.execution_id),
+        r#"{"version":1,"harness":"claude-code","pass_active":false}"#,
+    )
+    .expect("write the runner state");
+    let operations = Arc::new(FakeOperations::default());
+    let setup = fixture.chat_setup(Arc::clone(&operations));
+    let invoker = fixture.chat_invoker("claude-code", Arc::clone(&operations));
+
+    let outcome = invoker
+        .invoke_once(&chat_invocation(&fixture, "what runs now?", None))
+        .await;
+
+    assert_eq!(answer_text(outcome), "Hello, operator.");
+    let args = fixture.claude.args(1);
+    assert!(!args.contains(&"--json-schema".to_string()), "{args:?}");
+    assert_eq!(value_of(&args, "--permission-mode"), "acceptEdits");
+    assert_eq!(
+        fixture.claude.cwd(1).canonicalize().unwrap(),
+        setup.own_dir.canonicalize().unwrap(),
+        "the conductor works in its own directory"
+    );
+    // The readable part and the repositories are added; the internal part
+    // and the private home never are.
+    let added = values_of(&args, "--add-dir");
+    let paths = fixture.harness.store().paths().clone();
+    let readable = paths.readable_paths(&setup.storage_root, &fixture.execution_id);
+    for dir in readable.iter().cloned().chain([
+        fixture.harness.workspace_dir().join("code"),
+        fixture.harness.workspace_dir().join("docs"),
+    ]) {
+        assert!(
+            added.contains(&dir.to_str().unwrap()),
+            "{dir:?} in {added:?}"
+        );
+    }
+    for hidden in [&setup.home_dir, &setup.internal_dirs[0]] {
+        assert!(
+            added.iter().all(|dir| !Path::new(dir).starts_with(hidden)),
+            "{hidden:?} in {added:?}"
+        );
+    }
+    let denied = values_of(&args, "--disallowedTools");
+    let execution_dir = readable[0].to_str().unwrap().trim_start_matches('/');
+    for rule in [
+        format!("Edit(//{execution_dir}/**)"),
+        format!("Write(//{execution_dir}/**)"),
+        format!(
+            "Edit(//{}/**)",
+            fixture
+                .harness
+                .workspace_dir()
+                .join("code")
+                .to_str()
+                .unwrap()
+                .trim_start_matches('/')
+        ),
+        format!(
+            "Read(//{}/**)",
+            setup.internal_dirs[0]
+                .to_str()
+                .unwrap()
+                .trim_start_matches('/')
+        ),
+        format!(
+            "Read(//{}/**)",
+            setup.home_dir.to_str().unwrap().trim_start_matches('/')
+        ),
+    ] {
+        assert!(denied.contains(&rule.as_str()), "{rule} in {denied:?}");
+    }
+    let allowed = values_of(&args, "--allowedTools");
+    assert!(allowed.contains(&"mcp__narsor__*") && allowed.contains(&"Bash(git:*)"));
+    assert!(args.contains(&"--strict-mcp-config".to_string()));
+    let config: Value =
+        serde_json::from_str(value_of(&args, "--mcp-config")).expect("MCP config is JSON");
+    let server = &config["mcpServers"]["narsor"];
+    assert_eq!(server["command"], "/opt/narsor/narsor-runner");
+    assert_eq!(server["args"], json!(["conductor-tools"]));
+    assert_eq!(server["env"]["NARSOR_CONDUCTOR_TOKEN"], "turn-token-1");
+    assert_eq!(
+        server["env"]["NARSOR_CONDUCTOR_SOCKET"],
+        "/run/narsor/operations.sock"
+    );
+
+    // The turn's token is revoked, and it never reaches the prompt.
+    assert_eq!(operations.live.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(
+        *operations.issued.lock().unwrap(),
+        [(MAIN_THREAD_ID.to_string(), "turn-token-1".to_string())]
+    );
+    let prompt = args.last().unwrap();
+    assert!(prompt.ends_with("what runs now?"), "{prompt}");
+    assert!(prompt.contains("pass_active"), "the runner state is in it");
+    assert!(prompt.contains(&format!("{}/conductor/chat.jsonl", readable[0].display())));
+    assert!(!prompt.contains("turn-token-1"));
+}
+
+/// AE2 (R3): a session the harness cannot resume is replaced by a new one,
+/// told by a notice that comes before the answer.
+#[tokio::test]
+async fn a_refused_session_starts_a_new_one_with_a_notice_before_the_answer() {
+    let fixture = Fixture::new();
+    fixture
+        .claude
+        .answers_on_call(1, &claude_plain_reply("First answer.", "session-1"))
+        .fails_on_call(2, 1, "No conversation found with session ID: session-1")
+        .answers_on_call(3, &claude_plain_reply("Fresh answer.", "session-2"));
+    let registry = fixture.chat_registry("claude-code", Arc::new(FakeOperations::default()));
+    let actor = registry.actor(&fixture.execution_id).expect("the actor");
+
+    let first = actor.post_chat(MAIN_THREAD_ID, "one").expect("post");
+    reply_to(&fixture, &first).await;
+    let second = actor.post_chat(MAIN_THREAD_ID, "two").expect("post");
+    let reply = reply_to(&fixture, &second).await;
+
+    assert_eq!(reply.text, "Fresh answer.");
+    assert_eq!(resumed_session(&fixture.claude.args(2)), Some("session-1"));
+    let fresh = fixture.claude.args(3);
+    assert_eq!(resumed_session(&fresh), None);
+    let prompt = fresh.last().unwrap();
+    let chat_file = fixture
+        .harness
+        .store()
+        .paths()
+        .conductor_dir(&fixture.execution_id)
+        .join("chat.jsonl");
+    assert!(prompt.contains(chat_file.to_str().unwrap()), "{prompt}");
+    assert!(prompt.contains("has earlier messages"), "{prompt}");
+    assert!(prompt.ends_with("two"));
+    let kinds: Vec<_> = thread_of_entries(&fixture)
+        .into_iter()
+        .map(|(kind, _)| kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ChatEntryKind::Message,
+            ChatEntryKind::Message,
+            ChatEntryKind::Message,
+            ChatEntryKind::Notice,
+            ChatEntryKind::Message,
+        ],
+        "the notice stands right before the answer"
+    );
+    assert_eq!(
+        session_of(&fixture, MAIN_THREAD_ID).as_deref(),
+        Some("session-2")
+    );
+}
+
+/// Codex has no verified resume for chat: its first message runs in the
+/// sandbox of its own directory, and every later message opens a new session
+/// with a notice.
+#[tokio::test]
+async fn codex_runs_in_a_workspace_write_sandbox_and_opens_a_new_session_each_message() {
+    let fixture = Fixture::new();
+    fixture.codex.answers(&codex_answer("Codex answer."));
+    let operations = Arc::new(FakeOperations::default());
+    let setup = fixture.chat_setup(Arc::clone(&operations));
+    let registry = fixture.chat_registry("codex", operations);
+    let actor = registry.actor(&fixture.execution_id).expect("the actor");
+
+    let first = actor.post_chat(MAIN_THREAD_ID, "one").expect("post");
+    reply_to(&fixture, &first).await;
+    let second = actor.post_chat(MAIN_THREAD_ID, "two").expect("post");
+    reply_to(&fixture, &second).await;
+
+    let args = fixture.codex.args(1);
+    assert_eq!(value_of(&args, "--sandbox"), "workspace-write");
+    assert_eq!(
+        fixture.codex.cwd(1).canonicalize().unwrap(),
+        setup.own_dir.canonicalize().unwrap()
+    );
+    let options = args.join(" ");
+    assert!(
+        options.contains("mcp_servers.narsor.command=\"/opt/narsor/narsor-runner\""),
+        "{options}"
+    );
+    assert!(options.contains("mcp_servers.narsor.args=[\"conductor-tools\"]"));
+    assert!(options.contains("\"NARSOR_CONDUCTOR_TOKEN\"=\"turn-token-1\""));
+    assert!(!args.contains(&"resume".to_string()));
+    assert!(
+        !args.contains(&"resume".to_string())
+            && !fixture.codex.args(2).contains(&"resume".to_string()),
+        "no resume"
+    );
+    assert!(fixture.codex.args(2).last().unwrap().ends_with("two"));
+    let notices = thread_of_entries(&fixture)
+        .into_iter()
+        .filter(|(kind, _)| *kind == ChatEntryKind::Notice)
+        .count();
+    assert_eq!(notices, 1, "only the second message lost a conversation");
+}
+
+/// A harness without a chat mode gets a notice, and nothing runs.
+#[tokio::test]
+async fn a_harness_without_chat_mode_gets_a_notice_and_no_run() {
+    let fixture = Fixture::new();
+    let registry = fixture.chat_registry("opencode", Arc::new(FakeOperations::default()));
+    let actor = registry.actor(&fixture.execution_id).expect("the actor");
+
+    let message = actor.post_chat(MAIN_THREAD_ID, "hello").expect("post");
+    let reply = reply_to(&fixture, &message).await;
+
+    assert_eq!(reply.kind, ChatEntryKind::Notice);
+    assert!(
+        reply.text.contains("claude-code or the codex"),
+        "{}",
+        reply.text
+    );
+    assert_eq!(fixture.opencode.calls(), 0);
+    assert!(fixture
+        .conductor_store()
+        .unanswered_chat()
+        .unwrap()
+        .is_empty());
+}
+
+/// The answer is untrusted text: terminal escape sequences do not reach the
+/// chat.
+#[tokio::test]
+async fn escape_sequences_in_an_answer_are_not_stored() {
+    let fixture = Fixture::new();
+    fixture.claude.answers(&claude_plain_reply(
+        "\u{1b}[2J\u{1b}]0;owned\u{7}All good.\r\nSecond line.",
+        "session-1",
+    ));
+    let invoker = fixture.chat_invoker("claude-code", Arc::new(FakeOperations::default()));
+
+    let text = answer_text(
+        invoker
+            .invoke_once(&chat_invocation(&fixture, "status?", None))
+            .await,
+    );
+
+    assert!(
+        text.chars().all(|c| c == '\n' || !c.is_control()),
+        "{text:?}"
+    );
+    assert!(text.contains("All good.\nSecond line."), "{text:?}");
+}
+
+/// A stop on the usage limit is an error entry, and the thread keeps the
+/// session the harness opened: the next message resumes it.
+#[tokio::test]
+async fn a_usage_limit_stop_is_an_error_entry_and_the_next_message_resumes_the_session() {
+    let fixture = Fixture::new();
+    let stream = fs::read_to_string(fixtures().join("claude-code/usage_limit_stop.ndjson"))
+        .expect("read the usage-limit stream");
+    fixture.claude.answers_on_call(1, &stream).answers_on_call(
+        2,
+        &claude_plain_reply("Back again.", "00000000-0000-4000-8000-000000000301"),
+    );
+    let registry = fixture.chat_registry("claude-code", Arc::new(FakeOperations::default()));
+    let actor = registry.actor(&fixture.execution_id).expect("the actor");
+
+    let first = actor.post_chat(MAIN_THREAD_ID, "one").expect("post");
+    let stopped = reply_to(&fixture, &first).await;
+    actor.state();
+    let second = actor.post_chat(MAIN_THREAD_ID, "two").expect("post");
+    let reply = reply_to(&fixture, &second).await;
+
+    assert_eq!(stopped.kind, ChatEntryKind::Error);
+    assert!(stopped.text.contains("usage limit"), "{}", stopped.text);
+    assert_eq!(fixture.claude.calls(), 2, "the stop is not run again");
+    assert_eq!(
+        resumed_session(&fixture.claude.args(2)),
+        Some("00000000-0000-4000-8000-000000000301")
+    );
+    assert_eq!(reply.text, "Back again.");
+}
+
+/// R25: the automatic purposes keep today's prompt, schema and JSON
+/// parsing, whether or not the invoker has chat mode.
+#[tokio::test]
+async fn automatic_purposes_keep_their_prompt_and_json_contract_in_a_chat_mode_invoker() {
+    let plain = Fixture::new();
+    plain.claude.answers(&claude_answer(CHOOSE_DONE));
+    plain
+        .invoker("claude-code")
+        .invoke_once(&plain.rescue())
+        .await;
+
+    let chat = Fixture::new();
+    chat.claude.answers(&claude_answer(CHOOSE_DONE));
+    let outcome = chat
+        .chat_invoker("claude-code", Arc::new(FakeOperations::default()))
+        .invoke_once(&chat.rescue())
+        .await;
+
+    let response = answered(outcome, ConductorPurpose::ChooseOutput);
+    assert!(matches!(response.decision, Decision::ChooseOutput { .. }));
+    let (plain_args, chat_args) = (plain.claude.args(1), chat.claude.args(1));
+    assert!(chat_args.contains(&"--json-schema".to_string()));
+    assert_eq!(value_of(&chat_args, "--permission-mode"), "plan");
+    assert!(!chat_args.contains(&"--mcp-config".to_string()));
+    assert_eq!(
+        plain_args.last().map(|prompt| prompt.lines().next()),
+        chat_args.last().map(|prompt| prompt.lines().next()),
+    );
+}
+
+/// The workspace check: a turn that moves a repository's `HEAD` while no
+/// pass runs leaves a notice; a turn that changes nothing, or during which a
+/// pass ran, leaves none.
+#[tokio::test]
+async fn a_turn_that_changes_a_workspace_repository_without_a_pass_gets_a_notice() {
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .status()
+            .expect("run git");
+        assert!(status.success(), "git {args:?}");
+    }
+    let fixture = Fixture::new();
+    let repository = fixture.harness.workspace_dir();
+    git(&repository, &["init", "-q"]);
+    git(
+        &repository,
+        &["commit", "-q", "--allow-empty", "-m", "start"],
+    );
+    // The harness of the second turn commits in the repository first.
+    let wrapper = fixture.claude.dir.join("committing_harness.sh");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ -f '{marker}' ]; then git -C '{repo}' -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m conductor; fi\nexec '{fake}' \"$@\"\n",
+            marker = fixture.claude.dir.join("commit").display(),
+            repo = repository.display(),
+            fake = fixture.claude.program().as_str(),
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fixture
+        .claude
+        .answers(&claude_plain_reply("Done.", "session-1"));
+    let registry_with = |wrapper: &Path| {
+        let harnesses = HarnessRegistry::defaults().with_adapter(Arc::new(
+            ClaudeCodeAdapter::with_program(wrapper.to_string_lossy().into_owned()),
+        ));
+        let invoker = HarnessInvoker::new(
+            fixture.harness.store(),
+            fixture.harness.root().join("catalog"),
+            fixture.work_dir(),
+        )
+        .with_harnesses(harnesses)
+        .with_default_harness_source(Arc::new("claude-code".to_string()))
+        .with_chat_mode(fixture.chat_setup(Arc::new(FakeOperations::default())));
+        ConductorRegistry::new(Arc::clone(&fixture.engine), Arc::new(invoker))
+    };
+    let registry = registry_with(&wrapper);
+    let actor = registry.actor(&fixture.execution_id).expect("the actor");
+
+    // A quiet turn.
+    let first = actor.post_chat(MAIN_THREAD_ID, "one").expect("post");
+    reply_to(&fixture, &first).await;
+    actor.state();
+    assert!(
+        thread_of_entries(&fixture)
+            .iter()
+            .all(|(kind, _)| *kind != ChatEntryKind::Notice),
+        "nothing changed"
+    );
+
+    // A turn in which the conductor's process commits.
+    fs::write(fixture.claude.dir.join("commit"), "").unwrap();
+    let second = actor.post_chat(MAIN_THREAD_ID, "two").expect("post");
+    reply_to(&fixture, &second).await;
+    actor.state();
+    let entries = thread_of_entries(&fixture);
+    let notice = entries
+        .iter()
+        .position(|(kind, text)| {
+            *kind == ChatEntryKind::Notice && text.contains("Workspace changed")
+        })
+        .unwrap_or_else(|| panic!("no workspace notice in {entries:?}"));
+    assert_eq!(
+        entries[notice + 1].0,
+        ChatEntryKind::Message,
+        "before the answer"
+    );
+
+    // The same change while a pass ran: no notice, the check is skipped.
+    fixture.claude.sleeps(1);
+    let third = actor.post_chat(MAIN_THREAD_ID, "three").expect("post");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while fixture.claude.calls() < 3 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the harness never ran"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    fixture
+        .engine
+        .record_event(
+            &fixture.execution_id,
+            EventData::StateEntered {
+                state_id: "step_one".to_string(),
+            },
+        )
+        .expect("record an event of a pass");
+    reply_to(&fixture, &third).await;
+    actor.state();
+    let notices = thread_of_entries(&fixture)
+        .iter()
+        .filter(|(kind, _)| *kind == ChatEntryKind::Notice)
+        .count();
+    assert_eq!(notices, 1, "the third turn gave no new notice");
 }

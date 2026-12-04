@@ -55,6 +55,7 @@ pub mod actor;
 pub mod assembly;
 pub mod autopilot;
 pub mod chat;
+pub mod chat_mode;
 pub mod failure;
 pub mod invoke;
 pub mod prompt;
@@ -66,6 +67,7 @@ pub mod store;
 pub mod title;
 pub mod undo;
 pub mod view;
+mod workspace_watch;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};

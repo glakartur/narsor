@@ -6,7 +6,8 @@
 //! ```text
 //! claude --print --verbose --permission-prompts none \
 //!        [--add-dir <read_only_paths…>] [--allowedTools <rule>] \
-//!        --disallowedTools ScheduleWakeup CronCreate Monitor \
+//!        [--strict-mcp-config --mcp-config <json>] \
+//!        --disallowedTools ScheduleWakeup CronCreate Monitor [<rule>…] \
 //!        [--model <model>] [--max-turns <n>] \
 //!        [--append-system-prompt <text>] [--resume <session-id>] \
 //!        [--json-schema <schema>] \
@@ -186,8 +187,18 @@ impl ClaudeCodeAdapter {
             args.extend(request.permission_grants.iter().cloned());
         }
 
+        // Only the servers the caller names: the operator's own configured
+        // ones never load. The config is inline JSON; its env reaches the
+        // server's process and nothing else.
+        if let Some(servers) = &request.mcp_servers {
+            args.push("--strict-mcp-config".to_string());
+            args.push("--mcp-config".to_string());
+            args.push(mcp_config(servers));
+        }
+
         args.push("--disallowedTools".to_string());
         args.extend(DEFERRING_TOOLS.iter().map(|tool| tool.to_string()));
+        args.extend(request.disallowed_tools.iter().cloned());
 
         if let Some(tier) = &request.model {
             let model = model_for_tier(self, tier)?;
@@ -623,6 +634,29 @@ fn permission_mode(request: &AgentRequest) -> Result<Option<&'static str>, Actio
         WorkspaceAccess::ReadWrite => DEFAULT_PERMISSION_MODE,
         WorkspaceAccess::ReadOnly => "plan",
     }))
+}
+
+/// The `--mcp-config` value for `servers`.
+fn mcp_config(servers: &[super::request::McpServer]) -> String {
+    let servers: Map<String, Value> = servers
+        .iter()
+        .map(|server| {
+            let env: Map<String, Value> = server
+                .env
+                .iter()
+                .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+                .collect();
+            (
+                server.name.clone(),
+                serde_json::json!({
+                    "command": server.command,
+                    "args": server.args,
+                    "env": env,
+                }),
+            )
+        })
+        .collect();
+    serde_json::json!({ "mcpServers": servers }).to_string()
 }
 
 /// One `--add-dir` entry: the path as the agent will see it.

@@ -58,6 +58,19 @@
 //! limit, a usage limit, too many turns) is the answer, as a fresh run
 //! would most likely fail the same way.
 //!
+//! # Chat mode
+//!
+//! An invoker built with [`HarnessInvoker::with_chat_mode`] runs
+//! `ReplyToChat` as an interactive session instead (U7, see
+//! [`crate::conductor::chat_mode`]): the first message of a thread opens a
+//! session with an opening prompt, a later message of a live session is the
+//! operator's text and nothing else, and the answer is plain text with no
+//! JSON contract and no proposals. The conductor runs in its own writable
+//! directory with the task's real files readable, and calls the runner's
+//! operations through an MCP server. Every other purpose keeps the run
+//! described above. An invoker without chat mode (a test's) answers chat in
+//! the old way.
+//!
 //! # The time limit
 //!
 //! An invocation is bounded by the configured `agent_timeout`, the limit an
@@ -74,12 +87,18 @@ use std::time::Duration;
 
 use crate::conductor::actor::{ConductorAnswer, ConductorInvoker, Invocation, InvocationOutcome};
 use crate::conductor::autopilot::Autopilot;
+use crate::conductor::chat_mode::{
+    self, ChatModeSetup, OpeningInput, PermissionRules, TurnGrant, DEFAULT_CHAT_TIMEOUT,
+    NEW_SESSION_NOTICE,
+};
 use crate::conductor::prompt::{answer_schema, conductor_prompt_for, ConductorRepository};
 use crate::conductor::response::ConductorResponse;
 use crate::conductor::snapshot::{render, SnapshotInput};
 use crate::conductor::store::{ChatAuthor, ChatEntry, ChatEntryKind, ConductorStore};
 use crate::config::{agent_args_for, AgentArgs};
-use crate::domain::{ChoiceDefinition, WorkflowDefinition, WorkflowExecution, WorkspaceAccess};
+use crate::domain::{
+    ChoiceDefinition, ConductorPurpose, WorkflowDefinition, WorkflowExecution, WorkspaceAccess,
+};
 use crate::engine::actions::agent::{DefaultHarnessSource, BUILT_IN_HARNESS};
 use crate::engine::actions::answer::AnswerShape;
 use crate::engine::actions::harness::request::empty_dir;
@@ -173,6 +192,7 @@ pub struct HarnessInvoker {
     timeout: Duration,
     extra_args: AgentArgs,
     readings: Option<Arc<dyn ReadingSink>>,
+    chat: Option<ChatModeSetup>,
 }
 
 /// The model tier and the effort the conductor runs with. Both come from the
@@ -222,6 +242,7 @@ impl HarnessInvoker {
             extra_args: AgentArgs::new(),
             profile: ConductorProfile::default(),
             readings: None,
+            chat: None,
         }
     }
 
@@ -238,6 +259,12 @@ impl HarnessInvoker {
     /// no step to count on, so its use counts on the task.
     pub fn with_reading_sink(mut self, sink: Arc<dyn ReadingSink>) -> Self {
         self.readings = Some(sink);
+        self
+    }
+
+    /// Returns the invoker that runs `ReplyToChat` as an interactive chat.
+    pub fn with_chat_mode(mut self, chat: ChatModeSetup) -> Self {
+        self.chat = Some(chat);
         self
     }
 
@@ -305,6 +332,11 @@ impl HarnessInvoker {
     /// harness refuses that session it runs once more, fresh, with the
     /// thread's history in its context.
     pub async fn invoke_once(&self, invocation: &Invocation) -> InvocationOutcome {
+        if invocation.request.purpose == ConductorPurpose::ReplyToChat {
+            if let Some(setup) = &self.chat {
+                return self.chat_turn(setup, invocation).await;
+            }
+        }
         let harness = self.default_harness.current_harness();
         let resume = invocation
             .thread_session
@@ -532,6 +564,245 @@ impl HarnessInvoker {
         })?;
         Ok(dir)
     }
+}
+
+/// Chat mode: `ReplyToChat` as an interactive session (U7).
+impl HarnessInvoker {
+    /// One chat turn. The first message of a thread, and any message after
+    /// a session was lost, opens a session with the opening prompt; a
+    /// message in a live session is the operator's text alone. A session the
+    /// harness refuses to resume, or a harness that cannot resume, gets a
+    /// new session and a notice in the chat (R3). A harness that has no chat
+    /// mode gets a notice and no run.
+    async fn chat_turn(&self, setup: &ChatModeSetup, invocation: &Invocation) -> InvocationOutcome {
+        let harness = self.default_harness.current_harness();
+        let notes = &invocation.notes;
+        if !chat_mode::supports_chat(&harness) {
+            notes.notice_as_answer(chat_mode::unsupported_notice(&harness));
+            return InvocationOutcome::Answered(ConductorAnswer::default());
+        }
+        let Some(message) = invocation.chat_message.as_ref() else {
+            return InvocationOutcome::Failed {
+                error: "a chat reply needs the operator's message".to_string(),
+                resume_failed: false,
+            };
+        };
+        // The token of the turn lives as long as this function: a turn that
+        // ends in any way, an abort included, revokes it.
+        let grant = setup
+            .operations
+            .as_ref()
+            .map(|operations| operations.begin_turn(message.thread()));
+        let resume = invocation
+            .thread_session
+            .clone()
+            .filter(|_| chat_mode::resumes_sessions(&harness));
+        let mut session_gone = false;
+        if let Some(session) = resume {
+            match self
+                .chat_run(
+                    setup,
+                    invocation,
+                    message,
+                    &harness,
+                    Some(session),
+                    grant.as_deref(),
+                )
+                .await
+            {
+                Err(RunFailure::SessionRefused { message, gone }) => {
+                    tracing::info!(
+                        execution_id = %invocation.execution_id,
+                        error = %message,
+                        "conductor: the chat thread's session did not continue; starting a new one"
+                    );
+                    session_gone = gone;
+                }
+                ended => return outcome_of(ended, false),
+            }
+        }
+        outcome_of(
+            self.chat_run(setup, invocation, message, &harness, None, grant.as_deref())
+                .await,
+            session_gone,
+        )
+    }
+
+    /// One harness run of a chat turn, continuing `resume` when there is
+    /// one, else opening a session.
+    async fn chat_run(
+        &self,
+        setup: &ChatModeSetup,
+        invocation: &Invocation,
+        message: &ChatEntry,
+        harness: &str,
+        resume: Option<String>,
+        grant: Option<&(dyn TurnGrant + 'static)>,
+    ) -> Result<ConductorAnswer, RunFailure> {
+        let adapter = self
+            .harnesses
+            .get(harness)
+            .map_err(|error| RunFailure::Other(error.message))?;
+        let execution = self
+            .store
+            .load_execution(&invocation.execution_id)
+            .map_err(|error| format!("the execution could not be read: {error}"))?;
+        let paths = self.store.paths();
+        let readable = paths.readable_paths(&setup.storage_root, &execution.id);
+        let repositories = execution.workspace.repository_entries();
+        let repository_paths: Vec<PathBuf> = repositories
+            .iter()
+            .map(|repository| PathBuf::from(&repository.path))
+            .collect();
+        std::fs::create_dir_all(&setup.own_dir).map_err(|error| {
+            format!(
+                "the conductor's directory {} could not be made: {error}",
+                setup.own_dir.display()
+            )
+        })?;
+
+        let prompt = match &resume {
+            // A live session holds the opening prompt: the operator's text
+            // and nothing else goes in.
+            Some(_) => message.text.clone(),
+            None => {
+                let chat = ConductorStore::new(paths, &execution.id);
+                let history = thread_has_history(&chat, message);
+                if history {
+                    invocation.notes.notice(NEW_SESSION_NOTICE);
+                }
+                let socket = setup.operations.as_ref().and_then(|ops| ops.socket());
+                let runner_state =
+                    std::fs::read_to_string(paths.runner_state_file(&execution.id)).ok();
+                let descriptions = self.repository_descriptions(&execution);
+                let listed: Vec<ConductorRepository> = repositories
+                    .iter()
+                    .map(|repository| {
+                        let description = descriptions.get(&repository.name).map(String::as_str);
+                        ConductorRepository::new(repository, description)
+                    })
+                    .collect();
+                chat_mode::opening_prompt(&OpeningInput {
+                    readable: &readable,
+                    own_dir: &setup.own_dir,
+                    chat_file: &chat.dir().join(crate::conductor::store::CHAT_FILE),
+                    earlier_thread: history.then(|| message.thread()),
+                    runner_state: runner_state.as_deref(),
+                    repositories: &listed,
+                    has_tools: grant.is_some() && socket.is_some(),
+                    message: &message.text,
+                })
+            }
+        };
+
+        let mut unreadable = setup.internal_dirs.clone();
+        unreadable.push(paths.internal_root().to_path_buf());
+        unreadable.push(setup.home_dir.clone());
+        let rules = PermissionRules::new(&readable, &repository_paths, unreadable);
+        let servers = match (
+            setup.operations.as_ref().and_then(|ops| ops.socket()),
+            grant,
+        ) {
+            (Some(socket), Some(grant)) => vec![chat_mode::mcp_server(
+                &setup.helper_program,
+                &socket,
+                grant.token(),
+            )],
+            _ => Vec::new(),
+        };
+
+        let request = AgentRequest {
+            model: self.profile.model.clone(),
+            effort: self.profile.effort.clone(),
+            workspace_access: Some(WorkspaceAccess::ReadWrite),
+            read_only_dirs: readable.iter().chain(&repository_paths).cloned().collect(),
+            permission_grants: rules.allow,
+            disallowed_tools: rules.deny,
+            mcp_servers: Some(servers),
+            timeout: Some(setup.timeout.unwrap_or(DEFAULT_CHAT_TIMEOUT)),
+            extra_args: agent_args_for(&self.extra_args, harness).to_vec(),
+            resume_session: resume,
+            ..AgentRequest::new(prompt, setup.own_dir.clone())
+        };
+        let conversation = self
+            .reading_tap(invocation, harness)
+            .map_or_else(ConversationSink::none, |tap| {
+                ConversationSink::none().with_readings(tap)
+            });
+        let ending = adapter
+            .run(&request, RunObservers::conversation(&conversation))
+            .await
+            .map_err(|error| RunFailure::Other(error.message))?;
+
+        let finished = match ending {
+            AgentRunEnding::Finished(finished) => finished,
+            AgentRunEnding::TimedOut => {
+                return Err(RunFailure::Other(format!(
+                    "the conductor's harness '{harness}' was still running after {}s and was \
+                     killed",
+                    request.timeout.map_or(0.0, |limit| limit.as_secs_f64())
+                )));
+            }
+        };
+        if let Some(failure) = &finished.run.failure {
+            // The usage limit has a branch of its own: the session the
+            // harness opened is worth keeping, and the operator is told when
+            // to try again.
+            if let Some(stop) = &finished.run.usage_limit_stop {
+                if let Some(session) = finished
+                    .run
+                    .session_id
+                    .as_deref()
+                    .filter(|_| chat_mode::resumes_sessions(harness))
+                {
+                    invocation.notes.keep_session(session);
+                }
+                let when = stop.resets_at.map_or_else(String::new, |at| {
+                    format!(" until {}", at.format("%Y-%m-%d %H:%M UTC"))
+                });
+                return Err(RunFailure::Other(format!(
+                    "the conductor's harness '{harness}' stopped on its usage limit; it cannot \
+                     answer{when}. Send the message again after the limit resets."
+                )));
+            }
+            let message = format!("the conductor's harness '{harness}' failed: {failure}");
+            let gone = failure.contains(NO_CONVERSATION);
+            return Err(if gone || finished.run.session_id.is_none() {
+                RunFailure::SessionRefused { message, gone }
+            } else {
+                RunFailure::Other(message)
+            });
+        }
+
+        let text = if finished.run.text.trim().is_empty() {
+            finished.run.reply.clone().unwrap_or_default()
+        } else {
+            finished.run.text.clone()
+        };
+        let text = chat_mode::plain_answer(&text);
+        Ok(ConductorAnswer {
+            message: (!text.is_empty()).then_some(text),
+            // No JSON decision and no proposals in a chat (R4).
+            response: serde_json::Value::Null,
+            session_id: finished
+                .run
+                .session_id
+                .filter(|_| chat_mode::resumes_sessions(harness)),
+        })
+    }
+}
+
+/// Whether the thread of `message` already holds an answer of the
+/// conductor's: a session that opens now does not remember it.
+fn thread_has_history(chat: &ConductorStore, message: &ChatEntry) -> bool {
+    chat.read_chat().is_ok_and(|entries| {
+        entries.iter().any(|entry| {
+            entry.thread() == message.thread()
+                && entry.id != message.id
+                && entry.author == ChatAuthor::Conductor
+                && entry.kind == ChatEntryKind::Message
+        })
+    })
 }
 
 /// Why one run of the conductor gave no answer.

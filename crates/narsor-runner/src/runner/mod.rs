@@ -586,6 +586,9 @@ fn assemble_session(
 
     let conductor = conductor(&engine, &storage, Arc::clone(&harness), &definition);
     let mut operations = operations::Operations::new();
+    if let Some(endpoint) = conductor.chat_endpoint() {
+        operations.adopt(endpoint);
+    }
     operations.set_repositories(
         repository_sites(&storage, spec),
         RepoDirs {

@@ -47,6 +47,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use super::Session;
+use crate::conductor::chat_mode::{ChatOperations, TurnGrant};
 use crate::conductor::{ChatAuthor, ChatEntry, ChatEntryKind};
 use crate::domain::profile::Setting;
 use crate::engine::{EditOutcome, EngineError, StepProfileChange, VariableChange};
@@ -102,8 +103,6 @@ pub struct OperationTokens {
 impl OperationTokens {
     /// A token for the chat turn that starts now in `thread`. It is valid
     /// until the returned [`TurnToken`] is revoked or dropped.
-    // Called by the conductor's chat turn (U7).
-    #[allow(dead_code)]
     pub fn issue_turn_token(self: &Arc<Self>, thread: &str) -> TurnToken {
         let bytes: [u8; 32] = rand::random();
         let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -126,15 +125,12 @@ impl OperationTokens {
 
 /// The token of one chat turn. It stops working when this value is dropped,
 /// so a turn that ends in any way, a panic included, cannot leave one valid.
-// Used by the conductor's chat turn (U7).
-#[allow(dead_code)]
 #[derive(Debug)]
 pub struct TurnToken {
     token: String,
     tokens: Arc<OperationTokens>,
 }
 
-#[allow(dead_code)]
 impl TurnToken {
     /// The secret, for the helper's configuration.
     pub fn token(&self) -> &str {
@@ -142,6 +138,7 @@ impl TurnToken {
     }
 
     /// Ends the turn's right to call operations.
+    #[cfg(test)]
     pub fn revoke(self) {
         drop(self);
     }
@@ -150,6 +147,41 @@ impl TurnToken {
 impl Drop for TurnToken {
     fn drop(&mut self) {
         self.tokens.lock().remove(&self.token);
+    }
+}
+
+impl TurnGrant for TurnToken {
+    fn token(&self) -> &str {
+        TurnToken::token(self)
+    }
+}
+
+/// What the conductor's chat turn sees of the endpoint: the tokens it
+/// issues and the socket it tells the helper about. Shared between the
+/// conductor's invoker, which is built first, and the session, which listens
+/// on the socket later and fills the path in.
+#[derive(Debug, Default)]
+pub struct ChatEndpoint {
+    tokens: Arc<OperationTokens>,
+    socket: Mutex<Option<PathBuf>>,
+}
+
+impl ChatEndpoint {
+    fn set_socket(&self, path: Option<PathBuf>) {
+        *self.socket.lock().unwrap_or_else(PoisonError::into_inner) = path;
+    }
+}
+
+impl ChatOperations for ChatEndpoint {
+    fn socket(&self) -> Option<PathBuf> {
+        self.socket
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn begin_turn(&self, thread_id: &str) -> Box<dyn TurnGrant> {
+        Box::new(self.tokens.issue_turn_token(thread_id))
     }
 }
 
@@ -748,6 +780,8 @@ pub(super) struct OperationCall {
 pub(super) struct Operations {
     /// The tokens of the turns that run now.
     pub tokens: Arc<OperationTokens>,
+    /// What the conductor's chat turns see of this endpoint.
+    endpoint: Arc<ChatEndpoint>,
     sender: mpsc::Sender<OperationCall>,
     /// What the listener sends into; the drive loop reads it.
     pub calls: mpsc::Receiver<OperationCall>,
@@ -760,13 +794,22 @@ pub(super) struct Operations {
 impl Operations {
     pub(super) fn new() -> Self {
         let (sender, calls) = mpsc::channel(QUEUE_DEPTH);
+        let endpoint = Arc::new(ChatEndpoint::default());
         Self {
-            tokens: Arc::new(OperationTokens::default()),
+            tokens: Arc::clone(&endpoint.tokens),
+            endpoint,
             sender,
             calls,
             server: None,
             repositories: None,
         }
+    }
+
+    /// Serves the endpoint the conductor was built with: its chat turns
+    /// issue their tokens into it, and this session checks them there.
+    pub(super) fn adopt(&mut self, endpoint: Arc<ChatEndpoint>) {
+        self.tokens = Arc::clone(&endpoint.tokens);
+        self.endpoint = endpoint;
     }
 
     /// Sets the repositories of the task and the directories the operations
@@ -808,7 +851,10 @@ impl Operations {
             }
         }
         match OperationServer::bind(&path, self.sender.clone()) {
-            Ok(server) => self.server = Some(server),
+            Ok(server) => {
+                self.endpoint.set_socket(Some(server.path.clone()));
+                self.server = Some(server);
+            }
             Err(error) => tracing::warn!(
                 %error,
                 path = %path.display(),
@@ -818,7 +864,7 @@ impl Operations {
     }
 
     /// Where the helper connects, while the runner listens (U5, U7).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(super) fn socket(&self) -> Option<&Path> {
         self.server.as_ref().map(|server| server.path.as_path())
     }

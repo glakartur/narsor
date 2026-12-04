@@ -93,6 +93,45 @@ pub struct AgentRequest {
     /// The operator's extra arguments for this harness; on a conflict they
     /// replace the flags the harness chose.
     pub extra_args: Vec<String>,
+
+    /// Tool rules the run is refused (Claude Code `--disallowedTools`), on
+    /// top of the tools that schedule a later turn. A harness that has no
+    /// such rules ignores them.
+    pub disallowed_tools: Vec<String>,
+
+    /// The MCP servers the run may use, and no others: `Some` also shuts
+    /// out the servers of the operator's own configuration, `Some` of an
+    /// empty list leaves the run none. `None` leaves the harness its
+    /// configured servers.
+    pub mcp_servers: Option<Vec<McpServer>>,
+}
+
+/// One MCP server a run starts, over stdio.
+#[derive(Clone, PartialEq, Eq)]
+pub struct McpServer {
+    /// The name the harness knows it by; it prefixes the tools' names.
+    pub name: String,
+    /// The program that serves it.
+    pub command: String,
+    /// Its arguments.
+    pub args: Vec<String>,
+    /// Environment of that program only, never of the harness. It may hold
+    /// a secret, so it is not shown by `Debug`.
+    pub env: Vec<(String, String)>,
+}
+
+impl fmt::Debug for McpServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpServer")
+            .field("name", &self.name)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field(
+                "env",
+                &self.env.iter().map(|(key, _)| key).collect::<Vec<_>>(),
+            )
+            .finish()
+    }
 }
 
 impl AgentRequest {
@@ -117,6 +156,8 @@ impl AgentRequest {
             final_answer_grace: FINAL_ANSWER_GRACE,
             action_execution_id: None,
             extra_args: Vec::new(),
+            disallowed_tools: Vec::new(),
+            mcp_servers: None,
         }
     }
 

@@ -102,6 +102,9 @@ impl CodexAdapter {
             "--config".to_string(),
             format!("approval_policy={APPROVAL_POLICY}"),
         ]);
+        for server in request.mcp_servers.iter().flatten() {
+            common.extend(mcp_server_options(server)?);
+        }
 
         // These are intentionally separate grammars.  In particular `resume`
         // is a subcommand, not a fresh-run option, and `--json` belongs to the
@@ -172,6 +175,51 @@ impl HarnessAdapter for CodexAdapter {
     fn stream_parser(&self, _shape: AnswerShape) -> Box<dyn HarnessStreamParser> {
         Box::new(CodexStreamParser::default())
     }
+}
+
+/// A TOML basic string. JSON's escapes are valid TOML ones.
+fn toml_string(text: &str) -> String {
+    serde_json::Value::String(text.to_string()).to_string()
+}
+
+/// The `-c` options that configure one MCP server of the run
+/// (`mcp_servers.<name>.command`, `.args`, `.env`).
+fn mcp_server_options(server: &super::request::McpServer) -> Result<Vec<String>, ActionError> {
+    let bare = !server.name.is_empty()
+        && server
+            .name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !bare {
+        return Err(ActionError {
+            message: format!("the MCP server name '{}' is not a plain name", server.name),
+            error_type: Some("invalid_parameter".to_string()),
+            details: Some(serde_json::json!({ "harness": CODEX, "parameter": "mcp_servers" })),
+        });
+    }
+    let prefix = format!("mcp_servers.{}", server.name);
+    let args = server
+        .args
+        .iter()
+        .map(|arg| toml_string(arg))
+        .collect::<Vec<_>>()
+        .join(",");
+    let env = server
+        .env
+        .iter()
+        .map(|(key, value)| format!("{}={}", toml_string(key), toml_string(value)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut options = vec![
+        "-c".to_string(),
+        format!("{prefix}.command={}", toml_string(&server.command)),
+        "-c".to_string(),
+        format!("{prefix}.args=[{args}]"),
+    ];
+    if !server.env.is_empty() {
+        options.extend(["-c".to_string(), format!("{prefix}.env={{{env}}}")]);
+    }
+    Ok(options)
 }
 
 fn validate_parameters(request: &AgentRequest) -> Result<(), ActionError> {
