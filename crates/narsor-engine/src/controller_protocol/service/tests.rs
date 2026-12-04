@@ -412,6 +412,60 @@ fn an_archived_task_serves_its_frozen_run_else_its_last_report_trimmed() {
     assert_eq!(served_timeline(&archived_with(None, None)), None);
 }
 
+/// The list shows an archived task's cost and end from the timeline its
+/// header shows, without reading a file; the archive time is not the end.
+#[test]
+fn an_archived_task_lists_the_usage_and_the_last_end_of_the_run_it_shows() {
+    use super::tasks::archived_run_totals;
+    let step = |label: &str, ended_at: &str, cost: f64| {
+        serde_json::json!({
+            "label": label, "state_id": label, "visit": 1,
+            "action_execution_id": null, "action_type": "agent",
+            "status": "succeeded", "started_at": null, "ended_at": ended_at,
+            "error": null, "resumed_harness_session": null,
+            "harness_session_interrupted": false, "retry_pending": false,
+            "conversation": { "state": "recorded" }, "attempts": [],
+            "usage": { "cost_usd": cost }
+        })
+    };
+    let timeline: crate::engine::Timeline = serde_json::from_value(serde_json::json!({
+        "positions": [
+            step("late", "2026-11-12T12:00:00Z", 0.25),
+            step("early", "2026-11-10T09:00:00Z", 0.5),
+        ],
+        "links": {},
+        "default_position": null
+    }))
+    .unwrap();
+    let frozen = crate::orchestration::ArchivedRun {
+        timeline: Some(timeline.clone()),
+        workspaces: Vec::new(),
+    };
+
+    let totals = archived_run_totals(&archived_with(None, Some(frozen))).expect("archived");
+
+    assert_eq!(totals.usage, narsor_protocol::api::sum(&timeline));
+    assert_eq!(totals.usage.and_then(|usage| usage.cost_usd), Some(0.75));
+    assert_eq!(
+        totals.ended_at.map(|at| at.to_rfc3339()),
+        Some("2026-11-12T12:00:00+00:00".to_string())
+    );
+}
+
+/// A task with no timeline at all has the field, empty; one that is not
+/// archived has none.
+#[test]
+fn an_archived_task_without_a_timeline_lists_no_totals_and_an_active_one_no_field() {
+    use super::tasks::archived_run_totals;
+
+    let empty = archived_run_totals(&archived_with(None, None)).expect("archived");
+    assert_eq!((empty.usage, empty.ended_at), (None, None));
+    assert_eq!(
+        archived_run_totals(&record_of(None, RunnerState::Running)),
+        None
+    );
+}
+
 /// A chat command is refused before it reaches the runner when its text is
 /// empty or too long, when it names a thread by an id the runner would not
 /// take (blank, longer than 64 characters, or of anything but ASCII

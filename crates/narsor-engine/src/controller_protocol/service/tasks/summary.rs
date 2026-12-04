@@ -126,6 +126,7 @@ impl ProtocolService {
                 }),
             gate_automation: gate_automation(record),
             environment_drift: None,
+            archived_run: super::history::archived_run_totals(record),
             as_of: now,
         };
         // Last: the offer reads the rest of the summary.
