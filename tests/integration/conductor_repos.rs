@@ -352,26 +352,51 @@ async fn a_clone_with_alternates_or_linked_internals_is_refused_and_nothing_is_p
     let clone = fixture.clone_app().await;
     fixture.commit_in(&clone, "docs.md");
     let before = fixture.remote_refs();
-    let alternates = clone.join(".git/objects/info/alternates");
-    std::fs::create_dir_all(alternates.parent().unwrap()).unwrap();
-    std::fs::write(&alternates, format!("{}\n", fixture.workspace.display())).unwrap();
+    let git_dir = clone.join(".git");
 
-    let outcome = fixture
-        .ops()
-        .push_new_branch(&fixture.site(), &fixture.dirs, &clone, "docs/follow-up")
-        .await;
-
-    assert!(matches!(&outcome, PushOutcome::Refused(text) if text.contains("refused")));
-    std::fs::remove_file(&alternates).unwrap();
-    let refs = clone.join(".git/refs");
-    let moved = clone.join(".git/refs-real");
-    std::fs::rename(&refs, &moved).unwrap();
-    std::os::unix::fs::symlink(&moved, &refs).unwrap();
-    let outcome = fixture
-        .ops()
-        .push_new_branch(&fixture.site(), &fixture.dirs, &clone, "docs/follow-up")
-        .await;
-    assert!(matches!(&outcome, PushOutcome::Refused(text) if text.contains("refused")));
+    // Each case damages the clone, expects a refusal, and repairs it.
+    type Damage = fn(&Path, &Path) -> PathBuf;
+    let cases: [(&str, Damage); 4] = [
+        ("alternates file", |git_dir, workspace| {
+            let file = git_dir.join("objects/info/alternates");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, format!("{}\n", workspace.display())).unwrap();
+            file
+        }),
+        ("nested symlink under objects", |git_dir, workspace| {
+            let link = git_dir.join("objects/pack/elsewhere");
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(workspace, &link).unwrap();
+            link
+        }),
+        ("commondir file", |git_dir, _| {
+            let file = git_dir.join("commondir");
+            std::fs::write(&file, "../other\n").unwrap();
+            file
+        }),
+        ("linked refs directory", |git_dir, _| {
+            // Moves refs away and links to them; the repair is below.
+            let moved = git_dir.join("refs-real");
+            std::fs::rename(git_dir.join("refs"), &moved).unwrap();
+            std::os::unix::fs::symlink(&moved, git_dir.join("refs")).unwrap();
+            git_dir.join("refs")
+        }),
+    ];
+    for (name, damage) in cases {
+        let damaged = damage(&git_dir, &fixture.workspace);
+        let outcome = fixture
+            .ops()
+            .push_new_branch(&fixture.site(), &fixture.dirs, &clone, "docs/follow-up")
+            .await;
+        assert!(
+            matches!(&outcome, PushOutcome::Refused(text) if text.contains("refused")),
+            "{name}: {outcome:?}"
+        );
+        std::fs::remove_file(&damaged).unwrap();
+        if name == "linked refs directory" {
+            std::fs::rename(git_dir.join("refs-real"), git_dir.join("refs")).unwrap();
+        }
+    }
     assert_eq!(fixture.remote_refs(), before);
 }
 

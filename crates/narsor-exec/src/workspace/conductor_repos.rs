@@ -1057,6 +1057,8 @@ impl RepositoryOps {
         command
             .env("GIT_ALLOW_PROTOCOL", protocols)
             .env("GIT_TERMINAL_PROMPT", "0")
+            // Replace refs of a clone must not change the objects git reads.
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
             // The failure text is sorted by its English words.
             .env("LC_ALL", "C")
             .env("LANGUAGE", "C")
@@ -1247,7 +1249,14 @@ fn check_clone_internals(clone: &Path) -> Result<(), String> {
             ));
         }
     }
-    for name in ["objects", "HEAD", "refs", "packed-refs"] {
+    for name in ["commondir", "gitdir"] {
+        if std::fs::symlink_metadata(git_dir.join(name)).is_ok() {
+            return Err(format!(
+                "refused: the clone has a .git/{name} file (linked worktree); push is not possible"
+            ));
+        }
+    }
+    for name in ["HEAD", "packed-refs"] {
         if let Ok(meta) = std::fs::symlink_metadata(git_dir.join(name)) {
             if meta.file_type().is_symlink() {
                 return Err(format!(
@@ -1255,6 +1264,33 @@ fn check_clone_internals(clone: &Path) -> Result<(), String> {
                 ));
             }
         }
+    }
+    for name in ["objects", "refs"] {
+        refuse_symlinks_below(&git_dir.join(name), name)?;
+    }
+    Ok(())
+}
+
+/// Refuses the path, or any entry below it, when it is a symbolic link.
+fn refuse_symlinks_below(path: &Path, shown_name: &str) -> Result<(), String> {
+    let refused = || {
+        format!(
+            "refused: .git/{shown_name} of the clone holds a symbolic link; push is not possible"
+        )
+    };
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Ok(());
+    };
+    if meta.file_type().is_symlink() {
+        return Err(refused());
+    }
+    if !meta.is_dir() {
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(path)
+        .map_err(|_| format!("refused: .git/{shown_name} of the clone cannot be read"))?;
+    for entry in entries.flatten() {
+        refuse_symlinks_below(&entry.path(), shown_name)?;
     }
     Ok(())
 }
