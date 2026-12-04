@@ -13,6 +13,7 @@ pub const VERSION: &str = match option_env!("NARSOR_BUILD_VERSION") {
 
 pub mod api;
 pub mod chat;
+pub mod conductor_ops;
 pub mod controller;
 pub mod display;
 pub mod event;

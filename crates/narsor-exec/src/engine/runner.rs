@@ -152,6 +152,7 @@ pub use human_input::operations::{
 };
 pub use lifecycle::finish::terminal_status;
 pub use lifecycle::run_handle::RunHandle;
+pub use lifecycle::task_edits::{EditOutcome, StepProfileChange, VariableChange};
 pub use metadata::agent_session::{resumable_agent_session, ResumableSession};
 pub use metadata::keys::{
     METADATA_ENGINE_KEY, METADATA_LAST_AGENT_STEP_KEY, METADATA_OUTPUT_REJECTION_KEY,

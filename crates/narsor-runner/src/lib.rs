@@ -5,4 +5,5 @@ pub use narsor_exec::{
     api, conductor, domain, engine, materials, persistence, tasks, workflow, workspace,
 };
 
+pub mod conductor_tools;
 pub mod runner;

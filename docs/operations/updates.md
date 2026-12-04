@@ -915,6 +915,111 @@ with the server:
 Reload each open web UI tab. A tab that still has the old page sends
 `source`, and the server refuses each observer that it creates.
 
+## Update that adds the entries of the interactive conductor chat
+
+The conductor chat gets two new entry kinds: `operation` (a change the
+conductor made or tried to make) and `notice` (a remark of the runner, for
+example "a new session started"). No chat proposal is created any more, but
+old chats keep their `proposal` entries.
+
+### What changes
+
+| Part | Effect |
+|---|---|
+| Chat page of the owner API (`ChatEntryDto.kind`, a view that the client reads) | New values `operation` and `notice`. A new client reads an old server. An old client cannot read a chat page that holds them: the whole page fails. The new client maps a kind it does not know to `unknown` and shows it as a plain line. |
+| `chat.jsonl` (a stored record) | Old chats load without a migration. An old binary cannot read a chat with a new kind in a line that is not the last: the read of that chat fails. |
+| Proposals | An old chat proposal that is still open can be confirmed or rejected as before. Failure-diagnosis proposals do not change. |
+
+### Update order
+
+Update the server, the runners and all clients (`narsor`, `narsor-cli`,
+`narsor-web`) in the same maintenance window. An old client shows no chat
+for a task whose chat holds a new entry.
+
+After you start the new version, do not go back to an old runner for a task
+whose chat already holds `operation` or `notice` entries.
+
+### The storage move at start-up
+
+The chat mode splits the storage of a task in a readable part and an
+internal part. A runner of the new version moves the files of an old layout
+when it starts, before it restores the conductor and before any pass:
+
+| From (`state/executions/{id}/`) | To (`narsor/`) |
+|---|---|
+| `conductor/state.json`, `conductor/title.json` | `conductor/{id}/` |
+| `conductor/annotations/` | `conductor/{id}/annotations/` |
+| `checkpoint.*` | `checkpoints/{id}/` |
+
+The chat history (`conductor/chat.jsonl`, `conductor/threads.json`) stays
+where it is. The runner writes a new file, `runner-state.json`, in the
+execution directory. It creates `conductor-work/` on the task storage. The
+runner needs no step from you.
+
+- The move is idempotent. A stop in the middle is finished at the next start.
+  If an entry is in both places, the new one is the newer one, and the old
+  one is dropped.
+- The move does not follow symlinks. It removes a symlink or an entry of the
+  wrong kind in an old path, with a warning in the runner's log. It also
+  removes a hard-linked file from a moved tree. Nothing is moved from such an
+  entry.
+- A read-only runner (a stopped task that you open) does not move anything. It
+  reads the old paths when the new ones do not exist yet.
+- Do not write into the execution directory of a task while its runner
+  starts. The move relies on that (see
+  [the residual risks](../dev/conductor-chat-security.md)).
+- Archives need no move, because archiving deletes the task storage.
+- A variable edit that the conductor queued while a pass ran is a file in
+  `narsor/conductor/{id}/pending-edits.json`. It survives a restart. The next
+  pass applies it before its first state.
+
+### Push and merge request credentials
+
+The conductor never gets a credential. The runner does the repository work of
+the chat:
+
+- A **push** uses the git access of the runner, the same one that cloned the
+  workspace. On a local host this is the git configuration of the user. In a
+  pinned remote task it is the pinned token. If that token cannot write, the
+  result is "not pushed", and the commit stays in the conductor's clone.
+- A **merge or pull request** needs a secret with env delivery named
+  `GH_TOKEN` (GitHub) or `GITLAB_TOKEN` (GitLab) in the task's profile (see
+  [Remote backends](remote-backends.md)). `GH_HOST` and `GITLAB_HOST`, if
+  you declare them the same way, name an enterprise or self-managed host.
+  Without them, only `github.com` and `gitlab.com` are forges. Without the
+  token, the result is "not opened". The branch stays pushed.
+- The token also serves the git calls of these operations on that host. It
+  is passed through a one-shot credential helper and is never an argument of
+  a git command and never written to `.git/config`.
+- On Kubernetes the chat mode adds no right to the Pod. Push works only when
+  the pinned token can write or a token secret is mapped.
+
+### The helper binary
+
+The MCP helper of the chat is the `narsor-runner` binary itself, run with the
+subcommand `conductor-tools`. Update the runner binary or the runtime image
+as before. No other file has to be installed. A task whose runner is older
+has no chat mode: the chat answers as before.
+
+### Settings
+
+Two optional environment variables of the runner set time limits:
+`NARSOR_CONDUCTOR_CHAT_TIMEOUT_SECS` (one chat turn, 60 to 14400 seconds,
+default 3600) and `NARSOR_CONDUCTOR_REPO_TIMEOUT_SECS` (one git call of a
+repository operation, 10 to 1200 seconds, default 1200). See
+[the conductor](../user/conductor.md#settings).
+
+### Rollback
+
+There is no rollback of the storage move. A runner of an older version looks
+for the conductor's `state.json`, `title.json`, annotations and checkpoints
+in the execution directory. It does not find them. The runner does not move
+them back, and the old layout is not restored. For such a task the older
+runner starts a conductor without its state and does not find the checkpoints.
+Do not go back to an old runner for a task that the new runner has started.
+To go back, stop the task, restore the backup of the task storage that you
+made before the update, and install the older binaries.
+
 ## Update to observer queues (D77)
 
 This update removes the `wait` step and the watch lists of observers. A

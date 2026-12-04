@@ -797,7 +797,7 @@ fn validate_set_workspace(
 }
 
 /// Why `variable` does not accept the literal `value`, if it does not.
-fn rejected_value(variable: &VariableDefinition, value: &serde_json::Value) -> Option<String> {
+pub fn rejected_value(variable: &VariableDefinition, value: &serde_json::Value) -> Option<String> {
     use serde_json::Value;
     if matches!(value, Value::String(text) if text.contains("{{")) {
         return None;

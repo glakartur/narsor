@@ -7,7 +7,8 @@ use crate::atomic::{
 };
 use crate::conversation::ConversationStore;
 use crate::event_log::EventLog;
-use crate::paths::{StatePaths, DEFAULT_ROOT};
+use crate::paths::{StatePaths, CHECKPOINT_PREFIX, DEFAULT_ROOT};
+use crate::pending_edits::{PendingEdits, MAX_PENDING_EDITS_BYTES, PENDING_EDITS_VERSION};
 use crate::step_profile::{
     StepProfileEntry, StepProfileResult, MAX_STEP_PROFILE_BYTES, STEP_PROFILE_VERSION,
 };
@@ -15,7 +16,7 @@ use narsor_model::domain::{Context, ExecutionId, TaskId, TaskLaunchSpec, Workflo
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// File holding the input request an execution is currently waiting on.
 ///
@@ -29,6 +30,151 @@ pub const PENDING_INPUT_FILE: &str = "pending_input.json";
 /// Nothing writes it any more; an execution from an older build may still
 /// have one, so a cancel or a manual transition removes it.
 pub const PENDING_EVENT_FILE: &str = "pending_event.json";
+
+/// The conductor's state file name (see `narsor_exec::conductor`).
+const CONDUCTOR_STATE_NAME: &str = "state.json";
+
+/// The conductor's generated-title file name.
+const CONDUCTOR_TITLE_NAME: &str = "title.json";
+
+/// Directory of the internal area where legacy trees wait while they are
+/// stripped; `{internal}/migrating/{execution_id}/{slot}`.
+const MIGRATION_STAGING_DIR: &str = "migrating";
+
+/// The staging slot of the legacy annotations directory. Checkpoint slots
+/// carry the `checkpoint.` prefix, so the two never collide.
+const STAGED_ANNOTATIONS: &str = "annotations";
+
+/// What an old-layout entry must be to be moved.
+#[derive(Clone, Copy, PartialEq)]
+enum EntryKind {
+    File,
+    Dir,
+    /// A file or a directory (checkpoints are bundles or git directories).
+    Any,
+}
+
+/// Moves `from` to `to` when `from` exists and `to` does not; drops `from`
+/// when both exist. Returns 1 for a move or a drop, else 0.
+///
+/// Never follows links. An entry that is a symlink, or is not of the
+/// expected `kind`, is not trusted: it is removed (the link itself, not its
+/// target) with a warning, and nothing moves.
+///
+/// A directory is first renamed to `staged`, a private place in the internal
+/// area on the same filesystem, and only then stripped of unsafe entries and
+/// renamed to `to`. Nobody who writes to the readable part can change the
+/// tree between the strip and the final rename. A crash leaves the tree in
+/// `staged`; [`finish_staged`] completes it on the next run.
+fn move_entry(from: &Path, to: &Path, staged: &Path, kind: EntryKind) -> Result<usize> {
+    let Ok(meta) = fs::symlink_metadata(from) else {
+        return Ok(0);
+    };
+    let file_type = meta.file_type();
+    let expected = match kind {
+        EntryKind::File => file_type.is_file(),
+        EntryKind::Dir => file_type.is_dir(),
+        EntryKind::Any => file_type.is_file() || file_type.is_dir(),
+    };
+    if !expected {
+        tracing::warn!(path = %from.display(), "migration: skipped an unexpected legacy entry (symlink or wrong kind) and removed it");
+        remove_path(from, &meta)?;
+        return Ok(0);
+    }
+    if fs::symlink_metadata(to).is_ok() {
+        remove_path(from, &meta)?;
+        return Ok(1);
+    }
+    if file_type.is_dir() {
+        if let Some(parent) = staged.parent() {
+            ensure_dir(parent)?;
+        }
+        remove_staged(staged)?;
+        fs::rename(from, staged).map_err(|source| PersistenceError::io(from, source))?;
+        return finish_staged(staged, to);
+    }
+    if let Some(parent) = to.parent() {
+        ensure_dir(parent)?;
+    }
+    fs::rename(from, to).map_err(|source| PersistenceError::io(from, source))?;
+    Ok(1)
+}
+
+/// Completes a move whose tree sits in `staged`: strips it, then renames it
+/// to `to`, or drops it when `to` exists. Returns 1 when `staged` existed.
+fn finish_staged(staged: &Path, to: &Path) -> Result<usize> {
+    let Ok(meta) = fs::symlink_metadata(staged) else {
+        return Ok(0);
+    };
+    if !meta.file_type().is_dir() {
+        remove_path(staged, &meta)?;
+        return Ok(0);
+    }
+    if fs::symlink_metadata(to).is_ok() {
+        remove_path(staged, &meta)?;
+        return Ok(1);
+    }
+    strip_unsafe_entries(staged)?;
+    if let Some(parent) = to.parent() {
+        ensure_dir(parent)?;
+    }
+    fs::rename(staged, to).map_err(|source| PersistenceError::io(staged, source))?;
+    Ok(1)
+}
+
+/// Removes whatever sits at `staged`, without following links.
+fn remove_staged(staged: &Path) -> Result<()> {
+    match fs::symlink_metadata(staged) {
+        Ok(meta) => remove_path(staged, &meta),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Walks the directory `dir` without following links and removes every entry
+/// that is neither a regular file nor a directory (symlinks, sockets, ...),
+/// and every regular file with more than one hard link (it may share its
+/// data with a file outside the tree). Only the entry itself is removed,
+/// never a link target.
+fn strip_unsafe_entries(dir: &Path) -> Result<()> {
+    let entries = fs::read_dir(dir).map_err(|source| PersistenceError::io(dir, source))?;
+    for entry in entries {
+        let entry = entry.map_err(|source| PersistenceError::io(dir, source))?;
+        let path = entry.path();
+        let meta =
+            fs::symlink_metadata(&path).map_err(|source| PersistenceError::io(&path, source))?;
+        let file_type = meta.file_type();
+        if file_type.is_dir() {
+            strip_unsafe_entries(&path)?;
+        } else if !file_type.is_file() {
+            tracing::warn!(path = %path.display(), "migration: removed a nested legacy entry that is not a regular file or directory");
+            remove_path(&path, &meta)?;
+        } else if has_other_links(&meta) {
+            tracing::warn!(path = %path.display(), "migration: removed a nested legacy file with more than one hard link");
+            remove_path(&path, &meta)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn has_other_links(meta: &fs::Metadata) -> bool {
+    std::os::unix::fs::MetadataExt::nlink(meta) > 1
+}
+
+#[cfg(not(unix))]
+fn has_other_links(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+/// Removes `path` without following it when it is a symlink.
+fn remove_path(path: &Path, meta: &fs::Metadata) -> Result<()> {
+    let result = if meta.file_type().is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    };
+    result.map_err(|source| PersistenceError::io(path, source))
+}
 
 /// Filesystem store for workflow executions.
 ///
@@ -54,6 +200,14 @@ impl ExecutionStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             paths: StatePaths::new(root),
+        }
+    }
+
+    /// Creates a store rooted at `root` whose internal files (conductor
+    /// bookkeeping, checkpoints) live under `internal_root`.
+    pub fn with_internal_root(root: impl Into<PathBuf>, internal_root: impl Into<PathBuf>) -> Self {
+        Self {
+            paths: StatePaths::with_internal_root(root, internal_root),
         }
     }
 
@@ -330,6 +484,36 @@ impl ExecutionStore {
         Ok(result)
     }
 
+    /// Reads the variable edits queued while a pass ran; empty when none.
+    ///
+    /// A damaged file, a file larger than [`MAX_PENDING_EDITS_BYTES`] and a
+    /// file of another version are errors: the caller must not drop edits it
+    /// cannot read.
+    pub fn read_pending_edits(&self, execution_id: &str) -> Result<Option<PendingEdits>> {
+        let path = self.paths.pending_edits_file(execution_id);
+        let Some(edits) = read_json_capped::<PendingEdits>(&path, MAX_PENDING_EDITS_BYTES)? else {
+            return Ok(None);
+        };
+        if edits.version != PENDING_EDITS_VERSION {
+            return Err(PersistenceError::UnsupportedVersion {
+                path,
+                found: edits.version,
+                supported: PENDING_EDITS_VERSION,
+            });
+        }
+        Ok(Some(edits))
+    }
+
+    /// Atomically replaces the file of queued variable edits.
+    pub fn write_pending_edits(&self, execution_id: &str, edits: &PendingEdits) -> Result<()> {
+        write_json_atomic(&self.paths.pending_edits_file(execution_id), edits)
+    }
+
+    /// Removes the file of queued variable edits; no error when it is gone.
+    pub fn remove_pending_edits(&self, execution_id: &str) -> Result<()> {
+        remove_file_if_exists(&self.paths.pending_edits_file(execution_id)).map(|_| ())
+    }
+
     /// Creates and returns the directory for one artifact of an execution.
     pub fn artifact_dir(&self, execution_id: &ExecutionId, artifact_id: &str) -> Result<PathBuf> {
         let dir = self.paths.artifact_dir(execution_id, artifact_id);
@@ -376,10 +560,94 @@ impl ExecutionStore {
                 &self.paths.conductor_dir(&execution_id),
             )?);
             removed.extend(cleanup_orphaned_temp_files(
+                &self.paths.conductor_internal_dir(&execution_id),
+            )?);
+            removed.extend(cleanup_orphaned_temp_files(
                 &self.paths.conductor_annotations_dir(&execution_id),
             )?);
         }
         Ok(removed)
+    }
+
+    /// Moves the internal files of a storage with the old layout out of the
+    /// execution directories: the conductor's `state.json`, `title.json`
+    /// and `annotations/`, and every `checkpoint.*` entry. Returns how many
+    /// entries moved.
+    ///
+    /// Idempotent and safe to repeat after a stop halfway: each entry moves
+    /// on its own, and only while the old path exists. Where the new path
+    /// exists too, it is the newer one: the old entry is dropped, so that
+    /// nothing internal stays in the readable part. Call this at start-up,
+    /// before anything reads or writes the conductor's files or checkpoints.
+    pub fn migrate_internal_layout(&self) -> Result<usize> {
+        let mut moved = 0;
+        for execution_id in self.list_execution_ids()? {
+            let execution_dir = self.paths.execution_dir(&execution_id);
+            let real_dir = fs::symlink_metadata(&execution_dir)
+                .map(|meta| meta.file_type().is_dir())
+                .unwrap_or(false);
+            if !real_dir {
+                tracing::warn!(path = %execution_dir.display(), "migration: skipped an execution directory that is not a real directory");
+                continue;
+            }
+            let staging = self
+                .paths
+                .internal_root()
+                .join(MIGRATION_STAGING_DIR)
+                .join(&execution_id);
+            let checkpoints = self.paths.checkpoints_dir(&execution_id);
+            // A crash left trees here: finish those moves first.
+            if let Ok(leftovers) = fs::read_dir(&staging) {
+                for leftover in leftovers.flatten() {
+                    let name = leftover.file_name();
+                    let target = if name == STAGED_ANNOTATIONS {
+                        self.paths.conductor_annotations_dir(&execution_id)
+                    } else {
+                        checkpoints.join(&name)
+                    };
+                    moved += finish_staged(&leftover.path(), &target)?;
+                }
+            }
+            let old_conductor = self.paths.conductor_dir(&execution_id);
+            let new_conductor = self.paths.conductor_internal_dir(&execution_id);
+            let conductor_is_link = fs::symlink_metadata(&old_conductor)
+                .map(|meta| meta.file_type().is_symlink())
+                .unwrap_or(false);
+            if conductor_is_link {
+                tracing::warn!(path = %old_conductor.display(), "migration: skipped a conductor directory that is a symlink");
+            } else {
+                for name in [CONDUCTOR_STATE_NAME, CONDUCTOR_TITLE_NAME] {
+                    moved += move_entry(
+                        &old_conductor.join(name),
+                        &new_conductor.join(name),
+                        &staging.join(name),
+                        EntryKind::File,
+                    )?;
+                }
+                moved += move_entry(
+                    &self.paths.legacy_conductor_annotations_dir(&execution_id),
+                    &self.paths.conductor_annotations_dir(&execution_id),
+                    &staging.join(STAGED_ANNOTATIONS),
+                    EntryKind::Dir,
+                )?;
+            }
+
+            for entry in fs::read_dir(&execution_dir)
+                .map_err(|source| PersistenceError::io(&execution_dir, source))?
+            {
+                let entry = entry.map_err(|source| PersistenceError::io(&execution_dir, source))?;
+                let name = entry.file_name();
+                if name.to_string_lossy().starts_with(CHECKPOINT_PREFIX) {
+                    moved += move_entry(
+                        &entry.path(),
+                        &checkpoints.join(&name),
+                        &staging.join(&name),
+                        EntryKind::Any,
+                    )?;
+                }
+            }
+        }
+        Ok(moved)
     }
 
     /// The directory holding one execution.
@@ -572,5 +840,109 @@ mod tests {
 
         store.replace_task_launch_spec(&task, &new).unwrap();
         assert_eq!(store.load_task_launch_spec(&task).unwrap(), Some(new));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migration_neither_moves_nor_follows_symlinked_legacy_entries() {
+        let root = TempRoot::new();
+        let store = store(&root);
+        let secret = root.path.join("secret");
+        fs::create_dir_all(&secret).unwrap();
+        fs::write(secret.join("keep.json"), "{}").unwrap();
+        let dir = store.execution_dir(EXECUTION);
+        let checkpoint = dir.join(format!("{CHECKPOINT_PREFIX}repo.git"));
+        std::os::unix::fs::symlink(&secret, &checkpoint).unwrap();
+        let annotations = store.paths().legacy_conductor_annotations_dir(EXECUTION);
+        ensure_dir(annotations.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&secret, &annotations).unwrap();
+
+        let moved = store.migrate_internal_layout().unwrap();
+
+        assert_eq!(moved, 0);
+        assert!(fs::symlink_metadata(&checkpoint).is_err());
+        assert!(fs::symlink_metadata(&annotations).is_err());
+        assert!(!store.paths().checkpoints_dir(EXECUTION).exists());
+        assert!(!store.paths().conductor_annotations_dir(EXECUTION).exists());
+        assert!(secret.join("keep.json").exists(), "target must stay intact");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migration_removes_nested_symlinks_and_skips_a_symlinked_conductor() {
+        let root = TempRoot::new();
+        let store = store(&root);
+        let secret = root.path.join("secret");
+        fs::create_dir_all(&secret).unwrap();
+        fs::write(secret.join("keep.json"), "{}").unwrap();
+
+        // Nested link inside a legacy annotations directory.
+        let annotations = store.paths().legacy_conductor_annotations_dir(EXECUTION);
+        let nested = annotations.join("sub");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(annotations.join("gate.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(&secret, nested.join("link")).unwrap();
+        std::os::unix::fs::symlink(secret.join("keep.json"), annotations.join("f.json")).unwrap();
+
+        assert_eq!(store.migrate_internal_layout().unwrap(), 1);
+
+        let moved = store.paths().conductor_annotations_dir(EXECUTION);
+        assert!(moved.join("gate.json").exists());
+        assert!(fs::symlink_metadata(moved.join("sub/link")).is_err());
+        assert!(fs::symlink_metadata(moved.join("f.json")).is_err());
+        assert!(secret.join("keep.json").exists(), "target must stay intact");
+
+        // A symlinked conductor directory: nothing moves, not even annotations.
+        let other = TempRoot::new();
+        let store = self::store(&other);
+        let real = other.path.join("real-conductor");
+        fs::create_dir_all(real.join("annotations")).unwrap();
+        fs::write(real.join("state.json"), "{}").unwrap();
+        fs::write(real.join("annotations/gate.json"), "{}").unwrap();
+        let conductor = store.paths().conductor_dir(EXECUTION);
+        let _ = fs::remove_dir_all(&conductor);
+        std::os::unix::fs::symlink(&real, &conductor).unwrap();
+
+        assert_eq!(store.migrate_internal_layout().unwrap(), 0);
+        assert!(real.join("state.json").exists());
+        assert!(real.join("annotations/gate.json").exists());
+        assert!(!store.paths().conductor_annotations_dir(EXECUTION).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migration_removes_hard_linked_files_and_finishes_a_staged_leftover() {
+        let root = TempRoot::new();
+        let store = store(&root);
+        let outside = root.path.join("outside.txt");
+        fs::write(&outside, "secret").unwrap();
+        let annotations = store.paths().legacy_conductor_annotations_dir(EXECUTION);
+        fs::create_dir_all(&annotations).unwrap();
+        fs::write(annotations.join("gate.json"), "{}").unwrap();
+        fs::hard_link(&outside, annotations.join("linked.json")).unwrap();
+
+        // A crash after the first rename left a checkpoint tree in staging.
+        let staged = store
+            .paths()
+            .internal_root()
+            .join(MIGRATION_STAGING_DIR)
+            .join(EXECUTION)
+            .join(format!("{CHECKPOINT_PREFIX}repo.git"));
+        fs::create_dir_all(&staged).unwrap();
+        fs::write(staged.join("HEAD"), "ref").unwrap();
+
+        store.migrate_internal_layout().unwrap();
+        assert_eq!(store.migrate_internal_layout().unwrap(), 0);
+
+        let moved = store.paths().conductor_annotations_dir(EXECUTION);
+        assert!(moved.join("gate.json").exists());
+        assert!(!moved.join("linked.json").exists());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "secret");
+        let checkpoint = store
+            .paths()
+            .checkpoints_dir(EXECUTION)
+            .join(format!("{CHECKPOINT_PREFIX}repo.git"));
+        assert!(checkpoint.join("HEAD").exists());
+        assert!(!staged.exists());
     }
 }

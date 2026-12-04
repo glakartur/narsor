@@ -1,13 +1,23 @@
 //! The conductor's own durable record of one execution (KTD2).
 //!
 //! ```text
-//! {state}/executions/{execution_id}/conductor/
-//!     state.json                    -- ConductorState, versioned, atomic
+//! {state}/executions/{execution_id}/conductor/        -- readable by the conductor
 //!     chat.jsonl                    -- one ChatEntry per line, append-only
+//!     threads.json                  -- the chat threads, versioned, atomic
+//! {internal}/conductor/{execution_id}/                -- internal, never readable by it
+//!     state.json                    -- ConductorState, versioned, atomic
 //!     annotations/{key}.json        -- Annotation of one human gate (R30)
 //!     title.json                    -- the title the conductor gave the task
-//!     threads.json                  -- the chat threads, versioned, atomic
 //! ```
+//!
+//! # Old layout
+//!
+//! A storage from before the split keeps `state.json`, `title.json` and
+//! `annotations/` in the readable directory. The runner moves them at
+//! start-up ([`crate::persistence::ExecutionStore::migrate_internal_layout`]).
+//! Every read here falls back to the old path while the new one is missing,
+//! so a reader that cannot move anything (a read-only mount) still sees
+//! them. Writes always go to the new path.
 //!
 //! # Why beside the execution, not inside its `state.json`
 //!
@@ -344,6 +354,16 @@ pub enum ChatEntryKind {
     Decision,
     /// A proposal waiting for the operator's confirmation (R28).
     Proposal,
+    /// One operation the conductor called on the task, executed or
+    /// refused (R18). The `payload` says what changed.
+    Operation,
+    /// A remark of the runner to the operator, such as "a new session
+    /// started".
+    Notice,
+    /// A kind this version does not know, written by a newer one. It is
+    /// read and shown as a plain line, never written.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One line of `chat.jsonl`.
@@ -482,7 +502,9 @@ struct GeneratedTitle {
 pub struct ConductorStore {
     execution_id: ExecutionId,
     dir: PathBuf,
+    internal_dir: PathBuf,
     annotations_dir: PathBuf,
+    legacy_annotations_dir: PathBuf,
 }
 
 impl ConductorStore {
@@ -491,7 +513,9 @@ impl ConductorStore {
         Self {
             execution_id: execution_id.to_string(),
             dir: paths.conductor_dir(execution_id),
+            internal_dir: paths.conductor_internal_dir(execution_id),
             annotations_dir: paths.conductor_annotations_dir(execution_id),
+            legacy_annotations_dir: paths.legacy_conductor_annotations_dir(execution_id),
         }
     }
 
@@ -500,17 +524,22 @@ impl ConductorStore {
         &self.execution_id
     }
 
-    /// `{execution}/conductor`
+    /// `{execution}/conductor`: the readable chat directory.
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
     /// Whether anything was ever written for this execution.
     pub fn exists(&self) -> bool {
-        self.dir.is_dir()
+        self.dir.is_dir() || self.internal_dir.is_dir()
     }
 
     fn state_file(&self) -> PathBuf {
+        self.internal_dir.join(CONDUCTOR_STATE_FILE)
+    }
+
+    /// Where an old-layout storage keeps `state.json`.
+    fn legacy_state_file(&self) -> PathBuf {
         self.dir.join(CONDUCTOR_STATE_FILE)
     }
 
@@ -523,11 +552,24 @@ impl ConductorStore {
     }
 
     fn title_file(&self) -> PathBuf {
+        self.internal_dir.join(TITLE_FILE)
+    }
+
+    fn legacy_title_file(&self) -> PathBuf {
         self.dir.join(TITLE_FILE)
     }
 
     fn annotation_file(&self, key: &str) -> PathBuf {
         self.annotations_dir.join(format!("{key}.json"))
+    }
+
+    /// `{execution}`: the directory that holds the conductor directory.
+    fn execution_dir(&self) -> &Path {
+        self.dir.parent().unwrap_or(&self.dir)
+    }
+
+    fn legacy_annotation_file(&self, key: &str) -> PathBuf {
+        self.legacy_annotations_dir.join(format!("{key}.json"))
     }
 
     /// The conductor's state; the default when nothing was written yet.
@@ -536,7 +578,12 @@ impl ConductorStore {
     /// binary may have written something this one would misread.
     pub fn load_state(&self) -> Result<ConductorState> {
         let path = self.state_file();
-        let state: ConductorState = match read_json(&path) {
+        let state: ConductorState = match read_json_or_legacy(
+            &path,
+            &self.internal_dir,
+            &self.legacy_state_file(),
+            self.execution_dir(),
+        ) {
             Ok(state) => state,
             Err(PersistenceError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
                 return Ok(ConductorState::default());
@@ -822,7 +869,12 @@ impl ConductorStore {
 
     /// The title the conductor generated, if it did.
     pub fn load_generated_title(&self) -> Result<Option<String>> {
-        match read_json::<GeneratedTitle>(&self.title_file()) {
+        match read_json_or_legacy::<GeneratedTitle>(
+            &self.title_file(),
+            &self.internal_dir,
+            &self.legacy_title_file(),
+            self.execution_dir(),
+        ) {
             Ok(saved) => Ok(Some(saved.title).filter(|title| !title.is_empty())),
             Err(PersistenceError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
                 Ok(None)
@@ -833,7 +885,15 @@ impl ConductorStore {
 
     /// The annotation of the gate `key`, if there is one.
     pub fn load_annotation(&self, key: &str) -> Result<Option<Annotation>> {
-        match read_json(&self.annotation_file(key)) {
+        if is_symlink(&self.annotation_file(key)) {
+            return Ok(None);
+        }
+        match read_json_or_legacy(
+            &self.annotation_file(key),
+            &self.internal_dir,
+            &self.legacy_annotation_file(key),
+            self.execution_dir(),
+        ) {
             Ok(annotation) => Ok(Some(annotation)),
             Err(PersistenceError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
                 Ok(None)
@@ -841,6 +901,44 @@ impl ConductorStore {
             Err(error) => Err(error),
         }
     }
+}
+
+/// Reads `path`. Falls back to `legacy` (the place of an old-layout storage)
+/// only when `internal_dir` does not exist at all: a storage that is not
+/// migrated yet. A missing file next to an existing `internal_dir` is just
+/// missing. A `legacy` path counts as missing when any component from
+/// `execution_dir` down to it is a symlink.
+fn read_json_or_legacy<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    internal_dir: &Path,
+    legacy: &Path,
+    execution_dir: &Path,
+) -> Result<T> {
+    match read_json(path) {
+        Err(PersistenceError::Io { source, .. })
+            if source.kind() == ErrorKind::NotFound
+                && fs::symlink_metadata(internal_dir).is_err() =>
+        {
+            if legacy
+                .ancestors()
+                .take_while(|dir| dir.starts_with(execution_dir))
+                .any(is_symlink)
+            {
+                return Err(PersistenceError::io(
+                    legacy,
+                    std::io::Error::new(ErrorKind::NotFound, "legacy path contains a symlink"),
+                ));
+            }
+            read_json(legacy)
+        }
+        other => other,
+    }
+}
+
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
 }
 
 /// Truncates the file at `path` to just after its last newline, dropping the
@@ -896,4 +994,65 @@ fn unanswered(entries: Vec<ChatEntry>) -> Vec<ChatEntry> {
         .cloned()
         .collect();
     open
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_internal_file_does_not_fall_back_when_internal_dir_exists() {
+        let root =
+            std::env::temp_dir().join(format!("narsor-conductor-store-{}", uuid::Uuid::new_v4()));
+        let paths = StatePaths::new(&root);
+        let store = ConductorStore::new(&paths, "exec-1");
+        fs::create_dir_all(&store.dir).unwrap();
+        fs::write(store.legacy_title_file(), r#"{"title":"old"}"#).unwrap();
+
+        // Old layout, internal directory absent: the legacy file is read.
+        assert_eq!(
+            store.load_generated_title().unwrap().as_deref(),
+            Some("old")
+        );
+
+        // Internal directory exists but has no title: no fallback.
+        fs::create_dir_all(&store.internal_dir).unwrap();
+        assert_eq!(store.load_generated_title().unwrap(), None);
+
+        // A symlinked legacy file is never read.
+        #[cfg(unix)]
+        {
+            fs::remove_dir_all(&store.internal_dir).unwrap();
+            fs::remove_file(store.legacy_title_file()).unwrap();
+            let target = root.join("target.json");
+            fs::write(&target, r#"{"title":"linked"}"#).unwrap();
+            std::os::unix::fs::symlink(&target, store.legacy_title_file()).unwrap();
+            assert_eq!(store.load_generated_title().unwrap(), None);
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_component_blocks_legacy_read_and_symlinked_annotation_is_missing() {
+        let root =
+            std::env::temp_dir().join(format!("narsor-conductor-store-{}", uuid::Uuid::new_v4()));
+        let paths = StatePaths::new(&root);
+        let store = ConductorStore::new(&paths, "exec-1");
+        let real = root.join("elsewhere");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("title.json"), r#"{"title":"linked"}"#).unwrap();
+        // `conductor/` itself is a link to a directory holding a legacy file.
+        fs::create_dir_all(store.dir.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&real, &store.dir).unwrap();
+        assert_eq!(store.load_generated_title().unwrap(), None);
+
+        // A symlinked annotation file is treated as missing.
+        fs::remove_file(&store.dir).unwrap();
+        fs::create_dir_all(&store.annotations_dir).unwrap();
+        fs::write(real.join("g.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(real.join("g.json"), store.annotation_file("g")).unwrap();
+        assert!(store.load_annotation("g").unwrap().is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
 }

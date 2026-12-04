@@ -27,10 +27,11 @@ use crate::engine::{
 };
 use crate::persistence::ExecutionStore;
 use narsor_protocol::controller::{
-    AttentionItem, AttentionKind, ConversationAvailability, ExecutionCursor, HarnessUnavailable,
-    RunnerProblem, UsageLimitWait,
+    AttentionItem, AttentionKind, ConversationAvailability, ExecutionCursor, RunnerProblem,
+    UsageLimitWait,
 };
 
+use super::runner_state::RunnerState;
 use super::workspaces::WorkspaceTracker;
 use super::RunnerError;
 
@@ -40,10 +41,10 @@ pub(crate) struct SnapshotContext<'a> {
     pub workspaces: &'a WorkspaceTracker,
     /// The execution on this storage, once it exists.
     pub execution_id: Option<&'a str>,
-    /// Whether an Engine pass is driving it right now.
-    pub pass_active: bool,
-    /// Why the runner cannot work, when it cannot.
-    pub problem: Option<RunnerProblem>,
+    /// The runner's own state, the same data the runner-state file holds:
+    /// whether a pass drives the execution, why the runner cannot work, the
+    /// default harness it cannot follow and the usage-limit wait.
+    pub state: &'a RunnerState,
     /// Whether the runner is stopping at a safe point it has already
     /// recorded on storage. Only then does a snapshot claim `safe_point`:
     /// the control plane lets compute be removed the moment it accepts one
@@ -52,8 +53,6 @@ pub(crate) struct SnapshotContext<'a> {
     pub stopping: bool,
     /// Why the runner hosts no conductor; `None` while it hosts one.
     pub conductor_unavailable: Option<&'a str>,
-    /// The default harness the task cannot switch to, while it cannot.
-    pub default_harness_unavailable: Option<&'a HarnessUnavailable>,
 }
 
 /// Builds the snapshot of the storage's execution, without a sequence (the
@@ -76,13 +75,13 @@ pub(crate) fn build(
             gate_watch: None,
             conversation: ConversationAvailability::default(),
             timeline: None,
-            safe_point: context.stopping && !context.pass_active,
-            attention: attention_items(None, context.problem.as_ref(), observed_at),
-            problem: context.problem,
+            safe_point: context.stopping && !context.state.pass_active,
+            attention: attention_items(None, context.state.problem.as_ref(), observed_at),
+            problem: context.state.problem.clone(),
             conductor_available: context.conductor_unavailable.is_none(),
             agent_session_resumable: false,
             conductor_unavailable_reason: context.conductor_unavailable.map(str::to_string),
-            default_harness_unavailable: context.default_harness_unavailable.cloned(),
+            default_harness_unavailable: context.state.harness_unavailable.clone(),
             workspaces: context.workspaces.headers(&BTreeMap::new()),
             generated_title: engine.generated_title(),
             usage_wait: None,
@@ -101,7 +100,11 @@ pub(crate) fn build(
     adopt_stored_title(engine, execution_id);
     let observed_at = Utc::now();
     let pending = engine.pending_input(execution_id)?;
-    let mut attention = attention_items(pending.as_ref(), context.problem.as_ref(), observed_at);
+    let mut attention = attention_items(
+        pending.as_ref(),
+        context.state.problem.as_ref(),
+        observed_at,
+    );
     attention.extend(conductor_attention(
         store,
         &execution,
@@ -156,16 +159,16 @@ pub(crate) fn build(
         gate_watch,
         conversation,
         timeline: Some(timeline),
-        safe_point: context.stopping && !context.pass_active,
+        safe_point: context.stopping && !context.state.pass_active,
         attention,
-        problem: context.problem,
+        problem: context.state.problem.clone(),
         conductor_available: context.conductor_unavailable.is_none(),
         agent_session_resumable: resumable_agent_session(store, &execution, &events).is_some(),
         conductor_unavailable_reason: context.conductor_unavailable.map(str::to_string),
-        default_harness_unavailable: context.default_harness_unavailable.cloned(),
+        default_harness_unavailable: context.state.harness_unavailable.clone(),
         workspaces: context.workspaces.headers(&execution.context.workspace_prs),
         generated_title: engine.generated_title(),
-        usage_wait: reported_usage_wait(&execution),
+        usage_wait: context.state.usage_wait.clone(),
         observed_at,
     })
 }
@@ -174,7 +177,7 @@ pub(crate) fn build(
 /// it. Read from the execution's record, so a runner started after the stop
 /// reports it too. The record outlives a cancel, so only a paused execution
 /// waits.
-fn reported_usage_wait(execution: &WorkflowExecution) -> Option<UsageLimitWait> {
+pub(super) fn reported_usage_wait(execution: &WorkflowExecution) -> Option<UsageLimitWait> {
     if execution.status != ExecutionStatus::Paused {
         return None;
     }
@@ -373,11 +376,9 @@ mod tests {
             SnapshotContext {
                 workspaces: &workspaces,
                 execution_id: Some("exec-1"),
-                pass_active: false,
-                problem: None,
+                state: &RunnerState::default(),
                 stopping: false,
                 conductor_unavailable: Some("no conductor in this test"),
-                default_harness_unavailable: None,
             },
         )
         .expect("snapshot");
@@ -421,11 +422,9 @@ mod tests {
             SnapshotContext {
                 workspaces: &workspaces,
                 execution_id: Some("exec-2"),
-                pass_active: false,
-                problem: None,
+                state: &RunnerState::default(),
                 stopping: false,
                 conductor_unavailable: Some("no conductor in this test"),
-                default_harness_unavailable: None,
             },
         )
         .expect("snapshot");
@@ -506,11 +505,9 @@ mod tests {
                 SnapshotContext {
                     workspaces: &workspaces,
                     execution_id: Some("exec-r"),
-                    pass_active: false,
-                    problem: None,
+                    state: &RunnerState::default(),
                     stopping: false,
                     conductor_unavailable: Some("no conductor in this test"),
-                    default_harness_unavailable: None,
                 },
             )
             .expect("snapshot");
@@ -595,11 +592,12 @@ mod tests {
                 SnapshotContext {
                     workspaces: &workspaces,
                     execution_id: Some("exec-u"),
-                    pass_active: false,
-                    problem: None,
+                    state: &RunnerState {
+                        usage_wait: reported_usage_wait(&execution),
+                        ..RunnerState::default()
+                    },
                     stopping: false,
                     conductor_unavailable: Some("no conductor in this test"),
-                    default_harness_unavailable: None,
                 },
             )
             .expect("snapshot");
@@ -669,11 +667,9 @@ mod tests {
             SnapshotContext {
                 workspaces: &workspaces,
                 execution_id: Some("exec-1"),
-                pass_active: false,
-                problem: None,
+                state: &RunnerState::default(),
                 stopping: false,
                 conductor_unavailable: Some("no conductor in this test"),
-                default_harness_unavailable: None,
             },
         )
         .expect("snapshot");
@@ -793,11 +789,9 @@ mod tests {
             SnapshotContext {
                 workspaces: &workspaces,
                 execution_id: Some("exec-1"),
-                pass_active: false,
-                problem: None,
+                state: &RunnerState::default(),
                 stopping: false,
                 conductor_unavailable: Some("no conductor in this test"),
-                default_harness_unavailable: None,
             },
         )
         .expect("snapshot");

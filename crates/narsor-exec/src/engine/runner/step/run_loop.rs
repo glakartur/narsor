@@ -22,6 +22,10 @@ impl Engine {
     ) -> Result<WorkflowExecution, EngineError> {
         let mut crossed = 0;
         loop {
+            // The step boundary — and the start of the pass, before its first
+            // state: variable edits queued while a pass ran or a runner
+            // stopped reach the context before the next state reads it.
+            self.settle_pending_edits(definition, &mut execution)?;
             if execution.status != ExecutionStatus::Running {
                 break;
             }

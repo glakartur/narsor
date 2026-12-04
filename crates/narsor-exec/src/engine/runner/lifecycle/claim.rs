@@ -80,6 +80,11 @@ impl Engine {
         })
     }
 
+    /// Whether a pass holds the claim on `execution_id` now.
+    pub(crate) fn run_active(&self, execution_id: &str) -> bool {
+        self.lock_active_runs().contains(execution_id)
+    }
+
     /// Locks the active-run set, recovering from a poisoned mutex: a panic
     /// elsewhere is no reason to make every future run impossible.
     pub(crate) fn lock_active_runs(&self) -> std::sync::MutexGuard<'_, HashSet<ExecutionId>> {

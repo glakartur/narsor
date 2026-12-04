@@ -26,10 +26,11 @@ use narsor_engine::engine::actions::profile::{
     answer_schema, profile_candidates, read_profile_answer, PROFILE_REPROMPT,
 };
 use narsor_engine::engine::reconcile;
+use narsor_engine::engine::step_profile::Setting;
 use narsor_engine::engine::{
     ActionExecutor, ActionKind, ActionOutcome, ActionRequest, AgentExecutor, ClaudeCodeAdapter,
-    Engine, HarnessRegistry, HarnessRun, OutputRejection, ProfileExecutor, METADATA_ENGINE_KEY,
-    METADATA_OUTPUT_REJECTION_KEY,
+    EditOutcome, Engine, HarnessRegistry, HarnessRun, OutputRejection, ProfileExecutor,
+    METADATA_ENGINE_KEY, METADATA_OUTPUT_REJECTION_KEY,
 };
 use narsor_engine::persistence::{ExecutionStore, StepProfileEntry};
 use narsor_engine::workflow::load_from_file;
@@ -380,6 +381,55 @@ async fn a_profile_step_stores_its_profile_before_the_next_step_starts() {
 }
 
 /// Every run replaces the file: an empty answer leaves an empty profile.
+/// The conductor's entry for a step that a `profile` step does not name
+/// stays; the entry for a step it names is the `profile` step's.
+#[tokio::test]
+async fn a_profile_step_keeps_the_conductor_entries_for_steps_it_does_not_name() {
+    let fixture = Fixture::new();
+    fixture.fake.answers_on_call(
+        1,
+        &profile_answer(json!([
+            {"step": "work", "model": "large", "effort": "high",
+             "rationale": "Heavy.", "confident": true},
+        ])),
+    );
+    let definition = the_fixture_workflow();
+    let engine = fixture.engine();
+    let execution = engine
+        .start(&definition, json!({}), fixture.harness.workspace())
+        .expect("start");
+    for (step, model, effort) in [("review", "small", "low"), ("work", "medium", "medium")] {
+        let outcome = engine
+            .set_step_profile(
+                &definition,
+                &execution.id,
+                step,
+                &Setting::new(Some(model), Some(effort)),
+            )
+            .expect("the conductor's edit");
+        assert!(
+            matches!(outcome, EditOutcome::Applied { .. }),
+            "{outcome:?}"
+        );
+    }
+
+    let finished = engine.run(&definition, &execution.id).await.expect("run");
+
+    assert_eq!(finished.status, ExecutionStatus::Completed);
+    let stored = fixture.stored(&execution.id);
+    let by = |step: &str| {
+        stored
+            .iter()
+            .find(|entry| entry.step_id == step)
+            .unwrap_or_else(|| panic!("an entry for {step}: {stored:?}"))
+    };
+    assert_eq!(stored.len(), 2, "{stored:?}");
+    assert_eq!(by("review").profiled_by, "conductor");
+    assert_eq!(by("review").model.as_deref(), Some("small"));
+    assert_eq!(by("work").profiled_by, "profile");
+    assert_eq!(by("work").model.as_deref(), Some("large"));
+}
+
 #[tokio::test]
 async fn an_empty_profile_replaces_the_stored_one() {
     let fixture = Fixture::new();

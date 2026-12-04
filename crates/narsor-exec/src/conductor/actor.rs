@@ -55,11 +55,13 @@ use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use crate::conductor::chat::{chat_answer, conclude_annotation, still_pending, ProposalContext};
+use crate::conductor::chat_mode::TurnNotes;
 use crate::conductor::store::{
     thread_title, ChatAuthor, ChatEntry, ChatEntryKind, ChatThread, ConductorState, ConductorStore,
     PendingInvocation, QueuedRequest, MAIN_THREAD_ID,
 };
 use crate::conductor::title::conclude_title;
+use crate::conductor::workspace_watch::WorkspaceWatch;
 use crate::domain::{ConductorOutcome, ConductorTrigger, EventData, ExecutionId};
 use crate::engine::Engine;
 use crate::persistence::Result;
@@ -82,6 +84,10 @@ pub struct Invocation {
     /// including this one — 1 on a first try, 2 on the one repeat R24
     /// allows. Always 1 for a request without an episode.
     pub attempt: u32,
+    /// What a chat invocation leaves for the actor besides its outcome:
+    /// notices for the thread, and a session to keep after a failure. Empty
+    /// for every other request.
+    pub notes: Arc<TurnNotes>,
 }
 
 /// How many invocations R24 allows an automatic trigger's episode: the
@@ -564,6 +570,13 @@ impl ConductorActor {
             _ => ProposalContext::default(),
         };
 
+        // A chat turn can change the workspace behind the agents' backs; see
+        // `workspace_watch`.
+        let watch = match &chat {
+            Some(_) => WorkspaceWatch::begin(&self.engine, &self.execution_id).await,
+            None => None,
+        };
+
         let mut tries = 0;
         let (invocation, outcome) = loop {
             tries += 1;
@@ -593,6 +606,12 @@ impl ConductorActor {
             });
         };
 
+        if let Some(notice) = match watch {
+            Some(watch) => watch.finish().await,
+            None => None,
+        } {
+            invocation.notes.notice(notice);
+        }
         self.finish(&invocation, &outcome, &context)?;
         self.record(EventData::ConductorFinished {
             invocation_id: invocation.invocation_id.clone(),
@@ -695,6 +714,7 @@ impl ConductorActor {
             chat_message: chat,
             thread_session,
             attempt,
+            notes: Arc::default(),
         })
     }
 
@@ -800,10 +820,25 @@ impl ConductorActor {
         let mut inner = self.lock();
 
         if let Some(message) = &invocation.chat_message {
-            for entry in chat_answer(message, outcome, context) {
-                self.store.append_chat(entry.in_thread(message.thread()))?;
+            let notes = invocation.notes.take();
+            for text in notes.notices {
+                let mut notice = ChatEntry::new(ChatAuthor::Conductor, ChatEntryKind::Notice, text);
+                if notes.notice_is_answer {
+                    notice = notice.replying_to(&message.id);
+                }
+                self.store.append_chat(notice.in_thread(message.thread()))?;
             }
-            self.keep_thread_session(invocation, message.thread(), outcome);
+            if !notes.notice_is_answer {
+                for entry in chat_answer(message, outcome, context) {
+                    self.store.append_chat(entry.in_thread(message.thread()))?;
+                }
+            }
+            self.keep_thread_session(
+                invocation,
+                message.thread(),
+                outcome,
+                notes.session.as_deref(),
+            );
         }
         if invocation.request.trigger == ConductorTrigger::Annotation {
             conclude_annotation(
@@ -841,11 +876,16 @@ impl ConductorActor {
     /// again; any other failure keeps it. A session that
     /// cannot be kept only costs that message its memory: it runs fresh,
     /// with the thread's history.
+    ///
+    /// A chat turn that failed after the harness opened its session — on a
+    /// usage limit — names that session in `kept`, so the next message
+    /// resumes it instead of opening a new one.
     fn keep_thread_session(
         &self,
         invocation: &Invocation,
         thread_id: &str,
         outcome: &InvocationOutcome,
+        kept: Option<&str>,
     ) {
         let session_id = match outcome {
             InvocationOutcome::Answered(answer) => answer.session_id.as_deref(),
@@ -853,7 +893,11 @@ impl ConductorActor {
                 resume_failed: true,
                 ..
             } => None,
-            InvocationOutcome::Failed { .. } | InvocationOutcome::Interrupted => return,
+            InvocationOutcome::Failed { .. } => match kept {
+                Some(session) => Some(session),
+                None => return,
+            },
+            InvocationOutcome::Interrupted => return,
         };
         if session_id.is_none() && invocation.thread_session.is_none() {
             return;

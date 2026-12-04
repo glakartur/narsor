@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { NEW_CHAT, chatCommand } from '../ui/js/ui/tabs/conductor.js';
+import { NEW_CHAT, chatCommand, entryText, kindLabel } from '../ui/js/ui/tabs/conductor.js';
 
 const THREADS = [
   { id: 'main', title: '', created_at: '2026-11-28T10:00:00Z', last_activity: '2026-11-28T10:00:00Z' },
@@ -42,4 +42,21 @@ test('a new chat sent again with the same text reuses its thread and key until t
     assert.notEqual(next.created, first.created, why);
     assert.notEqual(next.key, first.key, why);
   }
+});
+
+test('an operation shows its clamp, a notice its text, and an unknown kind does not fail', () => {
+  const operation = {
+    kind: 'operation',
+    text: 'set_step_profile: applied. step review starts on model medium',
+    payload: {
+      operation: 'set_step_profile', status: 'applied', message: 'm',
+      changes: [{ step: 'review', from: { model: 'medium' }, to: { model: 'medium' }, requested: { model: 'large' }, clamped: true }],
+    },
+  };
+  assert.equal(entryText(operation), 'set_step_profile: applied\n  review: tier medium -> large (clamped to medium)');
+  assert.equal(entryText({ kind: 'operation', text: 'old text', payload: null }), 'old text');
+  assert.equal(entryText({ kind: 'notice', text: 'A new session started.' }), 'A new session started.');
+  assert.equal(entryText({ kind: 'unknown', text: 'from a newer server' }), 'from a newer server');
+  assert.deepEqual(['message', 'notice', 'operation', 'unknown', 'a_future_kind'].map(kindLabel),
+    ['', 'notice', 'operation', 'unknown entry kind', 'unknown entry kind']);
 });

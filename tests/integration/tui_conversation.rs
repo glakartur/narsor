@@ -532,6 +532,53 @@ mod conductor_chat {
     }
 
     #[test]
+    fn operations_notices_and_unknown_kinds_render_without_proposal_wording() {
+        let operation = entry(
+            1,
+            ChatAuthor::Conductor,
+            ChatEntryKind::Operation,
+            "set_step_profile: applied. step 'review' starts on model medium",
+            json!({
+                "operation": "set_step_profile", "status": "applied", "message": "m",
+                "changes": [{"step": "review", "from": {"model": "medium"},
+                    "to": {"model": "medium"}, "requested": {"model": "large"},
+                    "clamped": true}]
+            }),
+        );
+        let notice = entry(
+            2,
+            ChatAuthor::Conductor,
+            ChatEntryKind::Notice,
+            "A new session started.",
+            Value::Null,
+        );
+        let unknown = entry(
+            3,
+            ChatAuthor::Conductor,
+            ChatEntryKind::Unknown,
+            "Something from a newer runner.",
+            Value::Null,
+        );
+        let items = chat_items(&[operation, notice, unknown]);
+
+        let rendered: Vec<Vec<String>> = items
+            .iter()
+            .map(|item| tab_entry(item, None).rendered_lines)
+            .collect();
+
+        assert!(rendered[0]
+            .iter()
+            .any(|line| line.contains("review: tier medium -> large (clamped to medium)")));
+        assert!(rendered[1]
+            .iter()
+            .any(|line| line.contains("A new session started.")));
+        assert!(rendered[2]
+            .iter()
+            .any(|line| line.contains("Something from a newer runner.")));
+        assert!(items.iter().all(|item| item.open_proposal().is_none()));
+    }
+
+    #[test]
     fn only_a_chosen_output_not_undone_yet_can_be_undone() {
         let items = chat_items(&[choice(1)]);
         assert_eq!(items[0].undoable_decision(), Some("decision-1"));

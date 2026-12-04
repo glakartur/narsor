@@ -27,11 +27,11 @@ pub(super) const KILL: i32 = libc::SIGKILL;
 /// Kills the group when dropped while armed — when the future running the
 /// harness is cancelled, which `kill_on_drop` alone would leave to the
 /// leader. The executor disarms it once the group has been dealt with.
-pub(super) struct GroupGuard(Option<i32>);
+pub(crate) struct GroupGuard(Option<i32>);
 
 impl GroupGuard {
     /// A guard over the group led by `leader`, the harness's process id.
-    pub(super) fn new(leader: Option<u32>) -> Self {
+    pub(crate) fn new(leader: Option<u32>) -> Self {
         Self(leader.and_then(|pid| i32::try_from(pid).ok()))
     }
 

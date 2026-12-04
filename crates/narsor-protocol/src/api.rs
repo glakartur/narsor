@@ -376,6 +376,13 @@ pub enum ChatEntryKindDto {
     Error,
     Decision,
     Proposal,
+    /// An operation the conductor called on the task.
+    Operation,
+    /// A remark of the runner to the operator.
+    Notice,
+    /// A kind this version does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One conductor chat entry exposed through the REST API.
@@ -695,6 +702,18 @@ mod tests {
         assert_eq!(value["in_reply_to"], "chat-0");
         assert_eq!(value["payload"]["command"], "cargo check");
         assert_eq!(value["thread_id"], "thread-1");
+    }
+
+    #[test]
+    fn a_chat_entry_of_a_kind_from_a_newer_server_reads_as_unknown() {
+        let entry: ChatEntryDto = serde_json::from_value(serde_json::json!({
+            "id": "chat-1", "sequence": 1, "at": "2026-10-12T12:00:00Z",
+            "author": "conductor", "kind": "a_kind_from_the_future", "text": "hi",
+        }))
+        .unwrap();
+        assert_eq!(entry.kind, ChatEntryKindDto::Unknown);
+        let notice = serde_json::to_value(ChatEntryKindDto::Notice).unwrap();
+        assert_eq!(notice, "notice");
     }
 
     #[test]

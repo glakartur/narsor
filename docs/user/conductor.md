@@ -1,6 +1,6 @@
 # The conductor
 
-The conductor is the per-execution assistant that talks to the running workflow and proposes actions you can confirm or reject.
+The conductor is the per-execution assistant that talks to the running workflow. It takes decisions on its own in fixed places, and it answers your messages in the chat.
 
 ## The conductor
 
@@ -8,7 +8,7 @@ Each task's runner runs a **conductor** beside its execution, when the
 harness binary is available in the task's environment: an assistant on the
 installation's default harness (the operator's choice — *Harness* in the view menu of the interface,
 `narsor-cli harness default set` — or else the one `server.agent_harness` names) that
-reads the task and never writes it. There is no per-task choice: a changed
+reads the task. In its automatic work it never writes the task. In the chat it can make two narrow changes (see [Chat mode](#chat-mode)). There is no per-task choice: a changed
 default reaches the conductor of every task, running ones included, from its
 next invocation; the *Dyrygent* tab names the harness it runs on. It has one history per
 execution, with its chat, kept on the task's storage beside the execution, so
@@ -60,11 +60,13 @@ problem with the raw error; a failure of the conductor never triggers the
 conductor again.
 
 **The chat** (`c` in the task view, or `narsor-cli task conductor chat|history`) lets
-you ask about the task. Whatever it proposes — answering the pending input,
-telling the agent something, restarting the failed step, taking a transition,
-cancelling — happens only once you confirm it (`narsor-cli task conductor confirm`,
-`reject`). A proposal about a moment the execution has moved on from
-is refused (`409`).
+you talk to the conductor about the task. In chat mode the conductor answers in
+plain text. It reads the real files of the task. It can change two things on the
+task and work on repository branches (see [Chat mode](#chat-mode)). It makes no
+proposals in the chat, so there is nothing to confirm there. Proposals of the
+automatic work (for example the diagnosis of a failed step) still wait for your
+`narsor-cli task conductor confirm` or `reject`. A proposal about a moment the
+execution has moved on from is refused (`409`).
 
 **Chat threads.** You can keep several separate conversations with the
 conductor of one task, and go back to any of them later. Each conversation
@@ -89,29 +91,157 @@ A runner older than threads lists no threads. Then the web shows the main
 chat with no selector, and the CLI refuses `--thread` and `--new-thread` and
 sends nothing.
 
-On `claude-code` the conductor remembers a thread: each new message continues
-the harness session of the thread's last answer, and also gets a fresh
-snapshot of the task, because the task changes between messages. When that
-session cannot continue, the message is answered once more in a new session
-that is shown the thread's history, so you still get an answer. The other
-harnesses always start a new session and are shown the thread's history in
-the context files. Threads and their sessions stay after a restart of the
-runner. Threads cannot be renamed or deleted.
+The rest of this page, up to *Chat mode*, describes the automatic work of
+the conductor. Chat mode works differently, and the section below says how.
 
-**Read-only, per harness.** On `claude-code` and `codex` the conductor runs in
-the task's workspace in the harness's own read-only mode (`plan`,
-`--sandbox read-only`). `opencode` and `github-copilot` have no such mode, so
-there the conductor runs in a scratch directory and knows the task only from
-the snapshot it is given: on these harnesses, read-only means **isolation from
-the workspace directory, not a sandbox**.
+**Read-only, per harness (automatic work).** On `claude-code` and `codex` the
+conductor runs in the task's workspace in the harness's own read-only mode
+(`plan`, `--sandbox read-only`). `opencode` and `github-copilot` have no such
+mode, so there the conductor runs in a scratch directory and knows the task
+only from the snapshot it is given: on these harnesses, read-only means
+**isolation from the workspace directory, not a sandbox**.
 
-**What the conductor is shown.** Its prompt holds the core of the task: the
-status, the current state with its definition and outputs, why it is asked,
-your message, the pending input and its annotation, the step's local values
-and, when it judges the agent's work, the agent's last answer. Everything
-else — the whole workflow, the variables, every event, the conversation of
-every agent attempt, the chat and, when isolated, the workflow's artifacts —
-is written uncut to context files in
-`tasks/<id>/conductor/scratch/context/` of the work tree, which the conductor
-reads only when the core does not settle its decision. Every invocation
-replaces these files.
+**What the conductor is shown (automatic work).** Its prompt holds the core of
+the task: the status, the current state with its definition and outputs, why it
+is asked, the pending input and its annotation, the step's local values and,
+when it judges the agent's work, the agent's last answer. Everything else — the
+whole workflow, the variables, every event, the conversation of every agent
+attempt and, when isolated, the workflow's artifacts — is written uncut to
+context files in `tasks/<id>/conductor/scratch/context/` of the work tree,
+which the conductor reads only when the core does not settle its decision.
+Every invocation replaces these files.
+
+## Chat mode
+
+A message in the chat opens a conversation with the conductor's harness. The
+first message of a thread opens a session with an opening prompt. The prompt
+gives the role, the rules, a map of the task's files, the state of the runner
+and the repositories of the workspace.
+
+### Supported harnesses
+
+| Harness | Chat mode | Sessions |
+|---|---|---|
+| `claude-code` | yes | Each message continues the session of the thread. |
+| `codex` | yes | Each message starts a new session with the opening prompt. The conductor reads the earlier messages of the thread in the chat history file. |
+| `opencode`, `github-copilot` | no | The chat answers with a notice. Change the default harness to talk to the conductor. |
+
+These harnesses cannot limit where the conductor writes. Copilot also ignores
+its sandbox setting. A session that cannot continue (the harness refuses it,
+or it is gone) is replaced by a new one, and the chat shows a notice. A
+usage-limit stop gives an error entry. Send the message again after the limit
+resets. Threads and their sessions stay after a restart of the runner.
+Threads cannot be renamed or deleted.
+
+### What the conductor can read
+
+The conductor reads the real files of the task, not copies:
+
+- the execution directory: `state.json`, `definition.yaml`, `context.json`,
+  `events/`, `conversations/`, `step-replies/`, `step-profile.json`,
+  `timeline.json`, `artifacts/`, `pending_input.json` (while the task waits),
+  `runner-state.json` and the chat history (`conductor/chat.jsonl`,
+  `conductor/threads.json`);
+- `materials/` and `outbox/` of the task storage;
+- the repositories of the workspace, and its own clones.
+
+`runner-state.json` holds what the runner knows now: whether a pass runs, a
+pause request, the harness, the model and effort of the running attempt and a
+usage-limit wait. The conductor does not read the internal files of the runner
+(checkpoints, its own bookkeeping, the private home). The conductor can call
+`task_status` for the same data live. The chat history shows each answer.
+
+### What the conductor can change
+
+The conductor changes the task only through six tools of narsor. The runner
+checks each call against the live task. It can refuse a call. The conductor
+tells you the result as it is. Each call that changes the task, or tries to,
+is an `operation` entry in the chat. Narsor also stores it as an event.
+
+| Tool | Effect |
+|---|---|
+| `task_status` | Reads the state of the runner, the workflow state and the execution status. |
+| `set_step_profile` | Sets the model tier and the effort of an agent step. It applies from the next attempt of the step. A running attempt keeps its model. The ceiling of the workflow still applies. A request above it is lowered, and the result says so. |
+| `set_variables` | Sets global variables that some state of the workflow declares. Narsor checks each value. A local variable, an undeclared one or a template is refused. One refused value refuses the whole call. |
+| `repo_clone`, `repo_push_branch`, `repo_open_merge_request` | Repository work (see below). |
+
+A step profile that the conductor sets lasts until a later `profile` step
+names the same step. For a step that a `profile` step names, the `profile`
+step wins. For other steps, the conductor's entry stays.
+
+A variable change is applied at once when no pass runs. While a pass runs,
+the change waits. The result says "queued until the running step ends". The
+pass applies it at its next step boundary, before the next state reads the
+context. If the runner stops first, the next pass applies it before its first
+state. A change to a finished task is refused.
+
+### What stays with the operator
+
+The conductor has no tool for these actions. When you ask for one, it says
+that the action is yours and where to do it:
+
+- move the task to another state (a transition);
+- answer the input the task waits for;
+- send a message to an agent;
+- restart a step or the task;
+- interrupt a running agent;
+- abort or cancel the task.
+
+There is no undo. To go back, ask the conductor to set the old value again.
+
+### Repositories
+
+The conductor never writes in the repositories of the workspace. It works in
+its own directory, `conductor-work/` on the task storage. That directory
+stays between threads. The conductor edits and commits in its own clones. The
+runner does the work that needs the network and credentials.
+
+- `repo_clone` clones a repository of the workspace on the branch you name,
+  or on the default branch of the remote. A clone that exists already is
+  refused. Ask for another name.
+- `repo_push_branch` pushes the `HEAD` of a clone as a **new** branch. It
+  never pushes to an existing branch. It refuses the default branch of the
+  remote and the branches the task works on or from. If the remote has the
+  branch already, the push is refused and nothing changes there.
+- `repo_open_merge_request` opens a merge request (GitLab) or a pull request
+  (GitHub) from a pushed branch to the default branch of the remote.
+
+The conductor gets no credentials. The runner pushes from a bare repository
+that only narsor writes. The configuration and the hooks of the clone never
+run.
+
+Push uses the git access of the runner, the same one that cloned the
+workspace. On a local host this is your git configuration. In a pinned remote
+task it is the pinned token, if that token can write. A merge or pull request
+needs more. The task must get these as secrets with env delivery (see
+[the profile secrets](../operations/remote-backends.md)):
+
+| Variable | Meaning |
+|---|---|
+| `GH_TOKEN` | Token for GitHub (`github.com` or an enterprise host). |
+| `GITLAB_TOKEN` | Token for GitLab (`gitlab.com` or a self-managed host). |
+| `GH_HOST`, `GITLAB_HOST` | Optional. The host name of an enterprise or self-managed installation. Without it, only `github.com` and `gitlab.com` count as forges. |
+
+Without the push credentials, the result is "not pushed". The commit stays in
+the conductor's clone. Without the token, the result is "not opened". The
+branch stays pushed, and you can open the request yourself. A repository
+that has no remote to clone from (a folder copied from your machine) is not
+available to the conductor.
+
+### Check of the workspace
+
+Before and after each chat turn, the runner compares the repositories of
+the workspace. If they changed while no agent ran, the chat shows a notice:
+"Workspace changed during this chat turn". Check the repository then. The
+check only detects a change. It cannot say who made it. A turn during which
+a pass ran is not checked. See
+[the residual risks](../dev/conductor-chat-security.md).
+
+### Settings
+
+| Environment variable of the runner | Meaning | Default |
+|---|---|---|
+| `NARSOR_CONDUCTOR_CHAT_TIMEOUT_SECS` | Time limit of one chat turn, in seconds (60 to 14400). A turn can clone and push. | 3600 |
+| `NARSOR_CONDUCTOR_REPO_TIMEOUT_SECS` | Time limit of one git call of a repository operation, in seconds (10 to 1200). A whole operation may run 1.5 times as long. | 1200 |
+
+A value that is not a number in the range is ignored. The default stays.

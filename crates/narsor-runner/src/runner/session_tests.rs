@@ -4549,3 +4549,521 @@ async fn a_snapshot_refused_as_too_large_is_logged_and_sent_again_later_without_
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// The runner-state file (R7, R11, R17)
+// ---------------------------------------------------------------------------
+
+/// What the runner-state file of the fixture's execution says now.
+fn state_file(fixture: &Fixture) -> Value {
+    let path = fixture
+        .session
+        .engine
+        .store()
+        .paths()
+        .runner_state_file(&fixture.execution_id());
+    serde_json::from_slice(&fs::read(path).expect("the runner-state file")).expect("valid JSON")
+}
+
+fn session_started(model: &str, effort: &str) -> EventData {
+    EventData::AgentSessionStarted {
+        session_id: "s-1".to_string(),
+        harness: "claude-code".to_string(),
+        action_execution_id: Some("act-1".to_string()),
+        resumed_session: None,
+        model: Some(model.to_string()),
+        effort: Some(effort.to_string()),
+    }
+}
+
+/// The file follows an attempt: active with its model while it runs, and
+/// without both once it ends. A pause shows as requested until the pass
+/// stops at its boundary. The snapshot's own fields stay as they were.
+#[tokio::test]
+async fn the_runner_state_file_follows_the_attempt_and_the_pause_request() {
+    let root = TempRoot::new();
+    let gate = Arc::new(Notify::new());
+    let agent = Agent::new(vec![Reply::After(Arc::clone(&gate), "done")], Reply::Hang);
+    let mut fixture = Fixture::start(&root, &spec(TWO_STEPS, "claude-code"), agent);
+    fixture.begin().await;
+    fixture.agent_called(1).await;
+
+    fixture
+        .session
+        .follow_attempt(&session_started("large", "high"));
+    fixture.session.engine.pause(&fixture.execution_id());
+    fixture.session.sync_runner_state(None);
+    let running = state_file(&fixture);
+    assert_eq!(running["pass_active"], true);
+    assert_eq!(running["pause_requested"], true);
+    assert_eq!(
+        running["attempt"],
+        json!({ "model": "large", "effort": "high" })
+    );
+    assert_eq!(running["version"], 1);
+
+    gate.notify_one();
+    fixture.settled().await;
+    fixture
+        .session
+        .follow_attempt(&EventData::AgentSessionCompleted {
+            session_id: "s-1".to_string(),
+            action_execution_id: Some("act-1".to_string()),
+            harness_session_id: None,
+        });
+    fixture.session.sync_runner_state(None);
+    let stopped = state_file(&fixture);
+    assert_eq!(stopped["pass_active"], false);
+    assert_eq!(stopped["pause_requested"], false);
+    assert!(stopped.get("attempt").is_none(), "{stopped}");
+    assert!(
+        !fixture.snapshot().safe_point,
+        "only a stopping runner claims one"
+    );
+}
+
+/// The file is written only when it changed, and a reader that sees a
+/// field it does not know still reads the rest.
+#[tokio::test]
+async fn an_unchanged_runner_state_is_not_written_again() {
+    let root = TempRoot::new();
+    let agent = Agent::new(vec![], Reply::Label("done"));
+    let mut fixture = Fixture::start(&root, &spec(ONE_STEP, "claude-code"), agent);
+    fixture.begin().await;
+    fixture.settled().await;
+    fixture.session.sync_runner_state(None);
+    let path = fixture
+        .session
+        .engine
+        .store()
+        .paths()
+        .runner_state_file(&fixture.execution_id());
+    fs::write(&path, "marker").unwrap();
+
+    fixture.session.sync_runner_state(None);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "marker", "no new write");
+
+    let mut value = serde_json::to_value(fixture.session.runner_state(None)).unwrap();
+    value["added_later"] = json!(true);
+    let read: runner_state::RunnerState = serde_json::from_value(value).unwrap();
+    assert_eq!(read, fixture.session.runner_state(None));
+}
+
+/// A step parked on the usage limit shows the wait and its end time, in
+/// the file and in the snapshot alike.
+#[tokio::test]
+async fn the_runner_state_shows_a_usage_limit_wait_with_its_end() {
+    let root = TempRoot::new();
+    let storage = paused_between_steps(&root).await;
+    let mut fixture = resumed(&root, &storage, None);
+    let store = fixture.session.engine.store().clone();
+    let execution_id = store.list_execution_ids().unwrap().remove(0);
+    fixture.session.execution_id = Some(execution_id.clone());
+    let resets_at = Utc::now() + chrono::Duration::hours(4);
+    let mut execution = store.load_execution(&execution_id).unwrap();
+    execution.metadata["engine"] = json!({ "usage_wait": {
+        "state_id": "two",
+        "action_execution_id": "act-2",
+        "attempt": 1,
+        "harness": "claude-code",
+        "harness_session_id": "h-1",
+        "resets_at": resets_at,
+    }});
+    store.save_execution(&execution).unwrap();
+
+    let snapshot = fixture.snapshot();
+    let state = state_file(&fixture);
+    assert_eq!(state["usage_wait"]["harness"], "claude-code");
+    assert_eq!(
+        state["usage_wait"]["resets_at"],
+        serde_json::to_value(resets_at).unwrap()
+    );
+    let wait = snapshot.usage_wait.expect("the snapshot says it too");
+    assert_eq!(
+        (wait.harness.as_str(), wait.resets_at),
+        ("claude-code", Some(resets_at))
+    );
+}
+
+/// A runner that starts on storage with a file left by an earlier one says
+/// "starting" first, and carries nothing stale of the earlier attempt once
+/// it has started.
+#[tokio::test]
+async fn a_started_runner_leaves_no_stale_attempt_in_the_state_file() {
+    let root = TempRoot::new();
+    let storage = paused_between_steps(&root).await;
+    let mut fixture = resumed(&root, &storage, None);
+    assert!(fixture.session.runner_state(None).starting);
+    let execution_id = fixture
+        .session
+        .engine
+        .store()
+        .list_execution_ids()
+        .unwrap()
+        .remove(0);
+    let path = fixture
+        .session
+        .engine
+        .store()
+        .paths()
+        .runner_state_file(&execution_id);
+    fs::write(
+        &path,
+        json!({ "version": 1, "pass_active": true, "directive": "continue",
+                "attempt": { "model": "large", "effort": "high" } })
+        .to_string(),
+    )
+    .unwrap();
+
+    fixture.begin().await;
+    fixture.settled().await;
+    fixture.session.sync_runner_state(None);
+
+    let state = state_file(&fixture);
+    assert_eq!(state["starting"], false);
+    assert_eq!(state["pass_active"], false);
+    assert!(state.get("attempt").is_none(), "{state}");
+}
+
+// ---------------------------------------------------------------------------
+// Operations of the conductor (U4, R14, R17-R19)
+// ---------------------------------------------------------------------------
+
+/// Two agent steps and a global variable the conductor may set.
+const PLAN_AND_IMPLEMENT: &str = r#"
+schema: v2
+name: plan-and-implement
+version: 1
+states:
+  plan:
+    action:
+      type: agent
+      prompt: Plan.
+    variables:
+      - name: mode
+        type: select
+        options: [fast, careful]
+    choices:
+      done:
+        next: implement
+  implement:
+    action:
+      type: agent
+      prompt: Implement.
+    choices:
+      done:
+        next: completed
+  completed:
+    description: Done.
+terminal_states:
+  completed: completed
+"#;
+
+fn operation(
+    token: &str,
+    name: &str,
+    arguments: Value,
+) -> narsor_protocol::conductor_ops::OperationRequest {
+    narsor_protocol::conductor_ops::OperationRequest {
+        token: token.to_string(),
+        operation: name.to_string(),
+        arguments,
+    }
+}
+
+/// The operation entries of `thread`, with their payloads.
+fn operation_entries(fixture: &Fixture, thread: &str) -> Vec<crate::conductor::ChatEntry> {
+    fixture
+        .conductor_view_of(Some(thread))
+        .chat
+        .into_iter()
+        .filter(|entry| entry.kind == crate::conductor::ChatEntryKind::Operation)
+        .collect()
+}
+
+/// Covers AE4: `task_status` answers from the live state, not from what the
+/// turn started with. A refused call (no turn) leaves the task alone.
+#[tokio::test]
+async fn task_status_follows_the_task_from_plan_to_implement() {
+    let root = TempRoot::new();
+    let gate = Arc::new(Notify::new());
+    let agent = Agent::new(vec![Reply::After(Arc::clone(&gate), "done")], Reply::Hang);
+    let mut fixture = Fixture::start(&root, &spec(PLAN_AND_IMPLEMENT, "claude-code"), agent);
+    fixture.begin().await;
+    fixture.agent_called(1).await;
+    let turn = fixture.session.operations.tokens.issue_turn_token("main");
+
+    let before =
+        fixture
+            .session
+            .run_operation(&operation(turn.token(), "task_status", Value::Null));
+    gate.notify_one();
+    fixture.agent_called(2).await;
+    let after = fixture
+        .session
+        .run_operation(&operation(turn.token(), "task_status", Value::Null));
+    let ended = turn.token().to_string();
+    turn.revoke();
+    let late = fixture
+        .session
+        .run_operation(&operation(&ended, "task_status", Value::Null));
+
+    let before = before.data.expect("a status");
+    let after = after.data.expect("a status");
+    assert_eq!(before["workflow_state"], "plan");
+    assert_eq!(after["workflow_state"], "implement");
+    assert_eq!(after["runner"]["pass_active"], true);
+    assert_eq!(
+        late.status,
+        narsor_protocol::conductor_ops::OperationStatus::Refused
+    );
+}
+
+/// A variable set during a turn: the reply, one `Operation` entry in the
+/// thread of the turn (and none in the main thread), one event; a call
+/// that names a transition changes nothing (AE5) and a late token neither.
+#[tokio::test]
+async fn a_queued_edit_and_a_transition_call_are_recorded_in_the_thread_of_the_turn() {
+    let root = TempRoot::new();
+    let agent = Agent::new(vec![], Reply::Hang);
+    let mut fixture = Fixture::start(&root, &spec(PLAN_AND_IMPLEMENT, "claude-code"), agent);
+    fixture.begin().await;
+    fixture.agent_called(1).await;
+    let thread = fixture
+        .session
+        .conductor
+        .registry()
+        .unwrap()
+        .actor(&fixture.execution_id())
+        .unwrap()
+        .create_thread()
+        .unwrap();
+    let turn = fixture
+        .session
+        .operations
+        .tokens
+        .issue_turn_token(&thread.id);
+    let state_before = fixture.execution().current_state;
+
+    let set = fixture.session.run_operation(&operation(
+        turn.token(),
+        "set_variables",
+        json!({ "values": { "mode": "careful" } }),
+    ));
+    let transition = fixture.session.run_operation(&operation(
+        turn.token(),
+        "transition",
+        json!({ "to": "completed" }),
+    ));
+    let ended = turn.token().to_string();
+    turn.revoke();
+    let late = fixture.session.run_operation(&operation(
+        &ended,
+        "set_variables",
+        json!({ "values": { "mode": "fast" } }),
+    ));
+
+    use narsor_protocol::conductor_ops::OperationStatus::{Queued, Refused};
+    assert_eq!(
+        set.status, Queued,
+        "the step runs, so the edit waits for its end"
+    );
+    assert_eq!((transition.status, late.status), (Refused, Refused));
+    assert_eq!(fixture.execution().current_state, state_before);
+    let entries = operation_entries(&fixture, &thread.id);
+    assert_eq!(
+        entries.len(),
+        2,
+        "the edit and the refused transition: {entries:?}"
+    );
+    assert!(
+        entries[0].text.starts_with("set_variables: queued"),
+        "{}",
+        entries[0].text
+    );
+    assert!(
+        entries[1].text.starts_with("transition: refused"),
+        "{}",
+        entries[1].text
+    );
+    assert!(operation_entries(&fixture, crate::conductor::MAIN_THREAD_ID).is_empty());
+    let changed: Vec<_> = fixture
+        .events()
+        .into_iter()
+        .filter(|event| matches!(event, EventData::VariableChangedByConductor { .. }))
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "queued: the pass writes the event at its boundary"
+    );
+    assert!(fixture
+        .session
+        .engine
+        .store()
+        .paths()
+        .pending_edits_file(&fixture.execution_id())
+        .exists());
+}
+
+/// With no pass running the edit is applied at once, and each of two calls
+/// of the turn gets its own record, in order.
+#[tokio::test]
+async fn set_variables_without_a_pass_is_applied_with_one_event_and_one_record_each() {
+    let root = TempRoot::new();
+    let gate = Arc::new(Notify::new());
+    let agent = Agent::new(vec![Reply::After(Arc::clone(&gate), "done")], Reply::Hang);
+    let mut fixture = Fixture::start(&root, &spec(PLAN_AND_IMPLEMENT, "claude-code"), agent);
+    fixture.begin().await;
+    fixture.agent_called(1).await;
+    fixture.session.engine.pause(&fixture.execution_id());
+    gate.notify_one();
+    fixture.settled().await;
+    assert_eq!(fixture.status(), ExecutionStatus::Paused);
+    let turn = fixture.session.operations.tokens.issue_turn_token("main");
+
+    let first = fixture.session.run_operation(&operation(
+        turn.token(),
+        "set_variables",
+        json!({ "values": { "mode": "careful" } }),
+    ));
+    let second = fixture.session.run_operation(&operation(
+        turn.token(),
+        "set_variables",
+        json!({ "values": { "mode": "fast" } }),
+    ));
+
+    use narsor_protocol::conductor_ops::OperationStatus::Applied;
+    assert_eq!((first.status, second.status), (Applied, Applied));
+    let entries = operation_entries(&fixture, "main");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        entries[0].payload.as_ref().unwrap()["changes"][0]["to"],
+        "careful"
+    );
+    assert_eq!(
+        entries[1].payload.as_ref().unwrap()["changes"][0]["from"],
+        "careful"
+    );
+    let events: Vec<_> = fixture
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            EventData::VariableChangedByConductor { to, .. } => Some(to),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(events, vec![json!("careful"), json!("fast")]);
+}
+
+/// Asks the session for one operation the way the socket does, and waits
+/// for the reply.
+async fn ask_operation(
+    fixture: &Fixture,
+    token: &str,
+    name: &str,
+    arguments: Value,
+) -> narsor_protocol::conductor_ops::OperationReply {
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    fixture.session.handle_operation(operations::OperationCall {
+        request: operation(token, name, arguments),
+        reply,
+    });
+    answer.await.expect("the operation replies")
+}
+
+/// U6: a clone, a push of a new branch and a push to the task's branch run
+/// in tasks of their own, reply when done, and leave one record each.
+#[tokio::test]
+async fn repository_operations_reply_when_done_and_leave_one_record_each() {
+    use narsor_protocol::conductor_ops::OperationStatus::{Applied, Refused};
+    let root = TempRoot::new();
+    let spec = two_repository_spec(&root, WORKSPACES);
+    let mut fixture = Fixture::start(&root, &spec, Agent::new(vec![], Reply::Hang));
+    fixture.begin().await;
+    fixture.readings_settled().await;
+    fixture.session.operations.set_repository_ops(
+        crate::workspace::conductor_repos::RepositoryOps::new(
+            GitAccess::PinnedOnly {
+                home: root.dir("git-home"),
+            },
+            crate::workspace::conductor_repos::RepositoryTokens::none(),
+        )
+        .with_local_remotes_for_tests(),
+    );
+    let turn = fixture.session.operations.tokens.issue_turn_token("main");
+    let origin = root.0.join("code-origin");
+
+    let cloned = ask_operation(
+        &fixture,
+        turn.token(),
+        "repo_clone",
+        json!({ "repository": "code" }),
+    )
+    .await;
+    let clone = fixture.session.storage.conductor_own_dir().join("code");
+    fs::write(clone.join("follow-up.md"), "notes\n").unwrap();
+    git(&clone, &["add", "."]);
+    git(&clone, &["commit", "-q", "-m", "follow-up"]);
+    let pushed = ask_operation(
+        &fixture,
+        turn.token(),
+        "repo_push_branch",
+        json!({ "repository": "code", "branch": "docs/follow-up" }),
+    )
+    .await;
+    let to_task_branch = ask_operation(
+        &fixture,
+        turn.token(),
+        "repo_push_branch",
+        json!({ "repository": "code", "branch": "main" }),
+    )
+    .await;
+    let stranger = ask_operation(
+        &fixture,
+        turn.token(),
+        "repo_push_branch",
+        json!({ "repository": "elsewhere", "branch": "x" }),
+    )
+    .await;
+
+    assert_eq!(cloned.status, Applied, "{}", cloned.message);
+    assert_eq!(pushed.status, Applied, "{}", pushed.message);
+    assert_eq!(to_task_branch.status, Refused);
+    assert_eq!(stranger.status, Refused);
+    assert_eq!(
+        git(&origin, &["rev-parse", "refs/heads/docs/follow-up"]),
+        git(&clone, &["rev-parse", "HEAD"])
+    );
+    let records: Vec<String> = operation_entries(&fixture, "main")
+        .into_iter()
+        .map(|entry| entry.text)
+        .collect();
+    assert_eq!(records.len(), 4, "{records:?}");
+    assert!(
+        records[0].starts_with("repo_clone: applied"),
+        "{}",
+        records[0]
+    );
+    assert!(
+        records[1].starts_with("repo_push_branch: applied"),
+        "{}",
+        records[1]
+    );
+    assert!(
+        records[2].starts_with("repo_push_branch: refused"),
+        "{}",
+        records[2]
+    );
+}
+
+/// A chat file from a newer version that holds an entry kind this one does
+/// not know still loads.
+#[test]
+fn a_chat_entry_of_an_unknown_kind_still_loads() {
+    let entry: crate::conductor::ChatEntry = serde_json::from_value(json!({
+        "id": "e-1", "sequence": 1, "at": "2026-12-04T10:00:00Z",
+        "author": "conductor", "kind": "from_the_future", "text": "hi"
+    }))
+    .unwrap();
+    assert_eq!(entry.kind, crate::conductor::ChatEntryKind::Unknown);
+}

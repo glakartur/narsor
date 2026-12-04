@@ -100,6 +100,12 @@ export function eventDetail(data) {
     }
     case 'conductor_decision_undone': return `conductor_decision_undone  ${d.decision_id} → ${d.state_id}`;
     case 'human_transition_selected': return `human_transition_selected  ${d.from_state} → ${d.to_state}`;
+    case 'step_profile_changed': {
+      const clamp = d.clamped ? ` (clamped, requested ${d.requested_model ?? '-'} / ${d.requested_effort ?? '-'})` : '';
+      return `step_profile_changed  ${d.step_id}: ${d.to_model ?? 'default'} / ${d.to_effort ?? 'default'}${clamp}`;
+    }
+    case 'variable_changed_by_conductor':
+      return `variable_changed  ${d.variable} = ${shownValue(d.to)}`;
     case 'variable_set_by_workflow':
       return `variable_set  ${d.variable} = ${shownValue(d.value)} (${d.state_id}, ${d.output_label})`;
     case 'transition_taken': return `transition_taken  ${d.from_state} → ${d.to_state} (${d.output_label})`;

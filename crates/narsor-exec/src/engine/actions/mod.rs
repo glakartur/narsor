@@ -35,7 +35,7 @@ pub mod agent;
 pub mod answer;
 pub mod harness;
 pub mod human;
-mod process_group;
+pub(crate) mod process_group;
 pub mod profile;
 pub mod scope;
 pub mod script;

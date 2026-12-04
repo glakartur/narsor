@@ -95,9 +95,11 @@ pub mod home;
 pub mod home_sources;
 pub mod init;
 mod materials;
+mod operations;
 pub mod preflight;
 pub mod profile;
 mod reader;
+mod runner_state;
 pub mod secrets;
 
 #[cfg(test)]
@@ -135,11 +137,13 @@ use crate::engine::{
     Engine, EngineError, HumanInputDelivery, OwnerMessage, Recovery, UsageReporter,
 };
 use crate::persistence::PersistenceError;
+use crate::workspace::conductor_repos::{RepoDirs, RepoSite, RepositoryOps, RepositoryTokens};
 use crate::workspace::{GitAccess, WorkspaceError};
 use home::CLAUDE_CONFIG_DIR_ENV;
 use narsor_protocol::controller::{
     CommandActor, HarnessUnavailable, OwnerCommand, ResumeMessage, RunnerProblem,
 };
+use runner_state::{AttemptModel, RunnerState};
 
 pub use home::{HarnessHome, HomeMode};
 pub use init::{initialize, Initialization};
@@ -508,7 +512,32 @@ async fn work(
             )
         },
     );
+    session
+        .operations
+        .set_repository_ops(operations::repository_ops(git, &environment.secrets));
     session.begin(&spec).await
+}
+
+/// The Git repositories of the task, as the conductor's repository
+/// operations see them. A folder copied from this machine has no remote to
+/// clone or push to, so it is not among them.
+fn repository_sites(storage: &TaskStorage, spec: &TaskLaunchSpec) -> Vec<RepoSite> {
+    spec.workspace
+        .repositories
+        .iter()
+        .filter_map(|repository| match &repository.source {
+            TaskRepositorySource::Git(identity) => Some(RepoSite {
+                name: repository.name.clone(),
+                remote_url: identity.remote_url.clone(),
+                workspace_dir: storage.repository_dir(&repository.name),
+                task_branches: [repository.branch.clone(), identity.git_ref.clone()]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+            }),
+            TaskRepositorySource::Local { .. } => None,
+        })
+        .collect()
 }
 
 /// Assembles the work phase of one runner process: the usage forwarder,
@@ -556,6 +585,18 @@ fn assemble_session(
     let engine = Arc::new(customize(engine, &reporter));
 
     let conductor = conductor(&engine, &storage, Arc::clone(&harness), &definition);
+    let mut operations = operations::Operations::new();
+    if let Some(endpoint) = conductor.chat_endpoint() {
+        operations.adopt(endpoint);
+    }
+    operations.set_repositories(
+        repository_sites(&storage, spec),
+        RepoDirs {
+            clones: storage.conductor_own_dir(),
+            mirrors: storage.push_mirrors_dir(),
+        },
+        RepositoryOps::new(GitAccess::User, RepositoryTokens::none()),
+    );
     Session {
         storage,
         engine,
@@ -582,6 +623,10 @@ fn assemble_session(
         startup_commands: Vec::new(),
         launching: false,
         launch_comment_wanted: false,
+        starting: true,
+        attempt: None,
+        state_written: None,
+        operations,
     }
 }
 
@@ -1091,6 +1136,17 @@ struct Session {
     /// Whether the move being settled at the launch is the last one, the
     /// only one that takes the comment left on the pause.
     launch_comment_wanted: bool,
+    /// The runner has not finished deciding how to continue (R11).
+    starting: bool,
+    /// The model and effort of the attempt's harness session now running,
+    /// from `AgentSessionStarted` until the attempt ends.
+    attempt: Option<AttemptModel>,
+    /// What the runner-state file says now: it is written only when the
+    /// state differs.
+    state_written: Option<RunnerState>,
+    /// The endpoint the conductor calls operations on during a chat turn
+    /// (U4).
+    operations: operations::Operations,
 }
 
 /// How the work on this storage continues.
@@ -1173,6 +1229,8 @@ impl Session {
 
     /// Decides how to continue, starts the work and drives it.
     async fn begin(&mut self, spec: &TaskLaunchSpec) -> Result<RunnerExit, RunnerError> {
+        self.operations
+            .listen(self.storage.root(), &self.storage.bookkeeping_dir());
         if let Some(exit) = self.start_work(spec).await? {
             return Ok(exit);
         }
@@ -1211,6 +1269,8 @@ impl Session {
                 .as_ref()
                 .map(|launch| launch.launch_generation),
         ))?;
+        // The file says "starting" and nothing stale from an earlier run.
+        self.sync_runner_state(None);
         // A queued or paused task may have missed a change of the default:
         // its first action starts on the current one, not on the fallback.
         self.ask_default_harness().await?;
@@ -1253,6 +1313,8 @@ impl Session {
         self.conductor.restore_at_startup();
         self.request_title();
         self.workspaces.refresh();
+        self.starting = false;
+        self.sync_runner_state(None);
         Ok(None)
     }
 
@@ -1734,18 +1796,16 @@ impl Session {
         problem: Option<RunnerProblem>,
         stopping: bool,
     ) -> Result<RunnerSnapshot, RunnerError> {
-        let pass_active = self.pass_active();
+        let state = self.sync_runner_state(problem);
         snapshot::build(
             &self.engine,
             &mut self.cache,
             snapshot::SnapshotContext {
                 workspaces: &self.workspaces,
                 execution_id: self.execution_id.as_deref(),
-                pass_active,
-                problem,
+                state: &state,
                 stopping,
                 conductor_unavailable: self.conductor.unavailable_reason(),
-                default_harness_unavailable: self.harness_unavailable.as_ref(),
             },
         )
     }
@@ -1790,6 +1850,9 @@ impl Session {
                 }
                 RunnerDirective::Continue => pause_asked = false,
             }
+
+            // The file follows the state the loop just acted on.
+            self.sync_runner_state(None);
 
             // Before the report: a refused one would otherwise hold the
             // link back each time, and the renewal it needs never be made.
@@ -1837,6 +1900,7 @@ impl Session {
             tokio::select! {
                 finished = wait_for(&mut self.pass) => {
                     self.pass = None;
+                    self.attempt = None;
                     self.workspaces.refresh();
                     dirty = true;
                     self.outbox_due = true;
@@ -1847,7 +1911,12 @@ impl Session {
                         Err(error) => tracing::error!(%error, "the engine pass panicked"),
                     }
                 }
+                Some(call) = self.operations.calls.recv() => {
+                    self.handle_operation(call);
+                    dirty = true;
+                }
                 _ = self.conductor.passes().ended() => {
+                    self.attempt = None;
                     dirty = true;
                     self.outbox_due = true;
                 }
@@ -1863,6 +1932,9 @@ impl Session {
                     }
                 }
                 event = events.recv() => {
+                    if let Ok(event) = &event {
+                        self.follow_attempt(&event.data);
+                    }
                     if matches!(&event, Ok(event) if matches!(event.data, EventData::TransitionTaken { .. })) {
                         self.workspaces.refresh();
                     }

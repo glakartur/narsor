@@ -17,6 +17,8 @@
 //!                   one verified, complete directory per material id
 //!     outbox/       documents the task leaves for its owner: each folder
 //!                   is published as a material once no engine pass runs
+//!     conductor-work/  the conductor's own writable directory in chat mode,
+//!                   one per task: its clones and notes
 //!     narsor/       the runner's bookkeeping, below
 //!         runner.lock        held for as long as one runner works here
 //!         initialized.json   the initialization marker (R39)
@@ -31,11 +33,19 @@
 //!         conductor.json     a per-task conductor harness an older version
 //!                            kept; neither read nor removed any more
 //!         work/              scratch of the conductor's isolated invocations
+//!         conductor/{id}/    the conductor's state.json, title.json and
+//!                            annotations/ (internal, never readable by it)
+//!         checkpoints/{id}/  the workspace checkpoints of the execution
 //!         claude-profile/    the Claude profile source as the last start
 //!                            saw it, the base of the next merge (KTD6)
 //!         workspace.partial/ a clone under way, never a workspace
 //!         materials.partial/ a material delivery under way
 //! ```
+//!
+//! The execution directory `state/executions/{id}/` holds only files the
+//! conductor may read ([`StatePaths::readable_paths`]); what is internal
+//! lives under `narsor/`. A storage from before that split is moved at the
+//! start of every run ([`TaskStorage::prepare`]).
 //!
 //! `materials/` and `outbox/` sit beside the workspace, never inside it: a
 //! material reaches the agent without ever touching the product
@@ -77,6 +87,8 @@ pub const BOOKKEEPING_DIR: &str = "narsor";
 pub const MATERIALS_DIR: &str = "materials";
 /// Directory the task leaves documents in for its owner (U9).
 pub const OUTBOX_DIR: &str = "outbox";
+/// The conductor's own writable directory, one per task.
+pub const CONDUCTOR_OWN_DIR: &str = "conductor-work";
 
 /// Entries a filesystem may put into a fresh volume on its own. Anything
 /// else in an uninitialized storage means it is not empty (R39).
@@ -187,9 +199,22 @@ impl TaskStorage {
         self.bookkeeping_dir().join("work")
     }
 
-    /// The Engine store rooted on this storage.
+    /// `{root}/conductor-work`: the conductor's own writable directory in
+    /// chat mode. Not the scratch of [`Self::conductor_work_dir`].
+    pub fn conductor_own_dir(&self) -> PathBuf {
+        self.root.join(CONDUCTOR_OWN_DIR)
+    }
+
+    /// `{root}/narsor/push-mirrors`: the bare repositories the runner pushes
+    /// the conductor's branches from (U6). Only narsor writes there.
+    pub fn push_mirrors_dir(&self) -> PathBuf {
+        self.bookkeeping_dir().join("push-mirrors")
+    }
+
+    /// The Engine store rooted on this storage. Its internal files live in
+    /// the bookkeeping directory.
     pub fn store(&self) -> ExecutionStore {
-        ExecutionStore::new(self.state_dir())
+        ExecutionStore::with_internal_root(self.state_dir(), self.bookkeeping_dir())
     }
 
     /// Takes the storage's exclusive runner lock, refusing at once when
@@ -241,7 +266,10 @@ impl TaskStorage {
         Ok(StorageLock { _file: file })
     }
 
-    /// Creates the directories every run needs, all on the storage.
+    /// Creates the directories every run needs, all on the storage, and
+    /// moves a storage with the old layout to the new one (internal files
+    /// out of the execution directories). Call it before the conductor is
+    /// restored and before any pass.
     pub fn prepare(&self) -> Result<(), RunnerError> {
         for dir in [
             self.state_dir(),
@@ -249,8 +277,16 @@ impl TaskStorage {
             self.bookkeeping_dir(),
             self.materials_dir(),
             self.outbox_dir(),
+            self.conductor_own_dir(),
         ] {
             create_dir(&dir)?;
+        }
+        let moved = self.store().migrate_internal_layout()?;
+        if moved > 0 {
+            tracing::info!(
+                moved,
+                "moved internal files out of the execution directories"
+            );
         }
         Ok(())
     }
@@ -265,6 +301,7 @@ impl TaskStorage {
             BOOKKEEPING_DIR,
             MATERIALS_DIR,
             OUTBOX_DIR,
+            CONDUCTOR_OWN_DIR,
         ]
         .into_iter()
         .chain(FILESYSTEM_ENTRIES)
@@ -569,4 +606,186 @@ fn read_optional<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T
         return Ok(None);
     }
     read_json(path).map(Some).map_err(RunnerError::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use chrono::Utc;
+
+    use super::*;
+    use crate::conductor::{Annotation, ConductorState, ConductorStore};
+
+    /// A directory that deletes itself.
+    struct TempRoot(PathBuf);
+
+    impl TempRoot {
+        fn new() -> Self {
+            let path =
+                std::env::temp_dir().join(format!("narsor-storage-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const EXECUTION: &str = "exec-1";
+
+    fn write(path: &Path, text: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn annotation() -> Annotation {
+        Annotation {
+            key: "gate-1".to_string(),
+            summary: "a summary".to_string(),
+            recommendation: None,
+            created_at: Utc::now(),
+        }
+    }
+
+    fn marked_state() -> ConductorState {
+        let mut state = ConductorState::default();
+        state.used_retries.insert("episode-1".to_string());
+        state
+    }
+
+    /// Lays an execution out the way a build from before the split did.
+    fn write_old_layout(storage: &TaskStorage) -> PathBuf {
+        let paths = storage.store().paths().clone();
+        let execution = paths.execution_dir(EXECUTION);
+        let conductor = paths.conductor_dir(EXECUTION);
+        write(&execution.join("state.json"), "{}");
+        write(
+            &conductor.join("state.json"),
+            &serde_json::to_string(&marked_state()).unwrap(),
+        );
+        write(&conductor.join("title.json"), r#"{"title":"Old title"}"#);
+        write(&conductor.join("chat.jsonl"), "");
+        write(
+            &conductor.join("annotations").join("gate-1.json"),
+            &serde_json::to_string(&annotation()).unwrap(),
+        );
+        write(&execution.join("checkpoint.code.bundle"), "bundle");
+        write(&execution.join("checkpoint.code.git").join("HEAD"), "ref");
+        execution
+    }
+
+    fn entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The execution directory holds only what the conductor may read.
+    #[test]
+    fn a_new_task_keeps_bookkeeping_and_checkpoints_out_of_the_execution_directory() {
+        let root = TempRoot::new();
+        let storage = TaskStorage::new(&root.0);
+        storage.prepare().unwrap();
+        let store = storage.store();
+        let paths = store.paths();
+        store.create_execution_dirs(EXECUTION).unwrap();
+
+        let conductor = ConductorStore::new(paths, EXECUTION);
+        conductor.save_state(&marked_state()).unwrap();
+        conductor.save_generated_title("A title").unwrap();
+        conductor.save_annotation(&annotation()).unwrap();
+        conductor
+            .append_chat(crate::conductor::ChatEntry::new(
+                crate::conductor::ChatAuthor::Operator,
+                crate::conductor::ChatEntryKind::Message,
+                "hello",
+            ))
+            .unwrap();
+        write(&paths.checkpoint_file(EXECUTION, "code"), "bundle");
+
+        assert!(storage.conductor_own_dir().is_dir());
+        assert_eq!(
+            entries(&paths.execution_dir(EXECUTION)),
+            ["artifacts", "conductor", "events"]
+        );
+        assert_eq!(
+            entries(&paths.conductor_dir(EXECUTION)),
+            ["chat.jsonl", "threads.json"]
+        );
+        assert!(root.0.join("narsor/conductor/exec-1/state.json").is_file());
+        assert!(root
+            .0
+            .join("narsor/checkpoints/exec-1/checkpoint.code.bundle")
+            .is_file());
+        assert!(storage.foreign_entries().unwrap().is_empty());
+    }
+
+    /// A start-up on old-layout storage moves the files, also after a stop
+    /// halfway through the move, and the moved files still serve.
+    #[test]
+    fn start_up_moves_an_old_layout_and_finishes_an_interrupted_move() {
+        let root = TempRoot::new();
+        let storage = TaskStorage::new(&root.0);
+        let execution = write_old_layout(&storage);
+        // The stop halfway: the state file already moved, nothing else.
+        let paths = storage.store().paths().clone();
+        write(
+            &paths.conductor_internal_dir(EXECUTION).join("state.json"),
+            &serde_json::to_string(&marked_state()).unwrap(),
+        );
+        fs::remove_file(paths.conductor_dir(EXECUTION).join("state.json")).unwrap();
+
+        storage.prepare().unwrap();
+        storage.prepare().unwrap();
+
+        assert_eq!(entries(&execution), ["conductor", "state.json"]);
+        assert_eq!(entries(&paths.conductor_dir(EXECUTION)), ["chat.jsonl"]);
+        assert!(paths.checkpoint_file(EXECUTION, "code").is_file());
+        assert!(paths
+            .checkpoint_scratch(EXECUTION, "code")
+            .join("HEAD")
+            .is_file());
+        let conductor = ConductorStore::new(&paths, EXECUTION);
+        assert_eq!(
+            conductor.load_generated_title().unwrap().as_deref(),
+            Some("Old title")
+        );
+        assert_eq!(conductor.load_state().unwrap(), marked_state());
+        assert_eq!(
+            conductor
+                .load_annotation("gate-1")
+                .unwrap()
+                .unwrap()
+                .summary,
+            "a summary"
+        );
+        assert!(!paths.legacy_conductor_annotations_dir(EXECUTION).exists());
+    }
+
+    /// A reader cannot move anything, so it reads the old paths.
+    #[test]
+    fn a_reader_serves_the_conductor_from_an_old_layout_without_moving_it() {
+        let root = TempRoot::new();
+        let storage = TaskStorage::new(&root.0);
+        let execution = write_old_layout(&storage);
+        let paths = storage.store().paths().clone();
+
+        let conductor = ConductorStore::new(&paths, EXECUTION);
+        assert_eq!(conductor.load_state().unwrap(), marked_state());
+        assert_eq!(
+            conductor.load_generated_title().unwrap().as_deref(),
+            Some("Old title")
+        );
+        assert!(conductor.load_annotation("gate-1").unwrap().is_some());
+        assert!(conductor.exists());
+        assert!(execution.join("checkpoint.code.bundle").is_file());
+    }
 }

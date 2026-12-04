@@ -212,7 +212,7 @@ mod tests {
             }
         );
 
-        let dir = store.paths().conductor_dir(&execution.id);
+        let dir = store.paths().conductor_internal_dir(&execution.id);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("state.json"), "{ not json").unwrap();
 

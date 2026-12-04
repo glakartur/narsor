@@ -1,0 +1,49 @@
+# Steps and variables the conductor may edit for the owner. The globals give
+# every agent step a default and a ceiling of `medium`; `check` is a script.
+schema: v2
+name: engine-task-edits
+version: 1
+
+globals:
+  default_model: small
+  default_effort: low
+  ceiling: { model: medium, effort: high }
+
+states:
+  plan:
+    action:
+      type: agent
+      prompt: Plan it.
+    variables:
+      - name: mode
+        type: select
+        options: [fast, careful]
+      - name: count
+        type: integer
+      - name: summary
+      - name: memo
+        scope: local
+      - name: autopilot
+        source: workflow
+    exit:
+      next: check
+
+  check:
+    action:
+      type: script
+      command: "true"
+    exit:
+      next: review
+
+  review:
+    action:
+      type: agent
+      prompt: "Review it. Mode: {{ context.variables.mode }}."
+    exit:
+      next: done
+
+  done:
+    description: Finished.
+
+terminal_states:
+  done: completed

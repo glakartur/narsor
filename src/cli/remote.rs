@@ -31,7 +31,8 @@ use crate::api::{
     ApiClient, ClientError, ConversationResponse as PageResponse, HumanInputDeliveryDto,
     ServerTarget, TokenSource, UsageSource,
 };
-use crate::conductor::{ChatAuthor, ChatEntry, ConductorView};
+use crate::chat_entry_text::chat_entry_lines;
+use crate::conductor::{ChatEntry, ConductorView};
 use crate::config::Flags;
 use crate::controller_protocol::{
     ConductorReadQuery, ConductorReadResponse, ConversationPageQuery, CreateEnrollmentRequest,
@@ -1790,16 +1791,9 @@ fn print_conductor_overview(view: &ConductorView) {
 }
 
 fn print_chat_entry(entry: &ChatEntry) {
-    let author = match entry.author {
-        ChatAuthor::Operator => "you",
-        ChatAuthor::Conductor => "conductor",
-    };
-    println!(
-        "#{:<4} {}  {author}: {}",
-        entry.sequence,
-        entry.at.to_rfc3339(),
-        entry.text
-    );
+    for line in chat_entry_lines(entry) {
+        println!("{line}");
+    }
 }
 
 /// Prints every event of the task's execution, page by page. A task whose

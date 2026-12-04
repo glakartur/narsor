@@ -1775,6 +1775,63 @@ async fn a_confirmed_retry_recovers_an_unknown_execution() {
     retry_confirmed_without_a_failure_record(ExecutionStatus::Unknown).await;
 }
 
+/// A chat stored before chat mode dropped proposals (R13): its proposal
+/// entry loads, the view still shows it as waiting, and confirming it
+/// answers the gate through the same path as before.
+#[tokio::test]
+async fn an_open_proposal_in_a_chat_stored_before_chat_mode_can_still_be_confirmed() {
+    use narsor_engine::conductor::{pending_chat_proposals, ConductorView, ProposalState};
+
+    let fixture = Fixture::new("human_decision", None, vec![]);
+    let (execution, pending) = at_the_gate(&fixture).await;
+    let store = fixture.harness.store();
+    let conductor = fixture.conductor_store(&execution.id);
+    let old_chat = [
+        r#"{"id":"m1","sequence":1,"at":"2026-01-02T03:04:05Z","author":"operator","kind":"message","text":"answer ok?","in_reply_to":null,"payload":null}"#.to_string(),
+        json!({
+            "id": "p1", "sequence": 2, "at": "2026-01-02T03:04:20Z", "author": "conductor",
+            "kind": "proposal", "text": "Answer 'ok'", "in_reply_to": "m1",
+            "payload": {
+                "episode": pending.episode_key(), "state_id": "check",
+                "proposal": {"kind": "answer_input", "label": "ok"},
+                "confidence": "high", "rationale": "It passed."
+            }
+        })
+        .to_string(),
+    ]
+    .join("\n");
+    std::fs::create_dir_all(conductor.dir()).expect("create the directory");
+    std::fs::write(conductor.dir().join("chat.jsonl"), format!("{old_chat}\n"))
+        .expect("write the old chat");
+
+    let view =
+        ConductorView::read(&store, &execution.id, MAIN_THREAD_ID, 0, 100).expect("read the view");
+    assert!(view
+        .chat
+        .iter()
+        .any(|entry| entry.kind == ChatEntryKind::Proposal && entry.id == "p1"));
+    assert_eq!(view.proposals[0].state, ProposalState::Pending);
+    assert_eq!(
+        pending_chat_proposals(&store, &execution.id)
+            .expect("the waiting ones")
+            .len(),
+        1
+    );
+
+    let confirmed = fixture
+        .registry
+        .confirm_proposal(&fixture.definition, &execution.id, "p1")
+        .expect("confirm the old proposal");
+    assert_eq!(confirmed.outcome.status, ProposalStatus::Executed);
+    let finished = confirmed
+        .pass
+        .expect("answering the gate runs it on")
+        .run_to_completion(&fixture.definition)
+        .await
+        .expect("run on");
+    assert_eq!(finished.status, ExecutionStatus::Completed);
+}
+
 // ---------------------------------------------------------------------------
 // What an owner reads of the conductor (U5)
 // ---------------------------------------------------------------------------

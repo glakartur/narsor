@@ -191,7 +191,8 @@ impl Engine {
 
     /// Writes the profile a `profile` step's result carries to
     /// `step-profile.json`, replacing the one before; an empty profile
-    /// replaces it too. A result without one — the operator's, for a step
+    /// replaces it too. The conductor's entries (`profiled_by: conductor`) for
+    /// steps the result does not name are kept. A result without one — the operator's, for a step
     /// whose output was never usable — leaves the file alone.
     pub(crate) fn store_step_profile(
         &self,
@@ -213,8 +214,17 @@ impl Engine {
                 state.id
             )
         })?;
+        // Under the lock of the conductor's own edits: the conductor's
+        // entries for steps this result does not name stay.
+        let lock = lifecycle::task_edits::edit_lock(&execution.id);
+        let _held = lifecycle::task_edits::held(&lock);
+        let merged = self
+            .store
+            .read_step_profile(&execution.id)
+            .map(|stored| stored.merged_with_profile_result(&entries))
+            .unwrap_or(entries);
         self.store
-            .write_step_profile(&execution.id, &entries)
+            .write_step_profile(&execution.id, &merged)
             .map_err(|error| {
                 format!(
                     "the step profile of state '{}' could not be written: {error}",

@@ -6,6 +6,8 @@
 
 pub use narsor_api_client::api;
 
+#[path = "client/chat_entry_text.rs"]
+pub mod chat_entry_text;
 #[path = "cli/mod.rs"]
 pub mod cli;
 #[path = "client/config.rs"]

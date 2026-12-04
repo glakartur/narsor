@@ -35,10 +35,12 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
+use super::operations::ChatEndpoint;
 use super::preflight::{find_on_path, is_executable};
 use super::storage::TaskStorage;
 use super::Session;
 use crate::conductor::assembly::{build, restore_at_startup};
+use crate::conductor::chat_mode::{ChatModeSetup, ChatOperations};
 use crate::conductor::{
     ConductorInvoker, ConductorRegistry, HarnessInvoker, LiveHarness, PassLauncher, MAIN_THREAD_ID,
 };
@@ -62,6 +64,26 @@ pub(super) struct ConductorHost {
     passes: Arc<RunnerPasses>,
     /// Where a harness binary is looked for.
     probe: HarnessProbe,
+    /// The endpoint the chat turns issue tokens into; the session listens
+    /// on it. `None` when the conductor was built without chat mode.
+    chat_endpoint: Option<Arc<ChatEndpoint>>,
+}
+
+/// The environment variable that overrides the time limit of one chat turn,
+/// in seconds (60 to 14400). A turn can clone and push, so its default is
+/// longer than an automatic invocation's.
+pub(super) const CHAT_TIMEOUT_ENV: &str = "NARSOR_CONDUCTOR_CHAT_TIMEOUT_SECS";
+
+/// The time limit [`CHAT_TIMEOUT_ENV`] asks for; `None` for a value that is
+/// absent or out of bounds.
+fn chat_timeout_override(value: Option<&str>) -> Option<std::time::Duration> {
+    super::operations::bounded_seconds(value, 60..=14_400)
+}
+
+/// The program that serves the conductor's tools: this binary, run with the
+/// helper subcommand.
+fn helper_program() -> std::path::PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("narsor-runner"))
 }
 
 impl ConductorHost {
@@ -78,23 +100,41 @@ impl ConductorHost {
         extra_args: AgentArgs,
         profile: narsor_exec::conductor::ConductorProfile,
     ) -> Self {
+        let endpoint = Arc::new(ChatEndpoint::default());
+        let mut chat = ChatModeSetup::new(
+            storage.root(),
+            storage.conductor_own_dir(),
+            helper_program(),
+        );
+        chat.home_dir = storage.home_dir();
+        chat.internal_dirs = vec![storage.bookkeeping_dir()];
+        chat.operations = Some(Arc::clone(&endpoint) as Arc<dyn ChatOperations>);
+        chat.timeout = chat_timeout_override(std::env::var(CHAT_TIMEOUT_ENV).ok().as_deref());
         let invoker = HarnessInvoker::new(
             engine.store().clone(),
             storage.root(),
             storage.conductor_work_dir(),
         )
+        .with_chat_mode(chat)
         .with_default_harness_source(harness.clone())
         .with_extra_args(extra_args)
         .with_profile(profile)
         .with_reading_sink(engine.reading_sink())
         .with_pinned_definition(Arc::clone(definition));
-        Self::assemble_with(
+        let mut host = Self::assemble_with(
             engine,
             harness,
             definition,
             Arc::new(invoker),
             HarnessProbe::process(),
-        )
+        );
+        host.chat_endpoint = Some(endpoint);
+        host
+    }
+
+    /// The endpoint the chat turns issue tokens into, when there is one.
+    pub(super) fn chat_endpoint(&self) -> Option<Arc<ChatEndpoint>> {
+        self.chat_endpoint.clone()
     }
 
     /// [`Self::assemble`] with the conductor run by `invoker`, and harness
@@ -121,6 +161,7 @@ impl ConductorHost {
             harness,
             passes,
             probe,
+            chat_endpoint: None,
         };
         let unavailable = host.probe.unavailable(&host.harness.get());
         host.refresh(unavailable);
@@ -294,6 +335,22 @@ impl PassLauncher for RunnerPasses {
             ended.notify_one();
         });
         *self.lock() = Some(handle);
+    }
+}
+
+#[cfg(test)]
+mod chat_timeout_tests {
+    use super::*;
+
+    #[test]
+    fn the_chat_time_limit_can_be_set_within_bounds_only() {
+        let seconds = |value| chat_timeout_override(value).map(|limit| limit.as_secs());
+
+        assert_eq!(seconds(Some("7200")), Some(7200));
+        assert_eq!(seconds(Some(" 60 ")), Some(60));
+        for refused in [None, Some("59"), Some("14401"), Some("soon"), Some("")] {
+            assert_eq!(seconds(refused), None, "{refused:?}");
+        }
     }
 }
 

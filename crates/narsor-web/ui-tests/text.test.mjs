@@ -38,6 +38,11 @@ test('event details follow the TUI texts', () => {
   assert.equal(eventDetail({ type: 'conductor_decision', kind: 'retry' }), 'conductor_decision  retry (low)');
   assert.equal(eventDetail({ type: 'permission_denied_ignored', tool_name: 'Bash', summary: 'rm -rf' }), 'odmowa pominięta · agent · Bash · rm -rf');
   assert.equal(eventDetail({ type: 'variable_set_by_workflow', variable: 'x', value: { a: 1 }, state_id: 's', output_label: 'o' }), 'variable_set  x = {"a":1} (s, o)');
+  assert.equal(eventDetail({ type: 'variable_changed_by_conductor', variable: 'mode', from: 'fast', to: 'careful' }), 'variable_changed  mode = careful');
+  assert.equal(
+    eventDetail({ type: 'step_profile_changed', step_id: 'review', to_model: 'medium', to_effort: null, requested_model: 'large', clamped: true }),
+    'step_profile_changed  review: medium / default (clamped, requested large / -)',
+  );
   assert.equal(eventDetail({ type: 'brand_new' }), 'unknown_event');
 });
 
