@@ -137,6 +137,7 @@ use crate::engine::{
     Engine, EngineError, HumanInputDelivery, OwnerMessage, Recovery, UsageReporter,
 };
 use crate::persistence::PersistenceError;
+use crate::workspace::conductor_repos::{RepoDirs, RepoSite, RepositoryOps, RepositoryTokens};
 use crate::workspace::{GitAccess, WorkspaceError};
 use home::CLAUDE_CONFIG_DIR_ENV;
 use narsor_protocol::controller::{
@@ -511,7 +512,32 @@ async fn work(
             )
         },
     );
+    session
+        .operations
+        .set_repository_ops(operations::repository_ops(git, &environment.secrets));
     session.begin(&spec).await
+}
+
+/// The Git repositories of the task, as the conductor's repository
+/// operations see them. A folder copied from this machine has no remote to
+/// clone or push to, so it is not among them.
+fn repository_sites(storage: &TaskStorage, spec: &TaskLaunchSpec) -> Vec<RepoSite> {
+    spec.workspace
+        .repositories
+        .iter()
+        .filter_map(|repository| match &repository.source {
+            TaskRepositorySource::Git(identity) => Some(RepoSite {
+                name: repository.name.clone(),
+                remote_url: identity.remote_url.clone(),
+                workspace_dir: storage.repository_dir(&repository.name),
+                task_branches: [repository.branch.clone(), identity.git_ref.clone()]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+            }),
+            TaskRepositorySource::Local { .. } => None,
+        })
+        .collect()
 }
 
 /// Assembles the work phase of one runner process: the usage forwarder,
@@ -559,6 +585,15 @@ fn assemble_session(
     let engine = Arc::new(customize(engine, &reporter));
 
     let conductor = conductor(&engine, &storage, Arc::clone(&harness), &definition);
+    let mut operations = operations::Operations::new();
+    operations.set_repositories(
+        repository_sites(&storage, spec),
+        RepoDirs {
+            clones: storage.conductor_own_dir(),
+            mirrors: storage.push_mirrors_dir(),
+        },
+        RepositoryOps::new(GitAccess::User, RepositoryTokens::none()),
+    );
     Session {
         storage,
         engine,
@@ -588,7 +623,7 @@ fn assemble_session(
         starting: true,
         attempt: None,
         state_written: None,
-        operations: operations::Operations::new(),
+        operations,
     }
 }
 
@@ -1874,8 +1909,7 @@ impl Session {
                     }
                 }
                 Some(call) = self.operations.calls.recv() => {
-                    let reply = self.run_operation(&call.request);
-                    let _ = call.reply.send(reply);
+                    self.handle_operation(call);
                     dirty = true;
                 }
                 _ = self.conductor.passes().ended() => {

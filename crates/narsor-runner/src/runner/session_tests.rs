@@ -4955,6 +4955,107 @@ async fn set_variables_without_a_pass_is_applied_with_one_event_and_one_record_e
     assert_eq!(events, vec![json!("careful"), json!("fast")]);
 }
 
+/// Asks the session for one operation the way the socket does, and waits
+/// for the reply.
+async fn ask_operation(
+    fixture: &Fixture,
+    token: &str,
+    name: &str,
+    arguments: Value,
+) -> narsor_protocol::conductor_ops::OperationReply {
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    fixture.session.handle_operation(operations::OperationCall {
+        request: operation(token, name, arguments),
+        reply,
+    });
+    answer.await.expect("the operation replies")
+}
+
+/// U6: a clone, a push of a new branch and a push to the task's branch run
+/// in tasks of their own, reply when done, and leave one record each.
+#[tokio::test]
+async fn repository_operations_reply_when_done_and_leave_one_record_each() {
+    use narsor_protocol::conductor_ops::OperationStatus::{Applied, Refused};
+    let root = TempRoot::new();
+    let spec = two_repository_spec(&root, WORKSPACES);
+    let mut fixture = Fixture::start(&root, &spec, Agent::new(vec![], Reply::Hang));
+    fixture.begin().await;
+    fixture.readings_settled().await;
+    fixture.session.operations.set_repository_ops(
+        crate::workspace::conductor_repos::RepositoryOps::new(
+            GitAccess::PinnedOnly {
+                home: root.dir("git-home"),
+            },
+            crate::workspace::conductor_repos::RepositoryTokens::none(),
+        )
+        .with_local_remotes_for_tests(),
+    );
+    let turn = fixture.session.operations.tokens.issue_turn_token("main");
+    let origin = root.0.join("code-origin");
+
+    let cloned = ask_operation(
+        &fixture,
+        turn.token(),
+        "repo_clone",
+        json!({ "repository": "code" }),
+    )
+    .await;
+    let clone = fixture.session.storage.conductor_own_dir().join("code");
+    fs::write(clone.join("follow-up.md"), "notes\n").unwrap();
+    git(&clone, &["add", "."]);
+    git(&clone, &["commit", "-q", "-m", "follow-up"]);
+    let pushed = ask_operation(
+        &fixture,
+        turn.token(),
+        "repo_push_branch",
+        json!({ "repository": "code", "branch": "docs/follow-up" }),
+    )
+    .await;
+    let to_task_branch = ask_operation(
+        &fixture,
+        turn.token(),
+        "repo_push_branch",
+        json!({ "repository": "code", "branch": "main" }),
+    )
+    .await;
+    let stranger = ask_operation(
+        &fixture,
+        turn.token(),
+        "repo_push_branch",
+        json!({ "repository": "elsewhere", "branch": "x" }),
+    )
+    .await;
+
+    assert_eq!(cloned.status, Applied, "{}", cloned.message);
+    assert_eq!(pushed.status, Applied, "{}", pushed.message);
+    assert_eq!(to_task_branch.status, Refused);
+    assert_eq!(stranger.status, Refused);
+    assert_eq!(
+        git(&origin, &["rev-parse", "refs/heads/docs/follow-up"]),
+        git(&clone, &["rev-parse", "HEAD"])
+    );
+    let records: Vec<String> = operation_entries(&fixture, "main")
+        .into_iter()
+        .map(|entry| entry.text)
+        .collect();
+    assert_eq!(records.len(), 4, "{records:?}");
+    assert!(
+        records[0].starts_with("repo_clone: applied"),
+        "{}",
+        records[0]
+    );
+    assert!(
+        records[1].starts_with("repo_push_branch: applied"),
+        "{}",
+        records[1]
+    );
+    assert!(
+        records[2].starts_with("repo_push_branch: refused"),
+        "{}",
+        records[2]
+    );
+}
+
 /// A chat file from a newer version that holds an entry kind this one does
 /// not know still loads.
 #[test]

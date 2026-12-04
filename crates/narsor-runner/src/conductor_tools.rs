@@ -43,8 +43,10 @@ const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 /// The longest reply line the helper reads from the runner.
 const REPLY_LIMIT: u64 = 8 << 20;
 
-/// How long a call may wait for the runner (a clone can take a while).
-const CALL_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long a call may wait for the runner. A clone or a push may take
+/// many minutes; the runner stops a whole operation after 1.5 times
+/// `DEFAULT_GIT_TIMEOUT` (30 minutes), so the helper waits a little longer.
+const CALL_TIMEOUT: Duration = Duration::from_secs(35 * 60);
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;

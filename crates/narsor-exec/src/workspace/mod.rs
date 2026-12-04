@@ -18,6 +18,7 @@
 //! this module only provisions them.
 
 pub mod checkpoint;
+pub mod conductor_repos;
 pub mod provisioner;
 pub mod state;
 

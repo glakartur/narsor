@@ -50,8 +50,13 @@ use super::Session;
 use crate::conductor::{ChatAuthor, ChatEntry, ChatEntryKind};
 use crate::domain::profile::Setting;
 use crate::engine::{EditOutcome, EngineError, StepProfileChange, VariableChange};
+use crate::workspace::conductor_repos::{
+    ChangeRequestApi, ChangeRequestOutcome, CloneOutcome, PushOutcome, RepoDirs, RepoSite,
+    RepositoryOps, RestChangeRequests,
+};
 use narsor_protocol::conductor_ops::{
-    OperationName, OperationReply, OperationRequest, OperationStatus, SetStepProfileArguments,
+    OperationName, OperationReply, OperationRequest, OperationStatus, RepoCloneArguments,
+    RepoOpenMergeRequestArguments, RepoPushBranchArguments, SetStepProfileArguments,
     SetVariablesArguments,
 };
 
@@ -68,6 +73,13 @@ const REQUEST_LIMIT: u64 = 1 << 20;
 /// The channel's depth: operations of one turn are sequential, so a few
 /// waiting calls are already a client that misbehaves.
 const QUEUE_DEPTH: usize = 16;
+
+/// The refusal of a call whose token is not one of a running turn.
+const NO_TURN: &str = "no chat turn of this task is running for this call";
+
+/// The environment variable that overrides the time limit of one git call of
+/// the repository operations, in seconds (10 to 1200).
+pub(super) const REPO_TIMEOUT_ENV: &str = "NARSOR_CONDUCTOR_REPO_TIMEOUT_SECS";
 
 /// How the text of a refusal shows a name the conductor made up.
 fn shown(text: &str) -> String {
@@ -176,7 +188,7 @@ pub(super) fn dispatch(
     request: &OperationRequest,
 ) -> OperationReply {
     let Some(thread) = tokens.thread_of(&request.token) else {
-        return OperationReply::refused("no chat turn of this task is running for this call");
+        return OperationReply::refused(NO_TURN);
     };
     let (reply, details) = match OperationName::parse(&request.operation) {
         None => (
@@ -195,16 +207,30 @@ pub(super) fn dispatch(
         }
         Some(OperationName::SetStepProfile) => set_step_profile(host, &request.arguments),
         Some(OperationName::SetVariables) => set_variables(host, &request.arguments),
+        // The repository operations run apart from the drive loop (they
+        // wait for the network): see `Session::handle_operation`.
         Some(
-            operation @ (OperationName::RepoClone
+            OperationName::RepoClone
             | OperationName::RepoPushBranch
-            | OperationName::RepoOpenMergeRequest),
-        ) => (repository_operation(operation), Value::Null),
+            | OperationName::RepoOpenMergeRequest,
+        ) => (
+            OperationReply::refused("repository operations are not available on this path"),
+            Value::Null,
+        ),
     };
     let name = OperationName::parse(&request.operation).map_or_else(
         || shown(&request.operation),
         |name| name.as_str().to_string(),
     );
+    let (text, payload) = operation_record(&name, &reply, &details);
+    if let Err(error) = host.record(&thread, text, payload) {
+        tracing::warn!(%error, operation = %name, "an operation of the conductor could not be recorded");
+    }
+    reply
+}
+
+/// The text and payload of the `Operation` entry for one reply.
+fn operation_record(name: &str, reply: &OperationReply, details: &Value) -> (String, Value) {
     let status = match reply.status {
         OperationStatus::Applied => "applied",
         OperationStatus::Queued => "queued until the running step ends",
@@ -217,16 +243,7 @@ pub(super) fn dispatch(
         "message": reply.message,
         "changes": details,
     });
-    if let Err(error) = host.record(&thread, text, payload) {
-        tracing::warn!(%error, operation = %name, "an operation of the conductor could not be recorded");
-    }
-    reply
-}
-
-/// The repository operations (U6 fills them in). They are part of the
-/// protocol already, so the helper can list them.
-fn repository_operation(_operation: OperationName) -> OperationReply {
-    OperationReply::refused("not implemented yet")
+    (text, payload)
 }
 
 fn set_step_profile(host: &dyn OperationHost, arguments: &Value) -> (OperationReply, Value) {
@@ -305,6 +322,251 @@ fn set_variables(host: &dyn OperationHost, arguments: &Value) -> (OperationReply
     )
 }
 
+// ---------------------------------------------------------------------------
+// Repository operations (U6)
+// ---------------------------------------------------------------------------
+
+/// Writes one `Operation` entry; owned, so a spawned task can hold it.
+type Recorder = Arc<dyn Fn(&str, String, Value) -> Result<(), String> + Send + Sync>;
+
+/// What the repository operations work on. Cheap to clone into a task.
+#[derive(Clone)]
+pub(super) struct RepositoryWork {
+    ops: Arc<RepositoryOps>,
+    api: Arc<dyn ChangeRequestApi>,
+    sites: Vec<RepoSite>,
+    dirs: RepoDirs,
+}
+
+/// The git access of the repository operations: the runner's own, the
+/// task's declared forge tokens, and the time limit (the default, or
+/// [`REPO_TIMEOUT_ENV`]).
+pub(super) fn repository_ops(
+    access: crate::workspace::GitAccess,
+    declared_secrets: &[(String, crate::domain::SecretValue)],
+) -> RepositoryOps {
+    let tokens = crate::workspace::conductor_repos::RepositoryTokens::from_declared(
+        declared_secrets
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.expose())),
+    );
+    let ops = RepositoryOps::new(access, tokens);
+    match timeout_override(std::env::var(REPO_TIMEOUT_ENV).ok().as_deref()) {
+        Some(timeout) => ops.with_timeout(timeout),
+        None => ops,
+    }
+}
+
+/// The time limit [`REPO_TIMEOUT_ENV`] asks for; `None` for a value that is
+/// not a number of seconds from 10 to 1200 (the helper waits 35 minutes for
+/// a reply, so a longer limit would never be reached).
+fn timeout_override(value: Option<&str>) -> Option<std::time::Duration> {
+    value
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|seconds| (10..=1200).contains(seconds))
+        .map(std::time::Duration::from_secs)
+}
+
+/// The repository operation of a request, if it is one.
+fn repository_operation_of(request: &OperationRequest) -> Option<OperationName> {
+    OperationName::parse(&request.operation).filter(|operation| {
+        matches!(
+            operation,
+            OperationName::RepoClone
+                | OperationName::RepoPushBranch
+                | OperationName::RepoOpenMergeRequest
+        )
+    })
+}
+
+/// The site of a clone: the workspace repository whose name the clone's
+/// directory carries (`app`, or `app-<suffix>`; the longest name wins).
+fn site_of_clone<'a>(sites: &'a [RepoSite], directory: &str) -> Option<&'a RepoSite> {
+    sites
+        .iter()
+        .filter(|site| {
+            directory == site.name
+                || directory
+                    .strip_prefix(site.name.as_str())
+                    .is_some_and(|rest| rest.starts_with('-'))
+        })
+        .max_by_key(|site| site.name.len())
+}
+
+fn unknown_repository(sites: &[RepoSite], asked: &str) -> OperationReply {
+    OperationReply::refused(format!(
+        "'{}' is not a repository of this task; the repositories are {}",
+        shown(asked),
+        sites
+            .iter()
+            .map(|site| site.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+
+fn unknown_clone(sites: &[RepoSite], asked: &str) -> OperationReply {
+    OperationReply::refused(format!(
+        "'{}' is not a clone made by repo_clone (its name starts with the name of a repository: {})",
+        shown(asked),
+        sites
+            .iter()
+            .map(|site| site.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+
+/// Runs one repository operation, within the deadline of the operations.
+/// Returns the reply and the details for the record.
+async fn run_repository_operation(
+    work: &RepositoryWork,
+    operation: OperationName,
+    arguments: &Value,
+) -> (OperationReply, Value) {
+    let run = repository_operation(work, operation, arguments);
+    match tokio::time::timeout(work.ops.deadline(), run).await {
+        Ok(result) => result,
+        Err(_) => (
+            OperationReply::refused(
+                "the operation took too long and was stopped; nothing was changed on the remote that git did not finish",
+            ),
+            Value::Null,
+        ),
+    }
+}
+
+async fn repository_operation(
+    work: &RepositoryWork,
+    operation: OperationName,
+    arguments: &Value,
+) -> (OperationReply, Value) {
+    let sites = work.sites.as_slice();
+    match operation {
+        OperationName::RepoClone => {
+            let arguments: RepoCloneArguments = match serde_json::from_value(arguments.clone()) {
+                Ok(arguments) => arguments,
+                Err(error) => return (bad_arguments(&error), Value::Null),
+            };
+            let Some(site) = sites.iter().find(|site| site.name == arguments.repository) else {
+                return (
+                    unknown_repository(sites, &arguments.repository),
+                    Value::Null,
+                );
+            };
+            let outcome = work
+                .ops
+                .clone_repository(
+                    site,
+                    &work.dirs,
+                    arguments.base_branch.as_deref(),
+                    arguments.name.as_deref(),
+                )
+                .await;
+            let details = json!({ "repository": site.name });
+            match &outcome {
+                CloneOutcome::Cloned {
+                    directory,
+                    path,
+                    branch,
+                } => (
+                    OperationReply::applied(
+                        outcome.message(),
+                        Some(json!({
+                            "repository": directory,
+                            "path": path,
+                            "branch": branch,
+                        })),
+                    ),
+                    json!({ "repository": site.name, "clone": directory, "branch": branch }),
+                ),
+                _ => (OperationReply::refused(outcome.message()), details),
+            }
+        }
+        OperationName::RepoPushBranch => {
+            let arguments: RepoPushBranchArguments = match serde_json::from_value(arguments.clone())
+            {
+                Ok(arguments) => arguments,
+                Err(error) => return (bad_arguments(&error), Value::Null),
+            };
+            let Some((site, clone)) = clone_of(work, &arguments.repository) else {
+                return (unknown_clone(sites, &arguments.repository), Value::Null);
+            };
+            let outcome = work
+                .ops
+                .push_new_branch(site, &work.dirs, &clone, &arguments.branch)
+                .await;
+            let details = json!({
+                "repository": site.name,
+                "clone": arguments.repository,
+                "branch": shown(&arguments.branch),
+            });
+            match &outcome {
+                PushOutcome::Pushed { branch, commit } => (
+                    OperationReply::applied(
+                        outcome.message(),
+                        Some(json!({ "branch": branch, "commit": commit })),
+                    ),
+                    details,
+                ),
+                _ => (OperationReply::refused(outcome.message()), details),
+            }
+        }
+        OperationName::RepoOpenMergeRequest => {
+            let arguments: RepoOpenMergeRequestArguments =
+                match serde_json::from_value(arguments.clone()) {
+                    Ok(arguments) => arguments,
+                    Err(error) => return (bad_arguments(&error), Value::Null),
+                };
+            let Some((site, _)) = clone_of(work, &arguments.repository) else {
+                return (unknown_clone(sites, &arguments.repository), Value::Null);
+            };
+            let outcome = work
+                .ops
+                .open_change_request(
+                    site,
+                    &work.dirs,
+                    work.api.as_ref(),
+                    &arguments.branch,
+                    &arguments.title,
+                    arguments.description.as_deref().unwrap_or_default(),
+                    None,
+                )
+                .await;
+            let details = json!({
+                "repository": site.name,
+                "branch": shown(&arguments.branch),
+                "title": shown(&arguments.title),
+            });
+            match &outcome {
+                ChangeRequestOutcome::Opened { url } => (
+                    OperationReply::applied(outcome.message(), Some(json!({ "url": url }))),
+                    json!({
+                        "repository": site.name,
+                        "branch": shown(&arguments.branch),
+                        "title": shown(&arguments.title),
+                        "url": url,
+                    }),
+                ),
+                ChangeRequestOutcome::NotOpened(_) => {
+                    (OperationReply::refused(outcome.message()), details)
+                }
+            }
+        }
+        _ => (
+            OperationReply::refused("not a repository operation"),
+            Value::Null,
+        ),
+    }
+}
+
+/// The site of the clone `directory` and the clone's path.
+fn clone_of<'a>(work: &'a RepositoryWork, directory: &str) -> Option<(&'a RepoSite, PathBuf)> {
+    crate::workspace::conductor_repos::check_directory_name(directory).ok()?;
+    let site = site_of_clone(&work.sites, directory)?;
+    Some((site, work.dirs.clones.join(directory)))
+}
+
 fn bad_arguments(error: &serde_json::Error) -> OperationReply {
     OperationReply::refused(format!("the arguments do not fit the operation: {error}"))
 }
@@ -344,7 +606,75 @@ impl Session {
             .ok_or_else(|| "the task has no execution yet".to_string())
     }
 
-    /// Runs one call that came through the socket. Called by the drive loop.
+    /// Handles one call that came through the socket. Called by the drive
+    /// loop. The edits run here, in turn. A repository operation waits for
+    /// the network, so it runs in a task of its own and replies when done;
+    /// the drive loop goes on.
+    pub(super) fn handle_operation(&self, call: OperationCall) {
+        let OperationCall { request, reply } = call;
+        let Some(operation) = repository_operation_of(&request) else {
+            let _ = reply.send(self.run_operation(&request));
+            return;
+        };
+        let Some(thread) = self.operations.tokens.thread_of(&request.token) else {
+            let _ = reply.send(OperationReply::refused(NO_TURN));
+            return;
+        };
+        let Some(mut work) = self.operations.repositories.clone() else {
+            let _ = reply.send(OperationReply::refused(
+                "this task has no repositories the conductor may work on",
+            ));
+            return;
+        };
+        // The branches the task works on or from, now: no push goes there.
+        let branches: Vec<String> = self
+            .workspaces
+            .headers(&std::collections::BTreeMap::new())
+            .into_iter()
+            .flat_map(|header| [header.branch, header.base_branch])
+            .flatten()
+            .collect();
+        for site in &mut work.sites {
+            site.task_branches.extend(branches.iter().cloned());
+        }
+        let recorder = self.recorder();
+        tokio::spawn(async move {
+            let (result, details) =
+                run_repository_operation(&work, operation, &request.arguments).await;
+            let (text, payload) = operation_record(operation.as_str(), &result, &details);
+            match recorder {
+                Some(record) => {
+                    if let Err(error) = record(&thread, text, payload) {
+                        tracing::warn!(%error, operation = operation.as_str(), "an operation of the conductor could not be recorded");
+                    }
+                }
+                None => tracing::warn!(
+                    operation = operation.as_str(),
+                    "an operation of the conductor could not be recorded: no conductor"
+                ),
+            }
+            let _ = reply.send(result);
+        });
+    }
+
+    /// What writes `Operation` entries from another task; `None` while the
+    /// task has no execution or no conductor.
+    fn recorder(&self) -> Option<Recorder> {
+        let execution_id = self.execution_id.clone()?;
+        let registry = Arc::clone(self.conductor.registry().ok()?);
+        Some(Arc::new(move |thread, text, payload| {
+            let mut entry = ChatEntry::new(ChatAuthor::Conductor, ChatEntryKind::Operation, text)
+                .in_thread(thread);
+            entry.payload = Some(payload);
+            registry
+                .actor(&execution_id)
+                .and_then(|actor| actor.append_chat(entry))
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }))
+    }
+
+    /// Runs one call that came through the socket, in the drive loop.
     pub(super) fn run_operation(&self, request: &OperationRequest) -> OperationReply {
         dispatch(self, &self.operations.tokens, request)
     }
@@ -422,6 +752,9 @@ pub(super) struct Operations {
     /// What the listener sends into; the drive loop reads it.
     pub calls: mpsc::Receiver<OperationCall>,
     server: Option<OperationServer>,
+    /// What the repository operations work on; `None` until the session
+    /// sets it.
+    repositories: Option<RepositoryWork>,
 }
 
 impl Operations {
@@ -432,6 +765,30 @@ impl Operations {
             sender,
             calls,
             server: None,
+            repositories: None,
+        }
+    }
+
+    /// Sets the repositories of the task and the directories the operations
+    /// use. `ops` carries the runner's git access.
+    pub(super) fn set_repositories(
+        &mut self,
+        sites: Vec<RepoSite>,
+        dirs: RepoDirs,
+        ops: RepositoryOps,
+    ) {
+        self.repositories = Some(RepositoryWork {
+            ops: Arc::new(ops),
+            api: Arc::new(RestChangeRequests),
+            sites,
+            dirs,
+        });
+    }
+
+    /// Replaces the git access and the tokens the operations use.
+    pub(super) fn set_repository_ops(&mut self, ops: RepositoryOps) {
+        if let Some(work) = &mut self.repositories {
+            work.ops = Arc::new(ops);
         }
     }
 
@@ -753,7 +1110,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_edit_and_a_repository_stub_are_recorded_as_refused() {
+    fn a_refused_edit_and_a_repository_call_on_the_wrong_path_are_recorded_as_refused() {
         let tokens = Arc::new(OperationTokens::default());
         let turn = tokens.issue_turn_token("main");
         let host = FakeHost {
@@ -781,11 +1138,41 @@ mod tests {
             edit.message,
             "variable 'mode' is not declared by the workflow"
         );
-        assert_eq!(clone.message, "not implemented yet");
+        assert!(clone.message.contains("not available on this path"));
         for reply in [&edit, &clone, &malformed] {
             assert_eq!(reply.status, OperationStatus::Refused);
         }
         assert_eq!(host.records.borrow().len(), 3);
+    }
+
+    #[test]
+    fn a_clone_belongs_to_the_longest_repository_name_it_starts_with() {
+        let site = |name: &str| RepoSite {
+            name: name.to_string(),
+            remote_url: String::new(),
+            workspace_dir: PathBuf::new(),
+            task_branches: Vec::new(),
+        };
+        let sites = [site("app"), site("app-web"), site("docs")];
+        let owner =
+            |directory: &str| site_of_clone(&sites, directory).map(|site| site.name.as_str());
+
+        assert_eq!(owner("app"), Some("app"));
+        assert_eq!(owner("app-spike"), Some("app"));
+        assert_eq!(owner("app-web-spike"), Some("app-web"));
+        assert_eq!(owner("application"), None);
+        assert_eq!(owner("other"), None);
+    }
+
+    #[test]
+    fn the_git_time_limit_can_be_set_within_bounds_only() {
+        let seconds = |value| timeout_override(value).map(|limit| limit.as_secs());
+
+        assert_eq!(seconds(Some("90")), Some(90));
+        assert_eq!(seconds(Some(" 1200 ")), Some(1200));
+        for value in [None, Some("5"), Some("1201"), Some("soon"), Some("")] {
+            assert_eq!(seconds(value), None, "{value:?}");
+        }
     }
 
     #[test]

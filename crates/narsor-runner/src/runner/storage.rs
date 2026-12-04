@@ -205,6 +205,12 @@ impl TaskStorage {
         self.root.join(CONDUCTOR_OWN_DIR)
     }
 
+    /// `{root}/narsor/push-mirrors`: the bare repositories the runner pushes
+    /// the conductor's branches from (U6). Only narsor writes there.
+    pub fn push_mirrors_dir(&self) -> PathBuf {
+        self.bookkeeping_dir().join("push-mirrors")
+    }
+
     /// The Engine store rooted on this storage. Its internal files live in
     /// the bookkeeping directory.
     pub fn store(&self) -> ExecutionStore {

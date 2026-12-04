@@ -41,6 +41,7 @@ mod conductor_decision;
 mod conductor_failure;
 mod conductor_invoke;
 mod conductor_label;
+mod conductor_repos;
 mod conductor_store;
 mod conductor_title;
 mod config_cascade;

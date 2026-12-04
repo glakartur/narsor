@@ -104,6 +104,44 @@ pub struct SetVariablesArguments {
     pub values: Map<String, Value>,
 }
 
+/// The arguments of `repo_clone`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RepoCloneArguments {
+    /// The name of the workspace repository.
+    pub repository: String,
+    /// The branch to base the clone on; the remote's default branch if
+    /// absent.
+    #[serde(default)]
+    pub base_branch: Option<String>,
+    /// The name of the clone directory, if the default (the repository's
+    /// name) is taken.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// The arguments of `repo_push_branch`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RepoPushBranchArguments {
+    /// The name of the clone, as `repo_clone` reported it.
+    pub repository: String,
+    /// The name of the new branch.
+    pub branch: String,
+}
+
+/// The arguments of `repo_open_merge_request`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RepoOpenMergeRequestArguments {
+    /// The name of the clone.
+    pub repository: String,
+    /// The pushed branch.
+    pub branch: String,
+    /// The title.
+    pub title: String,
+    /// The text.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
 /// What became of an operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
