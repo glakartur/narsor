@@ -19,7 +19,7 @@ decisions behind this structure, see `architecture.md`.
 | `narsor-exec` | The execution layer: the Engine that runs a workflow, the conductor, task workspaces, the repository registry, task definitions and their sources, and the API projections of an execution. |
 | `narsor-engine` | The control plane: orchestration, controller protocol service, auth, observers, materials, environment configuration and launch resolution. Re-exports `narsor-exec`, `narsor-model`, `narsor-store` (as `persistence`) and `narsor-controller-client` under its old module paths. |
 | `narsor-server` | The daemon (control plane): the API server, its lifecycle and the child processes it supervises. It passes the state and work roots to the local controller and refuses to start on an installation of the old layout that `narsor-migrate` has not moved (`layout_guard.rs`, D82). |
-| `narsor-runner` | The isolated task runner: the Engine run against one portable task storage. |
+| `narsor-runner` | The isolated task runner: the Engine run against one portable task storage. It also serves the operation socket of the conductor chat (`runner/operations.rs`), writes `runner-state.json` (`runner/runner_state.rs`) and is the MCP helper of the chat (`narsor-runner conductor-tools`, `conductor_tools.rs`). |
 | `narsor-controller` | The environment controller process: `narsor-controller local` and `narsor-controller kubernetes`. Local: `ControllerStatePaths`/`ControllerWorkPaths` (`local/paths.rs`, `narsor-controller-local/` below the roots it is given) and the wake sources (SIGCHLD of its runners, `docker events`). Kubernetes: the watch of its managed Pods. |
 | `narsor-observer-worker` | The observer worker: claims the due runs of the catalogue's automations (`in`, `check`, `out`) and executes their scripts. |
 | `narsor-web` | The browser interface: serves the single-page application and proxies `/control/v1` to a `narsor-server`. `WebStatePaths` (`paths.rs`): the session files in `state/narsor-web/`. |
@@ -130,6 +130,9 @@ graph TD
   pod -. "/runner/v1" .-> server
 
   runner -- "workflow actions" --> agent["agent harness (claude), action scripts, git"]
+  runner -- "conductor chat turn" --> chatagent["conductor harness (claude, codex)"]
+  chatagent -- "starts as MCP server" --> helper["narsor-runner conductor-tools"]
+  helper -. "operation socket (Unix)" .-> runner
   pod -- "workflow actions" --> agent
 
   obs -. "/observer/v1/worker: claim, result" .-> server
@@ -152,6 +155,9 @@ graph TD
 | `narsor-controller kubernetes` | Kubernetes | One Pod (command `narsor-runner`) and one PVC per task | Kubernetes API (`controller/src/kubernetes/manifest.rs`) |
 | `narsor-runner` | `narsor-server` | Poll, renew, snapshots, usage, materials | HTTP, `/runner/v1` ([runner report contract](runner-report-contract.md)) |
 | `narsor-runner` | agent harness, scripts, git | Execute workflow actions | process (`engine/src/engine/actions/`) |
+| `narsor-runner` | conductor harness (`claude-code`, `codex`) | One chat turn: a session in `conductor-work/` with the opening prompt or the operator's text | process (`narsor-exec/src/conductor/invoke.rs`, `chat_mode.rs`) |
+| conductor harness | `narsor-runner conductor-tools` | Start the MCP helper for one turn. Its socket path and token come from the MCP configuration, not from the conductor's environment | stdio JSON-RPC (`narsor-runner/src/conductor_tools.rs`) |
+| `narsor-runner conductor-tools` | `narsor-runner` (same task) | Pass each tool call as one request line; get one reply line | Unix socket `operations.sock`, mode 0600 (`narsor-protocol/src/conductor_ops.rs`, `runner/operations.rs`) |
 | `narsor-observer-worker` | `narsor-server` | Claim due runs (the server holds the claim up to 25 s), report results | HTTP, `/observer/v1/worker` |
 | Automation script (`check` only) | `narsor-cli` → `narsor-server` | Create tasks (`task create`, as the owner does); answer the decision gate of its queue entry (`task decide`, `POST /observer/v1/runs/{run}/decide`) | process, then HTTP `/observer/v1/runs` |
 
@@ -198,6 +204,32 @@ Properties of the runtime:
   scripts ended, and then removes the entry. A runner gets an automation's
   answer as a queued input, as a person's answer; a held exit reaches it at
   its next poll. The runner protocol has no event delivery (D77, D78).
+- The conductor chat has a local channel inside one task. The helper is the
+  `narsor-runner` binary run with the subcommand `conductor-tools` (it finds
+  itself with `current_exe`), so no extra binary has to sit beside the runner.
+  The helper takes no decision. The runner checks the token of the turn and
+  the live state, and runs the operation in its drive loop. The socket is in
+  `narsor/operations.sock`. When that path is longer than 100 bytes, it is
+  in `$XDG_RUNTIME_DIR/narsor-<uid>/` (or the temp directory), named after a
+  digest of the storage root. The helper is not a network hop: nothing leaves
+  the task's host or Pod.
+- Task storage is split in a readable and an internal part. The readable part
+  is `state/executions/{id}/` (it holds `runner-state.json` and the chat
+  history), `materials/`, `outbox/` and `workspace/`. The internal part is
+  `narsor/`: the conductor's `state.json`, `title.json` and `annotations/`
+  (`narsor/conductor/{id}/`), the checkpoints (`narsor/checkpoints/{id}/`),
+  `pending-edits.json` (queued variable edits), the socket, the MCP config
+  files of Claude runs (`mcp-config/`), and `push-mirrors/<repo>.git` (bare
+  repositories that the runner pushes from). `conductor-work/` is the
+  conductor's own writable directory, one per task. `home/` is the private
+  HOME. At start-up the runner moves the internal files of an old layout out
+  of the execution directories (`ExecutionStore::migrate_internal_layout`),
+  before it restores the conductor. The move is idempotent.
+  `TaskStorage::foreign_entries` and `prepare` know `conductor-work/`.
+- A pending variable edit and a step-profile edit go through one lock per
+  execution (`task_edits.rs`). A variable edit during a pass is a persisted
+  `pending-edits.json`. The pass merges it at the next step boundary, and a
+  new pass merges one that a stopped runner left before its first state.
 - Only `narsor-runner` executes workflows. The daemon drives no execution
   and reads no task storage: `/control/v1/executions` lists the executions
   from the task records, and an execution's events and conversation come

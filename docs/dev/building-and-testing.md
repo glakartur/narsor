@@ -114,7 +114,11 @@ The workspace build keeps `narsor`, `narsor-cli`, `narsor-server`,
 `target/debug` (or `target/release`), so the client can find the server and
 the server can find the local controller, the runner and the observer worker. In trusted mode the server starts
 `narsor-controller local` as its child process; it does not start without that
-binary next to it. To install all process binaries into the same directory:
+binary next to it. The MCP helper of the conductor chat needs no binary of
+its own: it is `narsor-runner` run with the subcommand `conductor-tools`, and
+the runner finds itself with `current_exe`. The integration tests that start
+the helper use the runner binary of the same build. To install all process
+binaries into the same directory:
 
 ```bash
 cargo install --path . --bins
