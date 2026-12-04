@@ -494,12 +494,23 @@ the current step or a draft.
 means one thing in a context: every action has one key, with no aliases, so
 what help lists is all that works. Movement is the arrows, `Home` / `End` and
 `PgUp` / `PgDn` only; there are no `j` / `k` / `g` / `G`. The bar shows
-`? help` (and `Esc menu` on the root list of a view). The help shows the
-keys of the active panel in four sections, in this order: **View** (modes and
-navigation of the screen), **Task** (act on the selected task), **Task
-management** (the queue and the limits) and **Other** (help, quit, dump logs,
-mouse). A section with no key in the active panel is not shown. A capital
-letter is the key with `Shift`.
+`? help` (and `Esc menu` on the root list of a view). The help is a
+window in the middle of the screen, sized to what it lists, with the
+interface visible around it. It lists only the keys that act where the focus
+is and on the tab that is shown: a key that the focused place takes is not
+listed again with the meaning it has under it, and the keys of the *Dyrygent*
+and *Stan* tabs are listed only on those tabs. The upper part ("here") has two
+sections named after the place, for example *Przebieg — nawigacja* (moving,
+scrolling, tabs, views, leaving and picking) and *Przebieg — akcje* (what
+changes the task or opens a tool); opposite keys share a row (`↑/↓`, `[/]`,
+`+/-`, `PgUp/PgDn`, `Home/End`, `←/→`). The lower part, under the
+*wszędzie* line, has the global keys as short `key label` pairs; it is absent
+where you type (a form) and in the view menu. A section with no key is not
+shown. When the help is taller than the screen it takes the whole height and
+scrolls with `↑` / `↓` and `PgUp` / `PgDn`; `▲ więcej` and `▼ więcej` on its
+frame say there is more above or below. Any other key closes it (`q` closes it
+and opens the view menu on *Wyjście*). A capital letter is the key with
+`Shift`.
 
 | Where | Keys |
 |---|---|

@@ -105,6 +105,7 @@ pub mod actions;
 pub mod background;
 pub mod detail;
 pub mod harness;
+pub mod help;
 pub mod history;
 pub mod history_table;
 pub mod layout;
@@ -592,6 +593,10 @@ pub struct TaskApp {
     focus: Focus,
     detail: DetailState,
     help_open: bool,
+    /// How far the open help is scrolled, and what its last drawing allowed
+    /// ([`help`]).
+    help_scroll: u16,
+    help_view: crate::tui::help_window::HelpView,
     /// What sits over the screen and takes the keys: the action menu, a list
     /// of exits or links, the `y` / `n` window.
     overlay: Option<Overlay>,
@@ -716,6 +721,8 @@ impl TaskApp {
             focus: Focus::List,
             detail: DetailState::new(),
             help_open: false,
+            help_scroll: 0,
+            help_view: Default::default(),
             overlay: None,
             action_keys: BTreeMap::new(),
             unsent_messages: BTreeMap::new(),
@@ -1105,7 +1112,9 @@ impl TaskApp {
             return Request::None;
         }
         if self.help_open {
-            self.help_open = false;
+            if self.on_help_key(&key) {
+                return Request::None;
+            }
             if keymap::lookup(self.key_context(), &key) != Some(Action::Quit) {
                 return Request::None;
             }
