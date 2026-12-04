@@ -38,6 +38,11 @@ These risks are open. A security review of the repository operations
   read internal files with a command such as `git diff --no-index`. Path rules
   for `Edit`, `Write` and `Read` do not cover a command that the `Bash` rule
   allows.
+- **On claude-code the isolation is advisory.** `Bash(git:*)` also allows
+  `git -c alias.x='!command' x`, which runs any command as the runner user.
+  Until OS-level isolation exists, the conductor can do what the runner user
+  can do. That includes reading credentials in the runner's environment and
+  home. The path rules and the workspace check do not stop this.
 - **Claude `deny` rules do not cover MCP servers.** Only the runner can
   authorize an operation. The helper must stay without logic.
 - **Codex limits writes and the network, not reads.** The sandbox lets the
@@ -51,12 +56,24 @@ These risks are open. A security review of the repository operations
 
 ### The workspace check
 
+- A git call of the check that times out can make it report a false
+  "changed".
 - It only detects. It cannot attribute a change. A change that an operator or
   another process made in that time looks the same as one the conductor made.
 - It compares stat data (size, mode and modification time) and the index. A
   file edited to the same size within the resolution of the clock is missed.
 - It does not run when a pass held the execution at the start or the end of
   the turn, or when events of a pass appeared in the turn. The skip is logged.
+
+### Repository operations
+
+- **Branch squatting.** The rule "no push to a branch the task works on"
+  covers only the branches the task has at the time of the call. The conductor
+  can push a new branch that the task creates later.
+- **An operation outlives its turn.** The turn token is checked when a call
+  arrives. A repository operation that is running goes on after the token is
+  revoked. A deadline that cancels a clone can leave a half-made clone
+  directory in the conductor's directory.
 
 ### Secrets
 
@@ -100,6 +117,9 @@ These risks are open. A security review of the repository operations
 
 ### Migration
 
+- **Downgrade, then upgrade, loses state.** State that an older binary wrote
+  while it ran (after a downgrade) can be dropped when the newer binary reads
+  the storage again.
 - **The move of the legacy layout relies on exclusivity at start-up.** The
   move out of the execution directory (see `docs/operations/updates.md`) is
   safe only while no other process writes there. The runner lock gives that

@@ -223,22 +223,16 @@ pub(super) fn plain_answer(text: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PermissionRules {
     /// `--allowedTools`.
-    pub allow: &'static [&'static str],
+    pub allow: Vec<String>,
     /// `--disallowedTools`, besides the tools that schedule a later turn.
     pub deny: Vec<String>,
 }
 
 /// The tools the conductor may use without asking, and nothing else. The
-/// last entry is every tool of the MCP server [`MCP_SERVER_NAME`].
-const ALLOWED_TOOLS: &[&str] = &[
-    "Read",
-    "Glob",
-    "Grep",
-    "Edit",
-    "Write",
-    "Bash(git:*)",
-    "mcp__narsor__*",
-];
+/// last entry is every tool of the MCP server [`MCP_SERVER_NAME`]. `Edit`
+/// and `Write` are not here: they are allowed for the conductor's own
+/// directory only (see [`PermissionRules::new`]).
+const ALLOWED_TOOLS: &[&str] = &["Read", "Glob", "Grep", "Bash(git:*)", "mcp__narsor__*"];
 
 /// A Claude Code path rule: `//` is an absolute path from the root.
 fn path_rule(tool: &str, path: &Path) -> String {
@@ -248,15 +242,29 @@ fn path_rule(tool: &str, path: &Path) -> String {
 
 impl PermissionRules {
     /// The rules for a run that reads `readable` and `repositories` and
-    /// writes in its own directory only: `Edit` and `Write` are refused in
-    /// the first two (they are `--add-dir`ed, which `acceptEdits` would
-    /// otherwise let it write in), and `Read` in the internal part and the
-    /// private home.
+    /// writes in `own_dir` only: `Edit` and `Write` are allowed for
+    /// `own_dir` alone (a bare `Edit` or `Write` would allow every path the
+    /// user can write, the internal part and the home included), they are
+    /// refused in the first two (they are `--add-dir`ed, which `acceptEdits`
+    /// would otherwise let it write in), and `Read` is refused in the
+    /// internal part and the private home. A deny rule wins over an allow.
+    ///
+    /// The path-rule syntax of the allow entries is the one of the deny
+    /// rules. It has not been verified against a live `claude`; the working
+    /// directory and `acceptEdits` already allow writes in `own_dir`, so a
+    /// rule that does not match loses nothing.
     pub fn new(
+        own_dir: &Path,
         readable: &[PathBuf],
         repositories: &[PathBuf],
         unreadable: impl IntoIterator<Item = PathBuf>,
     ) -> Self {
+        let mut allow: Vec<String> = ALLOWED_TOOLS
+            .iter()
+            .map(|tool| (*tool).to_string())
+            .collect();
+        allow.push(path_rule("Edit", own_dir));
+        allow.push(path_rule("Write", own_dir));
         let mut deny = Vec::new();
         for dir in readable.iter().chain(repositories) {
             deny.push(path_rule("Edit", dir));
@@ -265,10 +273,7 @@ impl PermissionRules {
         for dir in unreadable {
             deny.push(path_rule("Read", &dir));
         }
-        Self {
-            allow: ALLOWED_TOOLS,
-            deny,
-        }
+        Self { allow, deny }
     }
 }
 
@@ -323,8 +328,10 @@ pub struct OpeningInput<'a> {
 fn tool_line(operation: OperationName) -> &'static str {
     match operation {
         OperationName::TaskStatus => {
-            "returns the live state of the task: the runner's state, the workflow state and the \
-             execution status."
+            "returns the live state of the task: the runner's state, the workflow state, the \
+             execution status and the queued variable edits. It does not return the variables \
+             or the step profiles: read them, and the step ids and variable names, in \
+             definition.yaml, context.json and step-profile.json."
         }
         OperationName::SetStepProfile => {
             "sets the model tier and the effort of one step (`step_id`, `model`, `effort`). It \
@@ -338,7 +345,8 @@ fn tool_line(operation: OperationName) -> &'static str {
         }
         OperationName::RepoClone => {
             "clones a workspace repository into your own directory (`repository`, optional \
-             `base_branch`, optional `name`). Work only in such a clone."
+             `base_branch`, optional `name`; a name must be the repository's name, or start with it and a \
+             dash). Work only in such a clone."
         }
         OperationName::RepoPushBranch => {
             "pushes a NEW branch of a clone (`repository`, `branch`). It never pushes to an \
@@ -459,8 +467,8 @@ the task's files or in the workspace repositories, and never run a command that 
 - Say only what you checked. When the files and the tools do not tell you something, say so.\n\
 - Answer in plain text, as in a conversation. There is no JSON answer.\n\n\
 # Actions that only the operator does\n\n\
-You have no tool for these actions. The operator does them in the narsor TUI, on this task's \
-screen. When the operator asks you for one, do not try it. Say that it is the operator's \
+You have no tool for these actions. The operator does them in the narsor client (TUI, CLI or web), \
+on this task. When the operator asks you for one, do not try it. Say that it is the operator's \
 action, and say where to do it.\n\n\
 - move the task to another state (a transition);\n\
 - answer the input the task waits for;\n\
@@ -561,6 +569,7 @@ mod tests {
     #[test]
     fn path_rules_name_an_absolute_path_with_a_double_slash() {
         let rules = PermissionRules::new(
+            Path::new("/s/conductor-work"),
             &[PathBuf::from("/s/state/executions/e1")],
             &[PathBuf::from("/s/workspace/api")],
             [PathBuf::from("/s/narsor"), PathBuf::from("/s/home")],
@@ -577,10 +586,14 @@ mod tests {
                 "Read(//s/home/**)",
             ]
         );
-        assert!(rules
-            .allow
-            .contains(&format!("mcp__{MCP_SERVER_NAME}__*").as_str()));
-        assert!(rules.allow.contains(&"Bash(git:*)"));
+        let allows = |rule: &str| rules.allow.iter().any(|allowed| allowed == rule);
+        assert!(allows(&format!("mcp__{MCP_SERVER_NAME}__*")));
+        assert!(allows("Bash(git:*)"));
+        assert!(allows("Edit(//s/conductor-work/**)") && allows("Write(//s/conductor-work/**)"));
+        assert!(
+            !allows("Edit") && !allows("Write"),
+            "a bare Edit or Write would allow every path"
+        );
     }
 
     #[test]

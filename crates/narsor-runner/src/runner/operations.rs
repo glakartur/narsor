@@ -71,6 +71,13 @@ const SOCKET_PATH_LIMIT: usize = 100;
 /// The longest request line the listener reads.
 const REQUEST_LIMIT: u64 = 1 << 20;
 
+/// How long a client may take to send its request line.
+const REQUEST_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The pause after a failed accept, doubling up to the maximum.
+const ACCEPT_BACKOFF_MIN: std::time::Duration = std::time::Duration::from_millis(50);
+const ACCEPT_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_millis(1000);
+
 /// The channel's depth: operations of one turn are sequential, so a few
 /// waiting calls are already a client that misbehaves.
 const QUEUE_DEPTH: usize = 16;
@@ -491,6 +498,18 @@ async fn repository_operation(
                     Value::Null,
                 );
             };
+            if let Some(name) = arguments.name.as_deref() {
+                if !site_of_clone(sites, name).is_some_and(|owner| owner.name == site.name) {
+                    return (
+                        OperationReply::refused(format!(
+                            "the clone name '{}' must be '{repo}' or start with '{repo}-', and no longer repository name may own it; the owner of a clone is the repository whose name its directory starts with",
+                            shown(name),
+                            repo = site.name
+                        )),
+                        json!({ "repository": site.name }),
+                    );
+                }
+            }
             let outcome = work
                 .ops
                 .clone_repository(
@@ -722,6 +741,35 @@ impl Session {
     }
 }
 
+/// The longest queued value `task_status` shows, in characters.
+const QUEUED_VALUE_SHOWN: usize = 200;
+
+/// The queued variable edits as `task_status` shows them: names and values
+/// cut to a safe length, control characters out.
+fn queued_edits_view(edits: Option<&crate::persistence::PendingEdits>) -> Value {
+    let cut = |text: &str, limit: usize| -> String {
+        let clean = narsor_protocol::display::without_unsafe_chars(text);
+        if clean.chars().count() > limit {
+            format!("{}...", clean.chars().take(limit).collect::<String>())
+        } else {
+            clean
+        }
+    };
+    Value::Object(
+        edits
+            .map(|edits| &edits.variables)
+            .into_iter()
+            .flatten()
+            .map(|(name, value)| {
+                (
+                    cut(name, 64),
+                    Value::String(cut(&value.to_string(), QUEUED_VALUE_SHOWN)),
+                )
+            })
+            .collect(),
+    )
+}
+
 fn edit_error(error: EngineError) -> String {
     error.to_string()
 }
@@ -734,10 +782,15 @@ impl OperationHost for Session {
             .store()
             .load_execution(execution_id)
             .map_err(|error| format!("the task cannot be read: {error}"))?;
+        let queued_edits = match self.engine.store().read_pending_edits(execution_id) {
+            Ok(edits) => queued_edits_view(edits.as_ref()),
+            Err(error) => json!({ "unreadable": shown(&error.to_string()) }),
+        };
         Ok(json!({
             "runner": self.runner_state_of(None, Some(&execution)),
             "workflow_state": execution.current_state,
             "execution_status": execution.status,
+            "queued_edits": queued_edits,
         }))
     }
 
@@ -932,14 +985,21 @@ impl OperationServer {
         listener.set_nonblocking(true)?;
         let listener = UnixListener::from_std(listener)?;
         let accept = tokio::spawn(async move {
+            let mut backoff = ACCEPT_BACKOFF_MIN;
             loop {
                 match listener.accept().await {
                     Ok((stream, _)) => {
+                        backoff = ACCEPT_BACKOFF_MIN;
                         tokio::spawn(serve_connection(stream, calls.clone()));
                     }
-                    Err(error) => {
+                    Err(error) if accept_error_is_fatal(&error) => {
                         tracing::warn!(%error, "the operation socket stopped accepting");
                         return;
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "the operation socket could not accept a connection; trying again");
+                        tokio::time::sleep(backoff).await;
+                        backoff = (backoff * 2).min(ACCEPT_BACKOFF_MAX);
                     }
                 }
             }
@@ -958,16 +1018,36 @@ impl Drop for OperationServer {
     }
 }
 
-/// One request line in, one reply line out.
+/// Whether an accept error will not go away by itself: the listener is
+/// broken. Others (too many open files, an aborted connection) pass.
+fn accept_error_is_fatal(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::EBADF | libc::EINVAL | libc::ENOTSOCK)
+    )
+}
+
+/// One request line in, one reply line out. A client that sends no complete
+/// line within `read_timeout` is dropped.
 async fn serve_connection(stream: UnixStream, calls: mpsc::Sender<OperationCall>) {
+    serve_connection_within(stream, calls, REQUEST_READ_TIMEOUT).await;
+}
+
+async fn serve_connection_within(
+    stream: UnixStream,
+    calls: mpsc::Sender<OperationCall>,
+    read_timeout: std::time::Duration,
+) {
     let (read, mut write) = stream.into_split();
     let mut line = String::new();
-    let read = BufReader::new(read.take(REQUEST_LIMIT))
-        .read_line(&mut line)
-        .await;
+    let read = tokio::time::timeout(
+        read_timeout,
+        BufReader::new(read.take(REQUEST_LIMIT)).read_line(&mut line),
+    )
+    .await;
     let reply = match read {
-        Ok(0) | Err(_) => return,
-        Ok(_) => match serde_json::from_str::<OperationRequest>(&line) {
+        Err(_) | Ok(Ok(0) | Err(_)) => return,
+        Ok(Ok(_)) => match serde_json::from_str::<OperationRequest>(&line) {
             Ok(request) => {
                 let (reply, answer) = oneshot::channel();
                 if calls.send(OperationCall { request, reply }).await.is_err() {
@@ -1296,5 +1376,74 @@ mod tests {
         assert_eq!(accepted.status, OperationStatus::Applied);
         assert_eq!(refused.status, OperationStatus::Refused);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_client_that_sends_no_request_line_is_dropped_after_the_read_timeout() {
+        let (client, server) = UnixStream::pair().unwrap();
+        let (sender, _calls) = mpsc::channel(1);
+
+        let served = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            serve_connection_within(server, sender, std::time::Duration::from_millis(50)),
+        )
+        .await;
+
+        assert!(served.is_ok(), "an idle client does not hold the task");
+        drop(client);
+    }
+
+    #[tokio::test]
+    async fn a_clone_name_that_another_repository_owns_is_refused() {
+        let site = |name: &str| RepoSite {
+            name: name.to_string(),
+            remote_url: String::new(),
+            workspace_dir: PathBuf::new(),
+            task_branches: Vec::new(),
+        };
+        let work = RepositoryWork {
+            ops: Arc::new(RepositoryOps::new(
+                crate::workspace::GitAccess::PinnedOnly {
+                    home: PathBuf::from("/nonexistent"),
+                },
+                crate::workspace::conductor_repos::RepositoryTokens::none(),
+            )),
+            api: Arc::new(RestChangeRequests),
+            sites: vec![site("app"), site("app-web")],
+            dirs: RepoDirs {
+                clones: PathBuf::from("/nonexistent/clones"),
+                mirrors: PathBuf::from("/nonexistent/mirrors"),
+            },
+        };
+
+        let (reply, _) = repository_operation(
+            &work,
+            OperationName::RepoClone,
+            &json!({ "repository": "app", "name": "app-web" }),
+        )
+        .await;
+
+        assert_eq!(reply.status, OperationStatus::Refused);
+        assert!(
+            reply.message.contains("must be 'app' or start with 'app-'"),
+            "{}",
+            reply.message
+        );
+    }
+
+    #[test]
+    fn queued_edits_are_shown_with_short_names_and_values() {
+        let edits = crate::persistence::PendingEdits::new(
+            json!({ "mode": "careful", "notes": "n".repeat(500) })
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+
+        let view = queued_edits_view(Some(&edits));
+
+        assert_eq!(view["mode"], "\"careful\"");
+        assert!(view["notes"].as_str().unwrap().chars().count() <= QUEUED_VALUE_SHOWN + 3);
+        assert_eq!(queued_edits_view(None), json!({}));
     }
 }

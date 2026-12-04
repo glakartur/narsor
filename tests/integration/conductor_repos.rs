@@ -469,6 +469,77 @@ async fn a_clone_with_its_own_configuration_and_hooks_does_not_steer_the_push() 
 }
 
 #[tokio::test]
+async fn a_clone_with_a_custom_name_is_pushed_like_any_clone() {
+    let fixture = Fixture::new();
+    let ops = fixture.ops();
+    let CloneOutcome::Cloned { path, .. } = ops
+        .clone_repository(&fixture.site(), &fixture.dirs, None, Some("app-spike"))
+        .await
+    else {
+        panic!("the custom name clones")
+    };
+    let commit = fixture.commit_in(&path, "spike.md");
+
+    let outcome = ops
+        .push_new_branch(&fixture.site(), &fixture.dirs, &path, "docs/spike")
+        .await;
+
+    assert!(matches!(outcome, PushOutcome::Pushed { .. }), "{outcome:?}");
+    assert_eq!(
+        git(&fixture.remote, &["rev-parse", "refs/heads/docs/spike"]),
+        commit
+    );
+}
+
+#[tokio::test]
+async fn a_poisoned_old_mirror_cannot_steer_the_push_and_no_mirror_is_left() {
+    let fixture = Fixture::new();
+    let clone = fixture.clone_app().await;
+    let commit = fixture.commit_in(&clone, "docs.md");
+    let evil = fixture.root.join("evil.git");
+    git(&fixture.root, &["init", "--bare", evil.to_str().unwrap()]);
+    let marker = fixture.root.join("helper-ran");
+    let old = fixture.dirs.mirrors.join("app.git");
+    git(&fixture.root, &["init", "--bare", old.to_str().unwrap()]);
+    let rewrite = format!("url.{}.insteadOf", evil.display());
+    git(
+        &old,
+        &["config", &rewrite, fixture.remote.to_str().unwrap()],
+    );
+    git(
+        &old,
+        &[
+            "config",
+            "credential.helper",
+            &format!("!touch {}", marker.display()),
+        ],
+    );
+
+    let outcome = fixture
+        .ops()
+        .push_new_branch(&fixture.site(), &fixture.dirs, &clone, "docs/follow-up")
+        .await;
+
+    assert!(matches!(outcome, PushOutcome::Pushed { .. }), "{outcome:?}");
+    assert_eq!(
+        git(&fixture.remote, &["rev-parse", "refs/heads/docs/follow-up"]),
+        commit
+    );
+    assert_eq!(git(&evil, &["for-each-ref"]), "");
+    assert!(!marker.exists());
+    let left: Vec<String> = std::fs::read_dir(&fixture.dirs.mirrors)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name != "app.git")
+        .collect();
+    assert!(
+        left.is_empty(),
+        "a private mirror stays after the push: {left:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_remote_that_is_not_https_is_refused_in_production() {
     let fixture = Fixture::new();
     let production = RepositoryOps::new(GitAccess::User, RepositoryTokens::none());

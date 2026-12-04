@@ -420,3 +420,52 @@ async fn a_queued_edit_is_applied_before_the_first_pass_after_a_restart() {
         "the first step already sees the edit"
     );
 }
+
+/// A value or a queue that would pass the reader's size limit is refused,
+/// and a normal edit after it still works.
+#[tokio::test]
+async fn an_oversized_variable_edit_is_refused_and_a_later_edit_still_works() {
+    let outcomes = Arc::new(Mutex::new(Vec::new()));
+    let seen = outcomes.clone();
+    let run = run_with_edit(
+        "plan",
+        Box::new(move |engine, definition, id| {
+            let big = "x".repeat(60 * 1024);
+            // A queue that is nearly full already.
+            let filler: Map<String, Value> =
+                (0..4).map(|n| (format!("filler{n}"), json!(big))).collect();
+            engine
+                .store()
+                .write_pending_edits(id, &narsor_engine::persistence::PendingEdits::new(filler))
+                .expect("queue");
+            let edit = |pairs: Value| {
+                seen.lock().unwrap().push(
+                    engine
+                        .set_variables(definition, id, &values(pairs))
+                        .expect("edit"),
+                );
+            };
+            edit(json!({ "summary": "y".repeat(70 * 1024) }));
+            edit(json!({ "summary": "y".repeat(30 * 1024) }));
+            edit(json!({ "mode": "careful" }));
+        }),
+    )
+    .await;
+
+    let outcomes = outcomes.lock().unwrap();
+    assert!(
+        matches!(outcomes[0], EditOutcome::Refused { .. }),
+        "one value too large"
+    );
+    assert!(
+        matches!(outcomes[1], EditOutcome::Refused { .. }),
+        "queue too large"
+    );
+    assert!(
+        matches!(outcomes[2], EditOutcome::Queued { .. }),
+        "{:?}",
+        outcomes[2]
+    );
+    assert_eq!(run.status, ExecutionStatus::Completed);
+    assert!(run.start_of("review").prompt.contains("Mode: careful."));
+}

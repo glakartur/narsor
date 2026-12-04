@@ -18,7 +18,7 @@
 //! A `git push` run in it would run those with the runner's credentials. So
 //! the runner never runs a push, or any command that reads configuration,
 //! in the clone. It fetches the clone's `HEAD` into a bare repository that
-//! only narsor writes (`push-mirrors/<repo>.git`, created with no template
+//! only narsor writes (a fresh `push-mirrors/<repo>-<id>.git` for every push, deleted after it, created with no template
 //! and used with `core.hooksPath=/dev/null`) and pushes from there to the
 //! URL the workspace definition gives. The one command that touches the
 //! clone is that fetch. It runs in the mirror and reads the clone's
@@ -79,6 +79,26 @@ const TOKEN_ENV: &str = "NARSOR_REPO_TOKEN";
 
 /// The ref the clone's `HEAD` is fetched to in the mirror.
 const STAGED_REF: &str = "refs/narsor/staged";
+
+/// A credential helper that answers `get` with the token only when git asks
+/// for `host` (as in the credential protocol: `host[:port]`). `None` for a
+/// host that has characters a shell word would need quoting for.
+fn one_shot_helper(host: &str) -> Option<String> {
+    if host.is_empty()
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+    {
+        return None;
+    }
+    Some(format!(
+        "!f() {{ test \"$1\" = get || exit 0; asked=; \
+         while IFS= read -r line; do case \"$line\" in host=*) asked=\"${{line#host=}}\";; esac; done; \
+         test \"$asked\" = '{host}' || exit 0; \
+         printf 'username=x-access-token\\n'; \
+         printf 'password=%s\\n' \"${TOKEN_ENV}\"; }}; f"
+    ))
+}
 
 /// Variables that would point git at another repository than the one a
 /// command names.
@@ -731,10 +751,11 @@ impl RepositoryOps {
             return PushOutcome::BranchExists;
         }
 
-        let mirror = match self.prepare_mirror(site, dirs).await {
-            Ok(mirror) => mirror,
+        let mirror_guard = match self.prepare_mirror(site, dirs).await {
+            Ok(guard) => guard,
             Err(error) => return PushOutcome::Failed(error),
         };
+        let mirror = mirror_guard.0.clone();
         if let Err(reason) = check_clone_internals(clone_dir) {
             return PushOutcome::Refused(reason);
         }
@@ -967,16 +988,25 @@ impl RepositoryOps {
             "protocol.version=2".to_string(),
         ];
         if self.token_for(remote).is_some() {
-            args.extend([
-                "-c".to_string(),
-                format!(
-                    "credential.helper=!f() {{ test \"$1\" = get || exit 0; \
-                     printf 'username=x-access-token\\n'; \
-                     printf 'password=%s\\n' \"${TOKEN_ENV}\"; }}; f"
-                ),
-            ]);
+            if let Some(helper) = self.credential_helper(remote) {
+                args.extend([
+                    "-c".to_string(),
+                    // Resets the helpers of the global and the repository
+                    // configuration: only the one below sees the token.
+                    "credential.helper=".to_string(),
+                    "-c".to_string(),
+                    format!("credential.helper={helper}"),
+                ]);
+            }
         }
         args
+    }
+
+    /// The one-shot helper for `remote`: it prints the token only when git
+    /// asks for the forge host of that remote.
+    fn credential_helper(&self, remote: &str) -> Option<String> {
+        let (_, host, _) = self.tokens.detect_provider(remote)?;
+        one_shot_helper(&host)
     }
 
     fn token_for(&self, remote: &str) -> Option<&str> {
@@ -1013,17 +1043,23 @@ impl RepositoryOps {
         Ok(parse_ls_remote(&run.stdout, branch))
     }
 
-    /// The bare repository the pushes go through, made if it is not there.
-    /// Made with no template, so it holds no hook.
-    async fn prepare_mirror(&self, site: &RepoSite, dirs: &RepoDirs) -> Result<PathBuf, String> {
+    /// A fresh bare repository for one push. It is new for every push, so
+    /// no earlier configuration (`url.*.insteadOf`, `credential.helper`,
+    /// `pushurl`) can steer it; it is removed when the guard drops, on every
+    /// exit path. Made with no template, so it holds no hook.
+    async fn prepare_mirror(
+        &self,
+        site: &RepoSite,
+        dirs: &RepoDirs,
+    ) -> Result<MirrorGuard, String> {
         check_directory_name(&site.name)
             .map_err(|reason| format!("the repository name '{}' {reason}", shown(&site.name)))?;
-        let mirror = dirs.mirrors.join(format!("{}.git", site.name));
-        match std::fs::symlink_metadata(&mirror) {
-            Ok(meta) if meta.is_dir() => return Ok(mirror),
-            Ok(_) => return Err("the push mirror is not a directory".to_string()),
-            Err(_) => {}
-        }
+        let mirror = dirs.mirrors.join(format!(
+            "{}-{}.git",
+            site.name,
+            uuid::Uuid::new_v4().simple()
+        ));
+        let guard = MirrorGuard(mirror.clone());
         let mut init = self.hardening("");
         init.extend([
             "init".to_string(),
@@ -1034,7 +1070,7 @@ impl RepositoryOps {
             mirror.display().to_string(),
         ]);
         match self.git(&dirs.mirrors, "file", None, init).await {
-            Ok(run) if run.ok => Ok(mirror),
+            Ok(run) if run.ok => Ok(guard),
             Ok(run) => Err(format!(
                 "the push mirror cannot be made: {}",
                 shorten(&run.stderr)
@@ -1091,6 +1127,15 @@ impl RepositoryOps {
                 self.timeout.as_secs()
             )),
         }
+    }
+}
+
+/// A private push mirror; its directory is deleted when this drops.
+struct MirrorGuard(PathBuf);
+
+impl Drop for MirrorGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -1363,6 +1408,34 @@ pub fn check_branch_name(name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_credential_helper_prints_the_token_for_its_own_host_only() {
+        let helper = one_shot_helper("github.com").expect("a plain host");
+        let script = helper.trim_start_matches('!');
+        let ask = |host: &str| {
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", &format!("{script} get")])
+                .env(TOKEN_ENV, "s3cret")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            use std::io::Write as _;
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(format!("protocol=https\nhost={host}\n\n").as_bytes())
+                .unwrap();
+            String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+        };
+
+        assert!(ask("github.com").contains("password=s3cret"));
+        assert_eq!(ask("evil.example"), "");
+        assert_eq!(ask("github.com.evil.example"), "");
+        assert!(one_shot_helper("a'; touch x; '").is_none());
+    }
 
     #[test]
     fn only_plain_branch_names_pass() {

@@ -158,21 +158,25 @@ fn string_property(description: &str) -> Value {
 fn tool_definition(operation: OperationName) -> Value {
     let (description, schema) = match operation {
         OperationName::TaskStatus => (
-            "Read the live state of the task: the state and step it is in, \
-             the running step, the global variables and the step profiles. \
-             It changes nothing.",
+            "Read the live state of the task. The reply holds: the runner's \
+             state, the workflow state, the execution status and \
+             queued_edits (variable edits that wait for the running step to \
+             end, with shortened values). It does not hold the variables or \
+             the step profiles: read them, and the step ids and variable \
+             names, from definition.yaml, context.json and step-profile.json \
+             in the readable part of the task. It changes nothing.",
             json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         ),
         OperationName::SetStepProfile => (
             "Set the model tier and the effort a step starts on. A profile \
              change applies from the next attempt of the step; an attempt \
              that runs now keeps its profile. Name the step by its id from \
-             task_status. Set at least one of model and effort.",
+             definition.yaml. Set at least one of model and effort.",
             json!({
                 "type": "object",
                 "properties": {
                     "step_id": string_property("The id of the step to profile."),
-                    "model": string_property("The model tier, for example a tier name from task_status."),
+                    "model": string_property("The model tier, for example a tier name such as small, medium or large."),
                     "effort": string_property("The effort level.")
                 },
                 "required": ["step_id"],
@@ -202,13 +206,15 @@ fn tool_definition(operation: OperationName) -> Value {
              own work directory, so you can read it and commit in it. The \
              runner does the work with its own git access. The clone is based \
              on the remote's default branch unless you name another branch. \
-             An existing target directory is refused.",
+             An existing target directory is refused. A custom name must be the \
+             repository's name or start with it and a dash (for app: app or \
+             app-spike).",
             json!({
                 "type": "object",
                 "properties": {
                     "repository": string_property("The name of the workspace repository."),
                     "base_branch": string_property("The branch to base the clone on; the remote's default branch if you omit it."),
-                    "name": string_property("The name of the clone directory, if the default is taken.")
+                    "name": string_property("The name of the clone directory, if the default is taken. It must be the repository's name, or start with it and a dash.")
                 },
                 "required": ["repository"],
                 "additionalProperties": false

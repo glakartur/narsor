@@ -17,13 +17,18 @@
 
 use std::sync::MutexGuard;
 
-use narsor_store::{PendingEdits, StepProfileEntry, PROFILED_BY_CONDUCTOR};
+use narsor_store::{
+    PendingEdits, StepProfileEntry, MAX_PENDING_EDITS_BYTES, PROFILED_BY_CONDUCTOR,
+};
 
 use super::*;
 use crate::domain::{VariableDefinition, VariableScope};
 use crate::engine::actions::profile::{checked_entry, profile_candidates, ProposedSetting};
 use crate::engine::step_profile::{effort_rank, tier_rank, EFFORT_SCALE, MODEL_TIERS};
 use crate::workflow::validator::rejected_value;
+
+/// The largest value of one variable the owner may set, serialized.
+pub const MAX_EDIT_VALUE_BYTES: usize = 64 * 1024;
 
 /// What an edit did.
 #[derive(Debug, Clone, PartialEq)]
@@ -111,6 +116,12 @@ fn rejected_edit(definition: &WorkflowDefinition, name: &str, value: &Value) -> 
         } else {
             format!("variable '{name}' is local to its step and cannot be set")
         });
+    }
+    if value.to_string().len() > MAX_EDIT_VALUE_BYTES {
+        return Some(format!(
+            "variable '{name}': the value is larger than {} KiB",
+            MAX_EDIT_VALUE_BYTES / 1024
+        ));
     }
     if matches!(value, Value::String(text) if text.contains("{{")) {
         return Some(format!(
@@ -327,6 +338,15 @@ impl Engine {
                 let changes = changes(&current);
                 let mut waiting = queued.unwrap_or_else(|| PendingEdits::new(Map::new()));
                 waiting.variables.extend(values.clone());
+                let size = serde_json::to_vec(&waiting).map_or(usize::MAX, |bytes| bytes.len());
+                if size as u64 > MAX_PENDING_EDITS_BYTES {
+                    return Ok(EditOutcome::Refused {
+                        reason: format!(
+                            "the queued variable edits would be larger than {} KiB; wait until the running step ends",
+                            MAX_PENDING_EDITS_BYTES / 1024
+                        ),
+                    });
+                }
                 self.store.write_pending_edits(execution_id, &waiting)?;
                 Ok(EditOutcome::Queued { changes })
             }

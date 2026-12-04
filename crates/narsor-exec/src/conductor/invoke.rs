@@ -698,7 +698,7 @@ impl HarnessInvoker {
         let mut unreadable = setup.internal_dirs.clone();
         unreadable.push(paths.internal_root().to_path_buf());
         unreadable.push(setup.home_dir.clone());
-        let rules = PermissionRules::new(&readable, &repository_paths, unreadable);
+        let rules = PermissionRules::new(&setup.own_dir, &readable, &repository_paths, unreadable);
         let servers = match (
             setup.operations.as_ref().and_then(|ops| ops.socket()),
             grant,
@@ -716,7 +716,7 @@ impl HarnessInvoker {
             effort: self.profile.effort.clone(),
             workspace_access: Some(WorkspaceAccess::ReadWrite),
             read_only_dirs: readable.iter().chain(&repository_paths).cloned().collect(),
-            permission_grants: rules.allow.iter().map(|tool| (*tool).to_string()).collect(),
+            permission_grants: rules.allow,
             disallowed_tools: rules.deny,
             mcp_servers: Some(servers),
             mcp_config_dir: Some(paths.internal_root().join("mcp-config")),
