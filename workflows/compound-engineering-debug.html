@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>compound-engineering-debug · Workflow</title>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+:root { --paper:#f7f7fb; --ink:#111827; --muted:#5b6275; }
+body { font-family:'Geist',system-ui,sans-serif; background:var(--paper); color:var(--ink); padding:3rem 2rem; }
+.frame { max-width:1280px; margin:0 auto; }
+.eyebrow { font-family:'Geist Mono',ui-monospace,monospace; font-size:0.66rem; font-weight:500; letter-spacing:0.18em; text-transform:uppercase; color:var(--muted); margin-bottom:0.5rem; }
+h1 { font-family:'Instrument Serif',serif; font-size:clamp(1.5rem,2.4vw + 0.75rem,2rem); font-weight:400; letter-spacing:-0.02em; line-height:1.15; margin-bottom:0.5rem; }
+.lede { font-size:0.9rem; color:var(--muted); max-width:72ch; margin-bottom:1.5rem; line-height:1.5; }
+.diagram-container { overflow-x:auto; }
+svg { width:100%; min-width:1280px; display:block; }
+</style>
+</head>
+<body>
+<div class="frame">
+<p class="eyebrow">Narsor · Workflow · State machine</p>
+<h1>compound-engineering-debug</h1>
+<p class="lede">From a bug report to one pull request: a diagnosis, a human gate on the diagnosis, a test-first fix, local checks, code review, CI, a human review of the pull request, the learning and finalize. Dashed arrows go back to an earlier step.</p>
+<div class="diagram-container">
+<svg viewBox="0 0 1280 800" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="ce-debug-title ce-debug-desc">
+<title id="ce-debug-title">compound-engineering-debug workflow</title>
+<desc id="ce-debug-desc">The debug workflow of Narsor: a branch is prepared, an agent diagnoses the bug, a person approves the diagnosis, an agent fixes it, the fix goes through base sync, local checks, code review and CI back to the fix step until clean, a person reviews the pull request, and the learning and finalize steps end with the pull request ready to merge; the person can also stop with the diagnosis only or cancel.</desc>
+<defs>
+<marker id="ce-debug-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#5b6275"/></marker>
+<marker id="ce-debug-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f46e5"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#f7f7fb"/>
+<rect x="24" y="40" width="1048" height="160" rx="8" fill="#eef0f7" fill-opacity="0.55" stroke="rgba(17,24,39,0.12)"/>
+<text x="40" y="60" fill="#5b6275" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" letter-spacing="0.14em">DIAGNOSIS</text>
+<rect x="24" y="216" width="1048" height="264" rx="8" fill="#eef0f7" fill-opacity="0.55" stroke="rgba(17,24,39,0.12)"/>
+<text x="168" y="248" fill="#5b6275" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" letter-spacing="0.14em">FIX AND CHECK</text>
+<rect x="740" y="496" width="332" height="224" rx="8" fill="#eef0f7" fill-opacity="0.55" stroke="rgba(17,24,39,0.12)"/>
+<text x="756" y="516" fill="#5b6275" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" letter-spacing="0.14em">PUBLISH</text>
+<rect x="1096" y="40" width="160" height="680" rx="8" fill="#eef0f7" fill-opacity="0.55" stroke="rgba(17,24,39,0.12)"/>
+<text x="1112" y="92" fill="#5b6275" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" letter-spacing="0.14em">OUTCOMES</text>
+<circle cx="40" cy="136" r="6" fill="#111827"/>
+<path d="M46 136 L64 136" fill="none" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<path d="M196 136 L252 136" fill="none" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<rect x="207" y="118" width="34" height="12" rx="2" fill="#f7f7fb"/><text x="224" y="127" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">BRANCH</text>
+<path d="M392 136 L440 136" fill="none" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<rect x="399" y="118" width="34" height="12" rx="2" fill="#f7f7fb"/><text x="416" y="127" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">RESULT</text>
+<path d="M596 136 L644 136" fill="none" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<rect x="609" y="118" width="22" height="12" rx="2" fill="#f7f7fb"/><text x="620" y="127" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">FIX</text>
+<path d="M480 104 L480 92 Q480 84 472 84 L352 84 Q344 84 344 92 L344 104" fill="none" stroke="#5b6275" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#ce-debug-arrow)"/>
+<rect x="395" y="66" width="34" height="12" rx="2" fill="#f7f7fb"/><text x="412" y="75" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">REVISE</text>
+<path d="M520 104 L520 68 Q520 60 528 60 L1168 60 Q1176 60 1176 68 L1176 104" fill="none" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<rect x="905" y="42" width="70" height="12" rx="2" fill="#f7f7fb"/><text x="940" y="51" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">DIAGNOSIS ONLY</text>
+<path d="M556 104 L556 84 Q556 76 564 76 L1076 76 Q1084 76 1084 84 L1084 324 Q1084 332 1092 332 L1108 332" fill="none" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<rect x="921" y="82" width="38" height="12" rx="2" fill="#f7f7fb"/><text x="940" y="91" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">ABANDON</text>
+<path d="M714 168 L714 220 Q714 228 706 228 L352 228 A8 8 0 0 0 336 228 L152 228 Q144 228 144 236 L144 312" fill="none" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<rect x="720" y="190" width="26" height="12" rx="2" fill="#f7f7fb"/><text x="733" y="199" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">NEXT</text>
+<path d="M104 312 L104 216 Q104 208 112 208 L292 208 Q300 208 300 200 L300 168" fill="none" stroke="#5b6275" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#ce-debug-arrow)"/>
+<rect x="165" y="190" width="70" height="12" rx="2" fill="#f7f7fb"/><text x="200" y="199" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">NEEDS REVISION</text>
+<path d="M1004 312 L1004 264 Q1004 256 996 256 L352 256 Q344 256 344 248 L344 168" fill="none" stroke="#5b6275" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#ce-debug-arrow)"/>
+<rect x="830" y="262" width="60" height="12" rx="2" fill="#f7f7fb"/><text x="860" y="271" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">REVISE DIAG.</text>
+<path d="M184 344 L240 344" fill="none" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<rect x="197" y="326" width="30" height="12" rx="2" fill="#f7f7fb"/><text x="212" y="335" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">FIXED</text>
+<path d="M360 344 L416 344" fill="none" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<rect x="371" y="326" width="34" height="12" rx="2" fill="#f7f7fb"/><text x="388" y="335" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">SYNCED</text>
+<path d="M536 344 L592 344" fill="none" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<rect x="538" y="326" width="52" height="12" rx="2" fill="#f7f7fb"/><text x="564" y="335" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">NOT FAILED</text>
+<path d="M712 344 L768 344" fill="none" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<rect x="716" y="326" width="48" height="12" rx="2" fill="#f7f7fb"/><text x="740" y="335" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">PUBLISHED</text>
+<path d="M888 344 L944 344" fill="none" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<rect x="890" y="326" width="52" height="12" rx="2" fill="#f7f7fb"/><text x="916" y="335" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">NOT FAILED</text>
+<path d="M1064 356 L1108 356" fill="none" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<rect x="1067" y="362" width="38" height="12" rx="2" fill="#f7f7fb"/><text x="1086" y="371" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">ABANDON</text>
+<path d="M268 376 L268 388 Q268 396 260 396 L172 396 Q164 396 164 388 L164 376" fill="none" stroke="#5b6275" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#ce-debug-arrow)"/>
+<rect x="274" y="380" width="44" height="12" rx="2" fill="#f7f7fb"/><text x="296" y="389" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">CONFLICT</text>
+<path d="M444 376 L444 404 Q444 412 436 412 L152 412 Q144 412 144 404 L144 376" fill="none" stroke="#5b6275" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#ce-debug-arrow)"/>
+<rect x="450" y="388" width="34" height="12" rx="2" fill="#f7f7fb"/><text x="467" y="397" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">FAILED</text>
+<path d="M620 376 L620 420 Q620 428 612 428 L132 428 Q124 428 124 420 L124 376" fill="none" stroke="#5b6275" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#ce-debug-arrow)"/>
+<rect x="626" y="396" width="44" height="12" rx="2" fill="#f7f7fb"/><text x="648" y="405" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">FINDINGS</text>
+<path d="M796 376 L796 436 Q796 444 788 444 L112 444 Q104 444 104 436 L104 376" fill="none" stroke="#5b6275" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#ce-debug-arrow)"/>
+<rect x="802" y="404" width="34" height="12" rx="2" fill="#f7f7fb"/><text x="819" y="413" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">FAILED</text>
+<path d="M984 376 L984 452 Q984 460 976 460 L92 460 Q84 460 84 452 L84 376" fill="none" stroke="#5b6275" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#ce-debug-arrow)"/>
+<rect x="934" y="412" width="44" height="12" rx="2" fill="#f7f7fb"/><text x="956" y="421" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">FEEDBACK</text>
+<path d="M1024 376 L1024 496 Q1024 504 1016 504 L836 504 Q828 504 828 512 L828 536" fill="none" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<rect x="1030" y="434" width="38" height="12" rx="2" fill="#f7f7fb"/><text x="1049" y="443" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">APPROVE</text>
+<path d="M888 568 L940 568" fill="none" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<rect x="901" y="550" width="26" height="12" rx="2" fill="#f7f7fb"/><text x="914" y="559" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">NEXT</text>
+<path d="M1068 568 L1108 568" fill="none" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<rect x="1073" y="550" width="30" height="12" rx="2" fill="#f7f7fb"/><text x="1088" y="559" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">READY</text>
+<path d="M984 600 L984 640" fill="none" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<rect x="940" y="614" width="38" height="12" rx="2" fill="#f7f7fb"/><text x="959" y="623" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">BLOCKED</text>
+<path d="M1024 640 L1024 600" fill="none" stroke="#5b6275" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#ce-debug-arrow)"/>
+<rect x="1030" y="614" width="30" height="12" rx="2" fill="#f7f7fb"/><text x="1045" y="623" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">RETRY</text>
+<path d="M1068 672 L1168 672 Q1176 672 1176 664 L1176 600" fill="none" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<rect x="1107" y="654" width="26" height="12" rx="2" fill="#f7f7fb"/><text x="1120" y="663" fill="#5f6676" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.06em">DONE</text>
+<rect x="64" y="104" width="132" height="64" rx="8" fill="#f7f7fb"/>
+<rect x="64" y="104" width="132" height="64" rx="8" fill="#ffffff" stroke="#111827" stroke-width="1"/>
+<rect x="72" y="112" width="36" height="12" rx="2" fill="none" stroke="#5b6275" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="90.0" y="121" fill="#5b6275" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.08em">SCRIPT</text>
+<text x="130" y="144" fill="#111827" font-size="12" font-weight="600" font-family="'Geist',system-ui,sans-serif" text-anchor="middle">prepare_branch</text>
+<text x="130" y="159" fill="#5f6676" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle">work branch</text>
+<rect x="252" y="104" width="140" height="64" rx="8" fill="#f7f7fb"/>
+<rect x="252" y="104" width="140" height="64" rx="8" fill="#ffffff" stroke="#111827" stroke-width="1"/>
+<rect x="260" y="112" width="32" height="12" rx="2" fill="none" stroke="#5b6275" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="276.0" y="121" fill="#5b6275" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.08em">AGENT</text>
+<text x="322" y="144" fill="#111827" font-size="12" font-weight="600" font-family="'Geist',system-ui,sans-serif" text-anchor="middle">diagnose</text>
+<text x="322" y="159" fill="#5f6676" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle">ce-debug · root cause</text>
+<rect x="440" y="104" width="156" height="64" rx="8" fill="#f7f7fb"/>
+<rect x="440" y="104" width="156" height="64" rx="8" fill="rgba(79,70,229,0.08)" stroke="#4f46e5" stroke-width="1"/>
+<rect x="448" y="112" width="32" height="12" rx="2" fill="none" stroke="#4f46e5" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="464.0" y="121" fill="#4f46e5" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.08em">HUMAN</text>
+<text x="518" y="144" fill="#111827" font-size="12" font-weight="600" font-family="'Geist',system-ui,sans-serif" text-anchor="middle">review_diagnosis</text>
+<text x="518" y="159" fill="#5f6676" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle">read the diagnosis</text>
+<rect x="644" y="104" width="140" height="64" rx="8" fill="#f7f7fb"/>
+<rect x="644" y="104" width="140" height="64" rx="8" fill="#ffffff" stroke="#111827" stroke-width="1"/>
+<rect x="652" y="112" width="40" height="12" rx="2" fill="none" stroke="#5b6275" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="672.0" y="121" fill="#5b6275" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.08em">PROFILE</text>
+<text x="714" y="144" fill="#111827" font-size="12" font-weight="600" font-family="'Geist',system-ui,sans-serif" text-anchor="middle">profile</text>
+<text x="714" y="159" fill="#5f6676" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle">model + effort</text>
+<rect x="64" y="312" width="120" height="64" rx="8" fill="#f7f7fb"/>
+<rect x="64" y="312" width="120" height="64" rx="8" fill="#ffffff" stroke="#111827" stroke-width="1"/>
+<rect x="72" y="320" width="32" height="12" rx="2" fill="none" stroke="#5b6275" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="88.0" y="329" fill="#5b6275" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.08em">AGENT</text>
+<text x="124" y="352" fill="#111827" font-size="12" font-weight="600" font-family="'Geist',system-ui,sans-serif" text-anchor="middle">fix</text>
+<text x="124" y="367" fill="#5f6676" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle">test-first fix</text>
+<rect x="240" y="312" width="120" height="64" rx="8" fill="#f7f7fb"/>
+<rect x="240" y="312" width="120" height="64" rx="8" fill="#ffffff" stroke="#111827" stroke-width="1"/>
+<rect x="248" y="320" width="36" height="12" rx="2" fill="none" stroke="#5b6275" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="266.0" y="329" fill="#5b6275" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.08em">SCRIPT</text>
+<text x="300" y="352" fill="#111827" font-size="12" font-weight="600" font-family="'Geist',system-ui,sans-serif" text-anchor="middle">sync_base</text>
+<text x="300" y="367" fill="#5f6676" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle">merge base</text>
+<rect x="416" y="312" width="120" height="64" rx="8" fill="#f7f7fb"/>
+<rect x="416" y="312" width="120" height="64" rx="8" fill="#ffffff" stroke="#111827" stroke-width="1"/>
+<rect x="424" y="320" width="36" height="12" rx="2" fill="none" stroke="#5b6275" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="442.0" y="329" fill="#5b6275" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.08em">SCRIPT</text>
+<text x="476" y="352" fill="#111827" font-size="12" font-weight="600" font-family="'Geist',system-ui,sans-serif" text-anchor="middle">verify</text>
+<text x="476" y="367" fill="#5f6676" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle">scripts/verify.sh</text>
+<rect x="592" y="312" width="120" height="64" rx="8" fill="#f7f7fb"/>
+<rect x="592" y="312" width="120" height="64" rx="8" fill="#ffffff" stroke="#111827" stroke-width="1"/>
+<rect x="600" y="320" width="32" height="12" rx="2" fill="none" stroke="#5b6275" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="616.0" y="329" fill="#5b6275" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.08em">AGENT</text>
+<text x="652" y="352" fill="#111827" font-size="12" font-weight="600" font-family="'Geist',system-ui,sans-serif" text-anchor="middle">code_review</text>
+<text x="652" y="367" fill="#5f6676" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle">ce-code-review</text>
+<rect x="768" y="312" width="120" height="64" rx="8" fill="#f7f7fb"/>
+<rect x="768" y="312" width="120" height="64" rx="8" fill="#ffffff" stroke="#111827" stroke-width="1"/>
+<rect x="776" y="320" width="36" height="12" rx="2" fill="none" stroke="#5b6275" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="794.0" y="329" fill="#5b6275" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.08em">SCRIPT</text>
+<text x="828" y="352" fill="#111827" font-size="12" font-weight="600" font-family="'Geist',system-ui,sans-serif" text-anchor="middle">ci_check</text>
+<text x="828" y="367" fill="#5f6676" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle">wait for CI</text>
+<rect x="944" y="312" width="120" height="64" rx="8" fill="#f7f7fb"/>
+<rect x="944" y="312" width="120" height="64" rx="8" fill="rgba(79,70,229,0.08)" stroke="#4f46e5" stroke-width="1"/>
+<rect x="952" y="320" width="32" height="12" rx="2" fill="none" stroke="#4f46e5" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="968.0" y="329" fill="#4f46e5" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.08em">HUMAN</text>
+<text x="1004" y="352" fill="#111827" font-size="12" font-weight="600" font-family="'Geist',system-ui,sans-serif" text-anchor="middle">review_fix</text>
+<text x="1004" y="367" fill="#5f6676" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle">review the PR</text>
+<rect x="768" y="536" width="120" height="64" rx="8" fill="#f7f7fb"/>
+<rect x="768" y="536" width="120" height="64" rx="8" fill="#ffffff" stroke="#111827" stroke-width="1"/>
+<rect x="776" y="544" width="32" height="12" rx="2" fill="none" stroke="#5b6275" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="792.0" y="553" fill="#5b6275" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.08em">AGENT</text>
+<text x="828" y="576" fill="#111827" font-size="12" font-weight="600" font-family="'Geist',system-ui,sans-serif" text-anchor="middle">compound</text>
+<text x="828" y="591" fill="#5f6676" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle">ce-compound</text>
+<rect x="940" y="536" width="128" height="64" rx="8" fill="#f7f7fb"/>
+<rect x="940" y="536" width="128" height="64" rx="8" fill="#ffffff" stroke="#111827" stroke-width="1"/>
+<rect x="948" y="544" width="32" height="12" rx="2" fill="none" stroke="#5b6275" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="964.0" y="553" fill="#5b6275" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.08em">AGENT</text>
+<text x="1004" y="576" fill="#111827" font-size="12" font-weight="600" font-family="'Geist',system-ui,sans-serif" text-anchor="middle">finalize</text>
+<text x="1004" y="591" fill="#5f6676" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle">PR out of Draft</text>
+<rect x="940" y="640" width="128" height="64" rx="8" fill="#f7f7fb"/>
+<rect x="940" y="640" width="128" height="64" rx="8" fill="#ffffff" stroke="#5b6275" stroke-width="1" stroke-dasharray="5,4"/>
+<rect x="948" y="648" width="32" height="12" rx="2" fill="none" stroke="#5b6275" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="964.0" y="657" fill="#5b6275" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.08em">HUMAN</text>
+<text x="1004" y="680" fill="#111827" font-size="12" font-weight="600" font-family="'Geist',system-ui,sans-serif" text-anchor="middle">finalize_blocked</text>
+<text x="1004" y="695" fill="#5f6676" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle">finalize failed</text>
+<rect x="1108" y="104" width="136" height="64" rx="8" fill="#f7f7fb"/>
+<rect x="1108" y="104" width="136" height="64" rx="8" fill="rgba(17,24,39,0.04)" stroke="#5b6275" stroke-width="1"/>
+<rect x="1116" y="112" width="23" height="12" rx="2" fill="none" stroke="#5b6275" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="1127.5" y="121" fill="#5b6275" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.08em">END</text>
+<text x="1176" y="144" fill="#111827" font-size="12" font-weight="600" font-family="'Geist',system-ui,sans-serif" text-anchor="middle">diagnosed_only</text>
+<text x="1176" y="159" fill="#5f6676" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle">no fix, no PR</text>
+<circle cx="1228" cy="118" r="6" fill="none" stroke="#5b6275"/>
+<circle cx="1228" cy="118" r="3.5" fill="#5b6275"/>
+<rect x="1108" y="312" width="136" height="64" rx="8" fill="#f7f7fb"/>
+<rect x="1108" y="312" width="136" height="64" rx="8" fill="rgba(17,24,39,0.04)" stroke="#5b6275" stroke-width="1"/>
+<rect x="1116" y="320" width="23" height="12" rx="2" fill="none" stroke="#5b6275" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="1127.5" y="329" fill="#5b6275" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.08em">END</text>
+<text x="1176" y="352" fill="#111827" font-size="12" font-weight="600" font-family="'Geist',system-ui,sans-serif" text-anchor="middle">cancelled</text>
+<text x="1176" y="367" fill="#5f6676" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle">stopped by person</text>
+<circle cx="1228" cy="326" r="6" fill="none" stroke="#5b6275"/>
+<circle cx="1228" cy="326" r="3.5" fill="#5b6275"/>
+<rect x="1108" y="536" width="136" height="64" rx="8" fill="#f7f7fb"/>
+<rect x="1108" y="536" width="136" height="64" rx="8" fill="rgba(17,24,39,0.04)" stroke="#5b6275" stroke-width="1"/>
+<rect x="1116" y="544" width="23" height="12" rx="2" fill="none" stroke="#5b6275" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="1127.5" y="553" fill="#5b6275" font-size="7" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle" letter-spacing="0.08em">END</text>
+<text x="1176" y="576" fill="#111827" font-size="12" font-weight="600" font-family="'Geist',system-ui,sans-serif" text-anchor="middle">finished</text>
+<text x="1176" y="591" fill="#5f6676" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" text-anchor="middle">PR ready to merge</text>
+<circle cx="1228" cy="550" r="6" fill="none" stroke="#5b6275"/>
+<circle cx="1228" cy="550" r="3.5" fill="#5b6275"/>
+<text x="64" y="548" fill="#111827" font-size="17" font-style="italic" font-family="'Instrument Serif',serif">fix is the only step that changes the code.</text>
+<text x="64" y="572" fill="#5b6275" font-size="15" font-style="italic" font-family="'Instrument Serif',serif">Every conflict, failed check, review finding and comment</text>
+<text x="64" y="592" fill="#5b6275" font-size="15" font-style="italic" font-family="'Instrument Serif',serif">goes back to it; it can also send the diagnosis back.</text>
+<text x="64" y="640" fill="#111827" font-size="17" font-style="italic" font-family="'Instrument Serif',serif">Two human gates carry the decisions:</text>
+<text x="64" y="664" fill="#5b6275" font-size="15" font-style="italic" font-family="'Instrument Serif',serif">the diagnosis, before any code, and the pull request, after CI.</text>
+<line x1="24" y1="740" x2="1256" y2="740" stroke="rgba(17,24,39,0.12)" stroke-width="0.8"/>
+<text x="24" y="764" fill="#5b6275" font-size="8" font-family="'Geist Mono',ui-monospace,monospace" letter-spacing="0.14em">LEGEND</text>
+<rect x="96" y="754" width="20" height="14" rx="3" fill="#ffffff" stroke="#111827"/>
+<text x="124" y="764" fill="#5f6676" font-size="9" font-family="'Geist Mono',ui-monospace,monospace">agent / script / profile step</text>
+<rect x="316" y="754" width="20" height="14" rx="3" fill="rgba(79,70,229,0.08)" stroke="#4f46e5"/>
+<text x="344" y="764" fill="#5f6676" font-size="9" font-family="'Geist Mono',ui-monospace,monospace">main human gate</text>
+<rect x="456" y="754" width="20" height="14" rx="3" fill="#ffffff" stroke="#5b6275" stroke-dasharray="5,4"/>
+<text x="484" y="764" fill="#5f6676" font-size="9" font-family="'Geist Mono',ui-monospace,monospace">exception gate</text>
+<rect x="592" y="754" width="20" height="14" rx="3" fill="rgba(17,24,39,0.04)" stroke="#5b6275"/>
+<text x="620" y="764" fill="#5f6676" font-size="9" font-family="'Geist Mono',ui-monospace,monospace">end state</text>
+<line x1="700" y1="761" x2="720" y2="761" stroke="#5b6275" stroke-width="1.2" marker-end="url(#ce-debug-arrow)"/>
+<text x="728" y="764" fill="#5f6676" font-size="9" font-family="'Geist Mono',ui-monospace,monospace">forward</text>
+<line x1="796" y1="761" x2="816" y2="761" stroke="#5b6275" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#ce-debug-arrow)"/>
+<text x="824" y="764" fill="#5f6676" font-size="9" font-family="'Geist Mono',ui-monospace,monospace">back to an earlier step</text>
+</svg>
+</div>
+</div>
+</body>
+</html>

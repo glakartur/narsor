@@ -84,6 +84,10 @@ one pull request with the `ce-debug` skill:
 - the learning (`ce-compound`) only when the bug taught something general,
   then finalize, which takes the pull request out of Draft.
 
+The diagram of its flow, its gates and its loops is in
+[`compound-engineering-debug.md`](compound-engineering-debug.md), with a
+drawn version in [`compound-engineering-debug.html`](compound-engineering-debug.html).
+
 ```sh
 narsor-cli validate workflows/compound-engineering-debug.yaml
 narsor-cli run workflows/compound-engineering-debug.yaml --input description="The export fails on empty files"
