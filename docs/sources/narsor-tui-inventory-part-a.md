@@ -199,7 +199,7 @@ State transitions:
 - Stale connection: all roles become Done (grey).
 
 **Label (line 3, before the time)** — `label_of` (`list.rs:349-355`):
-- `state == Queued` → `#{n}`, where `n` is the 1-based place among tasks of the same `backend_id` with `runner_state == Queued`, counted in list order (`queue_positions`, `list.rs:767-778`). Empty when the task is not counted.
+- The TUI shows no queue place. The server sets the order of the rows (D84), and that order is the queue.
 - `state == Running` → current step: `task.runner.execution_cursor.current_state` (not blank), with the step icon before it (`{icon} {name}`), see step icons below.
 - All other states → empty.
 - Move mode on this row → `↕ {slot+1}/{rows of the backend that are shown}` (`list.rs:1397-1401`).
@@ -250,8 +250,8 @@ For the list and the status row the inputs are `runner.execution_cursor.current_
 | Field | Use |
 |---|---|
 | `task_id` | selection key, `id:` label, title fallback, right pill of the details frame |
-| `backend_id` | queue places, slots, move group |
-| `runner_state` | icon rules (`Provisioning`, `PauseRequested`, `Interrupted`), queue place, move availability, archival removal |
+| `backend_id` | slots, move group |
+| `runner_state` | icon rules (`Provisioning`, `PauseRequested`, `Interrupted`), move availability, archival removal |
 | `state` (`TaskState`) | main input of the icon, label, activity time, readiness |
 | `holds_slot` | slots count |
 | `generation` | sent as `expected_generation` in a move |
@@ -455,15 +455,15 @@ Format (columns aligned between rows; an empty column in one row is kept as blan
 - Display order: the parts are sorted by role — Attention first, then Calm, then Done. Separator ` · ` (grey).
 - Narrow width: a Done part that does not fit is skipped; another part is cut with `…` and the row ends.
 
-`queue_text` (`detail.rs:1908-1937`); `#{place}` is the client queue place, else `position` from the server:
+`queue_text` (`detail.rs`); it shows no queue place:
 
 | `task.queue.reason` | Text |
 |---|---|
-| `WaitingForCapacity{position, running, limit}` | `#{place} · czeka na slot ({running}/{limit})` |
+| `WaitingForCapacity{position, running, limit}` | `czeka na slot ({running}/{limit})` |
 | `ControllerOffline` | `kontroler offline {short_age(as_of − queue.since)}` |
-| `Admitted` | `[#{place} · ]przyjęte, czeka na start` |
+| `Admitted` | `przyjęte, czeka na start` |
 | `BackendUnknown` | `backend nieznany` |
-| `queue` is `None` | `[#{place} · ]w kolejce` |
+| `queue` is `None` | `w kolejce` |
 
 Elapsed time on the status row (`elapsed`, `detail.rs:1879-1889`): `until − task.created_at`, where `until` = `runner.observed_at` when `runner.execution_status.is_terminal()`, else `task.as_of`. Format `short_age` (one unit: `40s`, `14m`, `2h`, `3d`). This is the whole life of the task, computed from server timestamps (it does not tick between reads).
 
@@ -510,7 +510,7 @@ Shown in place of the content of *Przebieg*, *Rozmowa*, *Zdarzenia* and *Dyrygen
 | `readiness(task)` (`detail.rs:430-438`) | Text |
 |---|---|
 | `Archived` (`state == Archived`) | `storage usunięty przy archiwizacji` |
-| `NotStarted` (`runner` is `None` AND `state == Queued`) | `jeszcze nie wystartowało, #{place} w kolejce` (or `jeszcze nie wystartowało, w kolejce` when no place) |
+| `NotStarted` (`runner` is `None` AND `state == Queued`) | `jeszcze nie wystartowało, w kolejce` |
 | `Started` | no message |
 
 For these two cases no detail read starts (`detail.rs:699-701`).
@@ -742,6 +742,6 @@ Other looks: focused panel frame = cyan + `▸` before a bold title; other frame
 8. **State words.** Docs examples `⊘ blocked`, `↺ resuming` agree. Not in the docs: `?` → `awaiting input`, `‖` → `paused`, `!` → `problem` or `failed` (when `state == Error`), `✓` → `done`.
 9. **Quit.** Docs: `q` asks when a draft would be lost. Code: `q` always asks; the draft only adds a line (`mod.rs:965-967`).
 10. **Unsent row.** Docs / module comment: `✗ nie wysłano`. Code: icon `!` with the label `nie wysłano` (`list.rs:539-542`).
-11. **Third line of a row.** Docs: the third line of a finished, archived, failed or stopped task is "empty or only the time". Code: Finished / Error / Archived have no time; Paused (stopped) and HumanNeeded show the time; only Queued (`#n`) and Running (step) have a label.
+11. **Third line of a row.** Docs: the third line of a finished, archived, failed or stopped task is "empty or only the time". Code: Finished / Error / Archived have no time; Paused (stopped) and HumanNeeded show the time; only Running (step) has a label.
 12. **Selection look on the task list.** Docs: rules above and below the selected task plus a bar. Code: the task list uses the bar-only variant (`render_barred_list`), so the selection adds no rows (`src/tui/selection.rs:1-36`, `list.rs:39-42`).
 13. **Slots.** Docs show `sloty 2/3`. Code: the limit is known only while a task of the backend waits for capacity; else `sloty {n}` without a limit (`list.rs:910-933`).

@@ -338,14 +338,9 @@ impl QueueReason {
     pub fn describe(&self) -> String {
         match self {
             Self::Admitted => "admitted; waiting for the controller to start it".into(),
-            Self::WaitingForCapacity {
-                position,
-                running,
-                limit,
-            } => format!(
-                "waiting for capacity: position {position} in the queue, \
-                 {running} of {limit} slots in use"
-            ),
+            Self::WaitingForCapacity { running, limit, .. } => {
+                format!("waiting for capacity: {running} of {limit} slots in use")
+            }
             Self::ControllerOffline => "waiting for the backend's controller to come online".into(),
             Self::BackendUnknown { detail } => format!("cannot be scheduled: {detail}"),
         }

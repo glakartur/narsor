@@ -370,7 +370,6 @@ impl DetailState {
 /// What drawing the details needs, borrowed from the application.
 pub(super) struct DetailView<'a> {
     pub(super) task: &'a crate::controller_protocol::TaskSummary,
-    pub(super) queue_place: Option<usize>,
     pub(super) tab: DetailTab,
     pub(super) detail: &'a mut TaskDetail,
     pub(super) deferred: bool,
@@ -1365,7 +1364,6 @@ impl TaskApp {
     /// drawing can change the one while it reads the other.
     pub(super) fn detail_view(&mut self) -> Option<DetailView<'_>> {
         let task = self.list.selected()?;
-        let queue_place = self.list.queue_position(task.task_id.as_str());
         let tab = self.detail.tab;
         let detail = self
             .detail
@@ -1376,7 +1374,6 @@ impl TaskApp {
         let deferred = requires_explicit_open(task) && !details_opened;
         Some(DetailView {
             task,
-            queue_place,
             tab,
             detail,
             deferred,

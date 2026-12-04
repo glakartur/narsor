@@ -51,7 +51,7 @@ fn each_queue_reason_has_its_own_badge_and_tone() {
     }));
     assert_eq!(
         (waiting.text.as_str(), waiting.tone),
-        ("#2 · 3/3", Tone::Normal)
+        ("waiting for slot · 3/3", Tone::Normal)
     );
     let offline = queue_badge(&queue(QueueReason::ControllerOffline));
     assert_eq!(offline.tone, Tone::Warning);
@@ -155,7 +155,7 @@ fn a_list_row_shows_the_attention_mark_the_status_and_the_title() {
     let calm = titled(task("t-1", "local", "paused", 1), "NAR-1 login");
     let line = list_line(&calm);
     assert!(line.starts_with("t-1"), "{line}");
-    assert!(line.contains("#1"), "{line}");
+    assert!(!line.contains('#'), "the row order is the queue: {line}");
     assert!(line.contains("paused · no slot — NAR-1 login"), "{line}");
 
     let asking = waiting_on(
@@ -165,7 +165,7 @@ fn a_list_row_shows_the_attention_mark_the_status_and_the_title() {
         Some("review"),
     );
     let asking = list_line(&asking);
-    assert!(asking.contains("#2         ? paused · no slot"), "{asking}");
+    assert!(asking.contains("? paused · no slot"), "{asking}");
     assert!(
         asking.ends_with("t-2"),
         "no title, the task id stands in its place: {asking}"
@@ -177,7 +177,7 @@ fn a_list_row_shows_the_attention_mark_the_status_and_the_title() {
         "f-1",
         None,
     );
-    assert!(list_line(&wrong).contains("#3         ! paused · no slot"));
+    assert!(list_line(&wrong).contains("! paused · no slot"));
 }
 
 #[test]

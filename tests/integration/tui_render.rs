@@ -1109,8 +1109,8 @@ mod task_app_render {
         assert!(list_rows[find("NAR-12")].starts_with("?  id:b"));
         assert!(list_rows[find("NAR-9 ")].starts_with("!  id:c"));
         assert!(list_rows[find("NAR-16")].starts_with("◷  id:d"));
-        assert!(list_rows[find("NAR-16") + 2].contains("#1"));
-        assert!(list_rows[find("NAR-17") + 2].contains("#2"));
+        // The row order is the queue; a queued row shows no place of its own.
+        assert!(!list_rows[find("NAR-16") + 2].contains('#'));
         assert!(list_rows[find("NAR-8 ")].starts_with("✓  id:f"));
         assert!(list_rows[find("NAR-12") + 2].contains("approval"));
         assert!(
@@ -1955,7 +1955,6 @@ mod task_app_render {
         };
         assert_eq!(label("Offline task", "implement"), Color::DarkGray);
         assert_eq!(label("Step task", "review"), Color::DarkGray);
-        assert_eq!(label("Queued 4", "#2"), Color::Reset);
     }
 
     /// R4a: `?` and `!` are bold and coloured and the title of their row is
@@ -3602,13 +3601,14 @@ mod task_app_detail_render {
         let buffer = render(&mut app, &Styles::new(false));
         let rows = rows(&buffer);
         assert!(
-            rows[WORKSPACE_ROW].contains("#2 · czeka na slot (2/3)"),
+            rows[WORKSPACE_ROW].contains("czeka na slot (2/3)")
+                && !rows[WORKSPACE_ROW].contains('#'),
             "{}",
             rows[WORKSPACE_ROW]
         );
         let screen = screen(&buffer);
         assert!(
-            screen.contains("jeszcze nie wystartowało, #2 w kolejce"),
+            screen.contains("jeszcze nie wystartowało, w kolejce"),
             "{screen}"
         );
 
@@ -6822,7 +6822,7 @@ mod task_app_create_render {
         let screen = draw_app(&mut app, 130, 34, false);
         for expected in [
             "Nowe zadanie",
-            "→ trafi na koniec kolejki (#3)",
+            "→ trafi na koniec kolejki",
             "implement-feature",
             "Pełny cykl",
             "ticket_id (wymagane) · numer zgłoszenia",
@@ -6852,7 +6852,7 @@ mod task_app_create_render {
         let screen = draw_app(&mut app, 72, 30, false);
         for expected in [
             "Nowe zadanie",
-            "→ trafi na koniec kolejki (#3)",
+            "→ trafi na koniec kolejki",
             "implement-feature",
             "ticket_id",
             "> NAR-18",

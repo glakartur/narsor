@@ -36,7 +36,7 @@ function slotText(task) {
 function queueText(queue) {
   const reason = queue?.reason;
   switch (reason?.reason) {
-    case 'waiting_for_capacity': return `czeka na slot: miejsce ${reason.position}, zajęte ${reason.running} z ${reason.limit}`;
+    case 'waiting_for_capacity': return `czeka na slot: zajęte ${reason.running} z ${reason.limit}`;
     case 'controller_offline': return 'kontroler offline — nic nie startuje';
     case 'admitted': return 'przyjęte, czeka na start przez kontroler';
     case 'backend_unknown': return `backend nieznany: ${reason.detail ?? ''}`;
@@ -87,7 +87,6 @@ export function Info({ api, task }) {
       ['stan', STATE_NAME[task.state] ?? task.state],
       ['pause reason', pauseReasonText(task)],
       ['slot', slotText(task)],
-      ['pozycja', task.state === 'queued' ? String(task.rank + 1) : null],
       ['kolejka', task.queue ? queueText(task.queue) : null],
       ['archiwum', task.archive ? (task.archive.completed_at ? `zarchiwizowane ${ago(task, task.archive.completed_at)}` : `archiwizacja zlecona ${ago(task, task.archive.requested_at)}`) : null, 'done'],
     ]} />

@@ -4,7 +4,7 @@
 
 import { html } from '../lib.js';
 import {
-  branchText, notice, pullRequest, queueEntryMark, queuePositions, queueText, readiness, secondsBetween, shortAge,
+  branchText, notice, pullRequest, queueEntryMark, queueText, readiness, secondsBetween, shortAge,
   shortIdentifier, stateIcon, statusWord, stepIcon, titleOf,
 } from '../model.js';
 import { STORAGE_DELETED, sumUsage, usageLine } from '../text.js';
@@ -29,10 +29,10 @@ export const TABS = [
 const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
 
 /** The parts of the status row after the word, sorted by role as in the TUI. */
-function statusParts(task, places, timeline) {
+function statusParts(task, timeline) {
   const parts = [];
   const workflow = { text: `${task.workflow_id} v${task.workflow_version}`, role: 'done' };
-  if (task.state === 'queued') return [{ text: queueText(task, places.get(task.task_id)), role: 'calm' }, workflow];
+  if (task.state === 'queued') return [{ text: queueText(task), role: 'calm' }, workflow];
   const cursor = task.runner?.execution_cursor;
   const count = timeline?.positions?.length;
   const name = cursor?.current_state ? `${stepIcon(cursor.current_action_type, cursor.current_decision_by)} ${cursor.current_state}`.trim() : '';
@@ -82,10 +82,9 @@ export function Workspaces({ task }) {
   });
 }
 
-function Unstarted({ task, places }) {
+function Unstarted({ task }) {
   if (readiness(task) === 'archived') return html`<p class="empty">${STORAGE_DELETED}</p>`;
-  const place = places.get(task.task_id);
-  return html`<p class="empty">jeszcze nie wystartowało, ${place ? `#${place} ` : ''}w kolejce</p>`;
+  return html`<p class="empty">jeszcze nie wystartowało, w kolejce</p>`;
 }
 
 export function Details(props) {
@@ -100,7 +99,6 @@ function DetailsBody({ store, state, task, now, onBack, onActions, onQueue }) {
   const api = store.api;
   const mark = queueEntryMark(task);
   const note = notice(task);
-  const places = queuePositions(state.tasks ?? []);
   const started = readiness(task) === 'started';
   const timelineRead = useRead(
     (signal) => (started ? api.timeline(task.task_id, signal) : Promise.resolve(null)),
@@ -111,7 +109,7 @@ function DetailsBody({ store, state, task, now, onBack, onActions, onQueue }) {
   const tab = state.tab;
 
   let content;
-  if (tab !== 'info' && !started) content = html`<${Unstarted} task=${task} places=${places} />`;
+  if (tab !== 'info' && !started) content = html`<${Unstarted} task=${task} />`;
   else if (tab === 'conversation') content = html`<${Conversation} api=${api} task=${task} positions=${timeline?.positions ?? []} emptyText=${timelineRead.loading ? 'wczytuję…' : 'brak zapisanej rozmowy'} />`;
   else if (tab === 'progress') content = html`<${Progress} api=${api} task=${task} timeline=${timeline} now=${now} />`;
   else if (tab === 'events') content = html`<${Events} api=${api} task=${task} />`;
@@ -131,7 +129,7 @@ function DetailsBody({ store, state, task, now, onBack, onActions, onQueue }) {
         </div>
         <div class="details-meta">
           <${Workspaces} task=${task} />
-          <${StatusRow} task=${task} parts=${statusParts(task, places, timeline)}>
+          <${StatusRow} task=${task} parts=${statusParts(task, timeline)}>
             ${mark && html`<span class="muted"> · </span><button class="link queue-mark" title=${`${mark.text} — otwórz kolejkę`}
               aria-label=${`${mark.text} — otwórz kolejkę`} onClick=${() => onQueue?.(mark.queue)}>${mark.glyph}</button>`}
           </${StatusRow}>

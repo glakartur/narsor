@@ -264,7 +264,6 @@ fn overlay_area(screen: Rect) -> Rect {
 /// Draws what the details area shows: the details of the selected task, or
 /// the view `N` or the view menu opened.
 fn render_view(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles, stale: bool) {
-    let place = app.list.next_queue_place();
     let focused = app.focus == Focus::Details;
     let hyperlinks = app.detail.hyperlinks();
     let axis_rows = app.detail.axis_rows();
@@ -283,7 +282,7 @@ fn render_view(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles
     match &mut app.view {
         View::Opening(_) => {}
         View::Tasks => detail::render(frame, area, app, styles, stale),
-        View::NewTask(form) => new_task::render(frame, area, form, place, styles, focused),
+        View::NewTask(form) => new_task::render(frame, area, form, styles, focused),
         View::History(open) => {
             let look = history::DetailsLook {
                 focused,

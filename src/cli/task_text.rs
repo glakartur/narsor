@@ -130,11 +130,9 @@ pub fn without_slot(task: &TaskSummary) -> bool {
 pub fn queue_badge(queue: &QueueView) -> ToneLine {
     match &queue.reason {
         QueueReason::Admitted => ToneLine::new("starting…", Tone::Good),
-        QueueReason::WaitingForCapacity {
-            position,
-            running,
-            limit,
-        } => ToneLine::new(format!("#{position} · {running}/{limit}"), Tone::Normal),
+        QueueReason::WaitingForCapacity { running, limit, .. } => {
+            ToneLine::new(format!("waiting for slot · {running}/{limit}"), Tone::Normal)
+        }
         QueueReason::ControllerOffline => ToneLine::new("controller offline", Tone::Warning),
         QueueReason::BackendUnknown { detail } => {
             ToneLine::new(format!("backend unknown: {detail}"), Tone::Error)
@@ -291,8 +289,10 @@ pub fn status_badge(task: &TaskSummary) -> ToneLine {
     ToneLine::new(state, tone)
 }
 
-/// One row of `narsor task list`: id, backend, queue place, the attention
-/// mark (`?` asks, `!` is wrong), the status and the title, or else the task id.
+/// One row of `narsor task list`: id, backend, the attention mark (`?` asks,
+/// `!` is wrong), the status and the title, or else the task id. The place in
+/// the queue is not shown: the order of the rows, which the server sets, is
+/// the queue.
 pub fn list_line(task: &TaskSummary) -> String {
     let title = display_title(task);
     let title = if title.is_empty() {
@@ -301,10 +301,9 @@ pub fn list_line(task: &TaskSummary) -> String {
         format!(" — {title}")
     };
     without_unsafe_chars(&format!(
-        "{:<28} {:<14} {:<10} {} {}{title}",
+        "{:<28} {:<14} {} {}{title}",
         task.task_id,
         task.backend_id,
-        format!("#{}", task.rank),
         attention_of(task).glyph(),
         status_badge(task).text
     ))
@@ -769,8 +768,8 @@ pub fn detail_lines(
         ),
         ToneLine::new(
             format!(
-                "Workflow   {} v{} · #{}",
-                task.workflow_id, task.workflow_version, task.rank
+                "Workflow   {} v{}",
+                task.workflow_id, task.workflow_version
             ),
             Tone::Normal,
         ),
@@ -1269,7 +1268,7 @@ pub fn event_line(event: &TaskEvent) -> String {
             None => format!("operator command {command_id} {status:?}"),
         },
         TaskEventKind::PriorityChanged { priority } => format!("priority {priority} (obsolete)"),
-        TaskEventKind::Moved { rank, .. } => format!("moved to #{rank}"),
+        TaskEventKind::Moved { .. } => "moved in the queue".to_string(),
         TaskEventKind::QueueChanged { reason } => format!("queue: {}", reason.describe()),
         TaskEventKind::InputsUpdated { updates } => format!("{} input(s) updated", updates.len()),
         TaskEventKind::MaterialChanged {

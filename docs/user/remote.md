@@ -18,7 +18,7 @@ narsor-cli task create implement-feature --input repo=acme-api --branch repo=dev
 narsor-cli task create --file ./my-workflow.yaml --input name=value   # a workflow file of the local daemon, checked first
 narsor-cli task create implement-feature --ticket NAR-1 --title "Fix login"   # the task's ticket and title ({{ task.ticket }}, {{ task.title }})
 printf '%s' '{"workflow": "implement-feature", "inputs": {"ticket": "NAR-1"}}' | narsor-cli task create --stdin   # the parameters as JSON; options given as well override it
-narsor-cli task list [--archived] [--json]        # queue position (#n), `?`/`!` attention mark, backend, lifecycle, title; --archived: the history
+narsor-cli task list [--archived] [--json]        # in queue order: `?`/`!` attention mark, backend, lifecycle, title; --archived: the history
 narsor-cli task move <task> --before|--after <other> | --top | --bottom   # reorder a queued task
 narsor-cli task show <task> [--json [--drift]]   # title and links, what it waits on, observations with their age, timeline, conversation; --drift: JSON also compares the environment with the catalogue
 narsor-cli task pause|resume|start|archive <task> # archive (only at a terminal state of the workflow) deletes the workload and its storage

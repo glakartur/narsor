@@ -2,10 +2,10 @@
 //! list is not touched.
 //!
 //! ```text
-//! │ Zadania            │ Nowe zadanie → trafi na koniec kolejki (#3)         │
+//! │ Zadania            │ Nowe zadanie → trafi na koniec kolejki              │
 //! │ ● NAR-14  edit     │╭ Akcje ─────────────────╮ ╭ Opis ──────────────────╮│
 //! │?● NAR-12  approval ││ │ implement-feature    │ │ Pełny cykl: plan,      ││
-//! │ ◷ NAR-16  #1       ││   fix-bug              │ │ implementacja, review. ││
+//! │ ◷ NAR-16           ││   fix-bug              │ │ implementacja, review. ││
 //! │                    ││   ścieżka…             │ │                        ││
 //! │                    │╰────────────────────────╯ ╰────────────────────────╯│
 //! │                    │ ticket_id (wymagane) · numer zgłoszenia             │
@@ -44,10 +44,10 @@
 //! [`PendingRow`](super::list::PendingRow) at the end of the list, selected:
 //!
 //! ```text
-//! attempt 1 ── answer ─────────────────────────────▶ ◷ title #n
+//! attempt 1 ── answer ─────────────────────────────▶ ◷ title
 //!      │ lost (the server may or may not have it)
 //!      ▼
-//! ↻ wysyłanie…  ── attempt 2 (same id) ── answer ──▶ ◷ title #n
+//! ↻ wysyłanie…  ── attempt 2 (same id) ── answer ──▶ ◷ title
 //!                        │ lost again
 //!                        ▼
 //!                  ✗ nie wysłano  ── `r` ── attempt (same id) ──▶ …
@@ -1155,13 +1155,9 @@ impl TaskApp {
             self.new_task_memory = None;
             self.sync_new_task_draft();
         }
-        let place = self
-            .list
-            .queue_position(&outgoing.task_id)
-            .map_or_else(String::new, |place| format!(", #{place} w kolejce"));
         self.notify(
             Severity::Success,
-            format!("{}: zadanie utworzone{place}", one_line(&outgoing.title)),
+            format!("{}: zadanie utworzone", one_line(&outgoing.title)),
         );
     }
 
@@ -1394,14 +1390,13 @@ pub fn render(
     frame: &mut Frame,
     area: Rect,
     form: &mut NewTaskForm,
-    place: usize,
     styles: &Styles,
     focused: bool,
 ) {
     let inner = styles.render_panel(frame, area, " Nowe zadanie ", focused);
     let [header, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(3)]).areas(inner);
     let line = Line::styled(
-        format!("→ trafi na koniec kolejki (#{place})"),
+        "→ trafi na koniec kolejki",
         styles.of(Role::Done),
     );
     frame.render_widget(Paragraph::new(line), header);

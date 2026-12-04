@@ -517,17 +517,11 @@ pub fn readiness(task: &TaskSummary) -> Readiness {
 /// What *Przebieg*, *Rozmowa*, *Zdarzenia* and *Dyrygent* say when there is
 /// nothing to show, or `None` when there is. *Przebieg* of a history entry
 /// asks [`closed_run_message`] instead: the archive kept its run.
-pub fn unstarted_message(task: &TaskSummary, queue_place: Option<usize>) -> Option<String> {
+pub fn unstarted_message(task: &TaskSummary) -> Option<String> {
     match readiness(task) {
         Readiness::Started => None,
         Readiness::Archived => Some(STORAGE_DELETED_AT_ARCHIVE.to_string()),
-        Readiness::NotStarted => {
-            let place = match queue_place {
-                Some(place) => format!("#{place} w kolejce"),
-                None => "w kolejce".to_string(),
-            };
-            Some(format!("jeszcze nie wystartowało, {place}"))
-        }
+        Readiness::NotStarted => Some("jeszcze nie wystartowało, w kolejce".to_string()),
     }
 }
 
@@ -1438,7 +1432,6 @@ pub(super) fn render_view(
     let notice = notice(view.task, styles, stale, inner_width);
     let (mut lines, spots) = header(
         view.task,
-        view.queue_place,
         &view.detail.progress,
         usage.as_ref(),
         styles,
@@ -1573,7 +1566,7 @@ pub(super) fn render_view(
     let unstarted = if closed_run && view.tab == DetailTab::Progress {
         closed_run_message(&view.detail.progress)
     } else {
-        unstarted_message(view.task, view.queue_place)
+        unstarted_message(view.task)
     };
     match (view.tab, unstarted) {
         (
@@ -1898,7 +1891,6 @@ fn greyed(role: Role, stale: bool) -> Role {
 
 fn header(
     task: &TaskSummary,
-    queue_place: Option<usize>,
     progress: &Progress,
     usage: Option<&TaskUsage>,
     styles: &Styles,
@@ -1929,14 +1921,7 @@ fn header(
         lines.push(line);
     }
 
-    lines.push(status_line(
-        task,
-        queue_place,
-        progress,
-        styles,
-        stale,
-        width,
-    ));
+    lines.push(status_line(task, progress, styles, stale, width));
 
     if let Some(usage) = usage {
         let texts = if wrap_usage {
@@ -2013,7 +1998,6 @@ fn title_line(task: &TaskSummary, styles: &Styles, role: Role, width: usize) -> 
 
 fn status_line(
     task: &TaskSummary,
-    queue_place: Option<usize>,
     progress: &Progress,
     styles: &Styles,
     stale: bool,
@@ -2027,7 +2011,7 @@ fn status_line(
         styles.of(greyed(icon.role(), stale)),
     ));
     let mut used = cells(&state);
-    let mut ordered = status_parts(task, queue_place, progress);
+    let mut ordered = status_parts(task, progress);
     // Preserve warning cues before optional duration and secondary detail.
     ordered.sort_by_key(|(_, role)| match role {
         Role::Attention => 0,
@@ -2214,18 +2198,14 @@ fn status_word(task: &TaskSummary, icon: StateIcon) -> &'static str {
 
 /// What follows the state on the status line: the queue, or the step, the
 /// workflow, the time and a controller that is not there.
-fn status_parts(
-    task: &TaskSummary,
-    queue_place: Option<usize>,
-    progress: &Progress,
-) -> Vec<(String, Role)> {
+fn status_parts(task: &TaskSummary, progress: &Progress) -> Vec<(String, Role)> {
     let workflow = (
         format!("{} v{}", one_line(&task.workflow_id), task.workflow_version),
         Role::Done,
     );
     let mut parts = Vec::new();
     if task.state == TaskState::Queued {
-        parts.push((queue_text(task, queue_place), Role::Calm));
+        parts.push((queue_text(task), Role::Calm));
         parts.push(workflow);
         return parts;
     }
@@ -2283,35 +2263,22 @@ fn controller_offline(task: &TaskSummary) -> Option<String> {
     }
 }
 
-/// What line 2 says of a queued task: its place and why it waits.
-pub fn queue_text(task: &TaskSummary, queue_place: Option<usize>) -> String {
-    let place = |fallback: Option<u32>| {
-        queue_place
-            .map(|place| format!("#{place}"))
-            .or_else(|| fallback.map(|place| format!("#{place}")))
-    };
-    let joined = |place: Option<String>, text: String| match place {
-        Some(place) => format!("{place} · {text}"),
-        None => text,
-    };
+/// What line 2 says of a queued task: why it waits. The place in the queue
+/// is not shown: the row order, which the server sets, is the queue.
+pub fn queue_text(task: &TaskSummary) -> String {
     match task.queue.as_ref() {
         Some(queue) => match &queue.reason {
-            QueueReason::WaitingForCapacity {
-                position,
-                running,
-                limit,
-            } => joined(
-                place(Some(*position)),
-                format!("czeka na slot ({running}/{limit})"),
-            ),
+            QueueReason::WaitingForCapacity { running, limit, .. } => {
+                format!("czeka na slot ({running}/{limit})")
+            }
             QueueReason::ControllerOffline => format!(
                 "kontroler offline {}",
                 short_age((task.as_of - queue.since).num_seconds())
             ),
-            QueueReason::Admitted => joined(place(None), "przyjęte, czeka na start".to_string()),
+            QueueReason::Admitted => "przyjęte, czeka na start".to_string(),
             QueueReason::BackendUnknown { .. } => "backend nieznany".to_string(),
         },
-        None => joined(place(None), "w kolejce".to_string()),
+        None => "w kolejce".to_string(),
     }
 }
 

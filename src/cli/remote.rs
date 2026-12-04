@@ -1314,10 +1314,7 @@ pub async fn task(
                 )
                 .await
                 .map_err(|error| failure("Task not moved", error))?;
-            println!(
-                "{} is now #{} in its backend's queue.",
-                task.task_id, task.rank
-            );
+            println!("{} moved in its backend's queue.", task.task_id);
             Ok(())
         }
         TaskCommand::RefreshEnv { task_id } => {
