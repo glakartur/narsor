@@ -73,6 +73,36 @@ pub fn line(usage: &TaskUsage, with_subagents: bool) -> Option<String> {
     (!groups.is_empty()).then(|| groups.join(" · "))
 }
 
+/// What a cost cell of a table row shows; each form is narrower than the one
+/// before it, and the header line is the widest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CostForm {
+    /// The header line: the cost of all and the split of agents, conductor and
+    /// subagents ([`line`]).
+    Full,
+    /// The cost of all and the tokens of all in and out, without the split.
+    Total,
+    /// The cost of all only.
+    Money,
+}
+
+/// The cost cell of `usage` in `form`, or `—` when there is nothing to show:
+/// a task nobody reported a use for has no cost, which is not `$0.00`.
+pub fn cost_cell(usage: Option<&TaskUsage>, form: CostForm) -> String {
+    let text = usage.and_then(|usage| match form {
+        CostForm::Full => line(usage, true),
+        CostForm::Total => {
+            let counts = match (usage.total, usage.conductor_total) {
+                (Some(agents), Some(conductor)) => Some(agents.plus(conductor)),
+                (agents, conductor) => agents.or(conductor),
+            };
+            Some(parts_of(usage.combined_cost_usd(), counts)).filter(|text| !text.is_empty())
+        }
+        CostForm::Money => usage.combined_cost_usd().map(money),
+    });
+    text.unwrap_or_else(|| "—".to_string())
+}
+
 /// One group of the line: its icon and parts, then its subagents in
 /// brackets. The agents' icon is left out when they have only subagents to
 /// show; the conductor's always stands, so its subagents read as its own.
@@ -318,6 +348,30 @@ mod tests {
             positions,
             conductor_usage: Some(bucket),
             ..Timeline::default()
+        }
+    }
+
+    #[test]
+    fn a_cost_cell_has_three_forms_and_a_dash_for_what_nobody_reported() {
+        let usage = full_usage();
+
+        assert_eq!(cost_cell(Some(&usage), CostForm::Full), text(&usage, true));
+        assert_eq!(
+            cost_cell(Some(&usage), CostForm::Total),
+            "$68.30 ↑608 ↓144k"
+        );
+        assert_eq!(cost_cell(Some(&usage), CostForm::Money), "$68.30");
+        let tokens_only = TaskUsage {
+            total: Some(counts(1_000, 100)),
+            ..TaskUsage::default()
+        };
+        for (usage, form, cell) in [
+            (None, CostForm::Full, "—"),
+            (Some(&TaskUsage::default()), CostForm::Total, "—"),
+            (Some(&tokens_only), CostForm::Money, "—"),
+            (Some(&tokens_only), CostForm::Total, "↑1k ↓100"),
+        ] {
+            assert_eq!(cost_cell(usage, form), cell);
         }
     }
 

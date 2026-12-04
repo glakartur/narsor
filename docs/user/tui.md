@@ -226,9 +226,23 @@ has two tabs, *Przebieg* and *Info*: the step conversations, the events, the
 conductor and the state went away with the storage, so their tabs are not
 shown. Pick a step with `↓` / `↑` and `Home` / `End`; the list scrolls
 to keep it in view, and each entry keeps its step. The steps cannot be opened,
-and nothing is followed. The right side shows the facts of the step and the
-line `rozmowa usunięta przy archiwizacji`. When the read of the run
-fails, *Przebieg* shows why; select the entry again to read it again.
+and nothing is followed. The right side shows the facts of the step; nothing is drawn for a
+conversation. When the read of the run fails, *Przebieg* shows why; select the
+entry again to read it again.
+
+**The history's list** is wider than the list of tasks (half of the screen, and
+the details keep at least 48 columns) and shows one archived task per line, newest first,
+in columns: ticket (empty when the task has none), name, workflow, start date,
+end date and cost. Dates are in local time, as `2026-11-10 09:00`. The start
+date is the time the task was created. The end date is the end of the last step
+of the run; when the archive kept no steps, the time of the archive. The cost
+is the same one the header of the details shows, added up by the server; `—`
+means that nothing reported a cost, which is not `$0.00`. When the list is too
+narrow for the row, the columns drop in this order: the split of the cost
+(agents, conductor, subagents), the tokens, the start date, the workflow. The
+ticket, the name and the end date stay; the name is cut with `…` as the last
+resort. The header of the details always shows the whole split of the cost, on
+more lines when it does not fit on one.
 
 **The *Stan* tab** shows every value the workflow sees now, as one sorted list
 of `path: value` rows: the context (`context:variables:NAME`,

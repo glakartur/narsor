@@ -238,7 +238,10 @@ fn shift_delete_on_the_box_of_leftovers_removes_the_answer_and_the_agent_message
     key(&mut app, KeyCode::PageDown);
     typed(&mut app, "wiadomość");
     // The waiting goes away and no form is on offer: both drafts are left.
-    app.load(listing(vec![titled(with_panel(running()), "NAR-12")], "gone"));
+    app.load(listing(
+        vec![titled(with_panel(running()), "NAR-12")],
+        "gone",
+    ));
     assert!(shown(&app).is_none(), "no form is on offer");
     assert!(app.detail().has_drafts());
 
@@ -282,7 +285,10 @@ async fn a_message_sent_after_shift_delete_is_a_new_message_under_a_new_key() {
     shift_delete(&mut app);
     assert_eq!(app.detail().view("a").unwrap().waiting().error(), None);
     typed(&mut app, "nowy");
-    assert_eq!(app.detail().view("a").unwrap().waiting().chat_draft(), "nowy");
+    assert_eq!(
+        app.detail().view("a").unwrap().waiting().chat_draft(),
+        "nowy"
+    );
     key(&mut app, KeyCode::Enter);
     assert!(app.form_confirming(), "{}", screen(&mut app, 120, 40));
     let Request::Answer(second) = key(&mut app, KeyCode::Enter) else {

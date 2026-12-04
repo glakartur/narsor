@@ -7239,7 +7239,6 @@ mod task_app_create_render {
         for expected in [
             "Historia",
             "NAR-9",
-            "archiwum",
             "NAR-8",
             "Przebieg",
             "wczytuję przebieg",
@@ -7250,29 +7249,27 @@ mod task_app_create_render {
             !screen.contains("NAR-14"),
             "the task list gives way:\n{screen}"
         );
-        assert_two_lines(&screen, "▪  NAR-9", "   archiwum");
-        assert_two_lines(&screen, "▪  NAR-8", "   archiwum");
+        assert!(!screen.contains("archiwum"), "no status column:\n{screen}");
 
-        // The bracket covers both lines of the selected entry, and only of
+        // The bracket covers the line of the selected entry, and only of
         // it: cyan while the list has the focus, the rules across the whole
         // list from its first column.
         let buffer = draw_buffer(&mut app, 130, 30, false);
         let (selected, other) = history_rows(&buffer);
         let cell = |buffer: &Buffer, x: u16, y: usize| cell_at(buffer, x, y as u16);
         let bar = ("│".to_string(), Color::Cyan);
-        assert_eq!(cell(&buffer, 1, selected + 1), bar);
+        assert_eq!(cell(&buffer, 1, selected), bar);
         for x in [1, 3] {
             assert_eq!(
                 cell(&buffer, x, selected - 1),
                 ("─".to_string(), Color::Cyan)
             );
             assert_eq!(
-                cell(&buffer, x, selected + 2),
+                cell(&buffer, x, selected + 1),
                 ("─".to_string(), Color::Cyan)
             );
         }
         assert_eq!(cell(&buffer, 1, other).0, " ");
-        assert_eq!(cell(&buffer, 1, other + 1).0, " ");
         assert!(none_reversed(buffer.content()));
 
         // With the focus in the details the same bracket is grey,
@@ -7282,15 +7279,218 @@ mod task_app_create_render {
         assert_eq!(history_rows(&details), (selected, other));
         let grey = ("│".to_string(), Color::DarkGray);
         assert_eq!(cell(&details, 1, selected), grey);
-        assert_eq!(cell(&details, 1, selected + 1), grey);
         assert_eq!(
             cell(&details, 3, selected - 1),
             ("─".to_string(), Color::DarkGray)
         );
         assert_eq!(
-            cell(&details, 3, selected + 2),
+            cell(&details, 3, selected + 1),
             ("─".to_string(), Color::DarkGray)
         );
+    }
+
+    /// An archived task with a ticket, a run that ended on 12 Nov and a cost.
+    fn archived_with_run(
+        id: &str,
+        ticket: Option<&str>,
+        cost: Option<f64>,
+    ) -> narsor::controller_protocol::TaskSummary {
+        use chrono::TimeZone;
+        let mut task = archived(id, &format!("Raport {id}"), 24 * 40);
+        task.ticket = ticket.map(str::to_string);
+        task.workflow_id = "fix-bug".to_string();
+        task.created_at = chrono::Utc.with_ymd_and_hms(2026, 11, 10, 9, 0, 0).unwrap();
+        task.archived_run = Some(narsor_protocol::controller::ArchivedRunTotals {
+            usage: cost.map(|cost| narsor_protocol::api::TaskUsage {
+                cost_usd: Some(cost),
+                total: Some(narsor_protocol::api::TokenCounts {
+                    input: 304,
+                    output: 72_000,
+                    ..Default::default()
+                }),
+                conductor_cost_usd: Some(0.3),
+                ..Default::default()
+            }),
+            ended_at: Some(
+                chrono::Utc
+                    .with_ymd_and_hms(2026, 11, 12, 12, 0, 0)
+                    .unwrap(),
+            ),
+        });
+        task
+    }
+
+    /// The line of the list that holds `needle`, from the list column only.
+    fn list_line(screen: &str, needle: &str, width: u16) -> String {
+        screen
+            .lines()
+            .map(|line| line.chars().take(usize::from(width)).collect::<String>())
+            .find(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("{needle:?} is not in the list:\n{screen}"))
+    }
+
+    /// Covers AE1: a row is one line with the ticket, the name, the workflow,
+    /// the start, the end (the end of the last step, not the archive time) and
+    /// the cost the header shows.
+    #[test]
+    fn ae1_a_history_row_is_one_line_with_dates_workflow_and_the_headers_cost() {
+        use chrono::TimeZone;
+        let stamp = narsor::tui::task_app::history_table::stamp;
+        let mut app = app();
+        alt(&mut app, '2');
+        app.open_history(listing(
+            vec![archived_with_run("old", Some("NAR-9"), Some(1.0))],
+            "c",
+        ));
+        let screen = draw_app(&mut app, 230, 30, false);
+
+        let row = list_line(&screen, "NAR-9", layout::list_width(230, true));
+
+        let created = chrono::Utc.with_ymd_and_hms(2026, 11, 10, 9, 0, 0).unwrap();
+        let ended = chrono::Utc
+            .with_ymd_and_hms(2026, 11, 12, 12, 0, 0)
+            .unwrap();
+        for expected in [
+            "Raport old",
+            "fix-bug",
+            stamp(created).as_str(),
+            stamp(ended).as_str(),
+            "razem $1.30 · ✨ $1.00 ↑304 ↓72k · ⚡ $0.30",
+        ] {
+            assert!(row.contains(expected), "{expected}:\n{screen}");
+        }
+        assert!(!row.contains("archiwum"), "{row}");
+        let order: Vec<usize> = ["NAR-9", "Raport old", "fix-bug", "razem"]
+            .iter()
+            .map(|cell| row.find(cell).unwrap())
+            .collect();
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{row}");
+    }
+
+    /// Covers AE2: a task with no cost shows a dash, and a task without a
+    /// ticket an empty ticket cell; so does a summary of an older server.
+    #[test]
+    fn ae2_a_task_without_cost_or_ticket_has_a_dash_and_an_empty_cell() {
+        let mut older = archived_with_run("older", Some("NAR-1"), None);
+        older.archived_run = None;
+        let mut app = app();
+        alt(&mut app, '2');
+        app.open_history(listing(
+            vec![
+                archived_with_run("first", Some("NAR-9"), Some(1.0)),
+                archived_with_run("none", None, None),
+                older,
+            ],
+            "c",
+        ));
+        let screen = draw_app(&mut app, 230, 30, false);
+        let list = layout::list_width(230, true);
+
+        for id in ["none", "older"] {
+            let row = list_line(&screen, &format!("Raport {id}"), list);
+            assert!(row.trim_end_matches('│').trim_end().ends_with('—'), "{row}");
+        }
+        // The name column stays aligned with the row that has a ticket.
+        let column = |id: &str| {
+            list_line(&screen, &format!("Raport {id}"), list)
+                .find("Raport")
+                .unwrap()
+        };
+        assert_eq!(column("older"), column("none"));
+    }
+
+    /// Covers AE3: the columns drop in the order of the origin as the list
+    /// narrows, and ticket, name and end stay.
+    #[test]
+    fn ae3_the_history_columns_drop_by_priority_as_the_terminal_narrows() {
+        let mut app = app();
+        alt(&mut app, '2');
+        app.open_history(listing(
+            vec![archived_with_run("old", Some("NAR-9"), Some(1.0))],
+            "c",
+        ));
+        // Dropped first to last: the cost split, the tokens, the start, the
+        // workflow.
+        let probes = ["⚡ $0.30", "↑304 ↓72k", "2026-11-10", "fix-bug"];
+        let mut dropped = 0;
+        for width in (100..=260).rev() {
+            let screen = draw_app(&mut app, width, 30, false);
+            let row = list_line(&screen, "NAR-9", layout::list_width(width, true));
+            assert!(
+                row.contains("Raport old") && row.contains("2026-11-12"),
+                "{width}: {row}"
+            );
+            let now = probes.iter().filter(|probe| !row.contains(**probe)).count();
+            assert!(now >= dropped, "{width}: a column came back:\n{row}");
+            assert!(
+                probes[..now].iter().all(|probe| !row.contains(*probe)),
+                "{width}: a later column dropped before an earlier one:\n{row}"
+            );
+            dropped = now;
+        }
+        assert_eq!(dropped, probes.len());
+    }
+
+    /// Covers AE3 and R12: the header of the details keeps the whole cost
+    /// split at the narrowest split layout, where its line does not fit on one
+    /// row, while the list row has dropped it.
+    /// The History list takes more of a wide terminal than the Tasks list
+    /// does, and leaves its details their least width at the narrowest split.
+    #[test]
+    fn the_history_list_is_wider_than_the_tasks_list_and_the_details_keep_their_least() {
+        use narsor::tui::task_app::Focus;
+        for width in [layout::SPLIT_MIN_WIDTH, 140, 200] {
+            let area = Rect::new(0, 0, width, 30);
+            let tasks = layout::areas_of(area, Focus::List, false, false);
+            let history = layout::areas_of(area, Focus::List, false, true);
+
+            assert_eq!(tasks.list.unwrap().width, layout::LIST_WIDTH, "{width}");
+            assert!(history.list.unwrap().width > layout::LIST_WIDTH, "{width}");
+            assert!(
+                history.detail.unwrap().width >= layout::HISTORY_DETAILS_MIN_WIDTH,
+                "{width}"
+            );
+            assert_eq!(
+                history.list.unwrap().width + history.detail.unwrap().width,
+                width
+            );
+        }
+    }
+
+    #[test]
+    fn ae3_the_details_header_keeps_the_full_cost_split_where_the_row_dropped_it() {
+        let mut step = archived_step("plan", "claude", "opus", 1.0);
+        step.usage = Some(narsor_protocol::api::PositionUsage {
+            cost_usd: Some(1.0),
+            total: Some(narsor_protocol::api::TokenCounts {
+                input: 80_000,
+                output: 5_000,
+                ..Default::default()
+            }),
+            conductor_cost_usd: Some(0.1),
+            conductor_total: Some(narsor_protocol::api::TokenCounts {
+                input: 1_000,
+                output: 100,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let mut app = app();
+        alt(&mut app, '2');
+        app.open_history(listing(
+            vec![archived_with_run("old", Some("NAR-9"), Some(1.1))],
+            "c",
+        ));
+        app.on_history_timeline("old", Ok(archived_timeline("old", vec![step])));
+
+        let screen = draw_app(&mut app, layout::SPLIT_MIN_WIDTH, 30, false);
+
+        for expected in ["razem $1.10", "✨ $1.00 ↑80k ↓5k", "⚡ $0.10 ↑1k ↓100"] {
+            assert!(screen.contains(expected), "{expected}:\n{screen}");
+        }
+        let list = layout::list_width(layout::SPLIT_MIN_WIDTH, true);
+        let row = list_line(&screen, "NAR-9", list);
+        assert!(!row.contains('⚡') && !row.contains("↑80k"), "{row}");
     }
 
     #[test]
@@ -7311,7 +7511,7 @@ mod task_app_create_render {
         );
         press(&mut app, KeyCode::Enter);
         keys(&mut app, "v");
-        let screen = draw_app(&mut app, 130, 30, false);
+        let screen = draw_app(&mut app, 180, 30, false);
         for expected in [
             "razem $1.20",
             "plan #1",
@@ -7361,7 +7561,7 @@ mod task_app_create_render {
             .iter()
             .map(|row| {
                 row.chars()
-                    .skip(usize::from(layout::LIST_WIDTH))
+                    .skip(usize::from(layout::list_width(width, true)))
                     .take(18)
                     .collect::<String>()
             })
@@ -7399,27 +7599,21 @@ mod task_app_create_render {
     }
 
     #[test]
-    fn a_selected_archived_step_shows_its_facts_and_that_its_conversation_is_gone() {
+    fn a_selected_archived_step_shows_its_facts_and_no_conversation_pane() {
         let mut failed = archived_step("plan", "claude", "opus", 0.4);
         failed.status = narsor_protocol::api::PositionStatus::Failed;
         failed.error = Some("brak miejsca na dysku".to_string());
         let mut app = history_axis(vec![failed]);
         app.start_detail_reads();
         assert!(!app.has_running(), "no conversation read starts");
-        let screen = draw_app(&mut app, 130, 30, false);
-        for expected in [
-            "✗ brak miejsca na dysku",
+        let screen = draw_app(&mut app, 160, 30, false);
+        assert!(screen.contains("✗ brak miejsca na dysku"), "{screen}");
+        for absent in [
+            "wczytuję rozmowę kroku",
             "rozmowa usunięta przy archiwizacji",
         ] {
-            assert!(screen.contains(expected), "{expected}:\n{screen}");
+            assert!(!screen.contains(absent), "{absent}:\n{screen}");
         }
-        assert!(!screen.contains("wczytuję rozmowę kroku"), "{screen}");
-        // On a short tab the fixed line keeps its row.
-        let short = draw_app(&mut app, 130, 20, false);
-        assert!(
-            short.contains("rozmowa usunięta przy archiwizacji"),
-            "{short}"
-        );
     }
 
     #[test]
@@ -7461,7 +7655,7 @@ mod task_app_create_render {
                 retry_after: None,
             }),
         );
-        let screen = draw_app(&mut app, 130, 30, false);
+        let screen = draw_app(&mut app, 160, 30, false);
         assert!(
             screen.contains("nie udało się wczytać przebiegu: serwer zajęty"),
             "{screen}"
@@ -7477,7 +7671,7 @@ mod task_app_create_render {
             all.iter()
                 .position(|row| {
                     row.chars()
-                        .take(usize::from(layout::LIST_WIDTH))
+                        .take(usize::from(layout::list_width(130, true)))
                         .collect::<String>()
                         .contains(needle)
                 })
@@ -7491,28 +7685,6 @@ mod task_app_create_render {
         } else {
             (fix, nine)
         }
-    }
-
-    /// The list line holding `first` is followed by one that starts with
-    /// `second` and `third` (inside the frame of the list column).
-    fn assert_two_lines(screen: &str, first: &str, second: &str) {
-        let lines: Vec<String> = screen
-            .lines()
-            .map(|line| {
-                line.chars()
-                    .skip(3)
-                    .take(usize::from(layout::LIST_WIDTH) - 4)
-                    .collect()
-            })
-            .collect();
-        let at = lines
-            .iter()
-            .position(|line| line.contains(first))
-            .unwrap_or_else(|| panic!("{first:?} is not in the list:\n{screen}"));
-        assert!(
-            lines[at + 1].starts_with(second),
-            "{second:?} under {first:?}:\n{screen}"
-        );
     }
 
     /// R6: the views of `n`, `H` and `R` have the same frames and the same
@@ -7530,17 +7702,20 @@ mod task_app_create_render {
         assert_frame(&buffer, detail_left, 129, ROUNDED, Color::Cyan);
         assert!(rows(&buffer)[1].contains("Nowe zadanie"));
 
+        // The History list is the wider one.
+        let history_left = layout::list_width(130, true);
+        let history_right = history_left - 1;
         let mut app = fresh();
         alt(&mut app, '2');
         app.open_history(listing(vec![archived("old", "NAR-9", 5)], "c"));
         let buffer = draw_buffer(&mut app, 130, 30, false);
         assert!(rows(&buffer)[1].contains("Historia"));
-        assert_frame(&buffer, 0, list_right, ROUNDED, Color::Cyan);
-        assert_frame(&buffer, detail_left, 129, ROUNDED, Color::DarkGray);
+        assert_frame(&buffer, 0, history_right, ROUNDED, Color::Cyan);
+        assert_frame(&buffer, history_left, 129, ROUNDED, Color::DarkGray);
         press(&mut app, KeyCode::Enter);
         let buffer = draw_buffer(&mut app, 130, 30, false);
-        assert_frame(&buffer, 0, list_right, ROUNDED, Color::DarkGray);
-        assert_frame(&buffer, detail_left, 129, ROUNDED, Color::Cyan);
+        assert_frame(&buffer, 0, history_right, ROUNDED, Color::DarkGray);
+        assert_frame(&buffer, history_left, 129, ROUNDED, Color::Cyan);
         assert!(rows(&buffer)[1].contains("NAR-9"));
 
         let mut app = fresh();

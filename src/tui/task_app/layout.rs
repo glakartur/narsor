@@ -61,6 +61,28 @@ pub const SPLIT_MIN_WIDTH: u16 = 100;
 /// The width of the list column in the split layout, its frame included.
 pub const LIST_WIDTH: u16 = 28;
 
+/// The share of the body the History list takes in the split layout, in
+/// percent: its table has six columns, the details only a header and tabs.
+pub const HISTORY_LIST_PERCENT: u16 = 50;
+
+/// The least width the details of the History keep in the split layout, their
+/// frame included, whatever the share above gives the list.
+pub const HISTORY_DETAILS_MIN_WIDTH: u16 = 48;
+
+/// The width of the list column of a body of `body_width` cells: the one of
+/// the Tasks view, or, for the History, its share of the body, as much as
+/// leaves the details their least width, and never less than the Tasks list.
+pub fn list_width(body_width: u16, history: bool) -> u16 {
+    if !history {
+        return LIST_WIDTH;
+    }
+    let share = u32::from(body_width) * u32::from(HISTORY_LIST_PERCENT) / 100;
+    let share = u16::try_from(share).unwrap_or(body_width);
+    share
+        .min(body_width.saturating_sub(HISTORY_DETAILS_MIN_WIDTH))
+        .max(LIST_WIDTH)
+}
+
 /// Which of the three layouts a terminal gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -104,6 +126,11 @@ pub fn areas(area: Rect, focus: Focus) -> Areas {
 /// list and the details as one area, in [`Areas::detail`], and no list
 /// (Repozytoria and Automatyzacje, R20) — or not.
 pub fn areas_for(area: Rect, focus: Focus, whole_body: bool) -> Areas {
+    areas_of(area, focus, whole_body, false)
+}
+
+/// As [`areas_for`]; for the `history` the list is wider ([`list_width`]).
+pub fn areas_of(area: Rect, focus: Focus, whole_body: bool, history: bool) -> Areas {
     let screen = if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         Screen::TooSmall
     } else if area.width < SPLIT_MIN_WIDTH {
@@ -127,13 +154,9 @@ pub fn areas_for(area: Rect, focus: Focus, whole_body: bool) -> Areas {
     let (list, detail) = match (screen, focus) {
         _ if whole_body => (None, Some(body)),
         (Screen::Split, _) => {
-            let list = Rect::new(body.x, body.y, LIST_WIDTH, body.height);
-            let detail = Rect::new(
-                body.x + LIST_WIDTH,
-                body.y,
-                body.width - LIST_WIDTH,
-                body.height,
-            );
+            let width = list_width(body.width, history);
+            let list = Rect::new(body.x, body.y, width, body.height);
+            let detail = Rect::new(body.x + width, body.y, body.width - width, body.height);
             (Some(list), Some(detail))
         }
         (_, Focus::List) => (Some(body), None),
@@ -163,7 +186,12 @@ pub fn render_at(
     now: Instant,
     now_utc: DateTime<Utc>,
 ) {
-    let areas = areas_for(frame.area(), app.focus(), app.takes_whole_body());
+    let areas = areas_of(
+        frame.area(),
+        app.focus(),
+        app.takes_whole_body(),
+        app.history().is_some(),
+    );
     // The mouse reaches only what this frame draws.
     app.panels_mut().clear();
     if areas.screen == Screen::TooSmall {

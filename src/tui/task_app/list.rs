@@ -1544,34 +1544,3 @@ pub(super) fn row_text(
     ]);
     vec![first, second, third]
 }
-
-/// The history keeps its existing two-line title and label layout.
-pub(super) fn history_row_text(
-    row: &RowText,
-    width: usize,
-    styles: &Styles,
-    stale: bool,
-) -> Vec<Line<'static>> {
-    let text_width = width.saturating_sub(ROW_PREFIX);
-    let grey = |role: Role| if stale { Role::Done } else { role };
-    vec![
-        Line::from(vec![
-            Span::styled(
-                row.icon.glyph().to_string(),
-                styles.of(grey(row.icon.role())),
-            ),
-            Span::raw("  "),
-            Span::styled(
-                fit_cells(&row.title, text_width),
-                styles.of(grey(Role::Calm)),
-            ),
-        ]),
-        Line::from(vec![
-            Span::raw(" ".repeat(ROW_PREFIX.min(width))),
-            Span::styled(
-                fit_cells(&row.label, text_width),
-                styles.of(grey(label_role(&row.label))),
-            ),
-        ]),
-    ]
-}

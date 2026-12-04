@@ -2,15 +2,16 @@
 //! newest first, in the layout of the task list and its details.
 //!
 //! ```text
-//! │ Historia            │ NAR-9  Poprawka raportów                  fix-bug v1 │
-//! │ ✓ NAR-9    archiwum │ ✓ done · zarchiwizowane                              │
-//! │ ✓ NAR-7    archiwum │ razem $1.20 · ✨ $1.20                                │
-//! │                     │  Przebieg   Info                                      │
-//! │                     │ ✓ ✨ plan #1     $0.80                                │
-//! │                     │      opus  claude                                    │
-//! │                     │ ✓ ✨ review #1   $0.40                                │
-//! │                     │      sonnet  claude                                  │
+//! │ Historia                                          │ NAR-9  Poprawka raportów │
+//! │ NAR-9  Poprawka raportów  fix-bug  …-11-12  $1.20 │ ✓ done · zarchiwizowane  │
+//! │ NAR-7  Nowy raport        fix-bug  …-11-03  $0.40 │ razem $1.20 · ✨ $1.20    │
+//! │                                                   │  Przebieg   Info         │
+//! │                                                   │ ✓ ✨ plan #1     $0.80   │
+//! │                                                   │ ✓ ✨ review #1   $0.40   │
 //! ```
+//!
+//! The list is wider than the Tasks list ([`super::layout::list_width`]) and
+//! shows one task per line, in the columns of [`history_table`].
 //!
 //! # Read only
 //!
@@ -22,7 +23,7 @@
 //! header row of every step. The steps can be picked (`j`/`k`, `g`/`G`) but
 //! not opened or followed: their conversations went away with the storage, as
 //! did the events, the conductor and the state, so the other tabs are not
-//! shown, and a step says so in place of its conversation. Each entry keeps
+//! shown, and nothing is drawn for a conversation. Each entry keeps
 //! its selected step. A failed read says why on *Przebieg*, and the next
 //! selection of the entry reads again.
 //! *Info* shows what the control plane kept. `Esc` goes back to the list of
@@ -44,26 +45,13 @@ use super::background::{DetailJob, JobKey, OpeningKind, Outcome};
 use super::detail::{
     edge_layout, fit_cells, render_view, title_is_cut, KeysAt, TaskDetail, ViewOptions,
 };
-use super::list::{history_row_text, title_of, RowText, StateIcon};
+use super::history_table::{self, HistoryRow};
 use super::notify::Severity;
 use super::{detail_keys, DetailTab, DetailView, Focus, Request, StepFocus, TaskApp, View};
 
 /// The key an archived task's details are kept under.
 fn key_of(task: &TaskSummary) -> String {
     task.task_id.to_string()
-}
-
-/// What the row of an archived task shows.
-fn row_of(task: &TaskSummary) -> RowText {
-    RowText {
-        ticket: None,
-        id: String::new(),
-        icon: StateIcon::Archived,
-        title: title_of(task),
-        since: None,
-        label: "archiwum".to_string(),
-        queue_entry: None,
-    }
 }
 
 /// When an archived task ended or, failing that, was archived: what newest
@@ -129,8 +117,8 @@ impl History {
     }
 
     /// The rows, as the list shows them.
-    pub fn rows(&self) -> Vec<RowText> {
-        self.entries.iter().map(row_of).collect()
+    pub fn rows(&self) -> Vec<HistoryRow> {
+        self.entries.iter().map(HistoryRow::of).collect()
     }
 
     /// The index of the selected entry.
@@ -403,9 +391,10 @@ pub fn render_list(
     let inner = styles.render_panel(frame, area, " Historia ", focused);
     let rows = history.rows();
     let width = usize::from(inner.width.saturating_sub(PREFIX_WIDTH));
+    let table = history_table::layout(&rows, width);
     let items: Vec<Vec<Line>> = rows
         .iter()
-        .map(|row| history_row_text(row, width, styles, stale))
+        .map(|row| vec![history_table::line(row, &table, styles, stale)])
         .collect();
     let selected = (!rows.is_empty()).then_some(history.selected);
     history.drawn = render_bracketed_list(
