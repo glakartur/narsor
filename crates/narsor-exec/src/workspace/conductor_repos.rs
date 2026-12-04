@@ -120,6 +120,10 @@ pub enum RemoteSchemes {
 pub struct RepositoryTokens {
     github: Option<String>,
     gitlab: Option<String>,
+    /// Enterprise hosts the task declared (`GH_HOST`, `GITLAB_HOST`), in
+    /// lower case. A token goes only to `github.com`, `gitlab.com` and these.
+    github_host: Option<String>,
+    gitlab_host: Option<String>,
 }
 
 impl RepositoryTokens {
@@ -128,8 +132,9 @@ impl RepositoryTokens {
         Self::default()
     }
 
-    /// From the declared secrets: `GH_TOKEN` and `GITLAB_TOKEN`. An empty
-    /// value counts as none.
+    /// From the declared secrets: `GH_TOKEN` and `GITLAB_TOKEN`, and the
+    /// enterprise hosts `GH_HOST` and `GITLAB_HOST` (a host name, with a port
+    /// when the remote has one). An empty value counts as none.
     pub fn from_declared<'a>(secrets: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
         let mut tokens = Self::default();
         for (name, value) in secrets {
@@ -140,10 +145,49 @@ impl RepositoryTokens {
             match name {
                 "GH_TOKEN" => tokens.github = Some(value.to_string()),
                 "GITLAB_TOKEN" => tokens.gitlab = Some(value.to_string()),
+                "GH_HOST" => tokens.github_host = Some(value.to_ascii_lowercase()),
+                "GITLAB_HOST" => tokens.gitlab_host = Some(value.to_ascii_lowercase()),
                 _ => {}
             }
         }
         tokens
+    }
+
+    /// The provider, host and project of a remote, from its text. Only the
+    /// exact hosts `github.com` and `gitlab.com`, and the declared
+    /// enterprise hosts, count; any other host is not a forge here.
+    pub fn detect_provider(&self, remote_url: &str) -> Option<(Provider, String, String)> {
+        let url = reqwest::Url::parse(remote_url).ok()?;
+        if url.scheme() != "https" {
+            return None;
+        }
+        let bare = url.host_str()?.to_ascii_lowercase();
+        let host = match url.port() {
+            Some(port) => format!("{bare}:{port}"),
+            None => bare.clone(),
+        };
+        let declared = |declared: &Option<String>| {
+            declared
+                .as_deref()
+                .is_some_and(|name| name == bare || name == host)
+        };
+        let provider = if bare == "github.com" || declared(&self.github_host) {
+            Provider::GitHub
+        } else if bare == "gitlab.com" || declared(&self.gitlab_host) {
+            Provider::GitLab
+        } else {
+            return None;
+        };
+        let project = url
+            .path()
+            .trim_matches('/')
+            .trim_end_matches(".git")
+            .trim_end_matches('/')
+            .to_string();
+        if project.is_empty() {
+            return None;
+        }
+        Some((provider, host, project))
     }
 
     fn for_provider(&self, provider: Provider) -> Option<&str> {
@@ -374,36 +418,6 @@ pub trait ChangeRequestApi: Send + Sync {
     /// Opens `request`. `Err` holds a sentence for the conductor, with no
     /// secret in it.
     fn open(&self, request: ChangeRequest) -> ChangeRequestFuture;
-}
-
-/// The provider, host and project of a remote, from its text.
-pub fn detect_provider(remote_url: &str) -> Option<(Provider, String, String)> {
-    let url = reqwest::Url::parse(remote_url).ok()?;
-    if url.scheme() != "https" {
-        return None;
-    }
-    let host = url.host_str()?.to_ascii_lowercase();
-    let provider = if host == "github.com" || host.starts_with("github.") {
-        Provider::GitHub
-    } else if host == "gitlab.com" || host.starts_with("gitlab.") {
-        Provider::GitLab
-    } else {
-        return None;
-    };
-    let project = url
-        .path()
-        .trim_matches('/')
-        .trim_end_matches(".git")
-        .trim_end_matches('/')
-        .to_string();
-    if project.is_empty() {
-        return None;
-    }
-    let host = match url.port() {
-        Some(port) => format!("{host}:{port}"),
-        None => host,
-    };
-    Some((provider, host, project))
 }
 
 /// The address and the JSON body of the REST call that opens `request`.
@@ -719,6 +733,9 @@ impl RepositoryOps {
             Ok(mirror) => mirror,
             Err(error) => return PushOutcome::Failed(error),
         };
+        if let Err(reason) = check_clone_internals(clone_dir) {
+            return PushOutcome::Refused(reason);
+        }
         // The only command that reads the conductor's repository: it asks
         // `git-upload-pack` for the objects of `HEAD`, from the mirror.
         let mut fetch = self.hardening("");
@@ -829,7 +846,7 @@ impl RepositoryOps {
         if description.len() > DESCRIPTION_LIMIT {
             return ChangeRequestOutcome::NotOpened("the description is too long".to_string());
         }
-        let Some((provider, host, project)) = detect_provider(&site.remote_url) else {
+        let Some((provider, host, project)) = self.tokens.detect_provider(&site.remote_url) else {
             return ChangeRequestOutcome::NotOpened(
                 "the remote is not on a forge the runner knows (GitHub or GitLab)".to_string(),
             );
@@ -961,7 +978,7 @@ impl RepositoryOps {
     }
 
     fn token_for(&self, remote: &str) -> Option<&str> {
-        let (provider, ..) = detect_provider(remote)?;
+        let (provider, ..) = self.tokens.detect_provider(remote)?;
         self.tokens.for_provider(provider)
     }
 
@@ -1218,6 +1235,30 @@ fn shown(text: &str) -> String {
 }
 
 /// The branch `HEAD` of the clone names, read from the file, not from git.
+/// Refuses a clone whose git internals could lead the fetch outside it:
+/// alternates files, or symlinks in place of the object store, `HEAD` or
+/// the refs.
+fn check_clone_internals(clone: &Path) -> Result<(), String> {
+    let git_dir = clone.join(".git");
+    for name in ["objects/info/alternates", "objects/info/http-alternates"] {
+        if std::fs::symlink_metadata(git_dir.join(name)).is_ok() {
+            return Err(format!(
+                "refused: the clone has a git alternates file ({name}); push is not possible"
+            ));
+        }
+    }
+    for name in ["objects", "HEAD", "refs", "packed-refs"] {
+        if let Ok(meta) = std::fs::symlink_metadata(git_dir.join(name)) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refused: .git/{name} of the clone is a symbolic link; push is not possible"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn head_branch(clone: &Path) -> Option<String> {
     let head = std::fs::read_to_string(clone.join(".git/HEAD")).ok()?;
     head.trim()
@@ -1355,25 +1396,33 @@ mod tests {
     }
 
     #[test]
-    fn the_forge_and_project_come_from_the_remote() {
+    fn a_forge_is_an_exact_known_host_or_a_declared_enterprise_host() {
+        let tokens = RepositoryTokens::from_declared([
+            ("GH_TOKEN", "t"),
+            ("GITLAB_HOST", "GitLab.Corp.example:8443"),
+        ]);
         assert_eq!(
-            detect_provider("https://github.com/acme/app.git"),
+            tokens.detect_provider("https://GitHub.com/acme/app.git"),
             Some((Provider::GitHub, "github.com".into(), "acme/app".into()))
         );
         assert_eq!(
-            detect_provider("https://gitlab.example.com:8443/g/sub/app.git"),
+            tokens.detect_provider("https://gitlab.corp.example:8443/g/sub/app.git"),
             Some((
                 Provider::GitLab,
-                "gitlab.example.com:8443".into(),
+                "gitlab.corp.example:8443".into(),
                 "g/sub/app".into()
             ))
         );
         for other in [
+            "https://github.evil.example/a/b.git",
+            "https://github.com.evil.example/a/b.git",
+            "https://gitlab.example/a/b.git",
+            "https://gitlab.corp.example/a/b.git",
             "https://git.example.com/a/b.git",
             "git@github.com:a/b.git",
             "/srv/repo",
         ] {
-            assert_eq!(detect_provider(other), None, "{other}");
+            assert_eq!(tokens.detect_provider(other), None, "{other}");
         }
     }
 

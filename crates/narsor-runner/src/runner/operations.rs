@@ -862,12 +862,6 @@ impl Operations {
             ),
         }
     }
-
-    /// Where the helper connects, while the runner listens (U5, U7).
-    #[cfg(test)]
-    pub(super) fn socket(&self) -> Option<&Path> {
-        self.server.as_ref().map(|server| server.path.as_path())
-    }
 }
 
 /// A private directory for sockets that do not fit under the storage.

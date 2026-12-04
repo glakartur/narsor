@@ -347,6 +347,35 @@ async fn without_credentials_nothing_is_pushed_and_the_commit_stays_in_the_clone
 }
 
 #[tokio::test]
+async fn a_clone_with_alternates_or_linked_internals_is_refused_and_nothing_is_pushed() {
+    let fixture = Fixture::new();
+    let clone = fixture.clone_app().await;
+    fixture.commit_in(&clone, "docs.md");
+    let before = fixture.remote_refs();
+    let alternates = clone.join(".git/objects/info/alternates");
+    std::fs::create_dir_all(alternates.parent().unwrap()).unwrap();
+    std::fs::write(&alternates, format!("{}\n", fixture.workspace.display())).unwrap();
+
+    let outcome = fixture
+        .ops()
+        .push_new_branch(&fixture.site(), &fixture.dirs, &clone, "docs/follow-up")
+        .await;
+
+    assert!(matches!(&outcome, PushOutcome::Refused(text) if text.contains("refused")));
+    std::fs::remove_file(&alternates).unwrap();
+    let refs = clone.join(".git/refs");
+    let moved = clone.join(".git/refs-real");
+    std::fs::rename(&refs, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &refs).unwrap();
+    let outcome = fixture
+        .ops()
+        .push_new_branch(&fixture.site(), &fixture.dirs, &clone, "docs/follow-up")
+        .await;
+    assert!(matches!(&outcome, PushOutcome::Refused(text) if text.contains("refused")));
+    assert_eq!(fixture.remote_refs(), before);
+}
+
+#[tokio::test]
 async fn a_clone_with_its_own_configuration_and_hooks_does_not_steer_the_push() {
     let fixture = Fixture::new();
     let clone = fixture.clone_app().await;
