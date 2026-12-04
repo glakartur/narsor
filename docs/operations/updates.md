@@ -915,6 +915,30 @@ with the server:
 Reload each open web UI tab. A tab that still has the old page sends
 `source`, and the server refuses each observer that it creates.
 
+## Update that adds the entries of the interactive conductor chat
+
+The conductor chat gets two new entry kinds: `operation` (a change the
+conductor made or tried to make) and `notice` (a remark of the runner, for
+example "a new session started"). No chat proposal is created any more, but
+old chats keep their `proposal` entries.
+
+### What changes
+
+| Part | Effect |
+|---|---|
+| Chat page of the owner API (`ChatEntryDto.kind`, a view that the client reads) | New values `operation` and `notice`. A new client reads an old server. An old client cannot read a chat page that holds them: the whole page fails. The new client maps a kind it does not know to `unknown` and shows it as a plain line. |
+| `chat.jsonl` (a stored record) | Old chats load without a migration. An old binary cannot read a chat with a new kind in a line that is not the last: the read of that chat fails. |
+| Proposals | An old chat proposal that is still open can be confirmed or rejected as before. Failure-diagnosis proposals do not change. |
+
+### Update order
+
+Update the server, the runners and all clients (`narsor`, `narsor-cli`,
+`narsor-web`) in the same maintenance window. An old client shows no chat
+for a task whose chat holds a new entry.
+
+After you start the new version, do not go back to an old runner for a task
+whose chat already holds `operation` or `notice` entries.
+
 ## Update to observer queues (D77)
 
 This update removes the `wait` step and the watch lists of observers. A

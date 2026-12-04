@@ -10,6 +10,7 @@
 
 use serde_json::Value;
 
+use crate::chat_entry_text::operation_lines;
 use crate::conductor::{
     ChatAuthor, ChatEntry, ChatEntryKind, DecisionView, ProposalState as ViewProposalState,
     ProposalView,
@@ -256,9 +257,22 @@ pub fn tab_entry(item: &ChatItem, proposal: Option<&ProposalView>) -> Transcript
             }
             None => lines.push("(decyzja)".to_string()),
         },
-        ChatEntryKind::Operation => lines.push("(operation)".to_string()),
+        ChatEntryKind::Operation => {
+            lines = operation_lines(&item.entry)
+                .iter()
+                .flat_map(|line| {
+                    sanitize(line)
+                        .lines()
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            lines.push("(operation)".to_string());
+        }
         ChatEntryKind::Notice => lines.push("(notice)".to_string()),
-        ChatEntryKind::Message | ChatEntryKind::Error | ChatEntryKind::Unknown => {}
+        // A kind a newer runner wrote: the text is all there is to show.
+        ChatEntryKind::Unknown => lines.push("(entry of an unknown kind)".to_string()),
+        ChatEntryKind::Message | ChatEntryKind::Error => {}
     }
     if conductor
         && matches!(

@@ -17,6 +17,60 @@ const PURPOSE = {
   decide_fork: 'decyduje o rozgałęzieniu',
 };
 
+const KIND_LABEL = {
+  operation: 'operation',
+  notice: 'notice',
+};
+
+/** The tag after the time for an entry that is not a plain message. */
+export function kindLabel(kind) {
+  if (kind === 'message') return '';
+  if (kind in KIND_LABEL) return KIND_LABEL[kind];
+  // A kind a newer server wrote ('unknown' from this protocol, or a raw name).
+  return KNOWN_KINDS.has(kind) ? kind : 'unknown entry kind';
+}
+
+const KNOWN_KINDS = new Set(['error', 'decision', 'proposal']);
+
+/** One step-profile or variable change of an operation, as a line. */
+function changeLine(change) {
+  if (typeof change?.step === 'string') {
+    const clamped = change.clamped === true;
+    const parts = [['model', 'tier'], ['effort', 'effort']].flatMap(([field, label]) => {
+      const from = change.from?.[field];
+      const to = change.to?.[field];
+      const asked = change.requested?.[field] ?? to;
+      if (asked === from && to === from) return [];
+      const clamp = clamped && to !== asked ? ` (clamped to ${to ?? 'default'})` : '';
+      return [`${label} ${from ?? 'default'} -> ${asked ?? 'default'}${clamp}`];
+    });
+    return `${change.step}: ${parts.length ? parts.join('; ') : 'no change'}`;
+  }
+  if (typeof change?.variable === 'string') {
+    const show = (value) => (value === undefined || value === null ? 'unset' : JSON.stringify(value));
+    return `${change.variable}: ${show(change.from)} -> ${show(change.to)}`;
+  }
+  return null;
+}
+
+/**
+ * The text of a chat entry. An operation shows its changes from the
+ * payload; every other entry, and an operation whose payload this version
+ * does not read, shows its `text`.
+ */
+export function entryText(entry) {
+  const p = entry.payload;
+  if (entry.kind !== 'operation' || typeof p?.operation !== 'string' || typeof p?.status !== 'string') {
+    return entry.text;
+  }
+  const status = p.status === 'queued' ? 'queued until the running step ends' : p.status;
+  const changes = (Array.isArray(p.changes) ? p.changes : []).map(changeLine).filter(Boolean);
+  if (changes.length === 0) {
+    return p.message ? `${p.operation}: ${status}. ${p.message}` : `${p.operation}: ${status}`;
+  }
+  return [`${p.operation}: ${status}`, ...changes.map((line) => `  ${line}`)].join('\n');
+}
+
 /**
  * The id of the main chat thread. It mirrors the server's main thread id
  * (`MAIN_THREAD_ID` in `narsor_protocol::controller`).
@@ -174,8 +228,8 @@ export function Conductor({ store, task }) {
           ${thread !== NEW_CHAT && current && chat.length === 0 && html`<p class="muted">brak wiadomości</p>`}
           ${chat.map((entry) => html`
             <div class=${`msg ${entry.author === 'operator' ? 'msg-user' : 'msg-agent'}${entry.kind === 'error' ? ' error' : ''}`} key=${entry.id}>
-              <div class="msg-head">${entry.author === 'operator' ? 'Ty' : 'dyrygent ⚡'} <span class="muted">· ${clock(entry.at)}${entry.kind !== 'message' ? ` · ${entry.kind}` : ''}</span></div>
-              <pre class="msg-text">${entry.text}</pre>
+              <div class="msg-head">${entry.author === 'operator' ? 'Ty' : 'dyrygent ⚡'} <span class="muted">· ${clock(entry.at)}${kindLabel(entry.kind) ? ` · ${kindLabel(entry.kind)}` : ''}</span></div>
+              <pre class="msg-text">${entryText(entry)}</pre>
             </div>`)}
         </div>
       </section>`}

@@ -705,6 +705,18 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_entry_of_a_kind_from_a_newer_server_reads_as_unknown() {
+        let entry: ChatEntryDto = serde_json::from_value(serde_json::json!({
+            "id": "chat-1", "sequence": 1, "at": "2026-10-12T12:00:00Z",
+            "author": "conductor", "kind": "a_kind_from_the_future", "text": "hi",
+        }))
+        .unwrap();
+        assert_eq!(entry.kind, ChatEntryKindDto::Unknown);
+        let notice = serde_json::to_value(ChatEntryKindDto::Notice).unwrap();
+        assert_eq!(notice, "notice");
+    }
+
+    #[test]
     fn chat_bodies_from_clients_without_threads_still_parse_as_the_main_thread() {
         let entry: ChatEntryDto = serde_json::from_value(serde_json::json!({
             "id": "chat-1",
