@@ -32,6 +32,14 @@ use narsor_protocol::conductor_ops::{
     CONDUCTOR_TOKEN_ENV,
 };
 use serde_json::{json, Map, Value};
+
+/// Untrusted text for an error message: without unsafe characters, short.
+fn shown(text: &str) -> String {
+    narsor_protocol::display::without_unsafe_chars(text)
+        .chars()
+        .take(40)
+        .collect()
+}
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
 };
@@ -287,11 +295,7 @@ fn validate(operation: OperationName, arguments: &Map<String, Value>) -> Result<
         .keys()
         .find(|key| !required.contains(&key.as_str()) && !optional.contains(&key.as_str()))
     {
-        let shown: String = unknown
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(40)
-            .collect();
+        let shown = shown(unknown);
         return Err(format!(
             "'{shown}' is not an argument of {}",
             operation.as_str()
@@ -349,7 +353,7 @@ async fn call_tool<T: OperationTransport>(
 ) -> Result<Value, (i64, String)> {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let Some(operation) = OperationName::parse(name) else {
-        let shown: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
+        let shown = shown(name);
         return Err((INVALID_PARAMS, format!("unknown tool '{shown}'")));
     };
     let arguments = match params.get("arguments") {
@@ -431,7 +435,7 @@ async fn handle_line<T: OperationTransport>(transport: &T, line: &str) -> Option
             Err((code, message)) => rpc_error(&id, code, message),
         },
         other => {
-            let shown: String = other.chars().filter(|c| !c.is_control()).take(40).collect();
+            let shown = shown(other);
             rpc_error(
                 &id,
                 METHOD_NOT_FOUND,

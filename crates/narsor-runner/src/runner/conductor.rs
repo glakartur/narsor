@@ -77,10 +77,7 @@ pub(super) const CHAT_TIMEOUT_ENV: &str = "NARSOR_CONDUCTOR_CHAT_TIMEOUT_SECS";
 /// The time limit [`CHAT_TIMEOUT_ENV`] asks for; `None` for a value that is
 /// absent or out of bounds.
 fn chat_timeout_override(value: Option<&str>) -> Option<std::time::Duration> {
-    value
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .filter(|seconds| (60..=14_400).contains(seconds))
-        .map(std::time::Duration::from_secs)
+    super::operations::bounded_seconds(value, 60..=14_400)
 }
 
 /// The program that serves the conductor's tools: this binary, run with the

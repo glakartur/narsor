@@ -88,14 +88,27 @@ impl Default for RunnerState {
 impl Session {
     /// The state as the session holds it now.
     pub(super) fn runner_state(&self, problem: Option<RunnerProblem>) -> RunnerState {
-        let execution = self.execution_id.as_deref();
-        let usage_wait = execution.and_then(|id| match self.engine.store().load_execution(id) {
-            Ok(execution) => reported_usage_wait(&execution),
-            Err(error) => {
-                tracing::warn!(%error, "the execution cannot be read for the runner state");
-                None
-            }
+        let loaded = self.execution_id.as_deref().and_then(|id| {
+            self.engine
+                .store()
+                .load_execution(id)
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "the execution cannot be read for the runner state");
+                })
+                .ok()
         });
+        self.runner_state_of(problem, loaded.as_ref())
+    }
+
+    /// [`Self::runner_state`] for a caller that has read the execution
+    /// already.
+    pub(super) fn runner_state_of(
+        &self,
+        problem: Option<RunnerProblem>,
+        loaded: Option<&crate::domain::WorkflowExecution>,
+    ) -> RunnerState {
+        let execution = self.execution_id.as_deref();
+        let usage_wait = loaded.and_then(reported_usage_wait);
         RunnerState {
             version: RUNNER_STATE_VERSION,
             starting: self.starting,

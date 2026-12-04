@@ -84,7 +84,10 @@ pub(super) const REPO_TIMEOUT_ENV: &str = "NARSOR_CONDUCTOR_REPO_TIMEOUT_SECS";
 
 /// How the text of a refusal shows a name the conductor made up.
 fn shown(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).take(40).collect()
+    narsor_protocol::display::without_unsafe_chars(text)
+        .chars()
+        .take(40)
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -279,9 +282,9 @@ fn operation_record(name: &str, reply: &OperationReply, details: &Value) -> (Str
 }
 
 fn set_step_profile(host: &dyn OperationHost, arguments: &Value) -> (OperationReply, Value) {
-    let arguments: SetStepProfileArguments = match serde_json::from_value(arguments.clone()) {
+    let arguments: SetStepProfileArguments = match parse_arguments(arguments) {
         Ok(arguments) => arguments,
-        Err(error) => return (bad_arguments(&error), Value::Null),
+        Err(reply) => return (reply, Value::Null),
     };
     let requested = Setting {
         model: arguments.model,
@@ -321,9 +324,9 @@ fn set_step_profile(host: &dyn OperationHost, arguments: &Value) -> (OperationRe
 }
 
 fn set_variables(host: &dyn OperationHost, arguments: &Value) -> (OperationReply, Value) {
-    let arguments: SetVariablesArguments = match serde_json::from_value(arguments.clone()) {
+    let arguments: SetVariablesArguments = match parse_arguments(arguments) {
         Ok(arguments) => arguments,
-        Err(error) => return (bad_arguments(&error), Value::Null),
+        Err(reply) => return (reply, Value::Null),
     };
     outcome(
         host.set_variables(&arguments.values),
@@ -393,22 +396,24 @@ pub(super) fn repository_ops(
 /// not a number of seconds from 10 to 1200 (the helper waits 35 minutes for
 /// a reply, so a longer limit would never be reached).
 fn timeout_override(value: Option<&str>) -> Option<std::time::Duration> {
+    bounded_seconds(value, 10..=1200)
+}
+
+/// A number of seconds from an environment value; `None` when it is absent,
+/// not a number, or outside `range`.
+pub(super) fn bounded_seconds(
+    value: Option<&str>,
+    range: std::ops::RangeInclusive<u64>,
+) -> Option<std::time::Duration> {
     value
         .and_then(|value| value.trim().parse::<u64>().ok())
-        .filter(|seconds| (10..=1200).contains(seconds))
+        .filter(|seconds| range.contains(seconds))
         .map(std::time::Duration::from_secs)
 }
 
 /// The repository operation of a request, if it is one.
 fn repository_operation_of(request: &OperationRequest) -> Option<OperationName> {
-    OperationName::parse(&request.operation).filter(|operation| {
-        matches!(
-            operation,
-            OperationName::RepoClone
-                | OperationName::RepoPushBranch
-                | OperationName::RepoOpenMergeRequest
-        )
-    })
+    OperationName::parse(&request.operation).filter(|operation| operation.is_repository())
 }
 
 /// The site of a clone: the workspace repository whose name the clone's
@@ -425,15 +430,19 @@ fn site_of_clone<'a>(sites: &'a [RepoSite], directory: &str) -> Option<&'a RepoS
         .max_by_key(|site| site.name.len())
 }
 
+fn site_names(sites: &[RepoSite]) -> String {
+    sites
+        .iter()
+        .map(|site| site.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn unknown_repository(sites: &[RepoSite], asked: &str) -> OperationReply {
     OperationReply::refused(format!(
         "'{}' is not a repository of this task; the repositories are {}",
         shown(asked),
-        sites
-            .iter()
-            .map(|site| site.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
+        site_names(sites)
     ))
 }
 
@@ -441,11 +450,7 @@ fn unknown_clone(sites: &[RepoSite], asked: &str) -> OperationReply {
     OperationReply::refused(format!(
         "'{}' is not a clone made by repo_clone (its name starts with the name of a repository: {})",
         shown(asked),
-        sites
-            .iter()
-            .map(|site| site.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
+        site_names(sites)
     ))
 }
 
@@ -599,6 +604,10 @@ fn clone_of<'a>(work: &'a RepositoryWork, directory: &str) -> Option<(&'a RepoSi
     Some((site, work.dirs.clones.join(directory)))
 }
 
+fn parse_arguments<T: serde::de::DeserializeOwned>(arguments: &Value) -> Result<T, OperationReply> {
+    serde_json::from_value(arguments.clone()).map_err(|error| bad_arguments(&error))
+}
+
 fn bad_arguments(error: &serde_json::Error) -> OperationReply {
     OperationReply::refused(format!("the arguments do not fit the operation: {error}"))
 }
@@ -610,13 +619,14 @@ fn outcome<C>(
     summary: impl Fn(&[C]) -> String,
 ) -> (OperationReply, Value) {
     let reply = |status, changes: &[C]| {
+        let described = Value::Array(changes.iter().map(&describe).collect());
         (
             OperationReply {
                 status,
                 message: summary(changes),
-                data: Some(Value::Array(changes.iter().map(&describe).collect())),
+                data: Some(described.clone()),
             },
-            Value::Array(changes.iter().map(&describe).collect()),
+            described,
         )
     };
     match result {
@@ -725,7 +735,7 @@ impl OperationHost for Session {
             .load_execution(execution_id)
             .map_err(|error| format!("the task cannot be read: {error}"))?;
         Ok(json!({
-            "runner": self.runner_state(None),
+            "runner": self.runner_state_of(None, Some(&execution)),
             "workflow_state": execution.current_state,
             "execution_status": execution.status,
         }))

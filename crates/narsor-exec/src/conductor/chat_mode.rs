@@ -36,16 +36,18 @@ use narsor_protocol::conductor_ops::{
 
 /// The name the MCP server of the operations has. Claude Code exposes its
 /// tools as `mcp__narsor__<tool>`.
-pub const MCP_SERVER_NAME: &str = "narsor";
+pub(super) const MCP_SERVER_NAME: &str = "narsor";
 
 /// The time limit of a chat turn when the setup names none. A turn can
 /// clone and push, so it is longer than the limit of an automatic
 /// invocation.
-pub const DEFAULT_CHAT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+pub(super) const DEFAULT_CHAT_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(60 * 60);
 
 /// The text of the notice that a session started without the thread's
 /// earlier conversation in it.
-pub const NEW_SESSION_NOTICE: &str = "New session started. The conductor does not remember the \
+pub(super) const NEW_SESSION_NOTICE: &str =
+    "New session started. The conductor does not remember the \
 earlier messages of this thread; it can read them in the chat history.";
 
 /// Issues the token of one chat turn and says where the operations socket
@@ -114,19 +116,19 @@ impl ChatModeSetup {
 
 /// Whether chat mode runs on `harness`: the two that can keep the
 /// conductor to its own directory and call the MCP server.
-pub fn supports_chat(harness: &str) -> bool {
+pub(super) fn supports_chat(harness: &str) -> bool {
     harness == CLAUDE_CODE || harness == CODEX
 }
 
 /// Whether a chat session of `harness` can be resumed. Codex resumes
 /// sessions too, but narsor has not verified it on a live run for chat, so
 /// each message starts a new session there.
-pub fn resumes_sessions(harness: &str) -> bool {
+pub(super) fn resumes_sessions(harness: &str) -> bool {
     harness == CLAUDE_CODE
 }
 
 /// The notice for a chat on a harness that has no chat mode.
-pub fn unsupported_notice(harness: &str) -> String {
+pub(super) fn unsupported_notice(harness: &str) -> String {
     format!(
         "The conductor chat needs the claude-code or the codex harness. This task's default \
          harness is '{harness}', so the conductor did not run. Change the harness to answer."
@@ -206,7 +208,7 @@ impl TurnNotes {
 /// untrusted (an LLM, or a repository that injects into it, wrote it), so
 /// control characters, escape sequences included, are removed here, where it
 /// enters the store.
-pub fn plain_answer(text: &str) -> String {
+pub(super) fn plain_answer(text: &str) -> String {
     narsor_protocol::display::without_unsafe_chars_multiline(text)
         .trim()
         .to_string()
@@ -219,22 +221,24 @@ pub fn plain_answer(text: &str) -> String {
 /// The permission rules of a Claude Code chat run: what it may use, and the
 /// paths it may not touch.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PermissionRules {
+pub(super) struct PermissionRules {
     /// `--allowedTools`.
-    pub allow: Vec<String>,
+    pub allow: &'static [&'static str],
     /// `--disallowedTools`, besides the tools that schedule a later turn.
     pub deny: Vec<String>,
 }
 
-/// The tools the conductor may use without asking, and nothing else.
-fn allowed_tools() -> Vec<String> {
-    let mut allow: Vec<String> = ["Read", "Glob", "Grep", "Edit", "Write", "Bash(git:*)"]
-        .into_iter()
-        .map(str::to_string)
-        .collect();
-    allow.push(format!("mcp__{MCP_SERVER_NAME}__*"));
-    allow
-}
+/// The tools the conductor may use without asking, and nothing else. The
+/// last entry is every tool of the MCP server [`MCP_SERVER_NAME`].
+const ALLOWED_TOOLS: &[&str] = &[
+    "Read",
+    "Glob",
+    "Grep",
+    "Edit",
+    "Write",
+    "Bash(git:*)",
+    "mcp__narsor__*",
+];
 
 /// A Claude Code path rule: `//` is an absolute path from the root.
 fn path_rule(tool: &str, path: &Path) -> String {
@@ -262,7 +266,7 @@ impl PermissionRules {
             deny.push(path_rule("Read", &dir));
         }
         Self {
-            allow: allowed_tools(),
+            allow: ALLOWED_TOOLS,
             deny,
         }
     }
@@ -272,7 +276,7 @@ impl PermissionRules {
 /// the helper subcommand. The socket and the token reach that process only,
 /// through the MCP configuration; they are not in the conductor's own
 /// environment.
-pub fn mcp_server(helper_program: &Path, socket: &Path, token: &str) -> McpServer {
+pub(super) fn mcp_server(helper_program: &Path, socket: &Path, token: &str) -> McpServer {
     McpServer {
         name: MCP_SERVER_NAME.to_string(),
         command: helper_program.to_string_lossy().into_owned(),
@@ -573,8 +577,10 @@ mod tests {
                 "Read(//s/home/**)",
             ]
         );
-        assert!(rules.allow.contains(&"mcp__narsor__*".to_string()));
-        assert!(rules.allow.contains(&"Bash(git:*)".to_string()));
+        assert!(rules
+            .allow
+            .contains(&format!("mcp__{MCP_SERVER_NAME}__*").as_str()));
+        assert!(rules.allow.contains(&"Bash(git:*)"));
     }
 
     #[test]

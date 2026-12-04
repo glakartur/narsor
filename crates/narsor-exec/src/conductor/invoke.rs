@@ -716,7 +716,7 @@ impl HarnessInvoker {
             effort: self.profile.effort.clone(),
             workspace_access: Some(WorkspaceAccess::ReadWrite),
             read_only_dirs: readable.iter().chain(&repository_paths).cloned().collect(),
-            permission_grants: rules.allow,
+            permission_grants: rules.allow.iter().map(|tool| (*tool).to_string()).collect(),
             disallowed_tools: rules.deny,
             mcp_servers: Some(servers),
             mcp_config_dir: Some(paths.internal_root().join("mcp-config")),

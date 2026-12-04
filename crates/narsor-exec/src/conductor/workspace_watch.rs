@@ -23,10 +23,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use sha2::{Digest, Sha256};
 use tokio::process::Command;
 
 use crate::domain::EventData;
@@ -78,17 +77,24 @@ impl WorkspaceWatch {
     /// nothing to watch (no Git repository, or the execution cannot be read).
     pub(super) async fn begin(engine: &Arc<Engine>, execution_id: &str) -> Option<Self> {
         let execution = engine.store().load_execution(execution_id).ok()?;
-        let mut repositories = Vec::new();
-        for repository in execution.workspace.repository_entries() {
-            let path = PathBuf::from(&repository.path);
-            if let Some(before) = fingerprint(&path).await {
-                repositories.push(Watched {
+        let entries = execution.workspace.repository_entries();
+        let fingerprints = futures::future::join_all(
+            entries
+                .iter()
+                .map(|repository| fingerprint(Path::new(&repository.path))),
+        )
+        .await;
+        let repositories: Vec<Watched> = entries
+            .into_iter()
+            .zip(fingerprints)
+            .filter_map(|(repository, before)| {
+                Some(Watched {
+                    path: PathBuf::from(&repository.path),
                     name: repository.name,
-                    path,
-                    before,
-                });
-            }
-        }
+                    before: before?,
+                })
+            })
+            .collect();
         if repositories.is_empty() {
             return None;
         }
@@ -119,13 +125,20 @@ impl WorkspaceWatch {
             );
             return None;
         }
-        let mut changed = Vec::new();
-        for watched in &self.repositories {
-            // A repository that can no longer be read is a change too.
-            if fingerprint(&watched.path).await.as_ref() != Some(&watched.before) {
-                changed.push(watched.name.as_str());
-            }
-        }
+        let now = futures::future::join_all(
+            self.repositories
+                .iter()
+                .map(|watched| fingerprint(&watched.path)),
+        )
+        .await;
+        // A repository that can no longer be read is a change too.
+        let changed: Vec<&str> = self
+            .repositories
+            .iter()
+            .zip(&now)
+            .filter(|(watched, now)| now.as_ref() != Some(&watched.before))
+            .map(|(watched, _)| watched.name.as_str())
+            .collect();
         if changed.is_empty() {
             return None;
         }
@@ -184,12 +197,14 @@ impl WorkspaceWatch {
 /// The state of the repository at `dir`; `None` when it is not one, or git
 /// cannot read it.
 async fn fingerprint(dir: &Path) -> Option<Fingerprint> {
-    let head = git(dir, &["rev-parse", "--verify", "-q", "HEAD"])
-        .await
-        // An empty repository has no HEAD yet; that is a state too.
-        .unwrap_or_default();
-    let refs = git(dir, &["for-each-ref", "--format=%(objectname) %(refname)"]).await?;
-    let status = work_tree_state(dir).await?;
+    let (head, refs, status) = tokio::join!(
+        git(dir, &["rev-parse", "--verify", "-q", "HEAD"]),
+        git(dir, &["for-each-ref", "--format=%(objectname) %(refname)"]),
+        work_tree_state(dir),
+    );
+    // An empty repository has no HEAD yet; that is a state too.
+    let head = head.unwrap_or_default();
+    let (refs, status) = (refs?, status?);
     Some(Fingerprint {
         head: head.trim().to_string(),
         refs: digest(&refs),
@@ -204,23 +219,36 @@ async fn fingerprint(dir: &Path) -> Option<Fingerprint> {
 /// stat data changed. A file edited within the clock's resolution to the
 /// same size is the one change this misses.
 async fn work_tree_state(dir: &Path) -> Option<String> {
+    let (staged, untracked) = tokio::join!(
+        git(dir, &["ls-files", "-z", "--stage"]),
+        git(dir, &["ls-files", "-z", "--others", "--exclude-standard"]),
+    );
+    let (staged, untracked) = (staged?, untracked?);
+    let dir = dir.to_path_buf();
+    // The stat calls block: keep them off the async workers.
+    tokio::task::spawn_blocking(move || stat_state(&dir, staged, &untracked))
+        .await
+        .ok()
+}
+
+/// `staged` followed by the size, mode and modification time of each
+/// tracked or untracked file.
+fn stat_state(dir: &Path, staged: String, untracked: &str) -> String {
     use std::fmt::Write as _;
     use std::os::unix::fs::MetadataExt as _;
 
-    let staged = git(dir, &["ls-files", "-z", "--stage"]).await?;
-    let untracked = git(dir, &["ls-files", "-z", "--others", "--exclude-standard"]).await?;
-    let mut state = staged.clone();
     let tracked = staged
         .split('\0')
         .filter_map(|entry| entry.split_once('\t').map(|(_, path)| path));
     let mut paths: Vec<&str> = tracked.chain(untracked.split('\0')).collect();
     paths.sort_unstable();
     paths.dedup();
+    let mut files = String::new();
     for path in paths.into_iter().filter(|path| !path.is_empty()) {
         match std::fs::symlink_metadata(dir.join(path)) {
             Ok(meta) => {
                 let _ = write!(
-                    state,
+                    files,
                     "\n{path}\0{}:{}:{}.{}",
                     meta.len(),
                     meta.mode(),
@@ -229,18 +257,46 @@ async fn work_tree_state(dir: &Path) -> Option<String> {
                 );
             }
             Err(_) => {
-                let _ = write!(state, "\n{path}\0missing");
+                let _ = write!(files, "\n{path}\0missing");
             }
         }
     }
-    Some(state)
+    let mut state = staged;
+    state.push_str(&files);
+    state
 }
 
 fn digest(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    crate::materials::sha256_hex(text.as_bytes())
+}
+
+/// What every git call of the check sets and removes in its environment;
+/// worked out once.
+struct GitEnvironment {
+    set: Vec<(String, String)>,
+    remove: Vec<String>,
+}
+
+fn git_environment() -> &'static GitEnvironment {
+    static ENVIRONMENT: OnceLock<GitEnvironment> = OnceLock::new();
+    ENVIRONMENT.get_or_init(|| {
+        let mut set = Vec::new();
+        for (index, (key, value)) in SAFE_CONFIG.iter().enumerate() {
+            set.push((format!("GIT_CONFIG_KEY_{index}"), (*key).to_string()));
+            set.push((format!("GIT_CONFIG_VALUE_{index}"), (*value).to_string()));
+        }
+        // Variables that move git to another repository or program.
+        let mut remove: Vec<String> = std::env::vars_os()
+            .filter_map(|(name, _)| name.into_string().ok())
+            .filter(|name| {
+                name.starts_with("GIT_")
+                    && !matches!(name.as_str(), "GIT_TERMINAL_PROMPT" | "GIT_OPTIONAL_LOCKS")
+                    && !name.starts_with("GIT_CONFIG_")
+            })
+            .collect();
+        remove.push("GIT_CONFIG_PARAMETERS".to_string());
+        GitEnvironment { set, remove }
+    })
 }
 
 /// The output of `git -C dir <args>`, read-only; `None` when it fails or
@@ -260,23 +316,11 @@ async fn git(dir: &Path, args: &[&str]) -> Option<String> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    for (index, (key, value)) in SAFE_CONFIG.iter().enumerate() {
-        command
-            .env(format!("GIT_CONFIG_KEY_{index}"), key)
-            .env(format!("GIT_CONFIG_VALUE_{index}"), value);
+    let environment = git_environment();
+    command.envs(environment.set.iter().map(|(key, value)| (key, value)));
+    for name in &environment.remove {
+        command.env_remove(name);
     }
-    // Variables that move git to another repository or program.
-    for (name, _) in
-        std::env::vars_os().filter_map(|(name, value)| Some((name.to_str()?.to_string(), value)))
-    {
-        if name.starts_with("GIT_")
-            && !matches!(name.as_str(), "GIT_TERMINAL_PROMPT" | "GIT_OPTIONAL_LOCKS")
-            && !name.starts_with("GIT_CONFIG_")
-        {
-            command.env_remove(&name);
-        }
-    }
-    command.env_remove("GIT_CONFIG_PARAMETERS");
     let output = tokio::time::timeout(GIT_TIMEOUT, command.output())
         .await
         .ok()?

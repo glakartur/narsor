@@ -66,6 +66,14 @@ impl OperationName {
         }
     }
 
+    /// Whether the operation works on a workspace repository.
+    pub fn is_repository(self) -> bool {
+        matches!(
+            self,
+            Self::RepoClone | Self::RepoPushBranch | Self::RepoOpenMergeRequest
+        )
+    }
+
     /// The operation named `name`; `None` for any other name.
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|known| known.as_str() == name)

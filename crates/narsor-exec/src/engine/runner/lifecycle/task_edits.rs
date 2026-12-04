@@ -154,7 +154,10 @@ fn rejected_setting(requested: &Setting) -> Option<String> {
 
 /// Untrusted text for a message: short, on one line.
 fn shown(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).take(40).collect()
+    narsor_protocol::display::without_unsafe_chars(text)
+        .chars()
+        .take(40)
+        .collect()
 }
 
 impl Engine {

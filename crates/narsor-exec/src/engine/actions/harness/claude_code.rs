@@ -294,7 +294,10 @@ impl HarnessAdapter for ClaudeCodeAdapter {
             // Kept until the run ends: dropping it, on any exit path
             // (including the drop of this future), deletes the file.
             let mcp_file = match &request.mcp_servers {
-                Some(servers) => Some(McpConfigFile::create(request, servers)?),
+                Some(servers) => Some(McpConfigFile::create(
+                    request.mcp_config_dir.as_deref(),
+                    servers,
+                )?),
                 None => None,
             };
             let (command, started) =
@@ -652,7 +655,7 @@ struct McpConfigFile {
 
 impl McpConfigFile {
     fn create(
-        request: &AgentRequest,
+        dir: Option<&Path>,
         servers: &[super::request::McpServer],
     ) -> Result<Self, ActionError> {
         let fail = |what: &str, error: std::io::Error| ActionError {
@@ -662,7 +665,7 @@ impl McpConfigFile {
             error_type: Some("mcp_config".to_string()),
             details: None,
         };
-        let dir = request.mcp_config_dir.as_deref().ok_or_else(|| {
+        let dir = dir.ok_or_else(|| {
             fail(
                 "no private directory",
                 std::io::Error::other("the request names no mcp_config_dir"),

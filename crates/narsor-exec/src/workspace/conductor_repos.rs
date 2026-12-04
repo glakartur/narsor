@@ -66,6 +66,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::provisioner::{git_command, redact_credentials, GitAccess};
+use crate::engine::actions::process_group::GroupGuard;
+use narsor_protocol::display::without_unsafe_chars;
 
 /// How long one git subprocess may run. Generous on purpose: a clone of a
 /// large repository over a slow link may need many minutes.
@@ -1076,7 +1078,7 @@ impl RepositoryOps {
             .spawn()
             .map_err(|error| format!("git cannot be started: {}", error.kind()))?;
         // Killed with the group when this call ends, however it ends.
-        let _guard = GroupGuard(child.id().and_then(|pid| i32::try_from(pid).ok()));
+        let _guard = GroupGuard::new(child.id());
         match tokio::time::timeout(self.timeout, child.wait_with_output()).await {
             Ok(Ok(output)) => Ok(GitOutput {
                 ok: output.status.success(),
@@ -1096,21 +1098,6 @@ struct GitOutput {
     ok: bool,
     stdout: String,
     stderr: String,
-}
-
-/// Kills the process group of a git subprocess when dropped: the leader
-/// (`kill_on_drop` reaches only it) and anything it left behind.
-struct GroupGuard(Option<i32>);
-
-impl Drop for GroupGuard {
-    fn drop(&mut self) {
-        if let Some(pgid) = self.0 {
-            // SAFETY: `killpg` takes two integers and touches no memory.
-            unsafe {
-                libc::killpg(pgid, libc::SIGKILL);
-            }
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1229,11 +1216,11 @@ fn shorten(text: &str) -> String {
 }
 
 fn printable(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).take(300).collect()
+    without_unsafe_chars(text).chars().take(300).collect()
 }
 
 fn shown(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).take(60).collect()
+    without_unsafe_chars(text).chars().take(60).collect()
 }
 
 /// The branch `HEAD` of the clone names, read from the file, not from git.
