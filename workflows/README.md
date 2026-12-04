@@ -64,6 +64,31 @@ narsor-cli validate workflows/compound-engineering-change.yaml
 narsor-cli run workflows/compound-engineering-change.yaml --input description="Add a health endpoint"
 ```
 
+# Example: compound engineering debug
+
+`compound-engineering-debug.yaml` is an example too. It takes a bug report to
+one pull request with the `ce-debug` skill:
+
+- a diagnosis that changes no production code, and a human gate on it: fix,
+  revise the diagnosis, or end with the diagnosis only;
+- a `profile` step after the diagnosis gate, so that a small fix runs on
+  cheaper models;
+- a test-first fix; the same step fixes the review findings, failed local
+  checks (`scripts/verify.sh`, when the repository has one), failed CI and the
+  comments on the pull request;
+- a merge of the base branch before each check and review (a conflict goes
+  back to the fix); the first review covers the whole change, a later one only
+  the commits since the last review;
+- a code review that opens the Draft pull request on the first clean review,
+  a wait for CI, and a human review gate that watches the queue `mr-review`;
+- the learning (`ce-compound`) only when the bug taught something general,
+  then finalize, which takes the pull request out of Draft.
+
+```sh
+narsor-cli validate workflows/compound-engineering-debug.yaml
+narsor-cli run workflows/compound-engineering-debug.yaml --input description="The export fails on empty files"
+```
+
 # Example catalogue: automations and queues
 
 Automations and queues are not in this directory: they are catalogue files.
