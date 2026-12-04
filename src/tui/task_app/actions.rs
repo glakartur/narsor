@@ -264,7 +264,7 @@ pub struct ActionRequest {
 /// A link chosen, ready to be opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkRequest {
-    /// What the link is called.
+    /// What the link is called: `[workspace] PR #24`.
     pub label: String,
     /// Where it leads: an `http(s)` address.
     pub url: String,
@@ -339,15 +339,17 @@ pub enum PanelContent {
 }
 
 /// The action panel of one task: the server's actions on the multi-step
-/// form, and the client's link at the end.
+/// form, and the client's links at the end, set apart, in a submenu of their
+/// own.
 #[derive(Debug, Clone)]
 pub struct ActionPanel {
     task_id: String,
     /// The actions of the panel as the server offered them, in their order:
     /// what the form's entries stand for, at the same indices.
     offers: Vec<TaskActionOffer>,
-    /// Whether the last entry is the client's link.
-    link: bool,
+    /// The links of the submenu after the offers, in its order; with none,
+    /// the panel has no such entry.
+    links: Vec<LinkRequest>,
     content: PanelContent,
     form: SteppedForm,
     /// The generation of the task the operator decides on: the one of the
@@ -367,13 +369,17 @@ impl ActionPanel {
     /// be done right now (no connection), if that is so.
     fn new(task: &TaskSummary, blocked: Option<&str>) -> Self {
         let (offers, content) = panel_offers(task);
-        let link = content != PanelContent::NoData && openable_links(task).next().is_some();
-        let entries = panel_entries(&offers, link, blocked);
+        let links = link_requests(task);
+        let entries = panel_entries(&offers, &links, blocked);
         Self {
             task_id: task.task_id.to_string(),
             offers,
-            link,
-            content: if link { PanelContent::Entries } else { content },
+            content: if links.is_empty() {
+                content
+            } else {
+                PanelContent::Entries
+            },
+            links,
             form: SteppedForm::new("Akcje", entries),
             generation: task.generation,
             latest_generation: task.generation,
@@ -414,7 +420,7 @@ impl ActionPanel {
     /// comes back, for the bar.
     fn rebuilt(self, task: &TaskSummary, blocked: Option<&str>) -> (Self, Option<String>) {
         let fresh = Self::new(task, blocked);
-        let entries = panel_entries(&fresh.offers, fresh.link, blocked);
+        let entries = panel_entries(&fresh.offers, &fresh.links, blocked);
         let (form, lost) = self.form.rebuilt(entries);
         let mut panel = Self {
             form,
@@ -434,7 +440,7 @@ impl ActionPanel {
         }
     }
 
-    /// The offer the entry at `path` stands for; `None` for the link.
+    /// The offer the entry at `path` stands for; `None` for a link.
     fn offer_at(&self, path: &[usize]) -> Option<&TaskActionOffer> {
         let (first, rest) = path.split_first()?;
         let mut offer = self.offers.get(*first)?;
@@ -444,9 +450,17 @@ impl ActionPanel {
         Some(offer)
     }
 
-    /// Whether `path` is the client's link.
-    fn is_link(&self, path: &[usize]) -> bool {
-        self.link && path == [self.offers.len()]
+    /// The link the entry at `path` of the link submenu stands for.
+    fn link_at(&self, path: &[usize]) -> Option<&LinkRequest> {
+        match path {
+            [submenu, index] if *submenu == self.offers.len() => self.links.get(*index),
+            _ => None,
+        }
+    }
+
+    /// The index of the link submenu on the first level, when there is one.
+    fn links_entry(&self) -> Option<usize> {
+        (!self.links.is_empty()).then_some(self.offers.len())
     }
 }
 
@@ -481,17 +495,39 @@ fn panel_offers(task: &TaskSummary) -> (Vec<TaskActionOffer>, PanelContent) {
     (offers, content)
 }
 
-/// The entries of the form for `offers`, and the link at the end.
-fn panel_entries(offers: &[TaskActionOffer], link: bool, blocked: Option<&str>) -> Vec<StepEntry> {
+/// The label of the client's entry that opens the link submenu.
+const OPEN_LINK: &str = "Otwórz link";
+
+/// The entries of the form for `offers`, and the submenu of `links` at the
+/// end, set apart from the server's actions. Opening a link changes nothing,
+/// so no connection blocks it.
+fn panel_entries(
+    offers: &[TaskActionOffer],
+    links: &[LinkRequest],
+    blocked: Option<&str>,
+) -> Vec<StepEntry> {
     let mut entries: Vec<StepEntry> = offers
         .iter()
         .map(|offer| entry_of(offer, blocked))
         .collect();
-    if link {
-        entries.push(StepEntry::immediate(ChooserItem::new(
-            "Otwórz link",
-            "Otwiera w przeglądarce link do PR zadania.",
-        )));
+    if !links.is_empty() {
+        let children = links
+            .iter()
+            .map(|link| {
+                StepEntry::immediate(ChooserItem::new(
+                    link.label.clone(),
+                    format!("Otwiera w przeglądarce:\n{}", link.url),
+                ))
+            })
+            .collect();
+        entries.push(StepEntry::submenu(
+            ChooserItem::new(
+                OPEN_LINK,
+                "Otwiera w przeglądarce wybrany link do PR zadania.",
+            )
+            .separated(),
+            children,
+        ));
     }
     entries
 }
@@ -546,14 +582,6 @@ fn field_of(field: &narsor_protocol::controller::TaskActionField) -> ChooserFiel
     }
 }
 
-/// The links of the task that have an address.
-#[derive(Debug, Clone)]
-pub struct LinkList {
-    task_id: String,
-    links: Vec<LinkRequest>,
-    chooser: Chooser,
-}
-
 /// The field a comment is typed into.
 #[derive(Debug, Clone)]
 pub struct CommentForm {
@@ -566,8 +594,6 @@ pub struct CommentForm {
 pub enum Overlay {
     /// The action panel (`.`).
     Actions(Box<ActionPanel>),
-    /// The links of the task (`o`).
-    Links(LinkList),
     /// The installation's default harness (Harness in the view menu); about no task.
     Harness(HarnessList),
     /// The limit of tasks processed at once (Limit in the view menu); about no task.
@@ -582,7 +608,6 @@ impl Overlay {
     /// The chooser of the windows that are one list.
     fn chooser_mut(&mut self) -> Option<&mut Chooser> {
         match self {
-            Self::Links(list) => Some(&mut list.chooser),
             Self::Comment(form) => Some(&mut form.chooser),
             Self::Harness(list) => Some(list.chooser_mut()),
             Self::Limit(list) => Some(list.chooser_mut()),
@@ -606,7 +631,6 @@ impl Overlay {
     pub fn task_id(&self) -> Option<&str> {
         match self {
             Self::Actions(panel) => Some(&panel.task_id),
-            Self::Links(list) => Some(&list.task_id),
             Self::Comment(form) => Some(&form.task_id),
             Self::Harness(_) | Self::Limit(_) => None,
             Self::Confirm(confirmation) => Some(&confirmation.task_id),
@@ -617,7 +641,6 @@ impl Overlay {
     pub fn chooser(&self) -> Option<&Chooser> {
         match self {
             Self::Actions(panel) => Some(panel.form.chooser()),
-            Self::Links(list) => Some(&list.chooser),
             Self::Comment(form) => Some(&form.chooser),
             Self::Harness(list) => Some(list.chooser()),
             Self::Limit(list) => Some(list.chooser()),
@@ -646,7 +669,6 @@ impl Overlay {
         match self {
             Self::Actions(panel) => panel.context(),
             Self::Confirm(_) => Context::Confirm,
-            Self::Links(list) => chooser_context(&list.chooser),
             Self::Comment(form) => chooser_context(&form.chooser),
             Self::Harness(list) => chooser_context(list.chooser()),
             Self::Limit(list) => chooser_context(list.chooser()),
@@ -725,24 +747,15 @@ fn comment_form(task: &TaskSummary, unsent: Option<&str>) -> CommentForm {
 /// action form, so the two chooser forms agree.
 pub(super) use super::panel::input::COMMENT_FIELD;
 
-fn link_list(task: &TaskSummary) -> LinkList {
-    let mut links = Vec::new();
-    let mut items = Vec::new();
-    for (label, text, url) in openable_links(task) {
-        items.push(ChooserItem::new(
-            format!("{}: {}", one_line(label), one_line(&text)),
-            format!("Otwiera w przeglądarce:\n{url}"),
-        ));
-        links.push(LinkRequest {
-            label: one_line(label),
+/// The links of `task` the panel offers, one per workspace with a pull
+/// request address, labelled `[workspace] PR #24`.
+fn link_requests(task: &TaskSummary) -> Vec<LinkRequest> {
+    openable_links(task)
+        .map(|(name, text, url)| LinkRequest {
+            label: format!("[{}] {}", one_line(name), one_line(&text)),
             url,
-        });
-    }
-    LinkList {
-        task_id: task.task_id.to_string(),
-        links,
-        chooser: Chooser::new(items),
-    }
+        })
+        .collect()
 }
 
 /// What the bar says when the server accepted `send` for the action
@@ -833,6 +846,21 @@ impl TaskApp {
         self.on_panel_outcome(outcome)
     }
 
+    /// `o`: the action panel of the selected task, open on its link
+    /// submenu; `Esc` goes up to the panel's first level.
+    fn open_links(&mut self) -> Request {
+        self.open_menu();
+        let Some(Overlay::Actions(panel)) = self.overlay.as_mut() else {
+            return Request::None;
+        };
+        let Some(index) = panel.links_entry() else {
+            self.overlay = None;
+            return Request::None;
+        };
+        let outcome = panel.form.open(index);
+        self.on_panel_outcome(outcome)
+    }
+
     /// Keeps what sits over the screen true to the list: a task that left it
     /// takes its window with it; the action panel takes the task's new offer
     /// and keeps where the operator is (R14).
@@ -889,7 +917,7 @@ impl TaskApp {
         match overlay {
             Overlay::Actions(_) => self.on_actions_key(key),
             Overlay::Confirm(_) => self.on_confirm_key(&key),
-            Overlay::Links(_) | Overlay::Comment(_) => self.on_list_key(key),
+            Overlay::Comment(_) => self.on_list_key(key),
             Overlay::Harness(_) => self.on_harness_key(key),
             Overlay::Limit(_) => self.on_limit_key(key),
         }
@@ -940,8 +968,9 @@ impl TaskApp {
                 let Some(Overlay::Actions(panel)) = self.overlay.as_ref() else {
                     return Request::None;
                 };
-                if panel.is_link(&submission.path) {
-                    return self.invoke(TaskAction::OpenLink);
+                if let Some(link) = panel.link_at(&submission.path).cloned() {
+                    self.overlay = None;
+                    return Request::OpenLink(link);
                 }
                 let Some(offer) = panel.offer_at(&submission.path).cloned() else {
                     return Request::None;
@@ -1039,9 +1068,6 @@ impl TaskApp {
             Some(Overlay::Actions(panel)) => {
                 panel.form.paste(pasted);
             }
-            Some(Overlay::Links(list)) => {
-                list.chooser.paste(pasted);
-            }
             Some(Overlay::Comment(form)) => {
                 form.chooser.paste(pasted);
             }
@@ -1059,11 +1085,9 @@ impl TaskApp {
         }
     }
 
-    /// A key in the list of links or the field of a comment: the list's own
-    /// keys.
+    /// A key in the field of a comment: the list's own keys.
     fn on_list_key(&mut self, key: KeyEvent) -> Request {
         let chooser = match &mut self.overlay {
-            Some(Overlay::Links(list)) => &mut list.chooser,
             Some(Overlay::Comment(form)) => &mut form.chooser,
             _ => return Request::None,
         };
@@ -1078,10 +1102,6 @@ impl TaskApp {
                 Request::None
             }
             ChooserAction::Submit(submission) => match self.overlay.take() {
-                Some(Overlay::Links(list)) => match list.links.get(submission.index) {
-                    Some(link) => Request::OpenLink(link.clone()),
-                    None => Request::None,
-                },
                 Some(Overlay::Comment(form)) => self.chosen_comment(form, &submission),
                 _ => Request::None,
             },
@@ -1137,9 +1157,7 @@ impl TaskApp {
         }
         self.overlay = None;
         match action {
-            TaskAction::OpenLink => {
-                self.overlay = Some(Overlay::Links(link_list(&task)));
-            }
+            TaskAction::OpenLink => return self.open_links(),
             TaskAction::Comment => {
                 let unsent = self.unsent_messages.get(task.task_id.as_str());
                 self.overlay = Some(Overlay::Comment(comment_form(
@@ -1609,13 +1627,6 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles)
             }
             render_panel_popup(frame, area, &title, panel, styles)
         }
-        Overlay::Links(list) => render_list(
-            frame,
-            area,
-            &format!("Linki · {title}"),
-            &mut list.chooser,
-            styles,
-        ),
         Overlay::Comment(form) => render_list(
             frame,
             area,

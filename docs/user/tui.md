@@ -411,8 +411,11 @@ does not clear a field. When the chosen action is no longer available, the bar
 says so and the panel goes back one level, to its first entry. The keys you
 typed for the action that is gone do nothing there: `Enter`, the digits, `o`
 and `+` / `-` wait until you press `↓` / `↑` or `Esc`.
-*Otwórz link* (the last entry, when
-the task has a pull request) opens at once, without a confirmation.
+*Otwórz link* (the last entry, under a line that sets it apart from the
+server's actions, when the task has a pull request) opens a submenu with one
+entry per workspace that has a pull request address, such as `[code] PR #24`.
+Choosing one opens it in the browser at once, without a confirmation; `Esc`
+goes back to the actions. `o` opens the panel straight on this submenu.
 
 *Pause* waits for the work to end its step, then the task stops at a safe point
 and gives its slot back. *Stop* cuts the work at once; the task ends stopped

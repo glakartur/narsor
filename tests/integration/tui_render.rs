@@ -6343,15 +6343,35 @@ mod task_app_actions_render {
         let mut app = opened(task, ".o");
         let screen = draw_app(&mut app, 120, 40, false);
         assert!(
-            screen.contains("Linki · NAR-12")
-                && screen.contains("code: PR #42")
+            screen.contains("Akcje › Otwórz link")
+                && screen.contains("[code] PR #42")
                 && screen.contains("https://gitlab.example/g/api/-/merge_requests/42"),
             "{screen}"
         );
         assert!(
-            !screen.contains("docs: PR"),
+            !screen.contains("[docs] PR"),
             "a workspace without a pull request is not in the list:\n{screen}"
         );
+    }
+
+    #[test]
+    fn a_rule_sets_the_link_apart_from_the_server_actions() {
+        let task = with_header_workspaces(
+            titled(running(), "NAR-12"),
+            vec![with_pr(
+                header_workspace("code", "orders-api", "feat/x"),
+                "https://gitlab.example/g/api/-/merge_requests/42",
+            )],
+        );
+        let mut app = opened(task, ".");
+        let screen = draw_app(&mut app, 120, 40, false);
+        let rows: Vec<&str> = screen.lines().collect();
+        let link = rows
+            .iter()
+            .position(|row| row.contains("Otwórz link"))
+            .unwrap_or_else(|| panic!("no link entry:\n{screen}"));
+        assert!(rows[link - 1].contains("────"), "{screen}");
+        assert!(!rows[link - 2].contains("────"), "{screen}");
     }
 
     #[test]

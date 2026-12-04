@@ -185,13 +185,16 @@ pub struct DrawnItems {
 }
 
 impl DrawnItems {
-    /// One row per item, from the top of `area`, for items `first..` that a
-    /// list drew without this module: `count` of them.
-    pub fn one_row_each(area: Rect, first: usize, count: usize) -> Self {
+    /// One row per item, at the line of the list each `(index, line)` gives,
+    /// for a list drawn without this module and scrolled to line `top`: the
+    /// lines between the items (rules) take no click.
+    pub fn at_rows(area: Rect, top: usize, rows: impl IntoIterator<Item = (usize, usize)>) -> Self {
         let mut drawn = Self::default();
-        let rows = count.min(usize::from(area.height));
-        for row in 0..rows {
-            drawn.push(first + row, area, row, 1);
+        let height = usize::from(area.height);
+        for (index, line) in rows {
+            if let Some(row) = line.checked_sub(top).filter(|&row| row < height) {
+                drawn.push(index, area, row, 1);
+            }
         }
         drawn
     }

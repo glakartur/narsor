@@ -1,10 +1,11 @@
 // The action panel: what the owner can do with the task now, as the server
 // offers it (`TaskSummary.actions`). Three steps, as in the TUI: choose
 // (a submenu opens in place), fill the fields (skipped when there are none),
-// confirm. The client has no list of its own and no switch on action ids.
+// confirm. The client has no list of its own and no switch on action ids;
+// only its own link submenu, set apart after the server's actions.
 
 import { html, useEffect, useRef, useState } from '../lib.js';
-import { pullRequest } from '../model.js';
+import { pullRequestLinks } from '../model.js';
 import { panelActions, refreshOutcomeText, resolveSend } from '../panel.js';
 import { Field } from './fields.js';
 
@@ -40,9 +41,12 @@ export function ActionPanel({ store, task, onClose, onAnswer }) {
   const ref = useRef(null);
   useEffect(() => { ref.current?.focus(); }, [step, path.length]);
 
+  const links = pullRequestLinks(task);
+  // The client's own submenu: the links of the task, one per workspace.
+  const linkMenu = { id: 'open-link', kind: 'submenu', label: 'Otwórz link', links: true };
+  const inLinks = path[path.length - 1]?.links === true;
   const list = path.length ? path[path.length - 1].children ?? [] : top ?? [];
   const sorted = [...list].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-  const pr = (task.workspaces ?? []).map(pullRequest).find((item) => item?.url);
 
   const choose = (item) => {
     setError(null);
@@ -92,9 +96,16 @@ export function ActionPanel({ store, task, onClose, onAnswer }) {
   };
 
   let body;
-  if (top === null) body = html`<p class="muted">Brak danych z serwera.</p>`;
+  if (inLinks) {
+    body = html`
+      <ul class="action-list">
+        ${links.map((link, i) => html`<li key=${`link-${i}`}><a class="action-item" href=${link.url} target="_blank" rel="noopener noreferrer">
+          <span class="action-label">${link.label} ↗</span>
+          <span class="muted small-text">${link.url}</span></a></li>`)}
+      </ul>`;
+  } else if (top === null && !links.length) body = html`<p class="muted">Brak danych z serwera.</p>`;
   else if (step === 'choose') {
-    body = sorted.length === 0 ? html`<p class="muted">brak dostępnych akcji</p>` : html`
+    body = sorted.length === 0 && !links.length ? html`<p class="muted">brak dostępnych akcji</p>` : html`
       <ul class="action-list">
         ${sorted.map((item, i) => html`<li key=${`${item.id}-${item.label}-${i}`}>
           <button class="action-item" disabled=${item.available === false} onClick=${() => choose(item)}>
@@ -103,8 +114,12 @@ export function ActionPanel({ store, task, onClose, onAnswer }) {
             ${item.available === false && item.reason && html`<span class="role-attention small-text">${item.reason}</span>`}
           </button>
         </li>`)}
-        ${pr && !path.length && html`<li><a class="action-item" href=${pr.url} target="_blank" rel="noopener noreferrer">
-          <span class="action-label">Otwórz link ${pr.label} ↗</span></a></li>`}
+        ${links.length > 0 && !path.length && html`
+          ${sorted.length > 0 && html`<li class="action-separator" role="separator"></li>`}
+          <li><button class="action-item" onClick=${() => choose(linkMenu)}>
+            <span class="action-label">${linkMenu.label} ▸</span>
+            <span class="muted small-text">Otwiera w przeglądarce wybrany link do PR zadania.</span>
+          </button></li>`}
       </ul>`;
   } else if (step === 'fields') {
     body = html`<form onSubmit=${toConfirm}>

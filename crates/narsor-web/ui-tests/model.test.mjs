@@ -146,6 +146,22 @@ test('a pull request link is offered only for a safe address', () => {
   assert.equal(model.safeLinkUrl('https://a b'), null);
 });
 
+test('the links of a task are one per workspace with a safe pull request address', () => {
+  const task = {
+    workspaces: [
+      { name: 'code', pr: '#24', pr_url: 'https://git.example/pr/24' },
+      { name: 'tests' },
+      { name: 'docs', pr: '3', pr_url: 'javascript:alert(1)' },
+      { name: 'web', pr_url: 'https://git.example/pr/7' },
+    ],
+  };
+  assert.deepEqual(model.pullRequestLinks(task), [
+    { label: '[code] PR #24', url: 'https://git.example/pr/24' },
+    { label: '[web] PR #7', url: 'https://git.example/pr/7' },
+  ]);
+  assert.deepEqual(model.pullRequestLinks({}), []);
+});
+
 test('the branches, the step and the notice read like the TUI', () => {
   assert.equal(model.branchText({ branch: 'feat', base_branch: 'main' }), 'feat → main');
   assert.equal(model.branchText({ branch: 'main', base_branch: 'main' }), 'main');

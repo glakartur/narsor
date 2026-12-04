@@ -8333,6 +8333,16 @@ mod task_app_actions {
             let mut app = app();
             app.load(listing(vec![titled_as_served(task)], "c"));
             ch(&mut app, '.');
+            assert_eq!(
+                panel_labels(&app),
+                ["Otwórz link"],
+                "only the client's own link"
+            );
+            let mut task = running("a", 1);
+            task.actions = None;
+            let mut app = self::app();
+            app.load(listing(vec![titled_as_served(task)], "c"));
+            ch(&mut app, '.');
             assert_eq!(panel(&app).content(), PanelContent::NoData);
             assert!(panel_labels(&app).is_empty(), "no entry at all");
             let text = screen(&mut app, 120, 40);
@@ -9425,8 +9435,9 @@ mod task_app_actions {
             );
             press(&mut app, KeyCode::Down);
             ch(&mut app, 'o');
-            assert!(
-                matches!(app.overlay(), Some(Overlay::Links(_))),
+            assert_eq!(
+                panel(&app).form().heading(),
+                "Akcje › Otwórz link",
                 "o is the link again after a move"
             );
         }
@@ -9477,7 +9488,7 @@ mod task_app_actions {
         }
 
         #[test]
-        fn the_menu_lists_the_links_with_a_value_and_enter_opens_one() {
+        fn the_link_submenu_lists_one_link_per_pull_request_and_opens_the_chosen_one() {
             let task = with_header_workspaces(
                 running("a", 1),
                 vec![
@@ -9493,22 +9504,33 @@ mod task_app_actions {
                 ],
             );
             let mut app = loaded(task);
-            open_links(&mut app);
-            let chooser = app.overlay().unwrap().chooser().unwrap();
+            ch(&mut app, '.');
+            let last = panel_labels(&app).len();
+            ch(&mut app, char::from_digit(last as u32, 10).unwrap());
+            assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
+            assert_eq!(panel(&app).form().heading(), "Akcje › Otwórz link");
             assert_eq!(
-                chooser.items().len(),
-                2,
-                "the unresolved one is not offered"
+                panel_labels(&app),
+                ["[code] PR #42", "[docs] PR"],
+                "the workspace without an address is not offered"
             );
-            assert!(chooser.items()[0].label.contains("code"));
             ch(&mut app, '2');
-            let request = press(&mut app, KeyCode::Enter);
-            let Request::OpenLink(link) = request else {
+            let Request::OpenLink(link) = press(&mut app, KeyCode::Enter) else {
                 panic!("a link was expected");
             };
             assert_eq!(link.url, "https://docs.example/x");
-            assert_eq!(link.label, "docs");
+            assert_eq!(link.label, "[docs] PR");
             assert!(app.overlay().is_none());
+        }
+
+        #[test]
+        fn esc_in_the_link_submenu_goes_back_to_the_actions() {
+            let mut app = loaded(with_pull_request(running("a", 1)));
+            open_links(&mut app);
+            assert_eq!(panel_labels(&app), ["[code] PR #42"]);
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(panel(&app).form().heading(), "Akcje");
+            assert_eq!(panel_labels(&app), ["Pauza", "Stop", "Otwórz link"]);
         }
 
         #[test]
@@ -9529,7 +9551,7 @@ mod task_app_actions {
             let mut app = loaded(task);
             open_links(&mut app);
             app.on_paste("2\n");
-            let Some(Overlay::Links(_)) = app.overlay() else {
+            let Some(Overlay::Actions(_)) = app.overlay() else {
                 panic!("a paste neither opens a link nor closes the list");
             };
             assert_eq!(
@@ -9540,7 +9562,10 @@ mod task_app_actions {
             let Request::OpenLink(link) = press(&mut app, KeyCode::Enter) else {
                 panic!("a link was expected");
             };
-            assert_eq!(link.label, "code", "the list's own keys still work");
+            assert_eq!(
+                link.label, "[code] PR #42",
+                "the list's own keys still work"
+            );
         }
 
         #[tokio::test]
