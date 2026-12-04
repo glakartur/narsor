@@ -1113,6 +1113,11 @@ mod foundations {
                     "{binding:?}"
                 );
             }
+        }
+
+        /// The help window takes every key itself: it inherits no global key.
+        #[test]
+        fn the_help_window_inherits_no_global_key() {
             assert_eq!(
                 Stack::from(Context::Help).scopes().collect::<Vec<_>>(),
                 [Context::Help]

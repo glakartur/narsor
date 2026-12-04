@@ -1976,28 +1976,15 @@ pub struct HelpEntry {
     pub description: &'static str,
 }
 
-impl HelpEntry {
-    /// The section help lists the entry under.
-    pub fn section(&self) -> Section {
-        section_of(self.action)
-    }
-}
-
 /// The help for `stack`: the layer's keys, the base's, then the global ones
 /// the base inherits. Keys that do the same thing are written on one line.
 pub fn help_entries(stack: impl Into<Stack>) -> Vec<HelpEntry> {
-    help_entries_excluding(stack, &[])
-}
-
-fn help_entries_excluding(stack: impl Into<Stack>, excluded: &[Action]) -> Vec<HelpEntry> {
     let stack = stack.into();
     let bindings: Vec<_> = BINDINGS
         .iter()
         .copied()
         .filter(|binding| {
-            !excluded.contains(&binding.action)
-                && !(stack.layer == Some(Context::AgentConversation)
-                    && binding.action == Action::RawAll)
+            !(stack.layer == Some(Context::AgentConversation) && binding.action == Action::RawAll)
         })
         .collect();
     help_entries_in(&bindings, stack)
@@ -2005,21 +1992,10 @@ fn help_entries_excluding(stack: impl Into<Stack>, excluded: &[Action]) -> Vec<H
 
 /// [`help_entries`] over an arbitrary table.
 pub fn help_entries_in(bindings: &[Binding], stack: impl Into<Stack>) -> Vec<HelpEntry> {
-    help_entries_matching(bindings, stack, |_| true)
-}
-
-fn help_entries_matching(
-    bindings: &[Binding],
-    stack: impl Into<Stack>,
-    include: impl Fn(&Binding) -> bool,
-) -> Vec<HelpEntry> {
     let stack = stack.into();
     let mut entries: Vec<(Context, Action, Vec<String>, &Binding)> = Vec::new();
     for scope in stack.scopes() {
-        for binding in bindings
-            .iter()
-            .filter(|binding| binding.context == scope && include(binding))
-        {
+        for binding in bindings.iter().filter(|binding| binding.context == scope) {
             let key = binding.key.display();
             match entries.iter_mut().find(|(entry_scope, action, ..)| {
                 *entry_scope == scope && *action == binding.action
