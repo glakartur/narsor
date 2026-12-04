@@ -106,6 +106,7 @@ pub mod background;
 pub mod detail;
 pub mod harness;
 pub mod history;
+pub mod history_table;
 pub mod layout;
 pub mod limit;
 pub mod list;

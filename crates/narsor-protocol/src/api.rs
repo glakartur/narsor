@@ -4,6 +4,7 @@ mod human_input;
 mod material;
 mod permission_rules;
 mod timeline;
+mod usage;
 
 pub use human_input::*;
 pub use material::*;
@@ -12,6 +13,7 @@ pub use permission_rules::{
     BashGrantScope,
 };
 pub use timeline::*;
+pub use usage::{subagent_count_of, sum, TaskUsage};
 
 use std::collections::{BTreeMap, HashMap};
 

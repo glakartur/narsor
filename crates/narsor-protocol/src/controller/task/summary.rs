@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::api::{ExecutionStatusDto, Timeline};
+use crate::api::{ExecutionStatusDto, TaskUsage, Timeline};
 use crate::controller::{
     ArchiveTombstone, ControllerPresence, GateAutomationPhase, InputView, ObservationView,
     OperatorCommandView, PanelOffer, ResumeState, RunnerState, RunnerView, StepView,
@@ -134,7 +134,28 @@ pub struct TaskSummary {
     /// field — a client then shows no marker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_drift: Option<EnvironmentDrift>,
+    /// What an archived task's run used and when it ended, worked out from the
+    /// timeline the task shows (the same one its header adds up). `None` for a
+    /// task that is not archived and from a server before the field: a client
+    /// then knows neither, and shows no cost and the archive time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_run: Option<ArchivedRunTotals>,
     pub as_of: DateTime<Utc>,
+}
+
+/// The totals of an archived task's run, for a list that must not read the
+/// timeline of every task.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ArchivedRunTotals {
+    /// The sum of the usage of the run ([`crate::api::sum`]); `None` when the
+    /// task has no timeline or none of it reported any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<TaskUsage>,
+    /// When the last step of the run ended: the latest end of the positions
+    /// of its timeline. `None` when no position has an end. It is the nearest
+    /// the record has to the moment the workflow reached its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<DateTime<Utc>>,
 }
 
 /// `GET /control/v1/tasks/:task_id` query.
@@ -380,4 +401,24 @@ pub struct TimelineResponse {
     pub current_state: Option<String>,
     #[serde(default)]
     pub current_position: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A response from a server before the field, and totals that carry only
+    /// a cost, read back with nothing made up.
+    #[test]
+    fn archived_run_totals_read_back_from_what_an_older_server_sends() {
+        let totals: ArchivedRunTotals = serde_json::from_str("{}").unwrap();
+        assert_eq!(totals, ArchivedRunTotals::default());
+
+        let totals: ArchivedRunTotals =
+            serde_json::from_str(r#"{"usage":{"cost_usd":0.5}}"#).unwrap();
+        let usage = totals.usage.expect("usage");
+        assert_eq!(usage.cost_usd, Some(0.5));
+        assert_eq!((usage.total, usage.conductor_cost_usd), (None, None));
+        assert_eq!(totals.ended_at, None);
+    }
 }

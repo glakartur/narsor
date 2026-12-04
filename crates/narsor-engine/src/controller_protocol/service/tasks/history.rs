@@ -48,6 +48,26 @@ fn frozen_timeline(record: &TaskRecord) -> Option<Timeline> {
     }
 }
 
+/// What the run of an archived task used and when it ended, from the timeline
+/// it shows ([`frozen_timeline`]), which is in the record: no file is read.
+/// `None` for a task that is not archived.
+pub(crate) fn archived_run_totals(record: &TaskRecord) -> Option<ArchivedRunTotals> {
+    if !record.runner_state.is_archival() {
+        return None;
+    }
+    let timeline = frozen_timeline(record);
+    Some(ArchivedRunTotals {
+        usage: timeline.as_ref().and_then(narsor_protocol::api::sum),
+        ended_at: timeline.as_ref().and_then(|timeline| {
+            timeline
+                .positions
+                .iter()
+                .filter_map(|position| position.ended_at)
+                .max()
+        }),
+    })
+}
+
 impl ProtocolService {
     /// The task's timeline ([`served_timeline`]).
     pub fn timeline(&self, owner: &OwnerRef, task_id: &str) -> ProtocolResult<TimelineResponse> {

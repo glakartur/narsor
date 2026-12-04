@@ -28,11 +28,11 @@ use serde::{Deserialize, Serialize};
 
 pub use narsor_protocol::controller::ConductorReadResponse;
 pub use narsor_protocol::controller::{
-    AckRequest, AckResponse, AcquireLeaseRequest, ArchiveTombstone, CapabilitiesView, CommandAck,
-    CommandActor, CommandReceipt, CommandsQuery, CommandsResponse, ConcurrencyLimitView,
-    ConductorReadQuery, ConductorReadRequest, ControlEventEnvelope, ControllerListResponse,
-    ControllerPresence, ControllerView, ConversationAttemptSummary, ConversationPageAccepted,
-    ConversationPageQuery, ConversationPageRequest, ConversationResponse,
+    AckRequest, AckResponse, AcquireLeaseRequest, ArchiveTombstone, ArchivedRunTotals,
+    CapabilitiesView, CommandAck, CommandActor, CommandReceipt, CommandsQuery, CommandsResponse,
+    ConcurrencyLimitView, ConductorReadQuery, ConductorReadRequest, ControlEventEnvelope,
+    ControllerListResponse, ControllerPresence, ControllerView, ConversationAttemptSummary,
+    ConversationPageAccepted, ConversationPageQuery, ConversationPageRequest, ConversationResponse,
     ConversationUnavailableReason, CreateEnrollmentRequest, CreateRepositoryRequest,
     CreateTaskRequest, DefaultBackendView, DeliveredInput, DeliveredOperatorCommand, DesiredAction,
     DesiredCommand, EnrollRequest, EnrollResponse, EnrollmentResponse, EnvironmentDiff,

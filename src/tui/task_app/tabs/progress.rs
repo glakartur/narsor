@@ -50,8 +50,6 @@ use crate::tui::transcript::{TranscriptId, TranscriptState};
 const AXIS_MAX_WIDTH: u16 = 34;
 /// Columns between the axis and the step's content.
 const AXIS_GAP: u16 = 3;
-/// What a closed run's step says in place of its conversation.
-const CONVERSATION_DELETED: &str = "rozmowa usunięta przy archiwizacji";
 /// Narrowest a step's label is cut to before its times go.
 const MIN_LABEL: usize = 8;
 
@@ -1034,21 +1032,15 @@ fn render_step(
         lines.extend(super::gate::lines(gate, styles));
     }
     if closed_run {
-        // The archive kept the facts, not the conversation: the fixed line
-        // keeps the last row when the facts do not fit.
+        // The archive kept the facts of the step, not its conversation: only
+        // the facts are drawn.
         let facts = u16::try_from(lines.len())
             .unwrap_or(u16::MAX)
-            .min(area.height.saturating_sub(1));
+            .min(area.height);
         frame.render_widget(
             Paragraph::new(lines),
             Rect::new(area.x, area.y, area.width, facts),
         );
-        if area.height > 0 {
-            frame.render_widget(
-                Paragraph::new(Line::styled(CONVERSATION_DELETED, styles.of(Role::Done))),
-                Rect::new(area.x, area.y + facts, area.width, 1),
-            );
-        }
         return;
     }
     lines.push(Line::raw(""));

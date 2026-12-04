@@ -13,7 +13,8 @@
 //! subagents are counted apart from the agents' subagents and add no cost:
 //! the conductor's cost already includes theirs.
 
-use narsor_protocol::api::{PositionUsage, SubagentStats, Timeline, TokenCounts};
+pub use narsor_protocol::api::{subagent_count_of, sum, TaskUsage};
+use narsor_protocol::api::{PositionUsage, TokenCounts};
 
 /// The icon of the subagents, in the task header and in every step row.
 pub const SUBAGENTS_ICON: &str = "👥";
@@ -22,155 +23,6 @@ const THOUSAND: u64 = 1_000;
 const MILLION: u64 = 1_000_000;
 /// Below this a count still rounds to a thousand, not to a million.
 const MILLION_ROUNDED: u64 = MILLION - THOUSAND / 2;
-
-/// The usage of all positions of a task, a part no position reported being
-/// `None`.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct TaskUsage {
-    pub total: Option<TokenCounts>,
-    pub subagents: Option<TokenCounts>,
-    pub subagent_count: Option<u32>,
-    /// The tokens of the subagents together, without a split in and out.
-    pub subagent_tokens: Option<u64>,
-    pub cost_usd: Option<f64>,
-    /// What the subagents cost, when the harness says. It never does today,
-    /// so it stays `None` and the line shows no cost for them.
-    pub subagent_cost_usd: Option<f64>,
-    /// What the conductor used, on the positions and in its runs without a
-    /// position, apart from the above.
-    pub conductor_total: Option<TokenCounts>,
-    pub conductor_cost_usd: Option<f64>,
-    /// How many subagents the conductor started; their cost is in
-    /// `conductor_cost_usd`.
-    pub conductor_subagent_count: Option<u32>,
-    /// The tokens of the conductor's subagents together.
-    pub conductor_subagent_tokens: Option<u64>,
-}
-
-impl TaskUsage {
-    /// Whether the conductor reported anything.
-    pub fn has_conductor(&self) -> bool {
-        self.conductor_total.is_some()
-            || self.conductor_cost_usd.is_some()
-            || self.conductor_subagent_count.is_some()
-            || self.conductor_subagent_tokens.is_some()
-    }
-
-    /// The cost of the agents and the conductor together; `None` when
-    /// neither reported one.
-    pub fn combined_cost_usd(&self) -> Option<f64> {
-        add(self.cost_usd, self.conductor_cost_usd, |a, b| a + b)
-    }
-}
-
-/// How many subagents one step started: the count the harness gave, else
-/// the number of subagents in its stats; `None` when neither is above zero.
-/// The task header and the step rows both read the count here.
-pub fn subagent_count_of(usage: &PositionUsage) -> Option<u32> {
-    usage.subagent_count.filter(|count| *count > 0).or_else(|| {
-        usage
-            .subagent_stats
-            .map(|stats| stats.spawned)
-            .filter(|spawned| *spawned > 0)
-    })
-}
-
-/// The tokens of subagents that ran, when the harness gave them.
-fn spawned_tokens(stats: Option<SubagentStats>) -> Option<u64> {
-    stats
-        .filter(|stats| stats.spawned > 0 && stats.tokens > 0)
-        .map(|stats| stats.tokens)
-}
-
-/// How many subagents ran, when above zero.
-fn spawned_count(stats: Option<SubagentStats>) -> Option<u32> {
-    stats
-        .map(|stats| stats.spawned)
-        .filter(|spawned| *spawned > 0)
-}
-
-/// The sum of the usage of the positions of `timeline` and of what its
-/// conductor used in runs without a position; `None` when nothing reported
-/// any.
-pub fn sum(timeline: &Timeline) -> Option<TaskUsage> {
-    let mut sum: Option<TaskUsage> = None;
-    for usage in timeline
-        .positions
-        .iter()
-        .filter_map(|position| position.usage)
-    {
-        let so_far = sum.unwrap_or_default();
-        sum = Some(TaskUsage {
-            total: add(so_far.total, usage.total, TokenCounts::plus),
-            subagents: add(so_far.subagents, usage.subagents, TokenCounts::plus),
-            subagent_count: add(
-                so_far.subagent_count,
-                subagent_count_of(&usage),
-                u32::saturating_add,
-            ),
-            subagent_tokens: add(
-                so_far.subagent_tokens,
-                spawned_tokens(usage.subagent_stats),
-                u64::saturating_add,
-            ),
-            cost_usd: add(so_far.cost_usd, usage.cost_usd, |a, b| a + b),
-            subagent_cost_usd: None,
-            ..with_conductor(
-                so_far,
-                usage.conductor_total,
-                usage.conductor_cost_usd,
-                usage.conductor_subagent_stats,
-            )
-        });
-    }
-    if let Some(bucket) = timeline.conductor_usage {
-        sum = Some(with_conductor(
-            sum.unwrap_or_default(),
-            bucket.total,
-            bucket.cost_usd,
-            bucket.subagent_stats,
-        ));
-    }
-    sum.filter(|usage| {
-        usage.total.is_some()
-            || usage.subagents.is_some()
-            || usage.subagent_count.is_some()
-            || usage.subagent_tokens.is_some()
-            || usage.cost_usd.is_some()
-            || usage.has_conductor()
-    })
-}
-
-/// `so_far` with one more reading of the conductor's use added.
-fn with_conductor(
-    so_far: TaskUsage,
-    total: Option<TokenCounts>,
-    cost_usd: Option<f64>,
-    stats: Option<SubagentStats>,
-) -> TaskUsage {
-    TaskUsage {
-        conductor_total: add(so_far.conductor_total, total, TokenCounts::plus),
-        conductor_cost_usd: add(so_far.conductor_cost_usd, cost_usd, |a, b| a + b),
-        conductor_subagent_count: add(
-            so_far.conductor_subagent_count,
-            spawned_count(stats),
-            u32::saturating_add,
-        ),
-        conductor_subagent_tokens: add(
-            so_far.conductor_subagent_tokens,
-            spawned_tokens(stats),
-            u64::saturating_add,
-        ),
-        ..so_far
-    }
-}
-
-fn add<T: Copy>(a: Option<T>, b: Option<T>, plus: impl Fn(T, T) -> T) -> Option<T> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(plus(a, b)),
-        (a, b) => a.or(b),
-    }
-}
 
 /// `razem $68.30 · ✨ $34.15 ↑304 ↓72k (👥 2 $12 ↑100 ↓20k) · ⚡ $34.15 ↑304 ↓72k (👥 1 ↕3k)`:
 /// the cost of all, then each group with its cost and its tokens in (`↑`) and
@@ -219,6 +71,36 @@ pub fn line(usage: &TaskUsage, with_subagents: bool) -> Option<String> {
     .flatten()
     .collect();
     (!groups.is_empty()).then(|| groups.join(" · "))
+}
+
+/// What a cost cell of a table row shows; each form is narrower than the one
+/// before it, and the header line is the widest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CostForm {
+    /// The header line: the cost of all and the split of agents, conductor and
+    /// subagents ([`line`]).
+    Full,
+    /// The cost of all and the tokens of all in and out, without the split.
+    Total,
+    /// The cost of all only.
+    Money,
+}
+
+/// The cost cell of `usage` in `form`, or `—` when there is nothing to show:
+/// a task nobody reported a use for has no cost, which is not `$0.00`.
+pub fn cost_cell(usage: Option<&TaskUsage>, form: CostForm) -> String {
+    let text = usage.and_then(|usage| match form {
+        CostForm::Full => line(usage, true),
+        CostForm::Total => {
+            let counts = match (usage.total, usage.conductor_total) {
+                (Some(agents), Some(conductor)) => Some(agents.plus(conductor)),
+                (agents, conductor) => agents.or(conductor),
+            };
+            Some(parts_of(usage.combined_cost_usd(), counts)).filter(|text| !text.is_empty())
+        }
+        CostForm::Money => usage.combined_cost_usd().map(money),
+    });
+    text.unwrap_or_else(|| "—".to_string())
 }
 
 /// One group of the line: its icon and parts, then its subagents in
@@ -466,6 +348,30 @@ mod tests {
             positions,
             conductor_usage: Some(bucket),
             ..Timeline::default()
+        }
+    }
+
+    #[test]
+    fn a_cost_cell_has_three_forms_and_a_dash_for_what_nobody_reported() {
+        let usage = full_usage();
+
+        assert_eq!(cost_cell(Some(&usage), CostForm::Full), text(&usage, true));
+        assert_eq!(
+            cost_cell(Some(&usage), CostForm::Total),
+            "$68.30 ↑608 ↓144k"
+        );
+        assert_eq!(cost_cell(Some(&usage), CostForm::Money), "$68.30");
+        let tokens_only = TaskUsage {
+            total: Some(counts(1_000, 100)),
+            ..TaskUsage::default()
+        };
+        for (usage, form, cell) in [
+            (None, CostForm::Full, "—"),
+            (Some(&TaskUsage::default()), CostForm::Total, "—"),
+            (Some(&tokens_only), CostForm::Money, "—"),
+            (Some(&tokens_only), CostForm::Total, "↑1k ↓100"),
+        ] {
+            assert_eq!(cost_cell(usage, form), cell);
         }
     }
 

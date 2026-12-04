@@ -12448,7 +12448,7 @@ mod task_app_create {
                 .unwrap()
                 .rows()
                 .into_iter()
-                .map(|row| row.title)
+                .map(|row| row.name)
                 .collect()
         }
 

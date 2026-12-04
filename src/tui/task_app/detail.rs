@@ -1446,6 +1446,7 @@ pub(super) fn render_view(
             stale,
             title_cut,
             width: inner_width,
+            wrap_usage: closed_run,
         },
     );
     let base_lines = u16::try_from(lines.len())
@@ -1881,6 +1882,10 @@ struct HeaderOptions {
     /// The frame's edge cuts the title: the header's first line says it.
     title_cut: bool,
     width: u16,
+    /// The usage line keeps its whole split at any width, on more lines,
+    /// where it would otherwise lose its subagents and then be cut (the
+    /// History, R12).
+    wrap_usage: bool,
 }
 
 fn greyed(role: Role, stale: bool) -> Role {
@@ -1903,6 +1908,7 @@ fn header(
         stale,
         title_cut,
         width,
+        wrap_usage,
     } = options;
     let width = usize::from(width);
 
@@ -1932,11 +1938,18 @@ fn header(
         width,
     ));
 
-    if let Some(text) = usage.and_then(|usage| usage_text(usage, width)) {
-        lines.push(Line::from(Span::styled(
-            text,
-            styles.of(greyed(Role::Calm, stale)),
-        )));
+    if let Some(usage) = usage {
+        let texts = if wrap_usage {
+            usage_wrapped(usage, width)
+        } else {
+            usage_text(usage, width).into_iter().collect()
+        };
+        for text in texts {
+            lines.push(Line::from(Span::styled(
+                text,
+                styles.of(greyed(Role::Calm, stale)),
+            )));
+        }
     }
     (lines, spots)
 }
@@ -1950,6 +1963,25 @@ fn usage_text(usage: &TaskUsage, width: usize) -> Option<String> {
     }
     let shorter = task_usage_text::line(usage, false).unwrap_or(full);
     Some(fit_cells(&shorter, width))
+}
+
+/// The whole usage line in `width` cells, broken between its groups (` · `)
+/// onto as many lines as it needs; a group wider than `width` is cut with `…`.
+fn usage_wrapped(usage: &TaskUsage, width: usize) -> Vec<String> {
+    let Some(full) = task_usage_text::line(usage, true) else {
+        return Vec::new();
+    };
+    let mut lines: Vec<String> = Vec::new();
+    for group in full.split(" · ") {
+        match lines.last_mut() {
+            Some(last) if cells(last) + cells(" · ") + cells(group) <= width => {
+                last.push_str(" · ");
+                last.push_str(group);
+            }
+            _ => lines.push(fit_cells(group, width)),
+        }
+    }
+    lines
 }
 
 fn title_line(task: &TaskSummary, styles: &Styles, role: Role, width: usize) -> Line<'static> {
