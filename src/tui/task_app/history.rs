@@ -478,7 +478,6 @@ pub fn render_details(
         .or_insert_with(|| TaskDetail::new(&key));
     let view = DetailView {
         task,
-        queue_place: None,
         tab,
         detail,
         deferred: false,

@@ -804,10 +804,11 @@ applies without a restart.
   runner and its resources are a separate field, `runner_state` (older
   versions called it `lifecycle`, and `Stopped` was `Paused`; both old names
   are still read).
-* Every task has a position (`rank`) in its backend's queue, shown as `#n` by
-  `narsor-cli task list`. The server computes it from the task's position
-  key, counting only the tasks that are not archived. An archived task shows
-  `#0`. A new task joins the end; waiting tasks are admitted in that order.
+* Every task that is not archived has a position (`rank`) in its backend's
+  queue. The server computes it from the task's position key and sets the
+  order of the list by it. The clients (CLI, TUI, Web UI) show tasks in that
+  order and do not show the number. An archived task has `rank` 0. A new
+  task joins the end; waiting tasks are admitted in that order.
   A queued task is reordered with `narsor-cli task move <task>
   --before <other> | --after <other> | --top | --bottom`, only while it is
   queued and conditional on its generation. Only a move changes the order: a

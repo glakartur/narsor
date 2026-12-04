@@ -2377,7 +2377,7 @@ mod task_app_list {
             app.load(queued_all());
             let order = vec!["a", "b", "c"];
             assert_eq!(titles(&app), order);
-            assert_eq!(row(&app, "b").1, "#2");
+            assert_eq!(row(&app, "b").1, "");
 
             let mut sequence = 1;
             for (index, id) in ["a", "b", "c"].into_iter().enumerate() {
@@ -2396,12 +2396,6 @@ mod task_app_list {
                 assert!(app.refresh_wanted(), "the event carries no state to show");
                 reread(&mut app, id, sequence, |task| task.holds_slot = true);
                 assert_eq!(row(&app, id).0, StateIcon::Starting);
-                // Whoever waits behind moves up in the queue, not on screen.
-                let waiting_behind = ["a", "b", "c"].iter().skip(index + 1).count();
-                if waiting_behind > 0 {
-                    let next = ["a", "b", "c"][index + 1];
-                    assert_eq!(row(&app, next).1, "#1");
-                }
 
                 sequence += 1;
                 app.on_stream(event(
@@ -4377,12 +4371,10 @@ mod task_app_detail {
             app.load(listing(vec![queued("a", 1), queued("b", 2)], "c"));
             app.list_mut().select("b");
             let task = app.list().selected().unwrap().clone();
-            let place = app.list().queue_position("b");
-            assert_eq!(place, Some(2));
             assert_eq!(readiness(&task), Readiness::NotStarted);
             assert_eq!(
-                unstarted_message(&task, place).as_deref(),
-                Some("jeszcze nie wystartowało, #2 w kolejce")
+                unstarted_message(&task).as_deref(),
+                Some("jeszcze nie wystartowało, w kolejce")
             );
 
             let text = flatten(&info::lines(&task, None, &Styles::new(false), false));
@@ -4417,7 +4409,7 @@ mod task_app_detail {
             let archived = task("a", "local", "archived", 1);
             assert_eq!(readiness(&archived), Readiness::Archived);
             assert_eq!(
-                unstarted_message(&archived, None).as_deref(),
+                unstarted_message(&archived).as_deref(),
                 Some("storage usunięty przy archiwizacji")
             );
             // *Przebieg* of a history entry says so only when no run was kept:
@@ -4438,25 +4430,25 @@ mod task_app_detail {
             assert_eq!(closed_run_message(&progress), None);
             let provisioning = task("b", "local", "provisioning", 2);
             assert_eq!(
-                unstarted_message(&provisioning, None).as_deref(),
+                unstarted_message(&provisioning).as_deref(),
                 Some("jeszcze nie wystartowało, w kolejce")
             );
-            assert_eq!(unstarted_message(&running("c", 3), None), None);
+            assert_eq!(unstarted_message(&running("c", 3)), None);
         }
 
         #[test]
         fn the_queue_line_says_why_a_task_waits() {
             let waiting =
                 super::super::task_app_support::waiting_for_capacity(queued("a", 1), 2, 2, 3);
-            assert_eq!(queue_text(&waiting, Some(2)), "#2 · czeka na slot (2/3)");
+            assert_eq!(queue_text(&waiting), "czeka na slot (2/3)");
             let mut offline = queued("b", 2);
             offline.queue = Some(narsor_engine::controller_protocol::QueueView {
                 reason: QueueReason::ControllerOffline,
                 message: String::new(),
                 since: offline.as_of - chrono::Duration::minutes(4),
             });
-            assert_eq!(queue_text(&offline, Some(1)), "kontroler offline 4m");
-            assert_eq!(queue_text(&queued("c", 3), Some(3)), "#3 · w kolejce");
+            assert_eq!(queue_text(&offline), "kontroler offline 4m");
+            assert_eq!(queue_text(&queued("c", 3)), "w kolejce");
         }
 
         /// *Info* compares the environment with the catalogue when it opens
@@ -14626,10 +14618,10 @@ mod task_app_state_icons {
         assert_eq!(app.list().visible_ids(), ["c"]);
     }
 
-    /// R9–R12: the third line holds the step or the place and never a word of
+    /// R9–R12: the third line holds the step and never a word of
     /// the state.
     #[test]
-    fn the_label_is_the_step_or_the_place_and_nothing_else() {
+    fn the_label_is_the_step_and_nothing_else() {
         let mut app = app();
         app.load(listing(
             vec![
@@ -14648,7 +14640,7 @@ mod task_app_state_icons {
             "c",
         ));
         let labels: Vec<String> = app.list().rows().into_iter().map(|row| row.label).collect();
-        assert_eq!(labels, ["edit", "#1", "", "", ""]);
+        assert_eq!(labels, ["edit", "", "", "", ""]);
     }
 }
 

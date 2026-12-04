@@ -1,14 +1,11 @@
 import { html, useEffect, useRef } from '../lib.js';
 import {
-  activityAge, activitySince, currentStep, isDone, needsOperator, queueEntryMark, queuePositions, secondsBetween,
+  activityAge, activitySince, currentStep, isDone, needsOperator, queueEntryMark, secondsBetween,
   shortIdentifier, stateIcon, titleOf,
 } from '../model.js';
 
-function label(task, places) {
-  if (task.state === 'queued') {
-    const place = places.get(task.task_id);
-    return place ? { text: `#${place}`, role: 'calm' } : null;
-  }
+/** The step of a running task; the place in the queue is not shown. */
+function label(task) {
   if (task.state === 'running') {
     const step = currentStep(task);
     return step ? { text: step, role: 'done' } : null;
@@ -16,11 +13,11 @@ function label(task, places) {
   return null;
 }
 
-function Row({ task, places, selected, stale, now, canMoveUp, canMoveDown, onSelect, onOpen, onMove }) {
+function Row({ task, selected, stale, now, canMoveUp, canMoveDown, onSelect, onOpen, onMove }) {
   const icon = stateIcon(task);
   const since = activitySince(task);
   const age = since ? activityAge(secondsBetween(since, now)) : null;
-  const tag = label(task, places);
+  const tag = label(task);
   const loud = needsOperator(icon);
   const mark = queueEntryMark(task);
   const ref = useRef(null);
@@ -54,7 +51,6 @@ function Row({ task, places, selected, stale, now, canMoveUp, canMoveDown, onSel
 
 export function TaskList({ store, state, rows, now, filterRef, onOpen, onMove, onNew }) {
   const all = state.tasks ?? [];
-  const places = queuePositions(all);
   const hidden = all.filter(isDone).length;
   const stale = state.connection.state !== 'live' && state.connection.lastData !== null;
   const queuedOf = (task) => rows.filter((row) => row.runner_state === 'queued' && row.backend_id === task.backend_id);
@@ -68,7 +64,7 @@ export function TaskList({ store, state, rows, now, filterRef, onOpen, onMove, o
         ${rows.map((task) => {
           const queue = queuedOf(task);
           const index = queue.indexOf(task);
-          return html`<${Row} key=${task.task_id} task=${task} places=${places} now=${now} stale=${stale}
+          return html`<${Row} key=${task.task_id} task=${task} now=${now} stale=${stale}
             selected=${task.task_id === state.selectedTaskId}
             canMoveUp=${index > 0} canMoveDown=${index >= 0 && index < queue.length - 1}
             onSelect=${(id) => (window.matchMedia('(max-width: 900px)').matches ? onOpen(id) : store.select(id))} onOpen=${onOpen} onMove=${onMove} />`;

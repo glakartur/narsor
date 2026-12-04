@@ -155,22 +155,6 @@ export function isDone(task) {
   return task.state === 'finished' || task.state === 'archived';
 }
 
-/**
- * The place of each queued task among the queued tasks of its backend, in
- * list order, counted from 1. A map from task id to place.
- */
-export function queuePositions(tasks) {
-  const next = new Map();
-  const places = new Map();
-  for (const task of tasks) {
-    if (task.runner_state !== 'queued') continue;
-    const place = (next.get(task.backend_id) ?? 0) + 1;
-    next.set(task.backend_id, place);
-    places.set(task.task_id, place);
-  }
-  return places;
-}
-
 /** When the activity the list shows the age of began; `null` for none. */
 export function activitySince(task) {
   if (task.runner_state === 'provisioning') return task.state_since ?? null;
@@ -270,21 +254,23 @@ export function currentStep(task) {
   return icon ? `${icon} ${name}` : name;
 }
 
-/** What the queue says about a queued task. */
-export function queueText(task, place) {
-  const prefix = place ? `#${place} · ` : '';
+/**
+ * What the queue says about a queued task: why it waits. The place in the
+ * queue is not shown: the row order, which the server sets, is the queue.
+ */
+export function queueText(task) {
   const reason = task.queue?.reason;
   switch (reason?.reason) {
     case 'waiting_for_capacity':
-      return `#${place ?? reason.position} · czeka na slot (${reason.running}/${reason.limit})`;
+      return `czeka na slot (${reason.running}/${reason.limit})`;
     case 'controller_offline':
       return `kontroler offline ${shortAge(secondsBetween(task.queue.since, task.as_of))}`;
     case 'admitted':
-      return `${prefix}przyjęte, czeka na start`;
+      return 'przyjęte, czeka na start';
     case 'backend_unknown':
       return 'backend nieznany';
     default:
-      return `${prefix}w kolejce`;
+      return 'w kolejce';
   }
 }
 

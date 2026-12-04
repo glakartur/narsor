@@ -29,7 +29,7 @@
 //! ```
 //!
 //! A row has three lines: the state icon and the ticket (or a short `id:`),
-//! the title, then the step (or `#n` in the queue) and the activity age. One
+//! the title, then the step and the activity age. One
 //! icon says the state ([`state_icon`]); `?` and `!` are loud. Activity age
 //! advances on redraw; it is omitted when its start is unknown or the task is
 //! final.
@@ -52,7 +52,6 @@ use crate::cli::task_text::{activity_age, pause_reason_label};
 use crate::controller_protocol::{
     Freshness, InputView, OperatorCommandView, QueueView, TaskSummary,
 };
-use crate::domain::BackendId;
 use narsor_protocol::controller::{
     AttentionItem, AttentionKind, MoveTaskTarget, OperatorCommand, OperatorCommandStatus,
     PauseReason, QueueReason, ResumeExhaustion, RunnerState, TaskEvent, TaskEventKind, TaskState,
@@ -346,13 +345,11 @@ fn controller_offline(task: &TaskSummary) -> bool {
 }
 
 /// The label of a row (its third line, before the time): the step of a
-/// running task, the place of a queued one, when a task the control plane
-/// paused resumes, and nothing else — the icon says the state.
-/// `queue_position` is the 1-based place among the queued tasks of the
-/// backend, in list order.
-pub fn label_of(task: &TaskSummary, queue_position: Option<usize>) -> String {
+/// running task, when a task the control plane paused resumes, and nothing
+/// else — the icon says the state. The place in the queue is not shown: the
+/// row order, which the server sets, is the queue.
+pub fn label_of(task: &TaskSummary) -> String {
     match task.state {
-        TaskState::Queued => queue_position.map_or_else(String::new, |place| format!("#{place}")),
         TaskState::Running => current_step(task).unwrap_or_default(),
         TaskState::Paused => {
             pause_reason_label(task).map_or_else(String::new, |label| one_line(&label))
@@ -380,7 +377,7 @@ pub struct RowText {
     pub title: String,
     /// When the current state began, if known.
     pub since: Option<DateTime<Utc>>,
-    /// The step or the place in the queue, third line.
+    /// The step, third line.
     pub label: String,
     /// The observer queue the task's current wait episode is on, when it
     /// has an entry (R21): the row shows one mark for it.
@@ -718,35 +715,8 @@ impl TaskList {
     /// `n`th queued task of its backend, counted in list order, for each
     /// queued task. Hidden or not: only finished tasks hide, and they are not
     /// queued.
-    fn queue_positions(&self) -> HashMap<usize, usize> {
-        let mut seen: HashMap<&BackendId, usize> = HashMap::new();
-        let mut positions = HashMap::new();
-        for (index, task) in self.tasks.iter().enumerate() {
-            if task.runner_state == RunnerState::Queued {
-                let place = seen.entry(&task.backend_id).or_insert(0);
-                *place += 1;
-                positions.insert(index, *place);
-            }
-        }
-        positions
-    }
-
-    /// The place of `task_id` in the queue of its backend (1-based, in list
-    /// order), when it is queued.
-    pub fn queue_position(&self, task_id: &str) -> Option<usize> {
-        let index = self
-            .tasks
-            .iter()
-            .position(|task| task.task_id.as_str() == task_id)?;
-        self.queue_positions().get(&index).copied()
-    }
-
     /// What the row of `tasks[index]` shows.
     pub fn row_text(&self, index: usize) -> RowText {
-        self.row_text_with(index, &self.queue_positions())
-    }
-
-    fn row_text_with(&self, index: usize, positions: &HashMap<usize, usize>) -> RowText {
         let task = &self.tasks[index];
         RowText {
             ticket: non_blank_line(task.ticket.as_deref()),
@@ -754,7 +724,7 @@ impl TaskList {
             icon: state_icon(task),
             title: title_of(task),
             since: activity_since(task),
-            label: label_of(task, positions.get(&index).copied()),
+            label: label_of(task),
             queue_entry: task
                 .queue_entry
                 .as_ref()
@@ -764,10 +734,9 @@ impl TaskList {
 
     /// The rows shown, as text, top to bottom.
     pub fn rows(&self) -> Vec<RowText> {
-        let positions = self.queue_positions();
         self.visible()
             .into_iter()
-            .map(|index| self.row_text_with(index, &positions))
+            .map(|index| self.row_text(index))
             .chain(
                 self.pending
                     .iter()
@@ -837,17 +806,6 @@ impl TaskList {
             None => self.tasks.push(task),
         }
         self.selected = Some(id);
-    }
-
-    /// The place a task created now would take in the queue: after every task
-    /// that waits and every one being sent.
-    pub fn next_queue_place(&self) -> usize {
-        let queued = self
-            .tasks
-            .iter()
-            .filter(|task| task.runner_state == RunnerState::Queued)
-            .count();
-        queued + self.pending.len() + 1
     }
 
     /// The counters of the header.
@@ -1269,14 +1227,13 @@ impl TaskList {
         let inner = styles.render_panel(frame, area, title, focused);
 
         let shown = self.visible();
-        let positions = self.queue_positions();
         let rows: Vec<(String, RowText)> = shown
             .iter()
             .map(|&index| {
                 let task = &self.tasks[index];
                 (
                     task.task_id.to_string(),
-                    self.row_text_with(index, &positions),
+                    self.row_text(index),
                 )
             })
             .collect();

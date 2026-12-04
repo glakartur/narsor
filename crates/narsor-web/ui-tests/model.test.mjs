@@ -102,23 +102,16 @@ test('the activity of a task starts where its state says', () => {
   assert.equal(since({ state: 'paused', state_since: 'a' }), 'a');
 });
 
-test('queue places are counted per backend among the queued tasks', () => {
-  const queued = (id, backend) => task({ task_id: id, backend_id: backend, runner_state: 'queued', state: 'queued' });
-  const places = model.queuePositions([queued('a', 'x'), task({ task_id: 'r' }), queued('b', 'y'), queued('c', 'x')]);
-
-  assert.deepEqual([...places], [['a', 1], ['b', 1], ['c', 2]]);
-});
-
-test('the queue text names the reason', () => {
+test('the queue text names the reason and no place in the queue', () => {
   const queued = (reason) => task({ state: 'queued', queue: { reason, since: '2026-11-13T11:59:20Z' } });
 
   assert.equal(
-    model.queueText(queued({ reason: 'waiting_for_capacity', position: 4, running: 2, limit: 3 }), 2),
-    '#2 · czeka na slot (2/3)',
+    model.queueText(queued({ reason: 'waiting_for_capacity', position: 4, running: 2, limit: 3 })),
+    'czeka na slot (2/3)',
   );
-  assert.equal(model.queueText(queued({ reason: 'controller_offline' }), 1), 'kontroler offline 40s');
-  assert.equal(model.queueText(queued({ reason: 'admitted' }), 1), '#1 · przyjęte, czeka na start');
-  assert.equal(model.queueText(task({ state: 'queued' }), undefined), 'w kolejce');
+  assert.equal(model.queueText(queued({ reason: 'controller_offline' })), 'kontroler offline 40s');
+  assert.equal(model.queueText(queued({ reason: 'admitted' })), 'przyjęte, czeka na start');
+  assert.equal(model.queueText(task({ state: 'queued' })), 'w kolejce');
 });
 
 test('the slots come from a waiting task, else from the slots held', () => {

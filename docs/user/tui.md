@@ -144,7 +144,7 @@ the icon.
 
 The first line of a row holds the icon and the task's ticket (an `id:` prefix
 when there is none). The second is the title (the task id when there is none).
-The third is the current step of a running task or `#n` in the queue, then the
+The third is the current step of a running task, then the
 time in the current state; `nie wysłano` uses it
 too. On a narrow list the step is cut first and the time stays. The third line
 of a finished, archived, failed or stopped task is empty or only the time. The
