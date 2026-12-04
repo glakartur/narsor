@@ -97,6 +97,18 @@ impl FakeHarness {
             .collect()
     }
 
+    fn mcp_config(&self, nth: usize) -> String {
+        fs::read_to_string(self.dir.join(format!("mcp_config.{nth}")))
+            .expect("the harness recorded its MCP config")
+    }
+
+    fn mcp_config_modes(&self, nth: usize) -> String {
+        fs::read_to_string(self.dir.join(format!("mcp_config_mode.{nth}")))
+            .expect("the harness recorded the modes")
+            .trim()
+            .to_string()
+    }
+
     fn stdin(&self, nth: usize) -> String {
         fs::read_to_string(self.dir.join(format!("stdin.{nth}")))
             .expect("the harness recorded its stdin")
@@ -2516,8 +2528,14 @@ async fn the_first_message_opens_a_session_with_the_opening_prompt_and_chat_perm
     let allowed = values_of(&args, "--allowedTools");
     assert!(allowed.contains(&"mcp__narsor__*") && allowed.contains(&"Bash(git:*)"));
     assert!(args.contains(&"--strict-mcp-config".to_string()));
-    let config: Value =
-        serde_json::from_str(value_of(&args, "--mcp-config")).expect("MCP config is JSON");
+    // The config is a private file that held the token while the harness ran,
+    // is gone now, and never showed in argv.
+    let config_path = PathBuf::from(value_of(&args, "--mcp-config"));
+    assert!(!config_path.exists(), "the config file is removed");
+    assert!(config_path.starts_with(paths.internal_root()));
+    assert!(args.iter().all(|arg| !arg.contains("turn-token-1")));
+    let config: Value = serde_json::from_str(&fixture.claude.mcp_config(1)).expect("MCP config is JSON");
+    assert_eq!(fixture.claude.mcp_config_modes(1), "600\n700");
     let server = &config["mcpServers"]["narsor"];
     assert_eq!(server["command"], "/opt/narsor/narsor-runner");
     assert_eq!(server["args"], json!(["conductor-tools"]));

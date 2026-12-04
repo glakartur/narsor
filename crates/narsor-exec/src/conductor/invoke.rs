@@ -719,6 +719,7 @@ impl HarnessInvoker {
             permission_grants: rules.allow,
             disallowed_tools: rules.deny,
             mcp_servers: Some(servers),
+            mcp_config_dir: Some(paths.internal_root().join("mcp-config")),
             timeout: Some(setup.timeout.unwrap_or(DEFAULT_CHAT_TIMEOUT)),
             extra_args: agent_args_for(&self.extra_args, harness).to_vec(),
             resume_session: resume,

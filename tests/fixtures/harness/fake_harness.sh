@@ -19,6 +19,9 @@
 #   action_id.<n>        the value of ORCHESTRATOR_ACTION_ID
 #   args.<n>             its arguments, each terminated by a --%ARG%-- line
 #   stdin.<n>            what it read on stdin (empty when stdin was closed)
+#   mcp_config.<n>       the content of the file named by --mcp-config, as it
+#                        was while the harness ran
+#   mcp_config_mode.<n>  the permissions of that file and of its directory
 set -u
 
 dir=$(dirname "$0")
@@ -39,6 +42,15 @@ printf '%s\n' "${ORCHESTRATOR_ACTION_ID-}" > "$dir/action_id.$count"
 : > "$dir/args.$count"
 for arg in "$@"; do
     printf '%s\n--%%ARG%%--\n' "$arg" >> "$dir/args.$count"
+done
+
+previous=
+for arg in "$@"; do
+    if [ "$previous" = "--mcp-config" ] && [ -f "$arg" ]; then
+        cp "$arg" "$dir/mcp_config.$count"
+        { stat -c '%a' "$arg"; stat -c '%a' "$(dirname "$arg")"; } > "$dir/mcp_config_mode.$count"
+    fi
+    previous=$arg
 done
 
 # Read in full before answering, as a real harness reading its prompt does.

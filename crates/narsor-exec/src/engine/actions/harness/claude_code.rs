@@ -6,7 +6,7 @@
 //! ```text
 //! claude --print --verbose --permission-prompts none \
 //!        [--add-dir <read_only_paths…>] [--allowedTools <rule>] \
-//!        [--strict-mcp-config --mcp-config <json>] \
+//!        [--strict-mcp-config --mcp-config <file>] \
 //!        --disallowedTools ScheduleWakeup CronCreate Monitor [<rule>…] \
 //!        [--model <model>] [--max-turns <n>] \
 //!        [--append-system-prompt <text>] [--resume <session-id>] \
@@ -72,7 +72,7 @@ mod subagents;
 mod tools;
 mod usage;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use futures::future::BoxFuture;
 use serde_json::{Map, Value};
@@ -142,6 +142,7 @@ impl ClaudeCodeAdapter {
     fn command_line(
         &self,
         request: &AgentRequest,
+        mcp_config_path: Option<&Path>,
     ) -> Result<(CommandLine, RunStarted), ActionError> {
         let mode = permission_mode(request)?;
         let mut started = RunStarted::default();
@@ -188,12 +189,12 @@ impl ClaudeCodeAdapter {
         }
 
         // Only the servers the caller names: the operator's own configured
-        // ones never load. The config is inline JSON; its env reaches the
-        // server's process and nothing else.
-        if let Some(servers) = &request.mcp_servers {
+        // ones never load. The config is a private file, not inline JSON: its
+        // env may hold a token, and argv is readable by other processes.
+        if let Some(path) = mcp_config_path {
             args.push("--strict-mcp-config".to_string());
             args.push("--mcp-config".to_string());
-            args.push(mcp_config(servers));
+            args.push(path.to_string_lossy().into_owned());
         }
 
         args.push("--disallowedTools".to_string());
@@ -290,7 +291,14 @@ impl HarnessAdapter for ClaudeCodeAdapter {
         observers: RunObservers<'a>,
     ) -> BoxFuture<'a, Result<AgentRunEnding, ActionError>> {
         Box::pin(async move {
-            let (command, started) = self.command_line(request)?;
+            // Kept until the run ends: dropping it, on any exit path
+            // (including the drop of this future), deletes the file.
+            let mcp_file = match &request.mcp_servers {
+                Some(servers) => Some(McpConfigFile::create(request, servers)?),
+                None => None,
+            };
+            let (command, started) =
+                self.command_line(request, mcp_file.as_ref().map(|file| file.path.as_path()))?;
             let parser = self.stream_parser(request.answer_shape);
             cli::run(
                 CLAUDE_CODE,
@@ -636,7 +644,74 @@ fn permission_mode(request: &AgentRequest) -> Result<Option<&'static str>, Actio
     }))
 }
 
-/// The `--mcp-config` value for `servers`.
+/// The MCP config file of one run: owner-only, in an owner-only directory,
+/// under a random name, and deleted when dropped.
+struct McpConfigFile {
+    path: PathBuf,
+}
+
+impl McpConfigFile {
+    fn create(
+        request: &AgentRequest,
+        servers: &[super::request::McpServer],
+    ) -> Result<Self, ActionError> {
+        let fail = |what: &str, error: std::io::Error| ActionError {
+            message: format!(
+                "the MCP config of '{CLAUDE_CODE}' could not be written: {what}: {error}"
+            ),
+            error_type: Some("mcp_config".to_string()),
+            details: None,
+        };
+        let dir = request.mcp_config_dir.as_deref().ok_or_else(|| {
+            fail(
+                "no private directory",
+                std::io::Error::other("the request names no mcp_config_dir"),
+            )
+        })?;
+        make_private_dir(dir).map_err(|error| fail("directory", error))?;
+        let path = dir.join(format!("mcp-{}.json", uuid::Uuid::new_v4().simple()));
+        let file = Self { path };
+        write_new_private_file(&file.path, mcp_config(servers).as_bytes())
+            .map_err(|error| fail("file", error))?;
+        Ok(file)
+    }
+}
+
+impl Drop for McpConfigFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Creates `dir` with mode 0700; refuses a symlink in its place and tightens
+/// a directory that exists already.
+fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    if !std::fs::symlink_metadata(dir)?.is_dir() {
+        return Err(std::io::Error::other("not a plain directory"));
+    }
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+/// Writes a new file with mode 0600: fails when the path exists, and never
+/// follows a symlink.
+fn write_new_private_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    file.write_all(content)
+}
+
+/// The content of the `--mcp-config` file for `servers`.
 fn mcp_config(servers: &[super::request::McpServer]) -> String {
     let servers: Map<String, Value> = servers
         .iter()

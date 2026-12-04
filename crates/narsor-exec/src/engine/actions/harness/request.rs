@@ -104,6 +104,11 @@ pub struct AgentRequest {
     /// empty list leaves the run none. `None` leaves the harness its
     /// configured servers.
     pub mcp_servers: Option<Vec<McpServer>>,
+
+    /// Where a harness that takes its MCP config from a file writes it: a
+    /// directory only narsor reads, outside every directory the agent is
+    /// given. Needed whenever `mcp_servers` is `Some` for such a harness.
+    pub mcp_config_dir: Option<PathBuf>,
 }
 
 /// One MCP server a run starts, over stdio.
@@ -158,6 +163,7 @@ impl AgentRequest {
             extra_args: Vec::new(),
             disallowed_tools: Vec::new(),
             mcp_servers: None,
+            mcp_config_dir: None,
         }
     }
 

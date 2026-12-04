@@ -102,6 +102,10 @@ impl CodexAdapter {
             "--config".to_string(),
             format!("approval_policy={APPROVAL_POLICY}"),
         ]);
+        // Residual risk: codex takes MCP servers only through inline `-c`
+        // values, so a token in the server's env stays in argv, where other
+        // processes of the host can read it. It lives for one chat turn and
+        // one task only, and is revoked when the turn ends.
         for server in request.mcp_servers.iter().flatten() {
             common.extend(mcp_server_options(server)?);
         }
