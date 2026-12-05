@@ -58,7 +58,7 @@ impl Chat {
                     .map(|key| format!(" · {key} clear draft"))
                     .unwrap_or_default();
                 Line::styled(
-                    format!("Ctrl+J nowa linia · Enter wysyła{clear}"),
+                    format!("Ctrl+J new line · Enter sends{clear}"),
                     styles.of(Role::Done),
                 )
             }

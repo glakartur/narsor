@@ -103,7 +103,7 @@ impl Model {
             Self::Operator(panel) => panel.context().to_vec(),
             Self::Owner(panel) => panel.context.clone(),
             Self::Missing => vec![ContextLine::dim(
-                "Treść oczekiwania jeszcze nie dotarła; odświeżam dane zadania.",
+                "The text of the wait has not arrived yet; refreshing the task data.",
             )],
         }
     }
@@ -123,10 +123,10 @@ impl Model {
             Self::Operator(panel) => panel.items().to_vec(),
             Self::Owner(panel) => panel.items.clone(),
             Self::Missing => vec![ChooserItem::new(
-                "treść niedostępna",
-                "Runner jeszcze nie przysłał treści tego oczekiwania.",
+                "text unavailable",
+                "The runner has not sent the text of this wait yet.",
             )
-            .unavailable("czekam na dane zadania")],
+            .unavailable("waiting for the task data")],
         }
     }
 
@@ -468,7 +468,7 @@ impl Entry {
         }
         if was_confirming && !self.is_confirming() {
             self.error =
-                Some("Lista opcji się zmieniła — sprawdź i zatwierdź ponownie.".to_string());
+                Some("The list of options changed — check it and confirm again.".to_string());
         }
         self.model = model;
     }
@@ -532,14 +532,14 @@ impl Entry {
 
     fn kind_word(&self) -> &'static str {
         match self.item.kind {
-            AttentionKind::Question => "Pytanie",
+            AttentionKind::Question => "Question",
             AttentionKind::Approval => "Approval",
             AttentionKind::Problem => "Problem",
-            AttentionKind::EntryLimit => "Limit wejść",
-            AttentionKind::FailedStep => "Nieudany krok",
-            AttentionKind::ConductorProposal => "Propozycja dyrygenta",
-            AttentionKind::ProvisioningFailed => "Nieudany provisioning",
-            AttentionKind::Unrecognized => "Nieobsługiwane oczekiwanie",
+            AttentionKind::EntryLimit => "Entry limit",
+            AttentionKind::FailedStep => "Failed step",
+            AttentionKind::ConductorProposal => "Conductor proposal",
+            AttentionKind::ProvisioningFailed => "Failed provisioning",
+            AttentionKind::Unrecognized => "Unsupported wait",
         }
     }
 
@@ -649,7 +649,7 @@ pub struct WaitingPanel {
     details_height: std::cell::Cell<u16>,
     /// The operator asked for the exits of a step whose agent works: the
     /// server offers no form then, so the panel shows its own *Action* form
-    /// built from the offer of *Wybierz wyjście* until the operator leaves.
+    /// built from the offer of *Choose the exit* until the operator leaves.
     exit_request: bool,
 }
 
@@ -846,7 +846,7 @@ impl WaitingPanel {
         self.exit_request
     }
 
-    /// The operator chose *Wybierz wyjście*: a task whose server offers no
+    /// The operator chose *Choose the exit*: a task whose server offers no
     /// form (its agent works) gets the local *Action* form at the next sync.
     pub(super) fn request_exit_choice(&mut self) {
         self.exit_request = true;
@@ -1103,7 +1103,7 @@ impl WaitingPanel {
     }
 
     /// The offer of the one *Action* form the operator asked for while the
-    /// agent works, built from the exits of the *Wybierz wyjście* offer.
+    /// agent works, built from the exits of the *Choose the exit* offer.
     /// `None` when nothing was asked for or the server has forms of its own;
     /// the request then ends. It also ends, with `exit_lost`, when the offer
     /// has no exits any more.
@@ -1476,12 +1476,12 @@ impl WaitingPanel {
         // Only the form shown may send: the entry kept in `current` can be
         // one the owner has stepped away from.
         let Slot::Entry(index) = self.slot() else {
-            return Err("Nie ma czego wysłać.".to_string());
+            return Err("There is nothing to send.".to_string());
         };
         let entry = self
             .entries
             .get_mut(index)
-            .ok_or_else(|| "Nie ma czego wysłać.".to_string())?;
+            .ok_or_else(|| "There is nothing to send.".to_string())?;
         let (submit, summary) = match &entry.model {
             Model::Input(panel) => (
                 Submit::Input {
@@ -1494,7 +1494,7 @@ impl WaitingPanel {
                 Submit::Operator(
                     panel
                         .command(submission)
-                        .ok_or_else(|| "Ta akcja nie istnieje.".to_string())?,
+                        .ok_or_else(|| "This action does not exist.".to_string())?,
                 ),
                 panel.summary(submission),
             ),
@@ -1503,15 +1503,15 @@ impl WaitingPanel {
                     *panel
                         .commands
                         .get(submission.index)
-                        .ok_or_else(|| "Ta akcja nie istnieje.".to_string())?,
+                        .ok_or_else(|| "This action does not exist.".to_string())?,
                 ),
                 panel.summary(submission),
             ),
-            Model::Missing => return Err("Treść oczekiwania jeszcze nie dotarła.".to_string()),
+            Model::Missing => return Err("The text of the wait has not arrived yet.".to_string()),
         };
         let key = entry.key.get_or_insert_with(idempotency_key).clone();
         if entry.sending.as_ref() == Some(&submit) {
-            return Err("Zapis trwa.".to_string());
+            return Err("A save is in progress.".to_string());
         }
         entry.sending = Some(submit.clone());
         Ok(AnswerRequest {
@@ -1532,7 +1532,7 @@ impl WaitingPanel {
         text: String,
     ) -> Result<AnswerRequest, String> {
         if text.is_empty() {
-            return Err("Napisz, co agent ma zobaczyć.".to_string());
+            return Err("Write what the agent should see.".to_string());
         }
         if self.forms.is_some() {
             // The chat form: the message is about the task, not about a wait.
@@ -1543,17 +1543,17 @@ impl WaitingPanel {
                 title: title_of(task),
                 generation: task.generation,
                 key,
-                summary: "wiadomość wysłana do agenta".to_string(),
+                summary: "message sent to the agent".to_string(),
                 submit: Submit::Comment(text),
             });
         }
         let entry = self
             .entries
             .get_mut(self.current)
-            .ok_or_else(|| "Nie ma czego wysłać.".to_string())?;
+            .ok_or_else(|| "There is nothing to send.".to_string())?;
         let submit = Submit::Comment(text);
         if entry.sending.as_ref() == Some(&submit) {
-            return Err("Zapis trwa.".to_string());
+            return Err("A save is in progress.".to_string());
         }
         entry.wrote = true;
         let key = entry.key.get_or_insert_with(idempotency_key).clone();
@@ -1564,7 +1564,7 @@ impl WaitingPanel {
             title: title_of(task),
             generation: task.generation,
             key,
-            summary: "wiadomość wysłana do agenta".to_string(),
+            summary: "message sent to the agent".to_string(),
             submit,
         })
     }
@@ -1757,7 +1757,7 @@ impl WaitingPanel {
             }
             let line = Line::from(vec![
                 Span::styled(format!("  ▸ {heading}"), styles.strong(role)),
-                Span::styled("  Tab rozwiń", styles.of(separator_role)),
+                Span::styled("  Tab expand", styles.of(separator_role)),
             ]);
             frame.render_widget(
                 Paragraph::new(line),
@@ -1883,7 +1883,7 @@ impl WaitingPanel {
         frame.render_widget(
             Paragraph::new(Line::styled(
                 format!(
-                    "Szkic bez oczekiwania — skopiuj; {} go usuwa",
+                    "Draft without a wait — copy it; {} deletes it",
                     keymap::key_of(Context::Panel, Action::ClearDraft).unwrap_or_default()
                 ),
                 styles.strong(Role::Attention),
@@ -1943,7 +1943,7 @@ impl WaitingPanel {
         {
             let chat = self.chat.draft_text();
             if !chat.is_empty() {
-                drafts.push(("Wiadomość do agenta".to_string(), chat));
+                drafts.push(("Message to the agent".to_string(), chat));
             }
         }
         drafts
@@ -1978,9 +1978,9 @@ impl WaitingPanel {
         }
         let role = if stale { Role::Done } else { Role::Attention };
         let title = if slot == Slot::Chat {
-            "› Rozmowa z agentem"
+            "› Chat with the agent"
         } else {
-            "› Akcje zadania"
+            "› Task actions"
         };
         let mut first_line = vec![Span::styled(title, styles.strong(role)), Span::raw("  ")];
         if let Some(forms) = &self.forms {

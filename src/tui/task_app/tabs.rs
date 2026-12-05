@@ -7,13 +7,13 @@
 //! answers over, which is what lets `tests/tui_state.rs` feed a tab a failure
 //! the relay would have produced without starting a server.
 //!
-//! * [`activity`] — the one-row marker under *Rozmowa* and *Dyrygent* that
+//! * [`activity`] — the one-row marker under *Conversation* and *Conductor* that
 //!   says whether the agent works;
 //! * [`progress`] — the step timeline and the selected step;
 //! * [`conversation`] — the conversation of one step, picked on a strip of
 //!   steps, and the per-attempt cache the progress tab shares;
 //! * [`events`] — the raw event log with the detail of one event;
-//! * [`gate`] — the entry and exit scripts of a watched gate on *Przebieg*;
+//! * [`gate`] — the entry and exit scripts of a watched gate on *Progress*;
 //! * [`conductor`] — the chat with the conductor, its decisions and harness;
 //! * [`state`] — every value the workflow sees now, as `path: value` rows;
 //! * [`info`] — what the control plane knows about the task.

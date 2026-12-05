@@ -1,4 +1,4 @@
-//! *Przebieg*: the step timeline (one row per attempt of an action, like
+//! *Progress*: the step timeline (one row per attempt of an action, like
 //! `narsor steps`) and the content of the selected step.
 //!
 //! The selected step follows the one that is running ([`Progress::follows`]):
@@ -53,7 +53,7 @@ const AXIS_GAP: u16 = 3;
 /// Narrowest a step's label is cut to before its times go.
 const MIN_LABEL: usize = 8;
 
-/// One entry into a step as *Przebieg* reads it: the reader (cursor,
+/// One entry into a step as *Progress* reads it: the reader (cursor,
 /// expanded entries, following) and what the reads behind it say. It is the
 /// state of the entry, not of the selection, so it outlives moving the
 /// selection away and back.
@@ -363,7 +363,7 @@ impl Progress {
     }
 
     /// Whether the agent of the selected step works: the step runs. It reads
-    /// the raw status, as *Rozmowa* does, so both rows agree for one step.
+    /// the raw status, as *Conversation* does, so both rows agree for one step.
     pub fn agent_works(&self) -> bool {
         self.selected_position()
             .is_some_and(|position| position.status == PositionStatus::InProgress)
@@ -845,13 +845,13 @@ fn step_lines(
     }
     let mut notes = Vec::new();
     if position.retry_pending {
-        notes.push("ponowienie oczekuje");
+        notes.push("retry pending");
     }
     if position.harness_session_interrupted {
-        notes.push("sesja harnessu przerwana");
+        notes.push("harness session interrupted");
     }
     if position.resumed_harness_session.is_some() {
-        notes.push("wznowiona sesja");
+        notes.push("resumed session");
     }
     if !notes.is_empty() {
         lines.push(Line::styled(notes.join(" · "), styles.of(Role::Done)));
@@ -898,7 +898,7 @@ pub fn render(
     if let Some(failure) = progress.failure() {
         frame.render_widget(
             Paragraph::new(Line::styled(
-                format!("✗ nie udało się wczytać przebiegu: {}", one_line(failure)),
+                format!("✗ could not load the progress: {}", one_line(failure)),
                 styles.of(Role::Problem),
             )),
             first_row(area),
@@ -912,13 +912,13 @@ pub fn render(
         area.height.saturating_sub(top_rows),
     );
     if progress.positions().is_empty() {
-        let loading = format!("{glyph} wczytuję przebieg…");
+        let loading = format!("{glyph} loading the progress…");
         let text = if progress.timeline().is_none() && progress.failure().is_none() {
             loading.as_str()
         } else if progress.timeline().is_none() {
             ""
         } else {
-            "brak kroków — runner jeszcze ich nie zgłosił"
+            "no steps — the runner has not reported them yet"
         };
         frame.render_widget(
             Paragraph::new(Line::styled(text, styles.of(Role::Done))),
@@ -978,19 +978,19 @@ fn activity_row(
     stale: bool,
 ) -> Line<'static> {
     let work = if progress.agent_works() {
-        "agent pracuje"
+        "agent works"
     } else {
-        "agent nie pracuje"
+        "agent does not work"
     };
     let (follow, role) = if progress.follows() {
-        ("śledzi".to_string(), Role::Live)
+        ("tracking".to_string(), Role::Live)
     } else {
         let key = key_of(
             Stack::layered(Context::Axis, Context::Details),
             Action::Follow,
         )
         .unwrap_or_else(|| "f".to_string());
-        (format!("{key} włącz śledzenie"), Role::Attention)
+        (format!("{key} turn tracking on"), Role::Attention)
     };
     activity_line(
         styles,
@@ -1072,13 +1072,16 @@ fn render_step(
                 let window = render_step_view(frame, body, styles, view, stale, focused, glyph);
                 progress.drawn.transcript = window;
             }
-            None => message(frame, format!("{glyph} wczytuję rozmowę kroku…")),
+            None => message(frame, format!("{glyph} loading the step conversation…")),
         },
         (ConversationState::Recorded, None) | (ConversationState::NoRecord, _) => {
-            message(frame, "brak zapisu rozmowy tego kroku".to_string());
+            message(
+                frame,
+                "no record of the conversation of this step".to_string(),
+            );
         }
         (ConversationState::NotCreated { reason }, _) => {
-            message(frame, format!("brak rozmowy: {}", one_line(reason)));
+            message(frame, format!("no conversation: {}", one_line(reason)));
         }
     }
 }
@@ -1100,13 +1103,13 @@ fn render_step_view(
     let body = conversation::render_notes(frame, area, notes);
     if view.transcript.entries().is_empty() {
         let text = if view.loading {
-            format!("{glyph} wczytuję rozmowę kroku…")
+            format!("{glyph} loading the step conversation…")
         } else if view.failure.is_some() {
             return None;
         } else if view.no_record {
-            "brak zapisanej rozmowy tego kroku".to_string()
+            "no recorded conversation of this step".to_string()
         } else if view.record.is_some() {
-            "brak zapisanej rozmowy".to_string()
+            "no recorded conversation".to_string()
         } else {
             return None;
         };
@@ -1456,10 +1459,10 @@ mod tests {
             steps[0].status = status;
             let axis = layout(&steps, 200);
             for row in axis.rows.iter().flatten().map(text) {
-                for word in ["w toku", "ok", "błąd", "przerwany", "czeka na decyzję"] {
+                for word in ["running", "ok", "error", "interrupted", "awaiting decision"] {
                     assert!(
                         !row.split_whitespace().any(|part| part == word)
-                            && !row.contains(" w toku"),
+                            && !row.contains(" running"),
                         "{status:?}: {row:?}"
                     );
                 }
@@ -1568,7 +1571,7 @@ mod tests {
             lines[0].starts_with("● ") && lines[0].contains("work"),
             "{lines:?}"
         );
-        assert!(!lines[0].contains("w toku"), "{lines:?}");
+        assert!(!lines[0].contains("running"), "{lines:?}");
         assert!(lines[0].contains(" · agent · "), "{lines:?}");
 
         let mut decision = step("approval", None);
@@ -1590,6 +1593,6 @@ mod tests {
         let lines = header(&failed);
         assert_eq!(lines[0], "✗ work");
         assert_eq!(lines[1], "✗ boom");
-        assert_eq!(lines[2], "ponowienie oczekuje");
+        assert_eq!(lines[2], "retry pending");
     }
 }

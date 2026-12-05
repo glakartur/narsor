@@ -18,7 +18,7 @@ use super::input::MESSAGE_FIELD;
 use crate::tui::chooser::{Chooser, ChooserField, ChooserItem};
 
 /// The label of the box.
-const LABEL: &str = "Wiadomość do agenta";
+const LABEL: &str = "Message to the agent";
 
 /// The state of the chat form.
 #[derive(Debug, Clone)]

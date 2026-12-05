@@ -627,9 +627,7 @@ mod foundations {
             ));
             let problems = check_consistency(&table).expect_err("a doubled key is refused");
             assert!(
-                problems
-                    .iter()
-                    .any(|problem| problem.contains("(lista, z)")),
+                problems.iter().any(|problem| problem.contains("(list, z)")),
                 "{problems:?}"
             );
         }
@@ -943,19 +941,19 @@ mod foundations {
             assert_eq!(
                 everywhere,
                 [
-                    ("?", "pomoc"),
-                    ("q", "wyjście"),
-                    ("Alt+0", "menu widoków"),
-                    ("Alt+1", "Taski"),
-                    ("Alt+2", "Historia"),
-                    ("Alt+3", "Automatyzacje"),
-                    ("Alt+4", "Repozytoria"),
-                    ("D", "zrzut logów"),
-                    ("F5", "wyłącz mysz"),
+                    ("?", "help"),
+                    ("q", "quit"),
+                    ("Alt+0", "view menu"),
+                    ("Alt+1", "Tasks"),
+                    ("Alt+2", "History"),
+                    ("Alt+3", "Automations"),
+                    ("Alt+4", "Repositories"),
+                    ("D", "dump logs"),
+                    ("F5", "mouse off"),
                 ]
             );
             let off = keymap::help_content(Context::List, None, false, false);
-            assert!(off.everywhere.contains(&("F5".to_string(), "włącz mysz")));
+            assert!(off.everywhere.contains(&("F5".to_string(), "mouse on")));
         }
 
         /// R1, R2, AE1–AE4: help lists only what acts at the focus, on the
@@ -1024,8 +1022,8 @@ mod foundations {
                     assert!(row_of(&content, key).is_none(), "{key} on {tab:?}");
                 }
                 assert!(content.rows().all(|row| {
-                    !row.description.contains("zakładka Dyrygent")
-                        && !row.description.contains("zakładka Stan")
+                    !row.description.contains("Conductor tab")
+                        && !row.description.contains("State tab")
                 }));
             }
 
@@ -1086,7 +1084,7 @@ mod foundations {
                 true,
             );
             let row = row_of(&axis, "↑/↓").expect("one row for both arrows");
-            assert_eq!(row.description, "poprzedni krok / następny krok");
+            assert_eq!(row.description, "previous step / next step");
             assert!(row_of(&axis, "Home/End").is_some());
             assert!(row_of(&axis, "[/]").is_some());
             // A pair is joined only when both of it are listed.
@@ -1130,7 +1128,7 @@ mod foundations {
                 .iter()
                 .find(|entry| entry.keys == "[")
                 .expect("[ is in the help of the details");
-            assert_eq!(tabs.label, "zakładki");
+            assert_eq!(tabs.label, "tabs");
             assert!(entries.iter().any(|entry| entry.keys == "]"));
             for context in [Context::Details, Context::HistoryDetails, Context::History] {
                 assert_eq!(
@@ -1177,13 +1175,13 @@ mod foundations {
         fn the_axis_bar_enters_the_step_and_does_not_expand() {
             let axis = Stack::layered(Context::Axis, Context::Details);
             let bar = hints(axis);
-            assert_eq!(bar[0], ("Esc".to_string(), "lista"), "{bar:?}");
+            assert_eq!(bar[0], ("Esc".to_string(), "list"), "{bar:?}");
             assert!(
                 bar.iter()
-                    .any(|(keys, label)| keys == "Enter" && *label == "rozmowa kroku"),
+                    .any(|(keys, label)| keys == "Enter" && *label == "step conversation"),
                 "{bar:?}"
             );
-            assert!(bar.iter().all(|(_, label)| *label != "rozwiń"), "{bar:?}");
+            assert!(bar.iter().all(|(_, label)| *label != "expand"), "{bar:?}");
             assert_eq!(
                 lookup(axis, &press(KeyCode::Char('f'))),
                 Some(Action::Follow)
@@ -1213,7 +1211,7 @@ mod foundations {
         #[test]
         fn the_step_conversation_reads_and_goes_back_to_the_axis() {
             let bar = hints(step_conversation());
-            assert_eq!(bar[0], ("Esc".to_string(), "oś"), "{bar:?}");
+            assert_eq!(bar[0], ("Esc".to_string(), "timeline"), "{bar:?}");
             let keys = stack_keys(step_conversation());
             for expected in ["PgUp", "PgDn", "v", "r", "Enter", "↓", "Home", "End"] {
                 assert!(
@@ -1267,7 +1265,7 @@ mod foundations {
             assert!(
                 problems
                     .iter()
-                    .any(|problem| problem == "(czytanie, v) shadows (szczegóły, v)"),
+                    .any(|problem| problem == "(reading, v) shadows (details, v)"),
                 "{problems:?}"
             );
         }
@@ -1302,7 +1300,7 @@ mod foundations {
                     context.name()
                 );
             }
-            // The queue order has only `+`/`-`; `m` reads on in the Dyrygent tab.
+            // The queue order has only `+`/`-`; `m` reads on in the Conductor tab.
             assert_eq!(lookup(Context::Menu, &press(KeyCode::Char('m'))), None);
             assert_eq!(
                 lookup(Context::Details, &press(KeyCode::Char('m'))),
@@ -1981,7 +1979,10 @@ mod foundations {
             let start = Instant::now();
             let mut connection = Connection::new("local");
             assert_eq!(connection.state(), LinkState::Connecting);
-            assert!(connection.status(start).text.contains("łączę z local"));
+            assert!(connection
+                .status(start)
+                .text
+                .contains("connecting to local"));
 
             connection.on_data(start);
             let status = connection.status(start);
@@ -1997,21 +1998,21 @@ mod foundations {
             let status = connection.status(dropped);
             assert_eq!(
                 (status.icon, status.text.as_str(), status.role),
-                ("◌", "ponawiam (12s)", Role::Attention)
+                ("◌", "retrying (12s)", Role::Attention)
             );
             assert_eq!(
                 connection
                     .status(dropped + Duration::from_millis(2500))
                     .text,
-                "ponawiam (10s)",
+                "retrying (10s)",
                 "the countdown is real and rounds up"
             );
             let blocked = connection
                 .mutation_gate(dropped + Duration::from_secs(30))
                 .expect_err("not live: mutations are refused");
-            assert!(blocked.reason.contains("ponawiam"), "{}", blocked.reason);
+            assert!(blocked.reason.contains("retrying"), "{}", blocked.reason);
             assert!(
-                blocked.reason.contains("stan sprzed 40s"),
+                blocked.reason.contains("data from 40s ago"),
                 "{}",
                 blocked.reason
             );
@@ -2021,11 +2022,11 @@ mod foundations {
             let status = connection.status(given_up);
             assert_eq!(
                 (status.icon, status.text.as_str(), status.role),
-                ("✖", "brak połączenia", Role::Problem)
+                ("✖", "no connection", Role::Problem)
             );
             assert_eq!(
                 connection.age_label(given_up),
-                Some("stan sprzed 50s".to_string())
+                Some("data from 50s ago".to_string())
             );
             assert!(connection.is_stale());
             assert!(connection.mutation_gate(given_up).is_err());
@@ -2045,9 +2046,9 @@ mod foundations {
             connection.on_data(start);
             connection.on_failure(start, None);
             for (seconds, expected) in [
-                (5, "stan sprzed 5s"),
-                (180, "stan sprzed 3m"),
-                (7300, "stan sprzed 2h"),
+                (5, "data from 5s ago"),
+                (180, "data from 3m ago"),
+                (7300, "data from 2h ago"),
             ] {
                 assert_eq!(
                     connection.age_label(start + Duration::from_secs(seconds)),
@@ -2813,7 +2814,7 @@ mod task_app_list {
             app.load(listing(vec![controlled("a", "local", "running", 1)], "c"));
             ch(&mut app, ' ');
             assert_eq!(app.list().selected_id(), Some("a"));
-            assert!(note(&app).contains("nie czeka"));
+            assert!(note(&app).contains("waits for"));
         }
 
         #[test]
@@ -3049,7 +3050,7 @@ mod task_app_list {
             assert_eq!(app.list().selected_id(), Some("c"));
             let text = note(&app);
             assert!(
-                text.contains("b") && text.contains("zarchiwizowane") && text.contains("c"),
+                text.contains("b") && text.contains("archived") && text.contains("c"),
                 "{text}"
             );
         }
@@ -3097,7 +3098,7 @@ mod task_app_list {
             press(&mut app, KeyCode::End);
             app.load(listing(vec![queued("a", 1)], "c1"));
             assert_eq!(app.list().selected_id(), Some("a"));
-            assert!(note(&app).contains("zaznaczono a"), "{}", note(&app));
+            assert!(note(&app).contains("selected a"), "{}", note(&app));
         }
     }
 
@@ -3298,8 +3299,8 @@ mod task_app_list {
             assert!(follows(&app, "b"));
         }
 
-        /// AE5, F2: `q` opens the menu on Wyjście and a second `q` quits;
-        /// `Esc` stays; `q` on another item only goes back to Wyjście.
+        /// AE5, F2: `q` opens the menu on Quit and a second `q` quits;
+        /// `Esc` stays; `q` on another item only goes back to Quit.
         #[test]
         fn q_opens_the_menu_on_wyjscie_and_a_second_q_quits() {
             let loaded = || {
@@ -3324,7 +3325,7 @@ mod task_app_list {
             press(&mut app, KeyCode::Up);
             assert_eq!(app.view_menu().selected(), Some(MenuItem::Help));
             ch(&mut app, 'q');
-            assert!(!app.should_quit(), "q elsewhere only goes to Wyjście");
+            assert!(!app.should_quit(), "q elsewhere only goes to Quit");
             assert_eq!(app.view_menu().selected(), Some(MenuItem::Quit));
             press(&mut app, KeyCode::Down);
             assert_eq!(
@@ -3364,7 +3365,7 @@ mod task_app_list {
                 app.on_key(alt('4')),
                 Request::SwitchView(MainView::Repositories)
             );
-            assert_eq!(app.on_key(alt('1')), Request::None, "Taski is shown");
+            assert_eq!(app.on_key(alt('1')), Request::None, "Tasks is shown");
             press(&mut app, KeyCode::Esc);
             assert_eq!(app.on_key(alt('3')), Request::SwitchView(MainView::Queues));
             assert!(!app.view_menu().is_open());
@@ -3464,7 +3465,7 @@ mod task_app_list {
             app.on_stream(Some(Err(ClientError::Unavailable("refused".into()))));
             assert_eq!(app.connection().state(), LinkState::Connecting);
             assert!(!app.mutation_allowed());
-            assert!(note(&app).contains("łączę"), "{}", note(&app));
+            assert!(note(&app).contains("connecting"), "{}", note(&app));
         }
     }
 
@@ -3483,11 +3484,11 @@ mod task_app_list {
             assert_eq!(status(&app), "● live");
 
             app.on_stream(Some(Err(ClientError::Unavailable("reset".into()))));
-            assert!(status(&app).starts_with("◌ ponawiam ("), "{}", status(&app));
+            assert!(status(&app).starts_with("◌ retrying ("), "{}", status(&app));
             assert!(app.connection().is_stale());
             assert_eq!(titles(&app), ["a", "b"], "the data stays, grey");
             assert!(!app.mutation_allowed());
-            assert!(note(&app).contains("ponawiam"), "{}", note(&app));
+            assert!(note(&app).contains("retrying"), "{}", note(&app));
 
             app.on_stream(event(
                 "e",
@@ -3505,7 +3506,7 @@ mod task_app_list {
             let mut app = app();
             app.load(listing(vec![queued("a", 1)], "c"));
             app.on_stream(Some(Err(ClientError::Unauthorized)));
-            assert_eq!(status(&app), "✖ brak połączenia");
+            assert_eq!(status(&app), "✖ no connection");
             assert!(app.stream_ended());
             let mut feed = EventFeed::new(offline_client());
             feed.ensure_open(&app);
@@ -3588,7 +3589,7 @@ mod task_app_detail {
     }
 
     /// An app over running `a` and `b`, with the details of `a` open on the
-    /// tab they open on: *Rozmowa*.
+    /// tab they open on: *Conversation*.
     fn details_app() -> TaskApp {
         let mut app = app();
         app.load(listing(
@@ -3604,7 +3605,7 @@ mod task_app_detail {
         app
     }
 
-    /// [`details_app`] on *Przebieg*, the timeline.
+    /// [`details_app`] on *Progress*, the timeline.
     fn progress_app() -> TaskApp {
         let mut app = details_app();
         press(&mut app, KeyCode::Char(']'));
@@ -3816,7 +3817,7 @@ mod task_app_detail {
         }
     }
 
-    /// *Przebieg* has two levels of focus: the timeline and the selected
+    /// *Progress* has two levels of focus: the timeline and the selected
     /// step's conversation (R1–R5).
     mod step_conversation {
         use super::*;
@@ -3894,7 +3895,7 @@ mod task_app_detail {
             );
         }
 
-        /// The details of `a` on *Przebieg*: `plan` done, `implement` running,
+        /// The details of `a` on *Progress*: `plan` done, `implement` running,
         /// both with three entries read.
         fn on_the_axis() -> TaskApp {
             let mut app = progress_app();
@@ -3948,7 +3949,7 @@ mod task_app_detail {
         }
 
         /// AE3: `Esc` goes back one level at a time; only on the list does
-        /// it open the view menu, on Taski.
+        /// it open the view menu, on Tasks.
         #[test]
         fn esc_leaves_the_step_then_the_details_and_on_the_list_opens_the_view_menu() {
             use narsor::tui::task_app::view_menu::MenuItem;
@@ -4268,7 +4269,7 @@ mod task_app_detail {
                 .unwrap_or_default()
         }
 
-        /// R1, R13: *Przebieg* shows the choice made in the step, and the
+        /// R1, R13: *Progress* shows the choice made in the step, and the
         /// step still running has none until an event tells it.
         #[test]
         fn the_step_shows_its_choice_and_a_running_step_has_none() {
@@ -4354,14 +4355,14 @@ mod task_app_detail {
             let row = |task: &_| {
                 flatten(&info::lines(task, None, &Styles::new(false), false))
                     .lines()
-                    .find(|line| line.contains("ostatni kontakt"))
+                    .find(|line| line.contains("last contact"))
                     .map(str::to_owned)
                     .expect("a last-contact row")
             };
-            assert!(row(&idle).contains("5s temu"), "{}", row(&idle));
+            assert!(row(&idle).contains("5s ago"), "{}", row(&idle));
 
             idle.runner.as_mut().unwrap().last_contact_at = None;
-            assert!(row(&idle).contains("10m temu"), "{}", row(&idle));
+            assert!(row(&idle).contains("10m ago"), "{}", row(&idle));
         }
 
         #[test]
@@ -4373,15 +4374,15 @@ mod task_app_detail {
             assert_eq!(readiness(&task), Readiness::NotStarted);
             assert_eq!(
                 unstarted_message(&task).as_deref(),
-                Some("jeszcze nie wystartowało, w kolejce")
+                Some("not started yet, queued")
             );
 
             let text = flatten(&info::lines(&task, None, &Styles::new(false), false));
             for expected in [
-                "Zapieczętowane wejścia",
+                "Sealed inputs",
                 "launch digest",
                 "digest",
-                "środowisko",
+                "environment",
                 "implement-feature v3",
             ] {
                 assert!(text.contains(expected), "{expected:?} in\n{text}");
@@ -4409,20 +4410,20 @@ mod task_app_detail {
             assert_eq!(readiness(&archived), Readiness::Archived);
             assert_eq!(
                 unstarted_message(&archived).as_deref(),
-                Some("storage usunięty przy archiwizacji")
+                Some("storage deleted at archive")
             );
-            // *Przebieg* of a history entry says so only when no run was kept:
+            // *Progress* of a history entry says so only when no run was kept:
             // not while it reads, not when the read failed.
             let mut progress = Progress::default();
             assert_eq!(closed_run_message(&progress), None);
-            progress.apply(1, Err("serwer zajęty".to_string()));
+            progress.apply(1, Err("server busy".to_string()));
             assert_eq!(closed_run_message(&progress), None);
             let mut nothing_kept = timeline("a", Vec::new(), None);
             nothing_kept.timeline = None;
             progress.apply(2, Ok(nothing_kept));
             assert_eq!(
                 closed_run_message(&progress).as_deref(),
-                Some("storage usunięty przy archiwizacji")
+                Some("storage deleted at archive")
             );
             let kept = timeline("a", vec![position("plan", PositionStatus::Succeeded)], None);
             progress.apply(3, Ok(kept));
@@ -4430,7 +4431,7 @@ mod task_app_detail {
             let provisioning = task("b", "local", "provisioning", 2);
             assert_eq!(
                 unstarted_message(&provisioning).as_deref(),
-                Some("jeszcze nie wystartowało, w kolejce")
+                Some("not started yet, queued")
             );
             assert_eq!(unstarted_message(&running("c", 3)), None);
         }
@@ -4439,15 +4440,15 @@ mod task_app_detail {
         fn the_queue_line_says_why_a_task_waits() {
             let waiting =
                 super::super::task_app_support::waiting_for_capacity(queued("a", 1), 2, 2, 3);
-            assert_eq!(queue_text(&waiting), "czeka na slot (2/3)");
+            assert_eq!(queue_text(&waiting), "waits for a slot (2/3)");
             let mut offline = queued("b", 2);
             offline.queue = Some(narsor_engine::controller_protocol::QueueView {
                 reason: QueueReason::ControllerOffline,
                 message: String::new(),
                 since: offline.as_of - chrono::Duration::minutes(4),
             });
-            assert_eq!(queue_text(&offline), "kontroler offline 4m");
-            assert_eq!(queue_text(&queued("c", 3)), "w kolejce");
+            assert_eq!(queue_text(&offline), "controller offline 4m");
+            assert_eq!(queue_text(&queued("c", 3)), "queued");
         }
 
         /// *Info* compares the environment with the catalogue when it opens
@@ -4476,7 +4477,7 @@ mod task_app_detail {
             app.sync_detail().await;
             assert_eq!(
                 row(&app).as_deref(),
-                Some("nie udało się sprawdzić zgodności z katalogiem"),
+                Some("could not check the match with the catalogue"),
                 "the server cannot be reached"
             );
 
@@ -4487,7 +4488,7 @@ mod task_app_detail {
             app.on_drift_read("a", 1, Ok(differs));
             assert_eq!(
                 row(&app).as_deref(),
-                Some("różni się od katalogu — użyj akcji „Odśwież środowisko”")
+                Some("differs from the catalogue — use the action \"Refresh the environment\"")
             );
 
             let mut refreshed = task("a", "local", "stopped", 1);
@@ -4503,7 +4504,7 @@ mod task_app_detail {
         }
     }
 
-    /// *Rozmowa* puts a workflow choice after the conversation of the step
+    /// *Conversation* puts a workflow choice after the conversation of the step
     /// entry it followed, before the heading of the next step.
     mod choice_order {
         use super::*;
@@ -4791,7 +4792,7 @@ mod task_app_detail {
             ];
             assert_eq!(
                 choice_lines(&events),
-                ["użytkownik wybrał opcję: check_feedback"]
+                ["user chose the option: check_feedback"]
             );
         }
 
@@ -4803,10 +4804,7 @@ mod task_app_detail {
                     decided(2, provider, "implement"),
                     human_chose(3, "gate", "implement"),
                 ];
-                assert_eq!(
-                    choice_lines(&events),
-                    ["użytkownik wybrał opcję: implement"]
-                );
+                assert_eq!(choice_lines(&events), ["user chose the option: implement"]);
             }
         }
 
@@ -4815,7 +4813,7 @@ mod task_app_detail {
             let events = vec![entered(1, "gate"), decided(2, "rules", "published")];
             assert_eq!(
                 choice_lines(&events),
-                ["agent · rules wybrał opcję: published"]
+                ["agent · rules chose the option: published"]
             );
         }
 
@@ -4832,8 +4830,8 @@ mod task_app_detail {
             assert_eq!(
                 choice_lines(&events),
                 [
-                    "użytkownik wybrał opcję: again",
-                    "użytkownik wybrał opcję: again"
+                    "user chose the option: again",
+                    "user chose the option: again"
                 ]
             );
         }
@@ -4847,7 +4845,7 @@ mod task_app_detail {
                 operator_answered(2, None),
                 decided(3, "human", "approved"),
             ];
-            assert_eq!(choice_lines(&events), ["użytkownik wybrał opcję: approved"]);
+            assert_eq!(choice_lines(&events), ["user chose the option: approved"]);
         }
 
         #[test]
@@ -4860,8 +4858,8 @@ mod task_app_detail {
             assert_eq!(
                 choice_lines(&events),
                 [
-                    "użytkownik wybrał opcję: a",
-                    "agent · rules wybrał opcję: b"
+                    "user chose the option: a",
+                    "agent · rules chose the option: b"
                 ]
             );
         }
@@ -4877,8 +4875,8 @@ mod task_app_detail {
             assert_eq!(
                 choice_lines(&events),
                 [
-                    "użytkownik wybrał opcję: a",
-                    "agent · rules wybrał opcję: a"
+                    "user chose the option: a",
+                    "agent · rules chose the option: a"
                 ]
             );
         }
@@ -5145,10 +5143,13 @@ mod task_app_detail {
             conversation.rebuild_with_events(&positions, &attempts(&["p"]), &events);
             let choice = conversation.transcript().entries().last().unwrap();
             assert_eq!(choice.id.as_str(), "workflow-choice/2");
-            assert!(choice.header.starts_with("WYBÓR WORKFLOW · "), "{choice:?}");
+            assert!(
+                choice.header.starts_with("WORKFLOW CHOICE · "),
+                "{choice:?}"
+            );
             assert_eq!(
                 choice.rendered_lines,
-                ["agent · claude wybrał opcję: done".to_string()]
+                ["agent · claude chose the option: done".to_string()]
             );
         }
 
@@ -5201,8 +5202,8 @@ mod task_app_detail {
             assert_eq!(
                 choice.rendered_lines,
                 [
-                    "agent · claude wybrał opcję: plan_ready".to_string(),
-                    "uzasadnienie: Plan gotowy[31m, testy opisane.".to_string()
+                    "agent · claude chose the option: plan_ready".to_string(),
+                    "rationale: Plan gotowy[31m, testy opisane.".to_string()
                 ]
             );
         }
@@ -5889,7 +5890,7 @@ mod task_app_detail {
         }
 
         #[test]
-        fn przebieg_has_the_axis_layer_and_every_other_tab_the_reading_one() {
+        fn progress_has_the_axis_layer_and_every_other_tab_the_reading_one() {
             let mut app = progress_app();
             assert_eq!(
                 app.key_context(),
@@ -5947,7 +5948,7 @@ mod task_app_detail {
             let mut app = progress_app();
             let screen = screen(&mut app, 120, 30);
             assert_eq!(screen.lines().last().unwrap().trim(), "? help", "{screen}");
-            assert!(!screen.contains("rozwiń"), "{screen}");
+            assert!(!screen.contains("expand"), "{screen}");
         }
 
         #[test]
@@ -5962,7 +5963,7 @@ mod task_app_detail {
     }
 }
 
-/// U10: the panel "Czeka na Ciebie". The first group characterises the form
+/// U10: the panel "Waiting for you". The first group characterises the form
 /// semantics of the old `InputForm`, `ProblemForm` and `FailureForm`
 /// (`3f3dab2`, `4ca1e73`, `2a9c6f2`, `9c6af7f`, `c7f3f0d`) on the new panel;
 /// the rest is what the panel adds. Nothing here starts a daemon.
@@ -6330,7 +6331,7 @@ mod task_app_waiting {
         assert_eq!(
             items[1].resumes_agent.as_deref(),
             Some("plan"),
-            "↩ wraca do agenta: plan"
+            "↩ returns to the agent: plan"
         );
         assert!(items[0].resumes_agent.is_none());
 
@@ -6412,7 +6413,7 @@ mod task_app_waiting {
         assert_eq!(selected_label(&app), "approved");
         assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
         let request = sent(press(&mut app, KeyCode::Enter));
-        assert_eq!(request.summary, "odpowiedziano approved");
+        assert_eq!(request.summary, "answered approved");
         let Submit::Input {
             pending_input_id,
             delivery,
@@ -6525,7 +6526,7 @@ mod task_app_waiting {
         );
         let mut app = opened(failed);
         let first = chooser_of(&app).items()[0].clone();
-        assert_eq!(first.label, "Napisz do agenta");
+        assert_eq!(first.label, "Write to the agent");
         let reason = first.unavailable.expect("a reason");
         assert!(!reason.is_empty());
         ch(&mut app, '1');
@@ -6560,11 +6561,11 @@ mod task_app_waiting {
             .expect("the server offers the comment");
         let app = opened(failed);
         let first = chooser_of(&app).items()[0].clone();
-        assert_eq!(first.label, "Napisz do agenta");
+        assert_eq!(first.label, "Write to the agent");
         assert_eq!(first.unavailable, None);
         assert_eq!(Some(first.description.clone()), offer.description);
         assert!(
-            first.description.contains("nowej sesji"),
+            first.description.contains("new session"),
             "{}",
             first.description
         );
@@ -6781,14 +6782,14 @@ mod task_app_waiting {
             .iter()
             .map(|item| item.label.clone())
             .collect();
-        assert_eq!(labels, ["Akceptuj", "Zwróć agentowi"]);
+        assert_eq!(labels, ["Accept", "Return to the agent"]);
         assert_eq!(
             selected_label(&app),
-            "Akceptuj",
+            "Accept",
             "the first entry is selected"
         );
         ch(&mut app, '2');
-        assert_eq!(selected_label(&app), "Zwróć agentowi");
+        assert_eq!(selected_label(&app), "Return to the agent");
 
         assert_eq!(
             press(&mut app, KeyCode::Enter),
@@ -6808,7 +6809,7 @@ mod task_app_waiting {
         let mut app = opened(with_pending(running("a", 1), approval(true)));
         ch(&mut app, '1');
         let request = sent(press(&mut app, KeyCode::Enter));
-        assert_eq!(request.summary, "zaakceptowano reviewed");
+        assert_eq!(request.summary, "accepted reviewed");
         let Submit::Input { delivery, .. } = request.submit else {
             panic!("an input")
         };
@@ -6820,8 +6821,8 @@ mod task_app_waiting {
     fn an_approval_whose_session_cannot_be_resumed_offers_a_new_one() {
         let app = opened(with_pending(running("a", 1), approval(false)));
         let item = &chooser_of(&app).items()[1];
-        assert_eq!(item.label, "Nowa sesja");
-        assert!(item.description.contains("nie da się wznowić"));
+        assert_eq!(item.label, "New session");
+        assert!(item.description.contains("cannot be resumed"));
     }
 
     #[test]
@@ -6835,7 +6836,7 @@ mod task_app_waiting {
             .map(|item| item.label.clone())
             .collect();
         assert!(
-            !labels.iter().any(|label| label == "Napisz do agenta"),
+            !labels.iter().any(|label| label == "Write to the agent"),
             "{labels:?}"
         );
         press(&mut app, KeyCode::Down);
@@ -6876,14 +6877,11 @@ mod task_app_waiting {
             .iter()
             .map(|item| item.label.as_str())
             .collect();
-        assert_eq!(
-            labels,
-            ["clean", "findings", "Kontynuuj", "Wyzeruj licznik"]
-        );
+        assert_eq!(labels, ["clean", "findings", "Continue", "Reset counter"]);
         assert!(
-            panel.items()[3]
-                .description
-                .contains("Limit przestaje chronić przed pętlą, aż licznik znów dojdzie do 5."),
+            panel.items()[3].description.contains(
+                "The limit stops guarding against a loop until the counter reaches 5 again."
+            ),
             "{}",
             panel.items()[3].description
         );
@@ -7034,7 +7032,7 @@ mod task_app_waiting {
         assert!(panel
             .context()
             .iter()
-            .any(|line| line.text.contains("◆ dyrygent: brak planu migracji")));
+            .any(|line| line.text.contains("◆ conductor: brak planu migracji")));
 
         // A summary of another request changes nothing.
         let mut other = narsor::tui::input_form::InputPanel::from_definition(
@@ -7108,10 +7106,10 @@ mod task_app_waiting {
         assert_eq!(
             labels(&panel),
             [
-                "Odmów wszystkim",
-                "Zezwól dokładnie na te polecenia",
-                "Zezwól na grupę: Bash(cargo build *), Bash(echo OK *), Bash(cargo test *), Bash(sort)",
-                "Zezwól według wzorca…",
+                "Deny all",
+                "Allow exactly these commands",
+                "Allow the group: Bash(cargo build *), Bash(echo OK *), Bash(cargo test *), Bash(sort)",
+                "Allow by pattern…",
             ]
         );
         assert!(panel.items()[1]
@@ -7141,10 +7139,7 @@ mod task_app_waiting {
             &narsor_protocol::panel::define(&mixed, &|_| None),
             &|_| None,
         );
-        assert_eq!(
-            labels(&panel),
-            ["Odmów wszystkim", "Zezwól dokładnie: cargo test"]
-        );
+        assert_eq!(labels(&panel), ["Deny all", "Allow exactly: cargo test"]);
         assert_eq!(
             decision(&panel, 1)
                 .permission_decision
@@ -7152,10 +7147,9 @@ mod task_app_waiting {
                 .denial_index,
             Some(0)
         );
-        assert!(panel
-            .context()
-            .iter()
-            .any(|line| line.text.contains("zgoda niedostępna: blokada polityki")));
+        assert!(panel.context().iter().any(|line| line
+            .text
+            .contains("permission not available: Claude Code policy block")));
 
         // Without a session to resume, a grant could not reach the agent.
         let unresumable = pending(json!([denial("t1", "cargo test", "asyncAgent")]), None);
@@ -7163,7 +7157,7 @@ mod task_app_waiting {
             &narsor_protocol::panel::define(&unresumable, &|_| None),
             &|_| None,
         );
-        assert_eq!(labels(&panel), ["Odmów"]);
+        assert_eq!(labels(&panel), ["Deny"]);
 
         // A shell script no rule can pin down leaves only a refusal: it says
         // the agent will be asked for simple commands, and carries the
@@ -7180,12 +7174,12 @@ mod task_app_waiting {
             &narsor_protocol::panel::define(&script, &|_| None),
             &|_| None,
         );
-        assert_eq!(labels(&panel), ["Odmów", "Zezwól według wzorca…"]);
-        assert!(panel.items()[0].description.contains("proste polecenia"));
+        assert_eq!(labels(&panel), ["Deny", "Allow by pattern…"]);
+        assert!(panel.items()[0].description.contains("simple commands"));
         let delivery = panel
             .delivery(&narsor::tui::chooser::Submission {
                 index: 0,
-                label: "Odmów".to_string(),
+                label: "Deny".to_string(),
                 values: vec![(
                     narsor::tui::input_form::MESSAGE_FIELD.to_string(),
                     "  Uruchom cargo build --workspace --bins.  ".to_string(),
@@ -7216,7 +7210,7 @@ mod task_app_waiting {
             .description
             .as_deref()
             .unwrap()
-            .contains("KAŻDE"));
+            .contains("EVERY"));
         let with_pattern = |pattern: &str| {
             panel.delivery(&narsor::tui::chooser::Submission {
                 index: 1,
@@ -7242,7 +7236,7 @@ mod task_app_waiting {
             &narsor_protocol::panel::define(&blocked, &|_| None),
             &|_| None,
         );
-        assert_eq!(labels(&panel), ["Odmów"]);
+        assert_eq!(labels(&panel), ["Deny"]);
     }
 
     // -- the panel ------------------------------------------------------------
@@ -7262,12 +7256,9 @@ mod task_app_waiting {
             .iter()
             .map(|item| item.label.clone())
             .collect();
-        assert!(
-            labels[1].starts_with("Potwierdź: Uruchom krok"),
-            "{labels:?}"
-        );
-        assert!(labels[2].starts_with("Odrzuć: Uruchom krok"));
-        assert_eq!(labels[3], "Restart kroku z notatką");
+        assert!(labels[1].starts_with("Confirm: Uruchom krok"), "{labels:?}");
+        assert!(labels[2].starts_with("Reject: Uruchom krok"));
+        assert_eq!(labels[3], "Restart the step with a note");
         assert!(chooser_of(&app).items()[1].recommended, "◆ the conductor's");
         assert_eq!(
             chooser_of(&app).selected(),
@@ -7368,7 +7359,7 @@ mod task_app_waiting {
         );
         let text = screen(&mut app, 120, 40);
         assert!(
-            text.contains("dyrygent niedostępny: brak harnessu"),
+            text.contains("conductor unavailable: brak harnessu"),
             "{text}"
         );
         // The raw error comes from the timeline once the entry is built again.
@@ -7399,7 +7390,7 @@ mod task_app_waiting {
         read_conductor(&mut app, conductor(false));
         let text = screen(&mut app, 120, 40);
         assert!(
-            text.contains("dyrygent proponuje: Uruchom krok od nowa"),
+            text.contains("conductor proposes: Uruchom krok od nowa"),
             "{text}"
         );
         assert_eq!(
@@ -7426,7 +7417,7 @@ mod task_app_waiting {
             None,
         );
         let mut app = opened(failed);
-        assert_eq!(selected_label(&app), "Uruchom od nowa");
+        assert_eq!(selected_label(&app), "Start again");
         assert_eq!(
             sent(press(&mut app, KeyCode::Enter)).submit,
             Submit::Owner(OwnerCommand::Start)
@@ -7443,10 +7434,11 @@ mod task_app_waiting {
             .overlay()
             .and_then(|overlay| overlay.confirmation())
             .expect("the confirmation window");
-        assert!(confirmation.heading().contains("Archiwizuj"));
+        assert!(confirmation.heading().contains("Archive"));
         let text = screen(&mut app, 120, 40);
         assert!(
-            text.contains("Usuwa workload i storage") && text.contains("Tego nie da się cofnąć"),
+            text.contains("Deletes the workload and the storage")
+                && text.contains("This cannot be undone"),
             "{text}"
         );
         assert_eq!(
@@ -7547,7 +7539,7 @@ mod task_app_waiting {
         assert!(app.detail().has_drafts());
         let text = screen(&mut app, 120, 40);
         assert!(
-            text.contains("moja odpowiedź") && text.contains("skopiuj"),
+            text.contains("moja odpowiedź") && text.contains("copy"),
             "{text}"
         );
         assert!(app
@@ -7555,12 +7547,12 @@ mod task_app_waiting {
             .latest()
             .unwrap()
             .text
-            .contains("oczekiwanie zniknęło"));
+            .contains("the wait is gone"));
 
         // `Esc` only folds; the draft stays.
         press(&mut app, KeyCode::Tab);
         assert!(app.panel_focused());
-        assert!(screen(&mut app, 120, 40).contains("Shift+Delete go usuwa"));
+        assert!(screen(&mut app, 120, 40).contains("Shift+Delete deletes it"));
         press(&mut app, KeyCode::Esc);
         assert!(!app.panel_focused());
         assert!(app.detail().has_drafts());
@@ -7675,7 +7667,7 @@ mod task_app_waiting {
         app.on_stream(Some(Err(ClientError::Unavailable("down".to_string()))));
         assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
         let note = app.notifier().latest().expect("a reason").clone();
-        assert!(note.text.contains("zablokowana"), "{}", note.text);
+        assert!(note.text.contains("blocked"), "{}", note.text);
         assert_eq!(note.severity, Severity::Warning);
         assert_eq!(chooser_of(&app).fields_of(1)[0].value(), "tekst");
     }
@@ -7745,7 +7737,7 @@ mod task_app_waiting {
             .latest()
             .unwrap()
             .text
-            .contains("na nic nie czeka"));
+            .contains("waits for nothing"));
 
         let mut app = gate_app();
         press(&mut app, KeyCode::Tab);
@@ -8156,11 +8148,11 @@ mod task_app_actions {
             assert!(
                 labels
                     .iter()
-                    .all(|label| !label.contains("Napisz")
-                        && !label.to_lowercase().contains("wznów")),
+                    .all(|label| !label.contains("Write")
+                        && !label.to_lowercase().contains("resume")),
                 "{labels:?}"
             );
-            assert_eq!(verb(TaskAction::Comment), "komentarz");
+            assert_eq!(verb(TaskAction::Comment), "comment");
         }
 
         #[test]
@@ -8173,8 +8165,8 @@ mod task_app_actions {
 
         #[test]
         fn the_words_of_a_comment_are_the_servers_for_each_stop() {
-            assert!(effect_at("resume_agent").contains("w tej samej sesji"));
-            assert!(effect_at("approve_output").contains("Nie zatwierdza"));
+            assert!(effect_at("resume_agent").contains("in the same session"));
+            assert!(effect_at("approve_output").contains("Does not approve"));
         }
 
         #[test]
@@ -8186,7 +8178,7 @@ mod task_app_actions {
                 chooser
                     .items()
                     .iter()
-                    .all(|item| !item.label.contains("napisz do agenta")),
+                    .all(|item| !item.label.contains("write to the agent")),
                 "the conversation writes, not the panel"
             );
         }
@@ -8213,7 +8205,7 @@ mod task_app_actions {
 
         #[test]
         fn pause_for_a_running_task_and_nothing_else() {
-            assert!(offers(running("a", 1), "Pauza"));
+            assert!(offers(running("a", 1), "Pause"));
             // A stopped task is not paused again; it goes on by a comment,
             // a step chosen or a restart, never by a resume of the panel.
             for task in [
@@ -8225,7 +8217,7 @@ mod task_app_actions {
                 runner_state("pause_requested"),
             ] {
                 let state = task.runner_state;
-                assert!(!offers(task, "Pauza"), "{state:?}");
+                assert!(!offers(task, "Pause"), "{state:?}");
             }
         }
 
@@ -8251,7 +8243,7 @@ mod task_app_actions {
         #[test]
         fn a_transition_needs_declared_exits() {
             let exits = [("approved", "ship", Some("Wypuszczamy."))];
-            let transition = "Wybierz wyjście";
+            let transition = "Choose exit";
             assert!(offers(
                 with_transitions(running("a", 1), "review", &exits, None),
                 transition
@@ -8273,7 +8265,7 @@ mod task_app_actions {
 
         #[test]
         fn start_again_is_for_interrupted_tasks_and_a_failed_provisioning() {
-            let restart = "Uruchom od nowa";
+            let restart = "Start again";
             assert!(offers(runner_state("interrupted"), restart));
             assert!(offers(runner_state("unknown"), restart));
             let failed = waiting_on(
@@ -8298,7 +8290,7 @@ mod task_app_actions {
             );
             // D80: the server offers archive only once the run reached a
             // terminal state; the panel shows what it is given.
-            assert!(offers(finished("a", 1), "Archiwizuj"));
+            assert!(offers(finished("a", 1), "Archive"));
             for task in [
                 runner_state("interrupted"),
                 failed,
@@ -8307,7 +8299,7 @@ mod task_app_actions {
                 runner_state("paused"),
             ] {
                 let state = task.runner_state;
-                assert!(!offers(task, "Archiwizuj"), "{state:?}");
+                assert!(!offers(task, "Archive"), "{state:?}");
             }
         }
 
@@ -8321,7 +8313,7 @@ mod task_app_actions {
             let mut app = app();
             app.load(listing(vec![titled_as_served(task)], "c"));
             ch(&mut app, '.');
-            assert_eq!(panel_labels(&app), ["Pauza", "Stop"]);
+            assert_eq!(panel_labels(&app), ["Pause", "Stop"]);
         }
 
         #[test]
@@ -8337,7 +8329,7 @@ mod task_app_actions {
             ch(&mut app, '.');
             assert_eq!(
                 panel_labels(&app),
-                ["Otwórz link"],
+                ["Open the link"],
                 "only the client's own link"
             );
             let mut task = running("a", 1);
@@ -8376,12 +8368,12 @@ mod task_app_actions {
             assert!(text.contains(NOTHING_TEXT), "{text}");
             assert_eq!(unavailable(&task, TaskAction::Comment), NOT_OFFERED);
             // No form, so the frame title has no step indicator. The check is
-            // on the frame row: the task header can say `krok`.
+            // on the frame row: the task header can say `step`.
             let frame_row = text
                 .lines()
-                .find(|row| row.contains('╭') && row.contains("Akcje"))
+                .find(|row| row.contains('╭') && row.contains("Actions"))
                 .unwrap_or_else(|| panic!("no panel frame row:\n{text}"));
-            assert!(!frame_row.contains("krok"), "{text}");
+            assert!(!frame_row.contains("step"), "{text}");
         }
 
         #[test]
@@ -8399,7 +8391,7 @@ mod task_app_actions {
         fn a_link_needs_a_pull_request_address() {
             assert_eq!(
                 unavailable(&running("a", 1), TaskAction::OpenLink),
-                "zadanie nie ma jeszcze linku do PR"
+                "the task has no PR link yet"
             );
             let without_pr = with_header_workspaces(
                 running("a", 1),
@@ -8407,7 +8399,7 @@ mod task_app_actions {
             );
             assert_eq!(
                 unavailable(&without_pr, TaskAction::OpenLink),
-                "zadanie nie ma jeszcze linku do PR"
+                "the task has no PR link yet"
             );
             let unsafe_scheme = with_header_workspaces(
                 running("a", 1),
@@ -8428,7 +8420,7 @@ mod task_app_actions {
         fn the_link_is_the_last_entry_of_the_panel() {
             assert_eq!(
                 panel_of(with_pull_request(running("a", 1))),
-                ["Pauza", "Stop", "Otwórz link"]
+                ["Pause", "Stop", "Open the link"]
             );
         }
     }
@@ -8444,7 +8436,7 @@ mod task_app_actions {
             // Covers AE1.
             let mut app = loaded(running("a", 1));
             ch(&mut app, '.');
-            assert_eq!(panel_labels(&app), ["Pauza", "Stop"]);
+            assert_eq!(panel_labels(&app), ["Pause", "Stop"]);
             let chooser = app.overlay().unwrap().chooser().unwrap();
             assert!(
                 chooser
@@ -8454,7 +8446,7 @@ mod task_app_actions {
                 "nothing greyed out"
             );
             assert!(chooser.items()[1].irreversible, "stop cannot be undone");
-            assert!(chooser.items()[0].description.contains("skończy krok"));
+            assert!(chooser.items()[0].description.contains("finishes its step"));
             assert_eq!(app.key_context().base, Context::Menu);
         }
 
@@ -8463,11 +8455,11 @@ mod task_app_actions {
             let mut stopped = runner_state("stopped");
             stopped.generation = 4;
             let mut app = loaded(stopped);
-            let request = act(choose(&mut app, "Odśwież środowisko"));
+            let request = act(choose(&mut app, "Refresh environment"));
             assert_eq!(request.send, ActionSend::RefreshEnvironment);
             assert_eq!(request.generation, 4);
             assert!(
-                !panel_of(running("a", 1)).contains(&"Odśwież środowisko".to_string()),
+                !panel_of(running("a", 1)).contains(&"Refresh environment".to_string()),
                 "a running task is paused first"
             );
         }
@@ -8490,12 +8482,12 @@ mod task_app_actions {
                 "tools": {"added": ["glab"], "removed": []}
             }));
             for (outcome, said) in [
-                (two, "środowisko odświeżone — 2 zmiany"),
+                (two, "environment refreshed — 2 changes"),
                 (
                     EnvironmentRefreshResult::Unchanged {
                         identity: "a".to_string(),
                     },
-                    "środowisko bez zmian",
+                    "environment unchanged",
                 ),
             ] {
                 let text = environment_refresh_notice(&outcome);
@@ -8511,7 +8503,7 @@ mod task_app_actions {
                 &[("approved", "ship", None)],
                 None,
             );
-            assert!(panel_of(task).contains(&"Wybierz wyjście".to_string()));
+            assert!(panel_of(task).contains(&"Choose exit".to_string()));
         }
 
         #[test]
@@ -8535,12 +8527,12 @@ mod task_app_actions {
         fn every_action_waits_for_the_enter_of_its_confirmation() {
             // Covers AE4.
             let mut app = loaded(running("a", 1));
-            assert_eq!(open_entry(&mut app, "Pauza"), Request::None);
+            assert_eq!(open_entry(&mut app, "Pause"), Request::None);
             assert_eq!(stage(&app), Some(Stage::Confirm));
-            assert_eq!(panel(&app).form().step_text(), "krok 2 z 2");
+            assert_eq!(panel(&app).form().step_text(), "step 2 of 2");
             assert_eq!(app.key_context().base, Context::FormConfirm);
             let text = screen(&mut app, 120, 40);
-            assert!(text.contains("skończy krok"), "the effect: {text}");
+            assert!(text.contains("finishes its step"), "the effect: {text}");
 
             assert_eq!(press(&mut app, KeyCode::Esc), Request::None);
             assert_eq!(stage(&app), Some(Stage::Choice), "nothing was sent");
@@ -8556,7 +8548,7 @@ mod task_app_actions {
             let mut task = running("a", 1);
             let mut unknown = TaskActionOffer::described(
                 TaskActionId::Unrecognized,
-                "Przerwij krok",
+                "Interrupt step",
                 "Przerywa krok; wykonanie da się odtworzyć.",
             );
             // Between the pause (60) and the stop (70) of the server.
@@ -8568,15 +8560,15 @@ mod task_app_actions {
             ch(&mut app, '.');
             assert_eq!(
                 panel_labels(&app),
-                ["Pauza", "Przerwij krok", "Stop"],
+                ["Pause", "Interrupt step", "Stop"],
                 "in the server's order"
             );
-            let request = act(choose(&mut app, "Przerwij krok"));
+            let request = act(choose(&mut app, "Interrupt step"));
             assert_eq!(
                 request.send,
                 ActionSend::Operator(OperatorCommand::Interrupt)
             );
-            assert_eq!(request.summary, "„Przerwij krok” wysłane do runnera");
+            assert_eq!(request.summary, "\"Interrupt step\" sent to the runner");
         }
 
         #[test]
@@ -8590,7 +8582,7 @@ mod task_app_actions {
             let mut app = app();
             app.load(listing(vec![titled_as_served(task)], "c"));
             assert_eq!(choose(&mut app, "Teleport"), Request::None);
-            assert!(note(&app).contains("nowszej wersji"), "{}", note(&app));
+            assert!(note(&app).contains("newer version"), "{}", note(&app));
         }
 
         #[test]
@@ -8611,7 +8603,7 @@ mod task_app_actions {
             ch(&mut app, '.');
             app.load(listing(vec![titled(runner_state("paused"), "NAR-12")], "d"));
             assert!(
-                !panel_labels(&app).contains(&"Pauza".to_string()),
+                !panel_labels(&app).contains(&"Pause".to_string()),
                 "the task stopped: it cannot be paused again"
             );
             app.on_stream(event(
@@ -8652,10 +8644,10 @@ mod task_app_actions {
             press(&mut app, KeyCode::Enter);
             ch(&mut app, '.');
             let text = screen(&mut app, 140, 40);
-            let tabs = row_of(&text, "Przebieg");
-            let heading = row_of(&text, "krok 1 z 2");
+            let tabs = row_of(&text, "Progress");
+            let heading = row_of(&text, "step 1 of 2");
             assert!(heading > tabs, "under the tabs of the details:\n{text}");
-            assert!(text.contains("Pauza"), "{text}");
+            assert!(text.contains("Pause"), "{text}");
             assert_eq!(app.focus(), narsor::tui::task_app::Focus::Details);
             press(&mut app, KeyCode::Esc);
             assert!(app.overlay().is_none());
@@ -8671,7 +8663,7 @@ mod task_app_actions {
             let mut app = loaded(with_pull_request(running("a", 1)));
             ch(&mut app, '.');
             let text = screen(&mut app, 80, 24);
-            assert!(text.contains("Pauza"), "{text}");
+            assert!(text.contains("Pause"), "{text}");
             let last = text.lines().last().unwrap_or_default();
             assert_eq!(last.trim(), "? help", "the bar stays: {text}");
         }
@@ -8699,17 +8691,17 @@ mod task_app_actions {
 
         #[test]
         fn a_queued_task_has_no_pause_to_choose() {
-            assert!(!panel_of(queued("a", 1)).contains(&"Pauza".to_string()));
+            assert!(!panel_of(queued("a", 1)).contains(&"Pause".to_string()));
         }
 
         #[test]
         fn pause_of_a_running_task_goes_after_its_confirmation() {
             let mut app = loaded(running("a", 1));
-            let pause = act(choose(&mut app, "Pauza"));
+            let pause = act(choose(&mut app, "Pause"));
             assert_eq!(pause.send, ActionSend::Owner(OwnerCommand::Pause));
             assert_eq!(pause.generation, 1);
-            assert_eq!(pause.verb, "pauza");
-            assert_eq!(pause.summary, "„Pauza” zlecone");
+            assert_eq!(pause.verb, "pause");
+            assert_eq!(pause.summary, "\"Pause\" ordered");
             assert!(!pause.key.is_empty());
             assert!(app.overlay().is_none());
         }
@@ -8723,7 +8715,7 @@ mod task_app_actions {
                 .execution_cursor
                 .current_action_type = Some("script".to_string());
             let mut app = loaded(offered(task));
-            let restart = act(choose(&mut app, "Uruchom od nowa"));
+            let restart = act(choose(&mut app, "Start again"));
             assert_eq!(
                 restart.send,
                 ActionSend::Operator(OperatorCommand::RestartStep {
@@ -8738,24 +8730,24 @@ mod task_app_actions {
             let mut task = running("a", 1);
             task.slot_release_pending = true;
             let mut app = loaded(offered(task));
-            let release = act(choose(&mut app, "Zwolnij slot"));
+            let release = act(choose(&mut app, "Release slot"));
             assert_eq!(release.send, ActionSend::Owner(OwnerCommand::ReleaseSlot));
-            assert_eq!(release.summary, "„Zwolnij slot” zlecone");
+            assert_eq!(release.summary, "\"Release slot\" ordered");
         }
 
         #[test]
         fn an_interrupted_task_starts_again_and_a_running_one_has_no_restart() {
             let mut app = loaded(runner_state("interrupted"));
-            let start = act(choose(&mut app, "Uruchom od nowa"));
+            let start = act(choose(&mut app, "Start again"));
             assert_eq!(start.send, ActionSend::Owner(OwnerCommand::Start));
-            assert!(!panel_of(running("a", 1)).contains(&"Uruchom od nowa".to_string()));
+            assert!(!panel_of(running("a", 1)).contains(&"Start again".to_string()));
         }
 
         #[test]
         fn the_panel_works_in_the_details_too() {
             let mut app = loaded(running("a", 1));
             press(&mut app, KeyCode::Enter);
-            let pause = act(choose(&mut app, "Pauza"));
+            let pause = act(choose(&mut app, "Pause"));
             assert_eq!(pause.send, ActionSend::Owner(OwnerCommand::Pause));
         }
 
@@ -8769,7 +8761,7 @@ mod task_app_actions {
                     press(&mut app, KeyCode::Enter);
                 }
                 assert_eq!(app.focus(), focus);
-                let pause = act(choose(&mut app, "Pauza"));
+                let pause = act(choose(&mut app, "Pause"));
                 assert_eq!(pause.send, ActionSend::Owner(OwnerCommand::Pause));
                 assert!(app.overlay().is_none());
                 assert_eq!(app.focus(), focus, "the focus is where it was");
@@ -8779,15 +8771,15 @@ mod task_app_actions {
         #[test]
         fn a_retry_of_a_decision_that_got_no_answer_reuses_its_key() {
             let mut app = loaded(running("a", 1));
-            let first = act(choose(&mut app, "Pauza"));
-            let again = act(choose(&mut app, "Pauza"));
+            let first = act(choose(&mut app, "Pause"));
+            let again = act(choose(&mut app, "Pause"));
             assert_eq!(first.key, again.key, "the same decision, the same key");
         }
 
         #[tokio::test]
         async fn a_lost_connection_keeps_the_key_for_the_retry() {
             let mut app = loaded(running("a", 1));
-            let first = act(choose(&mut app, "Pauza"));
+            let first = act(choose(&mut app, "Pause"));
             app.perform(Request::Act(Box::new(first.clone()))).await;
             assert!(
                 app.notifier().latest().unwrap().severity == Severity::Error,
@@ -8796,7 +8788,7 @@ mod task_app_actions {
             );
             // The connection came back.
             app.load(listing(vec![titled(running("a", 1), "NAR-12")], "d"));
-            let again = act(choose(&mut app, "Pauza"));
+            let again = act(choose(&mut app, "Pause"));
             assert_eq!(first.key, again.key);
         }
     }
@@ -8814,14 +8806,14 @@ mod task_app_actions {
             let chosen = panel(&app).form().chosen().expect("the chosen action");
             assert!(chosen.irreversible);
             assert!(
-                chosen.description.contains("„review”"),
+                chosen.description.contains("\"review\""),
                 "the step it cuts short: {}",
                 chosen.description
             );
-            assert!(chosen.description.contains("Sesja agenta zostaje"));
+            assert!(chosen.description.contains("The agent session stays"));
             assert_eq!(app.key_context().base, Context::FormConfirm);
             let text = screen(&mut app, 120, 40);
-            assert!(text.contains("! nieodwracalne"), "{text}");
+            assert!(text.contains("! irreversible"), "{text}");
 
             let request = act(press(&mut app, KeyCode::Enter));
             assert_eq!(
@@ -8855,10 +8847,12 @@ mod task_app_actions {
         #[test]
         fn archive_says_it_cannot_be_undone_and_enter_archives() {
             let mut app = loaded(finished("a", 1));
-            open_entry(&mut app, "Archiwizuj");
+            open_entry(&mut app, "Archive");
             let chosen = panel(&app).form().chosen().expect("the chosen action");
-            assert!(chosen.description.contains("Usuwa workload i storage"));
-            assert!(chosen.description.contains("nie da się cofnąć"));
+            assert!(chosen
+                .description
+                .contains("Deletes the workload and the storage"));
+            assert!(chosen.description.contains("cannot undo"));
             let request = act(press(&mut app, KeyCode::Enter));
             assert_eq!(request.send, ActionSend::Owner(OwnerCommand::Archive));
         }
@@ -8866,7 +8860,7 @@ mod task_app_actions {
         #[test]
         fn a_refresh_during_the_confirmation_keeps_the_generation_the_operator_saw() {
             let mut app = loaded(finished("a", 1));
-            open_entry(&mut app, "Archiwizuj");
+            open_entry(&mut app, "Archive");
             assert_eq!(stage(&app), Some(Stage::Confirm));
 
             let mut changed = finished("a", 1);
@@ -8890,14 +8884,14 @@ mod task_app_actions {
             changed.generation = 2;
             app.load(listing(vec![titled(changed, "NAR-12")], "d"));
 
-            let request = act(pick(&mut app, "Archiwizuj").or_confirm(&mut app));
+            let request = act(pick(&mut app, "Archive").or_confirm(&mut app));
             assert_eq!(request.generation, 2);
         }
 
         #[test]
         fn a_new_choice_after_esc_takes_the_generation_of_the_last_refresh() {
             let mut app = loaded(finished("a", 1));
-            open_entry(&mut app, "Archiwizuj");
+            open_entry(&mut app, "Archive");
             assert_eq!(stage(&app), Some(Stage::Confirm));
 
             let mut changed = finished("a", 1);
@@ -8906,7 +8900,7 @@ mod task_app_actions {
             assert_eq!(press(&mut app, KeyCode::Esc), Request::None);
             assert_eq!(stage(&app), Some(Stage::Choice));
 
-            let request = act(pick(&mut app, "Archiwizuj").or_confirm(&mut app));
+            let request = act(pick(&mut app, "Archive").or_confirm(&mut app));
             assert_eq!(request.send, ActionSend::Owner(OwnerCommand::Archive));
             assert_eq!(
                 request.generation, 2,
@@ -8917,10 +8911,10 @@ mod task_app_actions {
         #[test]
         fn every_action_asks_the_same_way() {
             for (label, task) in [
-                ("Pauza", running("a", 1)),
+                ("Pause", running("a", 1)),
                 ("Stop", running("a", 1)),
-                ("Archiwizuj", finished("a", 1)),
-                ("Uruchom od nowa", runner_state("interrupted")),
+                ("Archive", finished("a", 1)),
+                ("Start again", runner_state("interrupted")),
             ] {
                 let mut app = loaded(task);
                 open_entry(&mut app, label);
@@ -8935,13 +8929,13 @@ mod task_app_actions {
             open_entry(&mut app, "Stop");
             app.on_stream(Some(Err(ClientError::Unavailable("down".into()))));
             assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
-            assert!(note(&app).contains("zablokowana"), "{}", note(&app));
+            assert!(note(&app).contains("blocked"), "{}", note(&app));
         }
 
         #[test]
         fn the_panel_closes_when_its_task_leaves_the_list() {
             let mut app = loaded(finished("a", 1));
-            open_entry(&mut app, "Archiwizuj");
+            open_entry(&mut app, "Archive");
             app.on_stream(event(
                 "d",
                 "a",
@@ -8975,10 +8969,10 @@ mod task_app_actions {
             let hints = keymap::hints(Context::Confirm);
             assert!(hints
                 .iter()
-                .any(|(keys, label)| keys == "y" && *label == "potwierdź"));
+                .any(|(keys, label)| keys == "y" && *label == "confirm"));
             assert!(hints
                 .iter()
-                .any(|(keys, label)| keys.starts_with('n') && *label == "anuluj"));
+                .any(|(keys, label)| keys.starts_with('n') && *label == "cancel"));
         }
     }
 
@@ -9007,32 +9001,32 @@ mod task_app_actions {
         fn the_steps_are_a_submenu_in_the_same_panel() {
             // Covers AE2.
             let mut app = loaded(stopped_with_steps());
-            assert_eq!(open_entry(&mut app, "Zmień krok"), Request::None);
-            assert_eq!(panel(&app).form().heading(), "Akcje › Zmień krok");
+            assert_eq!(open_entry(&mut app, "Change step"), Request::None);
+            assert_eq!(panel(&app).form().heading(), "Actions › Change step");
             assert_eq!(panel_labels(&app), ["profile", "work", "check"]);
             let text = screen(&mut app, 120, 40);
             let frame_row = |text: &str| {
                 text.lines()
-                    .find(|row| row.contains('╭') && row.contains("Akcje"))
+                    .find(|row| row.contains('╭') && row.contains("Actions"))
                     .unwrap_or_else(|| panic!("no panel frame row:\n{text}"))
                     .to_string()
             };
             assert!(
-                frame_row(&text).contains("Akcje › Zmień krok · krok 1 z"),
+                frame_row(&text).contains("Actions › Change step · step 1 of"),
                 "{text}"
             );
             press(&mut app, KeyCode::Esc);
             let text = screen(&mut app, 120, 40);
-            assert!(frame_row(&text).contains("Akcje · krok 1"), "{text}");
-            assert!(!text.contains("Akcje › Zmień krok"), "{text}");
-            assert_eq!(panel(&app).form().heading(), "Akcje");
-            assert!(panel_labels(&app).contains(&"Zmień krok".to_string()));
+            assert!(frame_row(&text).contains("Actions · step 1"), "{text}");
+            assert!(!text.contains("Actions › Change step"), "{text}");
+            assert_eq!(panel(&app).form().heading(), "Actions");
+            assert!(panel_labels(&app).contains(&"Change step".to_string()));
         }
 
         #[test]
         fn a_profile_step_takes_a_comment_like_an_agent_step() {
             let mut app = loaded(stopped_with_steps());
-            open_entry(&mut app, "Zmień krok");
+            open_entry(&mut app, "Change step");
             pick(&mut app, "check");
             assert_eq!(
                 stage(&app),
@@ -9062,15 +9056,15 @@ mod task_app_actions {
         fn the_comment_is_its_own_step_and_survives_going_back() {
             // Covers AE3.
             let mut app = loaded(stopped_with_steps());
-            open_entry(&mut app, "Zmień krok");
+            open_entry(&mut app, "Change step");
             pick(&mut app, "work");
-            assert_eq!(panel(&app).form().step_text(), "krok 2 z 3");
+            assert_eq!(panel(&app).form().step_text(), "step 2 of 3");
             typed(&mut app, "popraw testy");
             assert_eq!(app.key_context().base, Context::Form, "q and ? are text");
             assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
-            assert_eq!(panel(&app).form().step_text(), "krok 3 z 3");
+            assert_eq!(panel(&app).form().step_text(), "step 3 of 3");
             let text = screen(&mut app, 120, 40);
-            assert!(text.contains("komentarz: popraw testy"), "{text}");
+            assert!(text.contains("Comment: popraw testy"), "{text}");
 
             press(&mut app, KeyCode::Esc);
             assert_eq!(stage(&app), Some(Stage::Fields));
@@ -9092,7 +9086,7 @@ mod task_app_actions {
         fn a_refresh_keeps_the_field_its_text_and_the_focus() {
             // Covers AE7.
             let mut app = loaded(stopped_with_steps());
-            open_entry(&mut app, "Zmień krok");
+            open_entry(&mut app, "Change step");
             pick(&mut app, "work");
             typed(&mut app, "popraw");
             app.load(listing(vec![titled(stopped_with_steps(), "NAR-12")], "d"));
@@ -9106,14 +9100,14 @@ mod task_app_actions {
         #[test]
         fn an_action_gone_on_a_refresh_says_so_and_goes_back_a_level() {
             let mut app = loaded(stopped_with_steps());
-            open_entry(&mut app, "Zmień krok");
+            open_entry(&mut app, "Change step");
             app.load(listing(vec![titled(running("a", 1), "NAR-12")], "d"));
             assert!(
-                note(&app).contains("nie jest już dostępna"),
+                note(&app).contains("is no longer available"),
                 "{}",
                 note(&app)
             );
-            assert_eq!(panel(&app).form().heading(), "Akcje");
+            assert_eq!(panel(&app).form().heading(), "Actions");
             assert_eq!(stage(&app), Some(Stage::Choice));
         }
     }
@@ -9123,7 +9117,7 @@ mod task_app_actions {
     mod transitions {
         use super::*;
 
-        const TRANSITION: &str = "Wybierz wyjście";
+        const TRANSITION: &str = "Choose exit";
         const OVERRIDE: &str = "Override: dowolny stan";
 
         fn offered(override_targets: Option<&[&str]>) -> TaskSummary {
@@ -9178,16 +9172,16 @@ mod task_app_actions {
         /// pause away.
         fn exits_gone() -> TaskApp {
             let mut app = loaded(linked(true));
-            open_entry(&mut app, "Pauza");
+            open_entry(&mut app, "Pause");
             assert_eq!(stage(&app), Some(Stage::Confirm));
             app.load(listing(vec![titled(linked(false), "NAR-12")], "d"));
             assert!(
-                note(&app).contains("nie jest już dostępna"),
+                note(&app).contains("is no longer available"),
                 "{}",
                 note(&app)
             );
-            assert_eq!(panel(&app).form().heading(), "Akcje");
-            assert!(!panel_labels(&app).contains(&"Pauza".to_string()));
+            assert_eq!(panel(&app).form().heading(), "Actions");
+            assert!(!panel_labels(&app).contains(&"Pause".to_string()));
             app
         }
 
@@ -9252,12 +9246,12 @@ mod task_app_actions {
                 .actions
                 .unwrap()
                 .into_iter()
-                .find(|offer| offer.label.as_deref() == Some("Pauza"))
+                .find(|offer| offer.label.as_deref() == Some("Pause"))
                 .expect("the pause of a running task");
             let mut first = queued("a", 1);
             first.actions.as_mut().unwrap().push(transition);
             app.load(listing(vec![first, queued("b", 2)], "c"));
-            open_entry(&mut app, "Pauza");
+            open_entry(&mut app, "Pause");
             assert_eq!(stage(&app), Some(Stage::Confirm));
             app.load(listing(vec![queued("a", 1), queued("b", 2)], "d"));
             assert!(panel(&app).form().is_disarmed());
@@ -9298,7 +9292,7 @@ mod task_app_actions {
             ch(&mut app, 'o');
             assert_eq!(
                 panel(&app).form().heading(),
-                "Akcje › Otwórz link",
+                "Actions › Open the link",
                 "o is the link again after a move"
             );
         }
@@ -9334,14 +9328,14 @@ mod task_app_actions {
         fn the_menu_link_without_a_link_value_says_why() {
             let mut app = loaded(running("a", 1));
             assert_eq!(open_links(&mut app), Request::None);
-            assert_eq!(note(&app), "link: zadanie nie ma jeszcze linku do PR");
+            assert_eq!(note(&app), "link: the task has no PR link yet");
             let unresolved = with_header_workspaces(
                 running("a", 1),
                 vec![header_workspace("code", "orders-api", "main")],
             );
             let mut app = loaded(unresolved);
             assert_eq!(open_links(&mut app), Request::None);
-            assert_eq!(note(&app), "link: zadanie nie ma jeszcze linku do PR");
+            assert_eq!(note(&app), "link: the task has no PR link yet");
             assert!(
                 matches!(app.overlay(), Some(Overlay::Actions(_))),
                 "the menu stays open"
@@ -9369,7 +9363,7 @@ mod task_app_actions {
             let last = panel_labels(&app).len();
             ch(&mut app, char::from_digit(last as u32, 10).unwrap());
             assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
-            assert_eq!(panel(&app).form().heading(), "Akcje › Otwórz link");
+            assert_eq!(panel(&app).form().heading(), "Actions › Open the link");
             assert_eq!(
                 panel_labels(&app),
                 ["[code] PR #42", "[docs] PR"],
@@ -9390,8 +9384,8 @@ mod task_app_actions {
             open_links(&mut app);
             assert_eq!(panel_labels(&app), ["[code] PR #42"]);
             press(&mut app, KeyCode::Esc);
-            assert_eq!(panel(&app).form().heading(), "Akcje");
-            assert_eq!(panel_labels(&app), ["Pauza", "Stop", "Otwórz link"]);
+            assert_eq!(panel(&app).form().heading(), "Actions");
+            assert_eq!(panel_labels(&app), ["Pause", "Stop", "Open the link"]);
         }
 
         #[test]
@@ -9440,7 +9434,7 @@ mod task_app_actions {
             ))
             .await;
             assert_eq!(app.notifier().latest().unwrap().severity, Severity::Error);
-            assert!(note(&app).contains("niebezpieczny"), "{}", note(&app));
+            assert!(note(&app).contains("unsafe"), "{}", note(&app));
         }
     }
 
@@ -9459,18 +9453,14 @@ mod task_app_actions {
         #[test]
         fn every_mutation_is_blocked_with_the_reason() {
             for (label, task) in [
-                ("Pauza", running("a", 1)),
+                ("Pause", running("a", 1)),
                 ("Stop", running("a", 1)),
-                ("Archiwizuj", finished("a", 1)),
-                ("Uruchom od nowa", runner_state("interrupted")),
+                ("Archive", finished("a", 1)),
+                ("Start again", runner_state("interrupted")),
             ] {
                 let mut app = disconnected(task);
                 assert_eq!(open_entry(&mut app, label), Request::None, "{label}");
-                assert!(
-                    note(&app).contains("zablokowana"),
-                    "{label}: {}",
-                    note(&app)
-                );
+                assert!(note(&app).contains("blocked"), "{label}: {}", note(&app));
                 assert_eq!(
                     stage(&app),
                     Some(Stage::Choice),
@@ -9488,20 +9478,20 @@ mod task_app_actions {
             let pause = chooser
                 .items()
                 .iter()
-                .find(|item| item.label == "Pauza")
+                .find(|item| item.label == "Pause")
                 .unwrap();
             assert!(
                 pause
                     .unavailable
                     .as_deref()
-                    .is_some_and(|reason| reason.contains("zablokowana")),
+                    .is_some_and(|reason| reason.contains("blocked")),
                 "{:?}",
                 pause.unavailable
             );
             let link = chooser
                 .items()
                 .iter()
-                .find(|item| item.label == "Otwórz link")
+                .find(|item| item.label == "Open the link")
                 .unwrap();
             assert_eq!(link.unavailable, None, "opening a link changes nothing");
 
@@ -9517,7 +9507,7 @@ mod task_app_actions {
             assert!(chooser
                 .items()
                 .iter()
-                .find(|item| item.label == "Pauza")
+                .find(|item| item.label == "Pause")
                 .unwrap()
                 .unavailable
                 .is_none());
@@ -9573,7 +9563,7 @@ mod task_app_actions {
                 },
             ));
             assert_eq!(command(&app).status, OperatorCommandStatus::Applied);
-            assert_eq!(note(&app), "NAR-12: przerwanie kroku wykonane");
+            assert_eq!(note(&app), "NAR-12: step interruption done");
             assert_eq!(app.notifier().latest().unwrap().severity, Severity::Success);
             assert_eq!(app.cursor(), Some("e"));
         }
@@ -9609,7 +9599,7 @@ mod task_app_actions {
             ));
             let text = note(&app);
             assert!(
-                text.contains("przejście do „ship” odrzucone przez runnera"),
+                text.contains("transition to \"ship\" rejected by the runner"),
                 "{text}"
             );
             assert!(text.contains("the execution moved on"), "{text}");
@@ -9637,11 +9627,7 @@ mod task_app_actions {
                     detail: None,
                 },
             ));
-            assert!(
-                note(&app).contains("bez podania przyczyny"),
-                "{}",
-                note(&app)
-            );
+            assert!(note(&app).contains("no reason given"), "{}", note(&app));
         }
 
         #[test]
@@ -9697,7 +9683,7 @@ mod task_app_actions {
             ));
             assert!(app.refresh_wanted());
             assert!(
-                note(&app).contains("polecenie operatora wykonane"),
+                note(&app).contains("operator command done"),
                 "{}",
                 note(&app)
             );
@@ -9729,8 +9715,8 @@ mod task_app_actions {
                 },
             ));
             let text = note(&app);
-            assert!(text.contains("override do „ship” wykonane"), "{text}");
-            assert!(text.contains("runner kontynuuje"), "{text}");
+            assert!(text.contains("override to \"ship\" done"), "{text}");
+            assert!(text.contains("the runner continues"), "{text}");
         }
     }
 
@@ -9742,12 +9728,12 @@ mod task_app_actions {
         #[test]
         fn every_early_refusal_of_the_control_plane_has_words() {
             for (code, expected) in [
-                ("override_reason_required", "override wymaga powodu"),
-                ("override_not_allowed", "nie dopuszcza override"),
-                ("illegal_transition", "nie jest dozwolone"),
-                ("missing_target", "brak stanu docelowego"),
-                ("stale_generation", "zmieniło się w międzyczasie"),
-                ("idempotency_key_reused", "klucz został już użyty"),
+                ("override_reason_required", "override needs a reason"),
+                ("override_not_allowed", "does not allow override"),
+                ("illegal_transition", "is not allowed"),
+                ("missing_target", "has no target state"),
+                ("stale_generation", "changed in the meantime"),
+                ("idempotency_key_reused", "key was already used"),
             ] {
                 let text = refusal_reason(&ClientError::Request {
                     code: code.to_string(),
@@ -9774,7 +9760,7 @@ mod task_app_actions {
     // -- against a served control plane ------------------------------------------
 }
 
-/// U12: the *Dyrygent* tab — the chat, the decisions with their undo, the
+/// U12: the *Conductor* tab — the chat, the decisions with their undo, the
 /// harness, and what it says when there is no conductor.
 mod task_app_conductor {
     use std::time::{Duration, Instant};
@@ -9864,7 +9850,7 @@ mod task_app_conductor {
         ))
     }
 
-    /// An app over the running task `a`, on the details of the *Dyrygent* tab.
+    /// An app over the running task `a`, on the details of the *Conductor* tab.
     fn tab_app() -> TaskApp {
         let mut app = app();
         app.load(listing(vec![titled(running("a", 1), "NAR-12")], "c"));
@@ -10130,7 +10116,7 @@ mod task_app_conductor {
                 }),
                 "what the operator typed is sent without a change"
             );
-            assert_eq!(request.verb, "wiadomość do dyrygenta");
+            assert_eq!(request.verb, "message to the conductor");
             assert!(
                 app.detail().has_drafts(),
                 "the text stays until the control plane took it"
@@ -10195,7 +10181,7 @@ mod task_app_conductor {
                 "{text}"
             );
             assert!(
-                text.contains("KONDUKTOR") && text.contains("Raczej revise"),
+                text.contains("CONDUCTOR") && text.contains("Raczej revise"),
                 "{text}"
             );
         }
@@ -10218,7 +10204,7 @@ mod task_app_conductor {
                 "a refresh keeps the draft"
             );
             assert!(app.detail().has_drafts());
-            assert!(screen(&mut app, 120, 30).contains("szkic: pół zdania"));
+            assert!(screen(&mut app, 120, 30).contains("draft: pół zdania"));
 
             ch(&mut app, 'c');
             typed(&mut app, " i reszta");
@@ -10306,14 +10292,14 @@ mod task_app_conductor {
                 .and_then(Overlay::confirmation)
                 .expect("the window");
             assert!(
-                window.heading().contains("Cofnij decyzję"),
+                window.heading().contains("Undo the conductor decision"),
                 "{}",
                 window.heading()
             );
             let text = screen(&mut app, 120, 30);
-            assert!(text.contains("Pewność dyrygenta: high"), "{text}");
-            assert!(text.contains("Uzasadnienie: Testy przeszły."), "{text}");
-            assert!(text.contains("skutki uboczne"), "{text}");
+            assert!(text.contains("Conductor confidence: high"), "{text}");
+            assert!(text.contains("Rationale: Testy przeszły."), "{text}");
+            assert!(text.contains("side effects"), "{text}");
 
             ch(&mut app, 'n');
             assert!(app.overlay().is_none(), "n takes it back");
@@ -10355,13 +10341,13 @@ mod task_app_conductor {
             assert!(entries[0]
                 .rendered_lines
                 .iter()
-                .any(|line| line.contains("decyzja cofnięta")));
+                .any(|line| line.contains("decision undone")));
             assert!(entries[1].rendered_lines[0].contains("Cofnięto decyzję"));
 
             // The selection is on the entry of the undo now: nothing to undo there.
             assert_eq!(ch(&mut app, 'u'), Request::None);
             assert!(app.overlay().is_none());
-            assert!(note(&app).contains("zaznacz"), "{}", note(&app));
+            assert!(note(&app).contains("select"), "{}", note(&app));
         }
 
         #[test]
@@ -10376,7 +10362,7 @@ mod task_app_conductor {
             );
             ch(&mut app, 'u');
             assert!(app.overlay().is_none());
-            assert!(note(&app).contains("którą można cofnąć"), "{}", note(&app));
+            assert!(note(&app).contains("that can be undone"), "{}", note(&app));
         }
 
         #[test]
@@ -10422,7 +10408,7 @@ mod task_app_conductor {
             }
             let text = note(&app);
             assert!(
-                text.contains("cofnięcie decyzji dyrygenta odrzucone przez runnera"),
+                text.contains("undo of the conductor decision rejected by the runner"),
                 "{text}"
             );
             assert!(text.contains("a later step already ran"), "{text}");
@@ -10495,13 +10481,13 @@ mod task_app_conductor {
             let mut app = waiting_app();
             read(&mut app, proposal_view());
             let text = screen(&mut app, 120, 40);
-            assert!(text.contains("Propozycja dyrygenta"), "the panel: {text}");
+            assert!(text.contains("Conductor proposal"), "the panel: {text}");
             assert!(
-                text.contains("dyrygent proponuje: Uruchom krok od nowa"),
+                text.contains("conductor proposes: Uruchom krok od nowa"),
                 "{text}"
             );
             assert!(
-                text.contains("(propozycja: czeka na Ciebie w panelu na dole)"),
+                text.contains("(proposal: waits for you in the panel below)"),
                 "the tab says where it is answered: {text}"
             );
             let answer = match press(&mut app, KeyCode::Enter) {
@@ -10547,7 +10533,7 @@ mod task_app_conductor {
             let mut view = proposal_view();
             view.proposals[0].state = narsor_protocol::controller::ProposalState::Executed;
             read(&mut app, view);
-            assert!(screen(&mut app, 120, 30).contains("(propozycja: wykonana)"));
+            assert!(screen(&mut app, 120, 30).contains("(proposal: executed)"));
         }
     }
 
@@ -10572,10 +10558,10 @@ mod task_app_conductor {
             ));
             let text = screen(&mut app, 120, 30);
             assert!(
-                text.contains("dyrygent niedostępny: brak harnessu dyrygenta"),
+                text.contains("conductor unavailable: brak harnessu dyrygenta"),
                 "{text}"
             );
-            assert!(!text.contains("c napisz"), "no box, no hint for it: {text}");
+            assert!(!text.contains("c write"), "no box, no hint for it: {text}");
             ch(&mut app, 'c');
             assert!(!conductor(&app).is_typing());
             assert!(
@@ -10604,7 +10590,7 @@ mod task_app_conductor {
             read(&mut app, view);
             let text = screen(&mut app, 120, 30);
             assert!(
-                text.contains("dyrygent niedostępny: the runner is not running"),
+                text.contains("conductor unavailable: the runner is not running"),
                 "{text}"
             );
             assert!(text.contains("Stara odpowiedź"), "{text}");
@@ -10668,7 +10654,7 @@ mod task_app_conductor {
             );
             let text = screen(&mut app, 120, 30);
             assert!(
-                text.contains("nie udało się wczytać dyrygenta (runner nie odpowiedział na czas)"),
+                text.contains("could not load the conductor (runner nie odpowiedział na czas)"),
                 "{text}"
             );
             assert!(
@@ -10702,7 +10688,7 @@ mod task_app_conductor {
             let text = screen(&mut app, 120, 30);
             assert!(text.contains("Zostaje"), "{text}");
             assert!(
-                text.contains("nie udało się odświeżyć (runner nie odpowiedział)"),
+                text.contains("could not refresh (runner nie odpowiedział)"),
                 "{text}"
             );
             ch(&mut app, 'c');
@@ -10715,7 +10701,7 @@ mod task_app_conductor {
         #[test]
         fn before_the_first_read_the_tab_says_it_is_reading() {
             let mut app = tab_app();
-            assert!(screen(&mut app, 120, 30).contains("wczytuję dyrygenta"));
+            assert!(screen(&mut app, 120, 30).contains("loading the conductor"));
         }
 
         #[test]
@@ -10725,7 +10711,7 @@ mod task_app_conductor {
             for key in ['c', 'u', 'm'] {
                 ch(&mut app, key);
                 assert!(
-                    note(&app).contains("zakładce Dyrygent"),
+                    note(&app).contains("Conductor tab"),
                     "{key}: {}",
                     note(&app)
                 );
@@ -10749,7 +10735,7 @@ mod task_app_conductor {
             read(&mut app, conductor_view(vec![], json!({})));
             let text = screen(&mut app, 120, 30);
             assert!(text.contains(" · harness claude-code"), "{text}");
-            assert!(text.contains("c napisz"), "{text}");
+            assert!(text.contains("c write"), "{text}");
             assert!(!text.contains("C harness"), "{text}");
             // The installation's default is chosen from the view menu only.
             assert_eq!(ch(&mut app, 'C'), Request::None);
@@ -10786,7 +10772,7 @@ mod task_app_conductor {
             }
             let text = note(&app);
             assert!(
-                text.contains("zmiana harnessu dyrygenta odrzucone przez runnera"),
+                text.contains("change of the conductor harness rejected by the runner"),
                 "{text}"
             );
             assert!(text.contains("no conductor runs for this task"), "{text}");
@@ -10824,7 +10810,7 @@ mod task_app_conductor {
             assert_eq!(conductor(&app).last_sequence(), 2);
             let revision = revision(&app);
             assert!(!conductor(&app).needs_read(revision, Instant::now()));
-            assert!(screen(&mut app, 120, 30).contains("m dalsze wpisy"));
+            assert!(screen(&mut app, 120, 30).contains("m more entries"));
 
             ch(&mut app, 'l');
             assert!(!conductor(&app).wants_more(), "l no longer reads on");
@@ -10841,10 +10827,14 @@ mod task_app_conductor {
             assert_eq!(conductor(&app).last_sequence(), 3);
             assert!(!conductor(&app).has_more());
             assert!(!conductor(&app).wants_more());
-            assert!(!screen(&mut app, 120, 30).contains("m dalsze wpisy"));
+            assert!(!screen(&mut app, 120, 30).contains("m more entries"));
 
             ch(&mut app, 'm');
-            assert!(note(&app).contains("to cały czat"), "{}", note(&app));
+            assert!(
+                note(&app).contains("this is the whole chat"),
+                "{}",
+                note(&app)
+            );
         }
 
         #[test]
@@ -10898,7 +10888,7 @@ mod task_app_conductor {
                 )
                 .rows()
                 .any(|row| row.keys == key && row.actions == [action]),
-                "{action:?} is in the help of the Dyrygent tab"
+                "{action:?} is in the help of the Conductor tab"
             );
         }
     }
@@ -10958,7 +10948,7 @@ mod task_app_conductor {
             assert_eq!(conductor(&app).selected_thread(), Some(id.as_str()));
             let screen = screen(&mut app, 120, 30);
             assert!(
-                screen.contains("nowy czat · główny · Plan wydania"),
+                screen.contains("new chat · main · Plan wydania"),
                 "{screen}"
             );
             // Not yet taken by the control plane: a retry starts the same
@@ -11087,7 +11077,7 @@ mod task_app_conductor {
                 assert_eq!(conductor(&app).draft(), "Plan wydania", "{refusal:?}");
                 let screen = screen(&mut app, 120, 30);
                 assert!(
-                    screen.contains("nowy czat · główny · Wydanie"),
+                    screen.contains("new chat · main · Wydanie"),
                     "{refusal:?}: the refused thread is off the list: {screen}"
                 );
                 let ActionSend::Operator(OperatorCommand::ConductorChat {
@@ -11122,15 +11112,15 @@ mod task_app_conductor {
             let rows = rows(&screen(&mut app, 120, 30));
             let list = rows
                 .iter()
-                .position(|row| row.contains("nowy czat"))
+                .position(|row| row.contains("new chat"))
                 .expect("the chat list");
             assert!(
-                rows[list].contains("nowy czat · główny · Wydanie"),
+                rows[list].contains("new chat · main · Wydanie"),
                 "{}",
                 rows[list]
             );
             assert!(
-                rows[list - 2].contains("Dyrygent") && rows[list - 2].contains("Przebieg"),
+                rows[list - 2].contains("Conductor") && rows[list - 2].contains("Progress"),
                 "the tab names two rows up: {rows:#?}"
             );
             assert!(
@@ -11139,7 +11129,7 @@ mod task_app_conductor {
             );
             let main: Vec<char> = rows[list].chars().collect();
             let at = (0..main.len())
-                .find(|&x| main[x..].iter().collect::<String>().starts_with("główny"))
+                .find(|&x| main[x..].iter().collect::<String>().starts_with("main"))
                 .unwrap();
             assert_eq!(
                 rows[list + 1].chars().nth(at),
@@ -11163,15 +11153,15 @@ mod task_app_conductor {
             let rows = rows(&screen(&mut app, 120, 30));
             let tab_rule = rows
                 .iter()
-                .position(|row| row.contains("Dyrygent") && row.contains("Przebieg"))
+                .position(|row| row.contains("Conductor") && row.contains("Progress"))
                 .expect("the tab names")
                 + 1;
             assert!(
-                rows[tab_rule + 2].contains("◆ dyrygent"),
+                rows[tab_rule + 2].contains("◆ conductor"),
                 "no row is kept for a chat list: {rows:#?}"
             );
             assert!(
-                rows.iter().all(|row| !row.contains("nowy czat")),
+                rows.iter().all(|row| !row.contains("new chat")),
                 "{rows:#?}"
             );
             assert!(rows.iter().any(|row| row.contains("Witaj")), "{rows:#?}");
@@ -11521,8 +11511,8 @@ mod task_app_create {
                 [
                     TICKET_FIELD,
                     TITLE_FIELD,
-                    "target_repo · repozytorium",
-                    "target_repo · gałąź",
+                    "target_repo · repository",
+                    "target_repo · branch",
                     "ticket_id",
                     "attempts",
                     "dry_run",
@@ -11536,7 +11526,7 @@ mod task_app_create {
             assert!(!item.fields[5].required);
             assert_eq!(
                 item.fields[5].description.as_deref(),
-                Some("liczba całkowita · ile razy ponawiać")
+                Some("integer · ile razy ponawiać")
             );
         }
 
@@ -11579,11 +11569,11 @@ mod task_app_create {
                 names,
                 [
                     "Ticket",
-                    "Tytuł",
-                    "code · repozytorium",
-                    "code · gałąź",
-                    "docs · repozytorium",
-                    "docs · gałąź",
+                    "Title",
+                    "code · repository",
+                    "code · branch",
+                    "docs · repository",
+                    "docs · branch",
                     "dry_run",
                     "prompt"
                 ]
@@ -11600,7 +11590,7 @@ mod task_app_create {
                     ],
                     &[],
                 ),
-                ["Ticket", "Tytuł", "dry_run", "prompt"]
+                ["Ticket", "Title", "dry_run", "prompt"]
             );
             assert_eq!(
                 field_names(
@@ -11609,9 +11599,9 @@ mod task_app_create {
                 ),
                 [
                     "Ticket",
-                    "Tytuł",
-                    "repository · repozytorium",
-                    "repository · gałąź",
+                    "Title",
+                    "repository · repository",
+                    "repository · branch",
                     "count"
                 ]
             );
@@ -11628,7 +11618,7 @@ mod task_app_create {
                     ],
                     &[],
                 ),
-                ["Ticket", "Tytuł", "notes", "ticket_id", "prompt"]
+                ["Ticket", "Title", "notes", "ticket_id", "prompt"]
             );
         }
 
@@ -11746,7 +11736,7 @@ mod task_app_create {
             assert!(
                 item.fields[5]
                     .error()
-                    .is_some_and(|error| error.contains("attempts") && error.contains("liczby")),
+                    .is_some_and(|error| error.contains("attempts") && error.contains("integer")),
                 "{:?}",
                 item.fields[5].error()
             );
@@ -11834,10 +11824,7 @@ mod task_app_create {
             ch(&mut app, 'q');
             assert!(!app.should_quit());
             let asked = screen(&mut app, 120, 30);
-            assert!(
-                asked.contains("Niewysłany szkic zostanie utracony."),
-                "{asked}"
-            );
+            assert!(asked.contains("The unsent draft will be lost."), "{asked}");
             press(&mut app, KeyCode::Esc);
             assert!(!app.should_quit());
 
@@ -11966,7 +11953,7 @@ mod task_app_create {
             runtime.block_on(app.perform(request));
             assert_eq!(app.view_kind(), ViewKind::Tasks);
             assert!(
-                note(&app).contains("nie udało się wczytać katalogu"),
+                note(&app).contains("could not load the workflow catalogue"),
                 "{}",
                 note(&app)
             );
@@ -12009,7 +11996,7 @@ mod task_app_create {
             assert!(chooser_item(&app, PATH_LABEL)
                 .unavailable
                 .as_deref()
-                .is_some_and(|reason| reason.contains("nie czyta plików")));
+                .is_some_and(|reason| reason.contains("does not read")));
         }
 
         #[test]
@@ -12080,7 +12067,7 @@ mod task_app_create {
             ] {
                 assert!(description.contains(violation), "{description}");
             }
-            assert!(description.contains("naruszeń: 3"), "{description}");
+            assert!(description.contains("violations: 3"), "{description}");
             let error = app.new_task_form().unwrap().chooser().fields_of(2)[0]
                 .error()
                 .map(str::to_string);
@@ -12205,10 +12192,7 @@ mod task_app_create {
             let now = rows(&app);
             assert_eq!(now[..2], before[..], "the rows above are where they were");
             assert_eq!(now.len(), 3);
-            assert_eq!(
-                now[2],
-                ('↻', "NAR-18".to_string(), "wysyłanie…".to_string())
-            );
+            assert_eq!(now[2], ('↻', "NAR-18".to_string(), "sending…".to_string()));
             assert!(
                 app.detail().has_drafts(),
                 "until the server has it, it is unsent"
@@ -12348,7 +12332,7 @@ mod task_app_create {
             assert_eq!(app.list().pending()[0].state, PendingState::Sending);
             assert!(app.next_outgoing_due().is_some());
             assert!(
-                note(&app).contains("ponawiam z tym samym id"),
+                note(&app).contains("sending again with the same id"),
                 "{}",
                 note(&app)
             );
@@ -12367,7 +12351,7 @@ mod task_app_create {
             assert_eq!(app.outgoing()[0].task_id, id, "under the same id");
             assert_eq!(
                 rows(&app)[2],
-                ('!', "NAR-18".to_string(), "nie wysłano".to_string())
+                ('!', "NAR-18".to_string(), "not sent".to_string())
             );
             assert_eq!(app.list().pending()[0].state, PendingState::NotSent);
             assert!(app.next_outgoing_due().is_none(), "no more by itself");
@@ -12423,7 +12407,7 @@ mod task_app_create {
             ch(&mut app, ']');
             assert_eq!(ch(&mut app, 'r'), Request::None);
             assert!(
-                note(&app).contains("nie ma czego ponawiać"),
+                note(&app).contains("nothing to send again"),
                 "{}",
                 note(&app)
             );
@@ -12446,9 +12430,9 @@ mod task_app_create {
             });
             let screen = screen(&mut app, 120, 30);
             for expected in [
-                "! nie wysłano",
+                "! not sent",
                 &id,
-                "Dane zostały zachowane",
+                "The data was kept",
                 "implement-feature",
                 "ticket_id = NAR-18",
                 "attempts = 3",
@@ -12545,14 +12529,14 @@ mod task_app_create {
                 }
                 let screen = screen(&mut app, 130, 30);
                 assert!(screen.contains(expected), "{tab:?}:\n{screen}");
-                for removed in ["Rozmowa", "Zdarzenia", "Dyrygent", "Stan"] {
+                for removed in ["Conversation", "Events", "Conductor", "State"] {
                     assert!(!screen.contains(removed), "{removed}:\n{screen}");
                 }
             }
             // The details are not the ones of the task list.
             let screen = screen(&mut app, 130, 30);
             assert!(screen.contains("NAR-9"), "{screen}");
-            assert!(screen.contains("Historia"), "{screen}");
+            assert!(screen.contains("History"), "{screen}");
         }
 
         fn steps(count: usize) -> Vec<narsor_protocol::api::Position> {
@@ -12671,7 +12655,7 @@ mod task_app_create {
             };
             assert_eq!(
                 failed(&app).as_deref(),
-                Some("brak połączenia z serwerem"),
+                Some("no connection to the server"),
                 "the server is out of reach"
             );
             let revision = app.history().unwrap().selected_entry().unwrap().revision;
@@ -12726,7 +12710,7 @@ mod task_app_create {
             app.open_history(listing(vec![], "c"));
             assert!(titles(&app).is_empty());
             let screen = screen(&mut app, 120, 30);
-            assert!(screen.contains("historia jest pusta"), "{screen}");
+            assert!(screen.contains("the history is empty"), "{screen}");
         }
 
         use narsor::tui::keymap::Stack;
@@ -12837,7 +12821,7 @@ mod task_app_create {
         }
 
         /// The regression of the early return: a view opens from another
-        /// view, not only from Taski, and the view left is kept.
+        /// view, not only from Tasks, and the view left is kept.
         #[tokio::test]
         async fn the_repositories_open_from_the_history_and_the_history_waits() {
             let mut app = opened_with_three();
@@ -12873,7 +12857,7 @@ mod task_app_create {
             let app = opened();
             assert_eq!(app.key_context().base, Context::History);
             let keys = keymap::hints(Context::History);
-            assert!(keys.iter().all(|(_, label)| *label != "wznów"));
+            assert!(keys.iter().all(|(_, label)| *label != "resume"));
             assert_eq!(
                 keymap::lookup(
                     Context::History,
@@ -13217,7 +13201,7 @@ mod task_app_create {
                 names,
                 [
                     "Ticket".to_string(),
-                    "Tytuł".to_string(),
+                    "Title".to_string(),
                     repository_of("target_repo"),
                     branch_of("target_repo"),
                     "ticket_id".to_string(),
@@ -13390,7 +13374,7 @@ mod task_app_create {
                 names,
                 [
                     "Ticket".to_string(),
-                    "Tytuł".to_string(),
+                    "Title".to_string(),
                     repository_of("code"),
                     branch_of("code"),
                     repository_of("docs_repo"),
@@ -13573,7 +13557,7 @@ mod task_app_create {
             assert_eq!(app.key_context().base, Context::Repositories);
             let screen = screen(&mut app, 130, 30);
             for expected in [
-                "Repozytoria (2)",
+                "Repositories (2)",
                 "docs",
                 "narsor",
                 "git@github.com:acme/docs.git",
@@ -13589,7 +13573,7 @@ mod task_app_create {
                 remote
                     .description
                     .as_deref()
-                    .is_some_and(|text| text.contains("tylko zdalny URL")),
+                    .is_some_and(|text| text.contains("a remote git URL only")),
                 "{:?}",
                 remote.description
             );
@@ -13606,7 +13590,7 @@ mod task_app_create {
                 .overlay()
                 .and_then(|overlay| overlay.confirmation())
                 .expect("the window");
-            assert!(window.heading().contains("Usuń repozytorium"));
+            assert!(window.heading().contains("Delete the repository"));
             assert!(window.lines().iter().any(|line| line.contains("narsor")));
             assert_eq!(app.key_context().base, Context::Confirm);
             assert_eq!(ch(&mut app, 'n'), Request::None);
@@ -13739,7 +13723,7 @@ mod task_app_harness {
     }
 
     /// KTD4: Harness in the view menu opens the chooser from any view, here
-    /// over Historia, which stays shown under it.
+    /// over History, which stays shown under it.
     #[tokio::test]
     async fn harness_in_the_view_menu_opens_the_chooser_over_the_history() {
         use narsor::tui::task_app::actions::Overlay;
@@ -13917,7 +13901,7 @@ mod task_app_auto_resume {
             note(&app),
             (
                 Severity::Warning,
-                "NAR-2: wznowiono automatycznie po utracie runnera (próba 1/5)".to_string()
+                "NAR-2: resumed automatically after the runner was lost (attempt 1/5)".to_string()
             )
         );
         assert_eq!(order(&app), ["t1", "t2", "t3"]);
@@ -13938,7 +13922,7 @@ mod task_app_auto_resume {
             note(&app),
             (
                 Severity::Warning,
-                "NAR-2: wznowiono automatycznie po restarcie kontrolera (poza limitem 5 prób)"
+                "NAR-2: resumed automatically after the controller restart (beyond the limit of 5 attempts)"
                     .to_string()
             )
         );
@@ -13956,12 +13940,12 @@ mod task_app_auto_resume {
             note(&app),
             (
                 Severity::Warning,
-                "wznowiono automatycznie 3 zadania".to_string()
+                "resumed automatically 3 tasks".to_string()
             )
         );
         app.on_stream(auto_resumed("e4", "t4", 2, 1));
         app.on_stream(auto_resumed("e5", "t5", 2, 1));
-        assert_eq!(note(&app).1, "wznowiono automatycznie 5 zadań");
+        assert_eq!(note(&app).1, "resumed automatically 5 tasks");
         assert_eq!(order(&app), ["t1", "t2", "t3", "t4", "t5"]);
     }
 
@@ -14008,7 +13992,7 @@ mod task_app_auto_resume {
             note(&app),
             (
                 Severity::Error,
-                "NAR-2: nie udało się wznowić automatycznie: pod evicted".to_string()
+                "NAR-2: automatic resume failed: pod evicted".to_string()
             )
         );
         assert_eq!(attention_of(&app.list().tasks()[1]), Attention::Problem);
@@ -14024,10 +14008,7 @@ mod task_app_auto_resume {
                 reason: "could not resume automatically: the workload was lost".to_string(),
             },
         ));
-        assert_eq!(
-            note(&app).1,
-            "NAR-3: nie udało się wznowić automatycznie: runner utracony"
-        );
+        assert_eq!(note(&app).1, "NAR-3: automatic resume failed: runner lost");
     }
 
     /// Only the two cases that wait for the owner mark the row.
@@ -14059,9 +14040,9 @@ mod task_app_auto_resume {
         };
         let planned = interrupted("a", RunnerState::Running, 2, true);
         assert!(!labels(&planned).contains(&"Stop".to_string()));
-        assert!(labels(&planned).contains(&"Uruchom od nowa".to_string()));
+        assert!(labels(&planned).contains(&"Start again".to_string()));
         let pausing = interrupted("a", RunnerState::PauseRequested, 0, false);
-        assert!(!labels(&pausing).contains(&"Pauza".to_string()));
+        assert!(!labels(&pausing).contains(&"Pause".to_string()));
     }
 
     #[test]
@@ -14075,13 +14056,13 @@ mod task_app_auto_resume {
 
         let now = Utc::now();
         let ago = |seconds| Some(now - chrono::Duration::seconds(seconds));
-        assert_eq!(record_badge(ago(20), now, 80), "zapis sprzed chwili");
-        assert_eq!(record_badge(ago(20), now, 12), "zapis · przed chwilą");
-        assert_eq!(record_badge(ago(185), now, 80), "zapis sprzed 3 min");
-        assert_eq!(record_badge(ago(185), now, 12), "zapis · 3 min");
-        assert_eq!(record_badge(ago(7300), now, 80), "zapis sprzed 2 h");
-        assert_eq!(record_badge(ago(90_000), now, 80), "zapis sprzed 1 d");
-        assert_eq!(record_badge(None, now, 80), "rozmowa z zapisu");
+        assert_eq!(record_badge(ago(20), now, 80), "record from a moment ago");
+        assert_eq!(record_badge(ago(20), now, 12), "record · a moment ago");
+        assert_eq!(record_badge(ago(185), now, 80), "record from 3 min ago");
+        assert_eq!(record_badge(ago(185), now, 12), "record · 3 min");
+        assert_eq!(record_badge(ago(7300), now, 80), "record from 2 h ago");
+        assert_eq!(record_badge(ago(90_000), now, 80), "record from 1 d ago");
+        assert_eq!(record_badge(None, now, 80), "conversation from the record");
     }
 
     fn entry(id: &str) -> TranscriptEntry {
@@ -14215,11 +14196,11 @@ fn ignored_denial_row_names_the_main_agent_or_the_subagent() {
     let sub = ignored_denial_line(ignored_denial("Bash", "ls", None, Some(("t1", "reviewer"))));
 
     assert!(
-        main.ends_with("odmowa pominięta · agent · Bash · ls"),
+        main.ends_with("refusal skipped · agent · Bash · ls"),
         "{main:?}"
     );
     assert!(
-        sub.ends_with("odmowa pominięta · subagent reviewer · Bash · ls"),
+        sub.ends_with("refusal skipped · subagent reviewer · Bash · ls"),
         "{sub:?}"
     );
 }
@@ -14263,7 +14244,7 @@ fn ignored_denial_row_leaves_no_empty_separators_for_missing_parts() {
     let line = ignored_denial_line(ignored_denial("Bash", "", None, Some(("t1", "  "))));
 
     assert!(
-        line.ends_with("odmowa pominięta · subagent · Bash"),
+        line.ends_with("refusal skipped · subagent · Bash"),
         "{line:?}"
     );
     assert!(!line.contains("()") && !line.contains("[]"), "{line:?}");
@@ -14530,7 +14511,7 @@ mod task_app_state_icons {
     }
 }
 
-/// *Stan*: the execution state of a task as `path: value` rows that fold,
+/// *State*: the execution state of a task as `path: value` rows that fold,
 /// unfold and keep their place across a new read.
 mod task_app_state {
     use std::time::{Duration, Instant};
@@ -14814,7 +14795,7 @@ mod task_app_state {
         app.detail_mut().set_tab(DetailTab::Conductor);
 
         press(&mut app, KeyCode::Char(']'), KeyModifiers::NONE);
-        assert_eq!(app.detail().tab(), DetailTab::State, "after Dyrygent");
+        assert_eq!(app.detail().tab(), DetailTab::State, "after Conductor");
         assert!(state_wanted(&app), "opening the tab reads");
         app.on_state_read("a", Ok(answer(json!({ "a": "x" }))));
         assert!(!state_wanted(&app));
@@ -14839,7 +14820,7 @@ mod task_app_state {
         press(&mut app, KeyCode::Char(']'), KeyModifiers::NONE);
         assert_eq!(app.detail().tab(), DetailTab::Info, "before Info");
         press(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL);
-        assert!(!state_wanted(&app), "Ctrl+R reads only on Stan");
+        assert!(!state_wanted(&app), "Ctrl+R reads only on State");
     }
 
     #[test]

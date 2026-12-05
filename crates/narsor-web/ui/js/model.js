@@ -262,15 +262,15 @@ export function queueText(task) {
   const reason = task.queue?.reason;
   switch (reason?.reason) {
     case 'waiting_for_capacity':
-      return `czeka na slot (${reason.running}/${reason.limit})`;
+      return `waiting for a slot (${reason.running}/${reason.limit})`;
     case 'controller_offline':
-      return `kontroler offline ${shortAge(secondsBetween(task.queue.since, task.as_of))}`;
+      return `controller offline ${shortAge(secondsBetween(task.queue.since, task.as_of))}`;
     case 'admitted':
-      return 'przyjęte, czeka na start';
+      return 'accepted, waiting to start';
     case 'backend_unknown':
-      return 'backend nieznany';
+      return 'backend unknown';
     default:
-      return 'w kolejce';
+      return 'queued';
   }
 }
 
@@ -290,7 +290,7 @@ export function pauseReasonText(task) {
   const reason = task.state === 'paused' ? task.pause_reason : null;
   if (reason?.kind !== 'usage_limit') return null;
   const date = new Date(reason.resumes_at);
-  const time = Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const time = Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
   return `usage limit of ${reason.harness} — resumes at ${time}`;
 }
 
@@ -305,7 +305,7 @@ export function notice(task) {
   if (paused) return { role: Role.calm, text: paused };
   const unavailable = task.runner?.default_harness_unavailable;
   if (unavailable) {
-    return { role: Role.attention, text: `${unavailable.harness} niedostępny tutaj — zostaje ${unavailable.kept}` };
+    return { role: Role.attention, text: `${unavailable.harness} is not available here; keeping ${unavailable.kept}` };
   }
   return null;
 }
@@ -313,18 +313,18 @@ export function notice(task) {
 function describeLoss(loss) {
   switch (loss.kind) {
     case 'auto_resume':
-      return `wznowienie automatyczne, próba ${loss.attempt}/${loss.limit}`;
+      return `automatic resume, attempt ${loss.attempt}/${loss.limit}`;
     case 'exhausted':
-      return `nie udało się wznowić automatycznie: ${exhaustionDetail(loss.reason)}, uruchom od nowa (Akcje)`;
+      return `could not resume automatically: ${exhaustionDetail(loss.reason)}; start again (Actions)`;
     default:
-      return 'utracone podczas wstrzymywania, czeka na Ciebie (Akcje)';
+      return 'lost while pausing; waiting for you (Actions)';
   }
 }
 
 /** The reason an automatic resume gave up, without the server's prefix. */
 export function exhaustionDetail(reason) {
   const detail = String(reason).replace(/^could not resume automatically: /, '');
-  return detail === 'the workload was lost' ? 'runner utracony' : detail;
+  return detail === 'the workload was lost' ? 'runner lost' : detail;
 }
 
 /** `'archived'`, `'not_started'` or `'started'`: whether a task has details to read. */
@@ -377,17 +377,14 @@ export function branchText(workspace) {
   return branch || base || '';
 }
 
-/** The Polish form of a noun after `count`: `[one, few, many]`. */
-export function pluralPl(count, [one, few, many]) {
-  if (count === 1) return one;
-  const lastTwo = count % 100;
-  const last = count % 10;
-  return last >= 2 && last <= 4 && !(lastTwo >= 12 && lastTwo <= 14) ? few : many;
+/** The form of a noun after `count`: `one` for 1, `other` for the rest. */
+export function pluralEn(count, one, other) {
+  return count === 1 ? one : other;
 }
 
-/** The Polish word for `count` tasks. */
+/** The word for `count` tasks. */
 export function tasksWord(count) {
-  return pluralPl(count, ['zadanie', 'zadania', 'zadań']);
+  return pluralEn(count, 'task', 'tasks');
 }
 
 // ---------------------------------------------------------------------------
@@ -404,5 +401,5 @@ export const QUEUE_ENTRY_GLYPH = '◎';
 export function queueEntryMark(task) {
   const entry = task?.queue_entry;
   if (!entry?.queue) return null;
-  return { glyph: QUEUE_ENTRY_GLYPH, queue: entry.queue, text: `kolejka ${entry.queue} · ${entry.step}` };
+  return { glyph: QUEUE_ENTRY_GLYPH, queue: entry.queue, text: `queue ${entry.queue} · ${entry.step}` };
 }

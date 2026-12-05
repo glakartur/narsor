@@ -40,6 +40,22 @@ pub const MESSAGE_FIELD: &str = "Wiadomość dla agenta";
 /// The field a return to the agent is explained in.
 pub const COMMENT_TO_AGENT: &str = "Komentarz dla agenta";
 
+/// The label a client shows for a field name.
+///
+/// The names of the fields above are keys of the answer sent to the server and
+/// stay fixed, so a client shows this label instead of the key. A name without
+/// a label is shown as it is.
+pub fn field_label(name: &str) -> &str {
+    match name {
+        MESSAGE_FIELD => "Message to the agent",
+        COMMENT_TO_AGENT => "Comment to the agent",
+        PATTERN_FIELD => "Command pattern",
+        EXTRA_VARIABLES_FIELD => "Variables (key=value)",
+        COMMENT_FIELD => "Comment",
+        other => other,
+    }
+}
+
 /// How a line of the context is drawn: by role, never by colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -329,7 +345,7 @@ pub fn deliver(
     let entry = definition
         .entries
         .get(index)
-        .ok_or_else(|| "Ta akcja nie istnieje.".to_string())?;
+        .ok_or_else(|| "This action does not exist.".to_string())?;
     let delivery = match &entry.plan {
         PanelPlan::Complete { label, label_field } => {
             complete(label.as_deref(), label_field.as_deref(), values)
@@ -421,7 +437,7 @@ fn complete(
 fn answer(values: &[(String, String)]) -> Result<HumanInputDeliveryDto, String> {
     let filled = |name: &str| value_of(values, name).is_some();
     if !filled("answer") && !filled("option") {
-        return Err("Wpisz odpowiedź albo wybierz opcję.".to_string());
+        return Err("Type an answer or choose an option.".to_string());
     }
     Ok(HumanInputDeliveryDto {
         values: values
@@ -456,11 +472,15 @@ fn output(
         }
         let Some((key, value)) = line.split_once('=') else {
             return Err(format!(
-                "Linia '{line}' w variables nie ma postaci klucz=wartość."
+                "Line '{line}' in {} is not in the form key=value.",
+                field_label(EXTRA_VARIABLES_FIELD)
             ));
         };
         if key.trim().is_empty() {
-            return Err(format!("Linia '{line}' w variables nie ma klucza."));
+            return Err(format!(
+                "Line '{line}' in {} has no key.",
+                field_label(EXTRA_VARIABLES_FIELD)
+            ));
         }
         insert_once(
             &mut variables,
@@ -504,7 +524,7 @@ fn insert_once(
     value: Value,
 ) -> Result<(), String> {
     if map.insert(key.to_string(), value).is_some() {
-        return Err(format!("Klucz '{name}.{key}' jest podany dwa razy."));
+        return Err(format!("The key '{name}.{key}' is given twice."));
     }
     Ok(())
 }
@@ -524,10 +544,10 @@ impl Builder {
         self.entries.push(entry);
     }
 
-    /// Why the agent made its choice, `uzasadnienie: …`.
+    /// Why the agent made its choice, `reason: …`.
     fn push_reason(&mut self, reason: &str) {
         self.context.push(PanelContextLine::plain(format!(
-            "uzasadnienie: {}",
+            "reason: {}",
             without_unsafe_chars(reason)
         )));
     }
@@ -541,10 +561,10 @@ impl Builder {
         )));
     }
 
-    /// A value the step keeps for itself, `name (lokalna): value`.
+    /// A value the step keeps for itself, `name (local): value`.
     fn push_local_value(&mut self, name: &str, value: &str) {
         self.context.push(PanelContextLine::plain(format!(
-            "{} (lokalna): {}",
+            "{} (local): {}",
             without_unsafe_chars(name),
             without_unsafe_chars_multiline(value)
         )));
@@ -580,10 +600,10 @@ fn composer(continuation: InputContinuationView, entries: &[PanelEntry]) -> Opti
             if field.name == "answer"
                 && field.kind == (PanelFieldKind::Text { multiline: true }) =>
         {
-            ("Odpowiedź agentowi", "Odpowiada agentowi.")
+            ("Answer to the agent", "Answers the agent.")
         }
         (PanelPlan::Message, [field]) if field.name == MESSAGE_FIELD => {
-            ("Odpowiedź do rozmowy", "Wysyła wiadomość do agenta.")
+            ("Reply in the conversation", "Sends a message to the agent.")
         }
         _ => return None,
     };
@@ -600,38 +620,38 @@ fn summary(entry: &PanelEntry, approval_label: Option<&str>) -> String {
     match &entry.plan {
         PanelPlan::Complete {
             label: Some(label), ..
-        } if resumes => format!("odpowiedziano {label} ↩ wraca do agenta"),
+        } if resumes => format!("answered {label} ↩ returns to the agent"),
         PanelPlan::Complete {
             label: Some(label), ..
-        } => format!("odpowiedziano {label}"),
-        PanelPlan::Complete { label: None, .. } => "odpowiedziano".to_string(),
-        PanelPlan::Answer => "odpowiedziano agentowi".to_string(),
-        PanelPlan::Output { label } => format!("rozwiązano problem: {label}"),
-        PanelPlan::Message => "wysłano wiadomość do agenta".to_string(),
+        } => format!("answered {label}"),
+        PanelPlan::Complete { label: None, .. } => "answered".to_string(),
+        PanelPlan::Answer => "answered the agent".to_string(),
+        PanelPlan::Output { label } => format!("problem resolved: {label}"),
+        PanelPlan::Message => "message sent to the agent".to_string(),
         PanelPlan::Approve => match approval_label {
-            Some(label) => format!("zaakceptowano {label}"),
-            None => "zaakceptowano".to_string(),
+            Some(label) => format!("accepted {label}"),
+            None => "accepted".to_string(),
         },
-        PanelPlan::Return => "zwrócono agentowi".to_string(),
+        PanelPlan::Return => "returned to the agent".to_string(),
         PanelPlan::Permission { decision } => match decision.decision {
-            PermissionDecisionKindDto::Deny => "odmówiono dostępu agentowi".to_string(),
+            PermissionDecisionKindDto::Deny => "denied the agent".to_string(),
             PermissionDecisionKindDto::Allow => match decision.scope {
                 Some(PermissionGrantScopeDto::ExactOperation) => {
-                    "zezwolono na tę operację".to_string()
+                    "allowed this operation".to_string()
                 }
                 Some(PermissionGrantScopeDto::CommandGroup) => {
-                    "zezwolono na grupę poleceń w tym tasku".to_string()
+                    "allowed the command group in this task".to_string()
                 }
                 Some(PermissionGrantScopeDto::Pattern) => {
-                    "zezwolono na polecenia według wzorca w tym tasku".to_string()
+                    "allowed the commands that match the pattern in this task".to_string()
                 }
-                None => "zezwolono agentowi".to_string(),
+                None => "allowed the agent".to_string(),
             },
         },
         PanelPlan::EntryLimit { decision } if decision == ENTRY_LIMIT_RESET_COUNTER => {
-            "wyzerowano licznik i kontynuowano".to_string()
+            "counter reset and continued".to_string()
         }
-        PanelPlan::EntryLimit { .. } => "kontynuowano po limicie".to_string(),
+        PanelPlan::EntryLimit { .. } => "continued after the limit".to_string(),
     }
 }
 

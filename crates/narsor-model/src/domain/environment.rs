@@ -697,12 +697,12 @@ pub enum RefOrigin {
 }
 
 impl RefOrigin {
-    /// Words for an error message, such as "z workflow".
+    /// Words for an error message, such as "from the workflow".
     pub fn describe(self) -> &'static str {
         match self {
-            Self::Workflow => "z workflow",
-            Self::Repository => "z konfiguracji repozytorium",
-            Self::User => "wybrany przez użytkownika",
+            Self::Workflow => "from the workflow",
+            Self::Repository => "from the repository configuration",
+            Self::User => "chosen by the user",
         }
     }
 }

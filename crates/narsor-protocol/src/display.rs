@@ -13,7 +13,7 @@ pub const TRUNCATION_MARKER: &str = "\n… [truncated by narsor]";
 pub const GENERATED_TITLE_MAX_CHARS: usize = 50;
 
 /// What a gate shows for a step that gave no reason.
-pub const NO_REASON: &str = "brak uzasadnienia";
+pub const NO_REASON: &str = "no reason given";
 
 /// Prefix attached to an automatic-resume exhaustion reason.
 pub const EXHAUSTION_REASON_PREFIX: &str = "could not resume automatically: ";

@@ -107,10 +107,10 @@ test('the queue text names the reason and no place in the queue', () => {
 
   assert.equal(
     model.queueText(queued({ reason: 'waiting_for_capacity', position: 4, running: 2, limit: 3 })),
-    'czeka na slot (2/3)',
+    'waiting for a slot (2/3)',
   );
   assert.equal(model.queueText(queued({ reason: 'controller_offline' })), 'kontroler offline 40s');
-  assert.equal(model.queueText(queued({ reason: 'admitted' })), 'przyjęte, czeka na start');
+  assert.equal(model.queueText(queued({ reason: 'admitted' })), 'accepted, waiting to start');
   assert.equal(model.queueText(task({ state: 'queued' })), 'w kolejce');
 });
 
@@ -174,13 +174,13 @@ test('the branches, the step and the notice read like the TUI', () => {
   assert.equal(model.exhaustionDetail('could not resume automatically: the workload was lost'), 'runner utracony');
   assert.equal(
     model.notice(task({ runner: { default_harness_unavailable: { harness: 'opencode', kept: 'claude-code' } } })).text,
-    'opencode niedostępny tutaj — zostaje claude-code',
+    'opencode is not available here; keeping claude-code',
   );
 });
 
-test('the Polish plural of tasks follows the number', () => {
+test('the plural of tasks follows the number', () => {
   assert.deepEqual([1, 2, 5, 12, 22, 25].map(model.tasksWord), [
-    'zadanie', 'zadania', 'zadań', 'zadań', 'zadania', 'zadań',
+    'task', 'tasks', 'tasks', 'tasks', 'tasks', 'tasks',
   ]);
 });
 
@@ -195,7 +195,7 @@ test('an archived task shows its total cost and one row per reported step', () =
   const run = archivedRun(read);
 
   assert.equal(run.kind, 'steps');
-  assert.match(run.usage, /^razem \$1\.75/);
+  assert.match(run.usage, /^total \$1\.75/);
   assert.deepEqual(run.timeline.positions.map(stepDetails), [
     'claude-code · opus · $0.50',
     'claude-code · opus · $1.25 · ◈ 2',
@@ -206,10 +206,10 @@ test('an archived task shows its total cost and one row per reported step', () =
 test('an archived task without a timeline says its storage was deleted, a failed read says why', () => {
   assert.deepEqual(archivedRun({ loading: false, error: null, data: { timeline: null } }), {
     kind: 'missing',
-    text: 'storage usunięty przy archiwizacji',
+    text: 'storage deleted when archived',
   });
-  assert.deepEqual(archivedRun({ loading: false, error: 'brak połączenia z serwerem', data: null }), {
+  assert.deepEqual(archivedRun({ loading: false, error: 'no connection to the server', data: null }), {
     kind: 'error',
-    text: 'brak połączenia z serwerem',
+    text: 'no connection to the server',
   });
 });

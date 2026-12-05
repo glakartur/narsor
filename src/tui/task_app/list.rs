@@ -2,7 +2,7 @@
 //!
 //! The list is the queue (D-T3). The server hands the tasks over in queue
 //! order — grouped by backend, in `rank` order within each — and **the client
-//! never sorts** (KTD "Kolejność listy liczy serwer"): a runner state event
+//! never sorts** (KTD "The server computes the list order"): a runner state event
 //! changes a row's icon and label in place, and only a [`TaskEventKind::Moved`]
 //! event, which carries the backend's whole new order, reorders rows. State is
 //! an attribute of a row, never a reason for it to move (D-T2, D-T5).
@@ -190,15 +190,13 @@ impl StateIcon {
 pub fn describe_loss(loss: &LossState) -> String {
     match loss {
         LossState::AutoResume { attempt, limit } => {
-            format!("wznowienie automatyczne, próba {attempt}/{limit}")
+            format!("automatic resume, attempt {attempt}/{limit}")
         }
         LossState::Exhausted(reason) => format!(
-            "nie udało się wznowić automatycznie: {}, uruchom od nowa (klawisz .)",
+            "automatic resume failed: {}, start again (key .)",
             exhaustion_detail(reason)
         ),
-        LossState::LostWhilePausing => {
-            "utracone podczas wstrzymywania, czeka na Ciebie (klawisz .)".to_string()
-        }
+        LossState::LostWhilePausing => "lost while pausing, waits for you (key .)".to_string(),
     }
 }
 
@@ -208,7 +206,7 @@ pub fn describe_loss(loss: &LossState) -> String {
 pub fn exhaustion_detail(reason: &str) -> String {
     let loss = exhaustion_loss(reason);
     if loss == UNSPECIFIED_LOSS {
-        "runner utracony".to_string()
+        "runner lost".to_string()
     } else {
         one_line(loss)
     }
@@ -379,6 +377,9 @@ pub struct RowText {
     pub since: Option<DateTime<Utc>>,
     /// The step, third line.
     pub label: String,
+    /// Whether the label names a problem, so the row draws it as one. Set by
+    /// the state that produced the label, never read back from its text.
+    pub label_is_problem: bool,
     /// The observer queue the task's current wait episode is on, when it
     /// has an entry (R21): the row shows one mark for it.
     pub queue_entry: Option<String>,
@@ -394,7 +395,7 @@ pub struct Counters {
     pub problems: usize,
 }
 
-/// Slot occupancy of a backend, for the header (`sloty 2/3`).
+/// Slot occupancy of a backend, for the header (`slots 2/3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Slots {
     /// Slots in use.
@@ -492,9 +493,9 @@ pub struct MoveRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingState {
     /// The request is on its way, or its answer was lost and it is being sent
-    /// again with the same id: `↻ wysyłanie…`.
+    /// again with the same id: `↻ sending…`.
     Sending,
-    /// The retry failed too: `✗ nie wysłano`, to be sent again by hand.
+    /// The retry failed too: `✗ not sent`, to be sent again by hand.
     NotSent,
 }
 
@@ -515,9 +516,9 @@ pub struct PendingRow {
 impl PendingRow {
     /// What the row shows.
     pub fn text(&self) -> RowText {
-        let (icon, label) = match self.state {
-            PendingState::Sending => (StateIcon::Sending, "wysyłanie…"),
-            PendingState::NotSent => (StateIcon::Problem, "nie wysłano"),
+        let (icon, label, label_is_problem) = match self.state {
+            PendingState::Sending => (StateIcon::Sending, "sending…", false),
+            PendingState::NotSent => (StateIcon::Problem, "not sent", true),
         };
         RowText {
             ticket: None,
@@ -526,6 +527,7 @@ impl PendingRow {
             title: one_line(&self.title),
             since: None,
             label: label.to_string(),
+            label_is_problem,
             queue_entry: None,
         }
     }
@@ -725,6 +727,7 @@ impl TaskList {
             title: title_of(task),
             since: activity_since(task),
             label: label_of(task),
+            label_is_problem: false,
             queue_entry: task
                 .queue_entry
                 .as_ref()
@@ -1194,7 +1197,7 @@ impl TaskList {
     // Drawing
     // -----------------------------------------------------------------
 
-    /// Draws the list into `area`: a column titled `Zadania`, one row per
+    /// Draws the list into `area`: a column titled `Tasks`, one row per
     /// task, stacked, with a bar beside the selected one
     /// ([`render_barred_list`]). `focused` lights the frame and the
     /// bar; `stale` greys every row (no connection: the rows are a
@@ -1209,8 +1212,8 @@ impl TaskList {
         now: DateTime<Utc>,
     ) {
         let mut title = match self.hidden_count() {
-            0 => " Zadania".to_string(),
-            hidden => format!(" Zadania · ✓ ukryte {hidden}"),
+            0 => " Tasks".to_string(),
+            hidden => format!(" Tasks · ✓ hidden {hidden}"),
         };
         if !self.filter.is_empty() || self.is_filtering() {
             title.push_str(" / ");
@@ -1231,10 +1234,7 @@ impl TaskList {
             .iter()
             .map(|&index| {
                 let task = &self.tasks[index];
-                (
-                    task.task_id.to_string(),
-                    self.row_text(index),
-                )
+                (task.task_id.to_string(), self.row_text(index))
             })
             .collect();
         let rows: Vec<(String, RowText)> = rows
@@ -1441,11 +1441,13 @@ fn third_line(row: &RowText, text_width: usize, now: DateTime<Utc>) -> String {
     }
 }
 
-fn label_role(label: &str) -> Role {
-    match label {
-        "nie wysłano" => Role::Problem,
-        label if label.starts_with('#') => Role::Calm,
-        _ => Role::Done,
+fn label_role(row: &RowText) -> Role {
+    if row.label_is_problem {
+        Role::Problem
+    } else if row.label.starts_with('#') {
+        Role::Calm
+    } else {
+        Role::Done
     }
 }
 
@@ -1497,7 +1499,7 @@ pub(super) fn row_text(
     ]);
     let third = Line::from(vec![
         Span::raw(" ".repeat(ROW_PREFIX.min(width))),
-        Span::styled(third, styles.of(grey(label_role(&row.label)))),
+        Span::styled(third, styles.of(grey(label_role(row)))),
     ]);
     vec![first, second, third]
 }

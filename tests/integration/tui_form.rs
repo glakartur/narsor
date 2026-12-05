@@ -258,7 +258,7 @@ fn a_rebuild_that_changes_the_entry_closes_the_confirmation() {
 #[test]
 fn a_rebuild_that_makes_the_entry_unavailable_closes_the_confirmation() {
     let chooser = confirming(vec![go("Start.")]);
-    let chooser = chooser.rebuilt(vec![go("Start.").unavailable("zajęte")]);
+    let chooser = chooser.rebuilt(vec![go("Start.").unavailable("busy")]);
     assert!(!chooser.is_confirming());
 }
 
@@ -512,7 +512,7 @@ fn an_entry_without_fields_asks_too_and_a_plain_list_does_not() {
         press(&mut asking, KeyCode::Enter),
         ChooserAction::Submit(_)
     ));
-    let mut plain = Chooser::new(vec![ChooserItem::new("pick", "Wybiera.")]);
+    let mut plain = Chooser::new(vec![ChooserItem::new("pick", "Picks.")]);
     assert!(matches!(
         press(&mut plain, KeyCode::Enter),
         ChooserAction::Submit(_)
@@ -658,7 +658,7 @@ fn without_colour_a_field_in_edit_has_no_fill() {
 fn limited_form(limit: usize) -> Chooser {
     let mut chooser = Chooser::new(vec![ChooserItem::new("go", "Start.")
         .with_field(ChooserField::text("ticket").limited(limit))
-        .with_field(ChooserField::multiline("opis"))])
+        .with_field(ChooserField::multiline("description"))])
     .with_inputs_layout();
     into_fields(&mut chooser);
     chooser

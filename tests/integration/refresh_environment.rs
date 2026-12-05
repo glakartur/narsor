@@ -381,7 +381,7 @@ async fn the_offer_and_the_refresh_refuse_a_running_task_and_allow_it_once_the_w
         panic!("a refusal with its reason: {refused:?}");
     };
     assert_eq!(code, "action_unavailable");
-    assert!(message.contains("wstrzymaj"), "{message}");
+    assert!(message.contains("pause it"), "{message}");
 
     fx.report(&lease, Observation::WorkloadLost { state_known: true });
     let interrupted = fx.client.control_task(TASK).await.unwrap();

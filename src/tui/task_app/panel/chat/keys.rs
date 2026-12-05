@@ -26,7 +26,7 @@ impl Chat {
             ChooserAction::Submit(_) => {
                 let text = self.draft_text();
                 if text.is_empty() {
-                    ChatEffect::Notice("Napisz, co agent ma zobaczyć.".to_string())
+                    ChatEffect::Notice("Write what the agent should see.".to_string())
                 } else {
                     ChatEffect::Send(text)
                 }

@@ -71,7 +71,7 @@ impl TaskApp {
         }
     }
 
-    /// `.` → *Wybierz wyjście*: the details of the selected task with its
+    /// `.` → *Choose the exit*: the details of the selected task with its
     /// panel unfolded and focused on the *Action* form, the cursor on the
     /// first exit.
     pub(in crate::tui::task_app) fn open_exit_choice(&mut self) {
@@ -90,7 +90,7 @@ impl TaskApp {
             self.detail.view_mut(&id).waiting.end_exit_request();
             self.notify(
                 Severity::Warning,
-                "Wybierz wyjście: akcja nie jest już dostępna",
+                "Choose the exit: the action is no longer available",
             );
         }
     }
@@ -131,7 +131,7 @@ impl TaskApp {
                 view.waiting.expand();
                 self.panel_focus = true;
             }
-            _ => self.notify(Severity::Warning, "to zadanie na nic nie czeka"),
+            _ => self.notify(Severity::Warning, "this task waits for nothing"),
         }
     }
 
@@ -181,22 +181,22 @@ impl TaskApp {
         if exit_lost {
             self.notify(
                 Severity::Warning,
-                "Wybierz wyjście: akcja nie jest już dostępna",
+                "Choose the exit: the action is no longer available",
             );
             self.panel_focus = false;
         }
         if switched {
             self.notify(
                 Severity::Warning,
-                "agent czeka na coś nowego — formularz zmieniony, szkic zostaje",
+                "the agent waits for something new — the form changed, the draft stays",
             );
         }
         if lost && self.panel_focus {
             self.panel_focus = false;
             let text = if released {
-                "oczekiwanie zniknęło — szkic został w panelu do skopiowania"
+                "the wait is gone — the draft stays in the panel to copy"
             } else {
-                "oczekiwanie zniknęło (odpowiedź z innego klienta?)"
+                "the wait is gone (an answer from another client?)"
             };
             self.notify(Severity::Warning, text);
         }
@@ -306,7 +306,7 @@ impl TaskApp {
                 || (submission.label.clone(), Vec::new()),
                 |item| (item.label.clone(), one_line_per_row(&item.description)),
             );
-        lines.push("! Tego nie da się cofnąć.".to_string());
+        lines.push("! This cannot be undone.".to_string());
         self.confirm_answer(request, format!("{} !", one_line(&label)), lines);
         Request::None
     }
@@ -439,7 +439,7 @@ impl TaskApp {
                 let reason = failure_reason(&error);
                 self.note_transport(&error);
                 self.settle_answer(&task_id, &waiting_id, Err((reason.clone(), retryable)));
-                let text = format!("{title}: nie wysłano — {reason}");
+                let text = format!("{title}: not sent — {reason}");
                 if retryable {
                     self.notify(Severity::Error, text);
                 } else {
@@ -464,7 +464,7 @@ impl TaskApp {
     }
 
     /// Starts the read of the conductor's state when the answer panel is made
-    /// of it, or the *Dyrygent* tab is shown, and the task has not got it for
+    /// of it, or the *Conductor* tab is shown, and the task has not got it for
     /// this revision. One read serves both. The tab's chat is read from the
     /// last entry held, a page at a time, up to [`conductor::MAX_PAGES`] pages.
     pub(in crate::tui::task_app) fn start_conductor_read(&mut self, id: &str, revision: u64) {

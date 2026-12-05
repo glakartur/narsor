@@ -1,4 +1,4 @@
-// *Stan*: the complete execution state of the task (context, locals,
+// *State*: the complete execution state of the task (context, locals,
 // conductor state) as a flat list of `path: value` rows, read on demand.
 
 import { html, useEffect, useRef, useState } from '../../lib.js';
@@ -7,8 +7,8 @@ import { clock } from '../../text.js';
 import { RUNNER_SILENT, useRead } from '../read.js';
 
 // This tab reads only when the owner asks, so a silent runner is retried by
-// "Odśwież", not by the next change of the task.
-const RUNNER_SILENT_HERE = 'runner nie odpowiada — odśwież, aby spróbować ponownie';
+// "Refresh", not by the next change of the task.
+const RUNNER_SILENT_HERE = 'the runner does not answer: refresh to try again';
 
 /**
  * Reads the state of a task. A reader that is still starting becomes the
@@ -84,13 +84,13 @@ export function State({ api, task }) {
 
   return html`<div class="state-tab">
     <div class="state-head">
-      <button onClick=${() => setRefreshes((count) => count + 1)} disabled=${loading}>Odśwież</button>
-      ${loading && data && html`<span class="muted small-text">odczytuję…</span>`}
-      ${data?.status === 'available' && html`<span class="muted small-text">odczyt ${clock(data.read_at)}</span>`}
+      <button onClick=${() => setRefreshes((count) => count + 1)} disabled=${loading}>Refresh</button>
+      ${loading && data && html`<span class="muted small-text">reading…</span>`}
+      ${data?.status === 'available' && html`<span class="muted small-text">read ${clock(data.read_at)}</span>`}
     </div>
     ${error && html`<p class="tab-note role-attention">${error === RUNNER_SILENT ? RUNNER_SILENT_HERE : error}</p>`}
-    ${!data && !error && loading && html`<p class="empty">odczytuję stan…</p>`}
-    ${data?.status === 'unavailable' && html`<p class="tab-note muted">stan niedostępny: ${data.message || data.reason}</p>`}
+    ${!data && !error && loading && html`<p class="empty">reading the state…</p>`}
+    ${data?.status === 'unavailable' && html`<p class="tab-note muted">state unavailable: ${data.message || data.reason}</p>`}
     ${rows.map((row) => html`<${Row} key=${row.path} row=${row} open=${unfolded.has(row.path)} onToggle=${() => toggle(row.path)} />`)}
   </div>`;
 }

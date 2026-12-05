@@ -1,7 +1,7 @@
 //! How an event of an old execution reads: one line for a list and every field
 //! for a detail window.
 //!
-//! Pure functions of one [`Event`]; the *Zdarzenia* tab of
+//! Pure functions of one [`Event`]; the *Events* tab of
 //! [`super::task_app`] draws what they return.
 
 use serde_json::Value;
@@ -293,7 +293,7 @@ fn elide(text: &str, limit: usize) -> String {
 }
 
 /// The row of a permission denial that did not stop the step:
-/// `odmowa pominięta · <source> · <tool> · <key parameter>`.
+/// `refusal skipped · <source> · <tool> · <key parameter>`.
 ///
 /// The source comes before the key parameter and only the key parameter is
 /// cut at the end, so on a narrow terminal the operator still sees who was
@@ -311,7 +311,7 @@ fn ignored_denial_row(tool_name: &str, summary: &str, source: Option<&SubagentRe
     };
     let tool = elide(&one_line(tool_name), NAME_LIMIT);
     let key = elide(&one_line(summary), KEY_LIMIT);
-    join_present(&["odmowa pominięta", &source, &tool, &key], " · ")
+    join_present(&["refusal skipped", &source, &tool, &key], " · ")
 }
 
 /// The parts that are not empty, joined by `separator`.
@@ -345,12 +345,15 @@ fn ignored_denial_detail_lines(data: &EventData) -> Vec<String> {
         None => "agent".to_string(),
     };
     let mut fields = vec![
-        ("źródło", source),
-        ("narzędzie", tool_name.clone()),
-        ("id wywołania", tool_use_id.clone()),
-        ("id próby", action_execution_id.clone().unwrap_or_default()),
-        ("powód", reason.clone().unwrap_or_default()),
-        ("wejście", summary.clone()),
+        ("source", source),
+        ("tool", tool_name.clone()),
+        ("call id", tool_use_id.clone()),
+        (
+            "attempt id",
+            action_execution_id.clone().unwrap_or_default(),
+        ),
+        ("reason", reason.clone().unwrap_or_default()),
+        ("input", summary.clone()),
     ];
     fields.retain(|(_, value)| !value.trim().is_empty());
 

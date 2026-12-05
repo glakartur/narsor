@@ -37,7 +37,7 @@ fn key(app: &mut TaskApp, character: char) -> Request {
     press(app, KeyCode::Char(character))
 }
 
-/// `Alt+3`: Automatyzacje, the third view of the view menu.
+/// `Alt+3`: Automations, the third view of the view menu.
 fn open_automations(app: &mut TaskApp) -> Request {
     app.on_key(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::ALT))
 }

@@ -22,7 +22,7 @@
 //! A list (tasks, history, the step timeline, every chooser) brackets its
 //! selected item: a full-width rule in a row directly above it, another
 //! directly below it and a bar beside each of its lines. A transcript and
-//! *Zdarzenia* keep the bar alone. Both come from [`Styles::selection_marks`]:
+//! *Events* keep the bar alone. Both come from [`Styles::selection_marks`]:
 //! always thin `─`/`│`, in [`Role::Focus`] where the keys are and in
 //! [`Role::Done`] elsewhere. The content keeps its own roles, and without
 //! colour bold and dim still tell the two apart.
@@ -60,7 +60,7 @@ pub enum Role {
     /// Needs the operator: `?`, the waiting panel's frame, `? n`, `◌ ponawiam`.
     Attention,
     /// A problem, an error, something irreversible: `!`, `! n`,
-    /// `✖ brak połączenia`, `!` actions, field errors.
+    /// `✖ no connection`, `!` actions, field errors.
     Problem,
     /// Happening now: `●` running, `⟳` starting, `● live`, a success
     /// notification.

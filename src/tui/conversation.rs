@@ -50,7 +50,7 @@ pub fn unclassified_preview(raw: &[u8]) -> (Cow<'_, str>, bool) {
 }
 
 /// Closes a detail preview that does not show everything.
-const PREVIEW_CUT_NOTE: &str = "(podgląd skrócony, pełna treść w widoku raw)";
+const PREVIEW_CUT_NOTE: &str = "(preview cut, full text in the raw view)";
 
 /// Correlation scope of tool operations (call and result).
 const TOOL_SCOPE: &str = "tools";
@@ -447,7 +447,7 @@ fn group(transcript: TranscriptEntry, event: &TranscriptEvent) -> TranscriptEntr
                     None,
                     Some(category.label()),
                 )
-                .with_group_family("Techniczne")
+                .with_group_family("Technical")
         }
         _ => transcript,
     }
@@ -761,7 +761,7 @@ mod tests {
         assert!(
             rendered
                 .iter()
-                .any(|line| line == "Narzędzie · Bash git status · zakończone · błąd"),
+                .any(|line| line == "Tool · Bash git status · finished · error"),
             "{rendered:?}"
         );
     }
@@ -788,7 +788,7 @@ mod tests {
         assert!(
             rendered
                 .iter()
-                .any(|line| line == "Techniczne · hook · 3 wpisy"),
+                .any(|line| line == "Technical · hook · 3 entries"),
             "{rendered:?}"
         );
     }
@@ -900,10 +900,13 @@ mod tests {
         let headers = group_headers(&state);
         assert_eq!(headers.len(), 2, "{headers:?}");
         assert!(
-            headers[0].starts_with("▸ Walidacja · 3 wpisy"),
+            headers[0].starts_with("▸ Walidacja · 3 entries"),
             "{headers:?}"
         );
-        assert!(headers[1].starts_with("▸ Przegląd · 1 wpis"), "{headers:?}");
+        assert!(
+            headers[1].starts_with("▸ Przegląd · 1 entry"),
+            "{headers:?}"
+        );
         let main = state
             .logical_lines()
             .into_iter()
@@ -924,7 +927,7 @@ mod tests {
             .collect();
         assert_eq!(headers.len(), 2, "{headers:?}");
         assert!(
-            headers[0].starts_with("▸ Walidacja · 2 wpisy"),
+            headers[0].starts_with("▸ Walidacja · 2 entries"),
             "{headers:?}"
         );
         assert!(headers[1].contains("AGENT · Agent"), "{headers:?}");
@@ -959,7 +962,7 @@ mod tests {
             let state = state_of(&[text(&first, 1), text(&first, 2), text(&second, 3)], 36);
             let lines = state.logical_lines();
             let visible = crate::tui::transcript::wrap_visible_lines(&lines, 36, 0, 100);
-            for (index, count) in ["2 wpisy", "1 wpis"].into_iter().enumerate() {
+            for (index, count) in ["2 entries", "1 entry"].into_iter().enumerate() {
                 let id = group_id(&state, index);
                 let rows: Vec<_> = visible
                     .iter()
@@ -1006,7 +1009,7 @@ mod tests {
             .count();
         let operations = lines
             .iter()
-            .filter(|line| line.nested && line.text.contains("Narzędzie · Bash ls · zakończone"))
+            .filter(|line| line.nested && line.text.contains("Tool · Bash ls · finished"))
             .count();
         assert_eq!((headers, operations), (1, 1), "{lines:?}");
     }
@@ -1064,10 +1067,10 @@ mod tests {
         let running = state_of(&[task_call.clone(), work[0].clone(), work[1].clone()], 80);
         let header = &group_headers(&running)[0];
         assert!(
-            !header.contains("trwa") && !header.contains("zakończony"),
+            !header.contains("running") && !header.contains("finished"),
             "{header}"
         );
-        assert!(header.contains("błędy: 1"), "{header}");
+        assert!(header.contains("errors: 1"), "{header}");
         let done = state_of(
             &[task_call, work[0].clone(), work[1].clone(), task_result],
             80,
@@ -1085,7 +1088,7 @@ mod tests {
         state.append(transcript_entries(&text(&who, 3)));
         let headers = group_headers(&state);
         assert!(
-            headers[0].starts_with("▸ Walidacja · 2 wpisy"),
+            headers[0].starts_with("▸ Walidacja · 2 entries"),
             "{headers:?}"
         );
         assert_eq!(state.selected_entry(), Some(&id));

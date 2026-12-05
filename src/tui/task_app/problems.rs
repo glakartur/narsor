@@ -380,12 +380,12 @@ impl TaskApp {
         match written {
             Ok(path) => self.notifier.push_held(
                 Severity::Success,
-                format!("dziennik problemów zapisany: {}", path.display()),
+                format!("problem log saved: {}", path.display()),
                 now,
             ),
             Err(error) => self.notifier.push_held(
                 Severity::Error,
-                format!("nie udało się zapisać dziennika problemów: {error}"),
+                format!("could not save the problem log: {error}"),
                 now,
             ),
         }
@@ -397,7 +397,7 @@ mod tests {
     use super::*;
 
     fn shown_at(at: Instant, text: &str) -> Problem {
-        Problem::shown("Przebieg — task t1".to_string(), "error", text, at)
+        Problem::shown("Progress — task t1".to_string(), "error", text, at)
     }
 
     #[test]

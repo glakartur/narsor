@@ -34,7 +34,7 @@ fn grouped_detail_lines<'a>(
                 let keep = !line.is_empty() && omitted_line != Some(line);
                 keep.then(|| {
                     let attribution = if is_error_entry(member) {
-                        "BŁĄD · "
+                        "ERROR · "
                     } else {
                         ""
                     };
@@ -113,17 +113,14 @@ fn subagent_name(order: usize, threads: &[SubagentThread]) -> String {
     }
 }
 
-/// `name · N wpisy · błędy: F`, on one line at `width`: the name is cut with
+/// `name · N entries · errors: F`, on one line at `width`: the name is cut with
 /// `…`, the rest never is. No run state is shown: the stream carries no
 /// reliable end signal for a subagent (a background one answers its `Task`
 /// call at once and keeps running).
 fn subagent_header(name: &str, members: usize, failures: usize, width: usize) -> String {
-    let mut tail = format!(
-        " · {members} {}",
-        plural(members, ["wpis", "wpisy", "wpisów"])
-    );
+    let mut tail = format!(" · {members} {}", plural(members, ["entry", "entries"]));
     if failures > 0 {
-        tail.push_str(&format!(" · błędy: {failures}"));
+        tail.push_str(&format!(" · errors: {failures}"));
     }
     let room = width.saturating_sub(2 + tail.chars().count()).max(1);
     format!("{}{tail}", clip(name, room))
@@ -320,12 +317,12 @@ impl TranscriptState {
                 });
                 let failed = included.iter().any(|member| is_error_entry(member));
                 let mut summary = format!(
-                    "Narzędzie · {} · {}",
+                    "Tool · {} · {}",
                     grouping.name,
-                    if completed { "zakończone" } else { "w toku" }
+                    if completed { "finished" } else { "running" }
                 );
                 if failed {
-                    summary.push_str(" · błąd");
+                    summary.push_str(" · error");
                 }
                 operation.rendered_lines = vec![summary];
                 operation.detail_lines = grouped_detail_lines(included.iter().copied(), None);
@@ -410,16 +407,20 @@ impl TranscriptState {
             let mut summary = format!("{} · {}", grouping.family, grouping.name);
             if !operations.is_empty() {
                 if completed > 0 {
-                    summary.push_str(&format!(" · {completed} zakończone"));
+                    summary.push_str(&format!(" · {completed} finished"));
                 }
                 if in_progress > 0 {
-                    summary.push_str(&format!(" · {in_progress} w toku"));
+                    summary.push_str(&format!(" · {in_progress} running"));
                 }
             } else {
-                summary.push_str(&format!(" · {} wpisy", included.len()));
+                summary.push_str(&format!(
+                    " · {} {}",
+                    included.len(),
+                    plural(included.len(), ["entry", "entries"])
+                ));
             }
             if has_error {
-                summary.push_str(" · błąd");
+                summary.push_str(" · error");
             }
             group.rendered_lines = vec![summary.clone()];
             group.detail_lines = grouped_detail_lines(included.iter().copied(), Some(&summary));

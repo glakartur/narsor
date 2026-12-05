@@ -7,15 +7,15 @@
 //! ```text
 //! code: orders-api · ⎇ feat/nar-12-orders → main · +120 −34 · #42 ↗
 //! docs: orders-docs · ⎇ main
-//! ● running · krok 3 · implement · code-review v3 · 14m
-//! razem $68.30 · ✨ $34.15 ↑304 ↓72k (👥 2 $12 ↑100 ↓20k) · ⚡ $34.15 ↑304 ↓72k
+//! ● running · step 3 · implement · code-review v3 · 14m
+//! total $68.30 · ✨ $34.15 ↑304 ↓72k (👥 2 $12 ↑100 ↓20k) · ⚡ $34.15 ↑304 ↓72k
 //! ├──────────────────────────────────────────────────────────────────┤
-//! │  Rozmowa   Przebieg   Zdarzenia   Dyrygent   Stan   Info         │
+//! │  Conversation   Progress   Events   Conductor   State   Info      │
 //! ├──━━━━━━━─────────────────────────────────────────────────────────┤
 //!   ● ✨ review #1 · ✓ ✨ plan #1
 //! ──━━━━━━━━━━━──────────────────────────────────────────────────────
 //!   … the conversation of the selected step …
-//!   ⠋ agent pracuje · śledzi
+//!   ⠋ agent works · tracking
 //! ```
 //!
 //! # What it remembers
@@ -28,9 +28,9 @@
 //! # Reading
 //!
 //! [`TaskApp::sync_detail`] reads what the selected task's visible tab needs
-//! and has not got: the timeline always (the header's `krok n` and the
-//! following need it), the attempts of the conversation for *Przebieg* and
-//! *Rozmowa*, the events for *Zdarzenia*. A task whose row moved to a newer
+//! and has not got: the timeline always (the header's `step n` and the
+//! following need it), the attempts of the conversation for *Progress* and
+//! *Conversation*, the events for *Events*. A task whose row moved to a newer
 //! revision, or a list that was read again, makes the data due; nothing is
 //! read twice for the same revision. Every answer goes through
 //! [`TaskApp::on_detail_read`], so a test can hand over any answer — a relay
@@ -142,12 +142,12 @@ impl TaskDetail {
         &self.waiting
     }
 
-    /// *Przebieg*.
+    /// *Progress*.
     pub fn progress(&self) -> &Progress {
         &self.progress
     }
 
-    /// *Rozmowa*.
+    /// *Conversation*.
     pub fn conversation(&self) -> &Conversation {
         &self.conversation
     }
@@ -157,7 +157,7 @@ impl TaskDetail {
         &self.attempts
     }
 
-    /// *Zdarzenia*.
+    /// *Events*.
     pub fn events(&self) -> &Events {
         &self.events
     }
@@ -171,18 +171,18 @@ impl TaskDetail {
         &mut self.info
     }
 
-    /// *Stan*.
+    /// *State*.
     pub fn state(&self) -> &State {
         &self.state
     }
 
-    /// *Dyrygent*.
+    /// *Conductor*.
     pub fn conductor(&self) -> &Conductor {
         &self.conductor
     }
 
     /// What the operator wrote and has not sent: in the answer panel and in
-    /// the text box of *Dyrygent*.
+    /// the text box of *Conductor*.
     pub fn draft_text(&self) -> String {
         let chat = self.conductor.draft();
         let panel = self.waiting.draft_text();
@@ -193,7 +193,7 @@ impl TaskDetail {
         }
     }
 
-    /// Turns on the follow of *Przebieg* (the running step) and of *Rozmowa*
+    /// Turns on the follow of *Progress* (the running step) and of *Conversation*
     /// (the newest step at its newest entry). A follow already on stays on.
     pub(super) fn follow_running(&mut self) {
         self.progress.follow_running();
@@ -225,7 +225,7 @@ impl TaskDetail {
         self.waiting.invalidate();
     }
 
-    /// What a key does in `tab`; on *Przebieg* `step` says whether the keys
+    /// What a key does in `tab`; on *Progress* `step` says whether the keys
     /// pick the step or read its conversation. Cursors, scroll positions and
     /// modes live here and survive anything but the task being gone.
     pub fn on_action(&mut self, tab: DetailTab, step: StepFocus, action: Action) {
@@ -243,7 +243,7 @@ impl TaskDetail {
     /// `by` is 1 down, -1 up. The text under the pointer moves
     /// [`WHEEL_LINES`] lines, as far as its line keys take it; the
     /// conversations move by lines rather than by entries, as their page
-    /// keys do, so a long entry does not jump past. On *Przebieg* a notch
+    /// keys do, so a long entry does not jump past. On *Progress* a notch
     /// over the axis moves the selection one step, as `↓` and `↑` move it,
     /// and a notch over the step's conversation scrolls it without entering
     /// it.
@@ -271,7 +271,7 @@ impl TaskDetail {
 
     /// A click on the content of `tab` at `column`, `row`: in a conversation
     /// the entry drawn there gets the cursor, as the line keys give it. A
-    /// click on *Przebieg* moves the level of the focus, so the application
+    /// click on *Progress* moves the level of the focus, so the application
     /// takes it.
     pub fn on_click(&mut self, tab: DetailTab, column: u16, row: u16) {
         match tab {
@@ -283,7 +283,7 @@ impl TaskDetail {
         }
     }
 
-    /// In *Rozmowa* `←` / `→` pick the step, `f` follows the newest one and
+    /// In *Conversation* `←` / `→` pick the step, `f` follows the newest one and
     /// the other keys read it.
     fn on_conversation_action(&mut self, action: Action) {
         let rebuild = match action {
@@ -389,7 +389,7 @@ impl TaskDetail {
     }
 }
 
-/// The level of the focus on *Przebieg* of a set of details — the tasks' or
+/// The level of the focus on *Progress* of a set of details — the tasks' or
 /// the history's — and the moves between the levels, which keep every
 /// timeline's hold on its step in line with it.
 #[derive(Debug, Clone, Copy, Default)]
@@ -462,7 +462,7 @@ enum StepDrop {
 /// What the bar says when the step whose conversation was read left the run.
 fn step_gone_notice(label: &str) -> String {
     format!(
-        "{}: krok zniknął z przebiegu — fokus wrócił na oś",
+        "{}: the step is gone from the run — focus returned to the timeline",
         one_line(label)
     )
 }
@@ -514,18 +514,18 @@ pub fn readiness(task: &TaskSummary) -> Readiness {
     }
 }
 
-/// What *Przebieg*, *Rozmowa*, *Zdarzenia* and *Dyrygent* say when there is
-/// nothing to show, or `None` when there is. *Przebieg* of a history entry
+/// What *Progress*, *Conversation*, *Events* and *Conductor* say when there is
+/// nothing to show, or `None` when there is. *Progress* of a history entry
 /// asks [`closed_run_message`] instead: the archive kept its run.
 pub fn unstarted_message(task: &TaskSummary) -> Option<String> {
     match readiness(task) {
         Readiness::Started => None,
         Readiness::Archived => Some(STORAGE_DELETED_AT_ARCHIVE.to_string()),
-        Readiness::NotStarted => Some("jeszcze nie wystartowało, w kolejce".to_string()),
+        Readiness::NotStarted => Some("not started yet, queued".to_string()),
     }
 }
 
-/// What *Przebieg* of an archived task says instead of its steps: only an
+/// What *Progress* of an archived task says instead of its steps: only an
 /// answer without any timeline means the run is gone. While the read is under
 /// way or failed, the tab itself says so.
 pub fn closed_run_message(progress: &Progress) -> Option<String> {
@@ -644,7 +644,7 @@ pub const RELAYED_READ_LIMIT: std::time::Duration = std::time::Duration::from_se
 pub fn runner_not_answering() -> ClientError {
     ClientError::Degraded {
         code: "runner_timeout".to_string(),
-        message: "runner nie odpowiada — spróbuję ponownie przy następnej zmianie".to_string(),
+        message: "the runner does not answer — will try again at the next change".to_string(),
         retry_after: None,
     }
 }
@@ -865,8 +865,8 @@ impl TaskApp {
         }
     }
 
-    /// Whether the activity row of the tab shown moves: on *Rozmowa* and
-    /// *Przebieg* the selected step runs, on *Dyrygent* an invocation of the conductor runs.
+    /// Whether the activity row of the tab shown moves: on *Conversation* and
+    /// *Progress* the selected step runs, on *Conductor* an invocation of the conductor runs.
     pub fn activity_moves(&self) -> bool {
         if !matches!(self.view, super::View::Tasks) {
             return false;
@@ -983,7 +983,7 @@ impl TaskApp {
             let key = key_of(Context::Details, Action::RereadState).unwrap_or_default();
             self.notify(
                 Severity::Warning,
-                format!("{key}: to działa w zakładce Stan"),
+                format!("{key}: this works on the State tab"),
             );
             return;
         }
@@ -1297,12 +1297,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles,
     let mut panel = app.take_action_panel();
     let Some(view) = app.detail_view() else {
         app.restore_action_panel(panel);
-        let inner = styles.render_panel(frame, area, " Szczegóły ", frame_focused);
+        let inner = styles.render_panel(frame, area, " Details ", frame_focused);
         frame.render_widget(
-            Paragraph::new(Line::styled(
-                "brak zaznaczonego zadania",
-                styles.of(Role::Done),
-            )),
+            Paragraph::new(Line::styled("no task selected", styles.of(Role::Done))),
             inner,
         );
         return;
@@ -1350,7 +1347,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles,
 /// Where the keys are, as the details draw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum KeysAt {
-    /// In the tab's content; on *Przebieg* at this level.
+    /// In the tab's content; on *Progress* at this level.
     Content(StepFocus),
     /// In the answer panel.
     Panel,
@@ -1381,10 +1378,10 @@ pub(super) struct ViewOptions {
     pub(super) loading: bool,
     /// The frame's edge cuts the title, so the header says it in full.
     pub(super) title_cut: bool,
-    /// A history entry: *Przebieg* shows the run the archive kept, with
+    /// A history entry: *Progress* shows the run the archive kept, with
     /// nothing to follow and no step to open.
     pub(super) closed_run: bool,
-    /// How many rows a step takes on the axis of *Przebieg*.
+    /// How many rows a step takes on the axis of *Progress*.
     pub(super) axis_rows: AxisRows,
 }
 
@@ -1497,7 +1494,7 @@ pub(super) fn render_view(
         );
         frame.render_widget(
             Paragraph::new(Line::styled(
-                "więcej danych pojawi się po wejściu w zadanie (Enter)",
+                "more data appears after you enter the task (Enter)",
                 styles.of(Role::Attention),
             )),
             message,
@@ -1551,10 +1548,7 @@ pub(super) fn render_view(
         && loading
     {
         frame.render_widget(
-            Paragraph::new(Line::styled(
-                "wczytuję dane szczegółowe…",
-                styles.of(Role::Done),
-            )),
+            Paragraph::new(Line::styled("loading the details…", styles.of(Role::Done))),
             content,
         );
         return ViewAreas {
@@ -2175,7 +2169,7 @@ fn notice(task: &TaskSummary, styles: &Styles, stale: bool, width: u16) -> Optio
     }
     let unavailable = task.runner.as_ref()?.default_harness_unavailable.as_ref()?;
     let text = format!(
-        "{} niedostępny tutaj — zostaje {}",
+        "{} unavailable here — {} stays",
         one_line(&unavailable.harness),
         one_line(&unavailable.kept)
     );
@@ -2216,9 +2210,9 @@ fn status_parts(task: &TaskSummary, progress: &Progress) -> Vec<(String, Role)> 
     });
     let step_number = progress.step_count().map(|(at, _)| at);
     match (step_number, named) {
-        (Some(at), Some(name)) => parts.push((format!("krok {at} · {name}"), Role::Calm)),
-        (Some(at), None) => parts.push((format!("krok {at}"), Role::Calm)),
-        (None, Some(name)) => parts.push((format!("krok {name}"), Role::Calm)),
+        (Some(at), Some(name)) => parts.push((format!("step {at} · {name}"), Role::Calm)),
+        (Some(at), None) => parts.push((format!("step {at}"), Role::Calm)),
+        (None, Some(name)) => parts.push((format!("step {name}"), Role::Calm)),
         (None, None) => {}
     }
     parts.push(workflow);
@@ -2247,19 +2241,19 @@ fn elapsed(task: &TaskSummary) -> Option<i64> {
     Some((until - task.created_at).num_seconds())
 }
 
-/// `kontroler offline 4m` when no live controller holds the task's backend.
+/// `controller offline 4m` when no live controller holds the task's backend.
 fn controller_offline(task: &TaskSummary) -> Option<String> {
     use crate::controller_protocol::Freshness;
     match &task.controller {
         Some(controller) if controller.freshness == Freshness::Live => None,
         Some(controller) => Some(match controller.last_heartbeat_at {
             Some(at) => format!(
-                "kontroler offline {}",
+                "controller offline {}",
                 short_age((task.as_of - at).num_seconds())
             ),
-            None => "kontroler offline".to_string(),
+            None => "controller offline".to_string(),
         }),
-        None => Some("brak kontrolera".to_string()),
+        None => Some("no controller".to_string()),
     }
 }
 
@@ -2269,16 +2263,16 @@ pub fn queue_text(task: &TaskSummary) -> String {
     match task.queue.as_ref() {
         Some(queue) => match &queue.reason {
             QueueReason::WaitingForCapacity { running, limit, .. } => {
-                format!("czeka na slot ({running}/{limit})")
+                format!("waits for a slot ({running}/{limit})")
             }
             QueueReason::ControllerOffline => format!(
-                "kontroler offline {}",
+                "controller offline {}",
                 short_age((task.as_of - queue.since).num_seconds())
             ),
-            QueueReason::Admitted => "przyjęte, czeka na start".to_string(),
-            QueueReason::BackendUnknown { .. } => "backend nieznany".to_string(),
+            QueueReason::Admitted => "admitted, waits to start".to_string(),
+            QueueReason::BackendUnknown { .. } => "backend unknown".to_string(),
         },
-        None => "w kolejce".to_string(),
+        None => "queued".to_string(),
     }
 }
 

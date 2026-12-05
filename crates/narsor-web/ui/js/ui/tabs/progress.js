@@ -1,4 +1,4 @@
-// *Przebieg*: the axis of the timeline positions. Choosing a step shows its
+// *Progress*: the axis of the timeline positions. Choosing a step shows its
 // conversation. The current step is followed until the operator chooses
 // another one. In the history (`readOnly`) only the step rows are shown:
 // the conversation is gone with the storage.
@@ -30,7 +30,7 @@ function Step({ position, selected, now, onSelect }) {
 
 /** The entry and exit scripts of the gate under its step (R20). */
 export function GateScripts({ gate }) {
-  return html`<ul class="gate-scripts small-text" aria-label="Skrypty kolejki">
+  return html`<ul class="gate-scripts small-text" aria-label="Queue scripts">
     ${gateLines(gate).map((line) => html`<li class=${`role-${line.role}`}>${line.text}</li>`)}
   </ul>`;
 }
@@ -43,26 +43,26 @@ export function Progress({ api, task, timeline, now, readOnly = false }) {
   useEffect(() => setChosen(null), [task.task_id]);
   const selected = chosen ?? current;
   const position = positions.find((p) => p.label === selected) ?? null;
-  if (!positions.length) return html`<p class="empty">brak kroków</p>`;
+  if (!positions.length) return html`<p class="empty">no steps</p>`;
   if (readOnly) {
-    return html`<ol class="axis read-only" aria-label="Kroki">
+    return html`<ol class="axis read-only" aria-label="Steps">
       ${positions.map((p) => html`<${Step} key=${p.label} position=${p} now=${now} />`)}
     </ol>`;
   }
   return html`
     <div class="progress">
-      <ol class="axis" aria-label="Kroki">
+      <ol class="axis" aria-label="Steps">
         ${positions.map((p) => html`<${Step} key=${p.label} position=${p} now=${now} selected=${p.label === selected}
           onSelect=${(label) => setChosen(label === current ? null : label)} />`)}
       </ol>
       <div class="step-detail">
         <div class="step-detail-head">
           <strong>${position?.label}</strong>
-          <span class=${chosen ? 'muted' : 'role-live'}>${chosen ? html`· ręcznie <button class="link" onClick=${() => setChosen(null)}>podążaj</button>` : '↧ podąża'}</span>
+          <span class=${chosen ? 'muted' : 'role-live'}>${chosen ? html`· manual <button class="link" onClick=${() => setChosen(null)}>follow</button>` : '↧ following'}</span>
         </div>
         ${gate && position && position.label === gatePositionLabel(positions, gate) && html`<${GateScripts} gate=${gate} />`}
         ${position && html`<${Conversation} api=${api} task=${task} positions=${[position]}
-          emptyText=${position.conversation?.state === 'not_created' ? `rozmowa nie powstała: ${position.conversation.reason ?? ''}` : 'ten krok nie ma rozmowy'} />`}
+          emptyText=${position.conversation?.state === 'not_created' ? `no conversation was created: ${position.conversation.reason ?? ''}` : 'this step has no conversation'} />`}
       </div>
     </div>`;
 }

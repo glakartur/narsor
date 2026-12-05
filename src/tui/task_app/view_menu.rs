@@ -2,16 +2,16 @@
 //! of the view in the header.
 //!
 //! ```text
-//! narsor · local ● live ▾ Taski
+//! narsor · local ● live ▾ Tasks
 //!                       ╭ Menu ──────────────╮
-//!                       │ ▸ Taski      Alt+1 │
-//!                       │   Historia   Alt+2 │
+//!                       │ ▸ Tasks      Alt+1 │
+//!                       │   History    Alt+2 │
 //!                       │   …                │
 //!                       │ ────────────────── │
 //!                       │   Harness          │
 //!                       │   Limit            │
-//!                       │   Pomoc            │
-//!                       │   Wyjście          │
+//!                       │   Help             │
+//!                       │   Quit             │
 //!                       ╰────────────────────╯
 //! ```
 //!
@@ -21,11 +21,11 @@
 //! ([`keymap::Context::ViewMenu`]), and it is drawn over everything, on the
 //! too-small screen as well. The view under it keeps drawing and refreshing
 //! (AE1): nothing but its own keys closes it. It replaces the old quit
-//! confirmation: `q` opens it on Wyjście, and a second `q` there quits.
+//! confirmation: `q` opens it on Quit, and a second `q` there quits.
 //!
 //! The items reuse the entry points the keys had: a view goes through
 //! [`super::TaskApp::switch_view`] (by [`Request::SwitchView`]), Harness and
-//! Limit through [`Request::OpenHarness`] and [`Request::OpenLimit`], Pomoc
+//! Limit through [`Request::OpenHarness`] and [`Request::OpenLimit`], Help
 //! opens the help.
 //!
 //! The geometry of the last frame is kept for the mouse: where the header
@@ -77,8 +77,8 @@ impl MenuItem {
             Self::View(view) => view.title(),
             Self::Harness => "Harness",
             Self::Limit => "Limit",
-            Self::Help => "Pomoc",
-            Self::Quit => "Wyjście",
+            Self::Help => "Help",
+            Self::Quit => "Quit",
         }
     }
 
@@ -90,8 +90,8 @@ impl MenuItem {
 /// The separator is drawn before the first item that is not a view.
 const FIRST_AFTER_SEPARATOR: usize = MainView::ALL.len();
 
-/// What is said under Wyjście while a draft would be lost (R24).
-pub const DRAFT_WARNING: &str = "Niewysłany szkic zostanie utracony.";
+/// What is said under Quit while a draft would be lost (R24).
+pub const DRAFT_WARNING: &str = "The unsent draft will be lost.";
 
 /// The state of the view menu: whether it is open and which item has the
 /// cursor; and where the last frame drew the view name and the items.
@@ -115,7 +115,7 @@ impl ViewMenu {
         self.open.then(|| MenuItem::ALL[self.cursor])
     }
 
-    /// Where the header drew the view name in the last frame (`▾ Taski`);
+    /// Where the header drew the view name in the last frame (`▾ Tasks`);
     /// `None` on the too-small screen.
     pub fn name_area(&self) -> Option<Rect> {
         self.name_area

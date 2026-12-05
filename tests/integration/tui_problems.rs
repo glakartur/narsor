@@ -84,13 +84,13 @@ async fn a_timeline_read_that_times_out_is_recorded_with_its_tab_task_and_cause(
     let view = app.detail().view("t1").expect("the details of t1");
     assert_eq!(
         view.progress().failure(),
-        Some("brak połączenia z serwerem")
+        Some("no connection to the server")
     );
 
     let entries = problems(&app);
     let on_progress: Vec<_> = entries
         .iter()
-        .filter(|problem| problem.label == "Przebieg — task t1")
+        .filter(|problem| problem.label == "Progress — task t1")
         .cloned()
         .collect();
     let calls = of(&on_progress, Source::CallFailed);
@@ -109,7 +109,7 @@ async fn a_timeline_read_that_times_out_is_recorded_with_its_tab_task_and_cause(
     );
     let shown = of(&on_progress, Source::Shown);
     assert_eq!(shown.len(), 1, "{entries:#?}");
-    assert_eq!(shown[0].detail, "brak połączenia z serwerem");
+    assert_eq!(shown[0].detail, "no connection to the server");
 }
 
 #[tokio::test]
@@ -166,7 +166,7 @@ async fn an_auto_resume_that_gives_up_records_its_notice() {
     assert_eq!(shown.len(), 1, "{shown:#?}");
     assert_eq!(
         shown[0].detail,
-        "NAR-2: nie udało się wznowić automatycznie: pod evicted"
+        "NAR-2: automatic resume failed: pod evicted"
     );
 }
 
@@ -312,9 +312,7 @@ async fn a_dump_that_cannot_be_written_says_why_keeps_the_log_and_replaces_the_l
         .current(Instant::now())
         .expect("a notification");
     assert_eq!(note.severity, Severity::Error);
-    assert!(note
-        .text
-        .starts_with("nie udało się zapisać dziennika problemów: "));
+    assert!(note.text.starts_with("could not save the problem log: "));
     assert_eq!(problems(&app), before);
 
     let mut app = app.with_dump_dir(&dir.0);
@@ -358,15 +356,19 @@ fn a_held_notification_gives_way_once_its_lifetime_is_over() {
     let mut notifier = Notifier::default();
     notifier.push_held(Severity::Success, "zapisany: /tmp/a.txt", now);
 
-    notifier.push(Severity::Error, "inny błąd", now + Duration::from_secs(1));
+    notifier.push(
+        Severity::Error,
+        "another error",
+        now + Duration::from_secs(1),
+    );
     assert_eq!(
         notifier.current(now + Duration::from_secs(1)).unwrap().text,
         "zapisany: /tmp/a.txt"
     );
 
     let later = now + LIFETIME + Duration::from_secs(1);
-    notifier.push(Severity::Error, "inny błąd", later);
-    assert_eq!(notifier.current(later).unwrap().text, "inny błąd");
+    notifier.push(Severity::Error, "another error", later);
+    assert_eq!(notifier.current(later).unwrap().text, "another error");
 }
 
 #[tokio::test]

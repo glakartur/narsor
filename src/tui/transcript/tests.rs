@@ -27,7 +27,7 @@ fn tool(id: &str, name: &str, phase: &str) -> TranscriptEntry {
         vec![format!("{phase}: {name}")],
         format!("{{\"id\":\"{id}\",\"phase\":\"{phase}\"}}").into_bytes(),
     )
-    .with_header("TECHNICZNE · Harness · 2026-10-11 12:00:00")
+    .with_header("TECHNICAL · Harness · 2026-10-11 12:00:00")
     .with_presentation(TranscriptPresentation::Technical)
     .with_correlated_operation(Some("session"), Some(name), Some(phase), Some(id))
 }
@@ -48,7 +48,7 @@ fn conversation_groups_all_contiguous_hook_events() {
         .any(|line| line.text.starts_with("› SYSTEM · Harness")));
     assert!(rendered
         .iter()
-        .any(|line| line.text == "Hooki · SessionStart · 2 zakończone"));
+        .any(|line| line.text == "Hooks · SessionStart · 2 finished"));
     assert_eq!(rendered.iter().filter(|line| line.header).count(), 1);
 
     let group = transcript.selected_entry().cloned().unwrap();
@@ -59,7 +59,7 @@ fn conversation_groups_all_contiguous_hook_events() {
         .any(|line| line.text.starts_with("⌄ SYSTEM · Harness")));
     assert!(expanded
         .iter()
-        .any(|line| line.text == "Hooki · SessionStart · 2 zakończone"));
+        .any(|line| line.text == "Hooks · SessionStart · 2 finished"));
     assert!(expanded
         .iter()
         .any(|line| line.text.starts_with("12:00:00 · hook_started")));
@@ -92,7 +92,7 @@ fn grouped_error_member_keeps_a_compact_error_attribution() {
     assert!(transcript
         .logical_lines()
         .iter()
-        .any(|line| line.text.contains("BŁĄD · hook_response")));
+        .any(|line| line.text.contains("ERROR · hook_response")));
 }
 
 #[test]
@@ -108,13 +108,13 @@ fn conversation_pairs_interleaved_operations_by_id() {
     let rendered = transcript.logical_lines();
     assert!(rendered
         .iter()
-        .any(|line| line.text.starts_with("› TECHNICZNE · Harness")));
+        .any(|line| line.text.starts_with("› TECHNICAL · Harness")));
     assert!(rendered
         .iter()
-        .any(|line| line.text == "Narzędzie · bash · zakończone"));
+        .any(|line| line.text == "Tool · bash · finished"));
     assert!(rendered
         .iter()
-        .any(|line| line.text == "Narzędzie · search · zakończone"));
+        .any(|line| line.text == "Tool · search · finished"));
     assert_eq!(rendered.iter().filter(|line| line.header).count(), 2);
 }
 
@@ -128,7 +128,7 @@ fn operation_summary_exposes_a_result_error_without_expansion() {
     assert!(transcript
         .logical_lines()
         .iter()
-        .any(|line| line.text == "Narzędzie · bash · zakończone · błąd"));
+        .any(|line| line.text == "Tool · bash · finished · error"));
 }
 
 #[test]
@@ -363,7 +363,7 @@ fn conversation_groups_adjacent_hooks_even_when_one_is_unpaired() {
         .any(|line| line.text.starts_with("› SYSTEM · Harness")));
     assert!(rendered
         .iter()
-        .any(|line| line.text == "Hooki · SessionStart · 1 zakończone · 1 w toku"));
+        .any(|line| line.text == "Hooks · SessionStart · 1 finished · 1 running"));
 }
 
 #[test]
@@ -467,7 +467,7 @@ fn refresh_preserves_the_source_selected_inside_a_group() {
 
 fn choice(id: &str, lines: Vec<String>) -> TranscriptEntry {
     TranscriptEntry::new(TranscriptEntryId::from(id), lines, b"{}".to_vec())
-        .with_header("WYBÓR WORKFLOW · Agent")
+        .with_header("WORKFLOW CHOICE · Agent")
         .with_presentation(TranscriptPresentation::Agent)
 }
 
@@ -491,8 +491,8 @@ fn clipped_heads_end_with_an_ellipsis_and_the_prose_wraps() {
     transcript.load(vec![choice(
         "choice",
         vec![
-            "agent · claude wybrał opcję: bardzo_długa_etykieta".into(),
-            "uzasadnienie: abcdefghijklmnopqrstuvwxyz".into(),
+            "agent · claude chose the option: very_long_label".into(),
+            "rationale: abcdefghijklmnopqrstuvwxyz".into(),
         ],
     )
     .with_clipped_head()
@@ -500,7 +500,7 @@ fn clipped_heads_end_with_an_ellipsis_and_the_prose_wraps() {
 
     let wrapped = wrap_visible_lines(&transcript.logical_lines(), 20, 0, 20);
     assert_eq!(wrapped[0].text.chars().count(), 20);
-    assert!(wrapped[0].text.starts_with("· WYBÓR"));
+    assert!(wrapped[0].text.starts_with("· WORKFLOW"));
     assert!(wrapped[0].text.ends_with('…'));
     assert!(wrapped[1].text.ends_with('…'));
     assert!(wrapped[2..].len() > 1, "the reason wraps: {wrapped:?}");

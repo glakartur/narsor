@@ -1,4 +1,4 @@
-// The panel „Czeka na Ciebie": the forms the server offers for the task
+// The panel "Waiting for you": the forms the server offers for the task
 // (`TaskSummary.panel`). A form with a definition sends one of its entries
 // through `POST …/input`; the chat form sends a comment; the form of the
 // task's own actions opens the action panel. Each form keeps its own draft,
@@ -6,7 +6,7 @@
 
 import { html, useEffect, useState } from '../lib.js';
 import {
-  checkEntry, deliver, fieldKind, formKey, formName, initialValue, panelForms,
+  checkEntry, deliver, fieldKind, fieldLabel, formKey, formName, initialValue, panelForms,
 } from '../panel.js';
 import { Field } from './fields.js';
 
@@ -81,7 +81,7 @@ function DefinitionForm({ store, task, form, formId }) {
     try {
       const result = await store.mutate(
         (api) => api.input(task.task_id, definition.episode, delivery),
-        { success: entry.summary || `odpowiedziano ${entry.label}`, failure: 'odpowiedź odrzucona' },
+        { success: entry.summary || `answered ${entry.label}`, failure: 'answer rejected' },
       );
       if (result !== undefined) clearDraft();
     } catch {
@@ -91,28 +91,28 @@ function DefinitionForm({ store, task, form, formId }) {
     }
   };
 
-  if (!entry) return html`<p class="muted">Formularz nie ma pozycji.</p>`;
+  if (!entry) return html`<p class="muted">The form has no entries.</p>`;
   return html`<form class="answer-form" onSubmit=${send}>
     <${Context} lines=${definition.context} />
-    <div class="entries" role="radiogroup" aria-label="Wybierz odpowiedź">
+    <div class="entries" role="radiogroup" aria-label="Choose an answer">
       ${entries.map((item, i) => html`
         <label class=${`entry-choice${i === index ? ' chosen' : ''}`}>
           <input type="radio" name=${`${formId}-entry`} checked=${i === index} onChange=${() => choose(i)} />
           <span>
             <strong>${item.label}</strong>
-            ${item.recommended && html` <span class="badge">zalecane</span>`}
-            ${item.resumes && html` <span class="muted small-text">↩ wraca do ${item.resumes}</span>`}
+            ${item.recommended && html` <span class="badge">recommended</span>`}
+            ${item.resumes && html` <span class="muted small-text">↩ returns to ${item.resumes}</span>`}
             ${item.description && html`<span class="muted small-text entry-desc">${item.description}</span>`}
           </span>
         </label>`)}
     </div>
     ${(entry.fields ?? []).map((field, i) => html`
-      <${Field} id=${`${formId}-${index}-${i}`} name=${field.name} kind=${fieldKind(field)} required=${field.required}
+      <${Field} id=${`${formId}-${index}-${i}`} name=${fieldLabel(field.name)} kind=${fieldKind(field)} required=${field.required}
         description=${field.description} problem=${problems[field.name]}
         value=${draft.texts[field.name] ?? initialValue(field)} onInput=${(text) => setText(field.name, text)} />`)}
     ${error && html`<p class="role-problem" role="alert">${error}</p>`}
     <div class="buttons">
-      <button type="submit" class="primary" disabled=${sending}>${sending ? 'wysyłanie…' : `Wyślij: ${entry.label}`}</button>
+      <button type="submit" class="primary" disabled=${sending}>${sending ? 'sending…' : `Send: ${entry.label}`}</button>
     </div>
   </form>`;
 }
@@ -128,7 +128,7 @@ function ChatForm({ store, task, formId }) {
     try {
       const result = await store.mutate(
         (api) => api.comment(task.task_id, text.trim(), task.generation),
-        { success: 'wiadomość wysłana', failure: 'wiadomość odrzucona' },
+        { success: 'message sent', failure: 'message rejected' },
       );
       if (result !== undefined) clearDraft();
     } catch {
@@ -138,10 +138,10 @@ function ChatForm({ store, task, formId }) {
     }
   };
   return html`<form class="answer-form" onSubmit=${send}>
-    <textarea rows="3" aria-label="Wiadomość" placeholder="Napisz wiadomość do zadania…" value=${text}
+    <textarea rows="3" aria-label="Message" placeholder="Write a message to the task…" value=${text}
       onInput=${(event) => setDraft({ texts: { text: event.currentTarget.value } })}
       onKeyDown=${(event) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) send(event); }}></textarea>
-    <div class="buttons"><button type="submit" class="primary" disabled=${sending || !text.trim()}>Wyślij</button></div>
+    <div class="buttons"><button type="submit" class="primary" disabled=${sending || !text.trim()}>Send</button></div>
   </form>`;
 }
 
@@ -157,13 +157,13 @@ export function AnswerPanel({ store, task, onActions }) {
   let body;
   if (form.definition) body = html`<${DefinitionForm} key=${formId} store=${store} task=${task} form=${form} formId=${formId} />`;
   else if (form.kind === 'chat') body = html`<${ChatForm} key=${formId} store=${store} task=${task} formId=${formId} />`;
-  else body = html`<div class="buttons"><button class="primary" onClick=${onActions}>Otwórz akcje (.)</button></div>`;
-  return html`<section class="answer-panel" aria-label="Czeka na Ciebie">
+  else body = html`<div class="buttons"><button class="primary" onClick=${onActions}>Open actions (.)</button></div>`;
+  return html`<section class="answer-panel" aria-label="Waiting for you">
     <div class="answer-head">
       <button class="link-head" aria-expanded=${!collapsed} onClick=${() => setCollapsed(!collapsed)}>
-        <span class="role-attention">?</span> Czeka na Ciebie ${collapsed ? '▸' : '▾'}
+        <span class="role-attention">?</span> Waiting for you ${collapsed ? '▸' : '▾'}
       </button>
-      ${forms.length > 1 && html`<div class="switcher" role="tablist" aria-label="Formularze">
+      ${forms.length > 1 && html`<div class="switcher" role="tablist" aria-label="Forms">
         ${forms.map((item, i) => html`<button role="tab" aria-selected=${i === index} class=${`small${i === index ? ' active' : ''}`}
           onClick=${() => { setChosen(i); setCollapsed(false); }}>${formName(item)}</button>`)}
       </div>`}

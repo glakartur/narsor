@@ -129,7 +129,7 @@ export class Api {
         });
       } catch (error) {
         if (signal?.aborted) throw error;
-        throw new ApiError({ kind: 'unavailable', message: error?.message ?? 'brak sieci' });
+        throw new ApiError({ kind: 'unavailable', message: error?.message ?? 'no network' });
       }
       const text = await response.text().catch(() => '');
       if (response.status >= 200 && response.status < 300) {
@@ -137,7 +137,7 @@ export class Api {
         try {
           return JSON.parse(text);
         } catch {
-          throw new ApiError({ status: response.status, kind: 'server', message: 'odpowiedź nie jest JSON' });
+          throw new ApiError({ status: response.status, kind: 'server', message: 'the response is not JSON' });
         }
       }
       throw errorFrom(response.status, text);
@@ -251,7 +251,7 @@ export class Api {
       });
     } catch (error) {
       if (signal?.aborted) return;
-      throw new ApiError({ kind: 'unavailable', message: error?.message ?? 'brak sieci' });
+      throw new ApiError({ kind: 'unavailable', message: error?.message ?? 'no network' });
     }
     if (response.status !== 200) {
       throw errorFrom(response.status, await response.text().catch(() => ''));
@@ -266,7 +266,7 @@ export class Api {
           chunk = await reader.read();
         } catch (error) {
           if (signal?.aborted) return;
-          throw new ApiError({ kind: 'unavailable', message: error?.message ?? 'strumień przerwany' });
+          throw new ApiError({ kind: 'unavailable', message: error?.message ?? 'stream interrupted' });
         }
         if (chunk.done) return;
         const split = splitFrames(rest + decoder.decode(chunk.value, { stream: true }));

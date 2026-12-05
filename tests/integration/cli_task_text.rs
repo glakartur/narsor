@@ -1064,7 +1064,7 @@ fn show_of_an_archived_task_lists_each_step_with_its_model_and_cost() {
 
     let has = |needle: &str| text.iter().any(|line| line.contains(needle));
     assert!(has("Timeline   2 step(s), kept at archive"), "{text:#?}");
-    assert!(has("Usage      razem $1.75"), "{text:#?}");
+    assert!(has("Usage      total $1.75"), "{text:#?}");
     assert!(
         has("  plan #1  succeeded  agent  2026-10-09 12:00:00 → 12:04:00"),
         "{text:#?}"

@@ -3,7 +3,7 @@
 //!
 //! The content comes from the key map ([`keymap::help_content`]). The "here"
 //! part has a section per [`keymap::Section`], titled with the place
-//! (`Przebieg — nawigacja`), the keys right-aligned in one column and the
+//! (`Progress — navigation`), the keys right-aligned in one column and the
 //! descriptions left-aligned after it (R11). The "everywhere" part follows a
 //! separator, as `key label` pairs packed into lines (R6). When the content is
 //! taller than the area the window takes the whole height and scrolls (R12):
@@ -27,9 +27,9 @@ const FRAME_WIDTH: u16 = 4;
 /// The gap between the key column and the descriptions.
 const KEY_GAP: usize = 2;
 
-const MORE_ABOVE: &str = " ▲ więcej ";
-const MORE_BELOW: &str = " ▼ więcej ";
-const EVERYWHERE: &str = "wszędzie";
+const MORE_ABOVE: &str = " ▲ more ";
+const MORE_BELOW: &str = " ▼ more ";
+const EVERYWHERE: &str = "everywhere";
 
 /// What a drawn help needs for scrolling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

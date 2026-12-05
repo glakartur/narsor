@@ -1,4 +1,4 @@
-//! The conductor's chat as the *Dyrygent* tab shows it (F4, R28, R31) — the
+//! The conductor's chat as the *Conductor* tab shows it (F4, R28, R31) — the
 //! half that has no terminal in it.
 //!
 //! The history is the server's; this module only reads it: which proposals
@@ -22,7 +22,7 @@ use crate::tui::transcript::{
     utterance_header, TranscriptEntry, TranscriptEntryId, TranscriptPresentation,
 };
 
-/// The keys in force on the *Dyrygent* tab, which its text names: the task
+/// The keys in force on the *Conductor* tab, which its text names: the task
 /// details read through the reading layer.
 pub const TAB_KEYS: Stack = Stack::layered(Context::Reading, Context::Details);
 
@@ -217,14 +217,14 @@ pub fn tab_items(entries: &[ChatEntry], decisions: &[DecisionView]) -> Vec<ChatI
 /// knows the proposal, from the history otherwise.
 fn proposal_word(item: &ChatItem, proposal: Option<&ProposalView>) -> &'static str {
     match proposal.map(|proposal| proposal.state) {
-        Some(ViewProposalState::Pending) => "czeka na Ciebie w panelu na dole",
-        Some(ViewProposalState::Executed) => "wykonana",
-        Some(ViewProposalState::Rejected) => "odrzucona",
-        Some(ViewProposalState::Stale) => "nieaktualna: wykonanie poszło dalej",
+        Some(ViewProposalState::Pending) => "waits for you in the panel below",
+        Some(ViewProposalState::Executed) => "executed",
+        Some(ViewProposalState::Rejected) => "rejected",
+        Some(ViewProposalState::Stale) => "stale: the run moved on",
         None => match item.proposal.unwrap_or(ProposalState::Open) {
-            ProposalState::Open => "czeka na Ciebie w panelu na dole",
-            ProposalState::Executed => "wykonana",
-            ProposalState::Rejected => "odrzucona",
+            ProposalState::Open => "waits for you in the panel below",
+            ProposalState::Executed => "executed",
+            ProposalState::Rejected => "rejected",
         },
     }
 }
@@ -245,17 +245,17 @@ pub fn tab_entry(item: &ChatItem, proposal: Option<&ProposalView>) -> Transcript
     let conductor = item.entry.author == ChatAuthor::Conductor;
     match item.entry.kind {
         ChatEntryKind::Proposal => {
-            lines.push(format!("(propozycja: {})", proposal_word(item, proposal)));
+            lines.push(format!("(proposal: {})", proposal_word(item, proposal)));
         }
         ChatEntryKind::Decision => match &item.undo {
-            Some(UndoState::Undone) => lines.push("(decyzja cofnięta)".to_string()),
+            Some(UndoState::Undone) => lines.push("(decision undone)".to_string()),
             Some(UndoState::Undoable { .. }) => {
                 lines.push(match key_of(TAB_KEYS, Action::UndoDecision) {
-                    Some(key) => format!("(decyzja; {key} — cofnij)"),
-                    None => "(decyzja)".to_string(),
+                    Some(key) => format!("(decision; {key} — undo)"),
+                    None => "(decision)".to_string(),
                 });
             }
-            None => lines.push("(decyzja)".to_string()),
+            None => lines.push("(decision)".to_string()),
         },
         ChatEntryKind::Operation => {
             lines = operation_lines(&item.entry)
@@ -282,10 +282,10 @@ pub fn tab_entry(item: &ChatItem, proposal: Option<&ProposalView>) -> Transcript
     {
         let mut why = Vec::new();
         if let Some(confidence) = item.confidence {
-            why.push(format!("pewność: {}", confidence.name()));
+            why.push(format!("confidence: {}", confidence.name()));
         }
         if let Some(rationale) = &item.rationale {
-            why.push(format!("dlaczego: {}", one_line(rationale)));
+            why.push(format!("why: {}", one_line(rationale)));
         }
         if !why.is_empty() {
             lines.push(why.join(" · "));
@@ -301,7 +301,7 @@ pub fn tab_entry(item: &ChatItem, proposal: Option<&ProposalView>) -> Transcript
     TranscriptEntry::new(TranscriptEntryId::from(item.entry.id.clone()), lines, raw)
         .with_header(utterance_header(
             presentation,
-            if conductor { "Dyrygent" } else { "Operator" },
+            if conductor { "Conductor" } else { "Operator" },
             item.entry.at,
         ))
         .with_presentation(presentation)
@@ -311,18 +311,18 @@ pub fn tab_entry(item: &ChatItem, proposal: Option<&ProposalView>) -> Transcript
 /// the conductor was, why, and what an undo leaves alone (R31).
 pub fn undo_lines(item: &ChatItem) -> Vec<String> {
     let mut lines = vec![format!(
-        "Cofa decyzję dyrygenta: {}",
+        "Undoes the conductor decision: {}",
         one_line(&item.entry.text)
     )];
     if let Some(label) = &item.label {
-        lines.push(format!("Wybrane wyjście: {}", one_line(label)));
+        lines.push(format!("Selected exit: {}", one_line(label)));
     }
     if let Some(confidence) = item.confidence {
-        lines.push(format!("Pewność dyrygenta: {}", confidence.name()));
+        lines.push(format!("Conductor confidence: {}", confidence.name()));
     }
     if let Some(rationale) = &item.rationale {
-        lines.push(format!("Uzasadnienie: {}", one_line(rationale)));
+        lines.push(format!("Rationale: {}", one_line(rationale)));
     }
-    lines.push("! Krok, który ruszył po tej decyzji, zachowuje swoje skutki uboczne.".to_string());
+    lines.push("! The step that started after this decision keeps its side effects.".to_string());
     lines
 }

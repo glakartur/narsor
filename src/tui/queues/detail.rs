@@ -4,7 +4,7 @@
 //! ```text
 //! ╭▸ Queue mr-review · on_episodes · 2 automations · 1 entry ───────────╮
 //! │ ! queues/mr-review.yaml: automation `gone` is not in the catalogue   │
-//! │╭ Akcje ───────────────────────────╮ ╭ Opis ─────────────────────────╮│
+//! │╭ Actions ───────────────────────────╮ ╭ Description ─────────────────────────╮│
 //! ││ │ 1 gitlab-mr · active           │ │ scripts: in, check            ││
 //! ││   2 ! github-pr · error          │ │ state: active                 ││
 //! │╰──────────────────────────────────╯ ╰───────────────────────────────╯│

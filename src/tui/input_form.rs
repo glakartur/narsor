@@ -242,11 +242,11 @@ const BOOLEAN_OPTIONS: [&str; 2] = ["true", "false"];
 
 /// The labels drawn above the inputs the bundled workflows name alike. The
 /// name stays the key of the value; an input not listed is drawn under its name.
-const INPUT_LABELS: [(&str, &str); 1] = [("description", "Opis")];
+const INPUT_LABELS: [(&str, &str); 1] = [("description", "Description")];
 
-const BRANCH_SUFFIX: &str = " · gałąź";
+const BRANCH_SUFFIX: &str = " · branch";
 
-const REPOSITORY_SUFFIX: &str = " · repozytorium";
+const REPOSITORY_SUFFIX: &str = " · repository";
 
 /// The name of the field that holds the repository of `workspace`; apart
 /// from every declared input, which may share the workspace's name.
@@ -364,8 +364,8 @@ fn repository_field(
         .required()
         .labelled(workspace.name.clone())
         .described(match said {
-            Some(said) => format!("repozytorium · {said}"),
-            None => "repozytorium".to_string(),
+            Some(said) => format!("repository · {said}"),
+            None => "repository".to_string(),
         })
 }
 
@@ -428,7 +428,7 @@ pub fn workspace_choices(
 fn input_description(input: &WorkflowInputView) -> Option<String> {
     let kind = match input.input_type {
         WorkflowInputType::String | WorkflowInputType::Text => None,
-        WorkflowInputType::Integer => Some("liczba całkowita"),
+        WorkflowInputType::Integer => Some("integer"),
         WorkflowInputType::Boolean => Some("true / false"),
     };
     let said = input
@@ -479,7 +479,7 @@ pub fn workflow_input_values(
                     .map(Value::from)
                     .map_err(|_| InputProblem {
                         field: input.name.clone(),
-                        message: format!("Pole '{}' wymaga liczby całkowitej.", input.name),
+                        message: format!("Field '{}' needs an integer.", input.name),
                     })?
             }
             WorkflowInputType::Boolean => match raw.to_ascii_lowercase().as_str() {
@@ -489,7 +489,7 @@ pub fn workflow_input_values(
                     return Err(InputProblem {
                         field: input.name.clone(),
                         message: format!(
-                            "Pole '{}' wymaga true albo false, nie '{other}'.",
+                            "Field '{}' needs true or false, not '{other}'.",
                             input.name
                         ),
                     })

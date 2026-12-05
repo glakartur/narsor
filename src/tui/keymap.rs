@@ -23,7 +23,7 @@
 //!
 //! The details (the task's and the history's) keep only what works on every
 //! tab. The keys of what a tab shows are in a layer over them: the timeline
-//! of *Przebieg* ([`Context::Axis`], [`Context::HistoryAxis`]), the
+//! of *Progress* ([`Context::Axis`], [`Context::HistoryAxis`]), the
 //! conversation of a step ([`Context::StepConversation`]) or reading any
 //! other tab ([`Context::Reading`]). The keys in force are a [`Stack`] —
 //! layer, base, then [`Context::Global`] — and [`lookup`], the bar and help
@@ -86,7 +86,7 @@ pub enum Context {
     HistoryDetails,
     /// The list of repositories has the focus.
     Repositories,
-    /// A layer over [`Context::Details`]: the step timeline of *Przebieg*.
+    /// A layer over [`Context::Details`]: the step timeline of *Progress*.
     Axis,
     /// A layer over [`Context::HistoryDetails`]: the timeline of a closed
     /// run, which has nothing to follow and no step to open.
@@ -94,7 +94,7 @@ pub enum Context {
     /// A layer over [`Context::Details`]: the conversation of the step
     /// picked on the timeline.
     StepConversation,
-    /// A layer over either details: reading any tab but *Przebieg*.
+    /// A layer over either details: reading any tab but *Progress*.
     Reading,
     /// A layer over either details: the task-wide agent conversation.
     AgentConversation,
@@ -138,25 +138,25 @@ impl Context {
     /// The name help uses.
     pub fn name(self) -> &'static str {
         match self {
-            Self::Global => "wszędzie",
-            Self::List => "lista",
-            Self::Details => "szczegóły",
+            Self::Global => "everywhere",
+            Self::List => "list",
+            Self::Details => "details",
             Self::Panel => "panel",
             Self::Menu => "menu",
-            Self::Confirm => "potwierdzenie",
-            Self::Form => "formularz",
-            Self::FormConfirm => "potwierdzenie formularza",
-            Self::History => "historia",
-            Self::HistoryDetails => "historia: szczegóły",
-            Self::Repositories => "repozytoria",
-            Self::Axis | Self::HistoryAxis => "oś",
-            Self::StepConversation => "rozmowa kroku",
-            Self::Reading => "czytanie",
-            Self::AgentConversation => "rozmowa",
+            Self::Confirm => "confirmation",
+            Self::Form => "form",
+            Self::FormConfirm => "form confirmation",
+            Self::History => "history",
+            Self::HistoryDetails => "history: details",
+            Self::Repositories => "repositories",
+            Self::Axis | Self::HistoryAxis => "timeline",
+            Self::StepConversation => "step conversation",
+            Self::Reading => "reading",
+            Self::AgentConversation => "conversation",
             Self::Queues => "queues",
             Self::QueueDetail => "queue",
-            Self::ViewMenu => "menu widoków",
-            Self::Help => "pomoc",
+            Self::ViewMenu => "view menu",
+            Self::Help => "help",
         }
     }
 
@@ -244,7 +244,7 @@ impl From<Context> for Stack {
 pub enum Action {
     /// Show the contextual help.
     Help,
-    /// Open the view menu on Wyjście; in the menu, leave the interface.
+    /// Open the view menu on Quit; in the menu, leave the interface.
     Quit,
     /// Open the view menu under the view name, on the current view.
     ViewMenu,
@@ -292,18 +292,18 @@ pub enum Action {
     /// Follow the step that is running; in a reader, to the end and after
     /// what comes.
     Follow,
-    /// From the task list: turn on the follow of *Przebieg* and *Rozmowa* of the
+    /// From the task list: turn on the follow of *Progress* and *Conversation* of the
     /// running task, and stay on the list.
     FollowTask,
-    /// Switch the axis of *Przebieg* between one row per step and full rows.
+    /// Switch the axis of *Progress* between one row per step and full rows.
     ToggleAxisRows,
     /// Enter the conversation of the step picked on the timeline.
     EnterStep,
     /// Leave the step's conversation for the timeline, on the same step.
     LeaveStep,
-    /// *Rozmowa*: the newer step on the strip of steps.
+    /// *Conversation*: the newer step on the strip of steps.
     NewerStep,
-    /// *Rozmowa*: the older step on the strip of steps.
+    /// *Conversation*: the older step on the strip of steps.
     OlderStep,
     /// Back to the list.
     Back,
@@ -341,15 +341,15 @@ pub enum Action {
     Confirm,
     /// Say yes to what the confirmation window shows.
     Accept,
-    /// Write to the conductor (the *Dyrygent* tab).
+    /// Write to the conductor (the *Conductor* tab).
     Compose,
     /// Undo the selected decision of the conductor.
     UndoDecision,
     /// Read the next page of the conductor's chat.
     LoadMore,
-    /// *Dyrygent*: the chat to the left on the chat list.
+    /// *Conductor*: the chat to the left on the chat list.
     PrevChat,
-    /// *Dyrygent*: the chat to the right on the chat list.
+    /// *Conductor*: the chat to the right on the chat list.
     NextChat,
     RereadState,
     /// Send a task again that did not get through (the new-task form).
@@ -379,11 +379,11 @@ impl Section {
     /// The sections in the order help shows them.
     pub const ALL: [Section; 2] = [Section::Navigation, Section::Actions];
 
-    /// What help writes after the name of the place (`Przebieg — nawigacja`).
+    /// What help writes after the name of the place (`Progress — navigation`).
     pub fn title(self) -> &'static str {
         match self {
-            Self::Navigation => "nawigacja",
-            Self::Actions => "akcje",
+            Self::Navigation => "navigation",
+            Self::Actions => "actions",
         }
     }
 }
@@ -410,9 +410,9 @@ pub fn section_of(action: Action) -> Section {
 /// A details tab whose own keys help lists only while that tab is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TabKeys {
-    /// *Dyrygent*: the conductor's chat and decisions.
+    /// *Conductor*: the conductor's chat and decisions.
     Conductor,
-    /// *Stan*: the values the workflow sees.
+    /// *State*: the values the workflow sees.
     State,
 }
 
@@ -586,12 +586,12 @@ pub const fn bind(
 
 /// What `Esc` does on the root list of a view (KTD5).
 const VIEW_MENU_FROM_LIST: &str =
-    "view menu: views, Harness, Limit, Pomoc, Wyjście (from anywhere also Alt+0)";
+    "view menu: views, Harness, Limit, Help, Quit (from anywhere also Alt+0)";
 
-const GO_TO_TASKS: &str = "show Taski";
-const GO_TO_HISTORY: &str = "show Historia";
-const GO_TO_AUTOMATIONS: &str = "show Automatyzacje";
-const GO_TO_REPOSITORIES: &str = "show Repozytoria";
+const GO_TO_TASKS: &str = "show Tasks";
+const GO_TO_HISTORY: &str = "show History";
+const GO_TO_AUTOMATIONS: &str = "show Automations";
+const GO_TO_REPOSITORIES: &str = "show Repositories";
 
 const MOUSE_ON_DESCRIPTION: &str =
     "mouse on: wheel and click; F5 turns it off so a drag selects text";
@@ -610,15 +610,15 @@ pub static BINDINGS: &[Binding] = &[
         Context::Global,
         Key::char('q'),
         Action::Quit,
-        "wyjście",
-        "quit: open the view menu on Wyjście (q again quits, Esc stays)",
+        "quit",
+        "quit: open the view menu on Quit (q again quits, Esc stays)",
     ),
     bind(
         Context::Global,
         Key::alt(KeyCode::Char('0')),
         Action::ViewMenu,
         "",
-        "view menu: views, Harness, Limit, Pomoc, Wyjście (on a view's list also Esc)",
+        "view menu: views, Harness, Limit, Help, Quit (on a view's list also Esc)",
     ),
     bind(
         Context::Global,
@@ -679,35 +679,35 @@ pub static BINDINGS: &[Binding] = &[
         Context::List,
         Key::char(' '),
         Action::NextWaiting,
-        "następny czekający",
+        "next waiting",
         "select the next task that waits for you",
     ),
     bind(
         Context::List,
         Key::code(KeyCode::Enter),
         Action::Open,
-        "otwórz",
+        "open",
         "open the task: answer it when it waits, otherwise show its details",
     ),
     bind(
         Context::List,
         Key::char('.'),
         Action::ActionMenu,
-        "akcje",
+        "actions",
         "task context menu",
     ),
     bind(
         Context::List,
         Key::char('N'),
         Action::NewTask,
-        "nowe",
+        "new",
         "new task",
     ),
     bind(
         Context::List,
         Key::char('z'),
         Action::ToggleDone,
-        "zakończone",
+        "finished",
         "hide or show finished tasks",
     ),
     bind(
@@ -745,94 +745,94 @@ pub static BINDINGS: &[Binding] = &[
         Context::Details,
         Key::char('['),
         Action::PrevTab,
-        "zakładki",
-        "poprzednia zakładka",
+        "tabs",
+        "previous tab",
     ),
     bind(
         Context::Details,
         Key::char(']'),
         Action::NextTab,
         "",
-        "następna zakładka",
+        "next tab",
     ),
     bind(
         Context::Details,
         Key::code(KeyCode::Tab),
         Action::SwitchFocus,
         "panel",
-        "przełącz fokus między treścią szczegółów a panelem odpowiedzi",
+        "switch focus between the details and the answer panel",
     ),
     bind(
         Context::Details,
         Key::code(KeyCode::BackTab),
         Action::SwitchFocus,
         "panel",
-        "przełącz fokus między treścią szczegółów a panelem odpowiedzi",
+        "switch focus between the details and the answer panel",
     ),
     bind(
         Context::Details,
         Key::char('.'),
         Action::ActionMenu,
-        "akcje",
-        "panel akcji zadania",
+        "actions",
+        "task action panel",
     ),
     bind(
         Context::Details,
         Key::char('+'),
         Action::MoveUp,
         "",
-        "przesuń zadanie w kolejce o jedno miejsce wyżej",
+        "move the queued task one place up the queue",
     ),
     bind(
         Context::Details,
         Key::char('-'),
         Action::MoveDown,
         "",
-        "przesuń zadanie w kolejce o jedno miejsce niżej",
+        "move the queued task one place down the queue",
     ),
     bind(
         Context::Details,
         Key::char('o'),
         Action::OpenLink,
         "",
-        "otwórz link zadania w przeglądarce",
+        "open the task link in the browser",
     ),
     bind(
         Context::Details,
         Key::char('r'),
         Action::RetrySend,
         "",
-        "ponów wysłanie nowego zadania, które nie dotarło do serwera",
+        "send again a new task that did not reach the server",
     ),
-    // The *Dyrygent* tab. Help only: the tab draws its own line of them, and
-    // help lists them only on that tab ([`tab_of`]); so `Ctrl+R` of *Stan*.
+    // The *Conductor* tab. Help only: the tab draws its own line of them, and
+    // help lists them only on that tab ([`tab_of`]); so `Ctrl+R` of *State*.
     bind(
         Context::Details,
         Key::char('c'),
         Action::Compose,
         "",
-        "napisz do dyrygenta (Enter wysyła, Ctrl+J nowa linia, Esc kończy)",
+        "write to the conductor (Enter sends, Ctrl+J new line, Esc ends)",
     ),
     bind(
         Context::Details,
         Key::char('u'),
         Action::UndoDecision,
         "",
-        "cofnij zaznaczoną decyzję dyrygenta (wymaga potwierdzenia)",
+        "undo the selected conductor decision (needs confirmation)",
     ),
     bind(
         Context::Details,
         Key::char('m'),
         Action::LoadMore,
         "",
-        "wczytaj dalsze wpisy czatu",
+        "load more chat entries",
     ),
     bind(
         Context::Details,
         Key::ctrl('r'),
         Action::RereadState,
         "",
-        "odczytaj stan ponownie",
+        "read the state again",
     ),
 
     // The "waiting for you" panel, focus on its actions. Focus in a field
@@ -841,42 +841,42 @@ pub static BINDINGS: &[Binding] = &[
         Context::Panel,
         Key::code(KeyCode::Tab),
         Action::SwitchFocus,
-        "szczegóły",
+        "details",
         "back to the details; a panel with server forms folds to `[TAB] answer` and keeps the drafts",
     ),
     bind(
         Context::Panel,
         Key::code(KeyCode::BackTab),
         Action::SwitchFocus,
-        "szczegóły",
+        "details",
         "back to the details; a panel with server forms folds to `[TAB] answer` and keeps the drafts",
     ),
     bind(
         Context::Panel,
         Key::code(KeyCode::Enter),
         Action::Submit,
-        "wyślij",
-        "wyślij; gdy akcja ma wymagane pola — przejdź do pierwszego z nich",
+        "send",
+        "send; when the action has required fields, go to the first of them",
     ),
     bind(
         Context::Panel,
         Key::ctrl('j'),
         Action::Newline,
         "↵",
-        "nowa linia w polu tekstowym (także Shift+Enter i Alt+Enter, gdy terminal je rozróżnia)",
+        "new line in a text field (also Shift+Enter and Alt+Enter when the terminal tells them apart)",
     ),
     bind(
         Context::Panel,
         Key::shift_code(KeyCode::Delete),
         Action::ClearDraft,
         "",
-        "reply to the agent or the conductor: clear the text of the field, or remove the drafts of `Szkic bez oczekiwania` (the terminal must report Shift)",
+        "reply to the agent or the conductor: clear the text of the field, or remove the drafts of `Draft without a wait` (the terminal must report Shift)",
     ),
     bind(
         Context::Panel,
         Key::code(KeyCode::Esc),
         Action::Cancel,
-        "wstecz",
+        "back",
         "with server forms: leave and fold the panel as Tab does, also from a field (a confirmation keeps its own Esc); without them: from a field back to the actions, from the actions fold the panel; drafts stay",
     ),
     bind(
@@ -884,21 +884,21 @@ pub static BINDINGS: &[Binding] = &[
         Key::code(KeyCode::Down),
         Action::Down,
         "",
-        "następna akcja (w polach: następne pole)",
+        "next action (in fields: next field)",
     ),
     bind(
         Context::Panel,
         Key::code(KeyCode::Up),
         Action::Up,
         "",
-        "poprzednia akcja (w polach: poprzednie pole)",
+        "previous action (in fields: previous field)",
     ),
     bind(
         Context::Panel,
         Key::Digit,
         Action::Pick,
         "",
-        "wybierz akcję cyfrą",
+        "pick an action by its number",
     ),
     bind(
         Context::Panel,
@@ -919,14 +919,14 @@ pub static BINDINGS: &[Binding] = &[
         Key::char('['),
         Action::PrevPending,
         "",
-        "poprzednie oczekiwanie zadania (panel bez formularzy z serwera)",
+        "previous wait of the task (panel without server forms)",
     ),
     bind(
         Context::Panel,
         Key::char(']'),
         Action::NextPending,
         "",
-        "następne oczekiwanie zadania (panel bez formularzy z serwera)",
+        "next wait of the task (panel without server forms)",
     ),
 
     // The action menu.
@@ -934,94 +934,94 @@ pub static BINDINGS: &[Binding] = &[
         Context::Menu,
         Key::code(KeyCode::Down),
         Action::Down,
-        "wybór",
-        "następna pozycja",
+        "selection",
+        "next item",
     ),
     bind(
         Context::Menu,
         Key::code(KeyCode::Up),
         Action::Up,
         "",
-        "poprzednia pozycja",
+        "previous item",
     ),
     bind(
         Context::Menu,
         Key::Digit,
         Action::Pick,
         "",
-        "wybierz pozycję cyfrą",
+        "pick an item by its number",
     ),
     bind(
         Context::Menu,
         Key::code(KeyCode::Enter),
         Action::Confirm,
-        "wykonaj",
-        "wykonaj wybraną akcję",
+        "run",
+        "run the selected action",
     ),
     bind(
         Context::Menu,
         Key::code(KeyCode::Esc),
         Action::Cancel,
-        "zamknij",
-        "zamknij menu",
+        "close",
+        "close the menu",
     ),
     bind(
         Context::Menu,
         Key::char('+'),
         Action::MoveUp,
         "",
-        "przesuń zadanie w kolejce o jedno miejsce wyżej",
+        "move the queued task one place up the queue",
     ),
     bind(
         Context::Menu,
         Key::char('-'),
         Action::MoveDown,
         "",
-        "przesuń zadanie w kolejce o jedno miejsce niżej",
+        "move the queued task one place down the queue",
     ),
     bind(
         Context::Menu,
         Key::char('o'),
         Action::OpenLink,
         "",
-        "otwórz link zadania w przeglądarce",
+        "open the task link in the browser",
     ),
     // The confirmation window of an action `!`: the same for all of them.
     bind(
         Context::Confirm,
         Key::char('y'),
         Action::Accept,
-        "potwierdź",
-        "potwierdź akcję pokazaną w oknie",
+        "confirm",
+        "confirm the action shown in the window",
     ),
     bind(
         Context::Confirm,
         Key::char('n'),
         Action::Cancel,
-        "anuluj",
-        "nie rób nic i wróć",
+        "cancel",
+        "do nothing and go back",
     ),
     bind(
         Context::Confirm,
         Key::code(KeyCode::Esc),
         Action::Cancel,
         "",
-        "nie rób nic i wróć",
+        "do nothing and go back",
     ),
     // The window a form shows before it sends: only these keys act.
     bind(
         Context::FormConfirm,
         Key::code(KeyCode::Enter),
         Action::Accept,
-        "wyślij",
-        "zatwierdź formularz i wyślij go",
+        "send",
+        "accept the form and send it",
     ),
     bind(
         Context::FormConfirm,
         Key::code(KeyCode::Esc),
         Action::Cancel,
-        "wróć",
-        "wróć do formularza bez wysyłania; wpisane wartości zostają",
+        "back",
+        "back to the form without sending; the typed values stay",
     ),
     // A form: new task, repositories.
     bind(
@@ -1029,63 +1029,63 @@ pub static BINDINGS: &[Binding] = &[
         Key::code(KeyCode::Tab),
         Action::SwitchFocus,
         "panel",
-        "przełącz fokus między formularzem a sąsiednim panelem",
+        "switch focus between the form and the next panel",
     ),
     bind(
         Context::Form,
         Key::code(KeyCode::Down),
         Action::NextField,
         "",
-        "następne pole",
+        "next field",
     ),
     bind(
         Context::Form,
         Key::code(KeyCode::BackTab),
         Action::SwitchFocus,
         "panel",
-        "przełącz fokus między formularzem a sąsiednim panelem",
+        "switch focus between the form and the next panel",
     ),
     bind(
         Context::Form,
         Key::code(KeyCode::Up),
         Action::PrevField,
         "",
-        "poprzednie pole",
+        "previous field",
     ),
     bind(
         Context::Form,
         Key::code(KeyCode::Left),
         Action::Step,
         "",
-        "poprzednia opcja albo kursor w lewo",
+        "previous option or cursor left",
     ),
     bind(
         Context::Form,
         Key::code(KeyCode::Right),
         Action::Step,
         "",
-        "następna opcja albo kursor w prawo",
+        "next option or cursor right",
     ),
     bind(
         Context::Form,
         Key::code(KeyCode::Enter),
         Action::Submit,
-        "wyślij",
-        "wyślij formularz",
+        "send",
+        "send the form",
     ),
     bind(
         Context::Form,
         Key::ctrl('j'),
         Action::Newline,
         "↵",
-        "nowa linia w polu tekstowym (także Shift+Enter i Alt+Enter, gdy terminal je rozróżnia)",
+        "new line in a text field (also Shift+Enter and Alt+Enter when the terminal tells them apart)",
     ),
     bind(
         Context::Form,
         Key::code(KeyCode::Esc),
         Action::Cancel,
-        "wstecz",
-        "wróć z pola formularza nowego zadania do listy albo zamknij formularz; wpisane dane zostają",
+        "back",
+        "leave a field of the new-task form to the list, or close the form; the typed data stays",
     ),
     // The history: the list, then the details of an entry (read only).
     bind(
@@ -1099,92 +1099,92 @@ pub static BINDINGS: &[Binding] = &[
         Context::History,
         Key::code(KeyCode::Tab),
         Action::SwitchFocus,
-        "szczegóły",
-        "przełącz fokus między listą historii a jej szczegółami",
+        "details",
+        "switch focus between the history list and its details",
     ),
     bind(
         Context::History,
         Key::code(KeyCode::BackTab),
         Action::SwitchFocus,
-        "szczegóły",
-        "przełącz fokus między listą historii a jej szczegółami",
+        "details",
+        "switch focus between the history list and its details",
     ),
     bind(
         Context::History,
         Key::code(KeyCode::Down),
         Action::Down,
-        "wybór",
-        "kursor w dół",
+        "selection",
+        "cursor down",
     ),
     bind(
         Context::History,
         Key::code(KeyCode::Up),
         Action::Up,
         "",
-        "kursor w górę",
+        "cursor up",
     ),
     bind(
         Context::History,
         Key::code(KeyCode::Home),
         Action::Top,
         "",
-        "na początek listy",
+        "to the top of the list",
     ),
     bind(
         Context::History,
         Key::code(KeyCode::End),
         Action::Bottom,
         "",
-        "na koniec listy",
+        "to the end of the list",
     ),
     bind(
         Context::History,
         Key::code(KeyCode::Enter),
         Action::Open,
-        "szczegóły",
-        "przejdź do szczegółów zaznaczonego wpisu",
+        "details",
+        "go to the details of the selected entry",
     ),
     bind(
         Context::History,
         Key::char('['),
         Action::PrevTab,
         "",
-        "poprzednia zakładka",
+        "previous tab",
     ),
     bind(
         Context::History,
         Key::char(']'),
         Action::NextTab,
         "",
-        "następna zakładka",
+        "next tab",
     ),
     bind(
         Context::HistoryDetails,
         Key::char('['),
         Action::PrevTab,
-        "zakładki",
-        "poprzednia zakładka",
+        "tabs",
+        "previous tab",
     ),
     bind(
         Context::HistoryDetails,
         Key::code(KeyCode::Tab),
         Action::SwitchFocus,
-        "lista",
-        "przełącz fokus między listą historii a jej szczegółami",
+        "list",
+        "switch focus between the history list and its details",
     ),
     bind(
         Context::HistoryDetails,
         Key::code(KeyCode::BackTab),
         Action::SwitchFocus,
-        "lista",
-        "przełącz fokus między listą historii a jej szczegółami",
+        "list",
+        "switch focus between the history list and its details",
     ),
     bind(
         Context::HistoryDetails,
         Key::char(']'),
         Action::NextTab,
         "",
-        "następna zakładka",
+        "next tab",
     ),
 
     // The layers over the details, the task's and the history's: the keys of
@@ -1193,154 +1193,154 @@ pub static BINDINGS: &[Binding] = &[
     // `Esc`, first: on a narrow screen the details are full screen and the way
     // back must survive a shortened bar, which drops hints from the end.
     //
-    // The timeline of *Przebieg* in the task details.
+    // The timeline of *Progress* in the task details.
     bind(
         Context::Axis,
         Key::code(KeyCode::Esc),
         Action::Back,
-        "lista",
-        "wróć na listę z zachowanym zaznaczeniem",
+        "list",
+        "back to the list, keeping the selection",
     ),
     bind(
         Context::Axis,
         Key::code(KeyCode::Down),
         Action::Down,
-        "kroki",
-        "następny krok",
+        "steps",
+        "next step",
     ),
     bind(
         Context::Axis,
         Key::code(KeyCode::Up),
         Action::Up,
         "",
-        "poprzedni krok",
+        "previous step",
     ),
     bind(
         Context::Axis,
         Key::code(KeyCode::Home),
         Action::Top,
         "",
-        "pierwszy krok",
+        "first step",
     ),
     bind(
         Context::Axis,
         Key::code(KeyCode::End),
         Action::Bottom,
         "",
-        "ostatni krok",
+        "last step",
     ),
     bind(
         Context::Axis,
         Key::code(KeyCode::Enter),
         Action::EnterStep,
-        "rozmowa kroku",
-        "wejdź do rozmowy wybranego kroku",
+        "step conversation",
+        "enter the conversation of the selected step",
     ),
     bind(
         Context::Axis,
         Key::char('f'),
         Action::Follow,
-        "podążaj",
-        "włącz albo wyłącz podążanie za bieżącym krokiem",
+        "follow",
+        "turn following of the current step on or off",
     ),
     bind(
         Context::Axis,
         Key::char('v'),
         Action::ToggleAxisRows,
-        "widok",
-        "jedno- albo wieloliniowa lista kroków",
+        "view",
+        "one-line or multi-line list of steps",
     ),
-    // The timeline of *Przebieg* in the history: a closed run, so the steps can
+    // The timeline of *Progress* in the history: a closed run, so the steps can
     // be picked but there is nothing to follow, and no step conversation to
     // enter.
     bind(
         Context::HistoryAxis,
         Key::code(KeyCode::Esc),
         Action::Back,
-        "lista",
-        "wróć na listę historii",
+        "list",
+        "back to the history list",
     ),
-    bind(Context::HistoryAxis, Key::code(KeyCode::Down), Action::Down, "kroki", "następny krok"),
-    bind(Context::HistoryAxis, Key::code(KeyCode::Home), Action::Top, "", "pierwszy krok"),
-    bind(Context::HistoryAxis, Key::code(KeyCode::End), Action::Bottom, "", "ostatni krok"),
-    bind(Context::HistoryAxis, Key::code(KeyCode::Up), Action::Up, "", "poprzedni krok"),
+    bind(Context::HistoryAxis, Key::code(KeyCode::Down), Action::Down, "steps", "next step"),
+    bind(Context::HistoryAxis, Key::code(KeyCode::Home), Action::Top, "", "first step"),
+    bind(Context::HistoryAxis, Key::code(KeyCode::End), Action::Bottom, "", "last step"),
+    bind(Context::HistoryAxis, Key::code(KeyCode::Up), Action::Up, "", "previous step"),
     bind(
         Context::HistoryAxis,
         Key::char('v'),
         Action::ToggleAxisRows,
-        "widok",
-        "jedno- albo wieloliniowa lista kroków",
+        "view",
+        "one-line or multi-line list of steps",
     ),
     // The conversation of the step picked on the timeline.
     bind(
         Context::StepConversation,
         Key::code(KeyCode::Esc),
         Action::LeaveStep,
-        "oś",
-        "wróć na oś, do tego samego kroku",
+        "timeline",
+        "back to the timeline, to the same step",
     ),
     bind(
         Context::StepConversation,
         Key::code(KeyCode::Down),
         Action::Down,
-        "pozycja",
-        "następna pozycja",
+        "item",
+        "next item",
     ),
     bind(
         Context::StepConversation,
         Key::code(KeyCode::Up),
         Action::Up,
         "",
-        "poprzednia pozycja",
+        "previous item",
     ),
     bind(
         Context::StepConversation,
         Key::code(KeyCode::PageDown),
         Action::PageDown,
         "",
-        "strona w dół",
+        "page down",
     ),
     bind(
         Context::StepConversation,
         Key::code(KeyCode::PageUp),
         Action::PageUp,
         "",
-        "strona w górę",
+        "page up",
     ),
     bind(
         Context::StepConversation,
         Key::code(KeyCode::Home),
         Action::Top,
         "",
-        "na początek",
+        "to the top",
     ),
     bind(
         Context::StepConversation,
         Key::code(KeyCode::End),
         Action::Bottom,
         "",
-        "na koniec",
+        "to the end",
     ),
     bind(
         Context::StepConversation,
         Key::code(KeyCode::Enter),
         Action::Expand,
-        "rozwiń",
-        "rozwiń albo zwiń wpis",
+        "expand",
+        "expand or collapse the entry",
     ),
     bind(
         Context::StepConversation,
         Key::char('v'),
         Action::NextConversationView,
-        "widok",
-        "następny widok rozmowy",
+        "view",
+        "next conversation view",
     ),
     bind(
         Context::StepConversation,
         Key::char('r'),
         Action::RawEntry,
-        "źródło",
-        "pokaż albo ukryj źródło wpisu",
+        "source",
+        "show or hide the source of the entry",
     ),
     // The complete agent conversation reuses reading navigation through its
     // stack, while its view-specific keys do not alter generic readers.
@@ -1348,130 +1348,130 @@ pub static BINDINGS: &[Binding] = &[
         Context::AgentConversation,
         Key::char('v'),
         Action::NextConversationView,
-        "widok",
-        "następny widok rozmowy",
+        "view",
+        "next conversation view",
     ),
     bind(
         Context::AgentConversation,
         Key::char('r'),
         Action::RawEntry,
-        "źródło",
-        "pokaż albo ukryj źródło wpisu",
+        "source",
+        "show or hide the source of the entry",
     ),
     bind(
         Context::AgentConversation,
         Key::char('f'),
         Action::Follow,
-        "śledź",
-        "włącz albo wyłącz śledzenie najnowszego kroku i jego najnowszego wpisu",
+        "track",
+        "turn tracking of the newest step and its newest entry on or off",
     ),
     bind(
         Context::AgentConversation,
         Key::code(KeyCode::Left),
         Action::NewerStep,
-        "kroki",
-        "nowszy krok (w lewo na pasku kroków)",
+        "steps",
+        "newer step (left on the step bar)",
     ),
     bind(
         Context::AgentConversation,
         Key::code(KeyCode::Right),
         Action::OlderStep,
         "",
-        "starszy krok (w prawo na pasku kroków)",
+        "older step (right on the step bar)",
     ),
     // Every other tab: reading what it shows.
     bind(
         Context::Reading,
         Key::code(KeyCode::Esc),
         Action::Back,
-        "lista",
-        "wróć na listę",
+        "list",
+        "back to the list",
     ),
     bind(
         Context::Reading,
         Key::code(KeyCode::Down),
         Action::Down,
-        "pozycja",
-        "następna pozycja",
+        "item",
+        "next item",
     ),
     bind(
         Context::Reading,
         Key::code(KeyCode::Up),
         Action::Up,
         "",
-        "poprzednia pozycja",
+        "previous item",
     ),
     bind(
         Context::Reading,
         Key::code(KeyCode::PageDown),
         Action::PageDown,
         "",
-        "strona w dół",
+        "page down",
     ),
     bind(
         Context::Reading,
         Key::code(KeyCode::PageUp),
         Action::PageUp,
         "",
-        "strona w górę",
+        "page up",
     ),
     bind(
         Context::Reading,
         Key::code(KeyCode::Home),
         Action::Top,
         "",
-        "na początek",
+        "to the top",
     ),
     bind(
         Context::Reading,
         Key::code(KeyCode::End),
         Action::Bottom,
         "",
-        "na koniec",
+        "to the end",
     ),
     bind(
         Context::Reading,
         Key::code(KeyCode::Enter),
         Action::Expand,
-        "rozwiń",
-        "rozwiń albo zwiń wpis",
+        "expand",
+        "expand or collapse the entry",
     ),
     bind(
         Context::Reading,
         Key::char('v'),
         Action::RawEntry,
         "",
-        "widok surowy wpisu",
+        "raw view of the entry",
     ),
     bind(
         Context::Reading,
         Key::ctrl('v'),
         Action::RawAll,
         "",
-        "widok surowy całości",
+        "raw view of the whole",
     ),
     bind(
         Context::Reading,
         Key::char('f'),
         Action::Follow,
         "",
-        "włącz albo wyłącz podążanie za nowymi wpisami",
+        "turn following of new entries on or off",
     ),
-    // The chat list of the *Dyrygent* tab. Help only: the tab draws its own
+    // The chat list of the *Conductor* tab. Help only: the tab draws its own
     // line of keys, and help lists them only on that tab ([`tab_of`]).
     bind(
         Context::Reading,
         Key::code(KeyCode::Left),
         Action::PrevChat,
         "",
-        "czat w lewo na liście czatów (pierwszy: nowy czat)",
+        "chat to the left in the chat list (first: new chat)",
     ),
     bind(
         Context::Reading,
         Key::code(KeyCode::Right),
         Action::NextChat,
         "",
-        "czat w prawo na liście czatów",
+        "chat to the right in the chat list",
     ),
     // The repositories: a list and a description, `a` adds, `d` removes. The
     // list itself is the chooser, which reads the panel's keys for moving.
@@ -1486,50 +1486,50 @@ pub static BINDINGS: &[Binding] = &[
         Context::Repositories,
         Key::char('a'),
         Action::AddRepository,
-        "dodaj",
-        "dodaj repozytorium",
+        "add",
+        "add a repository",
     ),
     bind(
         Context::Repositories,
         Key::char('d'),
         Action::RemoveRepository,
-        "usuń",
-        "usuń zaznaczone repozytorium (wymaga potwierdzenia)",
+        "delete",
+        "delete the selected repository (needs confirmation)",
     ),
     bind(
         Context::Repositories,
         Key::code(KeyCode::Down),
         Action::Down,
-        "wybór",
-        "następne repozytorium",
+        "selection",
+        "next repository",
     ),
     bind(
         Context::Repositories,
         Key::code(KeyCode::Up),
         Action::Up,
         "",
-        "poprzednie repozytorium",
+        "previous repository",
     ),
     bind(
         Context::Repositories,
         Key::Digit,
         Action::Pick,
         "",
-        "wybierz repozytorium cyfrą",
+        "pick a repository by its number",
     ),
     bind(
         Context::Repositories,
         Key::code(KeyCode::PageDown),
         Action::PageDown,
         "",
-        "przewiń opis w dół",
+        "scroll the description down",
     ),
     bind(
         Context::Repositories,
         Key::code(KeyCode::PageUp),
         Action::PageUp,
         "",
-        "przewiń opis w górę",
+        "scroll the description up",
     ),
 
     // The queues (read only): the list, then one queue with its automations.
@@ -1644,22 +1644,22 @@ pub static BINDINGS: &[Binding] = &[
         Context::ViewMenu,
         Key::code(KeyCode::Enter),
         Action::Confirm,
-        "wybierz",
+        "select",
         "open the selected view or item; the current view only closes the menu",
     ),
     bind(
         Context::ViewMenu,
         Key::code(KeyCode::Esc),
         Action::Cancel,
-        "zamknij",
+        "close",
         "close the menu and change nothing",
     ),
     bind(
         Context::ViewMenu,
         Key::char('q'),
         Action::Quit,
-        "wyjdź",
-        "on Wyjście quit narsor; elsewhere go to Wyjście",
+        "quit",
+        "on Quit quit narsor; elsewhere go to Quit",
     ),
     bind(
         Context::ViewMenu,
@@ -1690,21 +1690,21 @@ pub static BINDINGS: &[Binding] = &[
         GO_TO_REPOSITORIES,
     ),
     // The `?` help window: these keys scroll it; any other key closes it.
-    bind(Context::Help, Key::code(KeyCode::Up), Action::Up, "", "przewiń pomoc w górę"),
-    bind(Context::Help, Key::code(KeyCode::Down), Action::Down, "", "przewiń pomoc w dół"),
+    bind(Context::Help, Key::code(KeyCode::Up), Action::Up, "", "scroll the help up"),
+    bind(Context::Help, Key::code(KeyCode::Down), Action::Down, "", "scroll the help down"),
     bind(
         Context::Help,
         Key::code(KeyCode::PageUp),
         Action::PageUp,
         "",
-        "przewiń pomoc o stronę w górę",
+        "scroll the help one page up",
     ),
     bind(
         Context::Help,
         Key::code(KeyCode::PageDown),
         Action::PageDown,
         "",
-        "przewiń pomoc o stronę w dół",
+        "scroll the help one page down",
     ),
 ];
 
@@ -2086,16 +2086,16 @@ const PAIRS: &[(Action, Action)] = &[
 /// key names what it does now.
 pub fn everywhere_label(action: Action, mouse_captured: bool) -> Option<&'static str> {
     Some(match action {
-        Action::Help => "pomoc",
-        Action::Quit => "wyjście",
-        Action::ViewMenu => "menu widoków",
-        Action::GoToView(0) => "Taski",
-        Action::GoToView(1) => "Historia",
-        Action::GoToView(2) => "Automatyzacje",
-        Action::GoToView(3) => "Repozytoria",
-        Action::DumpProblems => "zrzut logów",
-        Action::ToggleMouse if mouse_captured => "wyłącz mysz",
-        Action::ToggleMouse => "włącz mysz",
+        Action::Help => "help",
+        Action::Quit => "quit",
+        Action::ViewMenu => "view menu",
+        Action::GoToView(0) => "Tasks",
+        Action::GoToView(1) => "History",
+        Action::GoToView(2) => "Automations",
+        Action::GoToView(3) => "Repositories",
+        Action::DumpProblems => "dump logs",
+        Action::ToggleMouse if mouse_captured => "mouse off",
+        Action::ToggleMouse => "mouse on",
         _ => return None,
     })
 }

@@ -89,10 +89,10 @@ fn describe(task: &TaskSummary, id: TaskActionId) -> TaskActionOffer {
     };
     match id {
         TaskActionId::Pause => leaf(
-            "Pauza",
-            "Czeka, aż trwająca praca skończy krok. Potem zadanie staje w bezpiecznym punkcie i \
-             oddaje zasoby obliczeniowe. Storage zostaje. Przy zadaniu czekającym na limit \
-             użycia anuluje planowane wznowienie."
+            "Pause",
+            "Waits until the running work finishes its step. Then the task stops at a safe point \
+             and gives back its compute resources. The storage stays. For a task that waits for \
+             a usage limit, it cancels the planned resume."
                 .to_string(),
             TaskActionSend::owner(OwnerCommand::Pause),
         ),
@@ -106,9 +106,9 @@ fn describe(task: &TaskSummary, id: TaskActionId) -> TaskActionOffer {
             offer
         }
         TaskActionId::ReleaseSlot => leaf(
-            "Zwolnij slot",
-            "Zadanie czeka na Ciebie. Ta akcja zatrzymuje je teraz, a nie po czasie oczekiwania. \
-             Slot staje się wolny. Zadanie można potem wznowić."
+            "Release slot",
+            "The task waits for you. This action stops it now, not after the waiting time. The \
+             slot becomes free. You can resume the task later."
                 .to_string(),
             TaskActionSend::owner(OwnerCommand::ReleaseSlot),
         ),
@@ -117,8 +117,8 @@ fn describe(task: &TaskSummary, id: TaskActionId) -> TaskActionOffer {
         // A stopped task starts its script step again through the runner; an
         // interrupted one starts anew through the owner's command.
         TaskActionId::Restart if task.runner_state == RunnerState::Stopped => leaf(
-            "Uruchom od nowa",
-            "Uruchamia od początku krok skryptu zatrzymanego zadania.".to_string(),
+            "Start again",
+            "Starts the script step of the stopped task again from the beginning.".to_string(),
             TaskActionSend::operator(&OperatorCommand::RestartStep {
                 note: None,
                 failure_key: None,
@@ -127,10 +127,10 @@ fn describe(task: &TaskSummary, id: TaskActionId) -> TaskActionOffer {
         // A gate that waits for its answer asks again, in a new episode
         // (R16): the runner starts the step anew.
         TaskActionId::Restart if waits_at_gate(task) => leaf(
-            "Uruchom od nowa",
-            "Zamyka bieżące oczekiwanie i uruchamia krok bramki od początku. Bramka pyta \
-             ponownie. Gdy bramkę obserwuje kolejka, najpierw działają skrypty wyjścia, potem \
-             wejścia."
+            "Start again",
+            "Closes the current wait and starts the gate step again from the beginning. The gate \
+             asks again. When the queue watches the gate, the exit scripts run first, then the \
+             entry scripts."
                 .to_string(),
             TaskActionSend::operator(&OperatorCommand::RestartStep {
                 note: None,
@@ -138,25 +138,25 @@ fn describe(task: &TaskSummary, id: TaskActionId) -> TaskActionOffer {
             }),
         ),
         TaskActionId::Restart => leaf(
-            "Uruchom od nowa",
-            "Uruchamia od nowa przerwane zadanie albo ponawia nieudany provisioning na tym samym \
+            "Start again",
+            "Starts an interrupted task again, or retries a failed provisioning on the same \
              storage."
                 .to_string(),
             TaskActionSend::owner(OwnerCommand::Start),
         ),
         TaskActionId::RefreshEnvironment => leaf(
-            "Odśwież środowisko",
-            "Odczytuje środowisko zadania z bieżącego katalogu: obrazy, profil, sekrety i \
-             narzędzia. Zadanie dostaje je przy następnym uruchomieniu. Storage zostaje. Gdy nic się \
-             nie zmieniło, zadanie zostaje bez zmian."
+            "Refresh environment",
+            "Reads the environment of the task from the current catalog: images, profile, \
+             secrets and tools. The task gets it at its next start. The storage stays. When \
+             nothing changed, the task stays as it is."
                 .to_string(),
             TaskActionSend::RefreshEnvironment,
         ),
         TaskActionId::Archive => {
             let mut offer = leaf(
-                "Archiwizuj",
-                "Usuwa workload i storage zadania. Zadanie trafia do Historii. Tego nie da się \
-                 cofnąć."
+                "Archive",
+                "Deletes the workload and the storage of the task. The task moves to History. You \
+                 cannot undo this."
                     .to_string(),
                 TaskActionSend::owner(OwnerCommand::Archive),
             );
@@ -165,7 +165,7 @@ fn describe(task: &TaskSummary, id: TaskActionId) -> TaskActionOffer {
         }
         TaskActionId::Comment => {
             let effect = comment_effect(task);
-            let mut offer = conversation("Napisz do agenta", effect);
+            let mut offer = conversation("Write to the agent", effect);
             offer.effect = Some(effect.to_string());
             offer.fields =
                 vec![
@@ -176,17 +176,17 @@ fn describe(task: &TaskSummary, id: TaskActionId) -> TaskActionOffer {
             });
             offer
         }
-        TaskActionId::Answer => conversation("Odpowiedz", "Odpowiada na prośbę zadania."),
-        TaskActionId::Approve => conversation("Zatwierdź", "Zatwierdza wynik agenta."),
-        TaskActionId::Reject => conversation("Odrzuć", "Odrzuca wynik agenta."),
+        TaskActionId::Answer => conversation("Answer", "Answers the request of the task."),
+        TaskActionId::Approve => conversation("Approve", "Approves the result of the agent."),
+        TaskActionId::Reject => conversation("Reject", "Rejects the result of the agent."),
         TaskActionId::AllowPermission => {
-            conversation("Zezwól", "Udziela agentowi zgody, o którą prosi.")
+            conversation("Allow", "Gives the agent the permission it asks for.")
         }
         TaskActionId::DenyPermission => {
-            conversation("Odmów", "Odmawia agentowi zgody, o którą prosi.")
+            conversation("Deny", "Refuses the agent the permission it asks for.")
         }
         TaskActionId::Resume | TaskActionId::Interrupt | TaskActionId::Unrecognized => {
-            conversation("Akcja", "Akcja spoza oferty.")
+            conversation("Action", "An action that is not in the offer.")
         }
     }
 }
@@ -200,13 +200,13 @@ fn stop_description(task: &TaskSummary) -> String {
         .map(one_line)
         .filter(|step| !step.trim().is_empty());
     let first = match step {
-        Some(step) => format!("Zrywa pracę w kroku „{step}” od razu."),
-        None => "Zrywa trwającą pracę od razu.".to_string(),
+        Some(step) => format!("Cuts the work in step \"{step}\" at once."),
+        None => "Cuts the running work at once.".to_string(),
     };
     format!(
-        "{first} Zadanie staje w bezpiecznym punkcie i oddaje zasoby obliczeniowe. Sesja agenta \
-         zostaje. Skrypt zacznie od początku kroku. Polecenie trafia do runnera, a wynik pojawi \
-         się na pasku."
+        "{first} The task stops at a safe point and gives back its compute resources. The agent \
+         session stays. A script starts from the beginning of the step. The command goes to the \
+         runner, and the result shows in the status bar."
     )
 }
 
@@ -217,10 +217,10 @@ pub(super) fn exit_words(exit: &narsor_protocol::controller::TransitionExit) -> 
         .description
         .as_deref()
         .filter(|text| !text.trim().is_empty())
-        .unwrap_or("Workflow nie opisuje tego wyjścia.");
+        .unwrap_or("The workflow does not describe this exit.");
     (
         format!("{} → {}", one_line(&exit.label), one_line(&exit.target)),
-        format!("{said}\nPrzechodzi do stanu „{}”.", one_line(&exit.target)),
+        format!("{said}\nGoes to state \"{}\".", one_line(&exit.target)),
     )
 }
 
@@ -229,8 +229,8 @@ pub(super) fn exit_words(exit: &narsor_protocol::controller::TransitionExit) -> 
 fn transition_menu(task: &TaskSummary) -> TaskActionOffer {
     let mut menu = TaskActionOffer::described(
         TaskActionId::Transition,
-        "Wybierz wyjście",
-        "Kończy bieżący krok wybranym wyjściem workflow. Lista pokazuje wyjścia bieżącego stanu.",
+        "Choose exit",
+        "Ends the current step with the chosen exit of the workflow. The list shows the exits of the current state.",
     );
     menu.kind = TaskActionKind::Submenu;
     let Some(offer) = task.manual_transitions.as_ref() else {
@@ -250,11 +250,11 @@ fn transition_menu(task: &TaskSummary) -> TaskActionOffer {
 }
 
 /// Why the offer has no exit choice for `task` now; `None` when it has one.
-/// This is the one rule of the offer of *Wybierz wyjście* and of the *Action*
+/// This is the one rule of the offer of *Choose exit* and of the *Action*
 /// form of the panel. It does not guard the send: [`unavailable_reason`] does.
 pub(super) fn exit_choice_reason(task: &TaskSummary) -> Option<String> {
     if super::panel::keeps_own_panel(task) {
-        return Some("zadanie ma własny panel".to_string());
+        return Some("the task has its own panel".to_string());
     }
     // The answer of this wait is the choice of an output: its form is the
     // exit choice, and the validator gives every output a transition.
@@ -269,7 +269,7 @@ pub(super) fn exit_choice_reason(task: &TaskSummary) -> Option<String> {
     if let Some(from) = task.manual_transitions.as_ref() {
         if from.exits.is_empty() {
             return Some(format!(
-                "stan „{}” nie ma wyjść do wybrania",
+                "state \"{}\" has no exits to choose",
                 one_line(&from.from_state)
             ));
         }
@@ -282,9 +282,9 @@ pub(super) fn exit_choice_reason(task: &TaskSummary) -> Option<String> {
 fn step_menu(task: &TaskSummary) -> TaskActionOffer {
     let mut menu = TaskActionOffer::described(
         TaskActionId::SelectStep,
-        "Zmień krok",
-        "Wymusza przejście zadania do dowolnego kroku workflow, także po jego zakończeniu. Dla \
-         kroku agenta można dopisać komentarz.",
+        "Change step",
+        "Forces the task to go to any step of the workflow, also after it ended. For an agent \
+         step you can add a comment.",
     );
     menu.kind = TaskActionKind::Submenu;
     for step in task.steps.iter().flatten() {
@@ -292,7 +292,7 @@ fn step_menu(task: &TaskSummary) -> TaskActionOffer {
             TaskActionId::SelectStep,
             one_line(&step.label),
             format!(
-                "Wznawia zadanie od kroku „{}” ({}).",
+                "Resumes the task from step \"{}\" ({}).",
                 one_line(&step.id),
                 step_kind_name(step.kind)
             ),
@@ -300,9 +300,8 @@ fn step_menu(task: &TaskSummary) -> TaskActionOffer {
         let note = step.kind.runs_agent().then(|| {
             child.fields =
                 vec![
-                    TaskActionField::new(COMMENT_FIELD, TaskActionFieldKind::Multiline).hinted(
-                        "komentarz dla agenta, opcjonalny; nie zostaje na dalsze przebiegi",
-                    ),
+                    TaskActionField::new(COMMENT_FIELD, TaskActionFieldKind::Multiline)
+                        .hinted("comment for the agent, optional; it does not stay for later runs"),
                 ];
             placeholder(COMMENT_FIELD)
         });
@@ -337,14 +336,14 @@ pub(super) fn unavailable_reason(task: &TaskSummary, id: TaskActionId) -> Option
             RunnerState::Stopped => {
                 Some(not_running(task).unwrap_or_else(|| state_phrase(task).to_string()))
             }
-            RunnerState::PauseRequested => Some("zadanie jest już wstrzymywane".to_string()),
+            RunnerState::PauseRequested => Some("the task is already pausing".to_string()),
             _ => not_running(task),
         },
         // Resume is a command of the stopped runner, whatever the owner sees
         // the task as: a finished task without a slot resumes too.
         TaskActionId::Resume => match task.runner_state {
             RunnerState::Stopped => None,
-            RunnerState::PauseRequested => Some("zadanie jest już wstrzymywane".to_string()),
+            RunnerState::PauseRequested => Some("the task is already pausing".to_string()),
             _ => Some(state_phrase(task).to_string()),
         },
         // Not in the offer any more (the offer has `Stop`); an older client
@@ -360,9 +359,9 @@ pub(super) fn unavailable_reason(task: &TaskSummary, id: TaskActionId) -> Option
             {
                 None
             } else if !task.holds_slot {
-                Some("zadanie nie trzyma slotu".to_string())
+                Some("the task does not hold a slot".to_string())
             } else {
-                Some("zadanie nie czeka na operatora".to_string())
+                Some("the task does not wait for the operator".to_string())
             }
         }
         TaskActionId::SelectStep => select_step_reason(task),
@@ -375,9 +374,9 @@ pub(super) fn unavailable_reason(task: &TaskSummary, id: TaskActionId) -> Option
                 }
             }
             match &task.manual_transitions {
-                None => Some("serwer nie podał wyjść bieżącego stanu".to_string()),
+                None => Some("the server did not give the exits of the current state".to_string()),
                 Some(offer) if offer.exits.is_empty() && !has_override(task) => Some(format!(
-                    "stan „{}” nie ma wyjść i nie dopuszcza override",
+                    "state \"{}\" has no exits and does not allow an override",
                     one_line(&offer.from_state)
                 )),
                 Some(_) => None,
@@ -387,32 +386,32 @@ pub(super) fn unavailable_reason(task: &TaskSummary, id: TaskActionId) -> Option
             RunnerState::Interrupted | RunnerState::Unknown => None,
             RunnerState::Stopped if stopped_in_script_step(task) => None,
             RunnerState::Stopped => Some(format!(
-                "{} — krok nie jest skryptem; napisz komentarz albo wybierz krok",
+                "{} — the step is not a script; write a comment or choose a step",
                 state_phrase(task)
             )),
             _ if provisioning_failed(task) => None,
             _ if waits_at_gate(task) => runner_unreachable(task),
-            _ if runner_alive(task) => {
-                Some("zadanie działa — jest co zatrzymać, nie ma co uruchamiać od nowa".to_string())
+            _ if runner_alive(task) => Some(
+                "the task is running — there is something to stop, nothing to start again"
+                    .to_string(),
+            ),
+            RunnerState::PauseRequested => {
+                Some(format!("{} — wait until it stops", state_phrase(task)))
             }
-            RunnerState::PauseRequested => Some(format!(
-                "{} — poczekaj, aż się zatrzyma",
-                state_phrase(task)
-            )),
             _ => Some(state_phrase(task).to_string()),
         },
         // Whether the execution reached a terminal state of its workflow is
         // read from the record ([`archive_reason`], D80); the summary alone
         // only says the task is already archiving or archived.
         TaskActionId::Archive if task.runner_state.is_archival() => {
-            Some("zadanie jest archiwizowane".to_string())
+            Some("the task is being archived".to_string())
         }
         TaskActionId::Archive => None,
         // The command's own rule, so the offer and the send agree.
         TaskActionId::RefreshEnvironment => {
             environment_refresh_refusal(task.runner_state, task.state, task.holds_slot)
         }
-        TaskActionId::Unrecognized => Some("serwer nie zna tej akcji".to_string()),
+        TaskActionId::Unrecognized => Some("the server does not know this action".to_string()),
     }
 }
 
@@ -423,7 +422,7 @@ pub(super) fn unavailable_reason(task: &TaskSummary, id: TaskActionId) -> Option
 fn move_reason(task: &TaskSummary) -> Option<String> {
     match task.runner_state {
         RunnerState::Queued => None,
-        _ => Some("zadanie nie jest w kolejce".to_string()),
+        _ => Some("the task is not in the queue".to_string()),
     }
 }
 
@@ -431,13 +430,13 @@ fn move_reason(task: &TaskSummary) -> Option<String> {
 fn select_step_reason(task: &TaskSummary) -> Option<String> {
     if task.runner_state != RunnerState::Stopped {
         return Some(format!(
-            "{} — krok wybierzesz, gdy zadanie jest zatrzymane albo zakończone",
+            "{} — you can choose a step when the task is stopped or finished",
             state_phrase(task)
         ));
     }
     match &task.steps {
         Some(steps) if !steps.is_empty() => None,
-        _ => Some("serwer nie podał kroków workflow".to_string()),
+        _ => Some("the server did not give the steps of the workflow".to_string()),
     }
 }
 
@@ -461,11 +460,11 @@ fn step_kind_name(kind: StepKind) -> &'static str {
     match kind {
         StepKind::Agent => "agent",
         StepKind::Profile => "profile",
-        StepKind::Script => "skrypt",
-        StepKind::Human => "człowiek",
-        StepKind::Decision => "decyzja",
-        StepKind::Terminal => "koniec",
-        StepKind::Unrecognized => "nieznany",
+        StepKind::Script => "script",
+        StepKind::Human => "human",
+        StepKind::Decision => "decision",
+        StepKind::Terminal => "end",
+        StepKind::Unrecognized => "unknown",
     }
 }
 
@@ -546,11 +545,11 @@ fn waits_at_gate(task: &TaskSummary) -> bool {
 fn decision_reason(task: &TaskSummary, id: TaskActionId) -> Option<String> {
     let (accepts, wanted): (&[InputContinuationView], &str) = match id {
         TaskActionId::Approve | TaskActionId::Reject => {
-            (&[InputContinuationView::ApproveOutput], "zatwierdzenie")
+            (&[InputContinuationView::ApproveOutput], "an approval")
         }
         TaskActionId::AllowPermission | TaskActionId::DenyPermission => (
             &[InputContinuationView::ResolvePermission],
-            "zgodę na uprawnienie",
+            "a permission decision",
         ),
         _ => (
             &[
@@ -559,12 +558,12 @@ fn decision_reason(task: &TaskSummary, id: TaskActionId) -> Option<String> {
                 InputContinuationView::ResolveOutput,
                 InputContinuationView::EntryLimit,
             ],
-            "odpowiedź",
+            "an answer",
         ),
     };
     match waiting(task) {
         Some(form) if accepts.contains(&form.continuation) => None,
-        _ => Some(format!("zadanie nie czeka na {wanted}")),
+        _ => Some(format!("the task does not wait for {wanted}")),
     }
 }
 
@@ -585,7 +584,7 @@ pub(super) fn comment_reason(task: &TaskSummary) -> Option<String> {
             InputContinuationView::CompleteStep
             | InputContinuationView::EntryLimit
             | InputContinuationView::Unrecognized => Some(format!(
-                "{} — ta prośba nie przyjmuje komentarza, odpowiedz na nią",
+                "{} — this request does not take a comment, answer it",
                 state_phrase(task)
             )),
         };
@@ -598,12 +597,12 @@ pub(super) fn comment_reason(task: &TaskSummary) -> Option<String> {
     }
     if task.state == TaskState::Queued {
         return Some(format!(
-            "{} — nie ma jeszcze sesji agenta",
+            "{} — there is no agent session yet",
             state_phrase(task)
         ));
     }
     Some(format!(
-        "{} — komentarz można dodać przy pytaniu, zatwierdzeniu, zgodzie na uprawnienie i w pauzie",
+        "{} — you can comment at a question, an approval, a permission request and in a pause",
         state_phrase(task)
     ))
 }
@@ -613,27 +612,27 @@ pub(super) fn comment_reason(task: &TaskSummary) -> Option<String> {
 fn comment_effect(task: &TaskSummary) -> &'static str {
     match waiting(task).map(|form| form.continuation) {
         Some(InputContinuationView::ResolvePermission) => {
-            "Odmawia zgody z uwagą: agent wznowi sesję z Twoim tekstem. Komentarz nigdy nie \
-             udziela zgody."
+            "Denies the permission with a note: the agent resumes its session with your text. A \
+             comment never grants permission."
         }
         Some(InputContinuationView::ApproveOutput) => {
-            "Nie zatwierdza wyniku: agent wznowi sesję z Twoją uwagą."
+            "Does not approve the result: the agent resumes its session with your note."
         }
-        Some(_) => "Wysyła wiadomość do agenta w tej samej sesji.",
+        Some(_) => "Sends a message to the agent in the same session.",
         None if stopped_by_loss_or_failure(task) => {
             let resumable = task
                 .runner
                 .as_ref()
                 .is_some_and(|runner| runner.agent_session_resumable);
             if resumable {
-                "Wznawia krok w tej samej sesji agenta. Agent dostaje Twój tekst i zachowuje \
-                 kontekst kroku."
+                "Resumes the step in the same agent session. The agent gets your text and keeps \
+                 the context of the step."
             } else {
-                "Uwaga: sesji agenta nie da się wznowić. Krok zacznie się od nowa w nowej \
-                 sesji, a agent dostanie Twój tekst jako notatkę."
+                "Note: the agent session cannot be resumed. The step starts again in a new \
+                 session, and the agent gets your text as a note."
             }
         }
-        None => "Wysyła tekst do agenta i wznawia zadanie jednym krokiem.",
+        None => "Sends the text to the agent and resumes the task in one step.",
     }
 }
 
@@ -672,21 +671,21 @@ fn stopped_by_loss_or_failure(task: &TaskSummary) -> bool {
 /// What the task is, as a clause that begins a reason.
 fn state_phrase(task: &TaskSummary) -> &'static str {
     if task.runner_state == RunnerState::Interrupted {
-        return "zadanie jest przerwane";
+        return "the task is interrupted";
     }
     match task.state {
-        TaskState::Queued => "zadanie jest w kolejce",
-        TaskState::Running => "zadanie działa",
-        TaskState::HumanNeeded => "zadanie czeka na odpowiedź",
+        TaskState::Queued => "the task is in the queue",
+        TaskState::Running => "the task is running",
+        TaskState::HumanNeeded => "the task waits for an answer",
         TaskState::Paused if task.runner_state == RunnerState::Stopped && task.holds_slot => {
-            "zadanie jest wstrzymane i trzyma slot"
+            "the task is paused and holds a slot"
         }
-        TaskState::Paused if task.holds_slot => "zadanie jest wstrzymywane",
-        TaskState::Paused => "zadanie jest wstrzymane",
-        TaskState::Finished => "zadanie jest zakończone",
-        TaskState::Error => "zadanie jest przerwane",
-        TaskState::Archived => "zadanie jest archiwizowane",
-        TaskState::Unrecognized => "zadanie jest w nieznanym stanie",
+        TaskState::Paused if task.holds_slot => "the task is pausing",
+        TaskState::Paused => "the task is paused",
+        TaskState::Finished => "the task is finished",
+        TaskState::Error => "the task is interrupted",
+        TaskState::Archived => "the task is being archived",
+        TaskState::Unrecognized => "the task is in an unknown state",
     }
 }
 
@@ -725,8 +724,8 @@ pub(super) fn archive_reason(record: &TaskRecord) -> Option<String> {
         return None;
     }
     Some(
-        "zadanie nie jest w stanie końcowym workflow — archiwizować można tylko zakończony \
-         przebieg; zadanie, które utknęło, najpierw przejdź ręcznie do stanu końcowego"
+        "the task is not in a final state of the workflow — you can archive only a finished \
+         run; for a task that is stuck, first move it to a final state by hand"
             .to_string(),
     )
 }
@@ -754,20 +753,20 @@ fn not_running(task: &TaskSummary) -> Option<String> {
         loss_state(task.runner_state, &task.resume)
     {
         return Some(format!(
-            "{phrase} — wznowi się samo (próba {attempt}/{limit}) albo uruchom je od nowa"
+            "{phrase} — it resumes by itself (attempt {attempt}/{limit}), or start it again"
         ));
     }
     if runner_alive(task) {
         return None;
     }
     if task.state == TaskState::HumanNeeded {
-        return Some(format!("{phrase} — odpowiedz, a zadanie wznowi się"));
+        return Some(format!("{phrase} — answer, and the task resumes"));
     }
     if task.runner_state == RunnerState::Stopped {
-        return Some(format!("{phrase} — napisz komentarz albo wybierz krok"));
+        return Some(format!("{phrase} — write a comment or choose a step"));
     }
     if task.state == TaskState::Error || task.runner_state == RunnerState::Interrupted {
-        return Some(format!("{phrase} — uruchom je od nowa"));
+        return Some(format!("{phrase} — start it again"));
     }
     Some(phrase.to_string())
 }
@@ -775,9 +774,9 @@ fn not_running(task: &TaskSummary) -> Option<String> {
 /// Why the runner of a running task cannot be asked for anything.
 fn runner_unreachable(task: &TaskSummary) -> Option<String> {
     match task.runner.as_ref() {
-        None => Some("runner jeszcze się nie zgłosił".to_string()),
+        None => Some("the runner has not reported yet".to_string()),
         Some(runner) if runner.freshness != Freshness::Live => {
-            Some("runner nie odpowiada od dłuższego czasu".to_string())
+            Some("the runner has not answered for a long time".to_string())
         }
         Some(_) => None,
     }
@@ -1103,7 +1102,7 @@ impl ProtocolService {
                 Err(ProtocolError::conflict(
                     "action_unavailable",
                     comment_reason(&summary)
-                        .unwrap_or_else(|| "komentarz nie ma dokąd trafić".to_string()),
+                        .unwrap_or_else(|| "the comment has nowhere to go".to_string()),
                 ))
             };
         };
@@ -1285,14 +1284,14 @@ mod tests {
         // Covers AE2: a running task is told to pause first.
         let stopped = summary("stopped", "paused", false);
         let refresh = offered(&stopped, TaskActionId::RefreshEnvironment).expect("offered");
-        assert_eq!(refresh.label.as_deref(), Some("Odśwież środowisko"));
+        assert_eq!(refresh.label.as_deref(), Some("Refresh environment"));
         assert_eq!(refresh.send, Some(TaskActionSend::RefreshEnvironment));
 
         for (runner_state, state, holds_slot, refused_with) in [
-            ("running", "running", true, "wstrzymaj"),
-            ("pause_requested", "paused", true, "poczekaj"),
-            ("queued", "queued", true, "zaraz ruszy"),
-            ("stopped", "finished", false, "zakończone"),
+            ("running", "running", true, "pause it"),
+            ("pause_requested", "paused", true, "wait until it stops"),
+            ("queued", "queued", true, "starts soon"),
+            ("stopped", "finished", false, "finished"),
         ] {
             let task = summary(runner_state, state, holds_slot);
             assert!(
@@ -1310,7 +1309,7 @@ mod tests {
         assert!(offered(&task, TaskActionId::ReleaseSlot).is_none());
         assert_eq!(
             reason(&task, TaskActionId::ReleaseSlot).as_deref(),
-            Some("zadanie nie trzyma slotu")
+            Some("the task does not hold a slot")
         );
     }
 
@@ -1318,7 +1317,7 @@ mod tests {
     fn a_stopped_task_that_still_holds_its_slot_offers_the_release() {
         let task = summary("stopped", "paused", true);
         let release = offered(&task, TaskActionId::ReleaseSlot).expect("offered");
-        assert_eq!(release.label.as_deref(), Some("Zwolnij slot"));
+        assert_eq!(release.label.as_deref(), Some("Release slot"));
         assert!(offered(&task, TaskActionId::Pause).is_none());
         assert!(offered(&task, TaskActionId::Stop).is_none());
     }
@@ -1329,7 +1328,7 @@ mod tests {
         assert!(offered(&task, TaskActionId::ReleaseSlot).is_none());
         assert_eq!(
             reason(&task, TaskActionId::ReleaseSlot).as_deref(),
-            Some("zadanie nie czeka na operatora")
+            Some("the task does not wait for the operator")
         );
     }
 
@@ -1347,7 +1346,7 @@ mod tests {
         assert!(offered(&task, TaskActionId::SelectStep).is_none());
         assert_eq!(
             reason(&task, TaskActionId::SelectStep).as_deref(),
-            Some("serwer nie podał kroków workflow")
+            Some("the server did not give the steps of the workflow")
         );
 
         task.steps = Some(vec![
@@ -1357,7 +1356,7 @@ mod tests {
         ]);
         let select = offered(&task, TaskActionId::SelectStep).expect("offered");
         assert_eq!(select.kind, TaskActionKind::Submenu);
-        assert_eq!(select.label.as_deref(), Some("Zmień krok"));
+        assert_eq!(select.label.as_deref(), Some("Change step"));
         let labels: Vec<_> = select
             .children
             .iter()
@@ -1497,12 +1496,12 @@ mod tests {
         let task = summary("pause_requested", "paused", true);
         assert_eq!(
             reason(&task, TaskActionId::Pause).as_deref(),
-            Some("zadanie jest już wstrzymywane")
+            Some("the task is already pausing")
         );
         // No runner reported in this summary, so only that stops the offer.
         assert_eq!(
             reason(&task, TaskActionId::Stop).as_deref(),
-            Some("runner jeszcze się nie zgłosił")
+            Some("the runner has not reported yet")
         );
     }
 
@@ -1527,7 +1526,7 @@ mod tests {
         assert!(stop
             .description
             .as_deref()
-            .is_some_and(|text| text.contains("„review”")));
+            .is_some_and(|text| text.contains("\"review\"")));
         assert!(offered(&task, TaskActionId::Archive).unwrap().irreversible);
         assert!(!offered(&task, TaskActionId::Pause).unwrap().irreversible);
     }
@@ -1572,7 +1571,7 @@ mod tests {
 
         let menu = offered(&task, TaskActionId::Transition).expect("offered when stopped");
 
-        assert_eq!(menu.label.as_deref(), Some("Wybierz wyjście"));
+        assert_eq!(menu.label.as_deref(), Some("Choose exit"));
         let labels: Vec<_> = menu
             .children
             .iter()
@@ -2120,20 +2119,20 @@ terminal_states: { completed: completed, cancelled: cancelled }
             let effect = offered(&continues, TaskActionId::Comment)
                 .and_then(|offer| offer.effect)
                 .expect("offered with an effect");
-            assert!(effect.contains("tej samej sesji"), "{row}: {effect}");
+            assert!(effect.contains("the same agent session"), "{row}: {effect}");
 
             let fresh = stopped(runner_state, state, Some(execution), false);
             let warning = offered(&fresh, TaskActionId::Comment)
                 .and_then(|offer| offer.effect)
                 .expect("offered with an effect");
-            assert!(warning.contains("nowej"), "{row}: {warning}");
+            assert!(warning.contains("new session"), "{row}: {warning}");
         }
         // Without a runner view nobody knows: the warning, never the promise.
         let unknown = stopped("unknown", "error", None, false);
         let effect = offered(&unknown, TaskActionId::Comment)
             .and_then(|offer| offer.effect)
             .expect("offered with an effect");
-        assert!(effect.contains("nowej"), "{effect}");
+        assert!(effect.contains("new session"), "{effect}");
     }
 
     /// A task lost while it still showed an agent's question keeps today's

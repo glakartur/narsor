@@ -10,8 +10,8 @@
 import { html, useEffect, useState } from '../lib.js';
 
 const REASONS = {
-  unauthorized: 'Token nie jest ważny albo wygasł. Wklej nowy token.',
-  forbidden: 'To konto nie jest właścicielem instalacji. Użyj tokenu właściciela.',
+  unauthorized: 'The token is not valid or it has expired. Paste a new token.',
+  forbidden: 'This account is not the owner of the installation. Use the owner token.',
 };
 
 function useMode() {
@@ -28,27 +28,27 @@ function Guide({ mode }) {
   if (mode === 'server') {
     return html`
       <details class="guide" open>
-        <summary>Skąd wziąć token?</summary>
+        <summary>Where to get a token</summary>
         <section>
-          <h3>Token sesji narsor-web</h3>
+          <h3>The narsor-web session token</h3>
           <ol>
-            <li>Uruchom <code>narsor-web --open</code>. Program otworzy tę stronę z tokenem — nic nie trzeba wklejać.</li>
-            <li>Albo skopiuj zawartość pliku <code>web-session</code> z katalogu stanu (domyślnie <code>~/.narsor/web-session</code>) i wklej ją powyżej.</li>
+            <li>Run <code>narsor-web --open</code>. It opens this page with the token. You do not need to paste anything.</li>
+            <li>Or copy the content of the <code>web-session</code> file from the state directory (by default <code>~/.narsor/web-session</code>) and paste it above.</li>
           </ol>
-          <p class="hint">narsor-web tworzy nowy token sesji przy każdym starcie. Token serwera zostaje w narsor-web i nie trafia do przeglądarki.</p>
+          <p class="hint">narsor-web creates a new session token at each start. The server token stays in narsor-web. It does not go to the browser.</p>
         </section>
       </details>`;
   }
   return html`
     <details class="guide" open=${mode === 'passthrough'}>
-      <summary>Skąd wziąć token?</summary>
+      <summary>Where to get a token</summary>
       <section>
-        <h3>Token dostępu serwera</h3>
+        <h3>The server access token</h3>
         <ol>
-          <li>Wklej token dostępu (OIDC) właściciela instalacji, wydany przez dostawcę tożsamości Twojej organizacji. Token dostaniesz od administratora instalacji.</li>
-          <li>Wygodniej: uruchom na swoim komputerze <code>narsor-web</code> z <code>web_upstream</code> ustawionym na adres serwera. Wtedy token zostaje w narsor-web, a przeglądarka dostaje tylko token sesji.</li>
+          <li>Paste the access token (OIDC) of the installation owner. The identity provider of your organization issues it. Get the token from the administrator of the installation.</li>
+          <li>An easier way: run <code>narsor-web</code> on your computer with <code>web_upstream</code> set to the address of the server. Then the token stays in narsor-web, and the browser gets only a session token.</li>
         </ol>
-        <p class="hint">Token dostępu wygasa. Wtedy ta strona wróci tutaj i poprosi o nowy token.</p>
+        <p class="hint">The access token expires. Then this page comes back here and asks for a new token.</p>
       </section>
     </details>`;
 }
@@ -65,12 +65,12 @@ export function SignIn({ reason, onToken }) {
       <form class="signin-card" onSubmit=${submit}>
         <img class="signin-logo" src="img/narsor-logo.svg" alt="Narsor" width="232" height="64" />
         ${reason && html`<p class="alert role-problem" role="alert">${REASONS[reason] ?? reason}</p>`}
-        <label for="token">Token dostępu</label>
+        <label for="token">Access token</label>
         <input id="token" type="password" autocomplete="off" spellcheck="false" autofocus
-          placeholder="wklej token"
+          placeholder="paste the token"
           value=${token} onInput=${(event) => setToken(event.currentTarget.value)} />
-        <button type="submit" class="primary" disabled=${!token.trim()}>Połącz</button>
-        <p class="hint">Token zostaje tylko w tej karcie przeglądarki. Zamknięcie karty go usuwa.</p>
+        <button type="submit" class="primary" disabled=${!token.trim()}>Connect</button>
+        <p class="hint">The token stays only in this browser tab. Closing the tab removes it.</p>
         <${Guide} mode=${useMode()} />
       </form>
     </main>`;

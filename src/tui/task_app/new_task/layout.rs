@@ -30,7 +30,7 @@ const MIN_MAIN_ROWS: usize = 4;
 const CONTINUATION: &str = "  ";
 
 /// What the area says when there is no multi-line field.
-const NO_TEXT_FIELD: &str = "brak pola tekstowego w tym workflow";
+const NO_TEXT_FIELD: &str = "no text field in this workflow";
 
 pub(super) fn render(
     frame: &mut Frame,

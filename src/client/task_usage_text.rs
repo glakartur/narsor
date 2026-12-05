@@ -24,7 +24,7 @@ const MILLION: u64 = 1_000_000;
 /// Below this a count still rounds to a thousand, not to a million.
 const MILLION_ROUNDED: u64 = MILLION - THOUSAND / 2;
 
-/// `razem $68.30 · ✨ $34.15 ↑304 ↓72k (👥 2 $12 ↑100 ↓20k) · ⚡ $34.15 ↑304 ↓72k (👥 1 ↕3k)`:
+/// `total $68.30 · ✨ $34.15 ↑304 ↓72k (👥 2 $12 ↑100 ↓20k) · ⚡ $34.15 ↑304 ↓72k (👥 1 ↕3k)`:
 /// the cost of all, then each group with its cost and its tokens in (`↑`) and
 /// out (`↓`): `✨` the agents (their numbers include the subagents'), `👥` the
 /// subagents in brackets after them — their count first, then their tokens in
@@ -63,7 +63,7 @@ pub fn line(usage: &TaskUsage, with_subagents: bool) -> Option<String> {
     let groups: Vec<String> = [
         usage
             .combined_cost_usd()
-            .map(|cost| format!("razem {}", money(cost))),
+            .map(|cost| format!("total {}", money(cost))),
         agents_group,
         conductor_group,
     ]
@@ -383,7 +383,7 @@ mod tests {
 
         let line = text(&sum(&timeline).unwrap(), true);
 
-        assert!(line.starts_with("razem $1.15 · "), "{line}");
+        assert!(line.starts_with("total $1.15 · "), "{line}");
         assert!(line.ends_with(" · ⚡ $0.15 ↑2k ↓400"), "{line}");
     }
 
@@ -393,7 +393,7 @@ mod tests {
 
         let usage = sum(&timeline).unwrap();
 
-        assert_eq!(text(&usage, true), "razem $0.05 · ⚡ $0.05 ↑2k ↓400");
+        assert_eq!(text(&usage, true), "total $0.05 · ⚡ $0.05 ↑2k ↓400");
     }
 
     #[test]
@@ -405,11 +405,11 @@ mod tests {
 
         assert_eq!(
             text(&usage, true),
-            "razem $1.05 · ✨ $1.00 ↑80k ↓5k (👥 1 ↑30k ↓2k) · ⚡ $0.05 ↑2k ↓400 (👥 2 ↕3k)"
+            "total $1.05 · ✨ $1.00 ↑80k ↓5k (👥 1 ↑30k ↓2k) · ⚡ $0.05 ↑2k ↓400 (👥 2 ↕3k)"
         );
         assert_eq!(
             text(&usage, false),
-            "razem $1.05 · ✨ $1.00 ↑80k ↓5k · ⚡ $0.05 ↑2k ↓400"
+            "total $1.05 · ✨ $1.00 ↑80k ↓5k · ⚡ $0.05 ↑2k ↓400"
         );
     }
 
@@ -462,11 +462,11 @@ mod tests {
     fn the_full_line_has_the_icons_and_the_subagents_in_brackets() {
         assert_eq!(
             text(&full_usage(), true),
-            "razem $68.30 · ✨ $34.15 ↑304 ↓72k (👥 2 $12.00 ↑100 ↓20k) · ⚡ $34.15 ↑304 ↓72k"
+            "total $68.30 · ✨ $34.15 ↑304 ↓72k (👥 2 $12.00 ↑100 ↓20k) · ⚡ $34.15 ↑304 ↓72k"
         );
         assert_eq!(
             text(&full_usage(), false),
-            "razem $68.30 · ✨ $34.15 ↑304 ↓72k · ⚡ $34.15 ↑304 ↓72k"
+            "total $68.30 · ✨ $34.15 ↑304 ↓72k · ⚡ $34.15 ↑304 ↓72k"
         );
     }
 
@@ -478,7 +478,7 @@ mod tests {
             cost_usd: Some(34.15),
             ..TaskUsage::default()
         };
-        assert_eq!(text(&usage, true), "razem $34.15 · ✨ $34.15 ↑304 ↓72k");
+        assert_eq!(text(&usage, true), "total $34.15 · ✨ $34.15 ↑304 ↓72k");
     }
 
     /// Covers AE5: no cost for the subagents, and no dash in its place.
@@ -538,9 +538,9 @@ mod tests {
         let usage = sum_of(&positions).unwrap();
         assert_eq!(
             text(&usage, true),
-            "razem $1.20 · ✨ $1.20 ↑120k ↓8k (👥 2 ↑40k ↓3k)"
+            "total $1.20 · ✨ $1.20 ↑120k ↓8k (👥 2 ↑40k ↓3k)"
         );
-        assert_eq!(text(&usage, false), "razem $1.20 · ✨ $1.20 ↑120k ↓8k");
+        assert_eq!(text(&usage, false), "total $1.20 · ✨ $1.20 ↑120k ↓8k");
     }
 
     #[test]
@@ -562,7 +562,7 @@ mod tests {
         };
         assert_eq!(
             text(&sum_of(&[position(Some(only_cost))]).unwrap(), true),
-            "razem $0.50 · ✨ $0.50"
+            "total $0.50 · ✨ $0.50"
         );
         assert_eq!(
             text(&sum_of(&[position(Some(only_tokens))]).unwrap(), true),
@@ -575,9 +575,9 @@ mod tests {
         let none = used((1_000, 100), None, 0.1);
         let zero = used((1_000, 100), Some((0, 0)), 0.1);
         let usage = sum_of(&[position(Some(none))]).unwrap();
-        assert_eq!(text(&usage, true), "razem $0.10 · ✨ $0.10 ↑1k ↓100");
+        assert_eq!(text(&usage, true), "total $0.10 · ✨ $0.10 ↑1k ↓100");
         let usage = sum_of(&[position(Some(zero))]).unwrap();
-        assert_eq!(text(&usage, true), "razem $0.10 · ✨ $0.10 ↑1k ↓100 (👥 1)");
+        assert_eq!(text(&usage, true), "total $0.10 · ✨ $0.10 ↑1k ↓100 (👥 1)");
     }
 
     fn stats_usage(spawned: u32, tokens: u64) -> PositionUsage {
@@ -602,7 +602,7 @@ mod tests {
         let usage = sum_of(&[position(Some(step))]).unwrap();
         assert_eq!(
             text(&usage, true),
-            "razem $1.20 · ✨ $1.20 ↑120k ↓8k (👥 3)"
+            "total $1.20 · ✨ $1.20 ↑120k ↓8k (👥 3)"
         );
         let only = sum_of(&[position(Some(stats_usage(3, 0)))]).unwrap();
         assert_eq!(text(&only, true), "(👥 3)");
@@ -670,8 +670,8 @@ mod tests {
             let usage = sum_of(&[position(Some(used((1, 1), None, cost)))]).unwrap();
             text(&usage, false)
         };
-        assert!(at(0.004).starts_with("razem $0.00 "));
-        assert!(at(1.236).starts_with("razem $1.24 "));
+        assert!(at(0.004).starts_with("total $0.00 "));
+        assert!(at(1.236).starts_with("total $1.24 "));
     }
 
     #[test]
@@ -849,7 +849,7 @@ mod tests {
         usage.conductor_total = Some(counts(9_000, 1_000));
         assert_eq!(
             text(&usage, true),
-            "razem $1.25 · ✨ $1.00 ↑1k ↓100 · ⚡ $0.25 ↑9k ↓1k"
+            "total $1.25 · ✨ $1.00 ↑1k ↓100 · ⚡ $0.25 ↑9k ↓1k"
         );
     }
 

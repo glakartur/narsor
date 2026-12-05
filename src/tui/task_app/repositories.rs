@@ -1,12 +1,12 @@
-//! The repositories (U13, origin §3): Repozytoria in the view menu shows what the server has
+//! The repositories (U13, origin §3): Repositories in the view menu shows what the server has
 //! registered, in the layout of a list and a description — the same chooser as
 //! the answer panel and the action menu.
 //!
 //! ```text
-//! │ Repozytoria (2) · a dodaj · d usuń                                      │
-//! │╭ Akcje ───────────╮ ╭ Opis ───────────────────────╮                      │
+//! │ Repositories (2) · a add · d delete                                      │
+//! │╭ Actions ─────────╮ ╭ Description ────────────────╮                      │
 //! ││ │ 1 narsor       │ │ narsor                      │                      │
-//! ││   2 docs         │ │ github · gałąź main         │                      │
+//! ││   2 docs         │ │ github · branch main         │                      │
 //! │╰──────────────────╯ │ git@github.com:acme/narsor  │                      │
 //! ```
 //!
@@ -44,17 +44,17 @@ use super::{failure_reason, Focus, Request, TaskApp, View};
 
 /// The key the unsent data of the form is kept under in
 /// [`DetailState::set_draft`](super::DetailState::set_draft); not a task id.
-pub const DRAFT_KEY: &str = "·repozytorium";
+pub const DRAFT_KEY: &str = "·repository";
 
 /// The label of the one entry of the form.
-const ADD_LABEL: &str = "dodaj repozytorium";
+const ADD_LABEL: &str = "add a repository";
 
 const ID: &str = "id";
 const REMOTE: &str = "remote";
-const NAME: &str = "nazwa";
-const PROVIDER: &str = "dostawca";
-const BRANCH: &str = "gałąź";
-const DESCRIPTION: &str = "opis";
+const NAME: &str = "name";
+const PROVIDER: &str = "provider";
+const BRANCH: &str = "branch";
+const DESCRIPTION: &str = "description";
 
 /// What is registered, and the form that adds to it.
 #[derive(Debug)]
@@ -153,7 +153,7 @@ fn item_of(repository: &RepositoryView) -> ChooserItem {
         .as_deref()
         .filter(|branch| !branch.trim().is_empty())
     {
-        facts.push(format!("gałąź {branch}"));
+        facts.push(format!("branch {branch}"));
     }
     lines.push(facts.join(" · "));
     lines.push(format!("remote: {}", repository.remote));
@@ -171,29 +171,29 @@ fn item_of(repository: &RepositoryView) -> ChooserItem {
 /// The form: an id and a remote are required, the rest the server fills in.
 fn add_form(local_paths: bool) -> Chooser {
     let remote = if local_paths {
-        "URL, który przyjmie `git clone`, albo ścieżka na dysku serwera"
+        "a URL that `git clone` accepts, or a path on the server disk"
     } else {
-        "tylko zdalny URL git: https://…, ssh://… albo user@host:ścieżka"
+        "a remote git URL only: https://…, ssh://… or user@host:path"
     };
     let form = Chooser::new(vec![ChooserItem::new(
         ADD_LABEL,
-        "Rejestruje repozytorium, do którego workflow mogą się odwoływać po id. Serwer sprawdza \
-         je tak jak `narsor repo add`.",
+        "Registers a repository that workflows can refer to by id. The server checks \
+         it the way `narsor repo add` does.",
     )
     .with_field(
         ChooserField::text(ID)
             .required()
-            .described("nazwa, którą workflow wskazuje repozytorium"),
+            .described("the name that a workflow uses to point at the repository"),
     )
     .with_field(ChooserField::text(REMOTE).required().described(remote))
-    .with_field(ChooserField::text(NAME).described("nazwa wyświetlana; domyślnie id"))
-    .with_field(ChooserField::text(PROVIDER).described("github, gitlab, …; domyślnie z adresu"))
+    .with_field(ChooserField::text(NAME).described("display name; the id by default"))
     .with_field(
-        ChooserField::text(BRANCH).described(
-            "gałąź, gdy workflow nie podaje `ref`; jawny `ref` workflow ma pierwszeństwo",
-        ),
+        ChooserField::text(PROVIDER).described("github, gitlab, …; from the address by default"),
     )
-    .with_field(ChooserField::text(DESCRIPTION).described("dowolna notatka"))]);
+    .with_field(ChooserField::text(BRANCH).described(
+        "branch, when the workflow gives no `ref`; an explicit `ref` of the workflow wins",
+    ))
+    .with_field(ChooserField::text(DESCRIPTION).described("any note"))]);
     form.confirming_submit()
 }
 
@@ -245,7 +245,7 @@ impl TaskApp {
         }
     }
 
-    /// The read of Repozytoria is back: opens the repositories over it.
+    /// The read of Repositories is back: opens the repositories over it.
     pub(super) fn on_repositories_read(
         &mut self,
         listing: Result<RepositoryListResponse, ClientError>,
@@ -257,7 +257,7 @@ impl TaskApp {
                 self.notify(
                     Severity::Error,
                     format!(
-                        "repozytoria: nie udało się wczytać listy ({})",
+                        "repositories: could not load the list ({})",
                         failure_reason(&error)
                     ),
                 );
@@ -394,17 +394,20 @@ impl TaskApp {
             .and_then(Repositories::selected_repository)
             .cloned()
         else {
-            self.notify(Severity::Warning, "usuń: nie ma zaznaczonego repozytorium");
+            self.notify(Severity::Warning, "delete: no repository selected");
             return;
         };
         let id = repository.id.clone();
         self.overlay = Some(Overlay::Confirm(Confirmation::new(
             id.clone(),
-            "Usuń repozytorium !",
+            "Delete the repository !",
             vec![
-                format!("Usuwa repozytorium {} z rejestru serwera.", one_line(&id)),
+                format!(
+                    "Deletes the repository {} from the server registry.",
+                    one_line(&id)
+                ),
                 format!("remote: {}", one_line(&repository.remote)),
-                "Workflow, które się do niego odwołują, przestaną je znajdować.".to_string(),
+                "Workflows that refer to it will stop finding it.".to_string(),
             ],
             Confirmed::RemoveRepository(id),
         )));
@@ -433,7 +436,7 @@ impl TaskApp {
                 self.sync_repository_draft();
                 self.notify(
                     Severity::Success,
-                    format!("dodano repozytorium {}", one_line(&added.id)),
+                    format!("repository {} added", one_line(&added.id)),
                 );
             }
             Err(error) => {
@@ -455,7 +458,7 @@ impl TaskApp {
                 if !shown {
                     self.notify(
                         Severity::Error,
-                        format!("dodanie repozytorium: {}", failure_reason(&error)),
+                        format!("adding the repository: {}", failure_reason(&error)),
                     );
                 }
             }
@@ -469,14 +472,14 @@ impl TaskApp {
                 self.reload_repositories(None);
                 self.notify(
                     Severity::Success,
-                    format!("usunięto repozytorium {}", one_line(&removed.id)),
+                    format!("repository {} deleted", one_line(&removed.id)),
                 );
             }
             Err(ClientError::NotFound) => {
                 self.reload_repositories(None);
                 self.notify(
                     Severity::Warning,
-                    format!("repozytorium {} już nie istnieje", one_line(id)),
+                    format!("repository {} no longer exists", one_line(id)),
                 );
             }
             Err(error) => {
@@ -484,7 +487,7 @@ impl TaskApp {
                 self.notify(
                     Severity::Error,
                     format!(
-                        "usunięcie repozytorium {}: {}",
+                        "deleting the repository {}: {}",
                         one_line(id),
                         failure_reason(&error)
                     ),
@@ -526,11 +529,11 @@ pub fn render(
     styles: &Styles,
     focused: bool,
 ) {
-    let mut title = format!(" Repozytoria ({})", repositories.repositories.len());
+    let mut title = format!(" Repositories ({})", repositories.repositories.len());
     if repositories.adding.is_some() {
-        title.push_str(" · nowe repozytorium");
+        title.push_str(" · new repository");
     } else if repositories.repositories.is_empty() {
-        title.push_str(" · brak zarejestrowanych — a dodaje");
+        title.push_str(" · none registered — a adds");
     }
     title.push(' ');
     let inner = styles.render_panel(frame, area, title, focused);
@@ -541,7 +544,7 @@ pub fn render(
         .take(2)
         .map(|failure| {
             Line::styled(
-                format!("✗ nie wczytano: {}", one_line(failure)),
+                format!("✗ not loaded: {}", one_line(failure)),
                 styles.of(Role::Problem),
             )
         })

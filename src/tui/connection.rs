@@ -5,12 +5,12 @@
 //! glance is whether that is live data or a memory:
 //!
 //! * `● live` — events are arriving;
-//! * `◌ ponawiam (12s)` — the stream dropped and the next attempt is on its
+//! * `◌ retrying (12s)` — the stream dropped and the next attempt is on its
 //!   way; the countdown is real;
-//! * `✖ brak połączenia` — no attempt is scheduled (the stream ended for good
+//! * `✖ no connection` — no attempt is scheduled (the stream ended for good
 //!   or was never up).
 //!
-//! While not live the data is grey and carries its age (`stan sprzed 40s`),
+//! While not live the data is grey and carries its age (`data from 40s ago`),
 //! and anything that would change state is refused with a reason
 //! ([`Connection::mutation_gate`]). Drafts and forms are not this module's
 //! business: they stay.
@@ -47,7 +47,7 @@ pub enum LinkState {
 pub struct StatusText {
     /// The icon: `●`, `◌` or `✖`.
     pub icon: &'static str,
-    /// The words: `live`, `ponawiam (12s)`, `brak połączenia`.
+    /// The words: `live`, `retrying (12s)`, `no connection`.
     pub text: String,
     /// The role it is drawn in.
     pub role: Role,
@@ -131,7 +131,7 @@ impl Connection {
             .map(|last| now.saturating_duration_since(last))
     }
 
-    /// The age as the operator reads it: `stan sprzed 40s`. `None` while
+    /// The age as the operator reads it: `data from 40s ago`. `None` while
     /// live, or when there is no data to be old.
     pub fn age_label(&self, now: Instant) -> Option<String> {
         if self.is_live() {
@@ -139,7 +139,7 @@ impl Connection {
         }
         self.data_age(now).map(|age| {
             format!(
-                "stan sprzed {}",
+                "data from {} ago",
                 short_age(i64::try_from(age.as_secs()).unwrap_or(i64::MAX))
             )
         })
@@ -161,17 +161,17 @@ impl Connection {
             },
             LinkState::Connecting => StatusText {
                 icon: "◌",
-                text: format!("łączę z {}", self.name),
+                text: format!("connecting to {}", self.name),
                 role: Role::Attention,
             },
             LinkState::Retrying { next_attempt } => StatusText {
                 icon: "◌",
-                text: format!("ponawiam ({}s)", seconds_left(next_attempt, now)),
+                text: format!("retrying ({}s)", seconds_left(next_attempt, now)),
                 role: Role::Attention,
             },
             LinkState::Disconnected => StatusText {
                 icon: "✖",
-                text: "brak połączenia".to_string(),
+                text: "no connection".to_string(),
                 role: Role::Problem,
             },
         }
@@ -184,13 +184,13 @@ impl Connection {
             return Ok(());
         }
         let state = match self.state {
-            LinkState::Connecting => "łączę z backendem",
-            LinkState::Retrying { .. } => "ponawiam połączenie",
-            LinkState::Disconnected | LinkState::Live => "brak połączenia",
+            LinkState::Connecting => "connecting to the backend",
+            LinkState::Retrying { .. } => "retrying the connection",
+            LinkState::Disconnected | LinkState::Live => "no connection",
         };
         let reason = match self.age_label(now) {
-            Some(age) => format!("{state} ({age}): akcja zmieniająca stan jest zablokowana"),
-            None => format!("{state}: akcja zmieniająca stan jest zablokowana"),
+            Some(age) => format!("{state} ({age}): an action that changes state is blocked"),
+            None => format!("{state}: an action that changes state is blocked"),
         };
         Err(MutationBlocked { reason })
     }

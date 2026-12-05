@@ -73,7 +73,7 @@
 //!   [`TaskApp::mutation_allowed`], and send its own [`idempotency_key`]; the
 //!   verdict of an operator command comes back as an event and ends on the
 //!   bar ([`list::CommandResolved`]).
-//! * **The *Dyrygent* tab (U12)** is in: [`tabs::conductor`]. Its chat, its
+//! * **The *Conductor* tab (U12)** is in: [`tabs::conductor`]. Its chat, its
 //!   decisions and its harness go through [`Request::Act`] like any operator
 //!   command (a message is [`actions::ActionSend::Operator`] with
 //!   `ConductorChat`), so they pass [`TaskApp::mutation_allowed`] and carry an
@@ -82,21 +82,21 @@
 //!   [`TaskApp::key_context`] is [`Context::Form`].
 //! * **The new-task form, the history and the repositories (U13)** are in:
 //!   [`new_task`], [`history`], [`repositories`]. `N` asks for a read
-//!   ([`Request::OpenNewTask`]) and opens the form over the details of Taski.
-//!   Historia, Repozytoria and Automatyzacje are main views ([`MainView`]),
-//!   peers of Taski: [`TaskApp::switch_view`] (behind
+//!   ([`Request::OpenNewTask`]) and opens the form over the details of Tasks.
+//!   History, Repositories and Automations are main views ([`MainView`]),
+//!   peers of Tasks: [`TaskApp::switch_view`] (behind
 //!   [`Request::SwitchView`]) shows one from any view. What is shown is the
 //!   application's [`View`]: it takes the keys ([`TaskApp::key_context`]);
-//!   the history its list and details, Repozytoria and Automatyzacje the
+//!   the history its list and details, Repositories and Automations the
 //!   whole body. A main view that is left waits in its slot as it was and
 //!   comes back at once, read again in the background; only its first open
 //!   waits for a read. A task the form sent is a [`list::PendingRow`] —
-//!   `↻ wysyłanie…`, `✗ nie wysłano` — until the server lists it; the loop sends
+//!   `↻ sending…`, `✗ not sent` — until the server lists it; the loop sends
 //!   again what a lost answer left ([`TaskApp::retry_outgoing_if_due`],
 //!   [`TaskApp::next_outgoing_due`]). A mutation of these views passes
 //!   [`TaskApp::mutation_allowed`] like every other, and what the operator
 //!   typed is a draft ([`DetailState::set_draft`]), so the view menu warns
-//!   under Wyjście.
+//!   under Quit.
 //! * **The view menu** is in: [`view_menu`]. It drops down under the view
 //!   name in the header and takes every key while it is open; `Esc` on a
 //!   view's root list, `Alt+0` and `q` open it.
@@ -164,7 +164,7 @@ pub enum Focus {
     Details,
 }
 
-/// Where the keys go on *Przebieg* (R1): the timeline, or the conversation of
+/// Where the keys go on *Progress* (R1): the timeline, or the conversation of
 /// the step it picked. Every other tab has one level, so this is
 /// [`StepFocus::Axis`] there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -212,11 +212,11 @@ impl DetailTab {
     /// The name on the tab.
     pub fn title(self) -> &'static str {
         match self {
-            Self::Progress => "Przebieg",
-            Self::Conversation => "Rozmowa",
-            Self::Events => "Zdarzenia",
-            Self::Conductor => "Dyrygent",
-            Self::State => "Stan",
+            Self::Progress => "Progress",
+            Self::Conversation => "Conversation",
+            Self::Events => "Events",
+            Self::Conductor => "Conductor",
+            Self::State => "State",
             Self::Info => "Info",
         }
     }
@@ -236,7 +236,7 @@ impl DetailTab {
 }
 
 /// The keys over the details `base` (the task's or the history's) while `tab`
-/// is shown: on *Przebieg* the timeline's or the step conversation's, as
+/// is shown: on *Progress* the timeline's or the step conversation's, as
 /// `step` says; reading on every other tab.
 fn detail_keys(base: Context, tab: DetailTab, step: StepFocus) -> Stack {
     let layer = match (tab, step, base) {
@@ -297,7 +297,7 @@ impl DetailState {
         self.hyperlinks = enabled;
     }
 
-    /// How many rows a step takes on the axis of *Przebieg*, in the task
+    /// How many rows a step takes on the axis of *Progress*, in the task
     /// details and in the history alike.
     pub fn axis_rows(&self) -> tabs::progress::AxisRows {
         self.axis_rows
@@ -377,13 +377,13 @@ pub(super) struct DetailView<'a> {
 }
 
 /// The main views (R1): peers, each with a state that survives leaving it
-/// (R2). Taski is the list of tasks and the details; the others wait in their
+/// (R2). Tasks is the list of tasks and the details; the others wait in their
 /// slot ([`KeptViews`]) while another view is shown. In the order of the view
 /// menu, which is also the order of `Alt+1…4`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MainView {
     /// The tasks: the list and the details of the selected one (and the
-    /// new-task form, a part of Taski).
+    /// new-task form, a part of Tasks).
     Tasks,
     /// The archived tasks.
     History,
@@ -405,10 +405,10 @@ impl MainView {
     /// The name of the view.
     pub fn title(self) -> &'static str {
         match self {
-            Self::Tasks => "Taski",
-            Self::History => "Historia",
-            Self::Queues => "Automatyzacje",
-            Self::Repositories => "Repozytoria",
+            Self::Tasks => "Tasks",
+            Self::History => "History",
+            Self::Queues => "Automations",
+            Self::Repositories => "Repositories",
         }
     }
 
@@ -428,7 +428,7 @@ impl MainView {
         matches!(self, Self::Repositories | Self::Queues)
     }
 
-    /// The read the first open of the view waits for; Taski has none.
+    /// The read the first open of the view waits for; Tasks has none.
     fn opening_kind(self) -> Option<OpeningKind> {
         match self {
             Self::Tasks => None,
@@ -454,7 +454,7 @@ impl OpeningKind {
 }
 
 /// The slots of the main views that are not shown (KTD1): what a view held
-/// when it was left, given back as it was when it is shown again. Taski has
+/// when it was left, given back as it was when it is shown again. Tasks has
 /// no slot: its list and details live in the application all the time; only
 /// where its keyboard was is kept.
 #[derive(Debug, Default)]
@@ -464,7 +464,7 @@ struct KeptViews {
     queues: Option<Box<super::queues::Queues>>,
 }
 
-/// What the screen shows now. A main view other than Taski that is not shown
+/// What the screen shows now. A main view other than Tasks that is not shown
 /// waits in its slot ([`KeptViews`]); the one shown is here. Each takes the
 /// keys while it is shown.
 #[derive(Debug)]
@@ -551,19 +551,19 @@ impl Request {
     fn label(&self) -> String {
         match self {
             Self::None => "no request".to_string(),
-            Self::OpenNewTask => "open Nowe zadanie".to_string(),
+            Self::OpenNewTask => "open New task".to_string(),
             Self::SwitchView(view) => format!("open {}", view.title()),
             Self::SendTask(id) => format!("send new task {id}"),
-            Self::ValidatePath(_) => "Nowe zadanie — check the workflow path".to_string(),
-            Self::AddRepository(_) => "Repozytoria — add a repository".to_string(),
-            Self::RemoveRepository(id) => format!("Repozytoria — remove repository {id}"),
+            Self::ValidatePath(_) => "New task — check the workflow path".to_string(),
+            Self::AddRepository(_) => "Repositories — add a repository".to_string(),
+            Self::RemoveRepository(id) => format!("Repositories — remove repository {id}"),
             Self::Move(request) => format!("move task {}", request.task_id),
             Self::Answer(request) => problems::task_label("answer", &request.task_id),
             Self::Act(request) => problems::task_label(&request.verb, &request.task_id),
             Self::OpenLink(_) => "open a link".to_string(),
-            Self::OpenHarness => "open Domyślny harness".to_string(),
+            Self::OpenHarness => "open Default harness".to_string(),
             Self::OpenLimit => "open the task limit".to_string(),
-            Self::ReadBranches(_) => "Nowe zadanie — read branches".to_string(),
+            Self::ReadBranches(_) => "New task — read branches".to_string(),
             Self::SetLimit { limit } => format!("set the task limit to {limit}"),
             Self::SetHarness(_) => "set the default harness".to_string(),
         }
@@ -607,19 +607,19 @@ pub struct TaskApp {
     unsent_messages: BTreeMap<String, String>,
     /// The keyboard is on the answer panel at the bottom of the details.
     panel_focus: bool,
-    /// The level of the focus on *Przebieg*, kept while the panel, a menu or
+    /// The level of the focus on *Progress*, kept while the panel, a menu or
     /// the help take the keys and back to the timeline whenever the details
     /// show something else ([`Self::back_to_axis`]).
     step_focus: StepLevel,
     quit: bool,
-    /// The view menu under the view name: views, Harness, Limit, Pomoc,
-    /// Wyjście. It takes every key while it is open.
+    /// The view menu under the view name: views, Harness, Limit, Help,
+    /// Quit. It takes every key while it is open.
     view_menu: view_menu::ViewMenu,
     /// What the screen shows (U13).
     view: View,
     /// The main views that are not shown, as they were left.
     kept: KeptViews,
-    /// Where the keyboard was on Taski when it was left, to give back when it
+    /// Where the keyboard was on Tasks when it was left, to give back when it
     /// is shown again.
     tasks_focus: Focus,
     /// The view a view that waits for its first read was opened from: `Esc`
@@ -818,7 +818,7 @@ impl TaskApp {
         self.focus == Focus::List
     }
 
-    /// The level of the focus on *Przebieg* of the task details: the timeline
+    /// The level of the focus on *Progress* of the task details: the timeline
     /// or the selected step's conversation. What draws the timeline and the
     /// step's transcript asks it which of them has the keys.
     pub fn step_focus(&self) -> StepFocus {
@@ -879,7 +879,7 @@ impl TaskApp {
     }
 
     /// The main view shown: the one a view that waits for its read belongs
-    /// to, Taski for the new-task form. What the view menu and `Alt+1…4`
+    /// to, Tasks for the new-task form. What the view menu and `Alt+1…4`
     /// compare with.
     pub fn main_view(&self) -> MainView {
         match &self.view {
@@ -903,7 +903,7 @@ impl TaskApp {
     }
 
     /// Whether the view shows what it kept from the last time, without a read
-    /// to wait for: Taski always, another main view once it was opened.
+    /// to wait for: Tasks always, another main view once it was opened.
     pub fn view_is_kept(&self, view: MainView) -> bool {
         match view {
             MainView::Tasks => true,
@@ -945,7 +945,7 @@ impl TaskApp {
         if matches!(self.view, View::Opening(_)) {
             return Context::Global.into();
         }
-        // Repozytoria and Automatyzacje take the whole body: their keys apply
+        // Repositories and Automations take the whole body: their keys apply
         // wherever the focus was (R20).
         if let Some(context) = self
             .repositories_context()
@@ -1051,9 +1051,9 @@ impl TaskApp {
                 (Focus::Details, Some(id)) => problems::task_label(self.detail.tab.title(), id),
                 _ => "task list".to_string(),
             },
-            View::NewTask(_) => "Nowe zadanie".to_string(),
-            View::History(_) => "Historia".to_string(),
-            View::Repositories(_) => "Repozytoria".to_string(),
+            View::NewTask(_) => "New task".to_string(),
+            View::History(_) => "History".to_string(),
+            View::Repositories(_) => "Repositories".to_string(),
             View::Queues(_) => "Automations".to_string(),
             View::Opening(kind) => format!("open {}", kind.title().trim()),
         }
@@ -1195,7 +1195,7 @@ impl TaskApp {
             Action::RereadState if context == Context::Details => self.reread_state(),
             Action::NextWaiting => {
                 if !self.change_list(TaskList::select_next_waiting) {
-                    self.notify(Severity::Warning, "żadne zadanie nie czeka na Ciebie");
+                    self.notify(Severity::Warning, "no task waits for you");
                 }
             }
             Action::Open => self.open_selected(),
@@ -1224,7 +1224,7 @@ impl TaskApp {
         Request::None
     }
 
-    /// `f` on the list: the follow of *Przebieg* and *Rozmowa* of the running
+    /// `f` on the list: the follow of *Progress* and *Conversation* of the running
     /// task turns on. The focus and the tab stay. A task with no running step
     /// changes nothing and says so.
     fn follow_selected(&mut self) {
@@ -1239,7 +1239,7 @@ impl TaskApp {
         self.detail.view_mut(&id).follow_running();
         self.notify(
             Severity::Success,
-            "follow: on — Przebieg and Rozmowa follow the running step",
+            "follow: on — Progress and Conversation follow the running step",
         );
     }
 
@@ -1266,7 +1266,7 @@ impl TaskApp {
         }
     }
 
-    /// `q` opens the view menu on Wyjście; only a second `q` (or `Enter`)
+    /// `q` opens the view menu on Quit; only a second `q` (or `Enter`)
     /// there leaves (R9).
     fn on_quit(&mut self) {
         self.open_view_menu(view_menu::MenuItem::Quit);
@@ -1523,13 +1523,13 @@ impl TaskApp {
     }
 
     /// Puts the view shown away: a main view into its slot, the new-task form
-    /// into its memory, and for Taski where its keyboard was. The screen is
+    /// into its memory, and for Tasks where its keyboard was. The screen is
     /// left on the bare task list, for the caller to show what comes next.
     fn stash_view(&mut self) {
         let focus = self.focus;
         match std::mem::replace(&mut self.view, View::Tasks) {
             View::Tasks => self.tasks_focus = focus,
-            // A part of Taski: what was typed waits as `Esc` leaves it.
+            // A part of Tasks: what was typed waits as `Esc` leaves it.
             View::NewTask(form) => self.new_task_memory = Some(*form),
             View::History(history) => self.kept.history = Some((history, focus)),
             View::Repositories(repositories) => self.kept.repositories = Some(repositories),
@@ -1541,7 +1541,7 @@ impl TaskApp {
     }
 
     /// Shows the main view `view` as its slot kept it, with the focus it had.
-    /// Returns whether there was anything to show; Taski always is.
+    /// Returns whether there was anything to show; Tasks always is.
     fn show_kept(&mut self, view: MainView) -> bool {
         let (shown, focus) = match view {
             MainView::Tasks => (View::Tasks, self.tasks_focus),
@@ -1878,7 +1878,7 @@ impl TaskApp {
     }
 
     /// Leaves the new-task form or a view that waits for its read, and
-    /// returns it: the form gives Taski back, a view that waits the view it
+    /// returns it: the form gives Tasks back, a view that waits the view it
     /// was opened from (the new-task form when it was entered from there),
     /// each with the focus it had.
     fn leave_view(&mut self) -> View {
@@ -1910,12 +1910,12 @@ impl TaskApp {
             ResumeNoticeKind::Resumed { attempt, limit } => {
                 let one = if *attempt == 0 {
                     format!(
-                        "{}: wznowiono automatycznie po restarcie kontrolera (poza limitem {limit} prób)",
+                        "{}: resumed automatically after the controller restart (beyond the limit of {limit} attempts)",
                         resume.title
                     )
                 } else {
                     format!(
-                        "{}: wznowiono automatycznie po utracie runnera (próba {attempt}/{limit})",
+                        "{}: resumed automatically after the runner was lost (attempt {attempt}/{limit})",
                         resume.title
                     )
                 };
@@ -1926,18 +1926,15 @@ impl TaskApp {
                     one,
                     |count| {
                         format!(
-                            "wznowiono automatycznie {count} {}",
-                            crate::tui::plural(count, ["zadanie", "zadania", "zadań"])
+                            "resumed automatically {count} {}",
+                            crate::tui::plural(count, ["task", "tasks"])
                         )
                     },
                     now,
                 );
             }
             ResumeNoticeKind::Exhausted(detail) => {
-                let text = format!(
-                    "{}: nie udało się wznowić automatycznie: {detail}",
-                    resume.title
-                );
+                let text = format!("{}: automatic resume failed: {detail}", resume.title);
                 self.record_shown(Severity::Error, &text, now);
                 self.notifier.push(Severity::Error, text, now);
             }
@@ -1957,18 +1954,15 @@ impl TaskApp {
                     .iter()
                     .find(|task| task.task_id.as_str() == id)
             })
-            .map(|task| format!(" — zaznaczono {}", title_of(task)))
+            .map(|task| format!(" — selected {}", title_of(task)))
             .unwrap_or_default();
         self.notify(
             Severity::Warning,
-            format!(
-                "{}: zniknęło z listy (zarchiwizowane){moved_to}",
-                removal.title
-            ),
+            format!("{}: gone from the list (archived){moved_to}", removal.title),
         );
     }
 
-    /// A read failed. A server that has never answered keeps the "łączę z …"
+    /// A read failed. A server that has never answered keeps the "connecting to …"
     /// state; one that has, shows the retry countdown; a refusal a retry will
     /// not fix shows as no connection.
     fn on_read_failure(&mut self, error: &ClientError, now: Instant) {
@@ -2031,10 +2025,7 @@ impl TaskApp {
             Some(Err(error)) => {
                 self.stream_ended = true;
                 self.connection.on_failure(now, None);
-                self.notify(
-                    Severity::Error,
-                    format!("strumień zdarzeń zakończony: {error}"),
-                );
+                self.notify(Severity::Error, format!("event stream ended: {error}"));
             }
             None => {
                 self.stream_ended = true;
@@ -2061,9 +2052,9 @@ pub fn failure_reason(error: &ClientError) -> String {
         ClientError::Refused { message, .. }
         | ClientError::Request { message, .. }
         | ClientError::Degraded { message, .. } => one_line(message),
-        ClientError::Conflict => "zadanie zmieniło się w międzyczasie (409)".to_string(),
-        ClientError::NotFound => "nie ma takiego zadania".to_string(),
-        ClientError::Unavailable(_) => "brak połączenia z serwerem".to_string(),
+        ClientError::Conflict => "the task changed in the meantime (409)".to_string(),
+        ClientError::NotFound => "no such task".to_string(),
+        ClientError::Unavailable(_) => "no connection to the server".to_string(),
         other => one_line(&other.to_string()),
     }
 }

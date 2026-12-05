@@ -149,21 +149,21 @@ impl Sheet<'_> {
 }
 
 fn ago(task: &TaskSummary, at: DateTime<Utc>) -> String {
-    format!("{} temu", short_age((task.as_of - at).num_seconds()))
+    format!("{} ago", short_age((task.as_of - at).num_seconds()))
 }
 
 fn freshness_word(freshness: Freshness) -> &'static str {
     match freshness {
-        Freshness::Live => "aktualne",
-        Freshness::Stale => "nieaktualne",
+        Freshness::Live => "current",
+        Freshness::Stale => "stale",
     }
 }
 
 fn presence(present: bool) -> &'static str {
     if present {
-        "jest"
+        "present"
     } else {
-        "brak"
+        "absent"
     }
 }
 
@@ -172,16 +172,17 @@ fn presence(present: bool) -> &'static str {
 pub fn drift_text(outcome: Option<&DriftOutcome>) -> Option<(String, Role)> {
     match outcome? {
         DriftOutcome::Unknown => Some((
-            "nie udało się sprawdzić zgodności z katalogiem".to_string(),
+            "could not check the match with the catalogue".to_string(),
             Role::Done,
         )),
         DriftOutcome::Known(drift) => match drift.as_ref()? {
             EnvironmentDrift::Differs { .. } => Some((
-                "różni się od katalogu — użyj akcji „Odśwież środowisko”".to_string(),
+                "differs from the catalogue — use the action \"Refresh the environment\""
+                    .to_string(),
                 Role::Attention,
             )),
             EnvironmentDrift::CatalogueProblem { reason, .. } => Some((
-                format!("katalogu nie da się odczytać: {reason}"),
+                format!("the catalogue cannot be read: {reason}"),
                 Role::Attention,
             )),
             EnvironmentDrift::Current
@@ -205,24 +206,24 @@ pub fn lines(
         lines: Vec::new(),
     };
 
-    sheet.heading("Zapieczętowane wejścia");
-    sheet.row("zadanie", task.task_id.to_string(), Role::Calm);
+    sheet.heading("Sealed inputs");
+    sheet.row("task", task.task_id.to_string(), Role::Calm);
     sheet.row("backend", task.backend_id.to_string(), Role::Calm);
     sheet.row(
-        "utworzone",
+        "created",
         task.created_at.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
         Role::Calm,
     );
     sheet.row("launch digest", task.launch_digest.clone(), Role::Calm);
-    sheet.row("środowisko", task.environment_identity.clone(), Role::Calm);
+    sheet.row("environment", task.environment_identity.clone(), Role::Calm);
     if let Some((text, role)) = drift_text(drift) {
-        sheet.row("katalog", text, role);
+        sheet.row("catalogue", text, role);
     }
     if let Some(ticket) = task.ticket.as_deref().filter(|ticket| !ticket.is_empty()) {
         sheet.row("ticket", ticket, Role::Calm);
     }
     if let Some(title) = task.title.as_deref().filter(|title| !title.is_empty()) {
-        sheet.row("tytuł", title, Role::Calm);
+        sheet.row("title", title, Role::Calm);
     }
     for workspace in &task.workspaces {
         let label = workspace.pr_label();
@@ -231,17 +232,17 @@ pub fn lines(
         }
     }
     if task.inputs.is_empty() {
-        sheet.row("odpowiedzi", "brak", Role::Done);
+        sheet.row("answers", "none", Role::Done);
     }
     for input in &task.inputs {
         let mut text = format!(
-            "{} dla {}: {:?}",
+            "{} for {}: {:?}",
             input.input_id, input.pending_input_id, input.status
         );
         if let Some(detail) = &input.detail {
             text.push_str(&format!(" ({detail})"));
         }
-        sheet.row("odpowiedź", text, Role::Calm);
+        sheet.row("answer", text, Role::Calm);
     }
 
     sheet.heading("Workflow");
@@ -250,7 +251,7 @@ pub fn lines(
         format!("{} v{}", task.workflow_id, task.workflow_version),
         Role::Calm,
     );
-    sheet.row("stan", task_state_name(task.state), Role::Calm);
+    sheet.row("state", task_state_name(task.state), Role::Calm);
     if task.state == TaskState::Paused {
         if let Some(reason) = pause_reason_text(task) {
             sheet.row("pause reason", reason, Role::Calm);
@@ -258,9 +259,9 @@ pub fn lines(
     }
     sheet.row("slot", slot_text(task), Role::Calm);
     sheet.row(
-        "pozycja",
+        "position",
         format!(
-            "#{} · generacja {} · rewizja {}",
+            "#{} · generation {} · revision {}",
             task.rank, task.generation, task.revision
         ),
         Role::Calm,
@@ -272,24 +273,24 @@ pub fn lines(
                 running,
                 limit,
             } => {
-                format!("czeka na slot: miejsce {position}, zajęte {running} z {limit}")
+                format!("waits for a slot: place {position}, {running} of {limit} held")
             }
-            QueueReason::ControllerOffline => "kontroler offline — nic nie startuje".to_string(),
-            QueueReason::Admitted => "przyjęte, czeka na start przez kontroler".to_string(),
-            QueueReason::BackendUnknown { detail } => format!("backend nieznany: {detail}"),
+            QueueReason::ControllerOffline => "controller offline — nothing starts".to_string(),
+            QueueReason::Admitted => "admitted, waits for the controller to start it".to_string(),
+            QueueReason::BackendUnknown { detail } => format!("backend unknown: {detail}"),
         };
         sheet.row(
-            "kolejka",
-            format!("{text} · od {}", ago(task, queue.since)),
+            "queue",
+            format!("{text} · for {}", ago(task, queue.since)),
             Role::Calm,
         );
     }
     if let Some(archive) = &task.archive {
         let text = match archive.completed_at {
-            Some(at) => format!("zarchiwizowane {}", ago(task, at)),
-            None => format!("archiwizacja zlecona {}", ago(task, archive.requested_at)),
+            Some(at) => format!("archived {}", ago(task, at)),
+            None => format!("archiving ordered {}", ago(task, archive.requested_at)),
         };
-        sheet.row("archiwum", text, Role::Done);
+        sheet.row("archive", text, Role::Done);
     }
 
     sheet.heading("Workspace");
@@ -306,7 +307,7 @@ pub fn lines(
                 Role::Calm,
             );
             sheet.row(
-                "obserwacja",
+                "observation",
                 format!(
                     "{}, {}",
                     ago(task, observation.observed_at),
@@ -319,10 +320,10 @@ pub fn lines(
                 },
             );
             if let Some(detail) = &observation.summary.detail {
-                sheet.row("szczegół", detail.clone(), Role::Done);
+                sheet.row("detail", detail.clone(), Role::Done);
             }
         }
-        None => sheet.row("obserwacja", "jeszcze nic", Role::Done),
+        None => sheet.row("observation", "nothing yet", Role::Done),
     }
 
     sheet.heading("Runner");
@@ -330,11 +331,11 @@ pub fn lines(
         Some(runner) => {
             sheet.row("status", runner.execution_status.as_str(), Role::Calm);
             if let Some(state) = &runner.execution_cursor.current_state {
-                sheet.row("krok", state.clone(), Role::Calm);
+                sheet.row("step", state.clone(), Role::Calm);
             }
-            sheet.row("incarnacja", runner.incarnation.clone(), Role::Done);
+            sheet.row("incarnation", runner.incarnation.clone(), Role::Done);
             sheet.row(
-                "ostatni kontakt",
+                "last contact",
                 format!(
                     "{}, {}",
                     ago(task, runner.last_heard_at()),
@@ -354,47 +355,47 @@ pub fn lines(
                 );
             }
             if runner.conductor_available {
-                sheet.row("dyrygent", "dostępny", Role::Conductor);
+                sheet.row("conductor", "available", Role::Conductor);
             } else if let Some(reason) = &runner.conductor_unavailable_reason {
-                sheet.row("dyrygent", format!("niedostępny: {reason}"), Role::Done);
+                sheet.row("conductor", format!("unavailable: {reason}"), Role::Done);
             }
             if let Some(unavailable) = &runner.default_harness_unavailable {
                 sheet.row(
                     "harness",
                     format!(
-                        "{} niedostępny: {}",
+                        "{} unavailable: {}",
                         unavailable.harness, unavailable.reason
                     ),
                     Role::Attention,
                 );
             }
         }
-        None => sheet.row("status", "runner jeszcze się nie zgłosił", Role::Done),
+        None => sheet.row("status", "the runner has not reported yet", Role::Done),
     }
 
-    sheet.heading("Kontroler");
+    sheet.heading("Controller");
     match &task.controller {
         Some(controller) => {
             let live = controller.freshness == Freshness::Live;
-            sheet.row("kontroler", controller.controller_id.clone(), Role::Calm);
+            sheet.row("controller", controller.controller_id.clone(), Role::Calm);
             sheet.row(
-                "stan",
+                "state",
                 if live { "online" } else { "offline" },
                 if live { Role::Calm } else { Role::Attention },
             );
             let heartbeat = controller
                 .last_heartbeat_at
-                .map_or_else(|| "nigdy".to_string(), |at| ago(task, at));
+                .map_or_else(|| "never".to_string(), |at| ago(task, at));
             sheet.row("heartbeat", heartbeat, Role::Done);
             sheet.row(
-                "epoka dzierżawy",
+                "lease epoch",
                 controller.lease_epoch.to_string(),
                 Role::Done,
             );
         }
         None => sheet.row(
-            "kontroler",
-            "żaden nie trzyma dzierżawy backendu",
+            "controller",
+            "none holds the lease of the backend",
             Role::Attention,
         ),
     }
@@ -421,12 +422,12 @@ pub fn render(
 /// state it is in.
 fn slot_text(task: &TaskSummary) -> &'static str {
     if task.state == TaskState::Queued && task.runner.is_some() {
-        "w kolejce po wznowieniu — dostanie slot jako pierwsze"
+        "queued after the resume — gets a slot first"
     } else if without_slot(task) {
-        "bez slotu — odpowiedź lub wznowienie przywraca zadanie"
+        "no slot — an answer or a resume brings the task back"
     } else if task.holds_slot {
-        "zajęty"
+        "held"
     } else {
-        "brak"
+        "none"
     }
 }

@@ -20,7 +20,7 @@
 //! ```
 //!
 //! The history and the choosers also fill the selected item with a low
-//! contrast background; the step axis of *Przebieg* does not
+//! contrast background; the step axis of *Progress* does not
 //! ([`render_bracketed_list_plain`]): the bracket alone marks the step.
 //!
 //! Bracketed selection adds two rule rows, so moving it shifts neighbours;
@@ -32,7 +32,7 @@
 //! out when the data is stale: they say where the keys go, and the grey
 //! content already says the connection is gone.
 //!
-//! Transcripts and *Zdarzenia* share only the left bar ([`bar_prefix`]),
+//! Transcripts and *Events* share only the left bar ([`bar_prefix`]),
 //! without rules (R15, R16).
 
 use ratatui::layout::{Position, Rect};
@@ -132,7 +132,7 @@ pub fn render_bracketed_list(
 
 /// Draws `items` like [`render_bracketed_list`], with the same bar and rules
 /// around `selected`, but without the background fill of the selected item.
-/// The step axis of *Przebieg* uses it: the bracket alone marks the step.
+/// The step axis of *Progress* uses it: the bracket alone marks the step.
 pub fn render_bracketed_list_plain(
     frame: &mut Frame,
     area: Rect,

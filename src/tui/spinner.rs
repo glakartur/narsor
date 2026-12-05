@@ -6,7 +6,7 @@
 //! on each tick while a read runs or an agent shown works, so a test picks a
 //! frame by setting it.
 //!
-//! The marker is always a glyph and a word ("⠋ wczytuję…"), so it reads without
+//! The marker is always a glyph and a word ("⠋ loading…"), so it reads without
 //! colour. A terminal that does not draw braille gets four ASCII frames;
 //! [`Spinner::from_env`] looks at the environment once, at start.
 //!
@@ -171,6 +171,6 @@ mod tests {
     #[test]
     fn the_label_has_the_glyph_and_the_text() {
         let spinner = Spinner::ascii();
-        assert_eq!(spinner.label(1, "wczytuję…"), "/ wczytuję…");
+        assert_eq!(spinner.label(1, "loading…"), "/ loading…");
     }
 }

@@ -58,7 +58,7 @@ pub(super) enum DetailJob {
     /// The task once more, with its environment compared with the catalogue
     /// (*Info*).
     Drift,
-    /// The execution state of the task (*Stan*).
+    /// The execution state of the task (*State*).
     State,
 }
 
@@ -67,13 +67,13 @@ pub(super) enum DetailJob {
 pub enum OpeningKind {
     /// `N`: the catalogue and the repositories.
     NewTask,
-    /// Historia: the archived tasks and the old executions.
+    /// History: the archived tasks and the old executions.
     History,
-    /// Repozytoria: the registry.
+    /// Repositories: the registry.
     Repositories,
     /// Harness of the view menu: the default harness.
     Harness,
-    /// Automatyzacje: the queues (read only).
+    /// Automations: the queues (read only).
     Queues,
 }
 
@@ -81,10 +81,10 @@ impl OpeningKind {
     /// The panel's name while it opens.
     pub fn title(self) -> &'static str {
         match self {
-            Self::NewTask => " Nowe zadanie ",
-            Self::History => " Historia ",
-            Self::Repositories => " Repozytoria ",
-            Self::Harness => " Domyślny harness ",
+            Self::NewTask => " New task ",
+            Self::History => " History ",
+            Self::Repositories => " Repositories ",
+            Self::Harness => " Default harness ",
             Self::Queues => " Automations ",
         }
     }
@@ -182,19 +182,19 @@ impl JobKey {
             Self::Refresh => "task list".to_string(),
             Self::Detail(task_id, job) => {
                 let place = match job {
-                    DetailJob::Timeline => "Przebieg".to_string(),
-                    DetailJob::ArchivedTimeline => "Historia, Przebieg".to_string(),
-                    DetailJob::Conductor => "Dyrygent".to_string(),
-                    DetailJob::Events => "Zdarzenia".to_string(),
-                    DetailJob::Attempt(attempt) => format!("Rozmowa, attempt {attempt}"),
+                    DetailJob::Timeline => "Progress".to_string(),
+                    DetailJob::ArchivedTimeline => "History, Progress".to_string(),
+                    DetailJob::Conductor => "Conductor".to_string(),
+                    DetailJob::Events => "Events".to_string(),
+                    DetailJob::Attempt(attempt) => format!("Conversation, attempt {attempt}"),
                     DetailJob::Drift => "Info".to_string(),
-                    DetailJob::State => "Stan".to_string(),
+                    DetailJob::State => "State".to_string(),
                 };
                 problems::task_label(&place, task_id)
             }
             Self::Open(kind) => format!("open {}", kind.title().trim()),
             Self::Reload(kind) => format!("reload {}", kind.title().trim()),
-            Self::Branches(repository) => format!("Nowe zadanie — branches of {repository}"),
+            Self::Branches(repository) => format!("New task — branches of {repository}"),
             Self::Limit => "task limit".to_string(),
             Self::Queue(queue) => format!("Automations — queue {queue}"),
             Self::Usage => "harness usage".to_string(),

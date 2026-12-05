@@ -30,19 +30,19 @@ export function refusalOf(envelope, tasks) {
   if (kind?.type !== 'operator_command_resolved' || kind.status !== 'rejected') return null;
   const task = (tasks ?? []).find((row) => row.task_id === event.task_id);
   const command = (task?.operator_commands ?? []).find((row) => row.command_id === kind.command_id)?.command;
-  const reason = String(kind.detail ?? '').replace(/\s+/g, ' ').trim() || 'bez podania przyczyny';
-  return `${task ? titleOf(task) : event.task_id}: ${commandName(command)} odrzucone przez runnera — ${reason}`;
+  const reason = String(kind.detail ?? '').replace(/\s+/g, ' ').trim() || 'no reason given';
+  return `${task ? titleOf(task) : event.task_id}: ${commandName(command)} rejected by the runner: ${reason}`;
 }
 
 /** The name of a command in the bar, as the TUI says it. */
 function commandName(command) {
   switch (command?.kind) {
-    case 'interrupt': return 'przerwanie kroku';
-    case 'stop_step': return 'zatrzymanie kroku';
-    case 'select_step': return `wybór kroku „${command.target}”`;
-    case 'transition': return `${command.override ? 'override' : 'przejście'} do „${command.target}”`;
-    case 'restart_step': return 'restart kroku';
-    default: return 'polecenie operatora';
+    case 'interrupt': return 'step interrupt';
+    case 'stop_step': return 'step stop';
+    case 'select_step': return `step selection "${command.target}"`;
+    case 'transition': return `${command.override ? 'override' : 'transition'} to "${command.target}"`;
+    case 'restart_step': return 'step restart';
+    default: return 'operator command';
   }
 }
 
@@ -59,30 +59,30 @@ export function connectionText(connection, now) {
       return { icon: '●', text: 'live', role: 'live' };
     case 'retrying': {
       const seconds = Math.max(1, Math.ceil((connection.retryAt - now) / 1000));
-      return { icon: '◌', text: `ponawiam (${seconds}s)`, role: 'attention' };
+      return { icon: '◌', text: `retrying (${seconds}s)`, role: 'attention' };
     }
     case 'disconnected':
-      return { icon: '✖', text: 'brak połączenia', role: 'problem' };
+      return { icon: '✖', text: 'no connection', role: 'problem' };
     default:
-      return { icon: '◌', text: `łączę z ${connection.name}`, role: 'attention' };
+      return { icon: '◌', text: `connecting to ${connection.name}`, role: 'attention' };
   }
 }
 
-/** `stan sprzed 40s` while not live after data arrived; else `null`. */
+/** `state from 40s ago` while not live after data arrived; else `null`. */
 export function staleLabel(connection, now) {
   if (connection.state === 'live' || connection.lastData === null) return null;
-  return `stan sprzed ${shortAge(Math.max(0, Math.floor((now - connection.lastData) / 1000)))}`;
+  return `state from ${shortAge(Math.max(0, Math.floor((now - connection.lastData) / 1000)))} ago`;
 }
 
 /** `null` when writes may run; else the warning that blocks them. */
 export function mutationGate(connection, now) {
   if (connection.state === 'live') return null;
   const state = {
-    retrying: 'ponawiam połączenie',
-    disconnected: 'brak połączenia',
-  }[connection.state] ?? 'łączę z backendem';
+    retrying: 'retrying the connection',
+    disconnected: 'no connection',
+  }[connection.state] ?? 'connecting to the backend';
   const age = staleLabel(connection, now);
-  return `${state}${age ? ` (${age})` : ''}: akcja zmieniająca stan jest zablokowana`;
+  return `${state}${age ? ` (${age})` : ''}: actions that change state are blocked`;
 }
 
 /**
@@ -90,10 +90,10 @@ export function mutationGate(connection, now) {
  * message, or what failed when the server gave none.
  */
 export function refusalReason(error) {
-  if (error?.kind === 'unavailable') return 'brak połączenia z serwerem';
-  if (error?.kind === 'not_found') return 'nie znaleziono (usunięte albo nie należy do Ciebie)';
+  if (error?.kind === 'unavailable') return 'no connection to the server';
+  if (error?.kind === 'not_found') return 'not found (removed, or not yours)';
   const message = String(error?.message ?? '').trim();
-  return message || error?.code || String(error ?? 'nie udało się');
+  return message || error?.code || String(error ?? 'failed');
 }
 
 /**
@@ -101,10 +101,10 @@ export function refusalReason(error) {
  * name; each is a page with its own address.
  */
 export const VIEWS = [
-  ['tasks', 'Taski'],
-  ['history', 'Historia'],
-  ['automations', 'Automatyzacje'],
-  ['repositories', 'Repozytoria'],
+  ['tasks', 'Tasks'],
+  ['history', 'History'],
+  ['automations', 'Automations'],
+  ['repositories', 'Repositories'],
 ];
 
 /** The ids of the views, from `VIEWS`. */
@@ -179,7 +179,7 @@ const browserClock = {
 };
 
 export class Store {
-  constructor(api, { clock = browserClock, connectionName = 'serwer' } = {}) {
+  constructor(api, { clock = browserClock, connectionName = 'server' } = {}) {
     this.api = api;
     this.clock = clock;
     this.listeners = new Set();
@@ -310,7 +310,7 @@ export class Store {
     if (selected !== null && old.some((task) => task.task_id === selected) && !tasks.some((task) => task.task_id === selected)) {
       const gone = old.find((task) => task.task_id === selected);
       const chosen = tasks.find((task) => task.task_id === next);
-      this.notify('warning', `${titleOf(gone)}: zniknęło z listy (zarchiwizowane)${chosen ? ` — zaznaczono ${titleOf(chosen)}` : ''}`);
+      this.notify('warning', `${titleOf(gone)}: gone from the list (archived)${chosen ? `; selected ${titleOf(chosen)}` : ''}`);
     }
   }
 
@@ -373,7 +373,7 @@ export class Store {
       } else {
         // Ended for good; the next list read gives a new cursor and opens it again.
         this.set({ connection: { ...this.state.connection, state: 'disconnected', retryAt: null } });
-        this.notify('error', `strumień zdarzeń zakończony: ${error?.message ?? error}`);
+        this.notify('error', `event stream ended: ${error?.message ?? error}`);
       }
     }
   }
@@ -453,7 +453,7 @@ export class Store {
 
   selectNextWaiting() {
     const next = nextWaiting(this.shown(), this.state.selectedTaskId);
-    if (next === null) this.notify('warning', 'żadne zadanie nie czeka na Ciebie');
+    if (next === null) this.notify('warning', 'no task is waiting for you');
     else this.select(next);
   }
 
@@ -464,7 +464,7 @@ export class Store {
    * function of the result) and reads the list again; on a refusal shows the
    * reason. Resolves to the result, or `undefined` when it did not run.
    */
-  async mutate(run, { success, failure = 'nie udało się' } = {}) {
+  async mutate(run, { success, failure = 'failed' } = {}) {
     const blocked = mutationGate(this.state.connection, this.clock.now());
     if (blocked) {
       this.notify('warning', blocked);

@@ -1,4 +1,4 @@
-// *Dyrygent*: what the conductor does now, its chat, its proposals and its
+// *Conductor*: what the conductor does now, its chat, its proposals and its
 // decisions. Every action goes through `POST …/operator-commands`.
 
 import { idempotencyKey } from '../../api.js';
@@ -7,14 +7,14 @@ import { clock } from '../../text.js';
 import { useRead } from '../read.js';
 
 const PURPOSE = {
-  choose_output: 'wybiera wynik kroku',
-  choose_output_after_reprompt: 'wybiera wynik po ponownym pytaniu',
-  answer_agent_question: 'odpowiada na pytanie agenta',
-  diagnose_failure: 'diagnozuje błąd',
-  reply_to_chat: 'odpowiada na wiadomość',
-  summarize_gate: 'podsumowuje bramkę',
-  generate_title: 'nadaje tytuł',
-  decide_fork: 'decyduje o rozgałęzieniu',
+  choose_output: 'chooses the step result',
+  choose_output_after_reprompt: 'chooses the result after a repeated question',
+  answer_agent_question: 'answers the agent question',
+  diagnose_failure: 'diagnoses the failure',
+  reply_to_chat: 'replies to the message',
+  summarize_gate: 'summarises the gate',
+  generate_title: 'sets the title',
+  decide_fork: 'decides the fork',
 };
 
 const KIND_LABEL = {
@@ -128,7 +128,7 @@ export function Conductor({ store, task }) {
 
   const command = (body, success, key) => store.mutate(
     (client) => client.operatorCommand(task.task_id, body, task.generation, key ?? undefined),
-    { success, failure: 'dyrygent: odrzucone' },
+    { success, failure: 'conductor: rejected' },
   );
 
   const send = async (event) => {
@@ -139,7 +139,7 @@ export function Conductor({ store, task }) {
     if (created) setPending({ id: created, text: value, key });
     setSending(true);
     try {
-      const result = await command(body, created ? 'nowy czat rozpoczęty' : 'wiadomość wysłana do dyrygenta', key);
+      const result = await command(body, created ? 'new chat started' : 'message sent to the conductor', key);
       if (result !== undefined) {
         setText('');
         setPending(null);
@@ -153,7 +153,7 @@ export function Conductor({ store, task }) {
   };
 
   if (data?.status === 'unavailable') {
-    return html`<p class="tab-note muted">dyrygent niedostępny: ${data.message || data.reason}</p>`;
+    return html`<p class="tab-note muted">conductor unavailable: ${data.message || data.reason}</p>`;
   }
   const view = data?.conductor;
   // A runner that lists no threads does not know them: no selector, and
@@ -166,26 +166,26 @@ export function Conductor({ store, task }) {
   const chat = thread === NEW_CHAT || !current ? [] : (view?.chat ?? []);
   return html`<div class="conductor">
     ${error && html`<p class="tab-note role-attention">${error}</p>`}
-    ${!view && loading && html`<p class="empty">wczytuję…</p>`}
+    ${!view && loading && html`<p class="empty">loading…</p>`}
     ${view && html`
       <div class="conductor-status">
-        <span class="role-calm">⚡ ${view.harness ?? 'dyrygent'}</span>
-        ${view.available === false && html`<span class="muted"> · niedostępny: ${view.unavailable_reason ?? ''}</span>`}
+        <span class="role-calm">⚡ ${view.harness ?? 'conductor'}</span>
+        ${view.available === false && html`<span class="muted"> · unavailable: ${view.unavailable_reason ?? ''}</span>`}
         ${(view.working ?? []).filter((w) => w.running).map((w) => html`<span class="role-live"> · ${PURPOSE[w.purpose] ?? w.purpose}…</span>`)}
       </div>
 
       ${view.failure && html`
         <section class="card">
-          <h3 class=${view.failure.outcome?.kind === 'retried' ? 'role-done' : 'role-problem'}>Błąd kroku ${view.failure.state_id}</h3>
+          <h3 class=${view.failure.outcome?.kind === 'retried' ? 'role-done' : 'role-problem'}>Step failure ${view.failure.state_id}</h3>
           <pre class="msg-text">${view.failure.reason}</pre>
-          ${view.failure.outcome?.kind === 'diagnosed' && html`<p><strong>Diagnoza:</strong></p><pre class="msg-text">${view.failure.outcome.diagnosis}</pre>`}
-          ${view.failure.outcome?.kind === 'unanswered' && html`<p class="muted">dyrygent nie odpowiedział: ${view.failure.outcome.error}</p>`}
-          ${view.failure.outcome?.kind === 'retried' && html`<p class="muted">ponowiono${view.failure.outcome.note ? `: ${view.failure.outcome.note}` : ''}</p>`}
+          ${view.failure.outcome?.kind === 'diagnosed' && html`<p><strong>Diagnosis:</strong></p><pre class="msg-text">${view.failure.outcome.diagnosis}</pre>`}
+          ${view.failure.outcome?.kind === 'unanswered' && html`<p class="muted">the conductor did not answer: ${view.failure.outcome.error}</p>`}
+          ${view.failure.outcome?.kind === 'retried' && html`<p class="muted">retried${view.failure.outcome.note ? `: ${view.failure.outcome.note}` : ''}</p>`}
         </section>`}
 
       ${(view.proposals ?? []).length > 0 && html`
         <section>
-          <h3>Propozycje</h3>
+          <h3>Proposals</h3>
           ${view.proposals.map((proposal) => html`
             <div class="card" key=${proposal.proposal_id}>
               <div class="muted small-text">${clock(proposal.at)} · ${proposal.record?.proposal?.kind ?? ''} · ${proposal.record?.confidence ?? ''} · ${proposal.state}</div>
@@ -193,53 +193,53 @@ export function Conductor({ store, task }) {
               ${proposal.record?.rationale && html`<p class="muted small-text">${proposal.record.rationale}</p>`}
               ${proposal.state === 'pending' && html`
                 <div class="buttons">
-                  <button class="primary" onClick=${() => command({ kind: 'confirm_proposal', proposal_id: proposal.proposal_id }, 'propozycja potwierdzona').catch(() => {})}>Potwierdź</button>
-                  <button onClick=${() => command({ kind: 'reject_proposal', proposal_id: proposal.proposal_id }, 'propozycja odrzucona').catch(() => {})}>Odrzuć</button>
+                  <button class="primary" onClick=${() => command({ kind: 'confirm_proposal', proposal_id: proposal.proposal_id }, 'proposal confirmed').catch(() => {})}>Confirm</button>
+                  <button onClick=${() => command({ kind: 'reject_proposal', proposal_id: proposal.proposal_id }, 'proposal rejected').catch(() => {})}>Reject</button>
                 </div>`}
             </div>`)}
         </section>`}
 
       ${(view.decisions ?? []).length > 0 && html`
         <section>
-          <h3>Decyzje</h3>
+          <h3>Decisions</h3>
           ${view.decisions.map((decision) => html`
             <div class="card" key=${decision.decision_id}>
-              <div class="muted small-text">${clock(decision.at)} · ${decision.kind} · ${decision.state_id ?? ''} · ${decision.confidence}${decision.undone ? ' · cofnięta' : ''}</div>
+              <div class="muted small-text">${clock(decision.at)} · ${decision.kind} · ${decision.state_id ?? ''} · ${decision.confidence}${decision.undone ? ' · undone' : ''}</div>
               <pre class="msg-text">${decision.text}</pre>
               ${decision.rationale && html`<p class="muted small-text">${decision.rationale}</p>`}
               ${decision.undoable && !decision.undone && html`
-                <button onClick=${() => command({ kind: 'undo_decision', decision_id: decision.decision_id }, 'decyzja cofnięta').catch(() => {})}>Cofnij</button>`}
+                <button onClick=${() => command({ kind: 'undo_decision', decision_id: decision.decision_id }, 'decision undone').catch(() => {})}>Undo</button>`}
             </div>`)}
         </section>`}
 
       <section>
-        <h3>Czat</h3>
+        <h3>Chat</h3>
         ${threads.length > 0 && html`
-          <select aria-label="Wątek czatu z dyrygentem" value=${thread}
+          <select aria-label="Chat thread with the conductor" value=${thread}
             onChange=${(event) => setThread(event.currentTarget.value)}>
-            <option value=${NEW_CHAT}>+ nowy czat</option>
-            <option value=${MAIN}>główny czat</option>
-            ${unlisted && html`<option value=${thread}>nowy czat</option>`}
+            <option value=${NEW_CHAT}>+ new chat</option>
+            <option value=${MAIN}>main chat</option>
+            ${unlisted && html`<option value=${thread}>new chat</option>`}
             ${others.map((t) => html`<option value=${t.id} key=${t.id}>${t.title || t.id} · ${clock(t.last_activity)}</option>`)}
           </select>`}
         <div class="chat">
-          ${thread === NEW_CHAT && html`<p class="muted">nowy czat — pierwsza wiadomość nada mu tytuł</p>`}
-          ${thread !== NEW_CHAT && !current && loading && html`<p class="muted">wczytuję…</p>`}
-          ${thread !== NEW_CHAT && current && chat.length === 0 && html`<p class="muted">brak wiadomości</p>`}
+          ${thread === NEW_CHAT && html`<p class="muted">new chat: the first message sets its title</p>`}
+          ${thread !== NEW_CHAT && !current && loading && html`<p class="muted">loading…</p>`}
+          ${thread !== NEW_CHAT && current && chat.length === 0 && html`<p class="muted">no messages</p>`}
           ${chat.map((entry) => html`
             <div class=${`msg ${entry.author === 'operator' ? 'msg-user' : 'msg-agent'}${entry.kind === 'error' ? ' error' : ''}`} key=${entry.id}>
-              <div class="msg-head">${entry.author === 'operator' ? 'Ty' : 'dyrygent ⚡'} <span class="muted">· ${clock(entry.at)}${kindLabel(entry.kind) ? ` · ${kindLabel(entry.kind)}` : ''}</span></div>
+              <div class="msg-head">${entry.author === 'operator' ? 'You' : 'conductor ⚡'} <span class="muted">· ${clock(entry.at)}${kindLabel(entry.kind) ? ` · ${kindLabel(entry.kind)}` : ''}</span></div>
               <pre class="msg-text">${entryText(entry)}</pre>
             </div>`)}
         </div>
       </section>`}
 
     <form class="composer" onSubmit=${send}>
-      <textarea rows="2" placeholder="Napisz do dyrygenta…" aria-label="Wiadomość do dyrygenta" value=${text}
+      <textarea rows="2" placeholder="Write to the conductor…" aria-label="Message to the conductor" value=${text}
         onInput=${(event) => setText(event.currentTarget.value)}
         onKeyDown=${(event) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) send(event); }}></textarea>
       <button type="submit" class="primary" disabled=${sending || !text.trim() || view?.available === false}
-        title=${view?.available === false ? 'dyrygent jest niedostępny' : 'Ctrl+Enter'}>Wyślij</button>
+        title=${view?.available === false ? 'the conductor is unavailable' : 'Ctrl+Enter'}>Send</button>
     </form>
   </div>`;
 }

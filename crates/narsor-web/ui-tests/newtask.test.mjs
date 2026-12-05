@@ -18,7 +18,7 @@ const workflow = {
 test('fields stand in the TUI order with the TUI rules', () => {
   const fields = formFields(workflow, repositories);
   assert.deepEqual(fields.map((field) => field.name), [
-    'Ticket', 'Tytuł',
+    'Ticket', 'Title',
     repositoryField('code'), branchField('code'), repositoryField('docs'), branchField('docs'),
     'ticket_id', 'count', 'dry_run', 'description',
   ]);
@@ -34,11 +34,11 @@ test('fields stand in the TUI order with the TUI rules', () => {
 
 test('problems: required, length, integer, select', () => {
   const fields = Object.fromEntries(formFields(workflow, repositories).map((field) => [field.name, field]));
-  assert.match(problemOf(fields.ticket_id, ' '), /wymagane/);
-  assert.match(problemOf(fields.Ticket, 'x'.repeat(16)), /najwyżej 15/);
-  assert.match(problemOf(fields.count, '2.5'), /liczby całkowitej/);
-  assert.match(problemOf(fields.dry_run, 'yes'), /dozwoloną/);
-  assert.equal(problemOf(fields.Tytuł, ''), null);
+  assert.match(problemOf(fields.ticket_id, ' '), /is required/);
+  assert.match(problemOf(fields.Ticket, 'x'.repeat(16)), /at most 15/);
+  assert.match(problemOf(fields.count, '2.5'), /whole number/);
+  assert.match(problemOf(fields.dry_run, 'yes'), /allowed value/);
+  assert.equal(problemOf(fields.Title, ''), null);
 });
 
 test('input values are typed; a blank one takes its default or is left out', () => {

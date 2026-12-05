@@ -1,4 +1,4 @@
-//! What the panel "Czeka na Ciebie" offers for a failed step and for a proposal
+//! What the panel "Waiting for you" offers for a failed step and for a proposal
 //! of the conductor.
 //!
 //! [`OperatorPanel`] is a choice: every proposal of the conductor's is a pair
@@ -19,7 +19,7 @@ use crate::tui::input_form::ContextLine;
 use narsor_protocol::controller::OperatorCommand;
 
 /// The field a restart's note is typed into.
-pub const NOTE_FIELD: &str = "Notatka dla następnej próby";
+pub const NOTE_FIELD: &str = "Note for the next attempt";
 
 /// The longest a proposal's one-line summary gets in the list.
 const LIST_SUMMARY_WIDTH: usize = 40;
@@ -61,7 +61,7 @@ impl OperatorPanel {
         let step = state_id.map_or_else(String::new, |state| format!(" {state}"));
         panel
             .context
-            .push(ContextLine::plain(format!("Krok{step} nie powiódł się.")));
+            .push(ContextLine::plain(format!("Step{step} failed.")));
         let proposals: Vec<&ProposalView> = view
             .map(|view| {
                 view.proposals
@@ -84,8 +84,8 @@ impl OperatorPanel {
             panel.push_proposal(proposal);
         }
         let restart = ChooserItem::new(
-            "Restart kroku z notatką",
-            "Uruchamia krok od nowa; notatka trafia do następnej próby agenta.",
+            "Restart the step with a note",
+            "Runs the step again; the note goes to the next attempt of the agent.",
         )
         .resuming(state_id.unwrap_or_default())
         .with_field(ChooserField::multiline(NOTE_FIELD));
@@ -109,16 +109,16 @@ impl OperatorPanel {
             }
             None => {
                 let text = match view {
-                    None => "wczytuję propozycję dyrygenta…",
-                    Some(_) => "propozycja dyrygenta jest już nieaktualna",
+                    None => "loading the conductor proposal…",
+                    Some(_) => "the conductor proposal is stale",
                 };
                 panel.context.push(ContextLine::dim(text));
                 panel.push(
-                    ChooserItem::new("Potwierdź", "Wykonuje propozycję dyrygenta.").recommended(),
+                    ChooserItem::new("Confirm", "Runs the conductor proposal.").recommended(),
                     Command::Confirm(proposal_id.to_string()),
                 );
                 panel.push(
-                    ChooserItem::new("Odrzuć", "Odrzuca propozycję dyrygenta."),
+                    ChooserItem::new("Reject", "Rejects the conductor proposal."),
                     Command::Reject(proposal_id.to_string()),
                 );
             }
@@ -177,11 +177,11 @@ impl OperatorPanel {
     /// task's name.
     pub fn summary(&self, submission: &Submission) -> String {
         match self.commands.get(submission.index) {
-            Some(Command::Confirm(_)) => "potwierdzono propozycję dyrygenta".to_string(),
-            Some(Command::Reject(_)) => "odrzucono propozycję dyrygenta".to_string(),
+            Some(Command::Confirm(_)) => "conductor proposal confirmed".to_string(),
+            Some(Command::Reject(_)) => "conductor proposal rejected".to_string(),
             Some(Command::Restart) | None => match &self.state_id {
-                Some(state) => format!("restart kroku {state}"),
-                None => "restart kroku".to_string(),
+                Some(state) => format!("step {state} restarted"),
+                None => "step restarted".to_string(),
             },
         }
     }
@@ -202,7 +202,7 @@ impl OperatorPanel {
         match report.map(|report| &report.outcome) {
             Some(FailureOutcome::Diagnosed { diagnosis, .. }) => {
                 self.context
-                    .push(ContextLine::conductor(format!("◆ diagnoza: {diagnosis}")));
+                    .push(ContextLine::conductor(format!("◆ diagnosis: {diagnosis}")));
                 if let Some(proposal) = reasoned {
                     self.push_reasoning(
                         proposal.record.confidence,
@@ -213,26 +213,26 @@ impl OperatorPanel {
             }
             Some(FailureOutcome::Unanswered { error }) => {
                 self.context.push(ContextLine::problem(format!(
-                    "dyrygent nie zdiagnozował błędu: {error}"
+                    "the conductor did not diagnose the error: {error}"
                 )));
             }
             Some(FailureOutcome::Retried { note }) => {
                 self.context.push(ContextLine::dim(format!(
-                    "dyrygent ponowił krok z notatką: {note}"
+                    "the conductor retried the step with a note: {note}"
                 )));
             }
             None => match view {
                 None => self
                     .context
-                    .push(ContextLine::dim("wczytuję diagnozę dyrygenta…")),
+                    .push(ContextLine::dim("loading the conductor diagnosis…")),
                 Some(view) if !view.available => {
-                    let reason = view.unavailable_reason.as_deref().unwrap_or("brak powodu");
+                    let reason = view.unavailable_reason.as_deref().unwrap_or("no reason");
                     self.context
-                        .push(ContextLine::dim(format!("dyrygent niedostępny: {reason}")));
+                        .push(ContextLine::dim(format!("conductor unavailable: {reason}")));
                 }
-                Some(_) => self
-                    .context
-                    .push(ContextLine::dim("dyrygent jeszcze nie zdiagnozował błędu")),
+                Some(_) => self.context.push(ContextLine::dim(
+                    "the conductor has not diagnosed the error yet",
+                )),
             },
         }
         if let Some(error) = raw_error {
@@ -243,20 +243,19 @@ impl OperatorPanel {
     fn push_reasoning(&mut self, confidence: Option<Confidence>, rationale: Option<&str>) {
         if let Some(confidence) = confidence {
             self.context.push(ContextLine::conductor(format!(
-                "◆ pewność: {}",
+                "◆ confidence: {}",
                 confidence_word(confidence)
             )));
         }
         if let Some(rationale) = rationale {
-            self.context.push(ContextLine::conductor(format!(
-                "◆ uzasadnienie: {rationale}"
-            )));
+            self.context
+                .push(ContextLine::conductor(format!("◆ rationale: {rationale}")));
         }
     }
 
     fn push_proposal_context(&mut self, proposal: &ProposalView) {
         self.context.push(ContextLine::conductor(format!(
-            "◆ dyrygent proponuje: {}",
+            "◆ conductor proposes: {}",
             proposal_text(proposal)
         )));
         self.push_reasoning(
@@ -274,11 +273,10 @@ impl OperatorPanel {
             description.push_str(&format!("\n\nUzasadnienie: {rationale}"));
         }
         if let Some(confidence) = proposal.record.confidence {
-            description.push_str(&format!("\nPewność: {}", confidence_word(confidence)));
+            description.push_str(&format!("\nConfidence: {}", confidence_word(confidence)));
         }
         let short: String = text.chars().take(LIST_SUMMARY_WIDTH).collect();
-        let mut confirm =
-            ChooserItem::new(format!("Potwierdź: {short}"), description).recommended();
+        let mut confirm = ChooserItem::new(format!("Confirm: {short}"), description).recommended();
         match proposal.record.proposal.kind {
             ProposalKind::Retry | ProposalKind::MessageAgent => {
                 confirm = confirm.resuming(self.state_id.clone().unwrap_or_default());
@@ -289,8 +287,8 @@ impl OperatorPanel {
         self.push(confirm, Command::Confirm(proposal.proposal_id.clone()));
         self.push(
             ChooserItem::new(
-                format!("Odrzuć: {short}"),
-                format!("Odrzuca propozycję; nic się nie dzieje.\n\n{text}"),
+                format!("Reject: {short}"),
+                format!("Rejects the proposal; nothing happens.\n\n{text}"),
             ),
             Command::Reject(proposal.proposal_id.clone()),
         );
@@ -309,10 +307,10 @@ fn proposal_text(proposal: &ProposalView) -> String {
         .unwrap_or_else(|| proposal.record.proposal.describe())
 }
 
-/// `wysoka` / `niska`.
+/// `high` / `low`.
 fn confidence_word(confidence: Confidence) -> &'static str {
     match confidence {
-        Confidence::High => "wysoka",
-        Confidence::Low => "niska",
+        Confidence::High => "high",
+        Confidence::Low => "low",
     }
 }

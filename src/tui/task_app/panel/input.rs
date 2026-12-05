@@ -186,9 +186,9 @@ impl InputPanel {
             .recommendation
             .as_deref()
             .and_then(|answer| self.items.iter().position(|item| item.label == answer));
-        let mut line = format!("◆ dyrygent: {}", annotation.summary);
+        let mut line = format!("◆ conductor: {}", annotation.summary);
         if let Some(answer) = annotation.recommendation.as_deref() {
-            line.push_str(&format!(" — raczej {answer}"));
+            line.push_str(&format!(" — rather {answer}"));
         }
         self.context.push(ContextLine::conductor(line));
         if let Some(index) = recommended {
@@ -206,7 +206,7 @@ impl InputPanel {
         let option = menu
             .options
             .get(submission.index)
-            .ok_or_else(|| "Ta akcja nie istnieje.".to_string())?;
+            .ok_or_else(|| "This action does not exist.".to_string())?;
         let mut values = vec![(OPTION_FIELD.to_string(), option.clone())];
         values.extend(submission.values.iter().cloned());
         deliver(&self.definition, menu.entry, &values)

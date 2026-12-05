@@ -1,7 +1,7 @@
-//! The table of the Historia: one line per archived task, in columns.
+//! The table of the History: one line per archived task, in columns.
 //!
 //! ```text
-//! NAR-9   Poprawka raportów   fix-bug   2026-11-10 09:00   2026-11-12 12:00   razem $1.20 · ✨ $1.20
+//! NAR-9   Fix the reports    fix-bug   2026-11-10 09:00   2026-11-12 12:00   total $1.20 · ✨ $1.20
 //! ```
 //!
 //! The columns are ticket, name, workflow, start, end and cost. When the row
@@ -232,7 +232,7 @@ mod tests {
             start: "2026-11-10 09:00".to_string(),
             end: "2026-11-12 12:00".to_string(),
             cost: [
-                "razem $68.30 · ✨ $34.15 ↑304 ↓72k (👥 2 $12.00 ↑100 ↓20k) · ⚡ $34.15 ↑304 ↓72k"
+                "total $68.30 · ✨ $34.15 ↑304 ↓72k (👥 2 $12.00 ↑100 ↓20k) · ⚡ $34.15 ↑304 ↓72k"
                     .to_string(),
                 "$68.30 ↑608 ↓144k".to_string(),
                 "$68.30".to_string(),

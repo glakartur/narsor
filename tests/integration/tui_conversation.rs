@@ -219,9 +219,7 @@ fn an_error_tool_result_shows_the_tool_and_the_error_status() {
         "{expanded:?}"
     );
     assert!(
-        expanded
-            .iter()
-            .any(|line| line.contains("podgląd skrócony")),
+        expanded.iter().any(|line| line.contains("preview cut")),
         "a cut preview says so: {expanded:?}"
     );
 }
@@ -370,7 +368,7 @@ fn narsor_and_stderr_entries_have_their_speakers() {
     assert!(
         cards[1]
             .header
-            .starts_with("TECHNICZNE · stderr · technical · "),
+            .starts_with("TECHNICAL · stderr · technical · "),
         "{}",
         cards[1].header
     );
@@ -503,10 +501,8 @@ mod conductor_chat {
         let lines = tab_entry(&items[0], None).rendered_lines;
         assert!(lines
             .iter()
-            .any(|line| line.contains("(propozycja: czeka na Ciebie")));
-        assert!(lines
-            .iter()
-            .any(|line| line.contains("dlaczego: It is ready.")));
+            .any(|line| line.contains("(proposal: waits for you")));
+        assert!(lines.iter().any(|line| line.contains("why: It is ready.")));
 
         let rejected = entry(
             2,
@@ -595,7 +591,7 @@ mod conductor_chat {
         assert!(tab_entry(&items[0], None)
             .rendered_lines
             .iter()
-            .any(|line| line.contains("(decyzja cofnięta)")));
+            .any(|line| line.contains("(decision undone)")));
     }
 
     #[test]
@@ -653,7 +649,7 @@ mod read_failures {
         );
         assert_eq!(
             failure.note(None).0,
-            "✗ nie udało się odczytać zapisu: permission denied"
+            "✗ could not read the record: permission denied"
         );
     }
 
@@ -664,7 +660,10 @@ mod read_failures {
             "the task's conversation cannot be read right now (Interrupted)",
         );
         let failure = ReadFailure::of(&error, "the reason".to_string());
-        assert_eq!(failure.note(None).0, "◌ rozmowa niedostępna: the reason");
+        assert_eq!(
+            failure.note(None).0,
+            "◌ conversation unavailable: the reason"
+        );
     }
 
     #[test]
@@ -672,11 +671,11 @@ mod read_failures {
         let failure = ReadFailure::of(&ClientError::Conflict, "conflict".to_string());
         assert_eq!(
             failure.note(Some("plan #1")).0,
-            "✗ nie udało się wczytać rozmowy (plan #1: conflict)"
+            "✗ could not load the conversation (plan #1: conflict)"
         );
         assert_eq!(
             failure.note(None).0,
-            "✗ nie udało się wczytać rozmowy: conflict"
+            "✗ could not load the conversation: conflict"
         );
     }
 }

@@ -1,4 +1,4 @@
-//! *Stan*: every value the workflow sees now — the execution context, the
+//! *State*: every value the workflow sees now — the execution context, the
 //! step locals and the conductor's state — as a flat list of `path: value`
 //! rows ([`crate::state_rows`]).
 //!
@@ -401,14 +401,14 @@ pub fn render(
 ) {
     let grey = |role: Role| if stale { Role::Done } else { role };
     let refresh = key_of(Context::Details, Action::RereadState)
-        .map(|key| format!(" · {key} odśwież"))
+        .map(|key| format!(" · {key} refresh"))
         .unwrap_or_default();
     let mut top = Vec::new();
     let has_rows = !state.rows.is_empty();
     if has_rows {
         let mut spans = vec![Span::styled(
             format!(
-                "stan z {}",
+                "state from {}",
                 state
                     .read_at
                     .map(|at| at.format("%Y-%m-%d %H:%M:%S UTC").to_string())
@@ -418,7 +418,7 @@ pub fn render(
         )];
         if state.reading || state.starting {
             spans.push(Span::styled(
-                format!(" · {glyph} odczytuję stan…"),
+                format!(" · {glyph} reading the state…"),
                 styles.of(Role::Done),
             ));
         }
@@ -427,7 +427,7 @@ pub fn render(
         if let Some(reason) = &state.failure {
             top.push(Line::styled(
                 format!(
-                    "✗ nie udało się odświeżyć stanu ({}) — spróbuj ponownie",
+                    "✗ could not refresh the state ({}) — try again",
                     one_line(reason)
                 ),
                 styles.of(grey(Role::Problem)),
@@ -437,7 +437,7 @@ pub fn render(
         top.push(Line::from(vec![
             Span::styled(
                 format!(
-                    "✗ nie udało się odczytać stanu ({}) — spróbuj ponownie",
+                    "✗ could not read the state ({}) — try again",
                     one_line(reason)
                 ),
                 styles.of(grey(Role::Problem)),
@@ -446,20 +446,20 @@ pub fn render(
         ]));
     } else if state.starting {
         top.push(Line::styled(
-            format!("{glyph} odczytuję stan… zadanie jest zatrzymane, czytelnik się uruchamia"),
+            format!("{glyph} reading the state… the task is stopped, the reader is starting"),
             styles.of(Role::Attention),
         ));
     } else if let Some(note) = &state.note {
         top.push(Line::from(vec![
             Span::styled(
-                format!("stan niedostępny: {}", one_line(note)),
+                format!("state unavailable: {}", one_line(note)),
                 styles.of(grey(Role::Attention)),
             ),
             Span::styled(refresh, styles.of(Role::Done)),
         ]));
     } else {
         top.push(Line::styled(
-            format!("{glyph} odczytuję stan…"),
+            format!("{glyph} reading the state…"),
             styles.of(Role::Done),
         ));
     }

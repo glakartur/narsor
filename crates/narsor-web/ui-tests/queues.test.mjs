@@ -59,10 +59,10 @@ test('the queue page shows automations and entries with no controls that change 
   const text = textOf(tree);
   assert.match(text, /gitlab-mr/);
   assert.match(text, /in, check/);
-  assert.match(text, /porażki z rzędu 3/);
-  assert.match(text, /#4 check · failed, kod 2/);
-  assert.match(text, /zmieni się plik kolejki, automation.yaml lub skrypt check/);
-  assert.match(text, /sprawdza teraz/);
+  assert.match(text, /failures in a row 3/);
+  assert.match(text, /#4 check · failed, exit code 2/);
+  assert.match(text, /when the queue file, automation.yaml or the check script changes/);
+  assert.match(text, /checking now/);
 
   const tags = tagsOf(tree);
   assert.ok(!tags.some((tag) => ['form', 'textarea', 'input', 'select'].includes(tag.type)));
@@ -82,10 +82,10 @@ test('a queue file that did not load is listed with its reason, next to the queu
     onOpen: () => {},
   });
   const text = textOf(tree);
-  assert.match(text, /mr-review on_episodes co 5m gitlab-mr 2/);
+  assert.match(text, /mr-review on_episodes every 5m gitlab-mr 2/);
   assert.match(text, /problem: unknown automation x/);
   assert.match(text, /queues\/broken\.yaml · expected a mapping/);
-  assert.match(text, /Pliki katalogu, których nie wczytano \(1\)/);
+  assert.match(text, /Catalogue files that did not load \(1\)/);
 });
 
 test('the schedule and per-entry texts', () => {
@@ -93,25 +93,25 @@ test('the schedule and per-entry texts', () => {
   assert.equal(scheduleText({ interval_secs: 7200 }), 'co 2h');
   assert.equal(intervalText(90), 'co 90s');
   assert.equal(scheduleText({ cron: '*/10 * * * *' }), 'cron */10 * * * * (UTC)');
-  assert.deepEqual(entryAutomationParts({ automation: 'x' }), [{ text: 'jeszcze nie sprawdzony', role: 'done' }]);
+  assert.deepEqual(entryAutomationParts({ automation: 'x' }), [{ text: 'not checked yet', role: 'done' }]);
   const parts = entryAutomationParts({
     automation: 'x', running: true,
     last_error: { run_id: 'x.4', status: 'failed', finished_at: '2026-11-17T10:00:00Z', exit_code: 2, error: 'boom\nmore' },
   });
   assert.deepEqual(parts.map((part) => part.role), ['live', 'problem']);
-  assert.equal(parts[1].text, 'błąd failed, kod 2: boom');
+  assert.equal(parts[1].text, 'error failed, code 2: boom');
 });
 
 test('R21: one mark while the current episode has a queue entry', () => {
   assert.equal(queueEntryMark({ task_id: 't' }), null);
   const mark = queueEntryMark({ queue_entry: { queue: 'mr-review', step: 'review_work', episode: 'ep', since: 'x' } });
   assert.equal(mark.queue, 'mr-review');
-  assert.equal(mark.text, 'kolejka mr-review · review_work');
+  assert.equal(mark.text, 'queue mr-review · review_work');
 });
 
 test("a refused read shows the server's reason", () => {
   assert.equal(refusalReason(errorFrom(400, '{"code":"bad","message":"queue name is invalid"}')), 'queue name is invalid');
   assert.equal(refusalReason(errorFrom(409, '{"code":"stale"}')), 'stale');
-  assert.match(refusalReason(new ApiError({ kind: 'unavailable' })), /brak połączenia/);
-  assert.match(refusalReason(errorFrom(404, '')), /nie znaleziono/);
+  assert.match(refusalReason(new ApiError({ kind: 'unavailable' })), /no connection/);
+  assert.match(refusalReason(errorFrom(404, '')), /not found/);
 });

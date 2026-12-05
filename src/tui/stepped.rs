@@ -11,9 +11,9 @@
 //! [`SteppedForm::step_text`]:
 //!
 //! ```text
-//! Akcje › Zmień krok · krok 1 z 3     Akcje › Zmień krok › work · krok 2 z 3
-//! | 1 | work        │ Opis              komentarz (opcjonalny)
-//!   2   lint        │ Wznawia …         > popraw testy
+//! Actions › Change step · step 1 of 3   Actions › Change step › work · step 2 of 3
+//! | 1 | work        │ Description       comment (optional)
+//!   2   lint        │ Resumes …         > fix the tests
 //! ```
 //!
 //! # The steps
@@ -41,6 +41,7 @@
 use std::collections::BTreeMap;
 
 use crossterm::event::{KeyCode, KeyEvent};
+use narsor_protocol::panel::field_label;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
@@ -237,7 +238,7 @@ impl SteppedForm {
             .join(" › ")
     }
 
-    /// Which step of how many the form is at: `(2, 3)` is "krok 2 z 3". The
+    /// Which step of how many the form is at: `(2, 3)` is "step 2 of 3". The
     /// total is not known while a submenu is highlighted.
     pub fn step_position(&self) -> (usize, Option<usize>) {
         let count = |fields: bool, confirm: bool| 1 + usize::from(fields) + usize::from(confirm);
@@ -266,11 +267,11 @@ impl SteppedForm {
         }
     }
 
-    /// The step indicator in words: "krok 2 z 3".
+    /// The step indicator in words: "step 2 of 3".
     pub fn step_text(&self) -> String {
         match self.step_position() {
-            (at, Some(total)) => format!("krok {at} z {total}"),
-            (at, None) => format!("krok {at}"),
+            (at, Some(total)) => format!("step {at} of {total}"),
+            (at, None) => format!("step {at}"),
         }
     }
 
@@ -749,12 +750,12 @@ fn confirm_lines(form: &SteppedForm, styles: &Styles, width: u16) -> Vec<Line<'s
     }
     if item.irreversible {
         lines.push(Line::styled(
-            "! nieodwracalne",
+            "! irreversible",
             styles.of(Role::Problem).add_modifier(Modifier::BOLD),
         ));
     }
     for (name, value) in form.values() {
-        let text = format!("{}: {}", one_line(name), one_line(value));
+        let text = format!("{}: {}", one_line(field_label(name)), one_line(value));
         for row in textwrap_rows(&text, width) {
             lines.push(Line::raw(row));
         }
@@ -800,32 +801,32 @@ mod tests {
         }
     }
 
-    /// "Akcje": a pause (a leaf), a choice of a step (a submenu: an agent's
+    /// "Actions": a pause (a leaf), a choice of a step (a submenu: an agent's
     /// step with an optional comment, a script) and a link done at once.
     fn tree() -> Vec<StepEntry> {
         vec![
-            StepEntry::leaf(ChooserItem::new("Pauza", "Czeka na koniec kroku.")),
+            StepEntry::leaf(ChooserItem::new("Pause", "Waits for the end of the step.")),
             StepEntry::submenu(
-                ChooserItem::new("Zmień krok", "Wznawia od kroku."),
+                ChooserItem::new("Change step", "Resumes from the step."),
                 vec![
                     StepEntry::leaf(
-                        ChooserItem::new("work", "Krok agenta.")
-                            .with_field(ChooserField::multiline("komentarz")),
+                        ChooserItem::new("work", "Agent step.")
+                            .with_field(ChooserField::multiline("comment")),
                     ),
-                    StepEntry::leaf(ChooserItem::new("lint", "Skrypt.")),
+                    StepEntry::leaf(ChooserItem::new("lint", "Script.")),
                 ],
             ),
             StepEntry::leaf(
-                ChooserItem::new("Override", "Wymusza przejście.")
+                ChooserItem::new("Override", "Forces the transition.")
                     .irreversible()
-                    .with_field(ChooserField::text("powód").required()),
+                    .with_field(ChooserField::text("reason").required()),
             ),
-            StepEntry::immediate(ChooserItem::new("Otwórz link", "Otwiera PR.")),
+            StepEntry::immediate(ChooserItem::new("Open the link", "Opens the PR.")),
         ]
     }
 
     fn form() -> SteppedForm {
-        SteppedForm::new("Akcje", tree())
+        SteppedForm::new("Actions", tree())
     }
 
     fn submitted(outcome: SteppedOutcome) -> SteppedSubmission {
@@ -840,23 +841,23 @@ mod tests {
         let mut form = form();
         form.on_key(key(KeyCode::Char('2')));
         assert_eq!(form.on_key(key(KeyCode::Enter)), SteppedOutcome::None);
-        assert_eq!(form.heading(), "Akcje › Zmień krok");
-        assert_eq!(form.step_text(), "krok 1 z 3");
+        assert_eq!(form.heading(), "Actions › Change step");
+        assert_eq!(form.step_text(), "step 1 of 3");
 
         assert_eq!(form.on_key(key(KeyCode::Enter)), SteppedOutcome::None);
         assert_eq!(form.stage(), Stage::Fields);
-        assert_eq!(form.step_text(), "krok 2 z 3");
-        typed(&mut form, "popraw");
+        assert_eq!(form.step_text(), "step 2 of 3");
+        typed(&mut form, "fix");
         assert_eq!(form.on_key(key(KeyCode::Enter)), SteppedOutcome::None);
         assert_eq!(form.stage(), Stage::Confirm);
-        assert_eq!(form.step_text(), "krok 3 z 3");
+        assert_eq!(form.step_text(), "step 3 of 3");
 
         let submission = submitted(form.on_key(key(KeyCode::Enter)));
         assert_eq!(submission.path, [1, 0]);
-        assert_eq!(submission.labels, ["Zmień krok", "work"]);
+        assert_eq!(submission.labels, ["Change step", "work"]);
         assert_eq!(
             submission.values,
-            [("komentarz".to_string(), "popraw".to_string())]
+            [("comment".to_string(), "fix".to_string())]
         );
     }
 
@@ -867,20 +868,20 @@ mod tests {
         form.on_key(key(KeyCode::Char('2')));
         form.on_key(key(KeyCode::Enter));
         form.on_key(key(KeyCode::Enter));
-        typed(&mut form, "popraw");
+        typed(&mut form, "fix");
         form.on_key(key(KeyCode::Enter));
         assert_eq!(form.stage(), Stage::Confirm);
 
         form.on_key(key(KeyCode::Esc));
         assert_eq!(form.stage(), Stage::Fields);
-        assert_eq!(form.fields().unwrap().fields_of(0)[0].value(), "popraw");
+        assert_eq!(form.fields().unwrap().fields_of(0)[0].value(), "fix");
 
         // Back to the choice and into the same step again: still there.
         form.on_key(key(KeyCode::Esc));
         assert_eq!(form.stage(), Stage::Choice);
         form.on_key(key(KeyCode::Enter));
         assert_eq!(form.stage(), Stage::Fields);
-        assert_eq!(form.fields().unwrap().fields_of(0)[0].value(), "popraw");
+        assert_eq!(form.fields().unwrap().fields_of(0)[0].value(), "fix");
         assert!(form.has_draft());
     }
 
@@ -890,7 +891,7 @@ mod tests {
         let mut form = form();
         assert_eq!(form.on_key(key(KeyCode::Enter)), SteppedOutcome::None);
         assert_eq!(form.stage(), Stage::Confirm);
-        assert_eq!(form.step_text(), "krok 2 z 2", "no fields step");
+        assert_eq!(form.step_text(), "step 2 of 2", "no fields step");
         assert_eq!(
             form.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)),
             SteppedOutcome::None
@@ -921,9 +922,9 @@ mod tests {
         let mut form = form();
         form.on_key(key(KeyCode::Char('2')));
         form.on_key(key(KeyCode::Enter));
-        assert_eq!(form.heading(), "Akcje › Zmień krok");
+        assert_eq!(form.heading(), "Actions › Change step");
         assert_eq!(form.on_key(key(KeyCode::Esc)), SteppedOutcome::None);
-        assert_eq!(form.heading(), "Akcje");
+        assert_eq!(form.heading(), "Actions");
         assert_eq!(
             form.chooser().selected(),
             1,
@@ -936,7 +937,7 @@ mod tests {
     fn a_leaf_without_a_confirmation_is_done_at_once() {
         let mut form = form();
         form.on_key(key(KeyCode::Char('4')));
-        assert_eq!(form.step_text(), "krok 1 z 1");
+        assert_eq!(form.step_text(), "step 1 of 1");
         let submission = submitted(form.on_key(key(KeyCode::Enter)));
         assert_eq!(submission.path, [3]);
     }
@@ -946,15 +947,15 @@ mod tests {
         let mut form = form();
         form.on_key(key(KeyCode::Char('3')));
         form.on_key(key(KeyCode::Enter));
-        typed(&mut form, "pilne");
+        typed(&mut form, "urgent");
         form.on_key(key(KeyCode::Enter));
         assert_eq!(form.stage(), Stage::Confirm);
         let text: Vec<String> = confirm_lines(&form, &Styles::new(false), 60)
             .iter()
             .map(|line| line.to_string())
             .collect();
-        assert!(text.contains(&"! nieodwracalne".to_string()), "{text:?}");
-        assert!(text.contains(&"powód: pilne".to_string()), "{text:?}");
+        assert!(text.contains(&"! irreversible".to_string()), "{text:?}");
+        assert!(text.contains(&"reason: urgent".to_string()), "{text:?}");
     }
 
     #[test]
@@ -975,14 +976,14 @@ mod tests {
         form.on_key(key(KeyCode::Char('2')));
         form.on_key(key(KeyCode::Enter));
         form.on_key(key(KeyCode::Enter));
-        typed(&mut form, "popraw");
+        typed(&mut form, "fix");
 
         let (mut form, lost) = form.rebuilt(tree());
         assert_eq!(lost, None);
         assert_eq!(form.stage(), Stage::Fields);
         assert!(form.is_typing());
-        typed(&mut form, " to");
-        assert_eq!(form.fields().unwrap().fields_of(0)[0].value(), "popraw to");
+        typed(&mut form, " it");
+        assert_eq!(form.fields().unwrap().fields_of(0)[0].value(), "fix it");
     }
 
     #[test]
@@ -991,20 +992,20 @@ mod tests {
         form.on_key(key(KeyCode::Char('2')));
         form.on_key(key(KeyCode::Enter));
         form.on_key(key(KeyCode::Enter));
-        typed(&mut form, "popraw");
+        typed(&mut form, "fix");
 
         let mut smaller = tree();
         smaller.remove(1);
         let (form, lost) = form.rebuilt(smaller);
-        assert_eq!(lost.as_deref(), Some("Zmień krok"));
+        assert_eq!(lost.as_deref(), Some("Change step"));
         assert_eq!(form.stage(), Stage::Choice);
-        assert_eq!(form.heading(), "Akcje");
+        assert_eq!(form.heading(), "Actions");
     }
 
     #[test]
     fn keys_meant_for_a_lost_leaf_choose_nothing_until_the_operator_moves() {
         // "Override" is open; the refresh takes it, and the highlight would
-        // be on "Otwórz link", done at once.
+        // be on "Open the link", done at once.
         let mut form = form();
         form.on_key(key(KeyCode::Char('3')));
         form.on_key(key(KeyCode::Enter));
@@ -1033,7 +1034,7 @@ mod tests {
         assert_eq!(form.chooser().selected(), 1);
         form.on_key(key(KeyCode::Char('3')));
         let submission = submitted(form.on_key(key(KeyCode::Enter)));
-        assert_eq!(submission.labels, ["Otwórz link"]);
+        assert_eq!(submission.labels, ["Open the link"]);
     }
 
     #[test]
@@ -1078,7 +1079,7 @@ mod tests {
         let mut smaller = tree();
         smaller.remove(1);
         let (mut form, lost) = form.rebuilt(smaller);
-        assert_eq!(lost.as_deref(), Some("Zmień krok"));
+        assert_eq!(lost.as_deref(), Some("Change step"));
         assert!(form.is_disarmed());
         assert_eq!(form.on_key(key(KeyCode::Esc)), SteppedOutcome::Cancelled);
     }
@@ -1092,7 +1093,7 @@ mod tests {
         assert!(!form.is_disarmed());
         assert_eq!(form.chooser().selected(), 1);
         assert_eq!(form.on_key(key(KeyCode::Enter)), SteppedOutcome::None);
-        assert_eq!(form.heading(), "Akcje › Zmień krok");
+        assert_eq!(form.heading(), "Actions › Change step");
     }
 
     #[test]
@@ -1101,7 +1102,7 @@ mod tests {
         form.on_key(key(KeyCode::Char('3')));
         form.on_key(key(KeyCode::Enter));
         assert_eq!(form.stage(), Stage::Fields);
-        typed(&mut form, "pilne");
+        typed(&mut form, "urgent");
 
         let mut smaller = tree();
         smaller.remove(2);
@@ -1113,13 +1114,13 @@ mod tests {
         assert_eq!(lost, None);
         assert_eq!(form.open(2), SteppedOutcome::None);
         assert_eq!(form.stage(), Stage::Fields);
-        assert_eq!(form.fields().unwrap().fields_of(0)[0].value(), "pilne");
+        assert_eq!(form.fields().unwrap().fields_of(0)[0].value(), "urgent");
     }
 
     /// `tree()` with the fields of "Override" put in place of its own.
     fn tree_with_override_fields(fields: Vec<ChooserField>) -> Vec<StepEntry> {
         let mut entries = tree();
-        let mut item = ChooserItem::new("Override", "Wymusza przejście.").irreversible();
+        let mut item = ChooserItem::new("Override", "Forces the transition.").irreversible();
         for field in fields {
             item = item.with_field(field);
         }
@@ -1139,21 +1140,24 @@ mod tests {
 
     #[test]
     fn a_rebuild_with_the_same_fields_keeps_the_confirmation() {
-        let form = confirming_override("pilne");
+        let form = confirming_override("urgent");
 
         let (form, lost) = form.rebuilt(tree());
         assert_eq!(lost, None);
         assert_eq!(form.stage(), Stage::Confirm);
-        assert_eq!(form.values(), [("powód".to_string(), "pilne".to_string())]);
+        assert_eq!(
+            form.values(),
+            [("reason".to_string(), "urgent".to_string())]
+        );
     }
 
     #[test]
     fn a_rebuild_with_other_fields_asks_for_them_again() {
-        let form = confirming_override("pilne");
+        let form = confirming_override("urgent");
 
         let changed = tree_with_override_fields(vec![ChooserField::select(
-            "powód",
-            vec!["awaria".to_string()],
+            "reason",
+            vec!["outage".to_string()],
         )]);
         let (mut form, lost) = form.rebuilt(changed);
         assert_eq!(lost, None);
@@ -1164,7 +1168,7 @@ mod tests {
             assert!(
                 !submission
                     .values
-                    .contains(&("powód".to_string(), "pilne".to_string())),
+                    .contains(&("reason".to_string(), "urgent".to_string())),
                 "{submission:?}"
             );
         }
@@ -1174,20 +1178,20 @@ mod tests {
     fn a_kept_draft_takes_the_entry_as_it_is_now() {
         let mut form = form();
         assert_eq!(form.open(2), SteppedOutcome::None);
-        typed(&mut form, "pilne");
+        typed(&mut form, "urgent");
         form.on_key(key(KeyCode::Esc));
         assert_eq!(form.stage(), Stage::Choice);
 
         let changed = tree_with_override_fields(vec![
-            ChooserField::text("powód"),
-            ChooserField::text("uwagi"),
+            ChooserField::text("reason"),
+            ChooserField::text("notes"),
         ]);
         let (mut form, lost) = form.rebuilt(changed);
         assert_eq!(lost, None);
         assert_eq!(form.open(2), SteppedOutcome::None);
         let fields = form.fields().unwrap().fields_of(0);
         assert_eq!(fields.len(), 2, "the field the server added is there");
-        assert_eq!(fields[0].value(), "pilne", "what was typed is kept");
+        assert_eq!(fields[0].value(), "urgent", "what was typed is kept");
         assert!(!fields[0].required, "the field is no longer required");
     }
 }

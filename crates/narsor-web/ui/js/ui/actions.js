@@ -6,7 +6,7 @@
 
 import { html, useEffect, useRef, useState } from '../lib.js';
 import { pullRequestLinks } from '../model.js';
-import { panelActions, refreshOutcomeText, resolveSend } from '../panel.js';
+import { fieldLabel, panelActions, refreshOutcomeText, resolveSend } from '../panel.js';
 import { Field } from './fields.js';
 
 function kindOfField(field) {
@@ -25,8 +25,8 @@ function send(store, task, action, texts) {
   }[request.route];
   const success = request.route === 'refresh_environment'
     ? (response) => `${action.label}: ${refreshOutcomeText(response?.outcome)}`
-    : `${action.label}: wysłano`;
-  return store.mutate(run, { success, failure: `${action.label}: odrzucone` });
+    : `${action.label}: sent`;
+  return store.mutate(run, { success, failure: `${action.label}: rejected` });
 }
 
 export function ActionPanel({ store, task, onClose, onAnswer }) {
@@ -43,7 +43,7 @@ export function ActionPanel({ store, task, onClose, onAnswer }) {
 
   const links = pullRequestLinks(task);
   // The client's own submenu: the links of the task, one per workspace.
-  const linkMenu = { id: 'open-link', kind: 'submenu', label: 'Otwórz link', links: true };
+  const linkMenu = { id: 'open-link', kind: 'submenu', label: 'Open link', links: true };
   const inLinks = path[path.length - 1]?.links === true;
   const list = path.length ? path[path.length - 1].children ?? [] : top ?? [];
   const sorted = [...list].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
@@ -68,7 +68,7 @@ export function ActionPanel({ store, task, onClose, onAnswer }) {
     event.preventDefault();
     const found = {};
     for (const field of action.fields ?? []) {
-      if (field.required && !(texts[field.name] ?? '').trim()) found[field.name] = `Pole '${field.name}' jest wymagane.`;
+      if (field.required && !(texts[field.name] ?? '').trim()) found[field.name] = `Field '${fieldLabel(field.name)}' is required.`;
     }
     setProblems(found);
     if (!Object.keys(found).length) setStep('confirm');
@@ -103,13 +103,13 @@ export function ActionPanel({ store, task, onClose, onAnswer }) {
           <span class="action-label">${link.label} ↗</span>
           <span class="muted small-text">${link.url}</span></a></li>`)}
       </ul>`;
-  } else if (top === null && !links.length) body = html`<p class="muted">Brak danych z serwera.</p>`;
+  } else if (top === null && !links.length) body = html`<p class="muted">No data from the server.</p>`;
   else if (step === 'choose') {
-    body = sorted.length === 0 && !links.length ? html`<p class="muted">brak dostępnych akcji</p>` : html`
+    body = sorted.length === 0 && !links.length ? html`<p class="muted">no actions available</p>` : html`
       <ul class="action-list">
         ${sorted.map((item, i) => html`<li key=${`${item.id}-${item.label}-${i}`}>
           <button class="action-item" disabled=${item.available === false} onClick=${() => choose(item)}>
-            <span class="action-label">${item.label}${item.kind === 'submenu' ? ' ▸' : ''}${item.irreversible ? html` <span class="role-problem small-text">! nieodwracalne</span>` : ''}</span>
+            <span class="action-label">${item.label}${item.kind === 'submenu' ? ' ▸' : ''}${item.irreversible ? html` <span class="role-problem small-text">! irreversible</span>` : ''}</span>
             ${item.description && html`<span class="muted small-text">${item.description}</span>`}
             ${item.available === false && item.reason && html`<span class="role-attention small-text">${item.reason}</span>`}
           </button>
@@ -118,33 +118,33 @@ export function ActionPanel({ store, task, onClose, onAnswer }) {
           ${sorted.length > 0 && html`<li class="action-separator" role="separator"></li>`}
           <li><button class="action-item" onClick=${() => choose(linkMenu)}>
             <span class="action-label">${linkMenu.label} ▸</span>
-            <span class="muted small-text">Otwiera w przeglądarce wybrany link do PR zadania.</span>
+            <span class="muted small-text">Opens the chosen PR link of the task in the browser.</span>
           </button></li>`}
       </ul>`;
   } else if (step === 'fields') {
     body = html`<form onSubmit=${toConfirm}>
-      ${(action.fields ?? []).map((field, i) => html`<${Field} id=${`action-field-${i}`} name=${field.name}
+      ${(action.fields ?? []).map((field, i) => html`<${Field} id=${`action-field-${i}`} name=${fieldLabel(field.name)}
         kind=${kindOfField(field)} required=${field.required} description=${field.hint} problem=${problems[field.name]}
         value=${texts[field.name] ?? ''} onInput=${(text) => { setTexts({ ...texts, [field.name]: text }); setProblems({ ...problems, [field.name]: null }); }} />`)}
-      <div class="buttons"><button type="submit" class="primary">Dalej</button></div>
+      <div class="buttons"><button type="submit" class="primary">Next</button></div>
     </form>`;
   } else {
     const filled = (action.fields ?? []).filter((field) => (texts[field.name] ?? '').trim());
     body = html`<div class="confirm">
-      <p><strong>${action.label}</strong>${action.irreversible ? html` <span class="role-problem">! nieodwracalne</span>` : ''}</p>
+      <p><strong>${action.label}</strong>${action.irreversible ? html` <span class="role-problem">! irreversible</span>` : ''}</p>
       ${action.description && html`<p class="muted">${action.description}</p>`}
       ${action.effect && html`<p>${action.effect}</p>`}
-      ${filled.length > 0 && html`<dl class="facts">${filled.map((field) => html`<dt>${field.name}</dt><dd><pre class="msg-text">${texts[field.name]}</pre></dd>`)}</dl>`}
+      ${filled.length > 0 && html`<dl class="facts">${filled.map((field) => html`<dt>${fieldLabel(field.name)}</dt><dd><pre class="msg-text">${texts[field.name]}</pre></dd>`)}</dl>`}
       ${error && html`<p class="role-problem" role="alert">${error}</p>`}
       <div class="buttons">
-        <button class=${action.irreversible ? 'danger' : 'primary'} disabled=${sending} onClick=${confirm}>${sending ? 'wysyłanie…' : 'Potwierdź'}</button>
-        <button onClick=${back}>Wróć</button>
+        <button class=${action.irreversible ? 'danger' : 'primary'} disabled=${sending} onClick=${confirm}>${sending ? 'sending…' : 'Confirm'}</button>
+        <button onClick=${back}>Back</button>
       </div>
     </div>`;
   }
 
   const title = step === 'choose'
-    ? (path.length ? path.map((item) => item.label).join(' ▸ ') : 'Akcje')
+    ? (path.length ? path.map((item) => item.label).join(' ▸ ') : 'Actions')
     : action.label;
   return html`
     <div class="overlay" onClick=${onClose}>
@@ -152,9 +152,9 @@ export function ActionPanel({ store, task, onClose, onAnswer }) {
         onClick=${(event) => event.stopPropagation()}
         onKeyDown=${(event) => { if (event.key === 'Escape') { event.stopPropagation(); back(); } }}>
         <div class="dialog-head">
-          ${(path.length > 0 || step !== 'choose') && html`<button class="small" onClick=${back} aria-label="Wstecz">←</button>`}
+          ${(path.length > 0 || step !== 'choose') && html`<button class="small" onClick=${back} aria-label="Back">←</button>`}
           <h2 id="actions-title">${title}</h2>
-          <button class="icon" onClick=${onClose} aria-label="Zamknij">✕</button>
+          <button class="icon" onClick=${onClose} aria-label="Close">✕</button>
         </div>
         ${body}
       </div>

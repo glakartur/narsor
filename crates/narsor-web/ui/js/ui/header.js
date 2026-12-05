@@ -24,15 +24,15 @@ export function Header({ state, now, onHelp, onSignOut, onDialog }) {
         <${ViewMenu} state=${state} onDialog=${onDialog} onHelp=${onHelp} />
       </div>
       <div class="topbar-right">
-        <button class="chip" title="Domyślny harness" onClick=${() => onDialog('harness')}>${harnessText(state.harness, state.harnessPending)}</button>
-        ${slot && html`<button class="chip" title="Limit zadań" onClick=${() => onDialog('limit')}>sloty ${slot.used}${slot.limit !== null ? `/${slot.limit}` : ''}</button>`}
-        <span class=${`chip counter ${questions ? 'role-attention' : 'role-done'}`} title="Czekają na odpowiedź">? ${questions}</span>
-        <span class=${`chip counter ${problems ? 'role-problem' : 'role-done'}`} title="Mają problem">! ${problems}</span>
-        <button class="icon" title="Skróty klawiszowe (?)" aria-label="Skróty klawiszowe" onClick=${onHelp}>⌨</button>
-        <button class="icon" title="Wyloguj (usuń token z karty)" aria-label="Wyloguj" onClick=${onSignOut}>⏻</button>
+        <button class="chip" title="Default harness" onClick=${() => onDialog('harness')}>${harnessText(state.harness, state.harnessPending)}</button>
+        ${slot && html`<button class="chip" title="Task limit" onClick=${() => onDialog('limit')}>slots ${slot.used}${slot.limit !== null ? `/${slot.limit}` : ''}</button>`}
+        <span class=${`chip counter ${questions ? 'role-attention' : 'role-done'}`} title="Waiting for an answer">? ${questions}</span>
+        <span class=${`chip counter ${problems ? 'role-problem' : 'role-done'}`} title="Have a problem">! ${problems}</span>
+        <button class="icon" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" onClick=${onHelp}>⌨</button>
+        <button class="icon" title="Sign out (remove the token from the tab)" aria-label="Sign out" onClick=${onSignOut}>⏻</button>
       </div>
       ${usage.length > 0 && html`
-        <div class="usage" aria-label="Limity użycia">
+        <div class="usage" aria-label="Usage limits">
           ${usage.map((group) => html`
             <span class="usage-group">
               <strong>${group.name}</strong>
@@ -95,14 +95,14 @@ function ViewMenu({ state, onDialog, onHelp }) {
       aria-controls="view-menu-list" onClick=${() => (open ? close(false) : setOpen(true))}>
       ${name} <span aria-hidden="true">▾</span>
     </button>
-    ${open && html`<ul class="view-menu-list" id="view-menu-list" role="menu" aria-label="Widoki" ref=${listRef}>
+    ${open && html`<ul class="view-menu-list" id="view-menu-list" role="menu" aria-label="Views" ref=${listRef}>
       ${VIEWS.map(([page, label]) => html`<li role="none" key=${page}>
         <a role="menuitem" href=${hashOf({ ...state, page })} aria-current=${page === state.page ? 'page' : undefined}
           onClick=${choose()}>${label}</a></li>`)}
       <li role="separator"></li>
       <li role="none"><button role="menuitem" onClick=${choose(() => onDialog('harness'))}>Harness</button></li>
       <li role="none"><button role="menuitem" onClick=${choose(() => onDialog('limit'))}>Limit</button></li>
-      <li role="none"><button role="menuitem" onClick=${choose(onHelp)}>Pomoc</button></li>
+      <li role="none"><button role="menuitem" onClick=${choose(onHelp)}>Help</button></li>
     </ul>`}
   </div>`;
 }
