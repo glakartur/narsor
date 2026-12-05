@@ -13,8 +13,12 @@ execution: code
 ## Goal Capsule
 
 - **Objective:** An operator who chooses the exit of a workflow step sees one view and one behaviour, whether they come from the `.` action menu or from the task details. That view shows the question in full when the operator needs it and wastes no rows.
-- **Means:** The `.` entry *Wybierz wyjście* opens the answer panel of the task details on its *Action* form. The stepped submenu of exits goes away. The override goes out of *Wybierz wyjście*. The answer panel gets a foldable, focusable question and loses its blank rows and `g`/`G`.
-- **Product authority:** Artur's request of 2026-12-05 (the two screens and the three notes, quoted in Problem Frame). Each point the request did not settle is an assumption in Key Decisions, also posted as a resolved `[A<n>]` thread on the pull request.
+- **Means:** The `.` entry *Wybierz wyjście* opens the answer panel of the task details on its *Action* form (KTD2). The stepped submenu of exits goes away in the TUI. The override goes out of *Wybierz wyjście* (KTD1). The answer panel gets a foldable, focusable question and loses its blank rows and its scroll keys (KTD7, KTD8).
+- **Product authority:** Artur's request of 2026-12-05 (the two screens and the three notes, quoted in Problem Frame). Each point the request did not settle is an assumption in Key Decisions or in Key Technical Decisions, also posted as a resolved `[A<n>]` thread on the pull request.
+- **Authority order:** the Requirements (R) win on product behaviour; a KTD wins on mechanism inside its R; a unit overrides neither.
+- **Execution profile:** one implementation pull request, units U1 to U6 in order. No protocol type changes (KTD3). This document's pull request holds only the plan.
+- **Stop conditions:** stop and ask on the pull request when an implementation step needs a new field in `narsor-protocol`, a change to what the server accepts at the send (`require_available`, `check_override_state`), or a change to the web client's code. Each one is outside the plan.
+- **Finish:** `ce-work` builds the units and runs the Verification Contract; a person reviews and merges.
 - **Open blockers:** None. The one question for the person (Q1, the forced jump of a running task) has its answer: option 1, recorded in Key Decisions.
 
 ---
@@ -103,7 +107,7 @@ The code today (see Sources): the server builds the `.` submenu of exits and the
 
 **Rows and keys**
 
-- R15. The answer panel has no `g`/`G` keys and no `▾ g/G przewija` hint; the help window does not list them for the panel.
+- R15. The answer panel has no keys that scroll its context and no `▾ g/G przewija` hint; the help window does not list such keys for the panel. Today these keys are `Home`/`End`: the hint still names `g`/`G`, which the panel no longer binds.
 - R16. The answer panel takes only the rows its content needs: no row below the choices and their description holds only the divider `│`.
 
 ### Acceptance Examples
@@ -125,8 +129,8 @@ The code today (see Sources): the server builds the `.` submenu of exits and the
 
 ### Dependencies / Assumptions
 
-- The outputs of a wait step and the declared exits of that step are the same set; the planner confirms it against the workflow model before R8 relies on it.
-- The plan of 2026-12-04 (`docs/plans/2026-12-04-001-feat-task-exit-and-step-actions-plan.md`) has landed: *Wybierz wyjście* is offered for a stopped task without the override, and *Zmień krok* forces a step of a stopped task.
+- The outputs of a wait step and the declared exits of that step are close but not always the same list. Confirmed in planning: the validator requires a choice for every transition label and a transition for every choice (`TransitionWithoutChoice`, `ChoiceWithoutTransition` in `crates/narsor-model/src/workflow/validator.rs`), so a step with outputs always has exits; but `transition_offer` keeps one exit per target state (`crates/narsor-engine/src/controller_protocol/service/tasks/view.rs`). R8 does not depend on equality: the *Action* form of such a wait is the wait's own form, with the wait's outputs, as today.
+- The plan of 2026-12-04 (`docs/plans/2026-12-04-001-feat-task-exit-and-step-actions-plan.md`) has landed. Confirmed in planning: `manual_transitions` drops the override for a stopped task, and `step_menu` builds *Zmień krok*.
 
 ### Outstanding Questions
 
@@ -138,11 +142,11 @@ The code today (see Sources): the server builds the `.` submenu of exits and the
 
 - Q1. With the override gone from *Wybierz wyjście* (R1), a running task has no forced jump in the TUI or the web client: *Zmień krok* needs a stopped task, so the operator stops the task first. Answer (Artur, 2026-12-05): option 1, accept that (stop, then *Zmień krok*). See Key Decisions.
 
-**Deferred to Planning**
+**Resolved in planning**
 
-- How the TUI sends an exit chosen in the *Action* form of a task that waits on nothing: from the exit entries the server already sends with the actions, or from a new field of the panel form (a protocol change the planner should avoid if the first works).
-- Where the blank `│` rows come from (the panel's height estimate or the chooser's minimum list height) and how the height is fitted to the content.
-- How the panel keeps the *Action* form of a working task shown after the operator opened it, and when it drops it (R7).
+- How the TUI sends an exit chosen in the *Action* form of a task that waits on nothing: from the entries of the *Wybierz wyjście* offer the server already sends, with no protocol change. See KTD3.
+- Where the blank `│` rows come from and how the height fits the content. See KTD8.
+- How the panel keeps the *Action* form of a working task, and when it drops it (R7). See KTD4.
 
 ### Sources / Research
 
@@ -153,3 +157,214 @@ The code today (see Sources): the server builds the `.` submenu of exits and the
 - `src/tui/chooser.rs` — `LIST_MIN_ROWS` and the divider drawn through the full height of the list area.
 - `src/tui/conversation.rs` — `SPEECH_PREVIEW_LINES = 5`.
 - `docs/user/tui.md` — the actions table and the forced jump text need an update.
+
+---
+
+## Planning Contract
+
+Product Contract preservation: changed R15 only. It now names the keys the hint stands for (`Home`/`End`), because the panel no longer binds `g`/`G` (KTD7). No other requirement, key decision or acceptance example changed in meaning.
+
+### Key Technical Decisions
+
+- KTD1. **One server rule says whether a task has an exit choice now.** A new offer-only check in `crates/narsor-engine/src/controller_protocol/service/tasks/actions.rs` decides both whether `offer()` lists *Wybierz wyjście* and whether `action_form` in `panel.rs` adds the *Action* form, so the two cannot disagree (R5). For a working agent the server still adds no *Action* form (`asks_the_owner`, KTD4); there R5 holds through the TUI's local form of KTD4, which is built from the same offer. The check refuses when the task keeps its own panel (`keeps_own_panel`, AE3) or the state has no declared exits; otherwise it is today's `unavailable_reason(Transition)`. The check at the send (`require_available`, `check_override_state`) does not change, so `narsor-cli task transition --override` keeps working where the workflow allows it (R2). A wait whose answer is the choice of an output (`CompleteStep`, `ResolveOutput`) counts as an exit choice even when the runner check refuses, because its *Action* form is the wait's own form and stays (R8); such a step always has exits, because the validator gives every output a transition. Not taken: change `unavailable_reason(Transition)` itself (it is also the send check, so the CLI's forced jump from a state with no exits would be refused).
+- KTD2. **The server keeps *Wybierz wyjście* as a submenu of the declared exits; only the TUI opens the panel from it.** `transition_menu` loses the override child and the override sentence of its description (R1), and keeps one child per exit with its `send`. The web client keeps drawing that submenu from its `.` menu, as Scope Boundaries ask. The TUI draws the entry as a leaf and, when chosen, closes the menu and opens the panel (R3, R4). This is one named exception to the rule of `docs/solutions/design-patterns/tui-panel-actions-from-server-offer-2026-11-13.md` that the TUI does not match on the action id: the TUI decides only where it shows the choice, never what the choice does. Not taken: make the entry a leaf for every client (the web client's *Action* form today is a button that opens the `.` menu, so the web client would loop); add a protocol field that tells a client to open the panel (a public contract change the request did not ask for).
+- KTD3. **An exit chosen in the panel is sent with the `send` of the matching child of the *Wybierz wyjście* offer.** The server builds the per-exit `PanelChoice` list of `action_form` (R6) and the submenu children from one helper, with the same label (`<exit> → <target>`) and description. The TUI finds the child with the label of the chosen choice and sends its `send`, through the same path the `.` menu used (`chosen_action`). When no child matches (the offer changed), the TUI sends nothing and says *akcja nie jest już dostępna*. Not taken: a `send` field on `PanelChoice` (a protocol change; the requirements ask to avoid it when the offer already carries the command).
+- KTD4. **For a working agent, the TUI builds the *Action* form it was asked for from the *Wybierz wyjście* offer.** The server still offers no panel form while the agent works (`asks_the_owner`), so the web client and the default view of the TUI do not change (R7). `.` → *Wybierz wyjście* sets a request on the task's `WaitingPanel`; while it is set and the server's offer has no *Action* form, the panel shows one local *Action* form whose choices are the children of the offer. The request ends when any of these happens: the server accepts an exit sent from that form (the app then drops the panel focus, as `answer()` does after a successful send); the task's panel loses the focus by any route (`Tab`, `Esc`, a mouse click outside the panel, a change of the view or of the selected task); the server's offer gets forms of its own; or *Wybierz wyjście* leaves the offer (the bar then says *akcja nie jest już dostępna*). Without the first two, the panel of a working agent would stay open on the exits of its next step. Not taken: the server offers the *Action* form for every working task (the web client would show its panel for every working task).
+- KTD5. **Choosing an exit in the panel asks to confirm first.** The manual chooser gets the same confirm step as the wait forms (`confirming_submit`), as the `.` menu asked before. An exit ends the step, and the TUI must not do that on one stray `Enter`. Not taken: send at once (one key ends a step).
+- KTD6. **The question rule of an agent's menu becomes the rule of every panel entry with context.** `Entry::on_question_key`, `question_rows` and the menu branch of `render` and `preferred_height` stop depending on `is_option_menu`; every `Entry` (answer, permission, entry limit, output of a step, and the owner's own panels drawn by the same code) uses them (R9–R14). `MAX_CONTEXT_ROWS`, `context_scroll` and `render_context` go. `PageUp`/`PageDown` scroll the question only while it has the cursor, is unfolded and is taller than its room; otherwise they keep switching forms or, in a panel without server forms, keep their current use (R13). Not taken: give `PageUp`/`PageDown` to the question whenever it has the cursor (the form switch would stop working from a folded question).
+- KTD7. **The panel's scroll bindings go with the hint.** The `Home`/`End` bindings of `Context::Panel` in `src/tui/keymap.rs` (`Action::Top`/`Action::Bottom`) and the `▾ g/G przewija` span go (R15). The help window reads the keymap, so it lists them no more. Other contexts keep their `Home`/`End`. Not taken: keep `Home`/`End` to jump inside an unfolded question (a key that only that one state uses; the request asks the panel to lose its scroll keys).
+- KTD8. **The panel takes the rows its content needs.** Two places add rows that hold only `│`: `render_with_style` in `src/tui/chooser.rs` draws the divider through the whole `top` area, and the panel gives the chooser `Constraint::Min(0)`, so every spare row of the panel goes under the list. The fix: the footer chooser reports the rows it needs as the larger of its list and its wrapped description, the panel asks for that height in `preferred_height`, and the divider stops at the last row of the list or the description (R16). The exact count of the panel's fixed rows (the `7 +` in `preferred_height`) is checked against a drawn screen during U5.
+
+### High-Level Technical Design
+
+What `.` → *Wybierz wyjście* does in the TUI (KTD1–KTD4):
+
+```mermaid
+flowchart TB
+  A[Operator chooses Wybierz wyjscie in the dot menu] --> B[Close the menu, open the task details, focus the panel]
+  B --> C{Server panel offer has an Action form?}
+  C -->|yes, the wait form of an output choice| D[Show the wait form: choosing an output answers the wait]
+  C -->|yes, the exits of the step| E[Show the server Action form: one choice per exit]
+  C -->|no, the agent works| F[Set the request on the panel: local Action form from the offer children]
+  E --> G[Choose an exit, confirm]
+  F --> G
+  G --> H[Send the send of the matching child of the Wybierz wyjscie offer]
+  F --> I{Operator leaves the panel, server forms appear, or the offer loses the entry?}
+  I -->|yes| J[Drop the request: the panel shows no form again]
+```
+
+The question of a panel entry (KTD6), for each key while the panel has the keyboard:
+
+| Where the cursor is | Key | Effect |
+|---|---|---|
+| First choice, question longer than 5 rows | `↑` | Cursor goes to the question |
+| First choice, question of 5 rows or less | `↑` | Nothing changes |
+| Question | `Enter` | Fold or unfold |
+| Question, unfolded and taller than its room | `↓` / `↑` | Scroll one row; `↓` at the last row goes to the first choice |
+| Question, unfolded and taller than its room | `PageDown` / `PageUp` | Scroll one room's height |
+| Question, folded or fully shown | `↓` | First choice |
+| Question, folded or fully shown | `PageDown` / `PageUp` | Switch form, as from a choice |
+
+### Assumptions
+
+- The TUI opens `.` only on the task list of the *Zadania* view (`open_menu` reads `self.list.selected()`), so U3 opens the details of that view. If another view opens the `.` menu, U3 handles it the same way.
+- A task that waits on an agent's question (`ResumeAgent`) and has exits shows both forms; `.` → *Wybierz wyjście* opens its *Action* form, the server's exit list, as `offer_forms` builds it today.
+
+### Sources
+
+- `docs/solutions/design-patterns/tui-panel-actions-from-server-offer-2026-11-13.md` — the server describes each action and the TUI draws it; KTD2 records the one exception.
+- `docs/solutions/ui-bugs/tui-action-panel-refresh-stale-generation-and-lost-action-lock-2026-11-13.md` — the generation an action is sent with; U2 keeps the generation of the summary the panel was drawn from.
+- `crates/narsor-engine/src/controller_protocol/service/operator/commands.rs` — `operator_action` maps a transition to `TaskActionId::Transition` for `require_available`; `check_override_state` refuses an override of a stopped task. Both stay as they are.
+- `crates/narsor-web/ui/js/ui/answer.js` — `AnswerPanel` draws an *Action* form without a definition as the button *Otwórz akcje (.)*, and ignores `choices`.
+- `tests/integration/tui_panel.rs` — the tests of the foldable question of an agent's menu (`a_long_question_folds_to_five_lines_and_the_arrows_reach_it` and its neighbours) are the pattern for U4.
+
+---
+
+## Implementation Units
+
+### U1. Server: the exit choice without the override, one rule for the menu and the panel
+
+- **Goal:** The server offers *Wybierz wyjście* with the declared exits only, and offers it exactly when the panel has an *Action* form.
+- **Requirements:** R1, R2, R5, R6, R8; AE3.
+- **Dependencies:** none.
+- **Files:**
+  - `crates/narsor-engine/src/controller_protocol/service/tasks/actions.rs` (`transition_menu`, `offer`, the new offer-only check, tests)
+  - `crates/narsor-engine/src/controller_protocol/service/tasks/panel.rs` (`action_form`)
+- **Approach:**
+  1. Add the offer-only check of KTD1 next to `unavailable_reason` and use it in `offer()` for `TaskActionId::Transition`.
+  2. Remove the override child and the override sentence from `transition_menu`; move the per-exit label and description into one helper.
+  3. Make `action_form` use the check and the helper: one `PanelChoice` per exit, `action: Some(TaskActionId::Transition)`.
+  4. Leave `require_available`, `unavailable_reason(Transition)` and `check_override_state` as they are.
+- **Patterns to follow:** the test helpers `stopped_with_exits`, `offered`, `summary` in the test module of `actions.rs`; `task_panel` for the panel offer.
+- **Test scenarios:**
+  - Covers AE1. A running task in a state with exits and an allowed override: the *Wybierz wyjście* offer has one child per exit and no child named *Override: dowolny stan*.
+  - A running task in a state with an allowed override but no exits: *Wybierz wyjście* is not in the offer, and the panel offer has no *Action* form.
+  - The same task: `require_available` with a forced transition does not refuse (R2).
+  - Covers AE3. A task with a `FailedStep` attention item and exits: *Wybierz wyjście* is not in the offer.
+  - A stopped task with exits: the panel's *Action* form has one choice per exit, and each choice's label and description equal a child of the *Wybierz wyjście* offer.
+  - A task that waits on a `CompleteStep` form: the offer has *Wybierz wyjście*, and the panel offer has the wait's *Action* form.
+  - Replace `the_override_fills_its_target_and_reason_from_the_fields` with the first scenario; keep `a_finished_task_has_no_exit_to_choose`.
+- **Verification:** the engine tests pass; no test or code outside `narsor-engine` still builds an override child.
+
+### U2. TUI: the panel's Action form lists the exits and sends the chosen exit
+
+- **Goal:** In the task details, the *Action* form of a task that waits on nothing shows the exits and sends the chosen one after a confirmation.
+- **Requirements:** R6; KTD3, KTD5.
+- **Dependencies:** U1.
+- **Files:**
+  - `src/tui/task_app/panel/state.rs` (`manual_items`, `sync_forms`, `on_forms_key`, `manual_action`; `is_confirming` and `is_typing`, which return `false` for the manual form today, report the manual chooser's state so that `Esc`, `Tab` and the page keys act on the confirmation, not on the panel)
+  - `src/tui/task_app/panel/request.rs` (`PanelEffect`)
+  - `src/tui/task_app/panel/app.rs` (`on_panel_key`)
+  - `src/tui/task_app/actions.rs` (`chosen_action` takes the task and generation, not the overlay; `open_action` goes when nothing calls it)
+  - `tests/integration/tui_panel.rs`
+- **Approach:**
+  1. The manual chooser confirms before it submits (KTD5).
+  2. A submitted choice gives a new `PanelEffect` that names the chosen label; the old `PanelEffect::Action` and `open_action` go when nothing else uses them.
+  3. `on_panel_key` finds the child of the *Wybierz wyjście* offer with that label and sends it through the refactored `chosen_action`, with the generation of the summary the panel was drawn from.
+- **Patterns to follow:** `the_manual_action_form_sends_the_task_action` and `action_task` in `tests/integration/tui_panel.rs`.
+- **Test scenarios:**
+  - A stopped task with exits `done → completed` and `abandon → cancelled`: the panel's *Action* form lists both; choosing `done` and confirming sends `OperatorCommand::Transition { target: "completed", forced: false, reason: None }`.
+  - The operator declines the confirmation: nothing is sent and the cursor stays on the choice.
+  - The offer loses the chosen exit between the draw and the confirmation: nothing is sent and the bar says *akcja nie jest już dostępna*.
+- **Verification:** the test of the old one-choice *Action* form is replaced; the panel never opens the `.` menu.
+
+### U3. TUI: `.` → *Wybierz wyjście* opens the answer panel
+
+- **Goal:** The `.` entry opens the details of the task with the panel unfolded, focused, on its *Action* form, the cursor on the first exit; for a working agent, the requested form lives until the operator leaves it.
+- **Requirements:** R3, R4, R5, R7, R8; AE1, AE2; KTD2, KTD4.
+- **Dependencies:** U2.
+- **Files:**
+  - `src/tui/task_app/actions.rs` (`entry_of` or `panel_entries`: the *Wybierz wyjście* entry is a leaf; `on_panel_outcome`: the leaf opens the panel)
+  - `src/tui/task_app/panel/app.rs` (a new open-on-exit-choice step next to `open_selected` and `focus_panel`; `on_panel_key` drops the request on leave)
+  - `src/tui/task_app/panel/state.rs` (the request flag, the local *Action* form in `sync_forms`, selecting the *Action* form in the switcher)
+  - `tests/integration/tui_state.rs` (module `transitions`), `tests/integration/tui_panel.rs`, `tests/integration/tui_render.rs`, `tests/integration/tui_mouse.rs`
+- **Approach:**
+  1. Draw the *Wybierz wyjście* offer as a leaf with its description; choosing it closes the overlay and runs the new open step.
+  2. The open step focuses the details, opens them like `open_selected`, sets the request on the task's `WaitingPanel`, selects the *Action* form (the server's, or the local one) and puts the cursor on the first choice.
+  3. `sync_forms` adds the local *Action* form only while the request is set and the server's offer has no *Action* form; it drops the request under the conditions of KTD4.
+- **Patterns to follow:** `open_links` (a client entry that opens something other than a submenu); `open_selected` and `focus_panel` in `panel/app.rs`.
+- **Test scenarios:**
+  - Covers AE1. A task waiting in `requirements_questions` for `answered` or `abandon`: `.` → *Wybierz wyjście* closes the menu, the details show the panel on its *Action* form with the cursor on `answered`, the question above it, and the screen has no *Override*.
+  - Covers AE2. An agent at work with exits `done → review` and `abandon → cancelled`: `.` → *Wybierz wyjście* shows a panel with those two exits; choosing `done` and confirming sends the transition to `review`.
+  - Covers AE2. The same task: after `Tab` out of the panel, the details show no panel form, and a new read of the task does not bring it back.
+  - Covers AE2. After a confirmed exit of a working agent, the details show no panel form, also when the agent's next step offers exits of its own.
+  - A mouse click on the task list while the requested form shows: the request ends, and the details of the working task show no panel form.
+  - The working task's offer loses *Wybierz wyjście* (the agent finished) while the requested form is shown: the form goes and the bar says *akcja nie jest już dostępna*.
+  - The `.` menu shows *Wybierz wyjście* without a submenu marker; the old tests of the exit submenu and the override (`the_exits_are_a_submenu_…`, `esc_leaves_the_list_of_exits_for_the_panel`, `the_override_…`) are replaced by the scenarios above, and the mouse test of `tui_mouse.rs` clicks the entry and finds the panel.
+- **Verification:** no code path of the TUI draws the children of the *Wybierz wyjście* offer as a menu.
+
+### U4. TUI: the question of every panel form folds, takes the cursor and scrolls
+
+- **Goal:** Every panel entry with context shows up to 5 rows, folds a longer question, and walks, unfolds and scrolls it with the keys of the table in High-Level Technical Design.
+- **Requirements:** R9–R14; AE4, AE5; KTD6.
+- **Dependencies:** none (can land before U2 and U3).
+- **Files:**
+  - `src/tui/task_app/panel/state.rs` (`Entry::on_question_key`, `question_rows`, `question_is_long`, `render`, `preferred_height`; `MAX_CONTEXT_ROWS`, `context_scroll`, `render_context` go)
+  - `src/tui/keymap.rs` (the descriptions of `PageDown`/`PageUp` in `Context::Panel`)
+  - `tests/integration/tui_panel.rs`
+- **Approach:**
+  1. Drop the `is_option_menu` condition from the question code; keep `NO_OPTION` only for an agent's menu, where typed text has nowhere to go.
+  2. Route `PageDown`/`PageUp` to the question before `on_forms_key` only under the condition of KTD6.
+  3. Let a legacy panel (no server forms) use the same question; its action 0 is the first choice.
+- **Patterns to follow:** the existing tests `a_short_question_shows_whole_and_is_not_a_stop`, `a_long_question_folds_to_five_lines_and_the_arrows_reach_it`, `an_expanded_question_in_a_small_terminal_walks_its_rows_with_the_cursor`.
+- **Test scenarios:**
+  - Covers AE4. An output wait (`output_wait`) with a 12-line question in a panel 20 rows tall: 5 lines and `7 more lines · Enter shows all` show; `↑` on the first choice marks the question; `Enter` unfolds; `↓` scrolls one row and `PageDown` one room; at the last row `↓` puts the cursor on the first choice.
+  - Covers AE5. A permission wait with a 3-line context: `↑` on the first choice leaves the cursor in the list.
+  - A folded question with the cursor on it in a panel with two forms: `PageDown` switches the form.
+  - A question whose reason line (`uzasadnienie: …`) makes it 6 rows: it folds, and the reason is hidden with the text (Key Decision: the whole context is the question).
+- **Verification:** the old tests of the agent's menu still pass unchanged.
+
+### U5. TUI: no blank rows and no scroll keys in the panel
+
+- **Goal:** The panel is as tall as its content, has no row that holds only `│`, and has no scroll keys or hint.
+- **Requirements:** R15, R16; AE6; KTD7, KTD8.
+- **Dependencies:** U4 (it removes `render_context`, which holds the hint).
+- **Files:**
+  - `src/tui/chooser.rs` (`preferred_height`, `render_with_style`)
+  - `src/tui/task_app/panel/state.rs` (`preferred_height`, the chooser area in `render`)
+  - `src/tui/keymap.rs` (the `Home`/`End` bindings of `Context::Panel`)
+  - `tests/integration/tui_render.rs`, `tests/integration/tui_panel.rs`
+- **Approach:**
+  1. Remove the two `Context::Panel` bindings of KTD7; check that any keymap test that pairs `Top` with `Bottom` still holds.
+  2. Make the footer chooser's height the larger of its list and its wrapped description; stop the divider at that height.
+  3. Give the chooser in the panel a fixed `Length` from that height and fit the panel's fixed rows to a drawn screen. Use the same footer measure in the `Slot::Manual` branch of `preferred_height`: the manual *Action* form is drawn as a footer but sized today with the framed list's height.
+- **Patterns to follow:** `screen(&mut app, width, height)` in `tests/integration/tui_panel.rs`.
+- **Test scenarios:**
+  - Covers AE6. The panel of AE1 with two exits at 120 × 40: no drawn row of the panel holds only `│` and spaces after the trimmed text, and the text `g/G` is not on the screen.
+  - Covers AE6. `Home` and `End` in that panel change nothing on the screen, and the help window for the panel lists neither.
+  - An exit with a description of 6 wrapped lines: the divider goes down beside all 6 lines and stops there.
+  - The *Action* form of a stopped task with two short exits: no drawn row of the panel under the list and its description holds only `│`.
+- **Verification:** the details below the panel get the rows the panel no longer takes.
+
+### U6. Documentation of the exit choice and the panel
+
+- **Goal:** The user documentation says what the TUI does after U1–U5.
+- **Requirements:** R1–R4, R7, R9–R16.
+- **Dependencies:** U1–U5.
+- **Files:** `docs/user/tui.md` (the action panel steps near *Wybierz wyjście*, the actions table row of *Wybierz wyjście*, the *A forced jump* paragraph, the answer panel keys).
+- **Approach:** *Wybierz wyjście* opens the answer panel on its *Action* form; the override is only in `narsor-cli task transition --override --reason`; a running task with no exit for the operator is stopped first and then uses *Zmień krok*; the question folds at 5 lines and takes the cursor with `↑`.
+- **Test expectation:** none -- documentation only; `tests/integration/docs_links.rs` checks the links.
+- **Verification:** no sentence of `docs/user/tui.md` still offers the override from the TUI or mentions `g/G` in the panel.
+
+---
+
+## Verification Contract
+
+| Gate | Command | Applies to |
+|---|---|---|
+| Build | `cargo build --workspace --bins` | all units |
+| Tests | `cargo test --locked --workspace` (what CI runs) | all units |
+
+The `#[ignore]`d tests (real processes, the real `claude` binary, a live cluster) are not needed: no unit touches a process lifecycle. The web client's tests (`crates/narsor-web/ui-tests`) run only if the server's change to `PanelChoice` content breaks one; no web code changes.
+
+---
+
+## Definition of Done
+
+- Every acceptance example AE1–AE6 has a test named in a unit, and it passes.
+- `cargo test --locked --workspace` passes.
+- No code builds an *Override: dowolny stan* entry, and `narsor-cli task transition --override` still works where the workflow allows it (U1's `require_available` scenario).
+- The TUI has no path that draws the children of the *Wybierz wyjście* offer as a menu, and no `PanelEffect` or helper that only the old path used (`open_action` if nothing else calls it).
+- `MAX_CONTEXT_ROWS`, `render_context`, the `▾ g/G przewija` text and the `Home`/`End` bindings of `Context::Panel` are gone.
+- `docs/user/tui.md` matches the behaviour (U6).
+- No code from an abandoned attempt stays in the diff.
