@@ -6021,7 +6021,7 @@ mod task_app_actions_render {
 
     use crate::task_app_support::{
         header_workspace, listing, task, titled, with_controller, with_header_workspaces, with_pr,
-        with_runner, with_transitions,
+        with_runner,
     };
 
     fn press(app: &mut TaskApp, code: KeyCode) {
@@ -6288,44 +6288,6 @@ mod task_app_actions_render {
             confirm.contains("! nieodwracalne") && confirm.contains("Enter wyślij"),
             "{confirm}"
         );
-    }
-
-    #[test]
-    fn the_transition_submenu_shows_the_exits_with_their_descriptions_and_the_override() {
-        let task = with_transitions(
-            running(),
-            "review",
-            &[
-                ("approved", "ship", Some("Zatwierdza i wypuszcza zmianę.")),
-                ("revise", "implement", None),
-            ],
-            Some(&["plan", "ship"]),
-        );
-        let mut app = opened(task, ".3");
-        press(&mut app, KeyCode::Enter);
-        let screen = draw_app(&mut app, 120, 40, false);
-        for expected in [
-            "Akcje › Wybierz wyjście",
-            "approved → ship",
-            "revise → implement",
-            "Override: dowolny stan",
-            "Zatwierdza i wypuszcza zmianę.",
-        ] {
-            assert!(
-                screen.contains(expected),
-                "{expected:?} is missing:\n{screen}"
-            );
-        }
-        // The override asks for a target and a reason, on a step of its own.
-        press(&mut app, KeyCode::Char('3'));
-        press(&mut app, KeyCode::Enter);
-        let fields = draw_app(&mut app, 120, 40, false);
-        assert!(fields.contains("krok 2 z 3"), "{fields}");
-        assert!(
-            fields.contains("stan docelowy (wymagane)") && fields.contains("powód (wymagane)"),
-            "{fields}"
-        );
-        assert!(fields.contains("trafia do audytu"), "{fields}");
     }
 
     #[test]

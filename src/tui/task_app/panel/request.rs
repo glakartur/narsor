@@ -2,7 +2,7 @@
 //! application.
 
 use narsor_protocol::api::HumanInputDeliveryDto;
-use narsor_protocol::controller::{OperatorCommand, OwnerCommand, TaskActionId};
+use narsor_protocol::controller::{OperatorCommand, OwnerCommand};
 
 use crate::tui::chooser::Submission;
 
@@ -65,8 +65,9 @@ pub enum PanelEffect {
     Confirm(Submission),
     /// Action 0 with its text: send it to the agent.
     Comment(String),
-    /// The chosen action of the workflow form: the application does it.
-    Action(TaskActionId),
+    /// The operator confirmed an exit in the *Action* form: the application
+    /// sends the entry of the *Wybierz wyjście* offer with this label.
+    ExitChoice(String),
 }
 
 /// What a read of the panel's entries changed.
@@ -79,4 +80,6 @@ pub struct SyncEffect {
     /// The form shown changed while the operator was typing in the one
     /// before or confirming it; its draft stays there.
     pub switched: bool,
+    /// The *Action* form the operator asked for has no exits any more.
+    pub exit_lost: bool,
 }

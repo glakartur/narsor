@@ -677,17 +677,17 @@ mod foundations {
             let axis = Stack::layered(Context::Axis, Context::Details);
             let history_axis = Stack::layered(Context::HistoryAxis, Context::HistoryDetails);
             let reading = Stack::layered(Context::Reading, Context::Details);
-            let jumping: [Stack; 7] = [
+            let jumping: [Stack; 6] = [
                 Context::List.into(),
-                Context::Panel.into(),
                 Context::History.into(),
                 axis,
                 history_axis,
                 step_conversation(),
                 reading,
             ];
-            let moving_only: [Stack; 6] = [
+            let moving_only: [Stack; 7] = [
                 Context::Menu.into(),
+                Context::Panel.into(),
                 Context::Repositories.into(),
                 Context::Queues.into(),
                 Context::QueueDetail.into(),
@@ -748,7 +748,6 @@ mod foundations {
                 (Stack::from(Context::List), Action::ToggleMouse, "F5"),
                 (Stack::from(Context::Details), Action::ActionMenu, "."),
                 (Stack::from(Context::Details), Action::LoadMore, "m"),
-                (Stack::from(Context::Panel), Action::Bottom, "End"),
                 (Stack::from(Context::Menu), Action::Down, "↓"),
                 (Stack::from(Context::History), Action::Top, "Home"),
                 (axis, Action::EnterStep, "Enter"),
@@ -8250,17 +8249,20 @@ mod task_app_actions {
         }
 
         #[test]
-        fn a_transition_needs_exits_or_an_override() {
+        fn a_transition_needs_declared_exits() {
             let exits = [("approved", "ship", Some("Wypuszczamy."))];
             let transition = "Wybierz wyjście";
             assert!(offers(
                 with_transitions(running("a", 1), "review", &exits, None),
                 transition
             ));
-            assert!(offers(
-                with_transitions(running("a", 1), "review", &[], Some(&["plan"])),
-                transition
-            ));
+            assert!(
+                !offers(
+                    with_transitions(running("a", 1), "review", &[], Some(&["plan"])),
+                    transition
+                ),
+                "a forced jump alone is not an exit"
+            );
             assert!(!offers(
                 with_transitions(running("a", 1), "review", &[], None),
                 transition
@@ -9137,143 +9139,17 @@ mod task_app_actions {
         }
 
         #[test]
-        fn the_exits_are_a_submenu_with_their_descriptions_and_a_choice_sends_the_transition() {
-            let mut app = loaded(offered(None));
-            assert_eq!(open_entry(&mut app, TRANSITION), Request::None);
-            let chooser = app.overlay().unwrap().chooser().unwrap();
-            assert_eq!(chooser.items().len(), 2, "no override: only the exits");
-            assert!(chooser.items()[0].label.contains("approved"));
-            assert!(chooser.items()[0].label.contains("ship"));
-            assert!(chooser.items()[0]
-                .description
-                .contains("Zatwierdza i wypuszcza"));
-            assert!(
-                chooser.items()[1].description.contains("nie opisuje"),
-                "an exit without a description says so"
-            );
-            let text = screen(&mut app, 120, 40);
-            assert!(text.contains("approved → ship"), "{text}");
-            assert!(text.contains("Zatwierdza i wypuszcza"), "{text}");
+        fn the_exit_choice_is_one_entry_with_no_submenu_and_no_override() {
+            let mut app = loaded(offered(Some(&["plan", "ship"])));
+            ch(&mut app, '.');
+            let labels = panel_labels(&app);
+            assert!(labels.contains(&TRANSITION.to_string()), "{labels:?}");
+            assert!(!labels.contains(&OVERRIDE.to_string()), "{labels:?}");
 
-            let request = act(pick(&mut app, "revise → implement").or_confirm(&mut app));
-            assert_eq!(
-                request.send,
-                ActionSend::Operator(OperatorCommand::Transition {
-                    target: "implement".to_string(),
-                    forced: false,
-                    reason: None,
-                })
-            );
+            // Choosing it leaves the menu: the exits are chosen in the
+            // answer panel of the task.
+            assert_eq!(pick(&mut app, TRANSITION), Request::None);
             assert!(app.overlay().is_none());
-        }
-
-        #[test]
-        fn esc_leaves_the_list_of_exits_for_the_panel() {
-            let mut app = loaded(offered(None));
-            open_entry(&mut app, TRANSITION);
-            press(&mut app, KeyCode::Esc);
-            assert_eq!(panel(&app).form().heading(), "Akcje");
-            press(&mut app, KeyCode::Esc);
-            assert!(app.overlay().is_none());
-        }
-
-        #[test]
-        fn the_override_is_only_there_when_the_state_allows_it() {
-            let mut app = loaded(offered(None));
-            open_entry(&mut app, TRANSITION);
-            assert!(!panel_labels(&app).contains(&OVERRIDE.to_string()));
-
-            let mut app = loaded(offered(Some(&["plan", "ship"])));
-            open_entry(&mut app, TRANSITION);
-            let chooser = app.overlay().unwrap().chooser().unwrap();
-            assert_eq!(chooser.items().len(), 3);
-            assert_eq!(chooser.items()[2].label, OVERRIDE);
-            assert!(chooser.items()[2].irreversible);
-        }
-
-        #[test]
-        fn the_override_needs_a_reason_and_asks_before_it_sends() {
-            let mut app = loaded(offered(Some(&["plan", "ship"])));
-            open_entry(&mut app, TRANSITION);
-            assert_eq!(pick(&mut app, OVERRIDE), Request::None);
-            assert_eq!(stage(&app), Some(Stage::Fields));
-            // Enter goes from the target to the reason, then validation runs.
-            assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
-            assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
-            assert_eq!(
-                stage(&app),
-                Some(Stage::Fields),
-                "no reason, nothing to confirm"
-            );
-            let fields = panel(&app).form().fields().expect("the fields");
-            assert!(
-                fields.fields_of(0)[1].error().is_some(),
-                "the reason is what is missing"
-            );
-
-            typed(&mut app, "CI nie ruszy bez tego");
-            assert_eq!(
-                app.key_context().base,
-                Context::Form,
-                "typing: q and ? are text"
-            );
-            assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
-            assert_eq!(stage(&app), Some(Stage::Confirm));
-            let chosen = panel(&app).form().chosen().expect("the chosen action");
-            assert!(
-                chosen.description.contains("„review”"),
-                "{}",
-                chosen.description
-            );
-            assert!(chosen.description.contains("audytu"));
-            let text = screen(&mut app, 120, 40);
-            assert!(text.contains("stan docelowy: plan"), "{text}");
-            assert!(text.contains("powód: CI nie ruszy bez tego"), "{text}");
-            assert!(text.contains("! nieodwracalne"), "{text}");
-
-            let request = act(press(&mut app, KeyCode::Enter));
-            assert_eq!(
-                request.send,
-                ActionSend::Operator(OperatorCommand::Transition {
-                    target: "plan".to_string(),
-                    forced: true,
-                    reason: Some("CI nie ruszy bez tego".to_string()),
-                })
-            );
-        }
-
-        #[test]
-        fn a_paste_fills_the_override_reason_and_sends_nothing() {
-            let mut app = loaded(offered(Some(&["plan", "ship"])));
-            open_entry(&mut app, TRANSITION);
-            app.on_paste("z listy");
-            assert_eq!(stage(&app), Some(Stage::Choice), "a paste picks nothing");
-
-            pick(&mut app, OVERRIDE);
-            press(&mut app, KeyCode::Down);
-            app.on_paste("CI nie ruszy\r\nbez tego\n");
-            assert_eq!(stage(&app), Some(Stage::Fields), "a paste does not send");
-            let fields = panel(&app).form().fields().expect("the fields");
-            assert_eq!(
-                fields.fields_of(0)[1].value(),
-                "CI nie ruszy bez tego ",
-                "the one-line reason gets the paste, its line breaks as spaces"
-            );
-        }
-
-        #[test]
-        fn esc_in_the_override_confirmation_sends_nothing() {
-            let mut app = loaded(offered(Some(&["plan"])));
-            open_entry(&mut app, TRANSITION);
-            pick(&mut app, OVERRIDE);
-            press(&mut app, KeyCode::Down);
-            typed(&mut app, "powód");
-            press(&mut app, KeyCode::Enter);
-            assert_eq!(stage(&app), Some(Stage::Confirm));
-            assert_eq!(press(&mut app, KeyCode::Esc), Request::None);
-            assert_eq!(stage(&app), Some(Stage::Fields));
-            assert_eq!(press(&mut app, KeyCode::Esc), Request::None);
-            assert_eq!(stage(&app), Some(Stage::Choice));
         }
 
         #[test]
@@ -9281,28 +9157,13 @@ mod task_app_actions {
             assert!(!panel_of(running("a", 1)).contains(&TRANSITION.to_string()));
         }
 
-        #[test]
-        fn server_text_in_the_exits_is_made_safe() {
-            let task = with_transitions(
-                running("a", 1),
-                "review",
-                &[("ok", "ship", Some("Dobrze\u{1b}[31m czerwone"))],
-                None,
-            );
-            let mut app = loaded(task);
-            open_entry(&mut app, TRANSITION);
-            let text = screen(&mut app, 120, 40);
-            assert!(!text.contains('\u{1b}'));
-            assert!(text.contains("Dobrze"));
-        }
-
-        /// A task with a link, whose panel offers the transitions; the same
-        /// task without them when `exits` is false.
-        fn linked(exits: bool) -> TaskSummary {
-            let task = if exits {
-                offered(None)
-            } else {
+        /// A running task with a link, which offers a pause; the same task
+        /// finished (no pause) when `pausable` is false.
+        fn linked(pausable: bool) -> TaskSummary {
+            let task = if pausable {
                 running("a", 1)
+            } else {
+                finished("a", 1)
             };
             with_header_workspaces(
                 task,
@@ -9313,11 +9174,12 @@ mod task_app_actions {
             )
         }
 
-        /// The exits are open, then a refresh takes the transition away.
+        /// The pause is open for its confirmation, then a refresh takes the
+        /// pause away.
         fn exits_gone() -> TaskApp {
             let mut app = loaded(linked(true));
-            open_entry(&mut app, TRANSITION);
-            assert!(panel(&app).form().heading().contains(TRANSITION));
+            open_entry(&mut app, "Pauza");
+            assert_eq!(stage(&app), Some(Stage::Confirm));
             app.load(listing(vec![titled(linked(false), "NAR-12")], "d"));
             assert!(
                 note(&app).contains("nie jest już dostępna"),
@@ -9325,7 +9187,7 @@ mod task_app_actions {
                 note(&app)
             );
             assert_eq!(panel(&app).form().heading(), "Akcje");
-            assert!(!panel_labels(&app).contains(&TRANSITION.to_string()));
+            assert!(!panel_labels(&app).contains(&"Pauza".to_string()));
             app
         }
 
@@ -9386,18 +9248,17 @@ mod task_app_actions {
             let mut app = app();
             // The server offers a queued task no transition: the test lends
             // it the one of a running task, so a refresh can take it away.
-            let transition =
-                with_transitions(running("a", 1), "review", &[("ok", "ship", None)], None)
-                    .actions
-                    .unwrap()
-                    .into_iter()
-                    .find(|offer| offer.label.as_deref() == Some(TRANSITION))
-                    .expect("the transition of a running task");
+            let transition = running("a", 1)
+                .actions
+                .unwrap()
+                .into_iter()
+                .find(|offer| offer.label.as_deref() == Some("Pauza"))
+                .expect("the pause of a running task");
             let mut first = queued("a", 1);
             first.actions.as_mut().unwrap().push(transition);
             app.load(listing(vec![first, queued("b", 2)], "c"));
-            open_entry(&mut app, TRANSITION);
-            assert!(panel(&app).form().heading().contains(TRANSITION));
+            open_entry(&mut app, "Pauza");
+            assert_eq!(stage(&app), Some(Stage::Confirm));
             app.load(listing(vec![queued("a", 1), queued("b", 2)], "d"));
             assert!(panel(&app).form().is_disarmed());
 

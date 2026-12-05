@@ -71,6 +71,56 @@ impl TaskApp {
         }
     }
 
+    /// `.` → *Wybierz wyjście*: the details of the selected task with its
+    /// panel unfolded and focused on the *Action* form, the cursor on the
+    /// first exit.
+    pub(in crate::tui::task_app) fn open_exit_choice(&mut self) {
+        let Some(id) = self.list.selected_id().map(str::to_string) else {
+            return;
+        };
+        self.detail.view_mut(&id).waiting.request_exit_choice();
+        self.open_selected();
+        let shown = self
+            .detail
+            .views
+            .get_mut(&id)
+            .is_some_and(|view| view.waiting.show_action_form());
+        if !shown {
+            self.panel_focus = false;
+            self.detail.view_mut(&id).waiting.end_exit_request();
+            self.notify(
+                Severity::Warning,
+                "Wybierz wyjście: akcja nie jest już dostępna",
+            );
+        }
+    }
+
+    /// Ends the *Action* form asked for while an agent works, once the
+    /// operator is not in its panel any more, by whatever route.
+    pub(in crate::tui::task_app) fn drop_exit_requests(&mut self) {
+        let selected = self.list.selected_id().map(str::to_string);
+        let inside = self.panel_focus && matches!(self.view, crate::tui::task_app::View::Tasks);
+        let ended: Vec<String> = self
+            .detail
+            .views
+            .iter()
+            .filter(|(id, view)| {
+                view.waiting.exit_requested()
+                    && !(inside && selected.as_deref() == Some(id.as_str()))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if ended.is_empty() {
+            return;
+        }
+        for id in ended {
+            if let Some(view) = self.detail.views.get_mut(&id) {
+                view.waiting.end_exit_request();
+            }
+        }
+        self.sync_waiting();
+    }
+
     /// `Tab` in the details: to the panel, unfolding it.
     pub(in crate::tui::task_app) fn focus_panel(&mut self) {
         let Some(id) = self.list.selected_id().map(str::to_string) else {
@@ -93,6 +143,7 @@ impl TaskApp {
         let mut lost = false;
         let mut released = false;
         let mut switched = false;
+        let mut exit_lost = false;
         let mut drafts = Vec::new();
         for task in self.list.tasks() {
             let id = task.task_id.as_str();
@@ -105,7 +156,12 @@ impl TaskApp {
                 .panel
                 .as_ref()
                 .is_some_and(|panel| !panel.forms.is_empty());
-            if task.attention.is_empty() && !offers_forms && !present {
+            let requested = self
+                .detail
+                .views
+                .get(id)
+                .is_some_and(|view| view.waiting.exit_requested());
+            if task.attention.is_empty() && !offers_forms && !present && !requested {
                 continue;
             }
             let view = self.detail.view_mut(id);
@@ -115,11 +171,19 @@ impl TaskApp {
                 lost = effect.lost_current;
                 released = effect.released;
                 switched = effect.switched;
+                exit_lost = effect.exit_lost;
             }
             drafts.push((id.to_string(), view.draft_text()));
         }
         for (id, text) in drafts {
             self.detail.set_draft(&id, text);
+        }
+        if exit_lost {
+            self.notify(
+                Severity::Warning,
+                "Wybierz wyjście: akcja nie jest już dostępna",
+            );
+            self.panel_focus = false;
         }
         if switched {
             self.notify(
@@ -190,7 +254,14 @@ impl TaskApp {
             PanelEffect::Submit(submission) => self.submit_answer(&id, &submission),
             PanelEffect::Confirm(submission) => self.ask_to_confirm(&id, &submission),
             PanelEffect::Comment(text) => self.submit_comment_text(&id, text),
-            PanelEffect::Action(action) => self.open_action(action),
+            PanelEffect::ExitChoice(label) => {
+                let request = self.send_exit_choice(&label);
+                if request != Request::None {
+                    // The exit ends the step: the operator leaves the panel.
+                    self.panel_focus = false;
+                }
+                request
+            }
         };
         self.sync_draft(&id);
         request

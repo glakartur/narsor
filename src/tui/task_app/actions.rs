@@ -545,6 +545,10 @@ fn entry_of(offer: &TaskActionOffer, blocked: Option<&str>) -> StepEntry {
         item = item.with_field(field_of(field));
     }
     match offer.kind {
+        // The exits are not drawn here: the entry opens the answer panel.
+        TaskActionKind::Submenu if offer.id == TaskActionId::Transition => {
+            StepEntry::immediate(item)
+        }
         TaskActionKind::Submenu => StepEntry::submenu(
             item,
             drawn(&offer.children)
@@ -552,7 +556,8 @@ fn entry_of(offer: &TaskActionOffer, blocked: Option<&str>) -> StepEntry {
                 .collect(),
         ),
         _ => {
-            if let Some(reason) = blocked {
+            // Opening the panel changes nothing: no connection blocks it.
+            if let Some(reason) = blocked.filter(|_| offer.id != TaskActionId::Transition) {
                 item = item.unavailable(reason);
             }
             StepEntry::leaf(item)
@@ -829,23 +834,6 @@ impl TaskApp {
         ))));
     }
 
-    /// The action `id` of the server, chosen outside the panel (the answer
-    /// panel's form of the task's own actions): the panel opens on it, at
-    /// its submenu, its fields or its confirmation.
-    pub(super) fn open_action(&mut self, id: TaskActionId) -> Request {
-        self.open_menu();
-        let Some(Overlay::Actions(panel)) = self.overlay.as_mut() else {
-            return Request::None;
-        };
-        let Some(index) = panel.offers.iter().position(|offer| offer.id == id) else {
-            self.overlay = None;
-            self.notify(Severity::Warning, format!("akcja: {NOT_OFFERED}"));
-            return Request::None;
-        };
-        let outcome = panel.form.open(index);
-        self.on_panel_outcome(outcome)
-    }
-
     /// `o`: the action panel of the selected task, open on its link
     /// submenu; `Esc` goes up to the panel's first level.
     fn open_links(&mut self) -> Request {
@@ -975,6 +963,12 @@ impl TaskApp {
                 let Some(offer) = panel.offer_at(&submission.path).cloned() else {
                     return Request::None;
                 };
+                // The exits are chosen in the answer panel, not in a submenu.
+                if offer.id == TaskActionId::Transition {
+                    self.overlay = None;
+                    self.open_exit_choice();
+                    return Request::None;
+                }
                 self.chosen_action(&offer, &submission.values)
             }
         }
@@ -983,6 +977,52 @@ impl TaskApp {
     /// The operator confirmed `offer` with `values`: the command the server
     /// described, sent. The panel closes; a refusal says why on the bar.
     fn chosen_action(&mut self, offer: &TaskActionOffer, values: &[(String, String)]) -> Request {
+        let Some((task_id, generation)) = self
+            .overlay
+            .as_ref()
+            .and_then(Overlay::actions)
+            .map(|panel| (panel.task_id.clone(), panel.generation))
+        else {
+            return Request::None;
+        };
+        self.send_chosen(&task_id, generation, offer, values)
+    }
+
+    /// The exit labelled `label` in the offer of *Wybierz wyjście*, sent as
+    /// the menu sent it. The offer may have changed since the panel was drawn:
+    /// then nothing is sent and the bar says so.
+    pub(super) fn send_exit_choice(&mut self, label: &str) -> Request {
+        let Some(task) = self.list.selected() else {
+            return Request::None;
+        };
+        let (task_id, generation) = (task.task_id.to_string(), task.generation);
+        let child = task
+            .actions
+            .iter()
+            .flatten()
+            .filter(|offer| offer.id == TaskActionId::Transition)
+            .flat_map(|offer| &offer.children)
+            .find(|child| child.label.as_deref() == Some(label))
+            .cloned();
+        let Some(child) = child else {
+            self.notify(
+                Severity::Warning,
+                format!("„{}”: {NOT_OFFERED}", one_line(label)),
+            );
+            return Request::None;
+        };
+        self.send_chosen(&task_id, generation, &child, &[])
+    }
+
+    /// Sends `offer` to the task `task_id`, as the operator saw it at
+    /// `generation`.
+    fn send_chosen(
+        &mut self,
+        task_id: &str,
+        generation: u64,
+        offer: &TaskActionOffer,
+        values: &[(String, String)],
+    ) -> Request {
         let label = offer.label.clone().unwrap_or_default();
         let send = offer
             .send
@@ -999,14 +1039,6 @@ impl TaskApp {
         if !self.mutation_allowed() {
             return Request::None;
         }
-        let Some((task_id, generation)) = self
-            .overlay
-            .as_ref()
-            .and_then(Overlay::actions)
-            .map(|panel| (panel.task_id.clone(), panel.generation))
-        else {
-            return Request::None;
-        };
         let Some(task) = self
             .list
             .tasks()

@@ -76,6 +76,21 @@ impl Switcher {
         }
     }
 
+    /// Shows the first *Action* form. Returns whether there is one.
+    pub fn show_action(&mut self) -> bool {
+        match self
+            .keys
+            .iter()
+            .position(|key| key.kind == PanelFormKind::Action)
+        {
+            Some(index) => {
+                self.active = index;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The forms on offer, in the server's order.
     pub fn keys(&self) -> &[FormKey] {
         &self.keys

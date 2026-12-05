@@ -23,7 +23,7 @@
 //! shown.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
@@ -34,7 +34,7 @@ use crate::controller_protocol::{
 };
 use narsor_protocol::api::{Position, PositionStatus};
 use narsor_protocol::controller::{
-    AttentionItem, AttentionKind, PanelForm, PanelFormKind, PanelOffer, TaskActionId,
+    AttentionItem, AttentionKind, PanelChoice, PanelForm, PanelFormKind, PanelOffer, TaskActionId,
 };
 
 use super::chat::{Chat, ChatEffect};
@@ -48,7 +48,7 @@ use crate::tui::failure_form::OperatorPanel;
 use crate::tui::input_form::{ContextLine, InputPanel, Tone};
 use crate::tui::keymap::{self, Action, Context};
 use crate::tui::scroll::one_line;
-use crate::tui::scroll::{wrap_line, ScrollState};
+use crate::tui::scroll::wrap_line;
 use crate::tui::style::{Role, Styles};
 use crate::tui::task_app::actions::{write_to_agent_item, written_text, COMMENT_FIELD};
 use crate::tui::task_app::detail::short_age;
@@ -59,21 +59,18 @@ use crate::tui::transcript::{FOLDED_MARKER, UNFOLDED_MARKER};
 use super::legacy::OwnerPanel;
 use super::request::{AnswerRequest, PanelEffect, Submit, SyncEffect};
 
-/// The most rows of the context the panel gives itself before it scrolls.
-const MAX_CONTEXT_ROWS: usize = 4;
-
 /// The fewest rows of detail content the panel leaves below the header and
 /// two-row tab bar.
 const KEEP_FOR_CONTENT: u16 = 2;
 
-/// The columns before the question of a menu: room for its `>` marker.
+/// The columns before the question: room for its `>` marker.
 const QUESTION_GUTTER: u16 = 2;
 
 /// What typing on the question of a menu says: text needs an option.
 const NO_OPTION: &str = "pick an option with ↓ to write a note; free text goes to the chat (PgDn)";
 
-/// Where the cursor of an agent's question with a menu is on its question,
-/// and how much of the question shows. A question of up to
+/// Where the cursor is on the question of a panel entry, and how much of the
+/// question shows. A question of up to
 /// [`SPEECH_PREVIEW_LINES`] rows shows whole and is not a stop of the walk.
 #[derive(Debug, Clone, Copy, Default)]
 struct Question {
@@ -174,7 +171,6 @@ struct Entry {
     model: Model,
     chooser: Chooser,
     composer: Option<Chooser>,
-    context_scroll: ScrollState,
     /// What the last send found wrong, or the server refused with.
     error: Option<String>,
     /// The key of a send that did not get an answer; a retry of the same
@@ -190,7 +186,7 @@ struct Entry {
     /// The entry is a form of the server's panel: the message to the agent
     /// is the chat form's, so the list has no action 0.
     forms: bool,
-    /// The question, when the entry is an agent's question with a menu.
+    /// The question: the whole context of the wait.
     question: Question,
 }
 
@@ -225,7 +221,6 @@ impl Entry {
             model,
             chooser,
             composer,
-            context_scroll: ScrollState::new(),
             error: None,
             key: None,
             wrote: false,
@@ -281,7 +276,7 @@ impl Entry {
     /// `↑` on the first option goes to the question, and on the question the
     /// keys walk, fold and unfold it. `None` leaves the key to the chooser.
     fn on_question_key(&mut self, key: KeyEvent) -> Option<PanelEffect> {
-        if !self.is_option_menu() || self.chooser.focus() != ChooserFocus::Actions {
+        if self.chooser.focus() != ChooserFocus::Actions {
             return None;
         }
         let action = keymap::lookup(Context::Panel, &key);
@@ -290,14 +285,16 @@ impl Entry {
         }
         if !self.question.focused {
             return match action {
-                // The question shows whole or folds; it does not scroll.
-                Some(Action::Top | Action::Bottom) => Some(PanelEffect::None),
                 Some(Action::Up) if self.chooser.selected() == 0 && self.question_is_long() => {
                     self.question.focused = true;
                     Some(PanelEffect::None)
                 }
                 _ => None,
             };
+        }
+        if matches!(key.code, KeyCode::PageDown | KeyCode::PageUp) && self.pages_the_question() {
+            self.page_question(key.code == KeyCode::PageDown);
+            return Some(PanelEffect::None);
         }
         let rows = self.question_rows(self.question_width()).len();
         Some(match action {
@@ -321,11 +318,12 @@ impl Entry {
                 self.question.offset = 0;
                 PanelEffect::None
             }
-            Some(Action::Pick) => {
+            Some(Action::Pick | Action::Cancel) => {
                 self.question.focused = false;
                 return None;
             }
-            _ if matches!(key.code, KeyCode::Char(_))
+            _ if self.is_option_menu()
+                && matches!(key.code, KeyCode::Char(_))
                 && !key
                     .modifiers
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
@@ -334,6 +332,27 @@ impl Entry {
             }
             _ => PanelEffect::None,
         })
+    }
+
+    /// Whether `PageUp` / `PageDown` scroll the question: it has the cursor,
+    /// is unfolded and is taller than its room.
+    fn pages_the_question(&self) -> bool {
+        self.question.focused
+            && self.question.expanded
+            && self.question.room > 0
+            && self.question_rows(self.question_width()).len() > self.question.room
+    }
+
+    /// Scrolls the question by one room.
+    fn page_question(&mut self, forward: bool) {
+        let rows = self.question_rows(self.question_width()).len();
+        let room = self.question.room;
+        let last = rows.saturating_sub(room);
+        self.question.offset = if forward {
+            (self.question.offset + room).min(last)
+        } else {
+            self.question.offset.saturating_sub(room)
+        };
     }
 
     /// Where the model's entries start in the chooser: after action 0, when
@@ -628,6 +647,10 @@ pub struct WaitingPanel {
     /// The height of the details the panel was last asked about: the chat
     /// box grows to half of it (R16).
     details_height: std::cell::Cell<u16>,
+    /// The operator asked for the exits of a step whose agent works: the
+    /// server offers no form then, so the panel shows its own *Action* form
+    /// built from the offer of *Wybierz wyjście* until the operator leaves.
+    exit_request: bool,
 }
 
 /// The forms the server offered, and which is shown.
@@ -791,7 +814,11 @@ impl WaitingPanel {
     pub fn is_confirming(&self) -> bool {
         match self.slot() {
             Slot::Chat => self.chat.is_confirming(),
-            Slot::Manual => false,
+            Slot::Manual => self
+                .forms
+                .as_ref()
+                .and_then(|forms| forms.manual.as_ref())
+                .is_some_and(Chooser::is_confirming),
             _ => self.current_entry().is_some_and(|entry| {
                 entry.chooser.is_confirming()
                     || entry.composer.as_ref().is_some_and(Chooser::is_confirming)
@@ -803,11 +830,58 @@ impl WaitingPanel {
     pub fn is_typing(&self) -> bool {
         match self.slot() {
             Slot::Chat => self.chat.is_typing(),
-            Slot::Manual => false,
+            Slot::Manual => self
+                .forms
+                .as_ref()
+                .and_then(|forms| forms.manual.as_ref())
+                .is_some_and(Chooser::is_typing),
             _ => self.current_entry().is_some_and(|entry| {
                 entry.chooser.is_typing() || entry.composer.as_ref().is_some_and(Chooser::is_typing)
             }),
         }
+    }
+
+    /// Whether the panel shows the *Action* form the operator asked for.
+    pub fn exit_requested(&self) -> bool {
+        self.exit_request
+    }
+
+    /// The operator chose *Wybierz wyjście*: a task whose server offers no
+    /// form (its agent works) gets the local *Action* form at the next sync.
+    pub(super) fn request_exit_choice(&mut self) {
+        self.exit_request = true;
+    }
+
+    /// The operator left the panel: the local *Action* form goes at the next
+    /// sync.
+    pub(super) fn end_exit_request(&mut self) {
+        self.exit_request = false;
+    }
+
+    /// Shows the *Action* form, the cursor on its first choice. Returns
+    /// whether the panel has one.
+    pub(super) fn show_action_form(&mut self) -> bool {
+        self.leave_all();
+        let shown = self
+            .forms
+            .as_mut()
+            .is_some_and(|forms| forms.switcher.show_action());
+        if !shown {
+            return false;
+        }
+        if let Slot::Entry(index) = self.slot() {
+            self.current = index;
+            let entry = &mut self.entries[index];
+            entry.question.focused = false;
+            entry.chooser.select(0);
+        }
+        if self.slot() == Slot::Manual {
+            if let Some(chooser) = self.forms.as_mut().and_then(|f| f.manual.as_mut()) {
+                chooser.select(0);
+            }
+        }
+        self.arrive();
+        true
     }
 
     /// Unfolds the panel.
@@ -924,7 +998,8 @@ impl WaitingPanel {
         // Asked before the entries change: the form the operator wrote in or
         // confirmed, not the one that replaces it.
         let was_busy = self.is_typing() || self.is_confirming();
-        let offer = task.panel.as_ref();
+        let local = self.local_exit_offer(task, &mut effect);
+        let offer = local.as_ref().or(task.panel.as_ref());
         let forms_mode = offer.is_some();
         let mut old = std::mem::take(&mut self.entries);
         let mut entries = Vec::with_capacity(task.attention.len());
@@ -1027,6 +1102,55 @@ impl WaitingPanel {
         effect
     }
 
+    /// The offer of the one *Action* form the operator asked for while the
+    /// agent works, built from the exits of the *Wybierz wyjście* offer.
+    /// `None` when nothing was asked for or the server has forms of its own;
+    /// the request then ends. It also ends, with `exit_lost`, when the offer
+    /// has no exits any more.
+    fn local_exit_offer(
+        &mut self,
+        task: &TaskSummary,
+        effect: &mut SyncEffect,
+    ) -> Option<PanelOffer> {
+        if !self.exit_request {
+            return None;
+        }
+        if task
+            .panel
+            .as_ref()
+            .is_none_or(|offer| !offer.forms.is_empty())
+        {
+            self.exit_request = false;
+            return None;
+        }
+        let choices: Vec<PanelChoice> = task
+            .actions
+            .iter()
+            .flatten()
+            .filter(|offer| offer.id == TaskActionId::Transition)
+            .flat_map(|offer| &offer.children)
+            .map(|child| PanelChoice {
+                label: child.label.clone().unwrap_or_default(),
+                description: child.description.clone(),
+                action: Some(TaskActionId::Transition),
+            })
+            .collect();
+        if choices.is_empty() {
+            self.exit_request = false;
+            effect.exit_lost = true;
+            return None;
+        }
+        Some(PanelOffer {
+            forms: vec![PanelForm {
+                kind: PanelFormKind::Action,
+                waiting_id: None,
+                choices,
+                definition: None,
+            }],
+            default: Some(0),
+        })
+    }
+
     /// Takes the server's offer in: which forms there are, which is shown,
     /// and the choices of the form of the task's own actions.
     fn sync_forms(&mut self, offer: &PanelOffer) {
@@ -1044,7 +1168,7 @@ impl WaitingPanel {
                 let items = manual_items(form);
                 match forms.manual.take() {
                     Some(chooser) => chooser.rebuilt(items),
-                    None => Chooser::new(items),
+                    None => Chooser::new(items).confirming_submit(),
                 }
             });
         forms.offer = offer.clone();
@@ -1101,17 +1225,6 @@ impl WaitingPanel {
             match keymap::lookup(Context::Panel, &key) {
                 Some(Action::PrevPending) if self.forms.is_none() => return self.step(-1),
                 Some(Action::NextPending) if self.forms.is_none() => return self.step(1),
-                Some(Action::Top) => {
-                    self.entries[self.current].context_scroll.to_top();
-                    return PanelEffect::None;
-                }
-                Some(Action::Bottom) => {
-                    // The row count is only known to the drawing, which clamps.
-                    self.entries[self.current]
-                        .context_scroll
-                        .set_offset(usize::MAX, usize::MAX);
-                    return PanelEffect::None;
-                }
                 _ => {}
             }
         }
@@ -1283,6 +1396,12 @@ impl WaitingPanel {
             _ => None,
         };
         if let Some(forward) = step.filter(|_| !self.is_confirming()) {
+            if let Slot::Entry(index) = self.slot() {
+                if self.entries[index].pages_the_question() {
+                    self.entries[index].page_question(forward);
+                    return Some(PanelEffect::None);
+                }
+            }
             if self.form_count() > 1 {
                 self.leave_all();
                 if let Some(forms) = self.forms.as_mut() {
@@ -1316,8 +1435,8 @@ impl WaitingPanel {
                 let action = chooser.on_key(key);
                 Some(match action {
                     ChooserAction::Submit(submission) => self
-                        .manual_action(submission.index)
-                        .map_or(PanelEffect::None, PanelEffect::Action),
+                        .manual_choice(submission.index)
+                        .map_or(PanelEffect::None, PanelEffect::ExitChoice),
                     ChooserAction::Blocked(reason) => PanelEffect::Notice(reason),
                     ChooserAction::Cancel | ChooserAction::None | ChooserAction::Cleared => {
                         PanelEffect::None
@@ -1329,8 +1448,8 @@ impl WaitingPanel {
         }
     }
 
-    /// The action the `index`th choice of the task's own actions does.
-    fn manual_action(&self, index: usize) -> Option<TaskActionId> {
+    /// The label of the `index`th choice of the task's own actions.
+    fn manual_choice(&self, index: usize) -> Option<String> {
         self.forms
             .as_ref()?
             .offer
@@ -1338,8 +1457,8 @@ impl WaitingPanel {
             .iter()
             .find(|form| form.is_manual_action())?
             .choices
-            .get(index)?
-            .action
+            .get(index)
+            .map(|choice| choice.label.clone())
     }
 
     fn step(&mut self, by: isize) -> PanelEffect {
@@ -1512,13 +1631,15 @@ impl WaitingPanel {
         }
         let other = matches!(self.slot(), Slot::Chat | Slot::Manual);
         let wanted = if other {
-            // The padding, the heading and the gap, and the form.
-            5 + match (
+            match (
                 self.slot(),
                 self.forms.as_ref().and_then(|f| f.manual.as_ref()),
             ) {
-                (Slot::Manual, Some(chooser)) => chooser.preferred_height(width),
-                _ => self.chat.preferred_height(width, area_height),
+                (Slot::Manual, Some(chooser)) => {
+                    panel_height_for(chooser.footer_height(width.saturating_sub(3)), false)
+                }
+                // The padding, the heading and the gap, and the form.
+                _ => 5 + self.chat.preferred_height(width, area_height),
             }
         } else if let Some(entry) = self
             .current_entry()
@@ -1527,18 +1648,14 @@ impl WaitingPanel {
             if self.collapsed && self.forms.is_none() {
                 2
             } else {
-                let context = if entry.is_option_menu() {
-                    let width = usize::from(width.saturating_sub(QUESTION_GUTTER));
-                    entry.question_rows(width.max(1)).len()
-                } else {
-                    context_rows(&entry.model.context(), usize::from(width))
-                        .len()
-                        .min(MAX_CONTEXT_ROWS)
-                };
-                7 + context as u16
-                    + entry.notices().len() as u16
-                    + entry.chooser.preferred_height(width)
-                    + if entry.composer.is_some() { 3 } else { 0 }
+                let question_width = usize::from(width.saturating_sub(QUESTION_GUTTER));
+                let context = entry.question_rows(question_width.max(1)).len();
+                let notices = entry.notices().len() as u16;
+                let content = context as u16
+                    + notices
+                    + entry.chooser.footer_height(width.saturating_sub(3))
+                    + if entry.composer.is_some() { 3 } else { 0 };
+                entry_panel_height(content, context as u16 + notices > 0)
             }
         } else {
             let leftovers = self.leftovers();
@@ -1673,7 +1790,16 @@ impl WaitingPanel {
             Paragraph::new(Line::from(first_line)),
             Rect::new(inner.x, inner.y, inner.width, 1),
         );
-        let title_gap = if inner.height >= 10 { 2 } else { 1 };
+        let width = usize::from(inner.width.saturating_sub(QUESTION_GUTTER)).max(1);
+        entry.question.width = width;
+        let rows = entry.question_rows(width);
+        let notices = entry.notices();
+        let footer =
+            entry.chooser.footer_height(inner.width) + if entry.composer.is_some() { 3 } else { 0 };
+        // The heading, the context and the choices, with no spacing: the
+        // spacing shows only where the panel has the room for it.
+        let required = 1 + rows.len() as u16 + notices.len() as u16 + footer;
+        let title_gap = if inner.height > required { 2 } else { 1 };
         let body = Rect::new(
             inner.x,
             inner.y.saturating_add(title_gap),
@@ -1685,30 +1811,17 @@ impl WaitingPanel {
             return;
         }
 
-        let menu = entry.is_option_menu();
-        let rows = if menu {
-            let width = usize::from(body.width.saturating_sub(QUESTION_GUTTER)).max(1);
-            entry.question.width = width;
-            entry.question_rows(width)
-        } else {
-            context_rows(&entry.model.context(), usize::from(body.width))
-        };
-        let notices = entry.notices();
-        let notice_height = (notices.len() as u16).min(body.height.saturating_sub(8));
-        // The actions come first: the context takes what they leave. The
-        // question of a menu with the cursor on it takes all but a row.
-        let context_height = if menu {
-            let keep = if entry.question.focused { 1 } else { 8 };
-            rows.len().min(usize::from(
-                body.height.saturating_sub(notice_height + keep),
-            ))
-        } else {
-            rows.len()
-                .min(MAX_CONTEXT_ROWS)
-                .min(usize::from(body.height.saturating_sub(notice_height + 8)))
-        };
-        let section_gap =
-            u16::from((context_height > 0 || notice_height > 0) && inner.height >= 13);
+        // The actions come first: the notices and the question take what they
+        // leave. With the cursor on it, the question takes all but a row.
+        let need = footer.min(8);
+        let notice_height = (notices.len() as u16).min(body.height.saturating_sub(need));
+        let keep = if entry.question.focused { 1 } else { need };
+        let context_height = rows.len().min(usize::from(
+            body.height.saturating_sub(notice_height + keep),
+        ));
+        let section_gap = u16::from(
+            (context_height > 0 || notice_height > 0) && inner.height >= required + title_gap,
+        );
         let [context_area, notice_area, _gap_area, chooser_area] = Layout::vertical([
             Constraint::Length(context_height as u16),
             Constraint::Length(notice_height),
@@ -1717,31 +1830,20 @@ impl WaitingPanel {
         ])
         .areas(body);
 
-        if menu {
-            entry.question.room = context_height;
-            entry.question.offset = entry
-                .question
-                .offset
-                .min(rows.len().saturating_sub(context_height));
-            let cursor = focused && entry.question.focused;
-            render_question(
-                frame,
-                context_area,
-                &rows[entry.question.offset..],
-                cursor,
-                styles,
-                stale,
-            );
-        } else {
-            render_context(
-                frame,
-                context_area,
-                &rows,
-                &mut entry.context_scroll,
-                styles,
-                stale,
-            );
-        }
+        entry.question.room = context_height;
+        entry.question.offset = entry
+            .question
+            .offset
+            .min(rows.len().saturating_sub(context_height));
+        let cursor = focused && entry.question.focused;
+        render_question(
+            frame,
+            context_area,
+            &rows[entry.question.offset..],
+            cursor,
+            styles,
+            stale,
+        );
         let lines: Vec<Line> = notices
             .iter()
             .map(|(role, text)| Line::styled(text.clone(), styles.of(*role)))
@@ -1915,6 +2017,35 @@ impl WaitingPanel {
     }
 }
 
+/// The rows of a panel whose content takes `content` rows, with the padding
+/// and the heading (and the blank row after it) that [`WaitingPanel::render`]
+/// adds around it:
+/// the smallest height that leaves the content its rows. `section` is whether
+/// a gap separates the context from the choices.
+fn panel_height_for(content: u16, section: bool) -> u16 {
+    (content + 1..=content + 6)
+        .find(|&total| {
+            let padding = if total >= 16 { 2 } else { 0 };
+            let inner = total - padding;
+            let gap = if inner >= 10 { 2 } else { 1 };
+            let section_gap = u16::from(section && inner >= 13);
+            inner >= gap + section_gap + content
+        })
+        .unwrap_or(content + 6)
+}
+
+/// The rows of an entry's panel whose heading, context, notices and choices
+/// take `content` rows: with the blank row after the heading, the one between
+/// the context and the choices (`section`), and the padding of a tall panel.
+fn entry_panel_height(content: u16, section: bool) -> u16 {
+    let base = 2 + u16::from(section) + content;
+    if base >= 16 {
+        base + 2
+    } else {
+        base
+    }
+}
+
 fn paint_waiting_panel(frame: &mut Frame, area: Rect, styles: &Styles, focused: bool) {
     let background = styles.answer_panel_background();
     for y in area.y..area.y.saturating_add(area.height) {
@@ -1998,39 +2129,4 @@ fn tone_role(tone: Tone, stale: bool) -> Role {
         Tone::Conductor => Role::Conductor,
         Tone::Problem => Role::Problem,
     }
-}
-
-fn render_context(
-    frame: &mut Frame,
-    area: Rect,
-    rows: &[(Tone, String)],
-    scroll: &mut ScrollState,
-    styles: &Styles,
-    stale: bool,
-) {
-    if area.height == 0 {
-        return;
-    }
-    let height = usize::from(area.height);
-    scroll.set_viewport(height);
-    scroll.clamp(rows.len());
-    let first = scroll.offset();
-    let more_below = first + height < rows.len();
-    let lines: Vec<Line> = rows
-        .iter()
-        .skip(first)
-        .take(height)
-        .enumerate()
-        .map(|(index, (tone, text))| {
-            let mut spans = vec![Span::styled(
-                text.clone(),
-                styles.of(tone_role(*tone, stale)),
-            )];
-            if more_below && index + 1 == height {
-                spans.push(Span::styled(" ▾ g/G przewija", styles.of(Role::Done)));
-            }
-            Line::from(spans)
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(lines).alignment(Alignment::Left), area);
 }

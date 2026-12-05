@@ -28,7 +28,7 @@ use narsor_protocol::api::{
     PermissionDecisionKindDto, ENTRY_LIMIT_CONTINUE, ENTRY_LIMIT_DECISION_FIELD,
     ENTRY_LIMIT_RESET_COUNTER,
 };
-use narsor_protocol::panel::PanelContextLine;
+use narsor_protocol::panel::{PanelContextLine, PanelEntry, PanelPlan};
 
 use crate::task_app_support;
 
@@ -238,7 +238,10 @@ fn shift_delete_on_the_box_of_leftovers_removes_the_answer_and_the_agent_message
     key(&mut app, KeyCode::PageDown);
     typed(&mut app, "wiadomość");
     // The waiting goes away and no form is on offer: both drafts are left.
-    app.load(listing(vec![titled(with_panel(running()), "NAR-12")], "gone"));
+    app.load(listing(
+        vec![titled(with_panel(running()), "NAR-12")],
+        "gone",
+    ));
     assert!(shown(&app).is_none(), "no form is on offer");
     assert!(app.detail().has_drafts());
 
@@ -282,7 +285,10 @@ async fn a_message_sent_after_shift_delete_is_a_new_message_under_a_new_key() {
     shift_delete(&mut app);
     assert_eq!(app.detail().view("a").unwrap().waiting().error(), None);
     typed(&mut app, "nowy");
-    assert_eq!(app.detail().view("a").unwrap().waiting().chat_draft(), "nowy");
+    assert_eq!(
+        app.detail().view("a").unwrap().waiting().chat_draft(),
+        "nowy"
+    );
     key(&mut app, KeyCode::Enter);
     assert!(app.form_confirming(), "{}", screen(&mut app, 120, 40));
     let Request::Answer(second) = key(&mut app, KeyCode::Enter) else {
@@ -577,6 +583,28 @@ fn the_panel_shows_the_definition_of_the_server_and_not_a_copy_of_its_own() {
     assert_eq!(request.summary, "podsumowanie z serwera");
 }
 
+/// A task with a manual action form that offers `action` and nothing else.
+fn action_task(action: TaskActionId, runner_state: &str) -> TaskSummary {
+    let mut task = with_panel(with_runner(
+        with_controller(task("a", "local", runner_state, 1)),
+        ExecutionStatus::Running,
+        "review_scope",
+    ));
+    let offer = task.panel.as_mut().expect("panel");
+    offer.forms.push(PanelForm {
+        kind: PanelFormKind::Action,
+        waiting_id: None,
+        choices: vec![PanelChoice {
+            label: "Akcja".to_string(),
+            description: None,
+            action: Some(action),
+        }],
+        definition: None,
+    });
+    offer.default = Some(1);
+    task
+}
+
 #[test]
 fn a_form_of_an_unknown_kind_next_to_the_manual_action_form_does_not_show_its_chooser() {
     let mut task = action_task(TaskActionId::Resume, "stopped");
@@ -735,47 +763,6 @@ fn the_entry_limit_form_sends_the_decision_on_its_wait() {
         Some(&json!(ENTRY_LIMIT_CONTINUE)),
         "{delivery:?}"
     );
-}
-
-/// A task with a manual action form that offers `action` and nothing else.
-fn action_task(action: TaskActionId, runner_state: &str) -> TaskSummary {
-    let mut task = with_panel(with_runner(
-        with_controller(task("a", "local", runner_state, 1)),
-        ExecutionStatus::Running,
-        "review_scope",
-    ));
-    let offer = task.panel.as_mut().expect("panel");
-    offer.forms.push(PanelForm {
-        kind: PanelFormKind::Action,
-        waiting_id: None,
-        choices: vec![PanelChoice {
-            label: "Akcja".to_string(),
-            description: None,
-            action: Some(action),
-        }],
-        definition: None,
-    });
-    offer.default = Some(1);
-    task
-}
-
-/// Presses `Enter` on the manual action form until it sends the action.
-fn act(action: TaskActionId, runner_state: &str) -> narsor::tui::task_app::actions::ActionRequest {
-    let mut app = opened(action_task(action, runner_state));
-    assert_eq!(shown(&app), Some(PanelFormKind::Action));
-    for _ in 0..2 {
-        if let Request::Act(request) = key(&mut app, KeyCode::Enter) {
-            assert_eq!(request.task_id, "a");
-            return *request;
-        }
-    }
-    panic!("the action sent nothing: {}", screen(&mut app, 120, 40));
-}
-
-#[test]
-fn the_manual_action_form_sends_the_task_action() {
-    let request = act(TaskActionId::Pause, "running");
-    assert_eq!(request.send, ActionSend::Owner(OwnerCommand::Pause));
 }
 
 // -- `prepare`: the refusals ------------------------------------------------
@@ -1142,6 +1129,34 @@ fn a_read_that_changes_the_chosen_entry_closes_the_window_and_the_panel_says_so(
 }
 
 #[test]
+fn page_keys_scroll_an_unfolded_question_in_a_panel_without_server_forms() {
+    let mut form = question();
+    form["continuation"] = json!("resolve_output");
+    form["outputs"] = json!([{ "label": "go" }, { "label": "stop" }]);
+    let mut task = with_pending(running(), form);
+    task.panel = None;
+    let lines: Vec<String> = (1..=12).map(|n| format!("linia {n} pytania")).collect();
+    task.runner.as_mut().expect("a runner").problem =
+        Some(narsor_engine::controller_protocol::RunnerProblem {
+            code: "ep-q".to_string(),
+            message: lines.join("\n"),
+        });
+    let mut app = opened(task);
+    let _ = screen(&mut app, 60, 24);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Enter);
+    let before = screen(&mut app, 60, 24);
+    assert!(before.contains("linia 1 pytania"), "{before}");
+
+    key(&mut app, KeyCode::PageDown);
+
+    let paged = screen(&mut app, 60, 24);
+    assert!(!paged.contains("linia 1 pytania"), "{paged}");
+}
+
+#[test]
 fn once_the_connection_is_back_the_first_enter_in_the_window_sends() {
     let mut app = opened(asking());
     key(&mut app, KeyCode::Enter);
@@ -1307,23 +1322,392 @@ fn a_long_question_folds_to_five_lines_and_the_arrows_reach_it() {
 
 #[test]
 fn an_expanded_question_in_a_small_terminal_walks_its_rows_with_the_cursor() {
-    let mut app = opened(menu_question(&long_question(12)));
+    let mut app = opened(with_long_question(menu_question("Która wersja API?"), 20));
     key(&mut app, KeyCode::Up);
     key(&mut app, KeyCode::Enter);
     let top = screen(&mut app, 60, 24);
     assert!(top.contains("> linia 1 pytania"), "{top}");
-    assert!(!top.contains("linia 12 pytania"), "{top}");
+    assert!(!top.contains("linia 20 pytania"), "{top}");
     let mut bottom = top;
-    for _ in 0..12 {
+    for _ in 0..24 {
         key(&mut app, KeyCode::Down);
         bottom = screen(&mut app, 60, 24);
-        if bottom.contains("linia 12 pytania") {
+        if bottom.contains("linia 20 pytania") {
             break;
         }
     }
-    assert!(bottom.contains("linia 12 pytania"), "{bottom}");
+    assert!(bottom.contains("linia 20 pytania"), "{bottom}");
     assert!(
         bottom.contains("> linia"),
         "the cursor is still on the question:\n{bottom}"
     );
+}
+
+// -- the exit choice of the `.` menu opens the answer panel ----------------
+
+const EXITS: [(&str, &str, Option<&str>); 2] = [
+    ("done", "review", Some("Praca skończona.")),
+    ("abandon", "cancelled", None),
+];
+
+/// An agent at work in a step with the exits of `EXITS`: the server offers
+/// the exit choice in its menu and no form in its panel.
+fn working_with_exits() -> TaskSummary {
+    with_panel(task_app_support::with_transitions(
+        with_runner(
+            with_controller(task("a", "local", "running", 1)),
+            ExecutionStatus::Running,
+            "review_scope",
+        ),
+        "review",
+        &EXITS,
+        Some(&["plan"]),
+    ))
+}
+
+/// The same task after its step ended: stopped, so the server's panel has the
+/// exits as its *Action* form.
+fn stopped_with_exits() -> TaskSummary {
+    with_panel(task_app_support::with_transitions(
+        with_runner(
+            with_controller(task("a", "local", "stopped", 1)),
+            ExecutionStatus::Running,
+            "review_scope",
+        ),
+        "review",
+        &EXITS,
+        None,
+    ))
+}
+
+fn loaded(task: TaskSummary) -> TaskApp {
+    let mut app = app();
+    app.load(listing(vec![titled(task, "NAR-12")], "c"));
+    app
+}
+
+/// `.`, then the entry *Wybierz wyjście* of the menu.
+fn choose_exit_choice(app: &mut TaskApp) {
+    key(app, KeyCode::Char('.'));
+    let labels = app
+        .overlay()
+        .and_then(Overlay::actions)
+        .expect("the action menu")
+        .labels();
+    let index = labels
+        .iter()
+        .position(|label| label == "Wybierz wyjście")
+        .unwrap_or_else(|| panic!("no exit choice in {labels:?}"));
+    key(app, KeyCode::Char(char::from(b'1' + index as u8)));
+    assert_eq!(key(app, KeyCode::Enter), Request::None);
+}
+
+fn confirming(app: &TaskApp) -> bool {
+    app.detail().view("a").unwrap().waiting().is_confirming()
+}
+
+fn act_until_sent(app: &mut TaskApp) -> narsor::tui::task_app::actions::ActionRequest {
+    for _ in 0..3 {
+        if let Request::Act(request) = key(app, KeyCode::Enter) {
+            return *request;
+        }
+    }
+    panic!("nothing was sent: {}", screen(app, 120, 40));
+}
+
+#[test]
+fn the_menu_entry_opens_the_exits_of_a_working_agent_in_the_answer_panel() {
+    let mut app = loaded(working_with_exits());
+    assert_eq!(shown(&app), None, "no form while the agent works");
+
+    choose_exit_choice(&mut app);
+
+    assert!(app.overlay().is_none(), "no submenu of exits");
+    assert!(app.panel_focused());
+    assert_eq!(shown(&app), Some(PanelFormKind::Action));
+    let drawn = screen(&mut app, 120, 40);
+    for expected in ["done → review", "abandon → cancelled", "Praca skończona."] {
+        assert!(drawn.contains(expected), "{expected}:\n{drawn}");
+    }
+    assert!(!drawn.contains("Override"), "{drawn}");
+
+    let request = act_until_sent(&mut app);
+    assert_eq!(
+        request.send,
+        ActionSend::Operator(narsor_protocol::controller::OperatorCommand::Transition {
+            target: "review".to_string(),
+            forced: false,
+            reason: None,
+        })
+    );
+    assert!(!app.panel_focused(), "an exit ends the step");
+    assert_eq!(shown(&app), None, "the form asked for goes with the send");
+}
+
+#[test]
+fn the_form_asked_for_while_the_agent_works_goes_when_the_operator_leaves_the_panel() {
+    let mut app = loaded(working_with_exits());
+    choose_exit_choice(&mut app);
+    assert_eq!(shown(&app), Some(PanelFormKind::Action));
+
+    key(&mut app, KeyCode::Tab);
+
+    assert_eq!(shown(&app), None);
+    assert!(!app.detail().view("a").unwrap().waiting().is_present());
+    // A new read of the task does not bring it back.
+    app.load(listing(vec![titled(working_with_exits(), "NAR-12")], "d"));
+    assert_eq!(shown(&app), None);
+}
+
+#[test]
+fn the_form_asked_for_goes_with_a_note_when_the_exits_leave_the_offer() {
+    let mut app = loaded(working_with_exits());
+    choose_exit_choice(&mut app);
+
+    let finished = with_panel(with_runner(
+        with_controller(task("a", "local", "running", 1)),
+        ExecutionStatus::Running,
+        "review_scope",
+    ));
+    app.load(listing(vec![titled(finished, "NAR-12")], "d"));
+
+    assert_eq!(shown(&app), None);
+    assert!(!app.panel_focused());
+    assert!(
+        note(&app).contains("nie jest już dostępna"),
+        "{}",
+        note(&app)
+    );
+}
+
+#[test]
+fn a_stopped_task_lists_its_exits_and_asks_before_sending_one() {
+    let mut app = opened(stopped_with_exits());
+    for _ in 0..3 {
+        if shown(&app) == Some(PanelFormKind::Action) {
+            break;
+        }
+        key(&mut app, KeyCode::PageDown);
+    }
+    assert_eq!(shown(&app), Some(PanelFormKind::Action));
+    let drawn = screen(&mut app, 120, 40);
+    assert!(drawn.contains("done → review"), "{drawn}");
+
+    // A declined confirmation sends nothing and keeps the panel.
+    assert_eq!(key(&mut app, KeyCode::Enter), Request::None);
+    assert!(confirming(&app));
+    assert_eq!(key(&mut app, KeyCode::Esc), Request::None);
+    assert!(!confirming(&app));
+    assert!(app.panel_focused());
+
+    let request = act_until_sent(&mut app);
+    assert_eq!(
+        request.send,
+        ActionSend::Operator(narsor_protocol::controller::OperatorCommand::Transition {
+            target: "review".to_string(),
+            forced: false,
+            reason: None,
+        })
+    );
+}
+
+#[test]
+fn an_exit_the_offer_no_longer_has_is_not_sent() {
+    let mut app = opened(stopped_with_exits());
+    for _ in 0..3 {
+        if shown(&app) == Some(PanelFormKind::Action) {
+            break;
+        }
+        key(&mut app, KeyCode::PageDown);
+    }
+    assert_eq!(key(&mut app, KeyCode::Enter), Request::None);
+    assert!(confirming(&app));
+
+    // The panel still lists the exit, but the offer of the menu lost it.
+    let changed = stopped_with_exits();
+    let mut changed = titled(changed, "NAR-12");
+    changed.actions = Some(Vec::new());
+    changed.revision += 1;
+    app.load(listing(vec![changed], "d"));
+    assert!(confirming(&app), "the same exit stays asked about");
+
+    assert_eq!(key(&mut app, KeyCode::Enter), Request::None);
+    assert!(note(&app).contains("niedostępne"), "{}", note(&app));
+}
+
+#[test]
+fn the_menu_entry_opens_the_wait_for_an_output_on_its_action_form() {
+    let mut form = question();
+    form["continuation"] = json!("resolve_output");
+    form["outputs"] = json!([{ "label": "go" }, { "label": "stop" }]);
+    let mut task = with_panel(task_app_support::with_transitions(
+        with_pending(running(), form),
+        "review_scope",
+        &[("go", "next", None), ("stop", "cancelled", None)],
+        Some(&["plan"]),
+    ));
+    for form in task.panel.as_mut().expect("a panel").forms.iter_mut() {
+        if let Some(definition) = form.definition.as_mut() {
+            definition.entries = ["go", "stop"]
+                .map(|label| PanelEntry {
+                    label: label.to_string(),
+                    description: String::new(),
+                    fields: Vec::new(),
+                    resumes: None,
+                    resumes_attempt: None,
+                    recommended: false,
+                    plan: PanelPlan::Answer,
+                    summary: String::new(),
+                })
+                .to_vec();
+        }
+    }
+    let mut app = loaded(task);
+    choose_exit_choice(&mut app);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Tab);
+
+    choose_exit_choice(&mut app);
+
+    assert!(app.panel_focused());
+    assert_eq!(shown(&app), Some(PanelFormKind::Action));
+    let drawn = screen(&mut app, 120, 40);
+    assert!(drawn.contains("Która wersja API?"), "{drawn}");
+    assert!(!drawn.contains("Override"), "{drawn}");
+    let waiting = app.detail().view("a").expect("the view").waiting();
+    assert_eq!(
+        waiting.chooser().map(|chooser| chooser.selected()),
+        Some(0),
+        "the cursor is on the first output"
+    );
+}
+
+#[test]
+fn a_server_text_with_control_codes_in_an_exit_is_made_safe() {
+    let task = with_panel(task_app_support::with_transitions(
+        with_runner(
+            with_controller(task("a", "local", "running", 1)),
+            ExecutionStatus::Running,
+            "review_scope",
+        ),
+        "review",
+        &[("ok", "ship", Some("Dobrze\u{1b}[31m czerwone"))],
+        None,
+    ));
+    let mut app = loaded(task);
+    choose_exit_choice(&mut app);
+    let drawn = screen(&mut app, 120, 40);
+    assert!(
+        drawn.contains("Dobrze") && !drawn.contains('\u{1b}'),
+        "{drawn}"
+    );
+}
+
+// -- the question of every form ---------------------------------------------
+
+/// `task` with a question of `lines` lines in the definition of each of its
+/// forms, `linia 1 pytania` to `linia N pytania`.
+fn with_long_question(mut task: TaskSummary, lines: usize) -> TaskSummary {
+    for form in task.panel.as_mut().expect("a panel").forms.iter_mut() {
+        if let Some(definition) = form.definition.as_mut() {
+            definition.context = (1..=lines)
+                .map(|n| PanelContextLine::plain(format!("linia {n} pytania")))
+                .collect();
+        }
+    }
+    task
+}
+
+#[test]
+fn a_long_question_of_an_output_wait_folds_walks_unfolds_and_scrolls() {
+    let mut app = opened(with_long_question(output_wait(), 12));
+    let folded = screen(&mut app, 80, 30);
+    assert!(folded.contains("linia 5 pytania"), "{folded}");
+    assert!(!folded.contains("linia 6 pytania"), "{folded}");
+    assert!(folded.contains("7 more lines"), "{folded}");
+
+    key(&mut app, KeyCode::Up);
+    assert!(screen(&mut app, 80, 30).contains("> linia 1 pytania"));
+    key(&mut app, KeyCode::Enter);
+    let unfolded = screen(&mut app, 80, 30);
+    assert!(unfolded.contains("linia 12 pytania"), "{unfolded}");
+
+    // In a small terminal the unfolded question scrolls by rows and pages.
+    let mut small = opened(with_long_question(output_wait(), 12));
+    key(&mut small, KeyCode::Up);
+    key(&mut small, KeyCode::Enter);
+    assert!(screen(&mut small, 60, 24).contains("> linia 1 pytania"));
+    key(&mut small, KeyCode::PageDown);
+    let paged = screen(&mut small, 60, 24);
+    assert!(!paged.contains("linia 1 pytania"), "{paged}");
+    key(&mut small, KeyCode::PageUp);
+    assert!(screen(&mut small, 60, 24).contains("linia 1 pytania"));
+    for _ in 0..30 {
+        key(&mut small, KeyCode::Down);
+    }
+    assert!(
+        !screen(&mut small, 60, 24).contains("> linia"),
+        "after its last row ↓ leaves the question for the first choice"
+    );
+    assert_eq!(shown(&small), Some(PanelFormKind::Action));
+}
+
+#[test]
+fn a_short_context_of_a_permission_is_not_a_stop_of_the_cursor() {
+    let mut app = opened(permission_wait());
+    let before = screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Up);
+    assert_eq!(screen(&mut app, 120, 40), before);
+}
+
+#[test]
+fn page_keys_switch_the_form_from_a_folded_question() {
+    let mut app = opened(with_long_question(asking(), 12));
+    key(&mut app, KeyCode::Up);
+    assert!(screen(&mut app, 120, 40).contains("> linia 1 pytania"));
+    assert_eq!(shown(&app), Some(PanelFormKind::Answer));
+
+    key(&mut app, KeyCode::PageDown);
+
+    assert_eq!(shown(&app), Some(PanelFormKind::Chat));
+}
+
+// -- rows and keys -----------------------------------------------------------
+
+/// The rows of `drawn` that hold the panel's marker and nothing else, or only
+/// the divider of its list.
+fn blank_panel_rows(drawn: &str) -> Vec<String> {
+    drawn
+        .lines()
+        .filter(|row| {
+            let text: String = row.chars().skip_while(|c| *c != '│').collect();
+            let inner = text.trim_end_matches(['│', ' ']);
+            let tail = inner.trim_start_matches(['│', ' ']);
+            text.contains("│││") && tail.is_empty()
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn the_exit_form_takes_only_the_rows_it_needs_and_has_no_scroll_keys() {
+    let mut app = loaded(working_with_exits());
+    choose_exit_choice(&mut app);
+    let before = screen(&mut app, 120, 40);
+    assert!(before.contains("abandon → cancelled"), "{before}");
+    assert!(!before.contains("g/G"), "{before}");
+    assert!(
+        blank_panel_rows(&before).is_empty(),
+        "no row holds only the panel's rules:\n{before}"
+    );
+
+    key(&mut app, KeyCode::Home);
+    key(&mut app, KeyCode::End);
+    key(&mut app, KeyCode::Char('g'));
+    key(&mut app, KeyCode::Char('G'));
+    assert_eq!(screen(&mut app, 120, 40), before);
+
+    key(&mut app, KeyCode::Char('?'));
+    let help = screen(&mut app, 120, 40);
+    assert!(!help.contains("scroll the context"), "{help}");
 }

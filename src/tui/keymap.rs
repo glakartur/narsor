@@ -905,14 +905,14 @@ pub static BINDINGS: &[Binding] = &[
         Key::code(KeyCode::PageDown),
         Action::PageDown,
         "",
-        "next kind of reply (answer, chat, action), also from a field; without server forms: scroll the description down",
+        "next kind of reply (answer, chat, action), also from a field; on an unfolded question that does not fit: scroll it a page down; without server forms: scroll the description down",
     ),
     bind(
         Context::Panel,
         Key::code(KeyCode::PageUp),
         Action::PageUp,
         "",
-        "previous kind of reply, also from a field; without server forms: scroll the description up",
+        "previous kind of reply, also from a field; on an unfolded question that does not fit: scroll it a page up; without server forms: scroll the description up",
     ),
     bind(
         Context::Panel,
@@ -927,20 +927,6 @@ pub static BINDINGS: &[Binding] = &[
         Action::NextPending,
         "",
         "następne oczekiwanie zadania (panel bez formularzy z serwera)",
-    ),
-    bind(
-        Context::Panel,
-        Key::code(KeyCode::Home),
-        Action::Top,
-        "",
-        "scroll the context of the waiting to the top (not an agent's question with options: it folds)",
-    ),
-    bind(
-        Context::Panel,
-        Key::code(KeyCode::End),
-        Action::Bottom,
-        "",
-        "scroll the context of the waiting to the end (not an agent's question with options: it folds)",
     ),
 
     // The action menu.

@@ -356,9 +356,15 @@ the note stays when you move the highlight and may be empty. To write freely
 instead of picking an option, switch to `Chat`. The agent's question shows
 whole when it takes 5 lines or fewer. A longer one shows its first 5 lines
 and `› N more lines`; `↑` on the first option goes to the question (`>`
-marks it), `Enter` there shows all of it and `Enter` again folds it. The
-question does not scroll with `Home` / `End`. Text typed on the question, where no
-option is highlighted, is refused with a notice that points to `Chat`.
+marks it), `Enter` there shows all of it and `Enter` again folds it. An
+unfolded question that does not fit scrolls with `↑` / `↓` and `PgUp` /
+`PgDn`; `↓` on its last line goes back to the first option. Text typed on the
+question, where no option is highlighted, is refused with a notice that points
+to `Chat`. Every other form of the panel (an answer, a permission, an entry
+limit, the choice of an output) folds, takes the cursor and scrolls its
+question the same way; the whole context of the wait, with the reason, is the
+question. The panel has no scroll keys of its own and takes only the rows
+its content needs.
 `Space` on the list jumps to the next task that waits, `[` / `]` move between
 several waitings of one task. The header counts them (`? 1 · ! 1`).
 
@@ -378,10 +384,13 @@ action is available.
 Each action goes through the same steps; the heading shows the path and the
 step (`Akcje › Zmień krok · krok 2 z 3`):
 
-1. **Choose** the action. An action with further choices (*Wybierz wyjście*,
-   *Zmień krok*) opens them in the same panel.
+1. **Choose** the action. An action with further choices (*Zmień krok*)
+   opens them in the same panel. *Wybierz wyjście* closes the menu and opens
+   the answer panel of the task on its *Action* form, with the declared exits
+   of the step; an exit is chosen there and sent after a confirmation. While
+   the agent works, the form stays until you leave the panel or send an exit.
 2. **Fill in** what it needs, when it needs something (a comment for the
-   agent, the reason of an override). This step is left out when there is
+   agent). This step is left out when there is
    nothing to fill in.
 3. **Confirm**: the panel shows the name, what the action does, what you typed
    and `! nieodwracalne` for an action that cannot be undone. `Enter` sends.
@@ -431,7 +440,7 @@ itself. It goes on by a comment (agent), *Uruchom od nowa* (script step),
 | the panel: *Pauza* | pause: the work ends its step | `narsor-cli task pause` |
 | the panel: *Stop* (`! nieodwracalne`) | stop: the work is cut at once | — |
 | the panel: *Zwolnij slot* | a task that waits for you: stop it now, not after the wait time | `narsor-cli task pause` |
-| the panel: *Wybierz wyjście* | end the current step with a declared exit of the workflow, while the task runs or is stopped (a stopped task resumes and the exit is taken before any step runs); while the task runs, also a forced jump (override) with a reason, where the workflow allows it. A `schema: v2` workflow in the unified shape allows it from every state that is not terminal. A workflow in the older shape allows it only from a state with `allow_manual_override: true` | `narsor-cli task transition [--override --reason]` |
+| the panel: *Wybierz wyjście* | end the current step with a declared exit of the workflow, while the task runs or is stopped (a stopped task resumes and the exit is taken before any step runs); it opens the answer panel on its *Action* form and has no forced jump | `narsor-cli task transition` |
 | the panel: *Zmień krok* | force the task to any step of the workflow, a finished workflow too; only for a stopped task; for an agent step you may add a comment | — |
 | the panel: *Uruchom od nowa* | start again the script step of a stopped task, an interrupted task or a failed provisioning | `narsor-cli task start` |
 | the panel: *Archiwizuj* (`! nieodwracalne`) | archive; only when the run reached a terminal state of its workflow (move a stuck task there with *Wybierz wyjście* or *Zmień krok* first) | `narsor-cli task archive` |
@@ -451,11 +460,12 @@ itself. It goes on by a comment (agent), *Uruchom od nowa* (script step),
 | *Automatyzacje* (`Alt+3`, view menu) | automations (the queues, read-only): the queues of the catalogue with their number of entries, a mark on a queue that does not run, and the catalogue files that cannot be used; in a queue its automations (description, scripts, state, runs, errors) and the tasks that wait on it. A task with a queue entry has one mark on its row. See [Automations and queues](observers.md#9-queue-views) | `narsor-cli queue list` / `show`; to change a queue or an automation, change its catalogue file |
 | the header | what the connection offers | `narsor-cli task capabilities` |
 
-**A forced jump** (the panel's *Wybierz wyjście*, with a reason, while the
+**A forced jump** (`narsor-cli task transition --override --reason`, while the
 task runs) leaves the declared exits of the step and goes to any other state.
-It always needs a reason, and the reason is saved in the audit trail. A
-stopped task has no forced jump: it uses *Zmień krok*, and the server refuses
-an override for it (`override_not_allowed`). A workflow in the unified shape (`schema: v2` with `choices` as a map) allows
+The TUI and the web client do not offer it: to jump to any step, stop the task
+and use *Zmień krok*. It always needs a reason, and the reason is saved in the
+audit trail. A stopped task has no forced jump: the server refuses an override
+for it (`override_not_allowed`). A workflow in the unified shape (`schema: v2` with `choices` as a map) allows
 it from every state that is not terminal. A workflow in the older shape honors the
 field `allow_manual_override` of the state: without it the jump is refused, and the
 message says that the older shape needs that field. Choosing one of the declared
@@ -529,7 +539,7 @@ and opens the view menu on *Wyjście*). A capital letter is the key with
 | — *Rozmowa* | `Esc` list, `←` / `→` newer / older step on the step strip, `↓` / `↑` `PgUp` / `PgDn` `Home` / `End` scroll, `Enter` expand an entry, `v` next view, `r` raw source of the entry, `Ctrl+V` raw all, `f` follow the newest step |
 | — *Dyrygent* | `←` / `→` previous / next chat on the chat list (the first one is *nowy czat*), `c` write in the chosen chat (`Shift+Delete` in the text box clears it), `u` undo the selected decision, `m` load more entries, `Esc` list, `↓` / `↑` `PgUp` / `PgDn` `Home` / `End` scroll, `Enter` expand an entry, `v` raw entry, `Ctrl+V` raw all, `f` to the end and follow |
 | — *Zdarzenia*, *Stan*, *Info* | `Esc` list, `↓` / `↑` `PgUp` / `PgDn` `Home` / `End` scroll, `Enter` expand an entry, `v` raw entry, `Ctrl+V` raw all, `f` to the end and follow, `Ctrl+R` read the state again (*Stan*) |
-| Panel | `↓` / `↑` actions and fields, `Tab` back to the details, `Enter` send, `Ctrl+J` new line (also `Shift+Enter` / `Alt+Enter` where the terminal reports modifiers), `Shift+Delete` clear the text field (or the drafts of *Szkic bez oczekiwania*), `Esc` fold (with the server's forms: next form), `1`–`9` choose, `PgDn` / `PgUp` next / previous kind of reply, `Home` / `End` scroll the context of the waiting, `[` / `]` previous / next waiting (not with the server's forms) |
+| Panel | `↓` / `↑` actions and fields, `Tab` back to the details, `Enter` send, `Ctrl+J` new line (also `Shift+Enter` / `Alt+Enter` where the terminal reports modifiers), `Shift+Delete` clear the text field (or the drafts of *Szkic bez oczekiwania*), `Esc` fold (with the server's forms: next form), `1`–`9` choose, `PgDn` / `PgUp` next / previous kind of reply, `[` / `]` previous / next waiting (not with the server's forms) |
 | Menu (the action panel) | `↓` / `↑`, `1`–`9`, `Enter`, `Esc`, `+` / `-` move in the queue, `o` open a link |
 | Confirmation | `y` confirm, `n` / `Esc` take it back |
 | Forms | `↓` / `↑` fields, `←` / `→` options or cursor, `Tab` the neighbouring panel, `Enter` send, `Ctrl+J` new line, `Esc` back (from a new-task field to the list, then close; what was typed stays) |
