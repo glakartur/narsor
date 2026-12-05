@@ -153,10 +153,10 @@ None. The person changed the requirements after Q5 (KD2). The questions asked on
   | Controller-written detail | details that the controller reports and the server stores, such as workload-loss and exhaustion details after the fixed prefix (`crates/narsor-controller-runtime/src/controller.rs`) | Shown as written (KD1, R12) |
 
   The inventory covers the whole server side, `crates/narsor-engine/src/`, `crates/narsor-model/src/` and the routes of `crates/narsor-server/src/api/`, and follows every code path that puts a `String` into a response DTO. A search for Polish letters misses Polish words without them (`komentarz`, `brak uzasadnienia`, `z workflow`), so the inventory also reads each such path.
-- KTD5. **Fixed wire keys keep their current values, and each client shows an English label for them (A11).** The panel field names `MESSAGE_FIELD` (`Wiadomość dla agenta`), `COMMENT_TO_AGENT`, `PATTERN_FIELD`, `EXTRA_VARIABLES_FIELD` (`variables (klucz=wartość)`) and `COMMENT_FIELD` (`komentarz`) are both the label shown and the key that `deliver` uses (`crates/narsor-protocol/src/panel/`, `crates/narsor-web/ui/js/panel.js:9-13`). The offer field `komentarz` and its `{{komentarz}}` placeholder (`crates/narsor-protocol/src/controller/task/actions.rs`) work the same way. They keep their current Polish values on the wire, also in `--json`. A shared client function maps each known key to an English label; the TUI, the CLI and the web UI use it at every place that shows a field name, including error messages that embed it. Workflow-defined field names are not mapped (KD7). Not taken: renaming the keys to English (a client of the old version breaks against a new server, and the reverse — F2; this changes a public contract, deferred); an additive `label` field (a protocol change that KD3 rules out).
+- KTD5. **Fixed wire keys keep their current values, and each client shows an English label for them (A11).** The panel field names `MESSAGE_FIELD` (`Wiadomość dla agenta`), `COMMENT_TO_AGENT`, `PATTERN_FIELD`, `EXTRA_VARIABLES_FIELD` (`variables (klucz=wartość)`) and `COMMENT_FIELD` (`komentarz`) are both the label shown and the key that `deliver` uses (`crates/narsor-protocol/src/panel/`, `crates/narsor-web/ui/js/panel.js:9-13`). The offer field `komentarz` and its `{{komentarz}}` placeholder (`crates/narsor-protocol/src/controller/task/actions.rs`) work the same way. They keep their current Polish values on the wire, also in `--json`. A function next to the field-name constants in `narsor-protocol` maps each known key to an English label; the TUI and the CLI use it at every place that shows a field name, including error messages that embed it. The web UI cannot call Rust code: `ui/js/panel.js`, which already repeats the key constants, gets the same map with the same English wording. Workflow-defined field names are not mapped (KD7). Not taken: renaming the keys to English (a client of the old version breaks against a new server, and the reverse — F2; this changes a public contract, deferred); an additive `label` field (a protocol change that KD3 rules out).
 - KTD6. **Step runners write their fixed texts in English.** The runners write three fixed Polish texts today: the entry-limit instruction of a pending input (`runner/step/run_loop.rs`), the timeout reason (`engine/actions/mod.rs`, also agent input in step memory, now English like the agent prompts) and the `NO_REASON` placeholder `brak uzasadnienia` (`crates/narsor-protocol/src/display.rs`, written by `runner/step/gate_context.rs` and shown by `panel/answer.rs`). They become English literals. No language reaches the runners, so the credential-scrubbing allow-list and the Kubernetes admission policy do not change. No code parses these texts; a search found them only in tests and fixtures. The reasons that runners write into output problems, manual transitions and workflow events are English already and stay as written (Q5). An instruction that a conductor or an agent wrote (`runner/step/attempt.rs`, `decision.message`) is agent text (KD7). Records stored before the change keep their Polish texts (A22); the archived-storage reason and the panel labels are built when the server reads a record, so old records show them in English too.
 - KTD7. **The web UI keeps its texts in its modules, in English (A21).** Polish strings in `crates/narsor-web/ui/index.html`, `ui/js/*.js` and `ui/js/ui/*.js` become English in place. `index.html` states `lang="en"`, and its boot and `<noscript>` texts are English. The `pl-PL` date calls become `en-GB`, which keeps the 24-hour clock and the day-before-month order of today. Not taken: `en-US` (12-hour clock and month-first dates change how every time reads); a dictionary file (KTD1).
-- KTD8. **Existing tests change their Polish assertions to the new English texts, and one English sweep per client guards R12 (A23).** 38 files under `tests/` (about 1,500 Polish characters) and the unit tests in the crates assert today's Polish texts; each assertion moves to the English text that replaces it, in the same change as the text. Fixture data that stands for text a person or an agent wrote stays Polish where the test proves KD7. New tests: one sweep per client that renders the main screens or command outputs and fails on any Polish letter or known Polish word outside fixture data and the KTD5 keys; for the web UI, a Rust test that scans the embedded UI files. Not taken: deleting tests that assert Polish (loses coverage of the behaviour that they check).
+- KTD8. **Existing tests change their Polish assertions to the new English texts, and one English sweep per client guards R12 (A23).** 38 files under `tests/` (about 1,500 Polish characters) and the unit tests in the crates assert today's Polish texts; each assertion moves to the English text that replaces it, in the same change as the text. Fixture data that stands for text a person or an agent wrote stays Polish where the test proves KD7. Recorded server output is not such data: `tests/fixtures/panel_definitions.json` holds the panels that the server built before this change, and the TUI tests load it instead of calling `panel::define`, so U2 records it again in English and the sweeps do not exclude it. New tests: one sweep per client that renders the main screens or command outputs and fails on any Polish letter or known Polish word outside fixture data and the KTD5 keys; for the web UI, a Rust test that scans the embedded UI files. Not taken: deleting tests that assert Polish (loses coverage of the behaviour that they check).
 - KTD9. **The CLI's own texts are English already.** `narsor-cli` changes only through the shared helpers of U4 and the server texts of U2. Its confirmation prompts stay `[y/N]`. No script in the repository parses a human CLI line (checked with a search of `dist/`, `deploy/` and `examples/`).
 
 ### High-Level Technical Design
@@ -181,10 +181,11 @@ flowchart TB
 - A21. No translation layer: English literals replace Polish literals in place, the plural helper becomes English, and the web UI formats dates with `en-GB` (KTD1, KTD2, KTD7). Not taken: a layer or dictionaries that hold only English (cost with no requirement); `en-US` dates (12-hour clock).
 - A22. Fixed texts that a runner stored before the change (the entry-limit instruction of a waiting input, the timeout reason, `brak uzasadnienia` in a gate context) are shown as stored. Not taken: a server-side mapping of the old Polish literals to English (code that stays for a case that ends when the waiting inputs are answered); a migration that rewrites stored records (it changes stored history and is hard to undo).
 - A23. Tests change their Polish assertions to the new English texts, and English sweeps guard R12 and R13 (KTD8). Not taken: deleting the tests that assert Polish.
+- A24. The web UI keeps its own copy of the English labels for the KTD5 keys in `ui/js/panel.js`, with the wording of U4, as it already copies the keys (KTD5). The recorded panels in `tests/fixtures/panel_definitions.json` are recorded again in English (U2, KTD8). Not taken: generating the JS labels from Rust at build time (a new build step in `narsor-web` for five labels); a test that compares the two copies (cost with no requirement behind it); making the TUI tests call `panel::define` instead of the fixture (the fixture exists so that TUI tests do not need the code that builds panels).
 
 ### Sequencing
 
-U2 and U3 change the server and the runners; U4 builds the shared client pieces; U5 and U6 depend on U4, and U6 also on U2; U7 depends on nothing; U8 comes last. All units ship in one pull request. U1, the language setting, was removed with the setting (KD2).
+U2 and U3 change the server and the runners; U4 builds the shared client pieces; U5 and U6 depend on U4, and U6 also on U2; U7 depends on U4 only for the wording of the field-name labels; U8 comes last. All units ship in one pull request. U1, the language setting, was removed with the setting (KD2).
 
 ---
 
@@ -201,10 +202,11 @@ U2 and U3 change the server and the runners; U4 builds the shared client pieces;
   - `crates/narsor-protocol/src/panel/` (`answer.rs`, `permission.rs`, `action.rs`, `entry_limit.rs`, `mod.rs`; field names stay fixed), `crates/narsor-protocol/src/controller/task/summary.rs` (`QueueReason::describe`), `crates/narsor-protocol/src/controller/relay.rs` (`STORAGE_DELETED_AT_ARCHIVE`)
   - `crates/narsor-model/src/domain/environment.rs` (`RefOrigin::describe`)
   - Person-facing `ProtocolError` sites under `crates/narsor-engine/src/` and in `crates/narsor-server/src/api/routes.rs` and `crates/narsor-server/src/api/routes/control.rs` (KTD4 inventory)
-  - Tests: the test module of `tasks/actions.rs`, `crates/narsor-protocol/src/panel/tests.rs`, `tests/integration/orchestration.rs` (refusal table), `tests/integration/task_app_support/mod.rs`
+  - Tests: the test module of `tasks/actions.rs`, `crates/narsor-protocol/src/panel/tests.rs`, `tests/integration/orchestration.rs` (refusal table), `tests/integration/task_app_support/mod.rs`, `tests/fixtures/panel_definitions.json` (31 recorded `{form, def}` panels)
 - **Approach:**
   1. Walk every path of KTD4 and replace each Polish text with English wording (KTD2), together with the assertions that check it (KTD8).
   2. Keep the KTD5 keys unchanged; add a test that asserts their wire values.
+  3. Record `tests/fixtures/panel_definitions.json` again: each `def` becomes the English output of `panel::define` for its `form`. The `form` parts, the KTD5 field names and the texts that a workflow or an agent wrote stay as recorded (KTD8).
 - **Patterns to follow:** the existing pure-function shape of `tasks/actions.rs`.
 - **Test scenarios:**
   - Covers AE4. A finished task: the environment-refresh refusal is the English sentence.
@@ -238,7 +240,7 @@ U2 and U3 change the server and the runners; U4 builds the shared client pieces;
 - **Requirements:** R6, R8, R9, R12; KTD1, KTD5.
 - **Dependencies:** none.
 - **Files:**
-  - `crates/narsor-protocol/src/panel/` (`deliver` errors), `crates/narsor-protocol/src/controller/task/actions.rs` (`TaskActionSend::resolve` errors), `crates/narsor-protocol/src/event.rs` (`Event::description`), a field-label function next to the field-name constants
+  - `crates/narsor-protocol/src/panel/` (`deliver` errors), `crates/narsor-protocol/src/controller/task/actions.rs` (`TaskActionSend::resolve` errors), a field-label function next to the field-name constants
   - `src/cli/task_text.rs`, `src/cli/control_text.rs`, `src/cli/queue_text.rs`, `src/client/chat_entry_text.rs`, `src/client/task_usage_text.rs`, `src/client/usage_text.rs`, `src/client/state_rows.rs`
   - `src/tui/mod.rs` (`plural()` becomes the English rule)
   - Tests: `tests/integration/cli_*_text.rs`, unit tests in `crates/narsor-protocol/src/panel/tests.rs`
@@ -248,7 +250,6 @@ U2 and U3 change the server and the runners; U4 builds the shared client pieces;
 - **Test scenarios:**
   - The label of `Wiadomość dla agenta` is `Message to the agent`; an unknown field name passes through unchanged.
   - `deliver` with an empty required field returns an English error with the English label of the field.
-  - Event descriptions of a step start are English.
 - **Verification:** the existing English CLI text tests pass unchanged.
 
 ### U5. CLI output in English
@@ -271,19 +272,17 @@ U2 and U3 change the server and the runners; U4 builds the shared client pieces;
 
 - **Goal:** every TUI text is English.
 - **Requirements:** R8, R9, R12, R13; KTD1, KTD2, KTD5, KTD8.
-- **Dependencies:** U4; U2 for the English repository refusals.
+- **Dependencies:** U4; U2 for the English panel definitions that the TUI tests load.
 - **Files:**
   - `src/tui/keymap.rs` (`BINDINGS`, scope names), `src/tui/` views, forms, notifications and help (about 1,000 literals; the largest areas are the keymap, the task-detail tabs, actions and forms, and the answer panel)
   - `src/tui/task_app/actions.rs` (`refusal_reason`, `failure_reason`), `src/tui/task_app/repositories.rs` (`field_of_refusal`), `src/tui/task_app/list.rs`, `src/tui/task_app/detail.rs`, `src/tui/chooser.rs`, `src/tui/stepped.rs`
   - Tests: `tests/integration/tui_state.rs`, `tests/integration/tui_render.rs`, `tests/integration/tui_mouse.rs`, `tests/integration/tui_panel.rs`, `src/tui/stepped.rs`
 - **Approach:**
   1. Replace the literals area by area, and move the assertions of each area to the English texts in the same step (KTD8).
-  2. `field_of_refusal` matches the English repository refusals of U2. Against an older server (F2) the form shows the error without marking its field.
-  3. Code that picks a style or a behaviour by comparing a shown text, such as `label_role` in `src/tui/task_app/list.rs` (the `nie wysłano` label is a problem), decides from the state that produced the text.
+  2. Code that picks a style or a behaviour by comparing a shown text, such as `label_role` in `src/tui/task_app/list.rs` (the `nie wysłano` label is a problem), decides from the state that produced the text.
 - **Test scenarios:**
   - Covers AE1. The task list and the help window render with English labels only.
   - Covers AE6. A gate whose question is written in Polish: the question stays Polish, and the labels around it are English.
-  - A repository registration refused with the server's English text marks the id field.
   - A task that was not sent shows its label with the problem style.
 - **Verification:** the English sweep over the main views (task list, task detail tabs, answer panel, history, repositories, automations, help) finds no Polish letter or known Polish word outside fixture data.
 
@@ -291,12 +290,12 @@ U2 and U3 change the server and the runners; U4 builds the shared client pieces;
 
 - **Goal:** the browser page is English.
 - **Requirements:** R8, R9, R12, R13; KD8; KTD5, KTD7.
-- **Dependencies:** none.
+- **Dependencies:** U4, for the wording of the field-name labels only.
 - **Files:**
   - `crates/narsor-web/ui/index.html`, `crates/narsor-web/ui/js/*.js` and `crates/narsor-web/ui/js/ui/*.js` (about 450 texts; the `pl-PL` date calls; the plural helper in `model.js`)
   - Tests: a new Rust test in `crates/narsor-web` that scans the embedded UI files, `tests/integration/web_ui.rs`, `crates/narsor-web/ui-tests/*.test.mjs`
 - **Approach:**
-  1. Replace the texts in place with KTD2's wording rule; the field-name labels use the same English labels as U4 (KTD5).
+  1. Replace the texts in place with KTD2's wording rule; `ui/js/panel.js` gets a map from the KTD5 keys to the English labels of U4, with the same wording (KTD5).
   2. Set `lang="en"` and the English boot and `<noscript>` texts in `index.html`; change the date calls to `en-GB`.
 - **Test scenarios:**
   - `GET /ui/` returns `lang="en"` and the English boot text.
