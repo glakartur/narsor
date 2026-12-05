@@ -21,7 +21,7 @@ use narsor_protocol::controller::{
 };
 use narsor_protocol::panel::define;
 
-use super::actions::{comment_reason, options, runner_alive, unavailable_reason, waiting};
+use super::actions::{comment_reason, exit_choice_reason, exit_words, runner_alive, waiting};
 
 /// The forms of `task`'s panel; empty while nothing can be sent to it.
 ///
@@ -95,7 +95,7 @@ pub(super) fn offer_forms(task: &TaskSummary) -> Option<PanelOffer> {
 /// Whether the task waits on one of the owner's own panels (a proposal of the
 /// conductor, a failed step, a failed provisioning, a problem of the runner),
 /// which keep their panels.
-fn keeps_own_panel(task: &TaskSummary) -> bool {
+pub(super) fn keeps_own_panel(task: &TaskSummary) -> bool {
     task.attention.iter().any(|item| {
         matches!(
             item.kind,
@@ -152,22 +152,29 @@ fn wait_form(
 /// its state. A restart or a resume is a command of the task's life with a key
 /// of its own, not an action of the workflow. `None` when it offers none.
 fn action_form(task: &TaskSummary) -> Option<PanelForm> {
-    if unavailable_reason(task, TaskActionId::Transition).is_some() {
+    if exit_choice_reason(task).is_some() {
         return None;
     }
-    let exits = options(task, TaskActionId::Transition)
+    let choices: Vec<PanelChoice> = task
+        .manual_transitions
         .iter()
-        .map(|exit| exit.label.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
+        .flat_map(|offer| &offer.exits)
+        .map(|exit| {
+            let (label, description) = exit_words(exit);
+            PanelChoice {
+                label,
+                description: Some(description),
+                action: Some(TaskActionId::Transition),
+            }
+        })
+        .collect();
+    if choices.is_empty() {
+        return None;
+    }
     Some(PanelForm {
         kind: PanelFormKind::Action,
         waiting_id: None,
-        choices: vec![PanelChoice {
-            label: "Wybierz wyjście".to_string(),
-            description: Some(exits),
-            action: Some(TaskActionId::Transition),
-        }],
+        choices,
         definition: None,
     })
 }

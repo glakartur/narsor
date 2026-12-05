@@ -63,7 +63,7 @@ use super::form::field;
 use super::form::layout::{WindowRow, WrapWidth};
 use super::input_form::{cycle_option, pasted_text};
 use super::keymap::{digit_of, lookup, Action, Context};
-use super::scroll::{one_line, sanitize, wrap_visible, ScrollState};
+use super::scroll::{one_line, sanitize, wrap_line, wrap_visible, ScrollState};
 use super::selection::{bracketed_list_rows, render_bracketed_list, DrawnItems, PREFIX_WIDTH};
 use super::style::{Role, Styles};
 
@@ -1042,6 +1042,38 @@ impl Chooser {
         top + self.field_rows()
     }
 
+    /// The rows a list and the description of the highlighted entry take in
+    /// a footer `width` columns wide, as [`render_footer`] draws them: the
+    /// larger of the two, not a fixed minimum.
+    fn footer_rows(&self, width: u16) -> u16 {
+        let list = list_rows(list_lines(&self.items), true);
+        let wide = width >= SIDE_BY_SIDE_MIN_WIDTH;
+        let description_width = if wide {
+            let list_width = list_width(&self.items, true).clamp(20, width / 2);
+            width.saturating_sub(list_width + 1).max(10)
+        } else {
+            width
+        };
+        let text = self.description_text();
+        let wrapped: usize = text
+            .iter()
+            .map(|line| wrap_line(line, usize::from(description_width.saturating_sub(3))).len())
+            .sum();
+        // The description starts two rows down: its heading and a gap.
+        let description = u16::try_from(wrapped).unwrap_or(u16::MAX).saturating_add(2);
+        if wide {
+            list.max(description)
+        } else {
+            list.saturating_add(description)
+        }
+    }
+
+    /// The rows the chooser needs when it is drawn as a footer in `width`
+    /// columns: its list and description, and the fields.
+    pub fn footer_height(&self, width: u16) -> u16 {
+        self.footer_rows(width) + self.field_rows_in(usize::from(width))
+    }
+
     /// Puts the keys in the fields of the highlighted entry, as `Tab` does
     /// (for an owner whose only entry is a text box).
     pub fn enter_fields(&mut self) {
@@ -1714,7 +1746,9 @@ fn render_with_style(
                 Constraint::Min(10),
             ])
             .areas(top);
-            for y in divider.y..divider.y.saturating_add(divider.height) {
+            // The rule runs beside the list and the description, no further.
+            let content = chooser.footer_rows(area.width).min(divider.height);
+            for y in divider.y..divider.y.saturating_add(content) {
                 frame.render_widget(
                     Paragraph::new(Line::styled("│", styles.of(Role::Done))),
                     Rect::new(divider.x, y, 1, 1),

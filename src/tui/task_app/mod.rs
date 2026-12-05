@@ -1086,6 +1086,12 @@ impl TaskApp {
 
     /// Folds a key into the state. Returns what needs the API.
     pub fn on_key(&mut self, key: KeyEvent) -> Request {
+        let request = self.on_key_inner(key);
+        self.drop_exit_requests();
+        request
+    }
+
+    fn on_key_inner(&mut self, key: KeyEvent) -> Request {
         // The view menu takes every key while it is open (the modal
         // contract): nothing below it acts.
         if self.view_menu.is_open() {

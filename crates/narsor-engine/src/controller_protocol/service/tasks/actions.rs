@@ -54,7 +54,10 @@ pub(super) fn offer(task: &TaskSummary) -> Vec<TaskActionOffer> {
     OFFERED
         .into_iter()
         .enumerate()
-        .filter(|(_, id)| unavailable_reason(task, *id).is_none())
+        .filter(|(_, id)| match id {
+            TaskActionId::Transition => exit_choice_reason(task).is_none(),
+            _ => unavailable_reason(task, *id).is_none(),
+        })
         .map(|(position, id)| {
             let mut offer = describe(task, id);
             offer.order = u32::try_from(position).unwrap_or(u32::MAX) * 10;
@@ -70,9 +73,6 @@ pub(super) fn offer(task: &TaskSummary) -> Vec<TaskActionOffer> {
 
 /// The name of the field of a comment for the agent.
 const COMMENT_FIELD: &str = narsor_protocol::panel::COMMENT_FIELD;
-/// The fields of an override.
-const TARGET_FIELD: &str = "stan docelowy";
-const REASON_FIELD: &str = "powód";
 
 /// `id` described for `task`, as a client draws it. Only for an available
 /// action: the words say what it does now.
@@ -210,31 +210,35 @@ fn stop_description(task: &TaskSummary) -> String {
     )
 }
 
-/// The manual transition: a submenu of the exits of the current state and,
-/// when the state allows it, the override.
+/// The label and the description of one exit, as the submenu and the form of
+/// the panel both show it.
+pub(super) fn exit_words(exit: &narsor_protocol::controller::TransitionExit) -> (String, String) {
+    let said = exit
+        .description
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or("Workflow nie opisuje tego wyjścia.");
+    (
+        format!("{} → {}", one_line(&exit.label), one_line(&exit.target)),
+        format!("{said}\nPrzechodzi do stanu „{}”.", one_line(&exit.target)),
+    )
+}
+
+/// The manual transition: a submenu of the exits of the current state. The
+/// forced jump is not an exit; it stays a command of the CLI.
 fn transition_menu(task: &TaskSummary) -> TaskActionOffer {
     let mut menu = TaskActionOffer::described(
         TaskActionId::Transition,
         "Wybierz wyjście",
-        "Kończy bieżący krok wybranym wyjściem workflow. Lista pokazuje wyjścia bieżącego \
-         stanu. Gdy zadanie działa, override (przejście do dowolnego stanu) wymaga powodu i \
-         trafia do audytu.",
+        "Kończy bieżący krok wybranym wyjściem workflow. Lista pokazuje wyjścia bieżącego stanu.",
     );
     menu.kind = TaskActionKind::Submenu;
     let Some(offer) = task.manual_transitions.as_ref() else {
         return menu;
     };
     for exit in &offer.exits {
-        let said = exit
-            .description
-            .as_deref()
-            .filter(|text| !text.trim().is_empty())
-            .unwrap_or("Workflow nie opisuje tego wyjścia.");
-        let mut child = TaskActionOffer::described(
-            TaskActionId::Transition,
-            format!("{} → {}", one_line(&exit.label), one_line(&exit.target)),
-            format!("{said}\nPrzechodzi do stanu „{}”.", one_line(&exit.target)),
-        );
+        let (label, description) = exit_words(exit);
+        let mut child = TaskActionOffer::described(TaskActionId::Transition, label, description);
         child.send = Some(TaskActionSend::operator(&OperatorCommand::Transition {
             target: exit.target.clone(),
             forced: false,
@@ -242,33 +246,35 @@ fn transition_menu(task: &TaskSummary) -> TaskActionOffer {
         }));
         menu.children.push(child);
     }
-    if offer.has_override() {
-        let mut child = TaskActionOffer::described(
-            TaskActionId::Transition,
-            "Override: dowolny stan",
-            format!(
-                "Wymusza przejście ze stanu „{}” do dowolnego stanu workflow, także poza \
-                 deklarowanymi wyjściami. Powód i autor trafiają do audytu zadania.",
-                one_line(&offer.from_state)
-            ),
-        );
-        child.irreversible = true;
-        child.fields = vec![
-            TaskActionField::new(TARGET_FIELD, TaskActionFieldKind::Select)
-                .required()
-                .with_options(offer.override_targets.clone()),
-            TaskActionField::new(REASON_FIELD, TaskActionFieldKind::Text)
-                .required()
-                .hinted("trafia do audytu"),
-        ];
-        child.send = Some(TaskActionSend::operator(&OperatorCommand::Transition {
-            target: placeholder(TARGET_FIELD),
-            forced: true,
-            reason: Some(placeholder(REASON_FIELD)),
-        }));
-        menu.children.push(child);
-    }
     menu
+}
+
+/// Why the offer has no exit choice for `task` now; `None` when it has one.
+/// This is the one rule of the offer of *Wybierz wyjście* and of the *Action*
+/// form of the panel. It does not guard the send: [`unavailable_reason`] does.
+pub(super) fn exit_choice_reason(task: &TaskSummary) -> Option<String> {
+    if super::panel::keeps_own_panel(task) {
+        return Some("zadanie ma własny panel".to_string());
+    }
+    // The answer of this wait is the choice of an output: its form is the
+    // exit choice, and the validator gives every output a transition.
+    if waiting(task).is_some_and(|form| {
+        matches!(
+            form.continuation,
+            InputContinuationView::CompleteStep | InputContinuationView::ResolveOutput
+        )
+    }) {
+        return None;
+    }
+    if let Some(from) = task.manual_transitions.as_ref() {
+        if from.exits.is_empty() {
+            return Some(format!(
+                "stan „{}” nie ma wyjść do wybrania",
+                one_line(&from.from_state)
+            ));
+        }
+    }
+    unavailable_reason(task, TaskActionId::Transition)
 }
 
 /// The choice of a step: a submenu of every step of the workflow, an agent's
@@ -1121,7 +1127,7 @@ impl ProtocolService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use narsor_protocol::controller::StepView;
+    use narsor_protocol::controller::{PanelFormKind, StepView};
     use serde_json::json;
 
     /// A summary in `runner_state`/`state`, as the server would serve it
@@ -1573,13 +1579,6 @@ mod tests {
             .map(|child| child.label.clone())
             .collect();
         assert_eq!(labels, [Some("done → completed".to_string())]);
-        let panel = super::super::task_panel(&task).expect("a panel offer");
-        let choices: Vec<_> = panel
-            .forms
-            .iter()
-            .flat_map(|form| form.choices.iter().map(|choice| choice.label.as_str()))
-            .collect();
-        assert!(choices.contains(&"Wybierz wyjście"), "{choices:?}");
     }
 
     #[test]
@@ -1590,44 +1589,93 @@ mod tests {
         assert!(offered(&task, TaskActionId::Transition).is_none());
     }
 
-    #[test]
-    fn the_override_fills_its_target_and_reason_from_the_fields() {
+    /// A running agent in `review` with the exits of `exits` and a forced
+    /// jump the workflow allows.
+    fn running_with_override(exits: &[(&str, &str)]) -> TaskSummary {
         let mut task = summary("running", "running", true);
         task.runner = Some(runner("review", "agent"));
-        task.manual_transitions = Some(TransitionOffer {
-            from_state: "review".to_string(),
-            exits: vec![narsor_protocol::controller::TransitionExit {
-                label: "approve".to_string(),
-                target: "merge".to_string(),
-                description: None,
-            }],
-            override_allowed: true,
-            override_targets: vec!["plan".to_string(), "merge".to_string()],
-        });
+        let mut offer = stopped_with_exits(exits).manual_transitions.unwrap();
+        offer.override_allowed = true;
+        offer.override_targets = vec!["plan".to_string(), "merge".to_string()];
+        task.manual_transitions = Some(offer);
+        task
+    }
+
+    #[test]
+    fn the_exit_choice_lists_the_declared_exits_and_no_forced_jump() {
+        let task = running_with_override(&[("approve", "merge"), ("abandon", "cancelled")]);
+
         let menu = offered(&task, TaskActionId::Transition).expect("offered");
+
         assert_eq!(menu.kind, TaskActionKind::Submenu);
-        assert_eq!(menu.children.len(), 2);
-        let forced = &menu.children[1];
-        assert!(forced.irreversible);
-        let sent = forced
-            .send
-            .as_ref()
-            .unwrap()
-            .resolve(&[
-                (TARGET_FIELD.to_string(), "plan".to_string()),
-                (REASON_FIELD.to_string(), "pilne".to_string()),
-            ])
-            .unwrap();
-        assert_eq!(
-            sent,
-            narsor_protocol::controller::ResolvedActionSend::Operator(
-                OperatorCommand::Transition {
-                    target: "plan".to_string(),
-                    forced: true,
-                    reason: Some("pilne".to_string()),
-                }
-            )
-        );
+        let labels: Vec<_> = menu
+            .children
+            .iter()
+            .filter_map(|c| c.label.clone())
+            .collect();
+        assert_eq!(labels, ["approve → merge", "abandon → cancelled"]);
+        assert!(menu.children.iter().all(|child| !child.irreversible));
+    }
+
+    #[test]
+    fn a_state_with_only_a_forced_jump_has_no_exit_choice_but_keeps_the_send_rule() {
+        let task = running_with_override(&[]);
+
+        assert!(offered(&task, TaskActionId::Transition).is_none());
+        let panel = super::super::task_panel(&task).expect("a panel offer");
+        assert!(panel
+            .forms
+            .iter()
+            .all(|form| form.kind != PanelFormKind::Action));
+        // The send is still allowed, so `task transition --override` works.
+        assert!(unavailable_reason(&task, TaskActionId::Transition).is_none());
+    }
+
+    #[test]
+    fn a_task_with_a_panel_of_its_own_has_no_exit_choice() {
+        let mut task = stopped_with_exits(&[("done", "completed")]);
+        task.attention = vec![serde_json::from_value(json!({
+            "kind": "failed_step",
+            "since": "2026-11-11T10:00:00Z",
+            "waiting_id": "x"
+        }))
+        .expect("an attention item")];
+
+        assert!(offered(&task, TaskActionId::Transition).is_none());
+    }
+
+    #[test]
+    fn the_action_form_of_the_panel_has_one_choice_per_exit_worded_like_the_menu() {
+        let task = stopped_with_exits(&[("done", "completed"), ("abandon", "cancelled")]);
+
+        let menu = offered(&task, TaskActionId::Transition).expect("offered");
+        let panel = super::super::task_panel(&task).expect("a panel offer");
+        let form = panel
+            .forms
+            .iter()
+            .find(|form| form.kind == PanelFormKind::Action)
+            .expect("an action form");
+
+        assert_eq!(form.choices.len(), menu.children.len());
+        for (choice, child) in form.choices.iter().zip(&menu.children) {
+            assert_eq!(Some(&choice.label), child.label.as_ref());
+            assert_eq!(choice.description, child.description);
+        }
+    }
+
+    #[test]
+    fn a_wait_for_the_choice_of_an_output_offers_the_exit_choice_and_its_own_form() {
+        let mut task = waiting_on("complete_step");
+        task.manual_transitions = stopped_with_exits(&[("answered", "plan")]).manual_transitions;
+
+        assert!(offered(&task, TaskActionId::Transition).is_some());
+        let panel = super::super::task_panel(&task).expect("a panel offer");
+        let form = panel
+            .forms
+            .iter()
+            .find(|form| form.kind == PanelFormKind::Action)
+            .expect("the wait's action form");
+        assert!(form.definition.is_some());
     }
 
     #[test]

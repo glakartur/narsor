@@ -121,6 +121,12 @@ impl TaskApp {
     /// (the branches of the workflow highlighted in the new-task form); a
     /// click selects and never runs or sends what it selected.
     pub fn on_mouse(&mut self, event: MouseEvent) -> Request {
+        let request = self.on_mouse_inner(event);
+        self.drop_exit_requests();
+        request
+    }
+
+    fn on_mouse_inner(&mut self, event: MouseEvent) -> Request {
         let Some(gesture) = Gesture::of(event.kind) else {
             return Request::None;
         };

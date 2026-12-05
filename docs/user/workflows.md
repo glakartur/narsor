@@ -79,7 +79,8 @@ What changed for old files:
   `true` no longer turns it on. Use `on`.
 * Only an agent or a script step can declare a `timeout` choice.
 * The unified shape has no `allow_manual_override`. The operator can force a jump
-  from every state that is not terminal, with a reason. See [the terminal
+  from every state that is not terminal, with a reason, with `narsor-cli task
+  transition --override`. See [the terminal
   interface](tui.md#terminal-interface-tui).
 
 The full rules are in [the workflow schema](../dev/workflow-schema.md).
