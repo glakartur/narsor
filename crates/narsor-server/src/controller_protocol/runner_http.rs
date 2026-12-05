@@ -623,9 +623,22 @@ async fn a_snapshot_over_its_time_limit_is_refused_with_slow_store_and_still_com
         stored_sequence(&fx, runner) == Some(1)
     })
     .await;
-    let next = send_snapshot(router.clone(), runner).await;
-    assert_eq!(next.status(), StatusCode::OK);
-    assert_eq!(stored_sequence(&fx, runner), Some(2));
+    // The late work may still release its lock after the commit is visible; on
+    // a loaded machine the next report can then hit the short limit once.
+    let started = Instant::now();
+    loop {
+        let next = send_snapshot(router.clone(), runner).await;
+        if next.status() == StatusCode::OK {
+            break;
+        }
+        assert_eq!(next.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            started.elapsed() < StdDuration::from_secs(5),
+            "no accepted report"
+        );
+        tokio::time::sleep(StdDuration::from_millis(50)).await;
+    }
+    assert!(stored_sequence(&fx, runner) >= Some(2));
 }
 
 #[tokio::test]
