@@ -14,9 +14,9 @@ test('tagOf reads externally tagged enums', () => {
 });
 
 test('field checks follow the TUI', () => {
-  assert.equal(fieldProblem({ name: 'a', required: true, kind: 'x' }, '  '), "Pole 'a' jest wymagane.");
+  assert.equal(fieldProblem({ name: 'a', required: true, kind: 'x' }, '  '), "Field 'a' is required.");
   assert.equal(fieldProblem({ name: 'a', kind: 'x' }, ''), null);
-  assert.equal(fieldProblem({ name: 's', kind: { select: { options: ['a'] } } }, 'b'), "'b' nie jest dozwoloną wartością pola 's'.");
+  assert.equal(fieldProblem({ name: 's', kind: { select: { options: ['a'] } } }, 'b'), "'b' is not an allowed value for field 's'.");
   const { problems, values } = checkEntry({ fields: [{ name: 'a', kind: 'x' }, { name: 'b', kind: 'x', value: 'start' }] }, { a: '' });
   assert.deepEqual(problems, {});
   assert.deepEqual(values, [['b', 'start']]);
@@ -29,7 +29,7 @@ test('complete sets the label field and the chosen label', () => {
 });
 
 test('answer needs an answer or an option', () => {
-  assert.throws(() => deliver(def('answer'), 0, []), /Wpisz odpowiedź/);
+  assert.throws(() => deliver(def('answer'), 0, []), /Type an answer/);
   assert.deepEqual(deliver(def('answer'), 0, [['option', 'a']]).values, { option: 'a' });
 });
 
@@ -53,9 +53,9 @@ test('output maps artifacts, variables, extra lines and the comment', () => {
 
 test('output refuses a bad line and a key given twice', () => {
   const definition = def({ output: { label: 'done' } });
-  assert.throws(() => deliver(definition, 0, [['variables (klucz=wartość)', 'nokey']]), /klucz=wartość/);
-  assert.throws(() => deliver(definition, 0, [['variables (klucz=wartość)', '=1']]), /nie ma klucza/);
-  assert.throws(() => deliver(definition, 0, [['variables.a', '1'], ['variables (klucz=wartość)', 'a=2']]), /podany dwa razy/);
+  assert.throws(() => deliver(definition, 0, [['variables (klucz=wartość)', 'nokey']]), /key=value/);
+  assert.throws(() => deliver(definition, 0, [['variables (klucz=wartość)', '=1']]), /has no key/);
+  assert.throws(() => deliver(definition, 0, [['variables.a', '1'], ['variables (klucz=wartość)', 'a=2']]), /appears twice/);
 });
 
 test('message, approve, return and entry limit', () => {
@@ -67,8 +67,8 @@ test('message, approve, return and entry limit', () => {
 
 test('permission pattern: empty or with a bracket is refused', () => {
   const plan = { permission: { decision: { decision: 'allow', scope: 'pattern' } } };
-  assert.throws(() => deliver(def(plan), 0, []), /Wzorzec/);
-  assert.throws(() => deliver(def(plan), 0, [['Wzorzec polecenia', 'npm (x)']]), /Wzorzec/);
+  assert.throws(() => deliver(def(plan), 0, []), /pattern must not be empty/);
+  assert.throws(() => deliver(def(plan), 0, [['Wzorzec polecenia', 'npm (x)']]), /pattern must not be empty/);
   const ok = deliver(def(plan), 0, [['Wzorzec polecenia', ' npm run * '], ['Wiadomość dla agenta', ' ']]);
   assert.deepEqual(ok.permission_decision, { decision: 'allow', scope: 'pattern', pattern: 'npm run *' });
   const exact = deliver(def({ permission: { decision: { decision: 'deny', scope: 'exact_operation' } } }), 0, [['Wiadomość dla agenta', 'no']]);
@@ -86,7 +86,7 @@ test('resolveSend for the three types', () => {
     { route: 'operator', body: { kind: 'select_step', target: 'work', note: 'fix', nested: [null, { b: null }] } },
   );
   assert.deepEqual(resolveSend({ type: 'comment', field: 'tekst' }, { tekst: ' hi ' }), { route: 'comment', body: 'hi' });
-  assert.throws(() => resolveSend({ type: 'comment', field: 'tekst' }, { tekst: ' ' }), /wymagane/);
+  assert.throws(() => resolveSend({ type: 'comment', field: 'tekst' }, { tekst: ' ' }), /is required/);
   assert.deepEqual(resolveSend({ type: 'refresh_environment' }, {}), { route: 'refresh_environment', body: null });
   assert.throws(() => resolveSend({ type: 'teleport' }, {}), /nowszej wersji/);
   assert.equal(fillPlaceholders('a {{b}}', { b: 'x' }), 'a {{b}}');
@@ -108,6 +108,6 @@ test('the notice of an environment refresh counts the changes, or says nothing c
     type: 'refreshed', old_identity: 'a', new_identity: 'b', generation: 2, change_count: 3,
     diff: { profile: { before: 'small', after: 'large' }, tools: { added: ['glab'], removed: ['jq'] } },
   });
-  assert.match(refreshed, /^środowisko odświeżone — 3 zmiany/);
-  assert.match(refreshOutcomeText({ type: 'unchanged', identity: 'a' }), /^środowisko bez zmian/);
+  assert.match(refreshed, /^environment refreshed: 3 changes/);
+  assert.match(refreshOutcomeText({ type: 'unchanged', identity: 'a' }), /^environment unchanged/);
 });

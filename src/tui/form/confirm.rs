@@ -13,7 +13,7 @@ use crate::tui::keymap::{self, Context};
 use crate::tui::style::{Role, Styles};
 
 /// The question, the same in every form (Z7): no values are repeated in it.
-pub const QUESTION: &str = "Zatwierdzić formularz?";
+pub const QUESTION: &str = "Confirm the form?";
 
 /// Draws the window in the middle of `area`; it fits any area down to the
 /// smallest terminal, where the frame gives way before the text does.
@@ -29,7 +29,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: &Styles) {
         width,
         height,
     );
-    let block = styles.popup("Potwierdzenie", Role::Focus);
+    let block = styles.popup("Confirmation", Role::Focus);
     let inner = block.inner(place);
     frame.render_widget(Clear, place);
     frame.render_widget(block, place);

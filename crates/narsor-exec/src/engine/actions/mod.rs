@@ -371,7 +371,7 @@ impl TimedOutAction {
 
         if declared_outputs.iter().any(|label| label == TIMEOUT_LABEL) {
             return Ok(ActionResult {
-                reason: format!("krok przekroczył limit czasu {seconds}s"),
+                reason: format!("step exceeded the time limit of {seconds}s"),
                 data: serde_json::json!({ "timeout_secs": seconds }),
                 ..ActionResult::new(TIMEOUT_LABEL)
             });

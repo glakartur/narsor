@@ -6548,7 +6548,7 @@ fn a_task_with_a_live_workload_or_whose_work_ended_is_not_refreshed() {
             |fx, lease| {
                 fx.running("task-1", lease);
             },
-            "wstrzymaj je",
+            "pause it",
         ),
         (
             "provisioning",
@@ -6557,7 +6557,7 @@ fn a_task_with_a_live_workload_or_whose_work_ended_is_not_refreshed() {
                 fx.observe("task-1", lease, Observation::StartAccepted)
                     .unwrap();
             },
-            "wstrzymaj je",
+            "pause it",
         ),
         (
             "pause requested",
@@ -6565,7 +6565,7 @@ fn a_task_with_a_live_workload_or_whose_work_ended_is_not_refreshed() {
                 fx.running("task-1", lease);
                 fx.command("task-1", OwnerCommand::Pause, "pause-1");
             },
-            "jest wstrzymywane",
+            "is pausing",
         ),
         (
             "unknown",
@@ -6578,7 +6578,7 @@ fn a_task_with_a_live_workload_or_whose_work_ended_is_not_refreshed() {
                 )
                 .unwrap();
             },
-            "nie wiadomo",
+            "not known",
         ),
         (
             "queued and admitted",
@@ -6592,14 +6592,14 @@ fn a_task_with_a_live_workload_or_whose_work_ended_is_not_refreshed() {
                     .reservation
                     .is_some());
             },
-            "dopuszczone",
+            "admitted",
         ),
         (
             "stopped and finished",
             |fx, lease| {
                 stopped_finished(fx, "task-1", lease);
             },
-            "zadanie jest zakończone",
+            "the task is finished",
         ),
         (
             "archiving",
@@ -6607,7 +6607,7 @@ fn a_task_with_a_live_workload_or_whose_work_ended_is_not_refreshed() {
                 fx.running("task-1", lease);
                 fx.command("task-1", OwnerCommand::Archive, "archive-1");
             },
-            "archiwizowane",
+            "being archived",
         ),
         (
             "archived",
@@ -6615,7 +6615,7 @@ fn a_task_with_a_live_workload_or_whose_work_ended_is_not_refreshed() {
                 fx.create("task-1");
                 fx.command("task-1", OwnerCommand::Archive, "archive-1");
             },
-            "archiwizowane",
+            "being archived",
         ),
     ];
     for (case, setup, expected) in cases {

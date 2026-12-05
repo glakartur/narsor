@@ -54,13 +54,13 @@ export function App({ store, onSignOut }) {
     const index = queue.indexOf(task);
     const anchor = queue[index + delta];
     if (!anchor) {
-      store.notify('warning', `przesuń: to zadanie jest już ${delta < 0 ? 'pierwsze' : 'ostatnie'} w kolejce`);
+      store.notify('warning', `move: this task is already ${delta < 0 ? 'first' : 'last'} in the queue`);
       return;
     }
     const target = { to: delta < 0 ? 'before' : 'after', task_id: anchor.task_id };
     store.mutate((api) => api.move(task.task_id, target, task.generation), {
-      success: `${titleOf(task)}: przesunięto ${delta < 0 ? 'przed' : 'za'} ${titleOf(anchor)}`,
-      failure: `${titleOf(task)}: przesunięcie odrzucone`,
+      success: `${titleOf(task)}: moved ${delta < 0 ? 'before' : 'after'} ${titleOf(anchor)}`,
+      failure: `${titleOf(task)}: move rejected`,
     }).catch(() => {});
   };
 

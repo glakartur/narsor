@@ -1,4 +1,4 @@
-//! The entry (`in`) and exit (`out`) scripts of a watched gate on *Przebieg*
+//! The entry (`in`) and exit (`out`) scripts of a watched gate on *Progress*
 //! (R20): a control-plane overlay on the runner timeline. While an entry
 //! script failed its last attempt the gate's position shows `failure`; the
 //! attempts of every script are lines under the gate's step, never steps of
@@ -72,13 +72,13 @@ fn entry_failure(gate: &TaskGateAutomationView) -> String {
                 .map(|error| format!(": {}", excerpt(error)))
                 .unwrap_or_default();
             format!(
-                "skrypt wejścia {}: próba {} z {} nieudana{error}",
+                "entry script {}: attempt {} of {} failed{error}",
                 one_line(&hook.automation),
                 hook.attempts,
                 hook.max_attempts
             )
         }
-        None => "skrypt wejścia nie powiódł się".to_string(),
+        None => "the entry script failed".to_string(),
     }
 }
 
@@ -86,20 +86,17 @@ fn entry_failure(gate: &TaskGateAutomationView) -> String {
 /// ended attempt.
 pub fn lines(gate: &TaskGateAutomationView, styles: &Styles) -> Vec<Line<'static>> {
     let (phase, role) = match gate.phase {
-        GateAutomationPhase::Entering => ("⏳ czeka na skrypty wejścia", Role::Live),
-        GateAutomationPhase::Ready => ("wejście gotowe", Role::Done),
-        GateAutomationPhase::EntryFailed => ("✗ skrypt wejścia nie powiódł się", Role::Problem),
-        GateAutomationPhase::Exiting => ("⏳ czeka na skrypty wyjścia", Role::Live),
-        GateAutomationPhase::Released => ("skrypty wyjścia zakończone", Role::Done),
-        GateAutomationPhase::Unrecognized => ("stan skryptów nieznany", Role::Done),
+        GateAutomationPhase::Entering => ("⏳ waits for the entry scripts", Role::Live),
+        GateAutomationPhase::Ready => ("entry ready", Role::Done),
+        GateAutomationPhase::EntryFailed => ("✗ the entry script failed", Role::Problem),
+        GateAutomationPhase::Exiting => ("⏳ waits for the exit scripts", Role::Live),
+        GateAutomationPhase::Released => ("exit scripts finished", Role::Done),
+        GateAutomationPhase::Unrecognized => ("script state unknown", Role::Done),
     };
-    let mut head = format!("kolejka {} · {phase}", one_line(&gate.queue));
+    let mut head = format!("queue {} · {phase}", one_line(&gate.queue));
     if let Some(exit) = &gate.exit {
         let choice = exit.choice.as_deref().map(one_line).unwrap_or_default();
-        head.push_str(&format!(
-            " · wyjście {choice} ({})",
-            author_word(&exit.author)
-        ));
+        head.push_str(&format!(" · exit {choice} ({})", author_word(&exit.author)));
     }
     let mut lines = vec![Line::styled(head, styles.of(role))];
     for hook in &gate.hooks {
@@ -112,15 +109,11 @@ fn hook_lines<'a>(
     hook: &'a GateHookView,
     styles: &'a Styles,
 ) -> impl Iterator<Item = Line<'static>> + 'a {
-    let phase = if hook.hook == "out" {
-        "wyjście"
-    } else {
-        "wejście"
-    };
+    let phase = if hook.hook == "out" { "exit" } else { "entry" };
     let waiting = hook.waiting_for.as_deref().map(|file| {
         Line::styled(
             format!(
-                "  {phase} · {} · ⏳ czeka na plik katalogu {}: popraw lub usuń plik albo uruchom krok ponownie",
+                "  {phase} · {} · ⏳ waits for the catalogue file {}: fix or remove the file, or start the step again",
                 one_line(&hook.automation),
                 one_line(file)
             ),
@@ -131,7 +124,7 @@ fn hook_lines<'a>(
         .iter()
         .map(move |entry| {
             let mut text = format!(
-                "  {phase} · {} · próba {} z {}",
+                "  {phase} · {} · attempt {} of {}",
                 one_line(&hook.automation),
                 entry.attempt,
                 hook.max_attempts
@@ -142,16 +135,16 @@ fn hook_lines<'a>(
                     Role::Problem
                 }
                 (None, Some(reason)) => {
-                    text.push_str(&format!(" · pominięta: {}", excerpt(reason)));
+                    text.push_str(&format!(" · skipped: {}", excerpt(reason)));
                     Role::Done
                 }
                 (None, None) => {
-                    text.push_str(" · ✓ udana");
+                    text.push_str(" · ✓ succeeded");
                     Role::Done
                 }
             };
             if entry.retry_at.is_some() {
-                text.push_str(&format!(" · następna próba {}", clock(entry.retry_at)));
+                text.push_str(&format!(" · next attempt {}", clock(entry.retry_at)));
             }
             Line::styled(text, styles.of(role))
         })
@@ -160,12 +153,12 @@ fn hook_lines<'a>(
 
 fn author_word(author: &str) -> &'static str {
     match author {
-        "person" => "osoba",
-        "automation" => "automatyzacja",
+        "person" => "person",
+        "automation" => "automation",
         "operator" => "operator",
-        "task_end" => "koniec zadania",
+        "task_end" => "task end",
         "runner" => "runner",
-        _ => "nieznany autor",
+        _ => "unknown author",
     }
 }
 

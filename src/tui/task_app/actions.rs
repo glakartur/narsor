@@ -135,14 +135,14 @@ impl Availability {
 
 /// Said when the server gave no list of actions (a server from before the
 /// offer, or no data).
-pub const NO_OFFER: &str = "niedostępne: brak danych z serwera";
+pub const NO_OFFER: &str = "unavailable: no data from the server";
 /// Said of an action the server does not offer now: it offers only what can
 /// be done.
-pub const NOT_OFFERED: &str = "niedostępne teraz";
+pub const NOT_OFFERED: &str = "unavailable now";
 /// What the panel says when the server gave no list of actions (R6).
-pub const NO_DATA_TEXT: &str = "Brak danych z serwera: serwer nie podał listy akcji.";
+pub const NO_DATA_TEXT: &str = "No data from the server: the server gave no list of actions.";
 /// What the panel says when the list of actions is empty.
-pub const NOTHING_TEXT: &str = "Brak dostępnych akcji dla tego zadania.";
+pub const NOTHING_TEXT: &str = "No actions are available for this task.";
 
 /// The offer of the server for `id`, if it made one.
 fn offer_of(task: &TaskSummary, id: TaskActionId) -> Option<&TaskActionOffer> {
@@ -158,7 +158,7 @@ fn offered(task: &TaskSummary, id: TaskActionId) -> Availability {
     match offer_of(task, id) {
         None => Availability::because(NOT_OFFERED),
         Some(offer) if offer.available => Availability::Available,
-        Some(offer) => Availability::because(offer.reason.as_deref().unwrap_or("niedostępne")),
+        Some(offer) => Availability::because(offer.reason.as_deref().unwrap_or("unavailable")),
     }
 }
 
@@ -174,7 +174,7 @@ pub fn availability(task: &TaskSummary, action: TaskAction) -> Availability {
             if openable_links(task).next().is_some() {
                 Availability::Available
             } else {
-                Availability::because("zadanie nie ma jeszcze linku do PR")
+                Availability::because("the task has no PR link yet")
             }
         }
         TaskAction::Comment => offered(task, TaskActionId::Comment),
@@ -204,11 +204,11 @@ fn openable_links(task: &TaskSummary) -> impl Iterator<Item = (&str, String, Str
 }
 
 /// The word that opens a notification about `action`
-/// ("link: zadanie nie ma jeszcze linku do PR").
+/// ("link: the task has no PR link yet").
 pub fn verb(action: TaskAction) -> &'static str {
     match action {
         TaskAction::OpenLink => "link",
-        TaskAction::Comment => "komentarz",
+        TaskAction::Comment => "comment",
     }
 }
 
@@ -253,7 +253,7 @@ pub struct ActionRequest {
     pub generation: u64,
     /// The key a retry of this decision reuses.
     pub key: String,
-    /// What the action is called, for a refusal ("pauza").
+    /// What the action is called, for a refusal ("pause").
     pub verb: String,
     /// What the notification says when it was accepted.
     pub summary: String,
@@ -380,7 +380,7 @@ impl ActionPanel {
                 PanelContent::Entries
             },
             links,
-            form: SteppedForm::new("Akcje", entries),
+            form: SteppedForm::new("Actions", entries),
             generation: task.generation,
             latest_generation: task.generation,
             in_details: false,
@@ -496,7 +496,7 @@ fn panel_offers(task: &TaskSummary) -> (Vec<TaskActionOffer>, PanelContent) {
 }
 
 /// The label of the client's entry that opens the link submenu.
-const OPEN_LINK: &str = "Otwórz link";
+const OPEN_LINK: &str = "Open the link";
 
 /// The entries of the form for `offers`, and the submenu of `links` at the
 /// end, set apart from the server's actions. Opening a link changes nothing,
@@ -516,14 +516,14 @@ fn panel_entries(
             .map(|link| {
                 StepEntry::immediate(ChooserItem::new(
                     link.label.clone(),
-                    format!("Otwiera w przeglądarce:\n{}", link.url),
+                    format!("Opens in the browser:\n{}", link.url),
                 ))
             })
             .collect();
         entries.push(StepEntry::submenu(
             ChooserItem::new(
                 OPEN_LINK,
-                "Otwiera w przeglądarce wybrany link do PR zadania.",
+                "Opens the selected PR link of the task in the browser.",
             )
             .separated(),
             children,
@@ -702,11 +702,11 @@ pub(super) fn chooser_context(chooser: &Chooser) -> Context {
 fn comment_effect(task: &TaskSummary) -> String {
     offer_of(task, TaskActionId::Comment)
         .and_then(|offer| offer.effect.clone())
-        .unwrap_or_else(|| "Wysyła tekst do agenta.".to_string())
+        .unwrap_or_else(|| "Sends the text to the agent.".to_string())
 }
 
 /// The label of action 0: the way to write to the agent from any wait.
-pub(super) const WRITE_TO_AGENT: &str = "Napisz do agenta";
+pub(super) const WRITE_TO_AGENT: &str = "Write to the agent";
 
 /// Action 0, as an entry of a list that stands alone of any panel (KTD3).
 ///
@@ -768,9 +768,9 @@ fn link_requests(task: &TaskSummary) -> Vec<LinkRequest> {
 fn accepted_summary(label: &str, send: &ActionSend) -> String {
     let label = one_line(label);
     match send {
-        ActionSend::Owner(_) | ActionSend::RefreshEnvironment => format!("„{label}” zlecone"),
-        ActionSend::Operator(_) => format!("„{label}” wysłane do runnera"),
-        ActionSend::Comment(_) => "komentarz wysłany".to_string(),
+        ActionSend::Owner(_) | ActionSend::RefreshEnvironment => format!("\"{label}\" ordered"),
+        ActionSend::Operator(_) => format!("\"{label}\" sent to the runner"),
+        ActionSend::Comment(_) => "comment sent".to_string(),
     }
 }
 
@@ -876,7 +876,10 @@ impl TaskApp {
             if let Some(label) = lost {
                 self.notify(
                     Severity::Warning,
-                    format!("„{}”: akcja nie jest już dostępna", one_line(&label)),
+                    format!(
+                        "\"{}\": the action is no longer available",
+                        one_line(&label)
+                    ),
                 );
             }
         }
@@ -988,7 +991,7 @@ impl TaskApp {
         self.send_chosen(&task_id, generation, offer, values)
     }
 
-    /// The exit labelled `label` in the offer of *Wybierz wyjście*, sent as
+    /// The exit labelled `label` in the offer of *Choose the exit*, sent as
     /// the menu sent it. The offer may have changed since the panel was drawn:
     /// then nothing is sent and the bar says so.
     pub(super) fn send_exit_choice(&mut self, label: &str) -> Request {
@@ -1159,7 +1162,7 @@ impl TaskApp {
         if text.is_empty() {
             self.notify(
                 Severity::Warning,
-                "napisz do agenta: wpisz, co agent ma zobaczyć",
+                "write to the agent: type what the agent should see",
             );
             return Request::None;
         }
@@ -1168,8 +1171,8 @@ impl TaskApp {
         Request::Act(Box::new(self.action_request(
             &task,
             task.generation,
-            "komentarz",
-            "komentarz wysłany".to_string(),
+            "comment",
+            "comment sent".to_string(),
             ActionSend::Comment(text),
         )))
     }
@@ -1346,9 +1349,7 @@ impl TaskApp {
                 }
                 let (severity, text) = match command.status {
                     OperatorCommandStatus::Queued => (Severity::Success, summary),
-                    OperatorCommandStatus::Applied => {
-                        (Severity::Success, format!("{verb} wykonane"))
-                    }
+                    OperatorCommandStatus::Applied => (Severity::Success, format!("{verb} done")),
                     OperatorCommandStatus::Rejected => (
                         Severity::Error,
                         rejection_text(&verb, command.detail.as_deref()),
@@ -1402,18 +1403,15 @@ impl TaskApp {
         let Some(url) = safe_link_url(&link.url) else {
             self.notify(
                 Severity::Error,
-                format!("{}: adres linku jest niebezpieczny", link.label),
+                format!("{}: the link address is unsafe", link.label),
             );
             return;
         };
         match launch_browser(&url) {
-            Ok(()) => self.notify(Severity::Success, format!("otwarto link {}", link.label)),
+            Ok(()) => self.notify(Severity::Success, format!("opened the link {}", link.label)),
             Err(error) => self.notify(
                 Severity::Error,
-                format!(
-                    "link {}: nie udało się uruchomić przeglądarki ({error})",
-                    link.label
-                ),
+                format!("link {}: could not start the browser ({error})", link.label),
             ),
         }
     }
@@ -1436,24 +1434,24 @@ impl TaskApp {
 pub fn environment_refresh_notice(outcome: &EnvironmentRefreshResult) -> String {
     match outcome {
         EnvironmentRefreshResult::Refreshed { change_count, .. } => match *change_count {
-            0 => "środowisko odświeżone".to_string(),
+            0 => "environment refreshed".to_string(),
             count => format!(
-                "środowisko odświeżone — {count} {}; zadanie dostanie je przy następnym \
-                 uruchomieniu",
-                crate::tui::plural(count, ["zmiana", "zmiany", "zmian"])
+                "environment refreshed — {count} {}; the task gets it at the next \
+                 start",
+                crate::tui::plural(count, ["change", "changes"])
             ),
         },
         EnvironmentRefreshResult::Unchanged { .. } => {
-            "środowisko bez zmian — katalog daje to samo środowisko".to_string()
+            "environment unchanged — the catalogue gives the same environment".to_string()
         }
-        EnvironmentRefreshResult::Unrecognized => "odświeżenie środowiska przyjęte".to_string(),
+        EnvironmentRefreshResult::Unrecognized => "environment refresh accepted".to_string(),
     }
 }
 
 /// What the bar adds when the task waits for a slot after the command.
-pub(super) const QUEUED_FOR_SLOT: &str = " — w kolejce, czeka na slot";
+pub(super) const QUEUED_FOR_SLOT: &str = " — queued, waits for a slot";
 
-/// What the *Dyrygent* tab sent through the shared path of operator commands.
+/// What the *Conductor* tab sent through the shared path of operator commands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ConductorSent {
     /// A message to the conductor; `starts` names the thread it starts.
@@ -1485,33 +1483,35 @@ fn conductor_command(send: &ActionSend) -> Option<ConductorSent> {
     }
 }
 
-/// What a command is called in a verdict: "przerwanie kroku".
+/// What a command is called in a verdict: "step interruption".
 fn command_name(command: Option<&OperatorCommand>) -> String {
     match command {
-        Some(OperatorCommand::Interrupt) => "przerwanie kroku".to_string(),
-        Some(OperatorCommand::StopStep) => "zatrzymanie kroku".to_string(),
-        Some(OperatorCommand::SelectStep { target, .. }) => format!("wybór kroku „{target}”"),
+        Some(OperatorCommand::Interrupt) => "step interruption".to_string(),
+        Some(OperatorCommand::StopStep) => "step stop".to_string(),
+        Some(OperatorCommand::SelectStep { target, .. }) => {
+            format!("selection of the step \"{target}\"")
+        }
         Some(OperatorCommand::Transition {
             target,
             forced: false,
             ..
-        }) => format!("przejście do „{}”", one_line(target)),
+        }) => format!("transition to \"{}\"", one_line(target)),
         Some(OperatorCommand::Transition {
             target,
             forced: true,
             ..
-        }) => format!("override do „{}”", one_line(target)),
-        Some(OperatorCommand::RestartStep { .. }) => "restart kroku".to_string(),
-        Some(OperatorCommand::ConductorChat { .. }) => "wiadomość do dyrygenta".to_string(),
+        }) => format!("override to \"{}\"", one_line(target)),
+        Some(OperatorCommand::RestartStep { .. }) => "step restart".to_string(),
+        Some(OperatorCommand::ConductorChat { .. }) => "message to the conductor".to_string(),
         Some(OperatorCommand::ConfirmProposal { .. } | OperatorCommand::RejectProposal { .. }) => {
-            "decyzja o propozycji dyrygenta".to_string()
+            "decision on the conductor proposal".to_string()
         }
-        Some(OperatorCommand::UndoDecision { .. }) => "cofnięcie decyzji dyrygenta".to_string(),
+        Some(OperatorCommand::UndoDecision { .. }) => "undo of the conductor decision".to_string(),
         // Historical: no longer sent, but still in old event logs.
         Some(OperatorCommand::SetConductorHarness { .. }) => {
-            "zmiana harnessu dyrygenta".to_string()
+            "change of the conductor harness".to_string()
         }
-        None => "polecenie operatora".to_string(),
+        None => "operator command".to_string(),
     }
 }
 
@@ -1521,12 +1521,12 @@ pub fn resolved_notice(resolved: &CommandResolved) -> (Severity, String) {
     match resolved.status {
         OperatorCommandStatus::Applied => {
             let tail = match resolved.command {
-                Some(OperatorCommand::Transition { .. }) => " — runner kontynuuje",
+                Some(OperatorCommand::Transition { .. }) => " — the runner continues",
                 _ => "",
             };
             (
                 Severity::Success,
-                format!("{}: {name} wykonane{tail}", resolved.title),
+                format!("{}: {name} done{tail}", resolved.title),
             )
         }
         _ => (
@@ -1544,8 +1544,8 @@ fn rejection_text(name: &str, detail: Option<&str>) -> String {
     let reason = detail
         .map(one_line)
         .filter(|reason| !reason.trim().is_empty())
-        .unwrap_or_else(|| "bez podania przyczyny".to_string());
-    format!("{name} odrzucone przez runnera — {reason}")
+        .unwrap_or_else(|| "no reason given".to_string());
+    format!("{name} rejected by the runner — {reason}")
 }
 
 /// What the bar says about a command the server refused or could not carry.
@@ -1555,8 +1555,8 @@ fn refusal_notice(title: &str, verb: &str, error: &ClientError) -> (Severity, St
             return (
                 Severity::Warning,
                 format!(
-                    "{title}: backend jest pełny — {verb} nie wykonane, zadanie zachowuje stan \
-                     ({}); spróbuj, gdy zwolni się slot",
+                    "{title}: the backend is full — {verb} not done, the task keeps its state \
+                     ({}); try again when a slot frees up",
                     one_line(message)
                 ),
             );
@@ -1565,12 +1565,12 @@ fn refusal_notice(title: &str, verb: &str, error: &ClientError) -> (Severity, St
     if is_transport(error) {
         return (
             Severity::Error,
-            format!("{title}: nie wysłano ({verb}) — {}", failure_reason(error)),
+            format!("{title}: not sent ({verb}) — {}", failure_reason(error)),
         );
     }
     (
         Severity::Error,
-        format!("{title}: {verb} odrzucone — {}", refusal_reason(error)),
+        format!("{title}: {verb} rejected — {}", refusal_reason(error)),
     )
 }
 
@@ -1584,14 +1584,14 @@ pub fn refusal_reason(error: &ClientError) -> String {
     let said = one_line(message);
     let known = match code.as_str() {
         "operator_command_refused" => return said,
-        "override_reason_required" => "override wymaga powodu",
+        "override_reason_required" => "override needs a reason",
         "override_not_allowed" => {
-            "ten stan nie dopuszcza override (w starym kształcie workflow: allow_manual_override)"
+            "this state does not allow override (in the old workflow shape: allow_manual_override)"
         }
-        "illegal_transition" => "to przejście nie jest dozwolone z bieżącego stanu",
-        "missing_target" => "brak stanu docelowego przejścia",
-        "stale_generation" => "zadanie zmieniło się w międzyczasie",
-        "idempotency_key_reused" => "ten klucz został już użyty dla innego polecenia",
+        "illegal_transition" => "this transition is not allowed from the current state",
+        "missing_target" => "the transition has no target state",
+        "stale_generation" => "the task changed in the meantime",
+        "idempotency_key_reused" => "this key was already used for another command",
         _ => return said,
     };
     if said.trim().is_empty() {
@@ -1662,14 +1662,14 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles)
         Overlay::Comment(form) => render_list(
             frame,
             area,
-            &format!("Komentarz · {title}"),
+            &format!("Comment · {title}"),
             &mut form.chooser,
             styles,
         ),
         Overlay::Harness(list) => {
-            render_list(frame, area, "Domyślny harness", list.chooser_mut(), styles)
+            render_list(frame, area, "Default harness", list.chooser_mut(), styles)
         }
-        Overlay::Limit(list) => render_list(frame, area, "Limit zadań", list.chooser_mut(), styles),
+        Overlay::Limit(list) => render_list(frame, area, "Task limit", list.chooser_mut(), styles),
     };
     Some(place)
 }
@@ -1729,12 +1729,12 @@ pub fn render_panel(
     styles: &Styles,
 ) {
     // With a form, the frame title carries its path and step. Without one it
-    // is `Akcje`, which is also the start of the path.
+    // is `Actions`, which is also the start of the path.
     let mut heading = match panel.content {
         PanelContent::Entries => {
             format!("{} · {}", panel.form.heading(), panel.form.step_text())
         }
-        PanelContent::Nothing | PanelContent::NoData => "Akcje".to_string(),
+        PanelContent::Nothing | PanelContent::NoData => "Actions".to_string(),
     };
     if !title.is_empty() {
         heading.push_str(" · ");
@@ -1751,7 +1751,7 @@ pub fn render_panel(
             let mut keys = Vec::new();
             for (key, label) in keymap::hints(Context::Menu)
                 .into_iter()
-                .filter(|(_, label)| *label == "zamknij")
+                .filter(|(_, label)| *label == "close")
             {
                 keys.push(Span::styled(format!(" {key} "), styles.key_cap()));
                 keys.push(Span::raw(format!("{label} ")));

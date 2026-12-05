@@ -8,7 +8,7 @@ test('a usage reading that is not fresh shows how old it is', () => {
   const ageAt = (observedAt) => usageGroups({ harnesses: [{ harness: 'claude-code', observed_at: observedAt, limits }] }, now)[0].age;
   assert.deepEqual(
     ['2026-11-13T09:59:30Z', '2026-11-13T09:57:00Z', '2026-11-13T07:55:00Z'].map(ageAt),
-    [undefined, '3m temu', '2h5m temu'],
+    [undefined, '3m ago', '2h5m ago'],
   );
 });
 
@@ -46,7 +46,7 @@ test('event details follow the TUI texts', () => {
   assert.equal(eventDetail({ type: 'human_input_received', output_label: 'ok' }), 'human_input_received  operator → ok');
   assert.equal(eventDetail({ type: 'agent_session_started', harness: 'codex', action_execution_id: '0123456789' }), 'agent_session_started  codex (attempt 01234567)');
   assert.equal(eventDetail({ type: 'conductor_decision', kind: 'retry' }), 'conductor_decision  retry (low)');
-  assert.equal(eventDetail({ type: 'permission_denied_ignored', tool_name: 'Bash', summary: 'rm -rf' }), 'odmowa pominięta · agent · Bash · rm -rf');
+  assert.equal(eventDetail({ type: 'permission_denied_ignored', tool_name: 'Bash', summary: 'rm -rf' }), 'denial ignored · agent · Bash · rm -rf');
   assert.equal(eventDetail({ type: 'variable_set_by_workflow', variable: 'x', value: { a: 1 }, state_id: 's', output_label: 'o' }), 'variable_set  x = {"a":1} (s, o)');
   assert.equal(eventDetail({ type: 'variable_changed_by_conductor', variable: 'mode', from: 'fast', to: 'careful' }), 'variable_changed  mode = careful');
   assert.equal(
@@ -62,7 +62,7 @@ test('usage line matches the TUI example', () => {
     cost_usd: 17.075, conductor_total: { input: 152, output: 36000 }, conductor_cost_usd: 17.075,
   };
   const line = usageLine(sumUsage({ positions: [{ usage: half }, { usage: half }, { usage: null }] }));
-  assert.equal(line, 'razem $68.30 · ✨ $34.15 ↑304 ↓72k (◈ 2 ↑100 ↓20k) · ⚡ $34.15 ↑304 ↓72k');
+  assert.equal(line, 'total $68.30 · ✨ $34.15 ↑304 ↓72k (◈ 2 ↑100 ↓20k) · ⚡ $34.15 ↑304 ↓72k');
   assert.equal(usageLine(sumUsage({ positions: [{}] })), null);
   assert.equal(usageLine(sumUsage(null)), null);
 });
@@ -70,8 +70,8 @@ test('usage line matches the TUI example', () => {
 test('the conductor task bucket adds to the conductor part and to the total', () => {
   const step = { usage: { cost_usd: 1.0, conductor_cost_usd: 0.1 } };
   const bucket = { cost_usd: 0.05 };
-  assert.equal(usageLine(sumUsage({ positions: [step], conductor_usage: bucket })), 'razem $1.15 · ✨ $1.00 · ⚡ $0.15');
-  assert.equal(usageLine(sumUsage({ positions: [], conductor_usage: bucket })), 'razem $0.05 · ⚡ $0.05');
+  assert.equal(usageLine(sumUsage({ positions: [step], conductor_usage: bucket })), 'total $1.15 · ✨ $1.00 · ⚡ $0.15');
+  assert.equal(usageLine(sumUsage({ positions: [], conductor_usage: bucket })), 'total $0.05 · ⚡ $0.05');
 });
 
 test('the conductor subagents have a block of their own in its group', () => {
@@ -79,7 +79,7 @@ test('the conductor subagents have a block of their own in its group', () => {
   const bucket = { cost_usd: 0.05, subagent_stats: { spawned: 2, tokens: 3000 } };
   assert.equal(
     usageLine(sumUsage({ positions: [step], conductor_usage: bucket })),
-    'razem $1.05 · ✨ $1.00 (◈ 1 ↑100 ↓20k) · ⚡ $0.05 (◈ 2 ↕3k)',
+    'total $1.05 · ✨ $1.00 (◈ 1 ↑100 ↓20k) · ⚡ $0.05 (◈ 2 ↕3k)',
   );
 });
 
@@ -88,7 +88,7 @@ test('the conductor subagents of a gate add to the task figure and not to the st
   const bucket = { cost_usd: 0.05, subagent_stats: { spawned: 2, tokens: 3000 } };
   assert.equal(
     usageLine(sumUsage({ positions: [gate], conductor_usage: bucket })),
-    'razem $0.15 · ⚡ $0.15 (◈ 3 ↕4k)',
+    'total $0.15 · ⚡ $0.15 (◈ 3 ↕4k)',
   );
   assert.equal(stepDetails(gate), stepDetails({ usage: { conductor_cost_usd: 0.1 } }));
 });
@@ -140,21 +140,21 @@ test('R20: a failed entry script shows the gate as failed with the attempt count
   assert.equal(positions.length, 3);
   assert.equal(positions[0].status, 'succeeded', 'an earlier entry into the gate state stays');
   assert.equal(positions[2].status, 'failed');
-  assert.equal(positions[2].error, 'skrypt wejścia label: próba 3 z 3 nieudana: api down');
+  assert.equal(positions[2].error, 'entry script label: attempt 3 of 3 failed: api down');
 
   const lines = gateLines(gate);
-  assert.equal(lines[0].text, 'kolejka mr · ✗ skrypt wejścia nie powiódł się');
+  assert.equal(lines[0].text, 'queue mr · ✗ entry script failed');
   const attempts = lines.slice(1);
   assert.equal(attempts.length, 3, 'three attempts are three lines under one step');
-  assert.match(attempts[0].text, /^wejście · label · próba 1 z 3 · ✗ api down · następna próba /);
-  assert.equal(attempts[2].text, 'wejście · label · próba 3 z 3 · ✗ api down');
+  assert.match(attempts[0].text, /^entry · label · attempt 1 of 3 · ✗ api down · next attempt /);
+  assert.equal(attempts[2].text, 'entry · label · attempt 3 of 3 · ✗ api down');
 });
 
 test('a script waiting for a broken catalogue file says which file', () => {
   const waiting = { automation: 'label', hook: 'in', status: 'pending', attempts: 0, max_attempts: 3, waiting_for: 'queues/mr.yaml' };
   const lines = gateLines({ step: 'review', queue: 'mr', episode: 'ep', phase: 'entering', hooks: [waiting] });
   assert.equal(lines.length, 2);
-  assert.match(lines[1].text, /^wejście · label · ⏳ czeka na plik katalogu queues\/mr\.yaml/);
+  assert.match(lines[1].text, /^entry · label · ⏳ waiting for catalogue file queues\/mr\.yaml/);
   assert.equal(lines[1].role, 'attention');
 });
 
@@ -178,11 +178,11 @@ test('a conversation keeps its bottom line when its height changes', () => {
 test('the catalogue row names the refresh, a catalogue problem or a failed check, and nothing otherwise', () => {
   const read = (environment_drift, extra = {}) => ({ data: { environment_drift }, error: null, loading: false, ...extra });
   assert.deepEqual(driftRow(read({ status: 'differs', catalogue_identity: 'e2' })),
-    { text: 'różni się od katalogu — użyj akcji „Odśwież środowisko”', role: 'attention' });
+    { text: 'differs from the catalogue: use the action "Refresh environment"', role: 'attention' });
   assert.deepEqual(driftRow(read({ status: 'catalogue_problem', code: 'invalid_runtime', reason: 'runtime.yaml is broken' })),
-    { text: 'katalogu nie da się odczytać: runtime.yaml is broken', role: 'attention' });
-  assert.deepEqual(driftRow({ data: null, error: 'brak połączenia z serwerem', loading: false }),
-    { text: 'nie udało się sprawdzić zgodności z katalogiem', role: 'done' });
+    { text: 'the catalogue cannot be read: runtime.yaml is broken', role: 'attention' });
+  assert.deepEqual(driftRow({ data: null, error: 'no connection to the server', loading: false }),
+    { text: 'could not check the match with the catalogue', role: 'done' });
   for (const quiet of [
     read({ status: 'current' }), read({ status: 'not_applicable' }), read({ status: 'from_the_future' }), read(undefined),
     read({ status: 'differs' }, { loading: true }),

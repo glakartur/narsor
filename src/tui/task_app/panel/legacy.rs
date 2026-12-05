@@ -22,12 +22,12 @@ pub(super) struct OwnerPanel {
 
 impl OwnerPanel {
     pub(super) fn start_item(description: &str) -> ChooserItem {
-        ChooserItem::new("Uruchom od nowa", description)
+        ChooserItem::new("Start again", description)
     }
 
     pub(super) fn provisioning(task: &TaskSummary) -> Self {
         let mut context = vec![ContextLine::plain(
-            "Backend nie przygotował workspace'u; zadanie nie wystartowało.",
+            "The backend did not prepare the workspace; the task did not start.",
         )];
         if let Some(detail) = task
             .observation
@@ -39,10 +39,10 @@ impl OwnerPanel {
         Self {
             context,
             items: vec![
-                Self::start_item("Ponawia przygotowanie i start zadania na tym samym storage."),
+                Self::start_item("Repeats the preparation and the start of the task on the same storage."),
                 ChooserItem::new(
-                    "Archiwizuj",
-                    "Usuwa workload i storage zadania; zadanie trafia do Historii.",
+                    "Archive",
+                    "Deletes the workload and the storage of the task; the task goes to the History.",
                 )
                 .irreversible(),
             ],
@@ -59,11 +59,11 @@ impl OwnerPanel {
             .map_or(String::new(), |problem| format!(": {}", problem.message));
         Self {
             context: vec![
-                ContextLine::plain("Runner nie może wykonywać pracy."),
+                ContextLine::plain("The runner cannot do work."),
                 ContextLine::problem(format!("{code}{message}")),
             ],
             items: vec![Self::start_item(
-                "Start zadania jest Twoją decyzją o kontynuacji: runner zaczyna od zapisanego stanu.",
+                "Starting the task is your decision to continue: the runner starts from the saved state.",
             )],
             commands: vec![OwnerCommand::Start],
         }
@@ -71,8 +71,8 @@ impl OwnerPanel {
 
     pub(super) fn summary(&self, submission: &Submission) -> String {
         match self.commands.get(submission.index) {
-            Some(OwnerCommand::Archive) => "zarchiwizowano",
-            _ => "uruchomiono od nowa",
+            Some(OwnerCommand::Archive) => "archived",
+            _ => "started again",
         }
         .to_string()
     }

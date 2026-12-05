@@ -4,10 +4,10 @@
 // repository and its branch, then the inputs. Pure functions, tested in Node.
 
 export const TICKET_FIELD = 'Ticket';
-export const TITLE_FIELD = 'Tytuł';
+export const TITLE_FIELD = 'Title';
 export const TICKET_MAX = 15;
 export const TITLE_MAX = 50;
-const INPUT_LABELS = { description: 'Opis' };
+const INPUT_LABELS = { description: 'Description' };
 
 export const repositoryField = (workspace) => `workspace:${workspace}:repository`;
 export const branchField = (workspace) => `workspace:${workspace}:branch`;
@@ -15,7 +15,7 @@ export const branchField = (workspace) => `workspace:${workspace}:branch`;
 const asText = (value) => (typeof value === 'string' ? value : JSON.stringify(value));
 
 function inputDescription(input) {
-  const kind = { integer: 'liczba całkowita', boolean: 'true / false' }[input.type];
+  const kind = { integer: 'whole number', boolean: 'true / false' }[input.type];
   const said = (input.description ?? '').trim();
   return [kind, said].filter(Boolean).join(' · ') || null;
 }
@@ -33,15 +33,15 @@ export function suggestedBranch(workspace, repositories, repositoryId) {
  */
 export function formFields(workflow, repositories) {
   const fields = [
-    { name: TICKET_FIELD, label: TICKET_FIELD, type: 'text', max: TICKET_MAX, description: 'numer zadania w Jirze, opcjonalnie', initial: '' },
-    { name: TITLE_FIELD, label: TITLE_FIELD, type: 'text', max: TITLE_MAX, description: 'krótki tytuł; bez niego nada go dyrygent, opcjonalnie', initial: '' },
+    { name: TICKET_FIELD, label: TICKET_FIELD, type: 'text', max: TICKET_MAX, description: 'Jira issue number, optional', initial: '' },
+    { name: TITLE_FIELD, label: TITLE_FIELD, type: 'text', max: TITLE_MAX, description: 'short title, optional; without it the conductor sets one', initial: '' },
   ];
   for (const workspace of workflow.workspaces ?? []) {
     const ids = repositories.map((repo) => repo.id);
     const firstRepo = ids[0] ?? '';
     fields.push({
       name: repositoryField(workspace.name),
-      label: `${workspace.name} · repozytorium`,
+      label: `${workspace.name} · repository`,
       type: ids.length ? 'select' : 'text',
       options: ids,
       required: true,
@@ -52,7 +52,7 @@ export function formFields(workflow, repositories) {
     });
     fields.push({
       name: branchField(workspace.name),
-      label: `${workspace.name} · gałąź`,
+      label: `${workspace.name} · branch`,
       type: 'branch',
       initial: suggestedBranch(workspace, repositories, firstRepo),
       workspace: workspace.name,
@@ -79,11 +79,11 @@ export function formFields(workflow, repositories) {
 /** What is wrong with a field, or `null`. */
 export function problemOf(field, text) {
   const value = text ?? '';
-  if (!value.trim()) return field.required ? `Pole '${field.label}' jest wymagane.` : null;
-  if (field.max && [...value].length > field.max) return `Pole '${field.label}' ma najwyżej ${field.max} znaków.`;
-  if (field.type === 'integer' && !/^\s*[-+]?\d+\s*$/.test(value)) return `Pole '${field.label}' wymaga liczby całkowitej.`;
+  if (!value.trim()) return field.required ? `Field '${field.label}' is required.` : null;
+  if (field.max && [...value].length > field.max) return `Field '${field.label}' has at most ${field.max} characters.`;
+  if (field.type === 'integer' && !/^\s*[-+]?\d+\s*$/.test(value)) return `Field '${field.label}' needs a whole number.`;
   if (field.type === 'select' && field.options.length && !field.options.includes(value)) {
-    return `'${value}' nie jest dozwoloną wartością pola '${field.label}'.`;
+    return `'${value}' is not an allowed value for field '${field.label}'.`;
   }
   return null;
 }

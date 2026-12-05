@@ -1,4 +1,4 @@
-// U10: history, repositories, the default harness and the task limit.
+// History, repositories, the default harness and the task limit.
 // History and repositories are pages (views of the header menu); the
 // harness, the limit and an archived task are dialogs over the shell.
 
@@ -18,7 +18,7 @@ export function Dialog({ title, onClose, children, wide = false }) {
     <div class=${`dialog${wide ? ' wide-dialog' : ''}`} role="dialog" aria-modal="true" aria-label=${title} tabindex="-1" ref=${ref}
       onClick=${(event) => event.stopPropagation()}
       onKeyDown=${(event) => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>
-      <div class="dialog-head"><h2>${title}</h2><button class="icon" onClick=${onClose} aria-label="Zamknij">✕</button></div>
+      <div class="dialog-head"><h2>${title}</h2><button class="icon" onClick=${onClose} aria-label="Close">✕</button></div>
       ${children}
     </div>
   </div>`;
@@ -56,17 +56,17 @@ export function History({ store, state, onOpen }) {
   const tasks = archived.data?.tasks ?? [];
   const chosen = state.historyTaskId;
   useEffect(() => { if (archived.data) focusHistoryItem(chosen); }, [archived.data]);
-  return html`<${Page} title="Historia">
+  return html`<${Page} title="History">
     <section>
-      <h3>Zadania zarchiwizowane</h3>
-      ${archived.loading && html`<p class="muted">wczytuję…</p>`}
+      <h3>Archived tasks</h3>
+      ${archived.loading && html`<p class="muted">loading…</p>`}
       ${archived.error && html`<p class="role-problem">${archived.error}</p>`}
-      ${!archived.loading && !tasks.length && html`<p class="muted">brak</p>`}
+      ${!archived.loading && !tasks.length && html`<p class="muted">none</p>`}
       <ul class="history-list">
         ${tasks.map((task) => html`<li key=${task.task_id}>
           <button class=${`action-item${task.task_id === chosen ? ' chosen' : ''}`} data-task-id=${task.task_id} onClick=${() => onOpen(task)}>
             <span class="action-label"><span class=${`role-${stateIcon(task).role}`}>${stateIcon(task).glyph}</span> ${titleOf(task)}</span>
-            <span class="muted small-text">${shortIdentifier(task)} · ${task.workflow_id} v${task.workflow_version}${task.archive?.completed_at ? ` · ${new Date(task.archive.completed_at).toLocaleString('pl-PL')}` : ''}</span>
+            <span class="muted small-text">${shortIdentifier(task)} · ${task.workflow_id} v${task.workflow_version}${task.archive?.completed_at ? ` · ${new Date(task.archive.completed_at).toLocaleString('en-GB')}` : ''}</span>
           </button></li>`)}
       </ul>
     </section>
@@ -83,10 +83,10 @@ export function focusHistoryItem(taskId) {
 // ---------------------------------------------------------------------------
 
 const REPO_FIELDS = [
-  ['id', true, 'identyfikator, np. narsor'],
-  ['remote', true, 'adres git (https://, ssh://, git@host:ścieżka)'],
+  ['id', true, 'identifier, for example narsor'],
+  ['remote', true, 'git address (https://, ssh://, git@host:path)'],
   ['name', false, null],
-  ['provider', false, 'np. gitlab, github'],
+  ['provider', false, 'for example gitlab, github'],
   ['default_branch', false, null],
   ['description', false, null],
 ];
@@ -102,28 +102,28 @@ export function Repositories({ store }) {
   const add = async (event) => {
     event.preventDefault();
     const found = {};
-    for (const [name, required] of REPO_FIELDS) if (required && !(texts[name] ?? '').trim()) found[name] = `Pole '${name}' jest wymagane.`;
+    for (const [name, required] of REPO_FIELDS) if (required && !(texts[name] ?? '').trim()) found[name] = `Field '${name}' is required.`;
     setProblems(found);
     if (Object.keys(found).length) return;
     const body = Object.fromEntries(REPO_FIELDS.map(([name]) => [name, (texts[name] ?? '').trim() || null]));
     try {
-      const result = await store.mutate((client) => client.addRepository(body), { success: `repozytorium ${body.id} dodane`, failure: 'nie dodano' });
+      const result = await store.mutate((client) => client.addRepository(body), { success: `repository ${body.id} added`, failure: 'not added' });
       if (result !== undefined) { setAdding(false); setTexts({}); reload(); }
     } catch { /* shown */ }
   };
 
   const remove = async (id) => {
     try {
-      const result = await store.mutate((client) => client.removeRepository(id), { success: `repozytorium ${id} usunięte`, failure: 'nie usunięto' });
+      const result = await store.mutate((client) => client.removeRepository(id), { success: `repository ${id} removed`, failure: 'not removed' });
       if (result !== undefined) { setRemoving(null); reload(); }
     } catch { /* shown */ }
   };
 
   const repos = list.data?.repositories ?? [];
-  return html`<${Page} title="Repozytoria">
-    ${list.loading && html`<p class="muted">wczytuję…</p>`}
+  return html`<${Page} title="Repositories">
+    ${list.loading && html`<p class="muted">loading…</p>`}
     ${list.error && html`<p class="role-problem">${list.error}</p>`}
-    ${!list.loading && !repos.length && html`<p class="muted">brak zarejestrowanych repozytoriów</p>`}
+    ${!list.loading && !repos.length && html`<p class="muted">no registered repositories</p>`}
     <ul class="history-list">
       ${repos.map((repo) => html`<li key=${repo.id} class="card">
         <div><strong>${repo.id}</strong>${repo.name && repo.name !== repo.id ? html` <span class="muted">${repo.name}</span>` : ''}
@@ -131,19 +131,19 @@ export function Repositories({ store }) {
         <code class="small-text">${repo.remote}</code>
         ${repo.description && html`<span class="muted small-text">${repo.description}</span>`}
         <div class="buttons">${removing === repo.id
-          ? html`<span class="role-problem small-text">Usunąć ${repo.id}?</span><button class="danger small" onClick=${() => remove(repo.id)}>Usuń</button><button class="small" onClick=${() => setRemoving(null)}>Anuluj</button>`
-          : html`<button class="small" onClick=${() => setRemoving(repo.id)}>Usuń…</button>`}</div>
+          ? html`<span class="role-problem small-text">Remove ${repo.id}?</span><button class="danger small" onClick=${() => remove(repo.id)}>Remove</button><button class="small" onClick=${() => setRemoving(null)}>Cancel</button>`
+          : html`<button class="small" onClick=${() => setRemoving(repo.id)}>Remove…</button>`}</div>
       </li>`)}
     </ul>
-    ${(list.data?.unreadable ?? []).map((line) => html`<p class="role-attention small-text">nieczytelne: ${line}</p>`)}
+    ${(list.data?.unreadable ?? []).map((line) => html`<p class="role-attention small-text">unreadable: ${line}</p>`)}
     ${adding
       ? html`<form class="answer-form" onSubmit=${add}>
           ${REPO_FIELDS.map(([name, required, hint], i) => html`<${Field} id=${`repo-${i}`} name=${name} kind=${{ type: 'text', options: [] }}
             required=${required} description=${hint} problem=${problems[name]} value=${texts[name] ?? ''}
             onInput=${(text) => setTexts((old) => ({ ...old, [name]: text }))} />`)}
-          <div class="buttons"><button type="submit" class="primary">Dodaj</button><button type="button" onClick=${() => setAdding(false)}>Anuluj</button></div>
+          <div class="buttons"><button type="submit" class="primary">Add</button><button type="button" onClick=${() => setAdding(false)}>Cancel</button></div>
         </form>`
-      : html`<div class="buttons"><button class="primary" onClick=${() => setAdding(true)}>+ Dodaj repozytorium</button></div>`}
+      : html`<div class="buttons"><button class="primary" onClick=${() => setAdding(true)}>+ Add repository</button></div>`}
   </${Page}>`;
 }
 
@@ -156,17 +156,17 @@ export function Harness({ store, onClose }) {
     try {
       const result = await store.mutate(
         (client) => (harness ? client.setHarness(harness) : client.clearHarness()),
-        { success: harness ? `domyślny harness: ${harness}` : 'harness z konfiguracji', failure: 'nie zmieniono harnessu' },
+        { success: harness ? `default harness: ${harness}` : 'harness from the configuration', failure: 'harness not changed' },
       );
       if (result !== undefined) { store.set({ harness: result, harnessPending: null }); onClose(); } else store.set({ harnessPending: null });
     } catch { store.set({ harnessPending: null }); }
   };
-  if (!snapshot) return html`<${Dialog} title="Domyślny harness" onClose=${onClose}><p class="muted">brak danych z serwera</p></${Dialog}>`;
+  if (!snapshot) return html`<${Dialog} title="Default harness" onClose=${onClose}><p class="muted">no data from the server</p></${Dialog}>`;
   const current = snapshot.override ?? null;
-  return html`<${Dialog} title="Domyślny harness" onClose=${onClose}>
+  return html`<${Dialog} title="Default harness" onClose=${onClose}>
     <ul class="action-list">
       <li><button class=${`action-item${current === null ? ' chosen' : ''}`} onClick=${() => choose(null)}>
-        <span class="action-label">domyślny z konfiguracji (${snapshot.configured})${current === null ? ' ✓' : ''}</span></button></li>
+        <span class="action-label">default from the configuration (${snapshot.configured})${current === null ? ' ✓' : ''}</span></button></li>
       ${(snapshot.supported ?? []).map((harness) => html`<li><button class=${`action-item${current === harness ? ' chosen' : ''}`} onClick=${() => choose(harness)}>
         <span class="action-label">${harness}${current === harness ? ' ✓' : ''}</span></button></li>`)}
     </ul>
@@ -180,26 +180,26 @@ export function Limit({ store, onClose }) {
   const [view, reload] = useLoad(() => api.concurrencyLimit());
   const change = async (limit) => {
     try {
-      const result = await store.mutate((client) => client.setConcurrencyLimit(limit), { success: `limit zadań: ${limit}`, failure: 'nie zmieniono limitu' });
+      const result = await store.mutate((client) => client.setConcurrencyLimit(limit), { success: `task limit: ${limit}`, failure: 'limit not changed' });
       if (result !== undefined) reload();
     } catch { /* shown */ }
   };
   const data = view.data;
-  return html`<${Dialog} title="Limit zadań" onClose=${onClose}>
-    ${view.loading && !data && html`<p class="muted">wczytuję…</p>`}
+  return html`<${Dialog} title="Task limit" onClose=${onClose}>
+    ${view.loading && !data && html`<p class="muted">loading…</p>`}
     ${view.error && html`<p class="role-problem">${view.error}</p>`}
     ${data && html`
       <dl class="facts">
-        <dt>limit</dt><dd><strong>${data.limit ?? 'bez limitu'}</strong></dd>
-        <dt>zajęte sloty</dt><dd>${data.slots_held}</dd>
-        ${data.overshoot > 0 && html`<dt>ponad limit</dt><dd class="role-attention">${data.overshoot}</dd>`}
-        ${data.waiting_to_stop > 0 && html`<dt>czeka na zatrzymanie</dt><dd>${data.waiting_to_stop}</dd>`}
+        <dt>limit</dt><dd><strong>${data.limit ?? 'no limit'}</strong></dd>
+        <dt>slots in use</dt><dd>${data.slots_held}</dd>
+        ${data.overshoot > 0 && html`<dt>over the limit</dt><dd class="role-attention">${data.overshoot}</dd>`}
+        ${data.waiting_to_stop > 0 && html`<dt>waiting to stop</dt><dd>${data.waiting_to_stop}</dd>`}
       </dl>
       <div class="buttons">
         <button disabled=${!data.limit || data.limit <= 1} onClick=${() => change(data.limit - 1)}>− 1</button>
         <button onClick=${() => change((data.limit ?? data.slots_held) + 1)}>+ 1</button>
       </div>
-      <p class="muted small-text">Zmiana trwa do restartu serwera. Potem obowiązuje <code>max_concurrent_tasks</code> z konfiguracji.</p>`}
+      <p class="muted small-text">The change lasts until the server restarts. After that, <code>max_concurrent_tasks</code> from the configuration applies.</p>`}
   </${Dialog}>`;
 }
 
@@ -217,11 +217,11 @@ export function ArchivedTask({ store, task, onClose }) {
       <${StatusRow} task=${task} parts=${[{ text: `${task.workflow_id} v${task.workflow_version}`, role: 'done' }]} />
       ${run.usage && html`<div class="usage-row muted mono">${run.usage}</div>`}
     </div>
-    <h3>Przebieg</h3>
+    <h3>Run</h3>
     ${run.kind === 'steps'
       ? html`<${Progress} task=${task} timeline=${run.timeline} now=${new Date(task.as_of ?? Date.now())} readOnly />`
       : html`<p class=${run.kind === 'error' ? 'role-problem' : 'muted'}>${run.text}</p>`}
-    <p class="muted small-text">Rozmowa, zdarzenia i dyrygent zostały usunięte razem ze storage przy archiwizacji.</p>
+    <p class="muted small-text">The conversation, the events and the conductor were removed with the storage when the task was archived.</p>
     <${Info} task=${task} />
   </${Dialog}>`;
 }

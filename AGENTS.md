@@ -11,6 +11,14 @@ descriptions, and new files under `docs/` (plans, brainstorms, solutions,
 reviews). Existing Polish documents under `docs/` are history — do not
 translate them, but write new content and edits in English.
 
+Person-facing product texts are English too: labels, messages, refusal
+reasons and errors that `narsor-cli`, the TUI, the web UI, the server and
+the step runners write for a person. Narsor has no language setting. The
+only Polish allowed in product code is the fixed panel wire keys in
+`crates/narsor-protocol/src/panel/` (for example `Wiadomość dla agenta`
+and `komentarz`); clients show English labels for them through
+`narsor_protocol::panel::field_label`.
+
 ## Project
 
 Narsor is a software factory: it runs YAML-defined workflows (states,

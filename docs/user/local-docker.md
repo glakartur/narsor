@@ -230,7 +230,7 @@ $ narsor-cli task refresh-env <task>
 $ narsor-cli task resume <task>
 ```
 
-The TUI and the web offer the same action as *Odśwież środowisko*. Use it
+The TUI and the web offer the same action as *Refresh environment*. Use it
 also when you add a component or a secret to `runtime.yaml` and want an
 existing task to get it.
 

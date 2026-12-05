@@ -2,6 +2,7 @@
 // with its description and its problem under it.
 
 import { html } from '../lib.js';
+import { fieldLabel } from '../panel.js';
 
 export function Field({ id, name, kind, required, description, value, problem, onInput }) {
   const common = {
@@ -12,7 +13,7 @@ export function Field({ id, name, kind, required, description, value, problem, o
   let input;
   if (kind.type === 'select') {
     input = html`<select ...${common} value=${value} onChange=${(event) => onInput(event.currentTarget.value)}>
-      <option value="">— wybierz —</option>
+      <option value="">— choose —</option>
       ${kind.options.map((option) => html`<option value=${option}>${option}</option>`)}
     </select>`;
   } else if (kind.type === 'multiline') {
@@ -22,7 +23,7 @@ export function Field({ id, name, kind, required, description, value, problem, o
       value=${value} onInput=${(event) => onInput(event.currentTarget.value)} />`;
   }
   return html`<div class="field">
-    <label for=${id}>${name}${required ? html` <span class="muted">(wymagane)</span>` : ''}</label>
+    <label for=${id}>${fieldLabel(name)}${required ? html` <span class="muted">(required)</span>` : ''}</label>
     ${input}
     <div id=${`${id}-help`} class="field-help">
       ${problem ? html`<span class="role-problem">${problem}</span>` : description ? html`<span class="muted">${description}</span>` : ''}

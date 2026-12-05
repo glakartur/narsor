@@ -35,18 +35,19 @@ impl Builder {
                 None => format!("{}: {}", denial.tool_name, denial.input),
             }));
             self.context
-                .push(PanelContextLine::dim(format!("katalog: {}", denial.cwd)));
+                .push(PanelContextLine::dim(format!("directory: {}", denial.cwd)));
             let rules = |scope| grant_rules(denial, scope);
             let (denial_exact, denial_group) =
                 (rules(BashGrantScope::Exact), rules(BashGrantScope::Group));
             match (&denial_exact, why_not_grantable(denial, resumable)) {
                 (Some(rules), None) => self.context.push(PanelContextLine::dim(format!(
-                    "reguły zgody: {}",
+                    "permission rules: {}",
                     rules.join(", ")
                 ))),
                 (_, Some(why)) => {
-                    self.context
-                        .push(PanelContextLine::plain(format!("zgoda niedostępna: {why}")));
+                    self.context.push(PanelContextLine::plain(format!(
+                        "permission not available: {why}"
+                    )));
                     if let Some(reason) = denial.reason.as_deref() {
                         self.context.push(PanelContextLine::dim(reason));
                     }
@@ -87,12 +88,12 @@ impl Builder {
         };
         self.push(
             PanelEntry::new(
-                if many { "Odmów wszystkim" } else { "Odmów" },
+                if many { "Deny all" } else { "Deny" },
                 if unpinnable {
-                    "Agent wznowi tę sesję i dostanie prośbę, aby polecenia bez reguły \
-                     zgody uruchomił jako proste polecenia, na które można dać zgodę."
+                    "The agent resumes this session and is asked to run the commands without a \
+                     permission rule as simple commands that you can permit."
                 } else {
-                    "Agent wznowi tę sesję z informacją, że te operacje są zablokowane."
+                    "The agent resumes this session and learns that these operations are blocked."
                 },
             )
             .with_field(PanelField::multiline(MESSAGE_FIELD)),
@@ -102,13 +103,13 @@ impl Builder {
             self.push(
                 PanelEntry::new(
                     if many {
-                        "Zezwól dokładnie na te polecenia"
+                        "Allow exactly these commands"
                     } else {
-                        "Zezwól dokładnie na to polecenie"
+                        "Allow exactly this command"
                     },
                     format!(
-                        "Agent wznowi sesję i może je uruchomić. Reguły tylko dla bieżącego \
-                         tasku: {}",
+                        "The agent resumes its session and can run them. Rules for the current \
+                         task only: {}",
                         rules.join(", ")
                     ),
                 ),
@@ -126,8 +127,8 @@ impl Builder {
                 };
                 self.push(
                     PanelEntry::new(
-                        format!("Zezwól dokładnie: {command}"),
-                        format!("Reguły tylko dla bieżącego tasku: {}", rules.join(", ")),
+                        format!("Allow exactly: {command}"),
+                        format!("Rules for the current task only: {}", rules.join(", ")),
                     ),
                     decision(
                         Some(index),
@@ -140,8 +141,8 @@ impl Builder {
         if let Some(rules) = all(&group).filter(|rules| Some(rules) != all(&exact).as_ref()) {
             self.push(
                 PanelEntry::new(
-                    format!("Zezwól na grupę: {}", rules.join(", ")),
-                    "Zgoda obejmie te grupy poleceń do końca bieżącego tasku.",
+                    format!("Allow the group: {}", rules.join(", ")),
+                    "The permission covers these command groups until the end of the current task.",
                 ),
                 decision(
                     None,
@@ -161,17 +162,17 @@ impl Builder {
             let first = denial_command(&denials[0]).unwrap_or_default();
             self.push(
                 PanelEntry::new(
-                    "Zezwól według wzorca…",
-                    "Wpisz całe polecenie albo jego początek z * na końcu, np. npm run *. \
-                     Zgoda obejmie pasujące polecenia Bash do końca bieżącego tasku.",
+                    "Allow by pattern…",
+                    "Type the whole command or its start with * at the end, for example npm run *. \
+                     The permission covers the matching Bash commands until the end of the current task.",
                 )
                 .with_field(
                     PanelField::text(PATTERN_FIELD)
                         .required()
                         .with_value(first)
                         .described(format!(
-                            "Polecenie złożone (&&, ;, |, pętla) {} sprawdza po częściach: \
-                             wtedy pomoże tylko *. Sam * zezwala na KAŻDE polecenie Bash.",
+                            "{} checks a compound command (&&, ;, |, loop) part by part: \
+                             then only * helps. A lone * allows EVERY Bash command.",
                             display_name(CLAUDE_CODE)
                         )),
                 ),
@@ -197,7 +198,7 @@ pub(super) fn pattern(
     let pattern = value_of(values, PATTERN_FIELD).unwrap_or_default().trim();
     if bash_pattern_rule(pattern).is_none() {
         return Err(
-            "Wzorzec nie może być pusty ani zawierać nawiasów lub znaków sterujących.".to_string(),
+            "The pattern cannot be empty or contain brackets or control characters.".to_string(),
         );
     }
     Ok(Some(pattern.to_string()))
@@ -226,23 +227,23 @@ fn denial_command(denial: &PermissionDenialView) -> Option<&str> {
 fn why_not_grantable(denial: &PermissionDenialView, resumable: bool) -> Option<String> {
     if !is_approvable_permission_reason(denial.reason_type.as_deref()) {
         return Some(format!(
-            "blokada polityki {} ({})",
+            "{} policy block ({})",
             display_name(CLAUDE_CODE),
-            denial.reason_type.as_deref().unwrap_or("bez powodu")
+            denial.reason_type.as_deref().unwrap_or("no reason")
         ));
     }
     if denial.tool_name != "Bash" {
         return Some(format!(
-            "zgodę można dać tylko na polecenia Bash, nie na {}",
+            "you can permit only Bash commands, not {}",
             denial.tool_name
         ));
     }
     if grant_rules(denial, BashGrantScope::Exact).is_none() {
         return Some(
-            "polecenie ma konstrukcję, której reguła nie opisze dokładnie \
-             ($(…), zmienna, glob, przekierowanie do pliku, nawiasy)"
+            "the command has a construct that a rule cannot describe exactly \
+             ($(…), variable, glob, redirect to a file, brackets)"
                 .to_string(),
         );
     }
-    (!resumable).then(|| "sesji agenta nie da się wznowić".to_string())
+    (!resumable).then(|| "the agent session cannot be resumed".to_string())
 }

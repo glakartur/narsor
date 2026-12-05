@@ -95,37 +95,37 @@ fn place_name(stack: Stack, tab: Option<DetailTab>) -> String {
     let history = stack.base == Context::HistoryDetails;
     let in_details = |name: &str| {
         if history {
-            format!("Historia: {name}")
+            format!("History: {name}")
         } else {
             name.to_string()
         }
     };
     match stack.layer {
-        Some(Context::Axis | Context::HistoryAxis) => in_details("Przebieg"),
-        Some(Context::StepConversation) => in_details("Przebieg: rozmowa kroku"),
-        Some(Context::AgentConversation) => in_details("Rozmowa"),
-        Some(_) => in_details(tab.map_or("Szczegóły", DetailTab::title)),
+        Some(Context::Axis | Context::HistoryAxis) => in_details("Progress"),
+        Some(Context::StepConversation) => in_details("Progress: step conversation"),
+        Some(Context::AgentConversation) => in_details("Conversation"),
+        Some(_) => in_details(tab.map_or("Details", DetailTab::title)),
         None => match stack.base {
             Context::Global => "Narsor",
-            Context::List => "Lista zadań",
-            Context::Details => "Szczegóły",
-            Context::Panel => "Panel odpowiedzi",
-            Context::Menu => "Menu akcji",
-            Context::Confirm => "Potwierdzenie",
-            Context::Form => "Formularz",
-            Context::FormConfirm => "Potwierdzenie formularza",
-            Context::History => "Historia",
-            Context::HistoryDetails => "Historia: szczegóły",
-            Context::Repositories => "Repozytoria",
-            Context::Queues => "Automatyzacje",
-            Context::QueueDetail => "Kolejka",
-            Context::ViewMenu => "Menu widoków",
-            Context::Help => "Pomoc",
+            Context::List => "Task list",
+            Context::Details => "Details",
+            Context::Panel => "Answer panel",
+            Context::Menu => "Action menu",
+            Context::Confirm => "Confirmation",
+            Context::Form => "Form",
+            Context::FormConfirm => "Form confirmation",
+            Context::History => "History",
+            Context::HistoryDetails => "History: details",
+            Context::Repositories => "Repositories",
+            Context::Queues => "Automations",
+            Context::QueueDetail => "Queue",
+            Context::ViewMenu => "View menu",
+            Context::Help => "Help",
             Context::Axis
             | Context::HistoryAxis
             | Context::StepConversation
             | Context::Reading
-            | Context::AgentConversation => "Szczegóły",
+            | Context::AgentConversation => "Details",
         }
         .to_string(),
     }

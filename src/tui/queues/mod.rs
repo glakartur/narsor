@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! │ Automations (2) · 1 file not loaded                                        │
-//! │╭ Akcje ──────────────────────────╮ ╭ Opis ─────────╮                       │
+//! │╭ Actions ──────────────────────────╮ ╭ Description ─────────╮                       │
 //! ││ │ 1 mr-review · 1 entry         │ │ mode: on_epis…│                       │
 //! ││   2 ! triage · 0 entries        │ │ schedule: …   │                       │
 //! │╰─────────────────────────────────╯ ╰───────────────╯                       │

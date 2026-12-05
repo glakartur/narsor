@@ -52,7 +52,7 @@ passes the proxy's `X-Forwarded-Proto` on in the `passthrough` mode.
   the browser yet). When it expires, the interface returns to the sign-in
   form.
 
-The sign-in form says which token it needs (*Skąd wziąć token?*).
+The sign-in form says which token it needs (*Where to get a token*).
 
 ### Security
 
@@ -78,96 +78,96 @@ The sign-in form says which token it needs (*Skąd wziąć token?*).
 
 ## The screen
 
-The interface has four views, as the TUI has: *Taski*, *Historia*,
-*Automatyzacje* and *Repozytoria*. Each view is a page with its own address:
+The interface has four views, as the TUI has: *Tasks*, *History*,
+*Automations* and *Repositories*. Each view is a page with its own address:
 
 | View | Address |
 |---|---|
-| *Taski* | `#/tasks`, or `#/task/<id>/<tab>` with a task selected |
-| *Historia* | `#/history` |
-| *Automatyzacje* | `#/automations`, or `#/automations/<queue>` with a queue open |
-| *Repozytoria* | `#/repositories` |
+| *Tasks* | `#/tasks`, or `#/task/<id>/<tab>` with a task selected |
+| *History* | `#/history` |
+| *Automations* | `#/automations`, or `#/automations/<queue>` with a queue open |
+| *Repositories* | `#/repositories` |
 
 A new view is a new entry in the browser history, so the browser's back and
 forward buttons switch the views, and a reload comes back to the same place.
 Each view keeps its last selection while another one is shown. The old
-addresses `#/queues…` still work and open *Automatyzacje*; an address the
-interface does not know opens *Taski*.
+addresses `#/queues…` still work and open *Automations*; an address the
+interface does not know opens *Tasks*.
 
-- **Header:** connection state (`live`, `ponawiam (Ns)`, `brak połączenia`,
+- **Header:** connection state (`live`, `retrying (Ns)`, `no connection`,
   with the age of the data when not live), the name of the view shown, the
   default harness, the slots, the counters `?` (tasks that ask) and `!`
   (tasks with a problem) and the usage limits of the harnesses. The view name
-  (`Taski ▾`) is a button: it drops down a menu with the four views, a
-  separator, then *Harness*, *Limit* and *Pomoc*. There is no *Wyjście*: close
+  (`Tasks ▾`) is a button: it drops down a menu with the four views, a
+  separator, then *Harness*, *Limit* and *Help*. There is no *Quit*: close
   the browser tab. In the menu `↓` / `↑` / `Home` / `End` move, `Enter`
   chooses, and `Esc` or a click outside closes it.
 - **Task list:** the queue in server order, with the same state icons as the
-  TUI, a text filter, *ukryj ✓* (hide finished tasks) and *następne ?* (the
+  TUI, a text filter, *hide ✓* (hide finished tasks) and *next ?* (the
   next task that waits for you). ▲ ▼ (or `+` / `-`) move a queued task.
 - **Details:** the workspaces, the status row, the usage row, and six tabs —
-  *Rozmowa* (the agent conversation, tool calls folded, subagents grouped),
-  *Przebieg* (the steps; a chosen step shows its conversation), *Zdarzenia*
-  (the workflow events), *Dyrygent* (the conductor: chat, proposals,
-  decisions), *Stan* (the execution state) and *Info*.
-- **Stan:** every value the workflow sees now, as one sorted list of
+  *Conversation* (the agent conversation, tool calls folded, subagents grouped),
+  *Progress* (the steps; a chosen step shows its conversation), *Events*
+  (the workflow events), *Conductor* (the conductor: chat, proposals,
+  decisions), *State* (the execution state) and *Info*.
+- **State:** every value the workflow sees now, as one sorted list of
   `path: value` rows: the context (`context:variables:NAME`,
   `context:artifacts:NAME:location`, …), the local values of each step
   (`locals:STEP:NAME`) and the conductor's state (`conductor:…`). A string
   shows as its text; other values show as JSON. The tab reads the state when
-  you open it and when you press *Odśwież*, never in the background, and
+  you open it and when you press *Refresh*, never in the background, and
   shows the time of the read. A value with more than one line, or one that
   does not fit the width, is folded to its first line (`›`); a click, or
   `Enter` / `Space` on the row, unfolds it (`⌄`) and folds it again.
-  Unfolded rows stay unfolded after *Odśwież*. When the state cannot be read
+  Unfolded rows stay unfolded after *Refresh*. When the state cannot be read
   (an archived task, a task that has not started), the tab says why. The same
   list prints with `narsor-cli task state TASK_ID` (`--json` for the state
   unflattened).
-- **Dyrygent — chat threads:** a selector above the chat chooses the
-  conversation with the conductor: *+ nowy czat* first, then *główny czat*
+- **Conductor — chat threads:** a selector above the chat chooses the
+  conversation with the conductor: *+ new chat* first, then *main chat*
   (the main thread), then the other threads by title with the time of their
   last message (the most recently used first). The chat shows the chosen thread and a
-  message goes to it. With *+ nowy czat*, the first message starts a new
+  message goes to it. With *+ new chat*, the first message starts a new
   thread and gives it its title; the selector then chooses the new thread.
   The selector starts at the main thread when you open a task. A runner
   older than threads lists none: then the tab has no selector and shows the
   main chat, as before threads. The same threads are in `narsor-cli task
   conductor threads|chat --thread|history --thread`.
-- **Czeka na Ciebie:** the forms the server offers for the task. Choose an
+- **Waiting for you:** the forms the server offers for the task. Choose an
   entry, fill its fields, send. What you type stays when the list refreshes
   and when you look at another task; the browser asks before it closes a tab
   with text that was not sent.
-- **Akcje:** what you can do with the task now, as the server offers it
+- **Actions:** what you can do with the task now, as the server offers it
   (pause, resume, select a step, archive …). Irreversible actions say so and
   ask for confirmation. Archive is offered only when the run reached a
   terminal state of its workflow; move a stuck task there first. The comment
   you type for a selected `agent` or `profile` step goes to the end of the
   prompt of the first agent attempt of that step, under "Operator recovery
   note:", and does not stay for later runs.
-- **Historia** (a page): the archived tasks. An archived task opens in a
+- **History** (a page): the archived tasks. An archived task opens in a
   dialog over the page with its
   header (workspaces, final status, workflow, the usage row with the total
-  cost) and *Przebieg*: one row per step with harness, model, effort, cost,
+  cost) and *Progress*: one row per step with harness, model, effort, cost,
   tokens and subagents, as the run reported them at archive. The steps do not
   open: the conversation, the events and the conductor were deleted with the
-  storage. A task without a reported timeline says *storage usunięty przy
-  archiwizacji*; a failed read shows its error.
+  storage. A task without a reported timeline says *storage deleted when
+  archived*; a failed read shows its error.
 
-- **Automatyzacje** (a page, read-only): the queues of the
+- **Automations** (a page, read-only): the queues of the
   catalogue with their entries and the catalogue files that cannot be used,
   and in a queue its automations (scripts, state, last run, errors) and the
   tasks that wait on it. The page has no forms: to change a queue or an
   automation, change its file in the catalogue. A task with a queue entry
   has one mark on its row. See
   [Automations and queues](observers.md#9-queue-views).
-- **Repozytoria** (a page): the registered repositories; add one or remove
+- **Repositories** (a page): the registered repositories; add one or remove
   the selected one.
-- **A gate that watches a queue:** while a `human` gate waits, *Akcje*
-  offers *Uruchom od nowa*, which closes the wait and asks again in a new
+- **A gate that watches a queue:** while a `human` gate waits, *Actions*
+  offers *Start again*, which closes the wait and asks again in a new
   episode (the queue's `out` scripts run first, then its `in` scripts; an
   older runner refuses it, and the refusal is shown). When an entry script
   of the queue failed after its last retry, the gate step shows the status
-  `failure` on *Przebieg*, and each attempt of an entry or exit script is
+  `failure` on *Progress*, and each attempt of an entry or exit script is
   an event of the step there. You can still answer the gate. See
   [Automations and queues](observers.md#4-entry-and-exit-scripts).
 
@@ -188,16 +188,16 @@ movement is the arrows only.
 
 | Key | Action |
 |---|---|
-| `↓` / `↑` | next / previous task (*Taski*) |
-| `Space` | next task that waits for you (*Taski*) |
-| `/` | filter (*Taski*) |
-| `z` | hide finished tasks (*Taski*) |
-| `Enter` | open the details (narrow screen, *Taski*) |
-| `[` / `]` | previous / next tab (*Taski*) |
-| `Home` / `End` | start / end of the conversation (*Rozmowa*, *Przebieg*) |
-| `.` | actions of the task (*Taski*) |
-| `Shift+N` | new task (*Taski*) |
-| `+` / `-` | move a queued task up (it runs earlier) / down (*Taski*) |
+| `↓` / `↑` | next / previous task (*Tasks*) |
+| `Space` | next task that waits for you (*Tasks*) |
+| `/` | filter (*Tasks*) |
+| `z` | hide finished tasks (*Tasks*) |
+| `Enter` | open the details (narrow screen, *Tasks*) |
+| `[` / `]` | previous / next tab (*Tasks*) |
+| `Home` / `End` | start / end of the conversation (*Conversation*, *Progress*) |
+| `.` | actions of the task (*Tasks*) |
+| `Shift+N` | new task (*Tasks*) |
+| `+` / `-` | move a queued task up (it runs earlier) / down (*Tasks*) |
 | `u` | refresh now |
 | `?` | the list of shortcuts |
 | `Esc` | close a dialog or the view menu (only that) |
@@ -207,9 +207,9 @@ movement is the arrows only.
 
 - `u` refreshes the list.
 - The views are pages with addresses, and the menu under the view name has
-  no *Wyjście*; `Esc` does not open it, and there are no `Alt+digit` keys.
+  no *Quit*; `Esc` does not open it, and there are no `Alt+digit` keys.
 - A new task that is being sent is shown in the new-task dialog
-  (*wysyłanie…*, *nie wysłano* with *Ponów*), not as a row of the list.
-- *Historia* shows an archived task in one dialog over the page (header, step rows, *Info*), not in the details pane with tabs.
+  (*sending…*, *not sent* with *Retry*), not as a row of the list.
+- *History* shows an archived task in one dialog over the page (header, step rows, *Info*), not in the details pane with tabs.
 - No drag and drop in the queue; use ▲ ▼ or `+` / `-`.
 - No OIDC sign-in in the browser (paste a token).

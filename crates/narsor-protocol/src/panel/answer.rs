@@ -12,8 +12,11 @@ impl Builder {
     pub(super) fn build_question(&mut self, pending: &PendingHumanInputView) {
         let fields: Vec<&HumanInputFieldView> = pending.fields().iter().collect();
         let mut entry = declared_fields(
-            PanelEntry::new("Odpowiedz agentowi", "Odpowiedź wznawia sesję agenta.")
-                .resuming(pending.state_id.to_string()),
+            PanelEntry::new(
+                "Answer the agent",
+                "The answer resumes the session of the agent.",
+            )
+            .resuming(pending.state_id.to_string()),
             &fields,
             &[],
             None,
@@ -38,7 +41,7 @@ impl Builder {
             let result = &approval.result;
             let label = result.output_label.clone();
             self.context.push(PanelContextLine::plain(format!(
-                "wybór agenta: {}",
+                "agent's choice: {}",
                 without_unsafe_chars(&label)
             )));
             if let Some(description) = pending
@@ -61,18 +64,21 @@ impl Builder {
             self.approval_label = Some(label);
         }
         self.push(
-            PanelEntry::new("Akceptuj", "Przyjmuje wynik agenta; zadanie idzie dalej."),
+            PanelEntry::new(
+                "Accept",
+                "Accepts the result of the agent; the task goes on.",
+            ),
             PanelPlan::Approve,
         );
         let (label, description) = if resumable {
             (
-                "Zwróć agentowi",
-                "Agent wznowi swoją sesję z Twoim komentarzem i przygotuje nowy wynik.",
+                "Return to the agent",
+                "The agent resumes its session with your comment and prepares a new result.",
             )
         } else {
             (
-                "Nowa sesja",
-                "Sesji agenta nie da się wznowić: komentarz zaczyna nową sesję i nowy wynik.",
+                "New session",
+                "The agent session cannot be resumed: the comment starts a new session and a new result.",
             )
         };
         self.push(

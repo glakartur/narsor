@@ -5,14 +5,14 @@
 
 import { useEffect, useRef, useState } from '../lib.js';
 
-export const RUNNER_SILENT = 'runner nie odpowiada — spróbuję ponownie przy następnej zmianie';
+export const RUNNER_SILENT = 'the runner does not answer. Narsor will try again at the next change';
 const READER_RETRY_MS = 1500;
 
 /** A text for a failed detail read. */
 export function readError(error) {
   if (error?.kind === 'degraded') return RUNNER_SILENT;
-  if (error?.kind === 'unavailable') return 'brak połączenia z serwerem';
-  if (error?.code === 'conversation_unavailable') return 'rozmowa niedostępna teraz';
+  if (error?.kind === 'unavailable') return 'no connection to the server';
+  if (error?.code === 'conversation_unavailable') return 'the conversation is not available now';
   return error?.message || String(error);
 }
 

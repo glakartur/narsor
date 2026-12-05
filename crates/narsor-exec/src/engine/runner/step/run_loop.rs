@@ -159,7 +159,7 @@ impl Engine {
         let request = HumanInputRequest {
             action_execution_id: attempt_id,
             instruction: format!(
-                "Krok '{}' osiągnął limit wejść: {entries}/{max_entries}. Wybierz kontynuację albo wyjście.",
+                "Step '{}' reached its entry limit: {entries}/{max_entries}. Choose to continue or to exit.",
                 state.id
             ),
             fields: vec![HumanInputField {
@@ -170,7 +170,7 @@ impl Engine {
                     human::ENTRY_LIMIT_RESET_COUNTER.to_string(),
                 ],
                 required: false,
-                description: Some("Kontynuuj albo rozpocznij licznik od nowa".to_string()),
+                description: Some("Continue, or start the counter again".to_string()),
             }],
             reason: None,
             required_values: Vec::new(),

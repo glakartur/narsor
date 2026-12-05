@@ -21,7 +21,7 @@ pub const COMMENT_FIELD: &str = "komentarz";
 
 /// The label of the entry that talks to the agent instead of settling a
 /// problem.
-pub const MESSAGE_ENTRY: &str = "Napisz do agenta";
+pub const MESSAGE_ENTRY: &str = "Write to the agent";
 
 impl Builder {
     pub(super) fn build_gate(
@@ -43,7 +43,7 @@ impl Builder {
 
         if outputs.is_empty() {
             let entry = declared_fields(
-                PanelEntry::new("Odpowiedz", pending.instruction()),
+                PanelEntry::new("Answer", pending.instruction()),
                 &others,
                 outputs,
                 None,
@@ -61,8 +61,8 @@ impl Builder {
         if label_field.is_none() && !from_menu && infers_label(fields) {
             let entry = declared_fields(
                 PanelEntry::new(
-                    "wg wartości pola",
-                    "Etykieta wyniku wynika z wybranej wartości pola.",
+                    "by field value",
+                    "The label of the result follows from the chosen value of the field.",
                 ),
                 &others,
                 outputs,
@@ -118,7 +118,7 @@ impl Builder {
         self.build_problem_outputs(pending);
         let message = PanelEntry::new(
             MESSAGE_ENTRY,
-            "Wiadomość wznawia ten sam krok agenta; wynik ustawi on sam.",
+            "The message resumes the same agent step; the agent sets the result itself.",
         )
         .resuming(pending.state_id.to_string())
         .with_field(PanelField::multiline(MESSAGE_FIELD).required());
@@ -134,7 +134,7 @@ impl Builder {
         self.context
             .push(PanelContextLine::problem(problem.reason.clone()));
         for answer in &problem.answers {
-            let mut text = format!("odrzucona odpowiedź agenta: {}", answer.reason);
+            let mut text = format!("rejected answer of the agent: {}", answer.reason);
             if let Some(tail) = &answer.answer_tail {
                 text.push_str(&format!(" …{tail}"));
             }
@@ -143,7 +143,7 @@ impl Builder {
         let analysis = problem.analysis.clone().unwrap_or_default();
         if let Some(rationale) = &analysis.rationale {
             self.context.push(PanelContextLine::conductor(format!(
-                "◆ dyrygent: {rationale}"
+                "◆ conductor: {rationale}"
             )));
         }
         let proposed_artifacts: Map<String, Value> = analysis
@@ -176,9 +176,9 @@ impl Builder {
                     if prefix == "artifacts" && required.contains(key) {
                         field = field
                             .required()
-                            .described("wymagane przez stan, do którego prowadzi etykieta");
+                            .described("required by the state that the label leads to");
                     } else if required.contains(key) {
-                        field = field.described("wymagane, chyba że kontekst już ma wartość");
+                        field = field.described("required unless the context already has a value");
                     }
                     if let Some(value) = proposed.then(|| map.get(key)).flatten() {
                         field = field.proposing(value.clone());

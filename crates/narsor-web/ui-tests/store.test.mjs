@@ -36,16 +36,16 @@ test('the mutation gate blocks writes unless live, with the age of the data', ()
   assert.equal(mutationGate({ state: 'live', lastData: 0 }, 0), null);
   assert.equal(
     mutationGate({ state: 'disconnected', lastData: 0 }, 40_000),
-    'brak połączenia (stan sprzed 40s): akcja zmieniająca stan jest zablokowana',
+    'no connection (state from 40s ago): actions that change state are blocked',
   );
   assert.equal(
     mutationGate({ state: 'connecting', lastData: null }, 0),
-    'łączę z backendem: akcja zmieniająca stan jest zablokowana',
+    'connecting to the backend: actions that change state are blocked',
   );
 });
 
 test('connection texts follow the TUI', () => {
-  assert.equal(connectionText({ state: 'connecting', name: 'local' }, 0).text, 'łączę z local');
+  assert.equal(connectionText({ state: 'connecting', name: 'local' }, 0).text, 'connecting to local');
   assert.equal(connectionText({ state: 'retrying', retryAt: 1500 }, 0).text, 'ponawiam (2s)');
   assert.equal(connectionText({ state: 'retrying', retryAt: 0 }, 10).text, 'ponawiam (1s)');
   assert.equal(staleLabel({ state: 'live', lastData: 0 }, 99_000), null);
@@ -117,7 +117,7 @@ test('a task that left the list moves the selection and warns', async () => {
   assert.equal(store.state.selectedTaskId, 'a');
   await store.refresh();
   assert.equal(store.state.selectedTaskId, 'b');
-  assert.equal(store.state.notification.text, 'A: zniknęło z listy (zarchiwizowane) — zaznaczono B');
+  assert.equal(store.state.notification.text, 'A: gone from the list (archived); selected B');
   store.stop();
 });
 
@@ -140,12 +140,12 @@ test('a command the runner refused after it was queued shows its reason', () => 
 
   assert.equal(
     refusalOf(resolved('rejected', "step 'two' is already running; stop the task and choose the step again"), tasks),
-    "Fix login: wybór kroku „two” odrzucone przez runnera — step 'two' is already running; stop the task and choose the step again",
+    "Fix login: step selection \"two\" rejected by the runner: step 'two' is already running; stop the task and choose the step again",
   );
-  assert.equal(refusalOf(resolved('rejected', null), []), 't-1: polecenie operatora odrzucone przez runnera — bez podania przyczyny');
+  assert.equal(refusalOf(resolved('rejected', null), []), 't-1: operator command rejected by the runner: no reason given');
   assert.equal(
     refusalOf(resolved('rejected', 'first line\n  second line'), tasks),
-    'Fix login: wybór kroku „two” odrzucone przez runnera — first line second line',
+    'Fix login: step selection \"two\" rejected by the runner: first line second line',
   );
   assert.equal(refusalOf(resolved('applied', null), tasks), null);
   assert.equal(refusalOf(frame({ type: 'priority_changed', priority: 1 }), tasks), null);
@@ -166,6 +166,6 @@ test('the stream shows the reason of a command the runner refused after it was q
   const store = new Store(fakeApi([{ tasks, cursor: 'c-1' }], [refused]), { clock });
   await store.refresh();
   await flush();
-  assert.equal(store.state.notification.text, 'Fix login: wybór kroku „two” odrzucone przez runnera — no state');
+  assert.equal(store.state.notification.text, 'Fix login: step selection \"two\" rejected by the runner: no state');
   store.stop();
 });

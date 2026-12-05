@@ -93,6 +93,9 @@ async fn the_interface_is_served_with_a_strict_policy() {
         .to_str()
         .unwrap()
         .to_string();
+    let html = page.text().await.unwrap();
+    assert!(html.contains(r#"<html lang="en">"#), "{html}");
+    assert!(html.contains("loading"), "{html}");
     assert!(policy.contains("script-src 'self'"), "{policy}");
     assert!(!policy.contains("unsafe-inline"), "{policy}");
 
@@ -251,13 +254,13 @@ async fn the_queues_view_is_served_with_its_route_and_texts() {
     // The queues are catalogue files: the view reads them and changes nothing.
     let queues = served(&base, "/ui/js/ui/queues.js").await;
     for text in [
-        "Automatyzacje",
-        "Pliki katalogu, których nie wczytano",
-        "Problemy pliku kolejki",
+        "Automations",
+        "Catalogue files that did not load",
+        "Problems in the queue file",
     ] {
         assert!(queues.contains(text), "queues.js lacks {text:?}");
     }
-    for text in ["Nowy obserwator", "Zatwierdź", "Wstrzymaj", "Usuń"] {
+    for text in ["New observer", "Approve", "Pause", "Remove"] {
         assert!(!queues.contains(text), "queues.js still has {text:?}");
     }
     // R21: the one icon of a task on a queue.

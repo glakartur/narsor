@@ -321,7 +321,7 @@ impl TaskActionSend {
     /// `(name, value)`, a blank optional field left out. `Err` says, in words
     /// for the owner, why it cannot be sent.
     pub fn resolve(&self, values: &[(String, String)]) -> Result<ResolvedActionSend, String> {
-        const NEWER: &str = "ta akcja wymaga nowszej wersji klienta";
+        const NEWER: &str = "this action needs a newer version of the client";
         let value_of = |name: &str| {
             values
                 .iter()
@@ -336,9 +336,16 @@ impl TaskActionSend {
             Self::Operator { command } => serde_json::from_value(fill(command, &value_of))
                 .map(ResolvedActionSend::Operator)
                 .map_err(|_| NEWER.to_string()),
-            Self::Comment { field } => value_of(field)
-                .map(ResolvedActionSend::Comment)
-                .ok_or_else(|| format!("pole „{field}” jest puste")),
+            Self::Comment { field } => {
+                value_of(field)
+                    .map(ResolvedActionSend::Comment)
+                    .ok_or_else(|| {
+                        format!(
+                            "the field \"{}\" is empty",
+                            crate::panel::field_label(field)
+                        )
+                    })
+            }
             Self::RefreshEnvironment => Ok(ResolvedActionSend::RefreshEnvironment),
             Self::Unrecognized => Err(NEWER.to_string()),
         }
@@ -470,7 +477,7 @@ mod tests {
             target: "work".to_string(),
             note: Some(placeholder("komentarz")),
         }));
-        let mut menu = TaskActionOffer::described(TaskActionId::SelectStep, "Zmień krok", "…");
+        let mut menu = TaskActionOffer::described(TaskActionId::SelectStep, "Change step", "…");
         menu.kind = TaskActionKind::Submenu;
         menu.order = 40;
         menu.children = vec![leaf];
@@ -490,7 +497,7 @@ mod tests {
         let read: TaskActionOffer = serde_json::from_value(json!({
             "id": "pause",
             "available": false,
-            "reason": "zadanie jest w kolejce"
+            "reason": "the task is in the queue"
         }))
         .unwrap();
         assert!(!read.is_described());
@@ -582,7 +589,7 @@ mod tests {
         assert_eq!(older, OlderSend::Unrecognized);
         assert_eq!(
             TaskActionSend::Unrecognized.resolve(&[]),
-            Err("ta akcja wymaga nowszej wersji klienta".to_string())
+            Err("this action needs a newer version of the client".to_string())
         );
     }
 

@@ -1,19 +1,19 @@
 import { html, useEffect, useRef } from '../lib.js';
 
 const KEYS = [
-  ['↓ / ↑', 'następne / poprzednie zadanie'],
-  ['Spacja', 'następne czekające na Ciebie'],
-  ['/', 'filtr'],
-  ['z', 'ukryj zakończone'],
-  ['Enter', 'otwórz szczegóły (wąski ekran)'],
-  ['Shift+N', 'nowe zadanie'],
-  ['.', 'akcje zadania'],
-  ['[ / ]', 'poprzednia / następna zakładka'],
-  ['Home / End', 'początek / koniec rozmowy (Rozmowa, Przebieg)'],
-  ['+ / -', 'wyżej / niżej w kolejce'],
-  ['u', 'odśwież teraz'],
-  ['?', 'ta pomoc'],
-  ['Esc', 'zamknij okno albo menu widoków'],
+  ['↓ / ↑', 'next / previous task'],
+  ['Space', 'next task that waits for you'],
+  ['/', 'filter'],
+  ['z', 'hide finished tasks'],
+  ['Enter', 'open details (narrow screen)'],
+  ['Shift+N', 'new task'],
+  ['.', 'task actions'],
+  ['[ / ]', 'previous / next tab'],
+  ['Home / End', 'start / end of the conversation (Conversation, Progress)'],
+  ['+ / -', 'up / down in the queue'],
+  ['u', 'refresh now'],
+  ['?', 'this help'],
+  ['Esc', 'close the dialog or the view menu'],
 ];
 
 export function Help({ onClose }) {
@@ -23,12 +23,12 @@ export function Help({ onClose }) {
     <div class="overlay" onClick=${onClose}>
       <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="help-title" tabindex="-1" ref=${ref}
         onClick=${(event) => event.stopPropagation()}>
-        <h2 id="help-title">Skróty klawiszowe</h2>
+        <h2 id="help-title">Keyboard shortcuts</h2>
         <dl class="keys">
           ${KEYS.map(([key, text]) => html`<dt><kbd>${key}</kbd></dt><dd>${text}</dd>`)}
         </dl>
-        <p class="muted small-text">Widoki (Taski, Historia, Automatyzacje, Repozytoria), harness i limit: menu pod nazwą widoku w nagłówku.</p>
-        <button class="primary" onClick=${onClose}>Zamknij</button>
+        <p class="muted small-text">Views (Tasks, History, Automations, Repositories), harness and limit: the menu under the view name in the header.</p>
+        <button class="primary" onClick=${onClose}>Close</button>
       </div>
     </div>`;
 }

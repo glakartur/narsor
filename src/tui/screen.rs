@@ -373,18 +373,18 @@ mod tests {
         let mut screen = screen(&terminal, 20);
 
         // The terminal stops reading; the first write blocks in it.
-        show(&mut screen, "czekam");
+        show(&mut screen, "waiting");
         for step in 0..50 {
-            show(&mut screen, &format!("klawisz {step}"));
+            show(&mut screen, &format!("key {step}"));
         }
         assert!(terminal.received().is_empty());
 
         terminal.set_reading(true);
         assert!(screen.wait_idle(Duration::from_secs(5)));
         // What waited goes with the next frame, which changes nothing more.
-        show(&mut screen, "klawisz 49");
+        show(&mut screen, "key 49");
         assert!(screen.wait_idle(Duration::from_secs(5)));
-        assert_eq!(shown(&terminal.received(), 20), "klawisz 49");
+        assert_eq!(shown(&terminal.received(), 20), "key 49");
     }
 
     #[test]

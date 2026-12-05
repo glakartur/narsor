@@ -4,14 +4,29 @@
 // (`crates/narsor-protocol/src/panel/mod.rs`) and the TUI's field checks
 // (`src/tui/chooser.rs`). Pure functions, tested in Node.
 
-import { pluralPl } from './model.js';
+import { pluralEn } from './model.js';
 
+// These five names are fixed wire keys: the server and the other clients match
+// on them, so their values must not change. `fieldLabel` gives the English text.
 export const MESSAGE_FIELD = 'Wiadomość dla agenta';
 export const COMMENT_TO_AGENT = 'Komentarz dla agenta';
 export const COMMENT_FIELD = 'komentarz';
 export const EXTRA_VARIABLES_FIELD = 'variables (klucz=wartość)';
 export const PATTERN_FIELD = 'Wzorzec polecenia';
 const MAX_PATTERN_LEN = 500;
+
+const FIELD_LABELS = {
+  [MESSAGE_FIELD]: 'Message to the agent',
+  [COMMENT_TO_AGENT]: 'Comment to the agent',
+  [COMMENT_FIELD]: 'Comment',
+  [EXTRA_VARIABLES_FIELD]: 'Variables (key=value)',
+  [PATTERN_FIELD]: 'Command pattern',
+};
+
+/** The English label of a field name; names the map does not know pass through. */
+export function fieldLabel(name) {
+  return Object.hasOwn(FIELD_LABELS, name) ? FIELD_LABELS[name] : name;
+}
 
 /** An externally tagged enum value as `{tag, value}`: `"answer"` or `{output: {...}}`. */
 export function tagOf(tagged) {
@@ -46,10 +61,10 @@ export function initialValue(field) {
 
 /** What is wrong with `text` in `field`, or `null`. */
 export function fieldProblem(field, text, kind = fieldKind(field)) {
-  if (text.trim() === '') return field.required ? `Pole '${field.name}' jest wymagane.` : null;
-  if (kind.type === 'integer' && !/^\s*[-+]?\d+\s*$/.test(text)) return `Pole '${field.name}' wymaga liczby całkowitej.`;
+  if (text.trim() === '') return field.required ? `Field '${fieldLabel(field.name)}' is required.` : null;
+  if (kind.type === 'integer' && !/^\s*[-+]?\d+\s*$/.test(text)) return `Field '${fieldLabel(field.name)}' needs a whole number.`;
   if (kind.type === 'select' && kind.options.length && !kind.options.includes(text)) {
-    return `'${text}' nie jest dozwoloną wartością pola '${field.name}'.`;
+    return `'${text}' is not an allowed value for field '${fieldLabel(field.name)}'.`;
   }
   return null;
 }
@@ -70,7 +85,7 @@ export function checkEntry(entry, texts) {
 const valueOf = (values, name) => values.find(([field]) => field === name)?.[1];
 
 function insertOnce(map, name, key, value) {
-  if (Object.hasOwn(map, key)) throw new Error(`Klucz '${name}.${key}' jest podany dwa razy.`);
+  if (Object.hasOwn(map, key)) throw new Error(`Key '${name}.${key}' appears twice.`);
   map[key] = value;
 }
 
@@ -89,9 +104,9 @@ function output(entry, label, values) {
   for (const line of (valueOf(values, EXTRA_VARIABLES_FIELD) ?? '').split('\n')) {
     if (!line.trim()) continue;
     const at = line.indexOf('=');
-    if (at < 0) throw new Error(`Linia '${line}' w variables nie ma postaci klucz=wartość.`);
+    if (at < 0) throw new Error(`Line '${line}' in variables is not in the form key=value.`);
     const key = line.slice(0, at).trim();
-    if (!key) throw new Error(`Linia '${line}' w variables nie ma klucza.`);
+    if (!key) throw new Error(`Line '${line}' in variables has no key.`);
     insertOnce(variables, 'variables', key, line.slice(at + 1).trim());
   }
   const comment = valueOf(values, COMMENT_FIELD);
@@ -108,7 +123,7 @@ function pattern(decision, values) {
   const text = (valueOf(values, PATTERN_FIELD) ?? '').trim();
   // eslint-disable-next-line no-control-regex
   if (!text || text.length > MAX_PATTERN_LEN || /[()\u0000-\u001f\u007f]/.test(text)) {
-    throw new Error('Wzorzec nie może być pusty ani zawierać nawiasów lub znaków sterujących.');
+    throw new Error('The pattern must not be empty. It must not contain parentheses or control characters.');
   }
   return text;
 }
@@ -117,12 +132,12 @@ const asStrings = (values) => Object.fromEntries(values.map(([name, text]) => [n
 
 /**
  * The `delivery` of `POST …/input` for entry `index` of `definition` with
- * `values` (pairs of field name and text). Throws `Error` with a Polish
+ * `values` (pairs of field name and text). Throws `Error` with an English
  * message when the values cannot be sent.
  */
 export function deliver(definition, index, values) {
   const entry = definition.entries?.[index];
-  if (!entry) throw new Error('Ta akcja nie istnieje.');
+  if (!entry) throw new Error('This action does not exist.');
   const { tag, value } = tagOf(entry.plan);
   let delivery;
   switch (tag) {
@@ -134,7 +149,7 @@ export function deliver(definition, index, values) {
     }
     case 'answer':
       if (valueOf(values, 'answer') === undefined && valueOf(values, 'option') === undefined) {
-        throw new Error('Wpisz odpowiedź albo wybierz opcję.');
+        throw new Error('Type an answer or choose an option.');
       }
       delivery = { values: asStrings(values) };
       break;
@@ -164,7 +179,7 @@ export function deliver(definition, index, values) {
       delivery = { values: { entry_limit_decision: value.decision } };
       break;
     default:
-      throw new Error('Ta odpowiedź wymaga nowszej wersji klienta.');
+      throw new Error('This answer needs a newer version of the client.');
   }
   return { ...delivery, episode: definition.episode };
 }
@@ -177,15 +192,15 @@ export function panelForms(task) {
 }
 
 const FORM_NAMES = {
-  answer: 'Odpowiedź',
-  permission: 'Uprawnienie',
-  entry_limit: 'Limit wejść',
-  chat: 'Wiadomość',
+  answer: 'Answer',
+  permission: 'Permission',
+  entry_limit: 'Entry limit',
+  chat: 'Message',
 };
 
 /** The name of a form in the switcher. */
 export function formName(form) {
-  if (form.kind === 'action') return form.waiting_id ? 'Wynik kroku' : 'Akcje';
+  if (form.kind === 'action') return form.waiting_id ? 'Step result' : 'Actions';
   return FORM_NAMES[form.kind] ?? form.kind;
 }
 
@@ -222,20 +237,20 @@ export function fillPlaceholders(command, texts) {
 export function resolveSend(send, texts) {
   switch (send?.type) {
     case 'owner':
-      if (typeof send.command !== 'string') throw new Error('Ta akcja wymaga nowszej wersji klienta.');
+      if (typeof send.command !== 'string') throw new Error('This action needs a newer version of the client.');
       return { route: 'owner', body: send.command };
     case 'operator':
-      if (!send.command || typeof send.command.kind !== 'string') throw new Error('Ta akcja wymaga nowszej wersji klienta.');
+      if (!send.command || typeof send.command.kind !== 'string') throw new Error('This action needs a newer version of the client.');
       return { route: 'operator', body: fillPlaceholders(send.command, texts) };
     case 'comment': {
       const text = (texts[send.field] ?? '').trim();
-      if (!text) throw new Error(`Pole '${send.field}' jest wymagane.`);
+      if (!text) throw new Error(`Field '${fieldLabel(send.field)}' is required.`);
       return { route: 'comment', body: text };
     }
     case 'refresh_environment':
       return { route: 'refresh_environment', body: null };
     default:
-      throw new Error('Ta akcja wymaga nowszej wersji klienta.');
+      throw new Error('This action needs a newer version of the client.');
   }
 }
 
@@ -244,13 +259,13 @@ export function refreshOutcomeText(outcome) {
   switch (outcome?.type) {
     case 'refreshed': {
       const count = outcome.change_count ?? 0;
-      if (count === 0) return 'środowisko odświeżone';
-      return `środowisko odświeżone — ${count} ${pluralPl(count, ['zmiana', 'zmiany', 'zmian'])}; zadanie dostanie je przy następnym uruchomieniu`;
+      if (count === 0) return 'environment refreshed';
+      return `environment refreshed: ${count} ${pluralEn(count, 'change', 'changes')}. The task gets it on its next run`;
     }
     case 'unchanged':
-      return 'środowisko bez zmian — katalog daje to samo środowisko';
+      return 'environment unchanged: the catalog gives the same environment';
     default:
-      return 'odświeżenie środowiska przyjęte';
+      return 'environment refresh accepted';
   }
 }
 

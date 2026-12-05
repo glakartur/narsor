@@ -1,4 +1,4 @@
-//! *Dyrygent*: the chat with the task's conductor and the history of its
+//! *Conductor*: the chat with the task's conductor and the history of its
 //! decisions with the undo (U12). The status line names the harness the
 //! conductor runs on; it is not chosen per task — the conductor follows the
 //! installation's default harness.
@@ -23,7 +23,7 @@
 //!   message, in the tab;
 //! * a failed read (`503` with a reason, a refusal) — the reason, in the tab;
 //!   neither touches the state of the connection;
-//! * nothing yet — "wczytuję dyrygenta…".
+//! * nothing yet — "loading the conductor…".
 //!
 //! # What the operator can do
 //!
@@ -36,7 +36,7 @@
 //! * `u` undoes the selected decision after a `y` / `n` window.
 //!
 //! A proposal of the conductor's is *not* answered here: it waits in the panel
-//! "Czeka na Ciebie" (an `AttentionKind::ConductorProposal`), and the tab only
+//! "Waiting for you" (an `AttentionKind::ConductorProposal`), and the tab only
 //! says where it is.
 //!
 //! Every text that comes from the conductor or the runner is passed through
@@ -86,7 +86,7 @@ pub const MAX_PAGES: usize = 10;
 pub const POLL: Duration = Duration::from_secs(2);
 
 /// The name of the one field of the text box.
-const MESSAGE: &str = "wiadomość";
+const MESSAGE: &str = "message";
 
 /// A thread a message from this tab started, while the conductor's view
 /// does not list it yet.
@@ -136,7 +136,7 @@ pub struct Conductor {
     composer: Chooser,
     window: Option<Rect>,
     task_id: String,
-    /// The chat thread shown, by its id; none while "nowy czat" is selected.
+    /// The chat thread shown, by its id; none while "new chat" is selected.
     thread: Option<String>,
     /// A thread a message from this tab started, while the conductor's view
     /// does not list it yet.
@@ -292,12 +292,12 @@ impl Conductor {
             .is_some_and(|view| !view.threads.is_empty())
     }
 
-    /// The id of the chat thread shown; none while "nowy czat" is selected.
+    /// The id of the chat thread shown; none while "new chat" is selected.
     pub fn selected_thread(&self) -> Option<&str> {
         self.thread.as_deref()
     }
 
-    /// The chat list, left to right: "nowy czat" (no thread), the main
+    /// The chat list, left to right: "new chat" (no thread), the main
     /// thread, then the others in the order the view gives — a thread this
     /// tab started and the view does not list yet comes first among them.
     /// Empty while the tab shows no chat list.
@@ -306,8 +306,8 @@ impl Conductor {
             return Vec::new();
         };
         let mut list = vec![
-            (None, "nowy czat".to_string()),
-            (Some(MAIN_THREAD_ID), "główny".to_string()),
+            (None, "new chat".to_string()),
+            (Some(MAIN_THREAD_ID), "main".to_string()),
         ];
         if let Some(started) = &self.started {
             list.push((Some(started.id.as_str()), started.title.clone()));
@@ -352,7 +352,7 @@ impl Conductor {
         true
     }
 
-    /// Shows the thread `id` (none: "nowy czat") with an empty history and
+    /// Shows the thread `id` (none: "new chat") with an empty history and
     /// its own reader, due for a read.
     fn show_thread(&mut self, id: Option<String>) {
         let reader = format!("conductor:{}:{}", self.task_id, id.as_deref().unwrap_or(""));
@@ -375,7 +375,7 @@ impl Conductor {
 
     /// The thread the chat is read from. None without a chat list (the one
     /// chat of an older runner), and while the selected chat has no history
-    /// to read yet ("nowy czat", a thread the view does not list yet): that
+    /// to read yet ("new chat", a thread the view does not list yet): that
     /// read serves the conductor's view only.
     pub fn read_thread(&self) -> Option<String> {
         if !self.shows_chat_list() {
@@ -393,21 +393,21 @@ impl Conductor {
     }
 
     /// Where a message of `text` goes: `(thread_id, new_thread)`. Without a
-    /// chat list, to the one chat. On "nowy czat" it starts a thread under an
+    /// chat list, to the one chat. On "new chat" it starts a thread under an
     /// id chosen here, which the list then selects. Until the control plane
     /// took that message, a message to the thread still starts it: the same
     /// text again is the same command under the same key, so the control
     /// plane takes it once. Once it took it, a message goes to the thread as
     /// to any other: the runner applies a task's commands in order, so the
     /// thread exists when it gets there, and it refuses to start a thread
-    /// twice. A start that is refused takes the tab back to "nowy czat"
+    /// twice. A start that is refused takes the tab back to "new chat"
     /// ([`Self::start_refused`]).
     fn send_target(&mut self, text: &str) -> (Option<String>, bool) {
         if !self.shows_chat_list() {
             return (None, false);
         }
         let Some(id) = self.thread.clone() else {
-            // The same text sent again from "nowy czat" before the control
+            // The same text sent again from "new chat" before the control
             // plane took the first send is the same start, not a new thread.
             let pending = self
                 .started
@@ -446,8 +446,8 @@ impl Conductor {
 
     /// The control plane or the runner refused the message that starts
     /// `thread_id`: there is no such thread. When it is the thread this tab
-    /// started, the tab forgets it and, if it was shown, goes back to "nowy
-    /// czat", so the next message starts a thread again. Returns whether it
+    /// started, the tab forgets it and, if it was shown, goes back to "new
+    /// chat", so the next message starts a thread again. Returns whether it
     /// was that thread.
     fn start_refused(&mut self, thread_id: &str) -> bool {
         if !self.is_started(thread_id) {
@@ -636,9 +636,9 @@ impl Conductor {
 /// The text box: one entry with one required, multi-line field.
 fn new_composer(text: &str) -> Chooser {
     let composer = Chooser::new(vec![ChooserItem::new(
-        "Wiadomość do dyrygenta",
-        "Dyrygent odpowie wpisem w czacie; jego propozycje pojawią się w panelu \
-         „Czeka na Ciebie”.",
+        "Message to the conductor",
+        "The conductor answers with an entry in the chat; its proposals appear in the \
+         \"Waiting for you\" panel.",
     )
     .with_field(ChooserField::multiline(MESSAGE).required().with_value(text))]);
     composer.confirming_submit().clearing_drafts()
@@ -650,7 +650,7 @@ fn unavailable_text(reason: Option<&str>) -> String {
         .filter(|reason| !reason.trim().is_empty())
     {
         Some(reason) => reason,
-        None => "dyrygent nie działa dla tego zadania".to_string(),
+        None => "the conductor does not work for this task".to_string(),
     }
 }
 
@@ -658,15 +658,15 @@ fn unavailable_text(reason: Option<&str>) -> String {
 fn purpose_word(purpose: ConductorPurpose) -> &'static str {
     match purpose {
         ConductorPurpose::ChooseOutput | ConductorPurpose::ChooseOutputAfterReprompt => {
-            "wybiera wyjście kroku"
+            "chooses the exit of the step"
         }
-        ConductorPurpose::AnswerAgentQuestion => "odpowiada na pytanie agenta",
-        ConductorPurpose::DiagnoseFailure => "diagnozuje nieudany krok",
-        ConductorPurpose::ReplyToChat => "odpowiada na wiadomość",
-        ConductorPurpose::SummarizeGate => "streszcza bramkę",
-        ConductorPurpose::GenerateTitle => "nadaje tytuł zadaniu",
-        ConductorPurpose::DecideFork => "rozstrzyga rozwidlenie",
-        ConductorPurpose::Unrecognized => "pracuje",
+        ConductorPurpose::AnswerAgentQuestion => "answers the agent question",
+        ConductorPurpose::DiagnoseFailure => "diagnoses the failed step",
+        ConductorPurpose::ReplyToChat => "replies to a message",
+        ConductorPurpose::SummarizeGate => "summarises the gate",
+        ConductorPurpose::GenerateTitle => "gives the task a title",
+        ConductorPurpose::DecideFork => "decides the fork",
+        ConductorPurpose::Unrecognized => "works",
     }
 }
 
@@ -700,7 +700,7 @@ pub fn render(
     if ready {
         if let Some(reason) = conductor.failure() {
             top.push(Line::styled(
-                format!("✗ nie udało się odświeżyć ({})", one_line(reason)),
+                format!("✗ could not refresh ({})", one_line(reason)),
                 styles.of(grey(Role::Problem)),
             ));
         }
@@ -723,7 +723,7 @@ pub fn render(
         } else if !conductor.draft().is_empty() {
             bottom.push(Line::styled(
                 format!(
-                    "✎ szkic: {}",
+                    "✎ draft: {}",
                     fit_cells(
                         &one_line(conductor.draft()),
                         usize::from(area.width).saturating_sub(10)
@@ -747,7 +747,7 @@ pub fn render(
                 glyphs,
                 true,
                 Role::Live,
-                "dyrygent pracuje",
+                "the conductor works",
                 stale,
             )),
             Rect::new(body.x, body.bottom() - 1, body.width, 1),
@@ -778,8 +778,8 @@ pub fn render(
     frame.render_widget(Paragraph::new(bottom), footer);
 }
 
-/// Draws the chat list over `area` as the strip of steps is drawn: "nowy
-/// czat", the main thread and the other threads in one row, the selected one
+/// Draws the chat list over `area` as the strip of steps is drawn: "new
+/// chat", the main thread and the other threads in one row, the selected one
 /// marked, and a rule under them.
 pub fn render_chat_list(
     frame: &mut Frame,
@@ -842,18 +842,18 @@ fn standing_line(
         Standing::Loading => Line::from(vec![
             mark,
             Span::styled(
-                format!("{glyph} wczytuję dyrygenta…"),
+                format!("{glyph} loading the conductor…"),
                 styles.of(Role::Done),
             ),
         ]),
         Standing::Failed(reason) => Line::styled(
-            format!("✗ nie udało się wczytać dyrygenta ({})", one_line(reason)),
+            format!("✗ could not load the conductor ({})", one_line(reason)),
             styles.of(grey(Role::Problem)),
         ),
         Standing::Unavailable(reason) => Line::from(vec![
             mark,
             Span::styled(
-                format!("dyrygent niedostępny: {}", one_line(reason)),
+                format!("conductor unavailable: {}", one_line(reason)),
                 styles.of(grey(Role::Attention)),
             ),
         ]),
@@ -865,7 +865,7 @@ fn standing_line(
                 .filter(|harness| !harness.is_empty());
             let mut spans = vec![
                 mark,
-                Span::styled("dyrygent", styles.of(grey(Role::Conductor))),
+                Span::styled("conductor", styles.of(grey(Role::Conductor))),
             ];
             if let Some(harness) = harness {
                 spans.push(Span::styled(
@@ -880,7 +880,7 @@ fn standing_line(
                 ));
             } else if conductor.awaits_answer() {
                 spans.push(Span::styled(
-                    " · odpowie wkrótce",
+                    " · will answer soon",
                     styles.of(grey(Role::Live)),
                 ));
             }
@@ -894,7 +894,7 @@ fn working_text(work: &ConductorWork, task: &TaskSummary) -> String {
     if work.running {
         format!("{} ({age})", purpose_word(work.purpose))
     } else {
-        format!("czeka w kolejce: {} ({age})", purpose_word(work.purpose))
+        format!("queued: {} ({age})", purpose_word(work.purpose))
     }
 }
 
@@ -904,28 +904,28 @@ fn key_line(conductor: &Conductor, ready: bool, styles: &Styles) -> Line<'static
     if conductor.is_typing() {
         let named =
             |action, what: &str| key_of(Context::Form, action).map(|key| format!("{key} {what}"));
-        parts.extend(named(Action::Submit, "wyślij"));
-        parts.extend(named(Action::Newline, "nowa linia"));
+        parts.extend(named(Action::Submit, "send"));
+        parts.extend(named(Action::Newline, "new line"));
         parts.extend(
             key_of(Context::Panel, Action::ClearDraft).map(|key| format!("{key} clear draft")),
         );
-        parts.extend(named(Action::Cancel, "koniec pisania"));
+        parts.extend(named(Action::Cancel, "end typing"));
     } else {
         let named =
             |action, what: &str| key_of(TAB_KEYS, action).map(|key| format!("{key} {what}"));
         if ready {
-            parts.extend(named(Action::Compose, "napisz"));
+            parts.extend(named(Action::Compose, "write"));
             if let (true, Some(prev), Some(next)) = (
                 conductor.shows_chat_list(),
                 key_of(TAB_KEYS, Action::PrevChat),
                 key_of(TAB_KEYS, Action::NextChat),
             ) {
-                parts.push(format!("{prev}/{next} czat"));
+                parts.push(format!("{prev}/{next} chat"));
             }
-            parts.extend(named(Action::UndoDecision, "cofnij decyzję"));
+            parts.extend(named(Action::UndoDecision, "undo decision"));
         }
         if conductor.has_more() {
-            parts.extend(named(Action::LoadMore, "dalsze wpisy"));
+            parts.extend(named(Action::LoadMore, "more entries"));
         }
     }
     Line::styled(parts.join(" · "), styles.of(Role::Done))
@@ -946,9 +946,9 @@ fn render_history(
     }
     if conductor.transcript.entries().is_empty() {
         let text = if ready && conductor.thread.is_none() {
-            "nowy czat — napisz pierwszą wiadomość"
+            "new chat — write the first message"
         } else if ready {
-            "brak wpisów — napisz do dyrygenta"
+            "no entries — write to the conductor"
         } else {
             ""
         };
@@ -963,7 +963,7 @@ fn render_history(
     if raw {
         frame.render_widget(
             Paragraph::new(Line::styled(
-                "widok surowy (Ctrl+V wraca)",
+                "raw view (Ctrl+V goes back)",
                 styles.of(Role::Attention),
             )),
             first_row(area),
@@ -991,7 +991,7 @@ fn render_history(
 // ---------------------------------------------------------------------
 
 impl TaskApp {
-    /// Whether keys go into the text box of the *Dyrygent* tab: `q` and `?`
+    /// Whether keys go into the text box of the *Conductor* tab: `q` and `?`
     /// are text then.
     pub(in crate::tui::task_app) fn conductor_typing(&self) -> bool {
         matches!(self.view, super::super::View::Tasks)
@@ -1072,7 +1072,7 @@ impl TaskApp {
         else {
             return Request::None;
         };
-        let Some(task) = self.selected_conductor_task(id, "wiadomość do dyrygenta") else {
+        let Some(task) = self.selected_conductor_task(id, "message to the conductor") else {
             return Request::None;
         };
         if !self.mutation_allowed() {
@@ -1092,8 +1092,8 @@ impl TaskApp {
         Request::Act(Box::new(self.action_request(
             &task,
             task.generation,
-            "wiadomość do dyrygenta",
-            "wiadomość wysłana do dyrygenta".to_string(),
+            "message to the conductor",
+            "message sent to the conductor".to_string(),
             send,
         )))
     }
@@ -1110,8 +1110,8 @@ impl TaskApp {
         let standing = self.detail.view_mut(id).conductor().standing(&task);
         let reason = match standing {
             Standing::Ready => return Some(task),
-            Standing::Loading => "stan dyrygenta nie został jeszcze wczytany".to_string(),
-            Standing::Failed(reason) => format!("nie udało się wczytać dyrygenta ({reason})"),
+            Standing::Loading => "the conductor state is not loaded yet".to_string(),
+            Standing::Failed(reason) => format!("could not load the conductor ({reason})"),
             Standing::Unavailable(reason) => reason,
         };
         self.notify(Severity::Warning, format!("{what}: {}", one_line(&reason)));
@@ -1133,14 +1133,14 @@ impl TaskApp {
             let key = key_of(TAB_KEYS, action).unwrap_or_default();
             self.notify(
                 Severity::Warning,
-                format!("{key}: to działa w zakładce Dyrygent"),
+                format!("{key}: this works on the Conductor tab"),
             );
             return Request::None;
         }
         match action {
             Action::Compose => {
                 if self
-                    .selected_conductor_task(&id, "wiadomość do dyrygenta")
+                    .selected_conductor_task(&id, "message to the conductor")
                     .is_some()
                 {
                     self.detail.view_mut(&id).conductor.begin_compose();
@@ -1169,13 +1169,16 @@ impl TaskApp {
     /// `w`: the next page of the chat is read by the next sync.
     fn load_more(&mut self, id: &str) {
         if !self.detail.view_mut(id).conductor.request_more() {
-            self.notify(Severity::Warning, "to cały czat — nie ma dalszych wpisów");
+            self.notify(
+                Severity::Warning,
+                "this is the whole chat — there are no more entries",
+            );
         }
     }
 
     /// `u`: the window that asks before the selected decision is undone.
     fn ask_undo(&mut self, id: &str) {
-        let Some(task) = self.selected_conductor_task(id, "cofnięcie decyzji") else {
+        let Some(task) = self.selected_conductor_task(id, "undo of the decision") else {
             return;
         };
         let Some(item) = self
@@ -1185,7 +1188,7 @@ impl TaskApp {
         else {
             self.notify(
                 Severity::Warning,
-                "cofnięcie decyzji: zaznacz (j / k) decyzję dyrygenta, którą można cofnąć",
+                "undo of the decision: select (j / k) a conductor decision that can be undone",
             );
             return;
         };
@@ -1198,13 +1201,13 @@ impl TaskApp {
         let request = self.action_request(
             &task,
             task.generation,
-            "cofnięcie decyzji",
-            "cofnięcie decyzji wysłane do runnera".to_string(),
+            "undo of the decision",
+            "undo of the decision sent to the runner".to_string(),
             ActionSend::Operator(OperatorCommand::UndoDecision { decision_id }),
         );
         self.overlay = Some(Overlay::Confirm(Confirmation::new(
             id,
-            "Cofnij decyzję dyrygenta !",
+            "Undo the conductor decision !",
             undo_lines(&item),
             Confirmed::Act(Box::new(request)),
         )));
@@ -1236,7 +1239,7 @@ impl TaskApp {
 
     /// The control plane did not take a command of the conductor's. A
     /// message stays in the text box; a message that starts a thread takes
-    /// the tab back to "nowy czat", as that thread is not there.
+    /// the tab back to "new chat", as that thread is not there.
     pub(in crate::tui::task_app) fn conductor_command_refused(
         &mut self,
         task_id: &str,
@@ -1259,7 +1262,7 @@ impl TaskApp {
 
     /// The runner settled a command of the conductor's: what the tab shows
     /// is due for a new read. When it rejected the message that starts the
-    /// thread this tab started, the tab goes back to "nowy czat" with that
+    /// thread this tab started, the tab goes back to "new chat" with that
     /// message in the text box, unless the box holds other text.
     pub(in crate::tui::task_app) fn conductor_command_settled(
         &mut self,

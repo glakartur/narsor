@@ -66,7 +66,7 @@ pub enum PanelEffect {
     /// Action 0 with its text: send it to the agent.
     Comment(String),
     /// The operator confirmed an exit in the *Action* form: the application
-    /// sends the entry of the *Wybierz wyjście* offer with this label.
+    /// sends the entry of the *Choose the exit* offer with this label.
     ExitChoice(String),
 }
 

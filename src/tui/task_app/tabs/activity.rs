@@ -1,5 +1,5 @@
-//! The activity row: one row under the text of *Rozmowa*, *Przebieg* and
-//! *Dyrygent* that says whether the agent works. Its glyph moves while the agent works and
+//! The activity row: one row under the text of *Conversation*, *Progress* and
+//! *Conductor* that says whether the agent works. Its glyph moves while the agent works and
 //! stands still when it does not; words follow it, so the row reads without
 //! colour and without motion. It is green or amber in both states, grey only
 //! while the connection is lost, as the rest of the tab.

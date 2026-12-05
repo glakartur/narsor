@@ -445,7 +445,7 @@ mod details {
     use crate::task_app_support::{execution_events, position, timeline};
 
     /// Running task `a`, selected, with the keys on the list and its details
-    /// on *Rozmowa*.
+    /// on *Conversation*.
     fn running_app() -> TaskApp {
         let running = with_runner(
             with_controller(task("a", "local", "running", 1)),
@@ -504,7 +504,7 @@ mod details {
     }
 
     /// [`running_app`] whose step `edit` said 30 entries, more than its
-    /// window shows; *Rozmowa* follows the newest one.
+    /// window shows; *Conversation* follows the newest one.
     fn talking_app() -> TaskApp {
         let mut app = running_app();
         let mut edit = position("edit", PositionStatus::InProgress);
@@ -636,7 +636,7 @@ mod details {
         key(&mut app, KeyCode::Enter);
         assert!(app.detail().view("a").unwrap().events().is_detail_open());
         let buffer = draw(&mut app, 120, 30);
-        let (column, y) = find(&buffer, "szczegóły zdarzenia");
+        let (column, y) = find(&buffer, "details of the event");
         wheel_up(&mut app, column, y + 1);
         assert_eq!(cursor(&app), 7);
     }
@@ -693,10 +693,10 @@ mod progress {
         (1..=count).map(|n| format!("{n:02}")).collect()
     }
 
-    /// Running task `a` on *Przebieg* with the keys on the list: `plan` and
+    /// Running task `a` on *Progress* with the keys on the list: `plan` and
     /// `review_api` done, three entries each, `implement` running and
     /// followed, its conversation not read yet.
-    fn przebieg_app() -> TaskApp {
+    fn progress_app() -> TaskApp {
         let running = with_runner(
             with_controller(task("a", "local", "running", 1)),
             ExecutionStatus::Running,
@@ -772,7 +772,7 @@ mod progress {
 
     #[test]
     fn a_click_on_a_step_focuses_the_axis_and_selects_that_step() {
-        let mut app = przebieg_app();
+        let mut app = progress_app();
 
         click_on(&mut app, "review_api");
 
@@ -790,7 +790,7 @@ mod progress {
 
     #[test]
     fn a_click_in_the_steps_conversation_enters_it_and_selects_the_entry() {
-        let mut app = przebieg_app();
+        let mut app = progress_app();
         click_on(&mut app, "review_api");
 
         click_on(&mut app, "line 02");
@@ -804,9 +804,9 @@ mod progress {
 
     #[test]
     fn a_click_where_the_step_has_no_conversation_yet_only_focuses_the_axis() {
-        let mut app = przebieg_app();
+        let mut app = progress_app();
 
-        click_on(&mut app, "rozmowę kroku");
+        click_on(&mut app, "the step conversation");
 
         assert_eq!(app.focus(), Focus::Details);
         assert_eq!(app.step_focus(), StepFocus::Axis);
@@ -816,7 +816,7 @@ mod progress {
 
     #[test]
     fn the_wheel_over_the_axis_steps_it_and_leaves_the_focus_on_the_list() {
-        let mut app = przebieg_app();
+        let mut app = progress_app();
         let (column, y) = find(&draw(&mut app, 120, 30), "plan");
 
         wheel_down(&mut app, column, y);
@@ -834,7 +834,7 @@ mod progress {
 
     #[test]
     fn a_notch_over_the_axis_from_the_steps_conversation_goes_back_to_the_axis_and_steps() {
-        let mut app = przebieg_app();
+        let mut app = progress_app();
         click_on(&mut app, "review_api");
         click_on(&mut app, "line 02");
         assert_eq!(app.step_focus(), StepFocus::Conversation);
@@ -850,7 +850,7 @@ mod progress {
 
     #[test]
     fn a_notch_over_the_steps_conversation_scrolls_three_lines_without_entering_it() {
-        let mut app = przebieg_app();
+        let mut app = progress_app();
         read_step(&mut app, "review_api", &ids(30));
         click_on(&mut app, "review_api");
         key(&mut app, KeyCode::Esc);
@@ -871,8 +871,8 @@ mod choosers {
     use super::*;
     use crate::task_app_support::{catalogue, catalogue_workflow, registry, with_transitions};
 
-    /// A running task whose action menu offers `Pauza`, `Stop` and
-    /// `Wybierz wyjście`, with the menu open.
+    /// A running task whose action menu offers `Pause`, `Stop` and
+    /// `Choose exit`, with the menu open.
     fn menu_app() -> TaskApp {
         let running = with_transitions(
             with_controller(with_runner(
@@ -881,7 +881,7 @@ mod choosers {
                 "implement",
             )),
             "implement",
-            &[("Do review", "review", None), ("Wróć", "plan", None)],
+            &[("Do review", "review", None), ("Back", "plan", None)],
             Some(&["review", "plan"]),
         );
         let mut app = app();
@@ -901,14 +901,14 @@ mod choosers {
     fn a_click_on_the_third_action_of_the_menu_selects_it_without_running_it() {
         let mut app = menu_app();
         let buffer = draw(&mut app, 120, 30);
-        let (column, y) = find(&buffer, "Wybierz wyjście");
+        let (column, y) = find(&buffer, "Choose exit");
 
         assert_eq!(click(&mut app, column, y), Request::None);
 
         // Still on the first level: the submenu behind the entry is not open.
         assert_eq!(menu_selected(&app), 2);
         let labels = app.overlay().and_then(|o| o.actions()).unwrap().labels();
-        assert_eq!(labels[0], "Pauza");
+        assert_eq!(labels[0], "Pause");
     }
 
     #[test]
@@ -920,7 +920,7 @@ mod choosers {
         wheel_down(&mut app, column, y);
         assert_eq!(menu_selected(&app), 1);
 
-        let (above, row) = find(&buffer, "brak kroków");
+        let (above, row) = find(&buffer, "no steps");
         wheel_down(&mut app, above, row);
         assert_eq!(menu_selected(&app), 1);
 
@@ -966,7 +966,7 @@ mod choosers {
         click(&mut app, column, y);
         assert_eq!(app.focus(), Focus::List);
         let buffer = draw(&mut app, 120, 30);
-        let (column, y) = find(&buffer, "Wyzeruj licznik");
+        let (column, y) = find(&buffer, "Reset counter");
 
         assert_eq!(click(&mut app, column, y), Request::None);
 
@@ -1015,7 +1015,7 @@ mod notification_bar {
             message: "x".into(),
         })));
         let bar = bar(&draw(&mut app, 120, 30));
-        assert!(bar.starts_with("✗ strumień zdarzeń zakończony"), "{bar:?}");
+        assert!(bar.starts_with("✗ event stream ended"), "{bar:?}");
     }
 }
 
@@ -1027,7 +1027,7 @@ mod view_menu {
     #[test]
     fn a_click_on_the_view_name_opens_the_menu_on_the_view_and_a_second_closes_it() {
         let mut app = queue();
-        let (column, y) = find(&draw(&mut app, 120, 30), "▾ Taski");
+        let (column, y) = find(&draw(&mut app, 120, 30), "▾ Tasks");
 
         assert_eq!(click(&mut app, column + 2, y), Request::None);
         assert_eq!(
@@ -1041,11 +1041,11 @@ mod view_menu {
     }
 
     #[test]
-    fn a_click_on_historia_in_the_menu_asks_for_historia_as_enter_on_it_does() {
+    fn a_click_on_history_in_the_menu_asks_for_the_history_as_enter_on_it_does() {
         let mut app = queue();
-        let (column, y) = find(&draw(&mut app, 120, 30), "▾ Taski");
+        let (column, y) = find(&draw(&mut app, 120, 30), "▾ Tasks");
         click(&mut app, column, y);
-        let (column, y) = find(&draw(&mut app, 120, 30), "Historia");
+        let (column, y) = find(&draw(&mut app, 120, 30), "History");
 
         let request = click(&mut app, column, y);
 
@@ -1058,7 +1058,7 @@ mod view_menu {
         let mut app = queue();
         let buffer = draw(&mut app, 120, 30);
         let task_cell = find(&buffer, "NAR-3");
-        let (column, y) = find(&buffer, "▾ Taski");
+        let (column, y) = find(&buffer, "▾ Tasks");
         click(&mut app, column, y);
         draw(&mut app, 120, 30);
         let before = what_the_operator_sees(&app);
@@ -1082,7 +1082,7 @@ mod view_menu {
 
         app.open_view_menu(MenuItem::View(MainView::Tasks));
         let buffer = draw(&mut app, 50, 10);
-        let (column, y) = find(&buffer, "Historia");
+        let (column, y) = find(&buffer, "History");
         for (column, y) in [(column, y), (45, 8)] {
             assert_eq!(click(&mut app, column, y), Request::None);
         }

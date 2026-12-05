@@ -166,18 +166,18 @@ mod tests {
         .expect("a fixed viewport needs no terminal");
         let written = || wire.0.borrow().len();
 
-        draw(&mut terminal, "czekam");
+        draw(&mut terminal, "waiting");
         let after_first = written();
         assert!(after_first > 0, "the first frame reaches the terminal");
 
-        draw(&mut terminal, "czekam");
+        draw(&mut terminal, "waiting");
         assert_eq!(
             written(),
             after_first,
             "a frame that changed nothing must not write to the terminal"
         );
 
-        draw(&mut terminal, "gotowe");
+        draw(&mut terminal, "ready");
         assert!(written() > after_first, "a change reaches the terminal");
     }
 }

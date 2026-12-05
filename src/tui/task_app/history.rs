@@ -1,11 +1,11 @@
-//! The Historia (U13, origin §3; a main view, `Alt+2`) shows the tasks that were archived,
+//! The History (U13, origin §3; a main view, `Alt+2`) shows the tasks that were archived,
 //! newest first, in the layout of the task list and its details.
 //!
 //! ```text
-//! │ Historia                                          │ NAR-9  Poprawka raportów │
-//! │ NAR-9  Poprawka raportów  fix-bug  …-11-12  $1.20 │ ✓ done · zarchiwizowane  │
-//! │ NAR-7  Nowy raport        fix-bug  …-11-03  $0.40 │ razem $1.20 · ✨ $1.20    │
-//! │                                                   │  Przebieg   Info         │
+//! │ History                                           │ NAR-9  Fix the reports   │
+//! │ NAR-9  Fix the reports   fix-bug  …-11-12  $1.20 │ ✓ done · archived       │
+//! │ NAR-7  New report        fix-bug  …-11-03  $0.40 │ total $1.20 · ✨ $1.20  │
+//! │                                                   │  Progress   Info         │
 //! │                                                   │ ✓ ✨ plan #1     $0.80   │
 //! │                                                   │ ✓ ✨ review #1   $0.40   │
 //! ```
@@ -15,16 +15,16 @@
 //!
 //! # Read only
 //!
-//! The tabs are *Przebieg* and *Info* of the details of a task, over the same
+//! The tabs are *Progress* and *Info* of the details of a task, over the same
 //! state ([`TaskDetail`]); nothing here sends anything but reads. An archived task
 //! is its [`TaskSummary`] and the run the archive kept: selecting an entry
 //! reads its timeline once ([`TaskApp::start_history_read`]) into that
-//! entry's own details, so the header has the total cost and *Przebieg* the
+//! entry's own details, so the header has the total cost and *Progress* the
 //! header row of every step. The steps can be picked (`j`/`k`, `g`/`G`) but
 //! not opened or followed: their conversations went away with the storage, as
 //! did the events, the conductor and the state, so the other tabs are not
 //! shown, and nothing is drawn for a conversation. Each entry keeps
-//! its selected step. A failed read says why on *Przebieg*, and the next
+//! its selected step. A failed read says why on *Progress*, and the next
 //! selection of the entry reads again.
 //! *Info* shows what the control plane kept. `Esc` goes back to the list of
 //! tasks.
@@ -209,7 +209,7 @@ impl TaskApp {
         }
     }
 
-    /// The read the switch to the Historia started is back: opens the history over it.
+    /// The read the switch to the History started is back: opens the history over it.
     pub(super) fn on_history_read(&mut self, archived: Result<TaskListResponse, ClientError>) {
         match archived {
             Ok(archived) => self.open_history(archived),
@@ -218,7 +218,7 @@ impl TaskApp {
                 self.notify(
                     Severity::Error,
                     format!(
-                        "historia: nie udało się wczytać zarchiwizowanych zadań ({})",
+                        "history: could not load the archived tasks ({})",
                         super::failure_reason(&error)
                     ),
                 );
@@ -331,7 +331,7 @@ impl TaskApp {
         task_id: &str,
         result: Result<TimelineResponse, ClientError>,
     ) {
-        let result = self.settle("Historia, Przebieg", task_id, result);
+        let result = self.settle("History, Progress", task_id, result);
         let View::History(history) = &mut self.view else {
             return;
         };
@@ -388,7 +388,7 @@ pub fn render_list(
     focused: bool,
     stale: bool,
 ) {
-    let inner = styles.render_panel(frame, area, " Historia ", focused);
+    let inner = styles.render_panel(frame, area, " History ", focused);
     let rows = history.rows();
     let width = usize::from(inner.width.saturating_sub(PREFIX_WIDTH));
     let table = history_table::layout(&rows, width);
@@ -407,7 +407,7 @@ pub fn render_list(
         &mut history.top,
     );
     if rows.is_empty() {
-        let text = "historia jest pusta";
+        let text = "the history is empty";
         frame.render_widget(
             ratatui::widgets::Paragraph::new(Line::styled(
                 format!(
@@ -458,10 +458,10 @@ pub fn render_details(
         KeysAt::Elsewhere
     };
     let Some(entry) = history.entries.get(history.selected) else {
-        let inner = styles.render_panel(frame, area, " Historia ", focused);
+        let inner = styles.render_panel(frame, area, " History ", focused);
         frame.render_widget(
             ratatui::widgets::Paragraph::new(Line::styled(
-                "brak zaznaczonego wpisu historii",
+                "no history entry selected",
                 styles.of(Role::Done),
             )),
             inner,

@@ -192,6 +192,77 @@ mod tests {
     }
 
     #[test]
+    fn embedded_interface_texts_are_english() {
+        // The five fixed wire keys keep their Polish values; the interface
+        // shows English labels for them instead.
+        const WIRE_KEYS: [&str; 5] = [
+            "Wiadomość dla agenta",
+            "Komentarz dla agenta",
+            "komentarz",
+            "variables (klucz=wartość)",
+            "Wzorzec polecenia",
+        ];
+        const POLISH_WORDS: [&str; 24] = [
+            "zadanie",
+            "zadania",
+            "wczytuj",
+            "brak",
+            "wymagane",
+            "wybierz",
+            "kolejka",
+            "błąd",
+            "blad",
+            "anuluj",
+            "zapisz",
+            "usuń",
+            "wyślij",
+            "połącz",
+            "wiadomość",
+            "odpowiedź",
+            "serwer",
+            "środowisko",
+            "historia",
+            "nie ma",
+            "jest ",
+            "dla ",
+            "nie jest",
+            "się",
+        ];
+
+        fn scan(dir: &Dir<'_>, found: &mut Vec<String>) {
+            for file in dir.files() {
+                let path = file.path().to_str().unwrap();
+                if path.starts_with("vendor/")
+                    || !(path.ends_with(".js") || path.ends_with(".html"))
+                {
+                    continue;
+                }
+                let mut text = file.contents_utf8().unwrap().to_string();
+                for key in WIRE_KEYS {
+                    text = text.replace(key, "");
+                }
+                let lower = text.to_lowercase();
+                if let Some(letter) = text.chars().find(|c| "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ".contains(*c))
+                {
+                    found.push(format!("{path}: Polish letter {letter:?}"));
+                }
+                for word in POLISH_WORDS {
+                    if lower.contains(word) {
+                        found.push(format!("{path}: Polish word {word:?}"));
+                    }
+                }
+            }
+            for sub in dir.dirs() {
+                scan(sub, found);
+            }
+        }
+
+        let mut found = Vec::new();
+        scan(&FILES, &mut found);
+        assert!(found.is_empty(), "Polish text in the interface: {found:#?}");
+    }
+
+    #[test]
     fn every_embedded_file_has_a_known_media_type() {
         fn check(dir: &Dir<'_>) {
             for file in dir.files() {

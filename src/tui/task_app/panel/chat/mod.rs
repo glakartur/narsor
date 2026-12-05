@@ -17,9 +17,6 @@ pub use keys::ChatEffect;
 use super::input::MESSAGE_FIELD;
 use crate::tui::chooser::{Chooser, ChooserField, ChooserItem};
 
-/// The label of the box.
-const LABEL: &str = "Wiadomość do agenta";
-
 /// The state of the chat form.
 #[derive(Debug, Clone)]
 pub struct Chat {
@@ -39,7 +36,8 @@ impl Default for Chat {
 impl Chat {
     /// An empty chat, with the keys in its box.
     pub fn new() -> Self {
-        let item = ChooserItem::new(LABEL, "").with_field(ChooserField::multiline(MESSAGE_FIELD));
+        let item = ChooserItem::new(narsor_protocol::panel::field_label(MESSAGE_FIELD), "")
+            .with_field(ChooserField::multiline(MESSAGE_FIELD));
         let mut chooser = Chooser::new(vec![item])
             .with_inputs_layout()
             .confirming_submit()

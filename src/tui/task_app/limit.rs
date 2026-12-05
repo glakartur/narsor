@@ -25,9 +25,9 @@ use super::{failure_reason, Request, TaskApp};
 const MOST: u32 = MAX_CONCURRENT_TASKS_LIMIT;
 
 /// Why the entry cannot be chosen.
-const AT_MOST: &str = "limit jest już największy";
-const AT_LEAST: &str = "limit jest już najmniejszy";
-const NO_LIMIT: &str = "limit jest wyłączony";
+const AT_MOST: &str = "the limit is already at its maximum";
+const AT_LEAST: &str = "the limit is already at its minimum";
+const NO_LIMIT: &str = "the limit is switched off";
 
 /// One entry of the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,12 +51,12 @@ impl LimitList {
         let state = status(&view);
         let raise = ChooserItem::new(
             format!(
-                "  podnieś o 1 (do {})",
+                "  raise by 1 (to {})",
                 view.limit.map_or(0, |limit| limit.saturating_add(1))
             ),
             format!(
-                "{state} Wyższy limit uruchamia czekające zadania od razu; działających nie \
-                 rusza."
+                "{state} A higher limit starts the waiting tasks at once; it does not \
+                 touch the running ones."
             ),
         );
         let raise = match view.limit {
@@ -66,14 +66,14 @@ impl LimitList {
         };
         let lower = ChooserItem::new(
             format!(
-                "  obniż o 1 (do {})",
+                "  lower by 1 (to {})",
                 view.limit.map_or(0, |limit| limit.saturating_sub(1))
             ),
             format!(
-                "{state} Niższy limit wstrzymuje nowe starty. Działające zadania proszą o \
-                 zatrzymanie w bezpiecznym punkcie: staje tyle zadań, ile wynosi nadwyżka, a \
-                 pierwsze gotowe są pierwsze. Zatrzymane zadanie wraca do kolejki na swoje \
-                 miejsce."
+                "{state} A lower limit holds back new starts. The running tasks ask to \
+                 stop at a safe point: as many tasks stop as the overshoot, the first ones \
+                 that are ready go first. A stopped task returns to the queue to its own \
+                 place."
             ),
         );
         let lower = match view.limit {
@@ -109,10 +109,10 @@ impl LimitList {
 fn status(view: &ConcurrencyLimitView) -> String {
     let limit = view
         .limit
-        .map_or_else(|| "bez limitu".to_string(), |limit| limit.to_string());
+        .map_or_else(|| "no limit".to_string(), |limit| limit.to_string());
     format!(
-        "Limit {limit} (do restartu demona). Sloty zajęte: {}. Nadwyżka: {}. Czekają na \
-         zatrzymanie: {}.",
+        "Limit {limit} (until the daemon restarts). Slots held: {}. Overshoot: {}. Waiting to \
+         stop: {}.",
         view.slots_held, view.overshoot, view.waiting_to_stop
     )
 }
@@ -133,10 +133,7 @@ impl TaskApp {
             Ok(view) => self.overlay = Some(Overlay::Limit(LimitList::new(view))),
             Err(error) => self.notify(
                 Severity::Error,
-                format!(
-                    "limit zadań: nie udało się odczytać — {}",
-                    failure_reason(&error)
-                ),
+                format!("task limit: could not read — {}", failure_reason(&error)),
             ),
         }
     }
@@ -176,7 +173,7 @@ impl TaskApp {
             }
             Err(error) => self.notify(
                 Severity::Error,
-                format!("limit zadań nie zmieniony — {}", failure_reason(&error)),
+                format!("task limit not changed — {}", failure_reason(&error)),
             ),
         }
     }
@@ -208,9 +205,12 @@ mod tests {
     #[test]
     fn the_status_repeats_the_figures_of_the_daemon() {
         let text = status(&view(Some(2)));
-        assert!(text.contains("Limit 2 (do restartu"), "{text}");
-        assert!(text.contains("Sloty zajęte: 3"), "{text}");
-        assert!(text.contains("Nadwyżka: 1"), "{text}");
-        assert!(text.contains("Czekają na zatrzymanie: 2"), "{text}");
+        assert!(
+            text.contains("Limit 2 (until the daemon restarts"),
+            "{text}"
+        );
+        assert!(text.contains("Slots held: 3"), "{text}");
+        assert!(text.contains("Overshoot: 1"), "{text}");
+        assert!(text.contains("Waiting to stop: 2"), "{text}");
     }
 }

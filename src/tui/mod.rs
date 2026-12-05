@@ -29,7 +29,7 @@
 //! # An unreachable server does not keep the interface closed
 //!
 //! The first read happens after the first draw, so the screen opens with
-//! "łączę z …" and the application retries on its own schedule
+//! "connecting to …" and the application retries on its own schedule
 //! ([`task_app::TaskApp::start_refresh_if_due`]). No read blocks the loop: it
 //! runs as a job ([`task_app::background`]), the screen shows the loading
 //! marker in the place of its data, and keys — quit among them — work
@@ -83,13 +83,13 @@ use screen::Screen;
 use style::Styles;
 use task_app::{detail, layout, EventFeed, TaskApp};
 
-/// The Polish form of a noun after `count`: one, a few, many (for example
-/// `["zadanie", "zadania", "zadań"]`).
-pub(crate) fn plural(count: usize, forms: [&'static str; 3]) -> &'static str {
-    match (count, count % 10, count % 100) {
-        (1, _, _) => forms[0],
-        (_, 2..=4, tens) if !(12..=14).contains(&tens) => forms[1],
-        _ => forms[2],
+/// The English form of a noun after `count`: one, or other (for example
+/// `["task", "tasks"]`).
+pub(crate) fn plural(count: usize, forms: [&'static str; 2]) -> &'static str {
+    if count == 1 {
+        forms[0]
+    } else {
+        forms[1]
     }
 }
 
@@ -322,7 +322,7 @@ pub async fn run(
     let reader = std::thread::spawn(move || read_terminal_events(&keys_tx, &reader_stop));
 
     // The first read comes after the first draw: an unreachable server shows
-    // "łączę z …" instead of a blank terminal.
+    // "connecting to …" instead of a blank terminal.
     let mut first_read_pending = true;
     // What the terminal was last told about mouse reporting: on since
     // `take_screen`.

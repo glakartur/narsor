@@ -1,4 +1,4 @@
-//! *Zdarzenia*: the raw event log of the task's execution, with the detail of
+//! *Events*: the raw event log of the task's execution, with the detail of
 //! one event.
 //!
 //! Events come from `GET /control/v1/tasks/:id/execution-events` — the live
@@ -300,24 +300,24 @@ pub fn render(
     let mut notes: Vec<Line<'static>> = Vec::new();
     if events.is_starting() {
         notes.push(Line::styled(
-            "◌ wczytywanie zdarzeń… zadanie jest zatrzymane, czytelnik się uruchamia",
+            "◌ loading the events… the task is stopped, the reader is starting",
             styles.of(Role::Attention),
         ));
     } else if let Availability::Unavailable { message, .. } = &events.availability {
         notes.push(Line::styled(
-            format!("◌ zdarzenia niedostępne: {}", one_line(message)),
+            format!("◌ events unavailable: {}", one_line(message)),
             styles.of(Role::Attention),
         ));
     }
     if let Some(failure) = &events.failure {
         notes.push(Line::styled(
-            format!("✗ nie udało się wczytać zdarzeń: {}", one_line(failure)),
+            format!("✗ could not load the events: {}", one_line(failure)),
             styles.of(Role::Problem),
         ));
     }
     if events.has_more {
         notes.push(Line::styled(
-            "… są dalsze zdarzenia — dojdą przy kolejnym odświeżeniu",
+            "… there are more events — they arrive at the next refresh",
             styles.of(Role::Done),
         ));
     }
@@ -334,8 +334,8 @@ pub fn render(
     );
     if events.events.is_empty() {
         let text = match (&events.availability, &events.failure) {
-            (Availability::NotRead, None) => format!("{glyph} wczytuję zdarzenia…"),
-            (Availability::Available(_), _) => "brak zdarzeń".to_string(),
+            (Availability::NotRead, None) => format!("{glyph} loading the events…"),
+            (Availability::Available(_), _) => "no events".to_string(),
             _ => String::new(),
         };
         frame.render_widget(
@@ -389,7 +389,7 @@ pub fn render(
         events.detail_scroll = scroll;
         let mut shown = vec![Line::styled(
             format!(
-                "─ szczegóły zdarzenia {} ─",
+                "─ details of the event {} ─",
                 events.selected().map_or(0, |e| e.sequence)
             ),
             styles.of(Role::Focus),

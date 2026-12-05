@@ -43,8 +43,8 @@ function Row({ task, selected, stale, now, canMoveUp, canMoveDown, onSelect, onO
       </div>
       ${queued && html`
         <span class="move" onClick=${(event) => event.stopPropagation()}>
-          <button class="icon small" title="Wyżej w kolejce (+)" aria-label="Wyżej w kolejce" disabled=${!canMoveUp} onClick=${() => onMove(task, -1)}>▲</button>
-          <button class="icon small" title="Niżej w kolejce (-)" aria-label="Niżej w kolejce" disabled=${!canMoveDown} onClick=${() => onMove(task, 1)}>▼</button>
+          <button class="icon small" title="Up in the queue (+)" aria-label="Up in the queue" disabled=${!canMoveUp} onClick=${() => onMove(task, -1)}>▲</button>
+          <button class="icon small" title="Down in the queue (-)" aria-label="Down in the queue" disabled=${!canMoveDown} onClick=${() => onMove(task, 1)}>▼</button>
         </span>`}
     </li>`;
 }
@@ -55,11 +55,11 @@ export function TaskList({ store, state, rows, now, filterRef, onOpen, onMove, o
   const stale = state.connection.state !== 'live' && state.connection.lastData !== null;
   const queuedOf = (task) => rows.filter((row) => row.runner_state === 'queued' && row.backend_id === task.backend_id);
   let body;
-  if (state.tasks === null) body = html`<p class="empty">wczytuję zadania…</p>`;
-  else if (rows.length === 0) body = html`<p class="empty">${state.connection.state === 'live' ? 'brak zadań' : 'brak danych'}</p>`;
+  if (state.tasks === null) body = html`<p class="empty">loading tasks…</p>`;
+  else if (rows.length === 0) body = html`<p class="empty">${state.connection.state === 'live' ? 'no tasks' : 'no data'}</p>`;
   else {
     body = html`
-      <ul class="task-list" role="listbox" aria-label="Zadania" tabindex="0"
+      <ul class="task-list" role="listbox" aria-label="Tasks" tabindex="0"
         aria-activedescendant=${state.selectedTaskId ? `task-${state.selectedTaskId}` : undefined}>
         ${rows.map((task) => {
           const queue = queuedOf(task);
@@ -72,21 +72,21 @@ export function TaskList({ store, state, rows, now, filterRef, onOpen, onMove, o
       </ul>`;
   }
   return html`
-    <section class="pane list-pane" aria-label="Zadania">
+    <section class="pane list-pane" aria-label="Tasks">
       <div class="pane-head">
-        <h2>Zadania${state.loading && state.tasks?.length ? html` <span class="spinner" aria-hidden="true">⠋</span>` : ''}</h2>
+        <h2>Tasks${state.loading && state.tasks?.length ? html` <span class="spinner" aria-hidden="true">⠋</span>` : ''}</h2>
         <span class="buttons">
-          <button class="small" title="Następne czekające (Spacja)" onClick=${() => store.selectNextWaiting()}>następne ?</button>
-          <button class="small primary" title="Nowe zadanie (Shift+N)" onClick=${onNew}>+ Nowe</button>
+          <button class="small" title="Next waiting (Space)" onClick=${() => store.selectNextWaiting()}>next ?</button>
+          <button class="small primary" title="New task (Shift+N)" onClick=${onNew}>+ New</button>
         </span>
       </div>
       <div class="list-tools">
-        <input ref=${filterRef} type="search" placeholder="Filtr (/)" aria-label="Filtr zadań" value=${state.filter}
+        <input ref=${filterRef} type="search" placeholder="Filter (/)" aria-label="Filter tasks" value=${state.filter}
           onInput=${(event) => store.setView({ filter: event.currentTarget.value })}
           onKeyDown=${(event) => { if (event.key === 'Escape' || event.key === 'Enter') event.currentTarget.blur(); }} />
-        <label class="toggle" title="Ukryj zakończone (z)">
+        <label class="toggle" title="Hide finished (z)">
           <input type="checkbox" checked=${state.hideDone} onChange=${(event) => store.setView({ hideDone: event.currentTarget.checked })} />
-          ukryj ✓${hidden ? ` (${hidden})` : ''}
+          hide ✓${hidden ? ` (${hidden})` : ''}
         </label>
       </div>
       ${body}

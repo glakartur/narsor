@@ -2,13 +2,13 @@
 //! list is not touched.
 //!
 //! ```text
-//! │ Zadania            │ Nowe zadanie → trafi na koniec kolejki              │
-//! │ ● NAR-14  edit     │╭ Akcje ─────────────────╮ ╭ Opis ──────────────────╮│
-//! │?● NAR-12  approval ││ │ implement-feature    │ │ Pełny cykl: plan,      ││
-//! │ ◷ NAR-16           ││   fix-bug              │ │ implementacja, review. ││
-//! │                    ││   ścieżka…             │ │                        ││
+//! │ Tasks              │ New task → goes to the end of the queue             │
+//! │ ● NAR-14  edit     │╭ Actions ───────────────╮ ╭ Description ───────────╮│
+//! │?● NAR-12  approval ││ │ implement-feature    │ │ Full cycle: plan,      ││
+//! │ ◷ NAR-16           ││   fix-bug              │ │ implementation, review.││
+//! │                    ││   path…                │ │                        ││
 //! │                    │╰────────────────────────╯ ╰────────────────────────╯│
-//! │                    │ ticket_id (wymagane) · numer zgłoszenia             │
+//! │                    │ ticket_id (required) · ticket number                 │
 //! │                    │ > NAR-18                                           │
 //! ```
 //!
@@ -16,7 +16,7 @@
 //! and the inputs a workflow declares are the fields of its entry
 //! ([`crate::tui::input_form::workflow_input_fields`]), so moving to another
 //! workflow and back finds what was typed where it was left. The last entry,
-//! `ścieżka…`, is a workflow file on the server's disk: greyed out, with the
+//! `path…`, is a workflow file on the server's disk: greyed out, with the
 //! server's reason, when its capabilities say it does not read files; otherwise
 //! `Enter` validates the path (every violation, as `narsor validate` prints
 //! them, goes in the description) and the inputs of the definition appear.
@@ -26,7 +26,7 @@
 //! Every workspace whose repository the workflow leaves to be chosen
 //! (`globals.workspaces.<name>` without `repository` or `path`) gets a
 //! repository field followed by the field of its branch, in the order of the
-//! file, drawn on one row: `> ‹ repo ›   gałąź: [main        ]`. The branch is
+//! file, drawn on one row: `> ‹ repo ›   branch: [main        ]`. The branch is
 //! a free line that starts from the workspace's `base_branch`, else the
 //! repository's default branch; `→` at its end completes from the branches the
 //! server lists for it ([`Request::ReadBranches`]), which are not drawn.
@@ -47,10 +47,10 @@
 //! attempt 1 ── answer ─────────────────────────────▶ ◷ title
 //!      │ lost (the server may or may not have it)
 //!      ▼
-//! ↻ wysyłanie…  ── attempt 2 (same id) ── answer ──▶ ◷ title
+//! ↻ sending…    ── attempt 2 (same id) ── answer ──▶ ◷ title
 //!                        │ lost again
 //!                        ▼
-//!                  ✗ nie wysłano  ── `r` ── attempt (same id) ──▶ …
+//!                  ✗ not sent     ── `r` ── attempt (same id) ──▶ …
 //! ```
 //!
 //! A refusal (a definition that does not load, an input the server does not
@@ -111,16 +111,16 @@ use super::{failure_reason, is_transport, Focus, Request, TaskApp, View};
 
 /// The key the unsent data of the form is kept under in
 /// [`DetailState::set_draft`](super::DetailState::set_draft); not a task id.
-pub const DRAFT_KEY: &str = "·nowe-zadanie";
+pub const DRAFT_KEY: &str = "·new-task";
 
 /// How long after a lost answer the same request is sent again.
 pub const RETRY_AFTER: Duration = Duration::from_secs(1);
 
 /// The label of the entry that takes a workflow file.
-pub const PATH_LABEL: &str = "ścieżka…";
+pub const PATH_LABEL: &str = "path…";
 
 /// The field of that entry the path is typed into.
-pub const PATH_FIELD: &str = "ścieżka";
+pub const PATH_FIELD: &str = "Path";
 
 /// The form's own ticket field of every entry. Its name is what the operator
 /// reads and the key its value comes back under; it stays apart from the
@@ -128,7 +128,7 @@ pub const PATH_FIELD: &str = "ścieżka";
 pub const TICKET_FIELD: &str = "Ticket";
 
 /// The form's own title field of every entry; see [`TICKET_FIELD`].
-pub const TITLE_FIELD: &str = "Tytuł";
+pub const TITLE_FIELD: &str = "Title";
 
 /// Longest ticket the form takes, in characters. The server takes more.
 const TICKET_MAX_CHARS: usize = 15;
@@ -139,10 +139,10 @@ fn label_fields() -> [ChooserField; 2] {
     [
         ChooserField::text(TICKET_FIELD)
             .limited(TICKET_MAX_CHARS)
-            .described("numer zadania w Jirze, opcjonalnie"),
+            .described("task number in Jira, optional"),
         ChooserField::text(TITLE_FIELD)
             .limited(GENERATED_TITLE_MAX_CHARS)
-            .described("krótki tytuł; bez niego nada go dyrygent, opcjonalnie"),
+            .described("a short title; without it the conductor gives one, optional"),
     ]
 }
 
@@ -157,7 +157,7 @@ fn typed_label(values: &[(String, String)], name: &str) -> Option<String> {
 
 /// What the entry says when the server does not read workflow files and gave
 /// no reason of its own.
-const PATHS_REFUSED: &str = "ten serwer nie czyta plików workflow ze swojego dysku";
+const PATHS_REFUSED: &str = "this server does not read workflow files from its disk";
 
 // ---------------------------------------------------------------------
 // The form
@@ -227,7 +227,7 @@ struct BranchSlot {
 
 impl NewTaskForm {
     /// A form over the catalogue. `path_access` is `Err(reason)` when the
-    /// `ścieżka…` entry must be greyed out.
+    /// `path…` entry must be greyed out.
     pub fn new(
         workflows: &WorkflowListResponse,
         repositories: &[RepositoryView],
@@ -451,9 +451,9 @@ impl NewTaskForm {
 /// How a workflow of the catalogue reads in the list and the description.
 fn workflow_item(workflow: &WorkflowView, repositories: &[RepositoryView]) -> ChooserItem {
     let source = match workflow.source {
-        WorkflowSource::BuiltIn => "wbudowany",
-        WorkflowSource::Catalog => "z katalogu",
-        WorkflowSource::User => "użytkownika",
+        WorkflowSource::BuiltIn => "built-in",
+        WorkflowSource::Catalog => "from the catalogue",
+        WorkflowSource::User => "user",
     };
     let mut lines = Vec::new();
     if let Some(description) = workflow
@@ -465,20 +465,20 @@ fn workflow_item(workflow: &WorkflowView, repositories: &[RepositoryView]) -> Ch
     }
     let mut facts = vec![source.to_string()];
     if let Some(version) = workflow.version {
-        facts.push(format!("wersja {version}"));
+        facts.push(format!("version {version}"));
     }
     if workflow.overrides {
-        facts.push("przesłania inną kopię o tej nazwie".to_string());
+        facts.push("overrides another copy with this name".to_string());
     }
     lines.push(facts.join(" · "));
     if !workflow.workspaces.is_empty() {
         lines.push(format!(
-            "Repozytoria: {}",
+            "Repositories: {}",
             workspaces_summary(&workflow.workspaces)
         ));
     }
     if !workflow.inputs.is_empty() {
-        lines.push(format!("Wejścia: {}", inputs_summary(&workflow.inputs)));
+        lines.push(format!("Inputs: {}", inputs_summary(&workflow.inputs)));
     }
     if !workflow.violations.is_empty() {
         lines.push(violations_text(&workflow.violations));
@@ -489,11 +489,11 @@ fn workflow_item(workflow: &WorkflowView, repositories: &[RepositoryView]) -> Ch
             .violations
             .first()
             .map(|violation| one_line(violation))
-            .unwrap_or_else(|| "definicja nie jest poprawna".to_string());
-        return item.unavailable(format!("definicja jest niepoprawna: {first}"));
+            .unwrap_or_else(|| "the definition is not valid".to_string());
+        return item.unavailable(format!("the definition is invalid: {first}"));
     }
     if workflow.version.is_none() {
-        return item.unavailable("definicja się nie wczytuje");
+        return item.unavailable("the definition does not load");
     }
     form_fields(&workflow.inputs, &workflow.workspaces, repositories)
         .into_iter()
@@ -546,7 +546,7 @@ fn inputs_summary(inputs: &[WorkflowInputView]) -> String {
 /// Every violation, numbered: the verdict of `narsor validate`.
 fn violations_text(violations: &[String]) -> String {
     let mut text = format!(
-        "✗ definicja jest niepoprawna — naruszeń: {}",
+        "✗ the definition is invalid — violations: {}",
         violations.len()
     );
     for (index, violation) in violations.iter().enumerate() {
@@ -564,7 +564,7 @@ fn path_item(
     let mut item = ChooserItem::new(PATH_LABEL, path_description(check)).with_field(
         ChooserField::text(PATH_FIELD)
             .required()
-            .described("bezwzględna ścieżka pliku .yaml na dysku serwera"),
+            .described("absolute path of a .yaml file on the server disk"),
     );
     if let Err(reason) = access {
         let reason = match reason.trim() {
@@ -591,32 +591,34 @@ fn path_item(
 
 fn path_description(check: Option<&PathCheck>) -> String {
     match check.map(|check| &check.verdict) {
-        None => "Workflow z pliku na dysku serwera. Wpisz bezwzględną ścieżkę i naciśnij Enter: \
-                 plik zostanie sprawdzony tak jak `narsor validate`, a gdy jest poprawny — \
-                 pojawią się jego wejścia."
-            .to_string(),
+        None => {
+            "A workflow from a file on the server disk. Type an absolute path and press Enter: \
+                 the file is checked the way `narsor validate` checks it, and when it is valid, \
+                 its inputs appear."
+                .to_string()
+        }
         Some(PathVerdict::Valid {
             name,
             version,
             inputs,
             workspaces,
         }) => {
-            let mut text = format!("✓ {} v{version} — definicja jest poprawna.", one_line(name));
+            let mut text = format!("✓ {} v{version} — the definition is valid.", one_line(name));
             if !workspaces.is_empty() {
                 text.push_str(&format!(
-                    "\nRepozytoria: {}",
+                    "\nRepositories: {}",
                     workspaces_summary(workspaces)
                 ));
             }
             if !inputs.is_empty() {
-                text.push_str(&format!("\nWejścia: {}", inputs_summary(inputs)));
+                text.push_str(&format!("\nInputs: {}", inputs_summary(inputs)));
             }
-            text.push_str("\nWypełnij wejścia i naciśnij Enter, żeby utworzyć zadanie.");
+            text.push_str("\nFill in the inputs and press Enter to create the task.");
             text
         }
         Some(PathVerdict::Invalid(violations)) => violations_text(violations),
         Some(PathVerdict::Failed(reason)) => {
-            format!("✗ nie udało się sprawdzić pliku: {}", sanitize(reason))
+            format!("✗ could not check the file: {}", sanitize(reason))
         }
     }
 }
@@ -769,7 +771,7 @@ impl TaskApp {
                 self.notify(
                     Severity::Warning,
                     format!(
-                        "nie udało się wczytać gałęzi repozytorium {} ({}) — pole gałęzi będzie tekstem",
+                        "could not load the branches of the repository {} ({}) — the branch field becomes text",
                         one_line(repository),
                         reason
                     ),
@@ -798,7 +800,7 @@ impl TaskApp {
                 .workflow_paths_reason
                 .clone()
                 .unwrap_or_else(|| PATHS_REFUSED.to_string())),
-            None => Err("serwer nie podał jeszcze swoich możliwości".to_string()),
+            None => Err("the server has not given its capabilities yet".to_string()),
         }
     }
 
@@ -849,7 +851,7 @@ impl TaskApp {
                     self.notify(
                         Severity::Warning,
                         format!(
-                            "nie udało się wczytać repozytoriów ({}) — pole repository będzie tekstem",
+                            "could not load the repositories ({}) — the repository field becomes text",
                             failure_reason(&error)
                         ),
                     );
@@ -871,7 +873,7 @@ impl TaskApp {
                         self.notify(
                             Severity::Warning,
                             format!(
-                                "katalog workflow sprzed chwili: nie udało się go wczytać ({})",
+                                "the workflow catalogue from a moment ago: could not load it ({})",
                                 failure_reason(&error)
                             ),
                         );
@@ -879,7 +881,7 @@ impl TaskApp {
                     None => self.notify(
                         Severity::Error,
                         format!(
-                            "nowe zadanie: nie udało się wczytać katalogu workflow ({})",
+                            "new task: could not load the workflow catalogue ({})",
                             failure_reason(&error)
                         ),
                     ),
@@ -1095,7 +1097,7 @@ impl TaskApp {
         };
         self.change_list(|list| list.push_pending(row));
         self.detail
-            .set_draft(&id, format!("wysyłanie: {}", outgoing.title));
+            .set_draft(&id, format!("sending: {}", outgoing.title));
         self.outbox.push(outgoing);
         self.sync_new_task_draft();
         Request::SendTask(id)
@@ -1157,7 +1159,7 @@ impl TaskApp {
         }
         self.notify(
             Severity::Success,
-            format!("{}: zadanie utworzone", one_line(&outgoing.title)),
+            format!("{}: task created", one_line(&outgoing.title)),
         );
     }
 
@@ -1211,7 +1213,7 @@ impl TaskApp {
             self.list.set_pending(id, PendingState::Sending, None);
             self.notify(
                 Severity::Warning,
-                format!("{title}: brak odpowiedzi ({reason}) — ponawiam z tym samym id"),
+                format!("{title}: no answer ({reason}) — sending again with the same id"),
             );
         } else {
             outgoing.retry_at = None;
@@ -1221,7 +1223,7 @@ impl TaskApp {
             self.notify(
                 Severity::Error,
                 format!(
-                "{title}: nie wysłano ({reason}) — otwórz zadanie i naciśnij {key}, aby ponowić z tym samym id"
+                "{title}: not sent ({reason}) — open the task and press {key} to send again with the same id"
                 ),
             );
         }
@@ -1241,7 +1243,7 @@ impl TaskApp {
         self.notify(
             Severity::Error,
             format!(
-                "{}: serwer odrzucił zadanie — {}",
+                "{}: the server rejected the task — {}",
                 one_line(&outgoing.title),
                 super::actions::refusal_reason(error)
             ),
@@ -1284,14 +1286,14 @@ impl TaskApp {
         let Some(row) = self.list.selected_pending().cloned() else {
             self.notify(
                 Severity::Warning,
-                "ponów: zaznaczone zadanie jest na serwerze — nie ma czego ponawiać",
+                "send again: the selected task is on the server — there is nothing to send again",
             );
             return Request::None;
         };
         if row.state == PendingState::Sending {
             self.notify(
                 Severity::Warning,
-                format!("{}: wysyłanie trwa", one_line(&row.title)),
+                format!("{}: sending in progress", one_line(&row.title)),
             );
             return Request::None;
         }
@@ -1346,7 +1348,10 @@ impl TaskApp {
                     inputs,
                     workspaces,
                 },
-                _ => PathVerdict::Failed("serwer nie podał nazwy ani wersji definicji".to_string()),
+                _ => PathVerdict::Failed(
+                    "the server gave neither the name nor the version of the definition"
+                        .to_string(),
+                ),
             },
             Ok(response) => PathVerdict::Invalid(response.violations),
             Err(error) => PathVerdict::Failed(failure_reason(&error)),
@@ -1354,7 +1359,7 @@ impl TaskApp {
         let complaint = match &verdict {
             PathVerdict::Valid { .. } => None,
             PathVerdict::Invalid(violations) => Some(format!(
-                "definicja jest niepoprawna — naruszeń: {} (pełna lista w opisie)",
+                "the definition is invalid — violations: {} (the full list is in the description)",
                 violations.len()
             )),
             PathVerdict::Failed(reason) => Some(one_line(reason)),
@@ -1384,7 +1389,7 @@ enum Sending {
 // Drawing
 // ---------------------------------------------------------------------
 
-/// Draws the form into `area`: a frame titled `Nowe zadanie`, lit while
+/// Draws the form into `area`: a frame titled `New task`, lit while
 /// `focused`, and in it where the task will land, then the chooser.
 pub fn render(
     frame: &mut Frame,
@@ -1393,12 +1398,9 @@ pub fn render(
     styles: &Styles,
     focused: bool,
 ) {
-    let inner = styles.render_panel(frame, area, " Nowe zadanie ", focused);
+    let inner = styles.render_panel(frame, area, " New task ", focused);
     let [header, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(3)]).areas(inner);
-    let line = Line::styled(
-        "→ trafi na koniec kolejki",
-        styles.of(Role::Done),
-    );
+    let line = Line::styled("→ goes to the end of the queue", styles.of(Role::Done));
     frame.render_widget(Paragraph::new(line), header);
     render_chooser(frame, body, &mut form.chooser, styles, focused);
 }
@@ -1449,23 +1451,23 @@ pub fn render_pending(
     ];
     match row.state {
         PendingState::Sending => lines.push(Line::raw(
-            "Serwer jeszcze nie potwierdził zadania. Wysyłam je ponownie z tym samym id, więc \
-             nie powstanie drugie.",
+            "The server has not confirmed the task yet. Sending it again with the same id, so \
+             a second one is not created.",
         )),
         PendingState::NotSent => {
             let reason = row
                 .reason
                 .as_deref()
                 .map(one_line)
-                .unwrap_or_else(|| "brak odpowiedzi".to_string());
+                .unwrap_or_else(|| "no answer".to_string());
             lines.push(Line::styled(
-                format!("Nie wysłano: {reason}"),
+                format!("Not sent: {reason}"),
                 styles.of(Role::Problem),
             ));
             let key = keymap::key_of(Context::Details, Action::RetrySend).unwrap_or_default();
             lines.push(Line::raw(format!(
-                "Dane zostały zachowane. Otwórz zadanie i naciśnij {key}, aby wysłać je jeszcze raz z \
-                 tym samym id — jeśli serwer je już ma, nie powstanie drugie."
+                "The data was kept. Open the task and press {key} to send it once more with \
+                 the same id — if the server already has it, a second one is not created."
             )));
         }
     }
@@ -1475,9 +1477,9 @@ pub fn render_pending(
             Span::styled("workflow  ", styles.of(Role::Done)),
             Span::raw(one_line(&outgoing.workflow)),
         ]));
-        lines.push(Line::styled("wejścia", styles.of(Role::Done)));
+        lines.push(Line::styled("inputs", styles.of(Role::Done)));
         if outgoing.inputs.is_empty() {
-            lines.push(Line::styled("  brak", styles.of(Role::Done)));
+            lines.push(Line::styled("  none", styles.of(Role::Done)));
         }
         for (name, value) in &outgoing.inputs {
             let value = match value {

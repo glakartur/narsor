@@ -1615,7 +1615,7 @@ fn a_user_ref_origin_is_saved_as_user_and_read_back() {
         serde_json::from_value::<RefOrigin>(json).unwrap(),
         RefOrigin::User
     );
-    assert!(RefOrigin::User.describe().contains("użytkownik"));
+    assert!(RefOrigin::User.describe().contains("user"));
 }
 
 #[test]

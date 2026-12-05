@@ -16,7 +16,7 @@ export function harnessShort(id) {
 }
 
 /**
- * How old a usage reading is: `3m temu`, in the units of `timeToReset`;
+ * How old a usage reading is: `3m ago`, in the units of `timeToReset`;
  * `null` while it is under a minute old or has no time. The harness reports a
  * limit only when one of its own requests sees it change, so a reading can
  * trail the value the person sees in the harness itself.
@@ -25,7 +25,7 @@ export function usageAge(now, observedAt) {
   if (!observedAt) return null;
   const minutes = Math.floor((new Date(now) - new Date(observedAt)) / 60000);
   if (!(minutes >= 1)) return null;
-  return `${timeToReset(observedAt, now)} temu`;
+  return `${timeToReset(observedAt, now)} ago`;
 }
 
 /**
@@ -51,7 +51,7 @@ export function usageGroups(usage, now) {
 export function harnessText(snapshot, pending) {
   if (pending) return `harness ${pending}…`;
   if (!snapshot) return 'harness ?';
-  return snapshot.override ? `harness ${snapshot.effective}` : `harness ${snapshot.effective} (konfiguracja)`;
+  return snapshot.override ? `harness ${snapshot.effective}` : `harness ${snapshot.effective} (configured)`;
 }
 
 // ---------------------------------------------------------------------------
@@ -143,7 +143,7 @@ export function eventDetail(data) {
       return `agent_session_failed  ${d.error} (attempt ${shortAttempt(d.action_execution_id)})`;
     case 'permission_denied_ignored': {
       const source = d.source ? `subagent ${elide(d.source.name, 40)}` : 'agent';
-      return ['odmowa pominięta', source, elide(d.tool_name, 40), elide(d.summary, 80)].filter(Boolean).join(' · ');
+      return ['denial ignored', source, elide(d.tool_name, 40), elide(d.summary, 80)].filter(Boolean).join(' · ');
     }
     case 'environment_refreshed': return `environment_refreshed  by ${d.requested_by}`;
     case 'agent_message':
@@ -211,11 +211,11 @@ const tokens = (counts) => `↑${scaled(counts.input)} ↓${scaled(counts.output
 const together = (count) => `↕${scaled(count)}`;
 const group = (parts) => parts.filter(Boolean).join(' ');
 
-/** The task usage row: `razem $… · ✨ $… ↑… ↓… (◈ n …) · ⚡ $… ↑… ↓… (◈ n ↕…)`; `null` when nothing. */
+/** The task usage row: `total $… · ✨ $… ↑… ↓… (◈ n …) · ⚡ $… ↑… ↓… (◈ n ↕…)`; `null` when nothing. */
 export function usageLine(sum) {
   if (!sum) return null;
   const parts = [];
-  if (sum.cost !== null || sum.conductorCost !== null) parts.push(`razem ${money((sum.cost ?? 0) + (sum.conductorCost ?? 0))}`);
+  if (sum.cost !== null || sum.conductorCost !== null) parts.push(`total ${money((sum.cost ?? 0) + (sum.conductorCost ?? 0))}`);
   const subs = sum.subagents && sum.subagents.input + sum.subagents.output > 0
     ? `(${group(['◈', sum.count > 0 ? String(sum.count) : null, tokens(sum.subagents)])})`
     : null;
@@ -232,7 +232,7 @@ export function usageLine(sum) {
 }
 
 /**
- * The second line of a *Przebieg* step: harness, model, effort, cost,
+ * The second line of a *Progress* step: harness, model, effort, cost,
  * tokens, subagents. A figure the harness did not report is left out.
  */
 export function stepDetails(position) {
@@ -247,7 +247,7 @@ export function stepDetails(position) {
   ].filter(Boolean).join(' · ');
 }
 
-export const STORAGE_DELETED = 'storage usunięty przy archiwizacji';
+export const STORAGE_DELETED = 'storage deleted when archived';
 
 /**
  * What the history shows of an archived task's run, from its timeline read
@@ -255,7 +255,7 @@ export const STORAGE_DELETED = 'storage usunięty przy archiwizacji';
  * text when no timeline came back, else the usage row and the timeline.
  */
 export function archivedRun(read) {
-  if (read.loading) return { kind: 'loading', text: 'wczytuję…' };
+  if (read.loading) return { kind: 'loading', text: 'loading…' };
   if (read.error) return { kind: 'error', text: read.error };
   const timeline = read.data?.timeline ?? null;
   if (!timeline?.positions?.length) return { kind: 'missing', text: STORAGE_DELETED };
@@ -271,11 +271,11 @@ export function archivedRun(read) {
  */
 export function driftRow(read) {
   if (read.loading) return null;
-  if (read.error) return { text: 'nie udało się sprawdzić zgodności z katalogiem', role: 'done' };
+  if (read.error) return { text: 'could not check the match with the catalogue', role: 'done' };
   const drift = read.data?.environment_drift;
   switch (drift?.status) {
-    case 'differs': return { text: 'różni się od katalogu — użyj akcji „Odśwież środowisko”', role: 'attention' };
-    case 'catalogue_problem': return { text: `katalogu nie da się odczytać: ${drift.reason ?? ''}`, role: 'attention' };
+    case 'differs': return { text: 'differs from the catalogue: use the action "Refresh environment"', role: 'attention' };
+    case 'catalogue_problem': return { text: `the catalogue cannot be read: ${drift.reason ?? ''}`, role: 'attention' };
     default: return null;
   }
 }
@@ -340,7 +340,7 @@ export function duration(ms) {
 /** A clock time `HH:MM:SS` in the browser's zone. */
 export function clock(at) {
   const date = new Date(at);
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('pl-PL', { hour12: false });
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('en-GB', { hour12: false });
 }
 
 // ---------------------------------------------------------------------------
@@ -350,17 +350,17 @@ export function clock(at) {
 export function dateTime(at) {
   if (!at) return '';
   const date = new Date(at);
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('pl-PL', { hour12: false });
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('en-GB', { hour12: false });
 }
 
-/** An interval in the largest whole unit: `co 45s`, `co 5m`, `co 2h`. */
+/** An interval in the largest whole unit: `every 45s`, `every 5m`, `every 2h`. */
 export function intervalText(seconds) {
-  if (seconds % 3600 === 0) return `co ${seconds / 3600}h`;
-  if (seconds % 60 === 0) return `co ${seconds / 60}m`;
-  return `co ${seconds}s`;
+  if (seconds % 3600 === 0) return `every ${seconds / 3600}h`;
+  if (seconds % 60 === 0) return `every ${seconds / 60}m`;
+  return `every ${seconds}s`;
 }
 
-/** The schedule of a queue: `co 5m` or `cron 0 9 * * 1 (UTC)`. */
+/** The schedule of a queue: `every 5m` or `cron 0 9 * * 1 (UTC)`. */
 export function scheduleText(queue) {
   if (queue?.cron) return `cron ${queue.cron} (UTC)`;
   if (typeof queue?.interval_secs === 'number') return intervalText(queue.interval_secs);
@@ -368,8 +368,8 @@ export function scheduleText(queue) {
 }
 
 const MODE_TEXT = {
-  on_episodes: 'on_episodes — dla wpisów kolejki',
-  always: 'always — przy każdym uruchomieniu harmonogramu',
+  on_episodes: 'on_episodes: for queue entries',
+  always: 'always: at every run of the schedule',
 };
 
 /** The run mode with what it means; an unknown mode as it is. */
@@ -379,8 +379,8 @@ export function modeText(mode) {
 }
 
 const AUTOMATION_STATE = {
-  active: { text: 'aktywna', role: 'live', stopped: false },
-  error: { text: 'błąd', role: 'problem', stopped: true },
+  active: { text: 'active', role: 'live', stopped: false },
+  error: { text: 'error', role: 'problem', stopped: true },
 };
 
 /**
@@ -392,7 +392,7 @@ export function automationState(state) {
   return AUTOMATION_STATE[state] ?? { text: String(state ?? '?'), role: 'done', stopped: false };
 }
 
-/** The latest finished run: `#4 succeeded · 12.11.2026, 10:05:00`; `null` for none. */
+/** The latest finished run: `#4 succeeded · 12/11/2026, 10:05:00`; `null` for none. */
 export function lastRunText(run) {
   if (!run) return null;
   return `#${run.sequence} ${run.status} · ${dateTime(run.finished_at)}`;
@@ -404,14 +404,14 @@ export function lastRunText(run) {
  */
 export function entryAutomationParts(view) {
   const parts = [];
-  if (view?.running) parts.push({ text: 'sprawdza teraz', role: 'live' });
-  if (view?.last_run_at) parts.push({ text: `ostatni przebieg ${dateTime(view.last_run_at)}`, role: 'done' });
+  if (view?.running) parts.push({ text: 'checking now', role: 'live' });
+  if (view?.last_run_at) parts.push({ text: `last run ${dateTime(view.last_run_at)}`, role: 'done' });
   const error = view?.last_error;
   if (error) {
-    const code = error.exit_code !== undefined && error.exit_code !== null ? `, kod ${error.exit_code}` : '';
-    parts.push({ text: `błąd ${error.status}${code}: ${firstLine(error.error, 160)}`, role: 'problem' });
+    const code = error.exit_code !== undefined && error.exit_code !== null ? `, code ${error.exit_code}` : '';
+    parts.push({ text: `error ${error.status}${code}: ${firstLine(error.error, 160)}`, role: 'problem' });
   }
-  if (!parts.length) parts.push({ text: 'jeszcze nie sprawdzony', role: 'done' });
+  if (!parts.length) parts.push({ text: 'not checked yet', role: 'done' });
   return parts;
 }
 
@@ -421,15 +421,15 @@ export function entryAutomationParts(view) {
 // it, a gate without scripts) the runner status shows unchanged.
 
 const GATE_PHASE = {
-  entering: { text: '⏳ czeka na skrypty wejścia', role: 'live' },
-  ready: { text: 'wejście gotowe', role: 'done' },
-  entry_failed: { text: '✗ skrypt wejścia nie powiódł się', role: 'problem' },
-  exiting: { text: '⏳ czeka na skrypty wyjścia', role: 'live' },
-  released: { text: 'skrypty wyjścia zakończone', role: 'done' },
+  entering: { text: '⏳ waiting for entry scripts', role: 'live' },
+  ready: { text: 'entry ready', role: 'done' },
+  entry_failed: { text: '✗ entry script failed', role: 'problem' },
+  exiting: { text: '⏳ waiting for exit scripts', role: 'live' },
+  released: { text: 'exit scripts finished', role: 'done' },
 };
 
 const EXIT_AUTHOR = {
-  person: 'osoba', automation: 'automatyzacja', operator: 'operator', task_end: 'koniec zadania', runner: 'runner',
+  person: 'person', automation: 'automation', operator: 'operator', task_end: 'task end', runner: 'runner',
 };
 
 /** The label of the gate's position: the latest entry into its state; `null` for none. */
@@ -452,8 +452,8 @@ export function gateOverlay(positions, gate) {
     if (p.label !== label || !['in_progress', 'awaiting_decision'].includes(p.status)) return p;
     const hook = (gate.hooks ?? []).find((h) => h.hook === 'in' && h.status === 'failed');
     const error = hook
-      ? `skrypt wejścia ${hook.automation}: próba ${hook.attempts} z ${hook.max_attempts} nieudana${hook.last_error ? `: ${firstLine(hook.last_error, 120)}` : ''}`
-      : 'skrypt wejścia nie powiódł się';
+      ? `entry script ${hook.automation}: attempt ${hook.attempts} of ${hook.max_attempts} failed${hook.last_error ? `: ${firstLine(hook.last_error, 120)}` : ''}`
+      : 'entry script failed';
     return { ...p, status: 'failed', error };
   });
 }
@@ -464,29 +464,29 @@ export function gateOverlay(positions, gate) {
  */
 export function gateLines(gate) {
   if (!gate) return [];
-  const phase = GATE_PHASE[gate.phase] ?? { text: 'stan skryptów nieznany', role: 'done' };
-  let head = `kolejka ${gate.queue} · ${phase.text}`;
-  if (gate.exit) head += ` · wyjście ${gate.exit.choice ?? ''} (${EXIT_AUTHOR[gate.exit.author] ?? 'nieznany autor'})`;
+  const phase = GATE_PHASE[gate.phase] ?? { text: 'script state unknown', role: 'done' };
+  let head = `queue ${gate.queue} · ${phase.text}`;
+  if (gate.exit) head += ` · exit ${gate.exit.choice ?? ''} (${EXIT_AUTHOR[gate.exit.author] ?? 'unknown author'})`;
   const lines = [{ text: head, role: phase.role }];
   for (const hook of gate.hooks ?? []) {
-    const word = hook.hook === 'out' ? 'wyjście' : 'wejście';
+    const word = hook.hook === 'out' ? 'exit' : 'entry';
     for (const entry of hook.log ?? []) {
-      let text = `${word} · ${hook.automation} · próba ${entry.attempt} z ${hook.max_attempts}`;
+      let text = `${word} · ${hook.automation} · attempt ${entry.attempt} of ${hook.max_attempts}`;
       let role = 'done';
       if (entry.error) {
         text += ` · ✗ ${firstLine(entry.error, 120)}`;
         role = 'problem';
       } else if (entry.skipped) {
-        text += ` · pominięta: ${firstLine(entry.skipped, 120)}`;
+        text += ` · skipped: ${firstLine(entry.skipped, 120)}`;
       } else {
-        text += ' · ✓ udana';
+        text += ' · ✓ succeeded';
       }
-      if (entry.retry_at) text += ` · następna próba ${clock(entry.retry_at)}`;
+      if (entry.retry_at) text += ` · next attempt ${clock(entry.retry_at)}`;
       lines.push({ text, role });
     }
     if (hook.waiting_for) {
       lines.push({
-        text: `${word} · ${hook.automation} · ⏳ czeka na plik katalogu ${hook.waiting_for}: popraw lub usuń plik albo uruchom krok ponownie`,
+        text: `${word} · ${hook.automation} · ⏳ waiting for catalogue file ${hook.waiting_for}: fix or remove the file, or run the step again`,
         role: 'attention',
       });
     }

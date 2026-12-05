@@ -71,9 +71,9 @@ impl TranscriptPresentation {
         match self {
             Self::Operator => "USER",
             Self::Agent => "AGENT",
-            Self::Conductor => "KONDUKTOR",
+            Self::Conductor => "CONDUCTOR",
             Self::System => "SYSTEM",
-            Self::Neutral | Self::Technical | Self::Error => "TECHNICZNE",
+            Self::Neutral | Self::Technical | Self::Error => "TECHNICAL",
         }
     }
 }
@@ -270,7 +270,7 @@ impl TranscriptEntry {
         };
         self.grouping = Some(TranscriptGrouping {
             session_id: session_id.to_owned(),
-            family: "Hooki".to_owned(),
+            family: "Hooks".to_owned(),
             name: name.to_owned(),
             phase: phase.map(str::to_owned),
             correlation_id: correlation_id.map(str::to_owned),
@@ -308,7 +308,7 @@ impl TranscriptEntry {
         };
         self.grouping = Some(TranscriptGrouping {
             session_id: session_id.to_owned(),
-            family: "Narzędzie".to_owned(),
+            family: "Tool".to_owned(),
             name: name.to_owned(),
             phase: phase.map(str::to_owned),
             correlation_id: Some(correlation_id.to_owned()),

@@ -6,6 +6,37 @@ listed here need no special order. The update notes of the remote backends
 (automatic resume, the read-only runner) are in
 [Remote execution backends](remote-backends.md).
 
+## Update to English client texts
+
+This update changes the language of the texts that narsor writes. The TUI and
+the web UI are now in English. Their labels, menus, help, notices and
+errors are English.
+
+### What changes
+
+- The TUI and the web UI show English labels. For example, the views are
+  *Tasks*, *History*, *Automations* and *Repositories*. The task tabs are
+  *Conversation*, *Progress*, *Events*, *Conductor*, *State* and *Info*.
+- The CLI prints English texts.
+- The server writes English texts for the actions it offers and for the
+  reasons it gives when it refuses a request. The runner writes English
+  texts too. This holds for records that are created after the update.
+- No setting brings back Polish.
+- Texts that people or agents wrote are shown as they were stored. The
+  update does not translate them.
+- Records that were stored before the update keep their Polish texts. The
+  clients show them as stored.
+- The fixed field names of the answer panel keep their values on the wire.
+  A client shows the English label. The wire value does not change.
+
+### What you do
+
+1. Update the server, the runners and the clients in your usual order. No
+   special order is needed.
+2. Tell the users that the interface is now English.
+3. If a script or a document of yours quotes a Polish label or message of
+   narsor, change it to the English text.
+
 ## Update to the task store: history files and the archive folder
 
 This update keeps the owner task list, the task commands and the periodic
@@ -19,7 +50,7 @@ changes, and the first start of the server converts it.
 |---|---|---|
 | Task record (`task.json`) | Version 3. It holds the whole timeline of the last runner snapshot: one link per event, up to 8 MiB. | Version 4. It holds no timeline: only the digests of it and the name of its history file. |
 | Timeline of a task | In the record. | `steps.json` holds one header row per step. `history-{n}.jsonl` holds the event links and the attempt, execution and session ids of each step. A runner report appends only what is new. |
-| Archived task | In `orchestration/tasks/{task}/`, with its full last snapshot. Every scan reads it. | In `orchestration/archive/tasks/{task}/`, with its record, its credentials and its last event. Its history file is deleted. The Historia shows the step headers frozen at archive, as before. |
+| Archived task | In `orchestration/tasks/{task}/`, with its full last snapshot. Every scan reads it. | In `orchestration/archive/tasks/{task}/`, with its record, its credentials and its last event. Its history file is deleted. The History view shows the step headers frozen at archive, as before. |
 | Archive index | None. | `orchestration/archive/index.jsonl`: one line per archived task (task, owner, backend, queue number, position key, revision, archive time). The task list and the event stream take what they need of archived tasks from it. |
 | Slow owner request | Nothing in the server log. | A warning `control plane: slow owner request` for each owner request of 400 ms or more (half the owner client limit). |
 
@@ -46,7 +77,7 @@ The first start of the server converts the store before the API serves:
   session ids are deleted. No view showed them.
 - An archived record that this server cannot read moves into the archive
   folder as it is, with no line in the index. It no longer shows in the
-  Historia, as before.
+  History, as before.
 - A conversion that fails leaves the record readable as version 3 and logs a
   warning. The next start tries again. A write to such a task converts it
   first.
@@ -336,7 +367,7 @@ back, and restore that backup to roll back.
 ## Update to the environment refresh
 
 This update lets the owner refresh the environment of a stopped task
-(`narsor-cli task refresh-env <task>`, the action *Odśwież środowisko* in
+(`narsor-cli task refresh-env <task>`, the action *Refresh environment* in
 the TUI and the web): the control plane resolves the environment from the
 current catalogue again and stores it in the task's launch spec under a new
 generation. The workflow, its version, the inputs, the workspace, the
@@ -661,7 +692,7 @@ older binaries.
 ## Update to archive only at a terminal state (D80)
 
 This update changes when the owner can archive a task, and what an
-archived task keeps. The owner's offer and the owner API take *Archiwizuj*
+archived task keeps. The owner's offer and the owner API take *Archive*
 only when the run reached a state that its workflow marks terminal. The
 archive keeps a copy of the step rows (harness, model, effort, tokens and
 cost) and of the workspace headers, and the history shows them. The stored
@@ -802,7 +833,7 @@ cutover: Narsor does not migrate the observers stored in
 | Secrets | `{secrets dir}/{owner}/{name}` | `{secrets dir}/{name}`, one flat directory |
 | CLI | `narsor-cli observer …` | Removed. `narsor-cli queue list` and `narsor-cli queue show QUEUE`, read-only. |
 | HTTP API | Owner routes `/control/v1/observers…` | Removed (`404`). `GET /control/v1/observer-queues` and `GET /control/v1/observer-queues/{queue}` remain, read-only. |
-| TUI and web UI | Forms to create, edit, approve, pause, resume and delete observers | Read-only queue views. A waiting gate offers *Uruchom od nowa*. |
+| TUI and web UI | Forms to create, edit, approve, pause, resume and delete observers | Read-only queue views. A waiting gate offers *Start again*. |
 | Worker | Asks for a run every 10 seconds | The server holds the claim up to 25 seconds. |
 
 ### Before the update
@@ -824,7 +855,7 @@ cutover: Narsor does not migrate the observers stored in
 3. **Tasks that wait at a watched gate need not finish.** Their queue
    entries keep their shape, and the new `check` scripts serve them. The
    entry and exit scripts do not run for an episode that began before the
-   update; to get them, choose *Uruchom od nowa* on the gate after the
+   update; to get them, choose *Start again* on the gate after the
    update (this needs the new runner).
 
 ### Update order

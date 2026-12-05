@@ -7,14 +7,14 @@
 //! all use it, so they look and behave alike.
 //!
 //! ```text
-//! ╭ Akcje ─────────────────╮ ╭ Opis ─────────────────────────────────╮
-//! │   1 approved           │ │ ↩ wraca do agenta: plan               │
-//! │ | 2 | revise           │ │ ◆ rekomendacja dyrygenta              │
-//! │   3 reject             │ │ Zakres wymaga poprawy. Agent planu    │
+//! ╭ Actions ───────────────╮ ╭ Description ──────────────────────────╮
+//! │   1 approved           │ │ ↩ returns to the agent: plan         │
+//! │ | 2 | revise           │ │ ◆ conductor recommendation           │
+//! │   3 reject             │ │ The scope needs a fix. The plan      │
 //! │────────────────────────│ │                                       │
 //! ╰────────────────────────╯ ╰───────────────────────────────────────╯
-//! Komentarz dla agenta (wymagany):
-//! > Uwzględnij migrację tabeli orders
+//! Comment to the agent (required):
+//! > Include the migration of the orders table
 //! ```
 //!
 //! Beside a wide area the description sits to the right of the list; below
@@ -49,6 +49,7 @@
 use std::cell::Cell;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use narsor_protocol::panel::field_label;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -179,9 +180,13 @@ impl ChooserField {
         self
     }
 
-    /// The text drawn above the value: the label, or the name.
+    /// The text drawn above the value: the label, or the display label of the
+    /// name (a name that is a fixed key of the server keeps its Polish value on
+    /// the wire and shows an English label), or the name itself.
     pub fn label(&self) -> &str {
-        self.label.as_deref().unwrap_or(&self.name)
+        self.label
+            .as_deref()
+            .unwrap_or_else(|| field_label(&self.name))
     }
 
     /// The same field with a description.
@@ -506,17 +511,17 @@ impl ChooserField {
         if self.is_blank() {
             return self
                 .required
-                .then(|| format!("Pole '{}' jest wymagane.", self.name));
+                .then(|| format!("Field '{}' is required.", self.label()));
         }
         match &self.kind {
             FieldKind::Integer if self.value().trim().parse::<i64>().is_err() => {
-                Some(format!("Pole '{}' wymaga liczby całkowitej.", self.name))
+                Some(format!("Field '{}' needs an integer.", self.label()))
             }
             FieldKind::Select(options) if !options.iter().any(|o| o == self.value()) => {
                 Some(format!(
-                    "'{}' nie jest dozwoloną wartością pola '{}'.",
+                    "'{}' is not an allowed value of the field '{}'.",
                     self.value(),
-                    self.name
+                    self.label()
                 ))
             }
             _ => None,
@@ -626,20 +631,20 @@ impl ChooserItem {
     fn effect_lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
         if let Some(reason) = &self.unavailable {
-            lines.push(format!("niedostępne: {reason}"));
+            lines.push(format!("unavailable: {reason}"));
         }
         if let Some(state) = &self.resumes_agent {
             lines.push(if state.is_empty() {
-                "↩ wraca do agenta".to_string()
+                "↩ returns to the agent".to_string()
             } else {
-                format!("↩ wraca do agenta: {state}")
+                format!("↩ returns to the agent: {state}")
             });
         }
         if self.recommended {
-            lines.push("◆ rekomendacja dyrygenta".to_string());
+            lines.push("◆ conductor recommendation".to_string());
         }
         if self.irreversible {
-            lines.push("! nieodwracalne".to_string());
+            lines.push("! irreversible".to_string());
         }
         lines
     }
@@ -782,7 +787,7 @@ impl Chooser {
         self.form.has_focus()
     }
 
-    /// The same chooser, asking "Zatwierdzić formularz?" before it sends.
+    /// The same chooser, asking "Confirm the form?" before it sends.
     /// For a form that sends; a list that only picks does not use it.
     pub fn confirming_submit(mut self) -> Self {
         self.confirms_submit = true;
@@ -1021,7 +1026,7 @@ impl Chooser {
                 lines.push(format!(
                     "{} / {}: {}",
                     item.label,
-                    field.name,
+                    field.label(),
                     field.value()
                 ));
             }
@@ -1826,7 +1831,7 @@ fn render_list(
             return;
         }
         frame.render_widget(
-            Paragraph::new(Line::styled("  Akcje", styles.of(Role::Done))),
+            Paragraph::new(Line::styled("  Actions", styles.of(Role::Done))),
             Rect::new(area.x, area.y, area.width, 1),
         );
         Rect::new(
@@ -1836,7 +1841,7 @@ fn render_list(
             area.height - 1,
         )
     } else {
-        let block = pane("Akcje", chooser.focus == ChooserFocus::Actions, styles);
+        let block = pane("Actions", chooser.focus == ChooserFocus::Actions, styles);
         let inner = block.inner(area);
         frame.render_widget(block, area);
         inner
@@ -1930,7 +1935,7 @@ fn render_description(
             return;
         }
         frame.render_widget(
-            Paragraph::new(Line::styled("  Opis", styles.of(Role::Done))),
+            Paragraph::new(Line::styled("  Description", styles.of(Role::Done))),
             Rect::new(area.x, area.y, area.width, 1),
         );
         Rect::new(
@@ -1940,7 +1945,7 @@ fn render_description(
             area.height.saturating_sub(2),
         )
     } else {
-        let block = pane("Opis", false, styles);
+        let block = pane("Description", false, styles);
         let inner = block.inner(area);
         frame.render_widget(block, area);
         inner

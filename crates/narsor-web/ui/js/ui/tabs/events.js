@@ -1,4 +1,4 @@
-// *Zdarzenia*: the workflow events of the task, read page by page
+// *Events*: the workflow events of the task, read page by page
 // (`after` / `has_more`). An `unavailable` answer is a note, not an error.
 
 import { html } from '../../lib.js';
@@ -16,7 +16,7 @@ async function readEvents(api, taskId, signal) {
     const after = events.length ? events[events.length - 1].sequence : 0;
     const answer = await api.executionEvents(taskId, after, PAGE_LIMIT, signal);
     if (answer?.status !== 'available') {
-      const result = { events, unavailable: answer?.message || answer?.reason || 'niedostępne' };
+      const result = { events, unavailable: answer?.message || answer?.reason || 'unavailable' };
       cache.set(taskId, result);
       return result;
     }
@@ -32,11 +32,11 @@ export function Events({ api, task }) {
   const { data, error, loading } = useRead((signal) => readEvents(api, task.task_id, signal), `${task.task_id}:${task.revision}`);
   return html`<div class="events">
     ${error && html`<p class="tab-note role-attention">${error}</p>`}
-    ${data?.unavailable && !data.events.length && html`<p class="tab-note muted">zdarzenia niedostępne: ${data.unavailable}</p>`}
-    ${data === null && loading && html`<p class="empty">wczytuję zdarzenia…</p>`}
+    ${data?.unavailable && !data.events.length && html`<p class="tab-note muted">events unavailable: ${data.unavailable}</p>`}
+    ${data === null && loading && html`<p class="empty">loading events…</p>`}
     ${data?.events.length > 0 && html`
       <table class="event-table">
-        <thead><tr><th>#</th><th>czas</th><th>zdarzenie</th></tr></thead>
+        <thead><tr><th>#</th><th>time</th><th>event</th></tr></thead>
         <tbody>
           ${data.events.map((event) => {
             const [type, ...rest] = eventDetail(event.data).split('  ');
@@ -48,6 +48,6 @@ export function Events({ api, task }) {
           })}
         </tbody>
       </table>`}
-    ${data && !data.unavailable && !data.events.length && html`<p class="empty">brak zdarzeń</p>`}
+    ${data && !data.unavailable && !data.events.length && html`<p class="empty">no events</p>`}
   </div>`;
 }

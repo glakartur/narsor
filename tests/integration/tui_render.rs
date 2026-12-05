@@ -307,9 +307,9 @@ fn review_chooser() -> Chooser {
         .resuming("plan")
         .recommended()
         .with_field(
-            ChooserField::multiline("Komentarz dla agenta")
+            ChooserField::multiline("Comment to the agent")
                 .required()
-                .with_value("Uwzględnij migrację"),
+                .with_value("Include the migration"),
         ),
         ChooserItem::new("reject", "Odrzuca zadanie.").irreversible(),
     ])
@@ -355,7 +355,7 @@ fn draw_form(width: u16, height: u16, chooser: &mut Chooser, styles: &Styles) ->
 fn six_outputs() -> Chooser {
     Chooser::new(
         (1..=6)
-            .map(|index| ChooserItem::new(format!("out{index}"), format!("Wyjście {index}.")))
+            .map(|index| ChooserItem::new(format!("out{index}"), format!("Exit {index}.")))
             .collect(),
     )
 }
@@ -374,20 +374,20 @@ mod chooser_render {
         let mut chooser = review_chooser();
         let buffer = draw_chooser(100, 16, &mut chooser, &Styles::new(false));
         let screen = screen(&buffer);
-        assert!(screen.contains("Akcje") && screen.contains("Opis"));
+        assert!(screen.contains("Actions") && screen.contains("Description"));
         assert!(screen.contains("2 revise ↩ ◆"), "{screen}");
         for marker in ["↩", "◆", "!"] {
             assert!(screen.contains(marker), "{marker} is missing:\n{screen}");
         }
-        assert!(screen.contains("↩ wraca do agenta: plan"));
-        assert!(screen.contains("◆ rekomendacja dyrygenta"));
+        assert!(screen.contains("↩ returns to the agent: plan"));
+        assert!(screen.contains("◆ conductor recommendation"));
 
         assert!(
-            row_of(&buffer, "↩ wraca do agenta") <= row_of(&buffer, "1 approved"),
+            row_of(&buffer, "↩ returns to the agent") <= row_of(&buffer, "1 approved"),
             "list and description share rows when wide:\n{screen}"
         );
-        assert!(screen.contains("Komentarz dla agenta (wymagane)"));
-        assert!(screen.contains("> Uwzględnij migrację"));
+        assert!(screen.contains("Comment to the agent (required)"));
+        assert!(screen.contains("> Include the migration"));
     }
 
     #[test]
@@ -395,15 +395,15 @@ mod chooser_render {
         let mut chooser = review_chooser();
         let buffer = draw_chooser(40, 20, &mut chooser, &Styles::new(false));
         let list = row_of(&buffer, "reject");
-        let description = row_of(&buffer, "Opis");
+        let description = row_of(&buffer, "Description");
         assert!(
             description > list,
             "the description pane starts below the last list row:\n{}",
             screen(&buffer)
         );
-        assert!(screen(&buffer).contains("↩ wraca do agenta: plan"));
+        assert!(screen(&buffer).contains("↩ returns to the agent: plan"));
         assert!(
-            !rows(&buffer)[list].contains("Opis"),
+            !rows(&buffer)[list].contains("Description"),
             "no pane beside the list when narrow"
         );
     }
@@ -413,12 +413,12 @@ mod chooser_render {
         let mut chooser = review_chooser();
         chooser.on_key(keymap::Key::code(crossterm::event::KeyCode::Tab).to_event());
         let buffer = draw_chooser(100, 16, &mut chooser, &Styles::new(false));
-        assert!(screen(&buffer).contains("> Uwzględnij migrację"));
+        assert!(screen(&buffer).contains("> Include the migration"));
         assert!(
             !screen(&buffer).contains('▏'),
             "no cursor character in the text"
         );
-        assert!(cursor_follows(&buffer, "> Uwzględnij migrację"));
+        assert!(cursor_follows(&buffer, "> Include the migration"));
     }
 
     /// One entry with `field`, the keys in it, in the list layout or in the
@@ -504,7 +504,7 @@ mod chooser_render {
             Chooser::new(vec![ChooserItem::new("pauza", "Wstrzymuje zadanie.")
                 .unavailable("zadanie jest w kolejce")]);
         let buffer = draw_chooser(100, 10, &mut chooser, &Styles::new(true));
-        assert!(screen(&buffer).contains("niedostępne: zadanie jest w kolejce"));
+        assert!(screen(&buffer).contains("unavailable: zadanie jest w kolejce"));
     }
 
     #[test]
@@ -606,7 +606,7 @@ mod chooser_render {
         press_chooser(&mut chooser, crossterm::event::KeyCode::Down, 3);
         let roomy = draw_chooser(40, 24, &mut chooser, &Styles::new(false));
         assert_bracketed(&roomy, "4 out4", true, false);
-        assert!(screen(&roomy).contains("Wyjście 4."), "{}", screen(&roomy));
+        assert!(screen(&roomy).contains("Exit 4."), "{}", screen(&roomy));
 
         for height in [8, 5] {
             let buffer = draw_chooser(40, height, &mut chooser, &Styles::new(false));
@@ -631,7 +631,7 @@ mod chooser_render {
             let screen = screen(&buffer);
             assert_bracketed(&buffer, "4 out4", true, false);
             assert!(
-                !screen.contains("Opis"),
+                !screen.contains("Description"),
                 "height {height}: no description frame:\n{screen}"
             );
             let last = usize::from(height) - 1;
@@ -752,22 +752,22 @@ mod shortcut_bar_and_help {
             narsor::tui::help_window::render(
                 frame,
                 frame.area(),
-                "Historia: szczegóły",
+                "History: details",
                 &content,
                 0,
                 &Styles::new(false),
             );
         });
         let shown = screen(&buffer);
-        assert!(shown.contains("Historia: szczegóły — nawigacja"), "{shown}");
-        assert!(!shown.contains("— akcje"), "{shown}");
+        assert!(shown.contains("History: details — navigation"), "{shown}");
+        assert!(!shown.contains("— actions"), "{shown}");
 
         let panel = keymap::help_content(Context::Panel, None, false, true);
         let buffer = draw(30, 200, |frame| {
             narsor::tui::help_window::render(
                 frame,
                 frame.area(),
-                "Panel odpowiedzi",
+                "Answer panel",
                 &panel,
                 0,
                 &Styles::new(false),
@@ -785,7 +785,7 @@ mod shortcut_bar_and_help {
             let view = narsor::tui::help_window::render(
                 frame,
                 frame.area(),
-                "Panel odpowiedzi",
+                "Answer panel",
                 &panel,
                 5,
                 &Styles::new(false),
@@ -828,12 +828,12 @@ mod connection_render {
 
         connection.on_failure(start, Some(Duration::from_secs(12)));
         let (text, buffer) = header(&connection, start, &styles);
-        assert_eq!(text, "◌ ponawiam (12s)");
+        assert_eq!(text, "◌ retrying (12s)");
         assert_eq!(buffer.content()[0].fg, Color::Yellow);
 
         connection.on_failure(start, None);
         let (text, buffer) = header(&connection, start, &styles);
-        assert_eq!(text, "✖ brak połączenia");
+        assert_eq!(text, "✖ no connection");
         assert_eq!(buffer.content()[0].fg, Color::Red);
     }
 
@@ -1087,10 +1087,10 @@ mod task_app_render {
         let screen = screen(&buffer);
 
         let header = &rows(&buffer)[0];
-        for expected in ["narsor · local", "● live", "sloty 2/3", "? 1", "! 1"] {
+        for expected in ["narsor · local", "● live", "slots 2/3", "? 1", "! 1"] {
             assert!(header.contains(expected), "{expected:?} in {header:?}");
         }
-        assert!(rows(&buffer)[1].contains("Zadania"));
+        assert!(rows(&buffer)[1].contains("Tasks"));
         assert!(
             rows(&buffer)[1].contains("NAR-14"),
             "the details name the selected task"
@@ -1127,7 +1127,7 @@ mod task_app_render {
             "the bar names the menu and help"
         );
         assert!(
-            screen.contains("Przebieg") && screen.contains("Zdarzenia"),
+            screen.contains("Progress") && screen.contains("Events"),
             "the details have their tabs:\n{screen}"
         );
     }
@@ -1173,7 +1173,7 @@ mod task_app_render {
         let title = column_of(&buffer, 1, detail_left, "N").unwrap();
         assert_eq!(buffer[(title, 1)].bg, Color::Cyan);
         assert!(bold_at(&buffer, title, 1));
-        assert_eq!(cell_at(&buffer, 2, 1), ("Z".to_string(), Color::DarkGray));
+        assert_eq!(cell_at(&buffer, 2, 1), ("T".to_string(), Color::DarkGray));
         assert!(!bold_at(&buffer, 2, 1));
     }
 
@@ -1224,12 +1224,12 @@ mod task_app_render {
     fn at_80_columns_the_one_panel_shown_has_the_thick_frame() {
         let mut app = busy_app();
         let buffer = render(80, 24, &mut app, &Styles::new(false));
-        assert!(rows(&buffer)[1].contains("Zadania"));
+        assert!(rows(&buffer)[1].contains("Tasks"));
         assert_frame(&buffer, 0, 79, ROUNDED, Color::Cyan);
 
         press(&mut app, KeyCode::Enter);
         let buffer = render(80, 24, &mut app, &Styles::new(false));
-        assert!(screen(&buffer).contains("Przebieg"));
+        assert!(screen(&buffer).contains("Progress"));
         assert_frame(&buffer, 0, 79, ROUNDED, Color::Cyan);
     }
 
@@ -1277,12 +1277,12 @@ mod task_app_render {
         let mut app = busy_app();
         let list = render(90, 30, &mut app, &Styles::new(false));
         assert!(screen(&list).contains("NAR-17"));
-        assert!(!screen(&list).contains("Przebieg"));
-        assert!(screen(&list).contains("Zadania"));
+        assert!(!screen(&list).contains("Progress"));
+        assert!(screen(&list).contains("Tasks"));
 
         press(&mut app, KeyCode::Enter);
         let details = render(90, 30, &mut app, &Styles::new(false));
-        assert!(screen(&details).contains("Przebieg"));
+        assert!(screen(&details).contains("Progress"));
         assert!(!screen(&details).contains("NAR-17"));
         let bar = rows(&render(90, 30, &mut app, &Styles::new(false)))
             .last()
@@ -1296,7 +1296,7 @@ mod task_app_render {
         let mut app = busy_app();
         let buffer = render(50, 15, &mut app, &Styles::new(false));
         let screen = screen(&buffer);
-        assert!(screen.contains("powiększ okno"), "{screen}");
+        assert!(screen.contains("enlarge the window"), "{screen}");
         assert!(screen.contains("50×15"));
         assert!(!screen.contains("NAR-14"));
     }
@@ -1307,8 +1307,8 @@ mod task_app_render {
         app.on_stream(Some(Err(ClientError::Unavailable("reset".into()))));
         let buffer = render(120, 30, &mut app, &Styles::new(false));
         let header = &rows(&buffer)[0];
-        assert!(header.contains("◌ ponawiam ("), "{header:?}");
-        assert!(header.contains("stan sprzed"), "{header:?}");
+        assert!(header.contains("◌ retrying ("), "{header:?}");
+        assert!(header.contains("data from"), "{header:?}");
 
         let row = list_row(&buffer, "NAR-14");
         let width = usize::from(buffer.area.width);
@@ -1328,11 +1328,11 @@ mod task_app_render {
         let mut app = app();
         let buffer = render(100, 24, &mut app, &Styles::new(false));
         assert!(
-            rows(&buffer)[0].contains("◌ łączę z local"),
+            rows(&buffer)[0].contains("◌ connecting to local"),
             "{:?}",
             rows(&buffer)[0]
         );
-        assert!(screen(&buffer).contains("brak danych"));
+        assert!(screen(&buffer).contains("no data"));
     }
 
     /// AE1: the selected task has a cyan bar beside all lines while the list has the focus,
@@ -1382,7 +1382,7 @@ mod task_app_render {
         app.load(listing(vec![finished, running], "c"));
         let buffer = render(120, 30, &mut app, &Styles::new(false));
         let header = &rows(&buffer)[0];
-        assert!(header.contains("sloty 1 "), "{header:?}");
+        assert!(header.contains("slots 1 "), "{header:?}");
         let list_rows: Vec<String> = rows(&buffer)
             .iter()
             .map(|row| row.chars().skip(3).take(25).collect::<String>())
@@ -1396,7 +1396,7 @@ mod task_app_render {
         );
         let at = list_row(&buffer, "NAR-2");
         assert!(list_rows[at].starts_with("●  id:b"), "{:?}", list_rows[at]);
-        assert!(!list_rows[at + 2].contains("bez slotu"));
+        assert!(!list_rows[at + 2].contains("no slot"));
     }
 
     /// Every state has its own icon; the rows keep their order.
@@ -1552,12 +1552,12 @@ mod task_app_render {
                 .unwrap_or_else(|| panic!("no `{text}`:\n{screen}"))
         };
         let (navigation, actions, everywhere) = (
-            row_with("Lista zadań — nawigacja"),
-            row_with("Lista zadań — akcje"),
-            row_with("── wszędzie "),
+            row_with("Task list — navigation"),
+            row_with("Task list — actions"),
+            row_with("── everywhere "),
         );
         assert!(navigation < actions && actions < everywhere, "{screen}");
-        assert!(rows[everywhere + 1].contains("? pomoc"), "{screen}");
+        assert!(rows[everywhere + 1].contains("? help"), "{screen}");
 
         // Centered and narrower than the screen: the list shows around it.
         let top = rows.iter().position(|row| row.contains("Help")).unwrap();
@@ -1598,7 +1598,7 @@ mod task_app_render {
         let shown = |app: &mut TaskApp| screen(&render(120, 20, app, &Styles::new(false)));
         let first = shown(&mut app);
         assert!(
-            first.contains("▼ więcej") && !first.contains("▲ więcej"),
+            first.contains("▼ more") && !first.contains("▲ more"),
             "{first}"
         );
         let mut last = first.clone();
@@ -1608,17 +1608,17 @@ mod task_app_render {
         }
         assert!(app.is_help_open(), "scrolling keeps the help");
         assert!(
-            last.contains("▲ więcej") && !last.contains("▼ więcej"),
+            last.contains("▲ more") && !last.contains("▼ more"),
             "{last}"
         );
         press(&mut app, KeyCode::PageUp);
         press(&mut app, KeyCode::PageUp);
-        assert!(shown(&mut app).contains("▼ więcej"));
+        assert!(shown(&mut app).contains("▼ more"));
         press(&mut app, KeyCode::Char('x'));
         assert!(!app.is_help_open());
         press(&mut app, KeyCode::Char('?'));
         let again = shown(&mut app);
-        assert!(!again.contains("▲ więcej"), "it opens at the top:\n{again}");
+        assert!(!again.contains("▲ more"), "it opens at the top:\n{again}");
     }
 
     #[test]
@@ -2170,7 +2170,7 @@ mod task_app_render {
     }
 
     /// R10: the rows of tasks being sent have the same three lines and the
-    /// bracket, and `nie wysłano` is a problem.
+    /// bracket, and `not sent` is a problem.
     #[test]
     fn pending_rows_take_three_lines_and_not_sent_is_a_problem() {
         use narsor::tui::task_app::list::{PendingRow, PendingState, TaskList};
@@ -2199,10 +2199,10 @@ mod task_app_render {
             |row: usize| -> String { rows(&buffer)[row].chars().skip(3).take(width - 4).collect() };
         assert!(line(1).starts_with("↻  id:p1"), "{:?}", line(1));
         assert!(line(2).starts_with("   Pending p1"), "{:?}", line(2));
-        assert!(line(3).starts_with("   wysyłanie…"), "{:?}", line(3));
+        assert!(line(3).starts_with("   sending…"), "{:?}", line(3));
         assert!(line(4).starts_with("!  id:p2"), "{:?}", line(4));
         assert!(line(5).starts_with("   Pending p2"), "{:?}", line(5));
-        assert!(line(6).starts_with("   nie wysłano"), "{:?}", line(6));
+        assert!(line(6).starts_with("   not sent"), "{:?}", line(6));
         let problem_x = rows(&buffer)[4]
             .chars()
             .position(|character| character == '!')
@@ -2315,7 +2315,7 @@ mod task_app_detail_render {
         let rows = rows(&buffer);
         let state = &rows[STATE_ROW];
         assert!(state.contains("● running"), "{state}");
-        assert!(state.contains("krok 3 · review"), "{state}");
+        assert!(state.contains("step 3 · review"), "{state}");
         assert!(!state.contains("3/5"), "{state}");
         assert!(state.contains("implement-feature v3"), "{state}");
         assert!(
@@ -2340,32 +2340,32 @@ mod task_app_detail_render {
             "one name when branch is the base: {docs}"
         );
         assert!(!docs.contains('—'), "no pull request, no dash: {docs}");
-        assert!(!state.contains("bez slotu"), "{state}");
+        assert!(!state.contains("no slot"), "{state}");
         let tabs = &rows[TABS_ROW];
         for tab in [
-            "Przebieg",
-            "Rozmowa",
-            "Zdarzenia",
-            "Dyrygent",
-            "Stan",
+            "Progress",
+            "Conversation",
+            "Events",
+            "Conductor",
+            "State",
             "Info",
         ] {
             assert!(tabs.contains(tab), "{tab} in {tabs}");
         }
-        assert!(!tabs.contains("śledzi"), "{tabs}");
+        assert!(!tabs.contains("tracking"), "{tabs}");
         assert!(
-            tabs.find("Rozmowa").unwrap() < tabs.find("Przebieg").unwrap(),
-            "Rozmowa is the first tab: {tabs}"
+            tabs.find("Conversation").unwrap() < tabs.find("Progress").unwrap(),
+            "Conversation is the first tab: {tabs}"
         );
-        let selected_byte = tabs.find("Rozmowa").unwrap();
+        let selected_byte = tabs.find("Conversation").unwrap();
         let selected_start = tabs[..selected_byte].chars().count();
         assert_eq!(
             rows[TAB_MARKER_ROW]
                 .chars()
                 .skip(selected_start)
-                .take("Rozmowa".len())
+                .take("Conversation".len())
                 .collect::<String>(),
-            "━━━━━━━",
+            "━━━━━━━━━━━━",
             "the focused marker spans the selected title only"
         );
 
@@ -2390,7 +2390,7 @@ mod task_app_detail_render {
     fn the_header_and_the_tab_bar_have_no_background_and_sit_between_two_rules() {
         let mut app = running_app();
         let buffer = render_at(&mut app, &Styles::new(false), 120, 40);
-        let tabs_y = u16::try_from(row_of(&buffer, "Przebieg")).unwrap();
+        let tabs_y = u16::try_from(row_of(&buffer, "Progress")).unwrap();
         let first_y = u16::try_from(row_of(&buffer, "code:")).unwrap();
         assert_eq!(first_y, 2, "no blank row above the header");
         for y in first_y..=tabs_y + 1 {
@@ -2428,7 +2428,7 @@ mod task_app_detail_render {
         };
         // Keys in the tab: the frame and the rules are in focus, the segment too.
         let buffer = render_at(&mut app, &styles, 120, 40);
-        let tabs_y = row_of(&buffer, "Przebieg");
+        let tabs_y = row_of(&buffer, "Progress");
         assert_eq!(rule_fg(&buffer, tabs_y - 1), focus);
         assert_eq!(rule_fg(&buffer, tabs_y + 1), focus);
         let segment = row_cells(
@@ -2442,7 +2442,7 @@ mod task_app_detail_render {
         assert!(segment.modifier.contains(ratatui::style::Modifier::BOLD));
         let rows_now = rows(&buffer);
         let names_at = rows_now[tabs_y]
-            .find("Rozmowa")
+            .find("Conversation")
             .map(|b| rows_now[tabs_y][..b].chars().count())
             .unwrap();
         let heavy_at = rows_now[tabs_y + 1]
@@ -2473,13 +2473,13 @@ mod task_app_detail_render {
     fn the_tabs_are_in_the_order_of_the_plan_and_the_keys_follow_it() {
         let mut app = running_app();
         let buffer = render_at(&mut app, &Styles::new(false), 120, 40);
-        let tabs = &rows(&buffer)[row_of(&buffer, "Rozmowa")];
+        let tabs = &rows(&buffer)[row_of(&buffer, "Conversation")];
         let positions: Vec<usize> = [
-            "Rozmowa",
-            "Przebieg",
-            "Zdarzenia",
-            "Dyrygent",
-            "Stan",
+            "Conversation",
+            "Progress",
+            "Events",
+            "Conductor",
+            "State",
             "Info",
         ]
         .iter()
@@ -2591,7 +2591,7 @@ mod task_app_detail_render {
                 rows[WORKSPACE_ROW + at]
             );
         }
-        assert!(rows[WORKSPACE_ROW + names.len() + 2].contains("Przebieg"));
+        assert!(rows[WORKSPACE_ROW + names.len() + 2].contains("Progress"));
     }
 
     /// The cell where `needle` starts on the workspace row of `buffer`.
@@ -2802,15 +2802,12 @@ mod task_app_detail_render {
         app.load(listing(vec![titled(finished, "NAR-12")], "c"));
         press(&mut app, KeyCode::Enter);
         let rows = rows(&render(&mut app, &Styles::new(false)));
-        assert!(
-            rows.iter().all(|row| !row.contains("bez slotu")),
-            "{rows:#?}"
-        );
+        assert!(rows.iter().all(|row| !row.contains("no slot")), "{rows:#?}");
 
         app.detail_mut()
             .set_tab(narsor::tui::task_app::DetailTab::Info);
         let info = screen(&render(&mut app, &Styles::new(false)));
-        assert!(info.contains("bez slotu"), "positive control: {info}");
+        assert!(info.contains("no slot"), "positive control: {info}");
     }
 
     #[test]
@@ -2915,12 +2912,12 @@ mod task_app_detail_render {
             rows[WORKSPACE_ROW]
         );
         assert!(
-            rows[USAGE_ROW].contains("razem $1.20 · ✨ $1.20 ↑120k ↓8k (👥 2 ↑40k ↓3k)"),
+            rows[USAGE_ROW].contains("total $1.20 · ✨ $1.20 ↑120k ↓8k (👥 2 ↑40k ↓3k)"),
             "{}",
             rows[USAGE_ROW]
         );
         assert!(
-            rows[TABS_ROW + 1].contains("Przebieg"),
+            rows[TABS_ROW + 1].contains("Progress"),
             "{}",
             rows[TABS_ROW + 1]
         );
@@ -2930,7 +2927,7 @@ mod task_app_detail_render {
     fn a_task_without_a_usage_report_keeps_the_header_as_it_was() {
         let mut app = running_app_with_usage(vec![None, None]);
         let rows = rows(&render(&mut app, &Styles::new(false)));
-        assert!(rows[TABS_ROW].contains("Przebieg"), "{}", rows[TABS_ROW]);
+        assert!(rows[TABS_ROW].contains("Progress"), "{}", rows[TABS_ROW]);
     }
 
     #[test]
@@ -2956,7 +2953,7 @@ mod task_app_detail_render {
         let narrow = rows(&render_at(&mut app, &Styles::new(false), 60, 30));
         let row = &narrow[USAGE_ROW];
         assert!(
-            row.contains("razem $123456.50 · ✨ $123456.50 ↑120M ↓80M"),
+            row.contains("total $123456.50 · ✨ $123456.50 ↑120M ↓80M"),
             "{row}"
         );
         assert!(!row.contains("👥"), "{row}");
@@ -2972,7 +2969,7 @@ mod task_app_detail_render {
         )]);
         let rows = rows(&render_at(&mut app, &Styles::new(false), 60, 30));
         let row = &rows[USAGE_ROW];
-        assert!(row.contains("razem $1000000000000000.00"), "{row}");
+        assert!(row.contains("total $1000000000000000.00"), "{row}");
         assert!(
             row.contains('…') && !row.contains("👥") && !row.contains('—'),
             "{row}"
@@ -2991,17 +2988,17 @@ mod task_app_detail_render {
         );
         let rows = rows(&render(&mut app, &Styles::new(false)));
         assert!(
-            rows[USAGE_ROW].contains("razem $0.10 · ✨ $0.10 ↑1k ↓100"),
+            rows[USAGE_ROW].contains("total $0.10 · ✨ $0.10 ↑1k ↓100"),
             "{}",
             rows[USAGE_ROW]
         );
         assert!(
-            rows[USAGE_ROW + 1].contains("opencode niedostępny"),
+            rows[USAGE_ROW + 1].contains("opencode unavailable"),
             "{}",
             rows[USAGE_ROW + 1]
         );
         assert!(
-            rows[TABS_ROW + 2].contains("Przebieg"),
+            rows[TABS_ROW + 2].contains("Progress"),
             "{}",
             rows[TABS_ROW + 2]
         );
@@ -3072,11 +3069,11 @@ mod task_app_detail_render {
         assert!(rows[STATE_ROW].contains("● running"), "{}", rows[STATE_ROW]);
         let notice = USAGE_ROW;
         assert!(
-            rows[notice].contains("opencode niedostępny tutaj — zostaje claude-code"),
+            rows[notice].contains("opencode unavailable here — claude-code stays"),
             "{}",
             rows[notice]
         );
-        for tab in ["Przebieg", "Info"] {
+        for tab in ["Progress", "Info"] {
             assert!(
                 rows[TABS_ROW + 1].contains(tab),
                 "the tabs move down: {}",
@@ -3106,7 +3103,7 @@ mod task_app_detail_render {
             layout::render(frame, &mut app, &Styles::new(false), Instant::now())
         }));
         assert!(
-            info.contains("opencode niedostępny: backend 'k8s' runs only claude-code"),
+            info.contains("opencode unavailable: backend 'k8s' runs only claude-code"),
             "{info}"
         );
     }
@@ -3115,8 +3112,8 @@ mod task_app_detail_render {
     fn without_an_unavailable_harness_there_is_no_extra_line() {
         let mut app = running_app();
         let rows = rows(&render(&mut app, &Styles::new(false)));
-        assert!(rows[TABS_ROW].contains("Przebieg"), "{}", rows[TABS_ROW]);
-        assert!(!rows.join("\n").contains("niedostępny tutaj"));
+        assert!(rows[TABS_ROW].contains("Progress"), "{}", rows[TABS_ROW]);
+        assert!(!rows.join("\n").contains("unavailable here"));
     }
 
     #[test]
@@ -3125,10 +3122,10 @@ mod task_app_detail_render {
         let buffer = draw(60, 20, |frame| {
             layout::render(frame, &mut app, &Styles::new(true), Instant::now())
         });
-        let row = row_of(&buffer, "a-harness-from-a-plugin niedostępny");
+        let row = row_of(&buffer, "a-harness-from-a-plugin unavailable");
         let line = &rows(&buffer)[row];
         assert!(line.contains('…'), "{line}");
-        assert!(!line.contains("zostaje claude-code"), "{line}");
+        assert!(!line.contains("claude-code stays"), "{line}");
     }
 
     #[test]
@@ -3225,11 +3222,11 @@ mod task_app_detail_render {
         let on_screen = screen(&render_at(&mut app, &Styles::new(false), 160, 30));
         assert!(on_screen.contains("✗ 🧑🔀 review #1"), "{on_screen}");
         assert!(
-            on_screen.contains("skrypt wejścia label: próba 3 z 3 nieudana: api down"),
+            on_screen.contains("entry script label: attempt 3 of 3 failed: api down"),
             "{on_screen}"
         );
         for attempt in 1..=3 {
-            let line = format!("wejście · label · próba {attempt} z 3 · ✗ api down");
+            let line = format!("entry · label · attempt {attempt} of 3 · ✗ api down");
             assert!(on_screen.contains(&line), "{line:?} in\n{on_screen}");
         }
         assert_eq!(
@@ -3242,7 +3239,7 @@ mod task_app_detail_render {
         let mut app = app_with_steps(&steps);
         let on_screen = screen(&render_at(&mut app, &Styles::new(false), 160, 30));
         assert!(on_screen.contains("● 🧑🔀 review #1"), "{on_screen}");
-        assert!(!on_screen.contains("skrypt wejścia"), "{on_screen}");
+        assert!(!on_screen.contains("entry script"), "{on_screen}");
     }
 
     #[test]
@@ -3332,7 +3329,7 @@ mod task_app_detail_render {
         assert!(
             rows.iter().any(|row| row.contains("● ⚡🔀 a-v…")
                 && row.contains("0s")
-                && !row.contains("w toku")),
+                && !row.contains("running")),
             "{}",
             rows.join("\n")
         );
@@ -3386,7 +3383,7 @@ mod task_app_detail_render {
         press(&mut app, KeyCode::Enter);
         let screen = screen(&render(&mut app, &Styles::new(false)));
         assert!(screen.contains("   🧑🔀 review"), "list:\n{screen}");
-        assert!(screen.contains("krok 2 · 🧑🔀 review"), "header:\n{screen}");
+        assert!(screen.contains("step 2 · 🧑🔀 review"), "header:\n{screen}");
     }
 
     #[test]
@@ -3421,7 +3418,7 @@ mod task_app_detail_render {
         press(&mut app, KeyCode::Enter);
         let screen = screen(&render(&mut app, &Styles::new(false)));
         assert!(screen.contains("   ⚖️ review"), "list:\n{screen}");
-        assert!(screen.contains("krok 2 · ⚖️ review"), "header:\n{screen}");
+        assert!(screen.contains("step 2 · ⚖️ review"), "header:\n{screen}");
     }
 
     #[test]
@@ -3429,7 +3426,7 @@ mod task_app_detail_render {
         let mut app = running_app();
         let screen = screen(&render(&mut app, &Styles::new(false)));
         assert!(screen.contains("   review"), "{screen}");
-        assert!(screen.contains("krok 3 · review"), "{screen}");
+        assert!(screen.contains("step 3 · review"), "{screen}");
     }
 
     #[test]
@@ -3511,7 +3508,7 @@ mod task_app_detail_render {
             .set_tab(narsor::tui::task_app::DetailTab::Progress);
         let buffer = render(&mut app, &Styles::new(false));
         let screen = screen(&buffer);
-        for word in ["w toku", "przerwany", "czeka na decyzję"] {
+        for word in ["interrupted", "awaiting decision"] {
             assert!(!screen.contains(word), "{word:?} in\n{screen}");
         }
         let (y, x) = spot(&buffer, "✓ ✨ plan #1");
@@ -3601,30 +3598,25 @@ mod task_app_detail_render {
         let buffer = render(&mut app, &Styles::new(false));
         let rows = rows(&buffer);
         assert!(
-            rows[WORKSPACE_ROW].contains("czeka na slot (2/3)")
+            rows[WORKSPACE_ROW].contains("waits for a slot (2/3)")
                 && !rows[WORKSPACE_ROW].contains('#'),
             "{}",
             rows[WORKSPACE_ROW]
         );
         let screen = screen(&buffer);
-        assert!(
-            screen.contains("jeszcze nie wystartowało, w kolejce"),
-            "{screen}"
-        );
+        assert!(screen.contains("not started yet, queued"), "{screen}");
 
         // The other execution tabs say the same; Info shows what is there.
         press(&mut app, KeyCode::Char(']'));
-        assert!(super::screen(&render(&mut app, &Styles::new(false)))
-            .contains("jeszcze nie wystartowało"));
+        assert!(super::screen(&render(&mut app, &Styles::new(false))).contains("not started yet"));
         press(&mut app, KeyCode::Char(']'));
-        assert!(super::screen(&render(&mut app, &Styles::new(false)))
-            .contains("jeszcze nie wystartowało"));
+        assert!(super::screen(&render(&mut app, &Styles::new(false))).contains("not started yet"));
         for _ in 0..3 {
             press(&mut app, KeyCode::Char(']'));
         }
         let info = super::screen(&render(&mut app, &Styles::new(false)));
         assert!(
-            info.contains("Zapieczętowane wejścia") && info.contains("launch digest"),
+            info.contains("Sealed inputs") && info.contains("launch digest"),
             "{info}"
         );
     }
@@ -3660,7 +3652,7 @@ mod task_app_detail_render {
         app.load(listing(vec![waiting], "c"));
         let buffer = render(&mut app, &Styles::new(false));
         assert!(
-            rows(&buffer)[WORKSPACE_ROW].contains("kontroler offline 4m"),
+            rows(&buffer)[WORKSPACE_ROW].contains("controller offline 4m"),
             "{}",
             rows(&buffer)[WORKSPACE_ROW]
         );
@@ -3672,10 +3664,7 @@ mod task_app_detail_render {
         app.load(listing(vec![task("a", "local", "archived", 1)], "c"));
         press(&mut app, KeyCode::Enter);
         let screen = screen(&render(&mut app, &Styles::new(false)));
-        assert!(
-            screen.contains("storage usunięty przy archiwizacji"),
-            "{screen}"
-        );
+        assert!(screen.contains("storage deleted at archive"), "{screen}");
     }
 
     #[test]
@@ -3696,7 +3685,7 @@ mod task_app_detail_render {
         );
         let screen = screen(&render(&mut app, &Styles::new(false)));
         assert!(
-            screen.contains("zdarzenia niedostępne: the runner has not been heard from lately"),
+            screen.contains("events unavailable: the runner has not been heard from lately"),
             "{screen}"
         );
         // The rest of the screen is intact.
@@ -3718,7 +3707,7 @@ mod task_app_detail_render {
             },
         );
         let screen = screen(&render(&mut app, &Styles::new(false)));
-        assert!(screen.contains("runner nie odpowiada"), "{screen}");
+        assert!(screen.contains("the runner does not answer"), "{screen}");
         assert_eq!(
             app.connection().status(std::time::Instant::now()).text,
             before
@@ -3751,10 +3740,10 @@ mod task_app_detail_render {
         app.detail_mut()
             .set_tab(narsor::tui::task_app::DetailTab::Conversation);
         let screen = screen(&render(&mut app, &Styles::new(false)));
-        assert!(screen.contains("brak rozmowy"), "{screen}");
+        assert!(screen.contains("no conversation"), "{screen}");
     }
 
-    /// `NAR-12` on *Rozmowa*, the keys in the details: `plan` done and
+    /// `NAR-12` on *Conversation*, the keys in the details: `plan` done and
     /// `review` running, each with one line of its own conversation.
     fn conversation_of_two_steps() -> TaskApp {
         conversation_of_two_steps_saying(&["what the review said"])
@@ -3825,9 +3814,11 @@ mod task_app_detail_render {
             screen(&buffer)
         );
         assert!(
-            rows[..=strip + 1].iter().all(|row| !row.contains("śledzi")
-                && !row.contains("[f]")
-                && !row.contains("ręcznie")),
+            rows[..=strip + 1]
+                .iter()
+                .all(|row| !row.contains("tracking")
+                    && !row.contains("[f]")
+                    && !row.contains("manually")),
             "the follow state is not over the conversation:\n{}",
             screen(&buffer)
         );
@@ -3896,7 +3887,7 @@ mod task_app_detail_render {
         app.advance_animation();
         let (_, _, second, _) = activity_row(&mut app, &styles);
 
-        assert!(text.contains("agent pracuje · f włącz śledzenie"), "{text}");
+        assert!(text.contains("agent works · f turn tracking on"), "{text}");
         assert_ne!(first, second, "the glyph moves from one tick to the next");
         assert_eq!(
             colour,
@@ -3920,12 +3911,12 @@ mod task_app_detail_render {
         for (keys, words, role) in [
             (
                 &[][..],
-                "agent pracuje · śledzi",
+                "agent works · tracking",
                 narsor::tui::style::Role::Live,
             ),
             (
                 &[KeyCode::Right][..],
-                "agent nie pracuje · f włącz śledzenie",
+                "agent does not work · f turn tracking on",
                 narsor::tui::style::Role::Attention,
             ),
         ] {
@@ -3938,7 +3929,7 @@ mod task_app_detail_render {
             let (_, _, second, _) = activity_row(&mut app, &styles);
             assert!(text.contains(words), "{text}");
             assert_eq!(colour, styles.of(role).fg.unwrap(), "{text}");
-            let works = words.starts_with("agent pracuje");
+            let works = words.starts_with("agent works");
             assert_eq!(first != second, works, "{text}: moves only while it works");
             if !works {
                 assert_eq!(first, "⠿", "the standing glyph");
@@ -3959,20 +3950,20 @@ mod task_app_detail_render {
     }
 
     #[test]
-    fn przebieg_has_an_activity_row_with_its_own_follow_state() {
+    fn progress_has_an_activity_row_with_its_own_follow_state() {
         let styles = Styles::new(false);
         use narsor::tui::style::Role;
         // (keys on the timeline, words, role)
         for (keys, words, role) in [
-            (&[][..], "agent pracuje · śledzi", Role::Live),
+            (&[][..], "agent works · tracking", Role::Live),
             (
                 &[KeyCode::Up][..],
-                "agent nie pracuje · f włącz śledzenie",
+                "agent does not work · f turn tracking on",
                 Role::Attention,
             ),
             (
                 &[KeyCode::Up, KeyCode::Down, KeyCode::Char('f')][..],
-                "agent pracuje · śledzi",
+                "agent works · tracking",
                 Role::Live,
             ),
         ] {
@@ -3987,7 +3978,7 @@ mod task_app_detail_render {
             let (_, _, second, _) = activity_row_of(&mut app, &styles, words);
             assert!(text.contains(words), "{words}: {text}");
             assert_eq!(colour, styles.of(role).fg.unwrap(), "{text}");
-            let works = words.starts_with("agent pracuje");
+            let works = words.starts_with("agent works");
             assert_eq!(first != second, works, "{text}: moves only while it works");
             let buffer = render(&mut app, &styles);
             let rows = rows(&buffer);
@@ -4001,7 +3992,7 @@ mod task_app_detail_render {
             assert!(!rows[row - 2].trim().is_empty());
             assert!(!rows
                 .iter()
-                .any(|line| line.contains("podąża [f]") || line.contains("ręcznie [f]")));
+                .any(|line| line.contains("follows [f]") || line.contains("manually [f]")));
         }
     }
 
@@ -4224,7 +4215,7 @@ mod task_app_detail_render {
 
     // -----------------------------------------------------------------
     // The bracket on the axis (U6) and the bar of the transcripts and
-    // *Zdarzenia* (U8)
+    // *Events* (U8)
     // -----------------------------------------------------------------
 
     /// The row and the column where `needle` first shows on the screen.
@@ -4435,7 +4426,7 @@ mod task_app_detail_render {
         assert!(!screen(&top).contains("s11 #1"), "{}", screen(&top));
     }
 
-    /// *Rozmowa* of `review`'s `entries`, drawn 60×12 straight by the tab.
+    /// *Conversation* of `review`'s `entries`, drawn 60×12 straight by the tab.
     fn conversation_tab(entries: Vec<TranscriptEntry>) -> Conversation {
         let mut review = position("review", PositionStatus::InProgress);
         review.conversation = ConversationState::Recorded;
@@ -4527,7 +4518,7 @@ mod task_app_detail_render {
     }
 
     /// A recording with three subagents (one in the background, one denied a
-    /// tool) and a third: *Rozmowa* shows one collapsed group for each, named and
+    /// tool) and a third: *Conversation* shows one collapsed group for each, named and
     /// counted, and the main thread outside them.
     #[test]
     fn the_conversation_tab_folds_each_subagent_of_a_recording_into_one_group() {
@@ -4542,7 +4533,7 @@ mod task_app_detail_render {
         assert_eq!(headers.len(), 3, "{headers:#?}");
         assert!(headers[0].contains("Index the notes"), "{headers:#?}");
         assert!(headers[1].contains("Check the build"), "{headers:#?}");
-        assert!(headers[1].contains("błędy: 1"), "{headers:#?}");
+        assert!(headers[1].contains("errors: 1"), "{headers:#?}");
 
         let drawn = screen(&draw_conversation_at(
             100,
@@ -4555,7 +4546,7 @@ mod task_app_detail_render {
         assert!(drawn.contains("▸ Check the build · "), "{drawn}");
     }
 
-    /// U6: *Rozmowa* over every real recording shows model elements only —
+    /// U6: *Conversation* over every real recording shows model elements only —
     /// no card is raw or unclassified — and draws without a panic.
     #[test]
     fn the_conversation_tab_of_a_real_claude_recording_has_no_raw_or_unclassified_card() {
@@ -4610,7 +4601,7 @@ mod task_app_detail_render {
         );
     }
 
-    /// *Rozmowa*: the bar is cyan with the keys in the tab, grey without
+    /// *Conversation*: the bar is cyan with the keys in the tab, grey without
     /// them, in the same cells.
     #[test]
     fn the_conversation_tab_bar_follows_the_focus() {
@@ -4711,15 +4702,15 @@ mod task_app_detail_render {
         let buffer = draw_conversation_at(30, 12, &mut tab, &Styles::new(false), false, true);
         let text = screen(&buffer);
         assert!(text.contains("⌄ SYSTEM"), "{text}");
-        assert!(text.contains("Hooki · SessionStart"), "{text}");
+        assert!(text.contains("Hooks · SessionStart"), "{text}");
         assert!(text.contains("hook_started"), "{text}");
         assert_eq!(
-            bar_of(&buffer, "Hooki · SessionStart"),
+            bar_of(&buffer, "Hooks · SessionStart"),
             ("│".into(), Color::Cyan)
         );
     }
 
-    /// *Zdarzenia*: the selected event has the bar in the first column of
+    /// *Events*: the selected event has the bar in the first column of
     /// the tab, no `▸` and no reverse video anywhere.
     #[test]
     fn the_selected_event_has_the_bar_and_no_reverse_video() {
@@ -4781,7 +4772,7 @@ mod task_app_detail_render {
 
     /// The first column of the details' content: where the tab bar starts.
     fn content_column(buffer: &Buffer) -> u16 {
-        spot(buffer, "Rozmowa").1 - 1
+        spot(buffer, "Conversation").1 - 1
     }
 
     /// A read of `review`'s conversation from `source`, written three
@@ -4805,7 +4796,7 @@ mod task_app_detail_render {
         }
     }
 
-    /// *Rozmowa* of `review`, its one attempt read as `read`.
+    /// *Conversation* of `review`, its one attempt read as `read`.
     fn conversation_of(read: AttemptRead) -> Conversation {
         let mut review = position("review", PositionStatus::InProgress);
         review.conversation = ConversationState::Recorded;
@@ -4816,7 +4807,7 @@ mod task_app_detail_render {
         conversation
     }
 
-    /// AE5: read from the record, *Rozmowa* and the step's conversation say
+    /// AE5: read from the record, *Conversation* and the step's conversation say
     /// so with the record's age — in words, so without colour too — and a
     /// page of the live runner has no badge.
     #[test]
@@ -4826,11 +4817,11 @@ mod task_app_detail_render {
             let styles = Styles::new(no_color);
             let mut record = conversation_of(read_from(Storage, three_entries()));
             let text = screen(&draw_conversation(&mut record, &styles, false, true));
-            assert!(text.contains("zapis sprzed 3 min"), "{text}");
+            assert!(text.contains("record from 3 min ago"), "{text}");
             assert!(text.contains("line 3"), "{text}");
             let mut live = conversation_of(read_from(Runner, three_entries()));
             let text = screen(&draw_conversation(&mut live, &styles, false, true));
-            assert!(!text.contains("zapis"), "{text}");
+            assert!(!text.contains("record"), "{text}");
 
             let mut app = recorded_app(three_entries());
             app.on_detail_read(
@@ -4844,7 +4835,7 @@ mod task_app_detail_render {
             );
             press(&mut app, KeyCode::Enter);
             let text = screen(&render(&mut app, &styles));
-            assert!(text.contains("zapis sprzed 3 min"), "{text}");
+            assert!(text.contains("record from 3 min ago"), "{text}");
             assert!(text.contains("line 3"), "the entries stay: {text}");
         }
     }
@@ -4904,7 +4895,7 @@ mod task_app_detail_render {
         let cases = [
             (
                 interrupted("b", RunnerState::Running, 2, true),
-                "wznowienie automatyczne, próba 2/5",
+                "automatic resume, attempt 2/5",
                 false,
             ),
             (
@@ -4912,12 +4903,12 @@ mod task_app_detail_render {
                     interrupted("b", RunnerState::Running, 6, false),
                     "could not resume automatically: pod evicted",
                 ),
-                "nie udało się wznowić automatycznie: pod evicted, uruchom od nowa (klawisz .)",
+                "automatic resume failed: pod evicted, start again (key .)",
                 true,
             ),
             (
                 interrupted("b", RunnerState::PauseRequested, 0, false),
-                "utracone podczas wstrzymywania, czeka na Ciebie (klawisz .)",
+                "lost while pausing, waits for you (key .)",
                 true,
             ),
         ];
@@ -4973,7 +4964,7 @@ mod task_app_detail_render {
             );
         });
         assert!(
-            screen(&buffer).contains("zapis · 3 min"),
+            screen(&buffer).contains("record · 3 min"),
             "{}",
             screen(&buffer)
         );
@@ -4992,7 +4983,7 @@ mod task_app_detail_render {
             false,
             true,
         ));
-        assert!(text.contains("brak zapisanej rozmowy"), "{text}");
+        assert!(text.contains("no recorded conversation"), "{text}");
 
         let error = ClientError::Refused {
             code: "conversation_record_unreadable".to_string(),
@@ -5016,7 +5007,7 @@ mod task_app_detail_render {
             true,
         ));
         assert!(
-            text.contains("nie udało się odczytać zapisu: permission denied"),
+            text.contains("could not read the record: permission denied"),
             "{text}"
         );
     }
@@ -5147,7 +5138,7 @@ mod task_app_detail_render {
         assert!(!row.contains("klientów"), "{row}");
         let screen_text = screen(&buffer);
         assert!(
-            screen_text.contains("Przebieg") && screen_text.contains("Info"),
+            screen_text.contains("Progress") && screen_text.contains("Info"),
             "{screen_text}"
         );
     }
@@ -5179,7 +5170,7 @@ mod task_app_detail_render {
 
     #[test]
     fn the_list_row_and_the_edge_show_the_same_title() {
-        let mut summary = titled(task("a", "local", "running", 1), "Opis zadania");
+        let mut summary = titled(task("a", "local", "running", 1), "Task description");
         summary.title = Some("Zmiana API zamówień".into());
         let edge = narsor::tui::task_app::detail::edge_layout(&summary, 200, 4, false, None);
         let mut app = app();
@@ -5307,7 +5298,7 @@ mod task_app_detail_render {
         };
         let tabs = |rows: &[String]| {
             rows.iter()
-                .position(|row| row.contains("Przebieg"))
+                .position(|row| row.contains("Progress"))
                 .unwrap()
         };
         assert_eq!(tabs(&rows), tabs(&none));
@@ -5376,7 +5367,7 @@ mod task_app_detail_render {
     }
 }
 
-/// U10: the panel "Czeka na Ciebie" drawn at the bottom of the details.
+/// U10: the panel "Waiting for you" drawn at the bottom of the details.
 mod task_app_waiting_render {
     use super::*;
 
@@ -5498,7 +5489,7 @@ mod task_app_waiting_render {
             layout::render(frame, &mut app, &Styles::new(false), Instant::now())
         });
         assert_frame(&buffer, layout::LIST_WIDTH, 119, ROUNDED, Color::Cyan);
-        let heading = row_of(&buffer, "? Pytanie · review_scope");
+        let heading = row_of(&buffer, "? Question · review_scope");
         let y = u16::try_from(heading).unwrap();
         assert_eq!(buffer[(layout::LIST_WIDTH + 1, y)].symbol(), "│");
         assert_eq!(
@@ -5530,7 +5521,7 @@ mod task_app_waiting_render {
 
         press(&mut app, KeyCode::BackTab);
         let buffer = draw_buffer(&mut app, 120, 40, true);
-        let heading = row_of(&buffer, "? Pytanie · review_scope");
+        let heading = row_of(&buffer, "? Question · review_scope");
         let y = u16::try_from(heading).unwrap();
         let marker = &buffer[(layout::LIST_WIDTH + 1, y)];
         assert_eq!(marker.symbol(), "│");
@@ -5549,14 +5540,14 @@ mod task_app_waiting_render {
         let buffer = draw_buffer(&mut app, 120, 40, false);
         let screen = screen(&buffer);
         for expected in [
-            "? Pytanie · review_scope",
+            "? Question · review_scope",
             "Czy zakres zmian obejmuje też migrację danych?",
-            "Akcje",
-            "Opis",
+            "Actions",
+            "Description",
             "| 2 | revise",
-            "↩ wraca do agenta: plan",
+            "↩ returns to the agent: plan",
             "Zakres wymaga poprawy.",
-            "comment (wymagane)",
+            "comment (required)",
         ] {
             assert!(
                 screen.contains(expected),
@@ -5569,7 +5560,7 @@ mod task_app_waiting_render {
             .unwrap();
         let context_title = screen
             .lines()
-            .position(|row| row.contains("? Pytanie"))
+            .position(|row| row.contains("? Question"))
             .unwrap();
         let context = screen
             .lines()
@@ -5577,11 +5568,11 @@ mod task_app_waiting_render {
             .unwrap();
         let actions_title = screen
             .lines()
-            .position(|row| row.contains("Akcje"))
+            .position(|row| row.contains("Actions"))
             .unwrap();
         let description_row = screen
             .lines()
-            .position(|row| row.contains("↩ wraca do agenta: plan"))
+            .position(|row| row.contains("↩ returns to the agent: plan"))
             .unwrap();
         assert!(
             context >= context_title + 2,
@@ -5596,7 +5587,7 @@ mod task_app_waiting_render {
             description_row <= list_row + 1,
             "the description sits beside the list:\n{screen}"
         );
-        let tabs_row = row_of(&buffer, "Przebieg");
+        let tabs_row = row_of(&buffer, "Progress");
         let divider_y = u16::try_from(tabs_row - 1).unwrap();
         assert_eq!(buffer[(layout::LIST_WIDTH + 4, divider_y)].symbol(), "─");
         assert_eq!(
@@ -5644,7 +5635,7 @@ mod task_app_waiting_render {
         ));
         let screen = draw_app(&mut app, 120, 40, false);
         for expected in [
-            "uzasadnienie: Plan czeka na decyzję o migracji.",
+            "reason: Plan czeka na decyzję o migracji.",
             "plan_blocker: Brak decyzji o migracji.",
             "plan_doc: docs/plan.md",
         ] {
@@ -5657,16 +5648,14 @@ mod task_app_waiting_render {
 
     #[test]
     fn a_gate_whose_agent_gave_no_reason_says_so() {
-        // The engine writes the placeholder when the agent gave none (R3).
+        // The engine writes the placeholder when the agent gave none (R3). One stored
+        // by an earlier runner is shown as stored.
         let mut app = opened(with_pending(
             running(),
             gate_after_agent("brak uzasadnienia"),
         ));
         let screen = draw_app(&mut app, 120, 40, false);
-        assert!(
-            screen.contains("uzasadnienie: brak uzasadnienia"),
-            "{screen}"
-        );
+        assert!(screen.contains("reason: brak uzasadnienia"), "{screen}");
     }
 
     #[test]
@@ -5718,9 +5707,9 @@ mod task_app_waiting_render {
             context,
             [
                 "Zatwierdź przegląd dokumentu",
-                "wybór agenta: approved",
+                "agent's choice: approved",
                 "Dokument przeszedł przegląd.",
-                "uzasadnienie: Dokument jest kompletny.",
+                "reason: Dokument jest kompletny.",
                 "review_summary: Wszystkie sekcje opisane.",
                 "review_doc: docs/review.md",
             ]
@@ -5729,7 +5718,7 @@ mod task_app_waiting_render {
         // The panel scrolls its context; the head of it is on screen.
         let mut app = opened(with_pending(running(), pending));
         let screen = draw_app(&mut app, 120, 40, false);
-        assert!(screen.contains("wybór agenta: approved"), "{screen}");
+        assert!(screen.contains("agent's choice: approved"), "{screen}");
         assert!(!screen.contains("agent_session"), "no raw data:\n{screen}");
     }
 
@@ -5744,10 +5733,7 @@ mod task_app_waiting_render {
             })),
         ));
         let screen = draw_app(&mut app, 120, 40, false);
-        assert!(
-            screen.contains("uzasadnienie: brak uzasadnienia"),
-            "{screen}"
-        );
+        assert!(screen.contains("reason: no reason given"), "{screen}");
     }
 
     #[test]
@@ -5755,15 +5741,15 @@ mod task_app_waiting_render {
         let mut app = opened(with_pending(running(), problem()));
         let screen = draw_app(&mut app, 120, 40, false);
         assert!(screen.contains("implemented"), "{screen}");
-        assert!(screen.contains("Wiadomość dla agenta"), "{screen}");
-        assert!(!screen.contains("Napisz do agenta"), "{screen}");
+        assert!(screen.contains("Message to the agent"), "{screen}");
+        assert!(!screen.contains("Write to the agent"), "{screen}");
         let action_row = screen
             .lines()
             .position(|line| line.contains("implemented"))
             .unwrap();
         let composer_row = screen
             .lines()
-            .position(|line| line.contains("Wiadomość dla agenta"))
+            .position(|line| line.contains("Message to the agent"))
             .unwrap();
         assert!(composer_row > action_row, "{screen}");
     }
@@ -5878,7 +5864,7 @@ mod task_app_waiting_render {
         press(&mut app, KeyCode::Char('1'));
         let before = draw_buffer(&mut app, 120, 24, false);
         let question = row_of(&before, "Czy zakres zmian");
-        let field = row_of(&before, "comment (wymagane)");
+        let field = row_of(&before, "comment (required)");
         let shown = (1..=6)
             .filter(|index| screen(&before).contains(&format!("out{index}")))
             .count();
@@ -5894,7 +5880,7 @@ mod task_app_waiting_render {
         let after = draw_buffer(&mut app, 120, 24, false);
         assert_action_number(&after, "out6", 6);
         assert_eq!(row_of(&after, "Czy zakres zmian"), question);
-        assert_eq!(row_of(&after, "comment (wymagane)"), field);
+        assert_eq!(row_of(&after, "comment (required)"), field);
     }
 
     /// At 60×20 the action bracket moves with `j`.
@@ -5950,10 +5936,10 @@ mod task_app_waiting_render {
             .expect("the list");
         let description = rows
             .iter()
-            .position(|row| row.contains("Opis"))
+            .position(|row| row.contains("Description"))
             .expect("the description");
         assert!(description > last_action, "{screen}");
-        assert!(screen.contains("↩ wraca do agenta: plan"), "{screen}");
+        assert!(screen.contains("↩ returns to the agent: plan"), "{screen}");
     }
 
     #[test]
@@ -5968,7 +5954,7 @@ mod task_app_waiting_render {
 
         let mut app = opened(with_pending(running(), problem()));
         let problem = draw_app(&mut app, 120, 40, true);
-        for marker in ["! Problem", "◆", "◆ dyrygent: Testy przechodzą."] {
+        for marker in ["! Problem", "◆", "◆ conductor: Testy przechodzą."] {
             assert!(
                 problem.contains(marker),
                 "{marker:?} is missing:\n{problem}"
@@ -5990,9 +5976,9 @@ mod task_app_waiting_render {
         );
         let mut app = opened(failed);
         let screen = draw_app(&mut app, 120, 40, false);
-        assert!(screen.contains("! Nieudany provisioning"), "{screen}");
+        assert!(screen.contains("! Failed provisioning"), "{screen}");
         assert!(
-            screen.contains("Uruchom od nowa") && screen.contains("Archiwizuj"),
+            screen.contains("Start again") && screen.contains("Archive"),
             "{screen}"
         );
         assert!(screen.contains('!'), "the irreversible action is marked");
@@ -6060,12 +6046,12 @@ mod task_app_actions_render {
         let mut app = opened(running(), ".");
         let screen = draw_app(&mut app, 120, 40, false);
         for expected in [
-            "Akcje",
-            "krok 1 z 2",
-            "Pauza",
+            "Actions",
+            "step 1 of 2",
+            "Pause",
             "Stop",
-            "Opis",
-            "skończy krok",
+            "Description",
+            "finishes its step",
         ] {
             assert!(
                 screen.contains(expected),
@@ -6076,11 +6062,11 @@ mod task_app_actions_render {
         // comment and a move are not entries of the panel; a run that has
         // not reached a terminal state is not archived (D80).
         for missing in [
-            "Archiwizuj",
-            "Zwolnij slot",
-            "niedostępne",
-            "Napisz do agenta",
-            "przesuń w kolejce",
+            "Archive",
+            "Release slot",
+            "unavailable",
+            "Write to the agent",
+            "queue",
         ] {
             assert!(!screen.contains(missing), "{missing:?}:\n{screen}");
         }
@@ -6097,7 +6083,7 @@ mod task_app_actions_render {
             .expect("the list");
         let description = rows
             .iter()
-            .position(|row| row.contains("Opis"))
+            .position(|row| row.contains("Description"))
             .expect("the description");
         assert!(description > list, "{screen}");
     }
@@ -6110,9 +6096,9 @@ mod task_app_actions_render {
         let buffer = draw(120, 40, |frame| {
             layout::render(frame, &mut app, &Styles::new(false), Instant::now())
         });
-        assert_action_number(&buffer, "Pauza", 1);
-        let y = row_of(&buffer, "| 1 | Pauza");
-        let x = column_in(&buffer, y, "Pauza");
+        assert_action_number(&buffer, "Pause", 1);
+        let y = row_of(&buffer, "| 1 | Pause");
+        let x = column_in(&buffer, y, "Pause");
         assert_eq!(
             cell_at(&buffer, x, u16::try_from(y).unwrap()).1,
             Color::Reset
@@ -6123,7 +6109,7 @@ mod task_app_actions_render {
             layout::render(frame, &mut app, &Styles::new(false), Instant::now())
         });
         assert_action_number(&buffer, "Stop", 2);
-        assert!(!rows(&buffer)[row_of(&buffer, "Pauza")].contains("| 1 |"));
+        assert!(!rows(&buffer)[row_of(&buffer, "Pause")].contains("| 1 |"));
     }
 
     #[test]
@@ -6136,7 +6122,7 @@ mod task_app_actions_render {
         let asking = draw_app(&mut app, 120, 40, false);
         // The window shows its own keys; `?` is text there, so the bar is empty.
         assert!(
-            asking.contains("Enter wyślij") && asking.contains("Esc wróć"),
+            asking.contains("Enter send") && asking.contains("Esc back"),
             "{asking}"
         );
         assert_eq!(asking.lines().last().unwrap().trim(), "", "{asking}");
@@ -6150,19 +6136,19 @@ mod task_app_actions_render {
         let buffer = draw(100, 30, |frame| {
             layout::render(frame, &mut app, &Styles::new(false), Instant::now())
         });
-        let name = column_in(&buffer, 0, "▾ Taski");
+        let name = column_in(&buffer, 0, "▾ Tasks");
         assert_eq!(cell_at(&buffer, name, 1).0, "╭", "{}", screen(&buffer));
         let lines = rows(&buffer);
         let order: Vec<usize> = [
-            "Taski ",
-            "Historia",
-            "Automatyzacje",
-            "Repozytoria",
+            "Tasks ",
+            "History",
+            "Automations",
+            "Repositories",
             "│ ───",
             "Harness",
             "Limit",
-            "Pomoc",
-            "▸ Wyjście",
+            "Help",
+            "▸ Quit",
         ]
         .iter()
         .map(|item| {
@@ -6183,15 +6169,15 @@ mod task_app_actions_render {
         );
         assert_eq!(
             lines.last().unwrap().trim(),
-            "Enter wybierz  Esc zamknij  q wyjdź"
+            "Enter select  Esc close  q quit"
         );
         assert!(
-            !screen(&buffer).contains("Niewysłany"),
+            !screen(&buffer).contains("The unsent"),
             "no draft, no warning"
         );
     }
 
-    /// R24: an unsent draft is named under Wyjście.
+    /// R24: an unsent draft is named under Quit.
     #[test]
     fn the_view_menu_warns_under_wyjscie_while_a_draft_is_unsent() {
         let mut app = opened(running(), "");
@@ -6200,13 +6186,8 @@ mod task_app_actions_render {
         let buffer = draw(100, 30, |frame| {
             layout::render(frame, &mut app, &Styles::new(false), Instant::now())
         });
-        let warning = row_of(&buffer, "Niewysłany szkic zostanie utracony.");
-        assert_eq!(
-            warning,
-            row_of(&buffer, "Wyjście") + 1,
-            "{}",
-            screen(&buffer)
-        );
+        let warning = row_of(&buffer, "The unsent draft will be lost.");
+        assert_eq!(warning, row_of(&buffer, "Quit") + 1, "{}", screen(&buffer));
     }
 
     /// The modal contract: the menu stays visible on the too-small screen.
@@ -6214,7 +6195,7 @@ mod task_app_actions_render {
     fn the_view_menu_stays_visible_in_a_too_small_terminal() {
         let mut app = opened(running(), "q");
         let screen = draw_app(&mut app, 30, 10, false);
-        assert!(screen.contains("▸ Wyjście"), "{screen}");
+        assert!(screen.contains("▸ Quit"), "{screen}");
         assert!(screen.contains("Menu"), "{screen}");
     }
 
@@ -6224,13 +6205,13 @@ mod task_app_actions_render {
         press(&mut app, KeyCode::Enter);
         let screen = draw_app(&mut app, 120, 40, false);
         for expected in [
-            "Akcje › Stop",
-            "krok 2 z 2",
-            "Zrywa pracę w kroku „review” od razu.",
-            "bezpiecznym punkcie",
-            "! nieodwracalne",
-            "Enter wyślij",
-            "Esc wróć",
+            "Actions › Stop",
+            "step 2 of 2",
+            "Cuts the work in step \"review\" at once.",
+            "safe point",
+            "! irreversible",
+            "Enter send",
+            "Esc back",
         ] {
             assert!(
                 screen.contains(expected),
@@ -6242,10 +6223,10 @@ mod task_app_actions_render {
         let rows: Vec<&str> = screen.lines().collect();
         let frame_row = rows
             .iter()
-            .position(|row| row.contains('╭') && row.contains("Akcje"))
+            .position(|row| row.contains('╭') && row.contains("Actions"))
             .unwrap_or_else(|| panic!("no panel frame row:\n{screen}"));
         assert!(
-            rows[frame_row].contains("Akcje › Stop · krok 2 z 2"),
+            rows[frame_row].contains("Actions › Stop · step 2 of 2"),
             "{screen}"
         );
         assert!(rows[frame_row + 1].contains("Stop"), "{screen}");
@@ -6259,9 +6240,9 @@ mod task_app_actions_render {
         press(&mut app, KeyCode::Enter);
         let screen = draw_app(&mut app, 100, 30, false);
         assert!(
-            screen.contains("Akcje › Archiwizuj")
-                && screen.contains("Usuwa workload i storage zadania.")
-                && screen.contains("! nieodwracalne"),
+            screen.contains("Actions › Archive")
+                && screen.contains("Deletes the workload and the storage of the task.")
+                && screen.contains("! irreversible"),
             "{screen}"
         );
     }
@@ -6272,7 +6253,7 @@ mod task_app_actions_render {
         press(&mut app, KeyCode::Enter);
         let screen = draw_app(&mut app, 80, 24, false);
         assert!(
-            screen.contains("Zrywa pracę") && screen.contains("wyślij"),
+            screen.contains("Cuts the work") && screen.contains("send"),
             "{screen}"
         );
     }
@@ -6281,11 +6262,11 @@ mod task_app_actions_render {
     fn without_colour_the_mark_of_risk_survives() {
         let mut app = opened(running(), ".2");
         let menu = draw_app(&mut app, 120, 40, true);
-        assert!(menu.contains("! nieodwracalne"), "{menu}");
+        assert!(menu.contains("! irreversible"), "{menu}");
         press(&mut app, KeyCode::Enter);
         let confirm = draw_app(&mut app, 120, 40, true);
         assert!(
-            confirm.contains("! nieodwracalne") && confirm.contains("Enter wyślij"),
+            confirm.contains("! irreversible") && confirm.contains("Enter send"),
             "{confirm}"
         );
     }
@@ -6305,7 +6286,7 @@ mod task_app_actions_render {
         let mut app = opened(task, ".o");
         let screen = draw_app(&mut app, 120, 40, false);
         assert!(
-            screen.contains("Akcje › Otwórz link")
+            screen.contains("Actions › Open the link")
                 && screen.contains("[code] PR #42")
                 && screen.contains("https://gitlab.example/g/api/-/merge_requests/42"),
             "{screen}"
@@ -6330,7 +6311,7 @@ mod task_app_actions_render {
         let rows: Vec<&str> = screen.lines().collect();
         let link = rows
             .iter()
-            .position(|row| row.contains("Otwórz link"))
+            .position(|row| row.contains("Open the link"))
             .unwrap_or_else(|| panic!("no link entry:\n{screen}"));
         assert!(rows[link - 1].contains("────"), "{screen}");
         assert!(!rows[link - 2].contains("────"), "{screen}");
@@ -6365,7 +6346,7 @@ mod task_app_actions_render {
             .lines()
             .enumerate()
             .find_map(|(row, line)| {
-                line.find("krok 1 z 2")
+                line.find("step 1 of 2")
                     .map(|byte| (row, line[..byte].chars().count()))
             })
             .unwrap_or_else(|| panic!("no panel on {tab:?}:\n{screen}"));
@@ -6379,7 +6360,7 @@ mod task_app_actions_render {
         let (row, column, conversation) = panel_place_on(DetailTab::Conversation);
         let tabs = conversation
             .lines()
-            .position(|line| line.contains("Przebieg"))
+            .position(|line| line.contains("Progress"))
             .expect("the tabs of the details");
         assert!(row > tabs, "under the tabs:\n{conversation}");
         for tab in DetailTab::ALL {
@@ -6389,7 +6370,7 @@ mod task_app_actions_render {
                 (row, column),
                 "{tab:?}:\n{screen}"
             );
-            assert!(screen.contains("Pauza"), "{tab:?}:\n{screen}");
+            assert!(screen.contains("Pause"), "{tab:?}:\n{screen}");
         }
     }
 }
@@ -6489,16 +6470,16 @@ mod task_app_conductor_render {
         app.on_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
         assert!(app.is_help_open());
         let text = screen(&draw_app(&mut app, 120, 40, false));
-        assert!(text.contains("Dyrygent — akcje"), "{text}");
-        assert!(text.contains("napisz do dyrygenta"), "{text}");
-        assert!(!text.contains("odczytaj stan ponownie"), "{text}");
+        assert!(text.contains("Conductor — actions"), "{text}");
+        assert!(text.contains("write to the conductor"), "{text}");
+        assert!(!text.contains("read the state again"), "{text}");
 
         app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
         app.detail_mut().set_tab(DetailTab::State);
         app.on_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
         let text = screen(&draw_app(&mut app, 120, 40, false));
-        assert!(text.contains("odczytaj stan ponownie"), "{text}");
-        assert!(!text.contains("napisz do dyrygenta"), "{text}");
+        assert!(text.contains("read the state again"), "{text}");
+        assert!(!text.contains("write to the conductor"), "{text}");
     }
 
     #[test]
@@ -6506,16 +6487,16 @@ mod task_app_conductor_render {
         let mut app = opened(running(), true);
         let text = screen(&draw_app(&mut app, 120, 30, false));
         for expected in [
-            "Dyrygent",
-            "◆ dyrygent · harness claude-code",
+            "Conductor",
+            "◆ conductor · harness claude-code",
             "USER · Operator",
-            "KONDUKTOR · Dyrygent",
+            "CONDUCTOR · Conductor",
             "Raczej revise — brak planu migracji.",
-            "(decyzja; u — cofnij)",
-            "pewność: low",
-            "c napisz",
-            "u cofnij decyzję",
-            "m dalsze wpisy",
+            "(decision; u — undo)",
+            "confidence: low",
+            "c write",
+            "u undo decision",
+            "m more entries",
         ] {
             assert!(text.contains(expected), "{expected:?} is missing:\n{text}");
         }
@@ -6526,12 +6507,12 @@ mod task_app_conductor_render {
     fn narrow_the_tab_still_shows_the_conversation_and_the_keys() {
         let mut app = opened(running(), true);
         let text = screen(&draw_app(&mut app, 60, 20, false));
-        assert!(text.contains("◆ dyrygent"), "{text}");
+        assert!(text.contains("◆ conductor"), "{text}");
         // The header takes its rows first; the conversation follows its end,
         // so the latest entry — the conductor's decision — is the one in view.
-        assert!(text.contains("KONDUKTOR · Dyrygent"), "{text}");
+        assert!(text.contains("CONDUCTOR · Conductor"), "{text}");
         assert!(text.contains("Wybrano revise"), "{text}");
-        assert!(text.contains("c napisz"), "{text}");
+        assert!(text.contains("c write"), "{text}");
     }
 
     #[test]
@@ -6548,12 +6529,12 @@ mod task_app_conductor_render {
             buffer.content()[row * width + column].fg
         };
         assert_eq!(
-            fg_of("KONDUKTOR"),
+            fg_of("CONDUCTOR"),
             Color::Indexed(130),
             "the role colour of the conductor"
         );
         assert_eq!(fg_of("USER"), Color::Cyan);
-        assert_eq!(fg_of("◆ dyrygent"), Color::Indexed(130));
+        assert_eq!(fg_of("◆ conductor"), Color::Indexed(130));
     }
 
     #[test]
@@ -6562,7 +6543,7 @@ mod task_app_conductor_render {
         let buffer = draw_app(&mut app, 120, 30, true);
         let text = screen(&buffer);
         assert!(
-            text.contains("USER") && text.contains("KONDUKTOR") && text.contains("◆ dyrygent"),
+            text.contains("USER") && text.contains("CONDUCTOR") && text.contains("◆ conductor"),
             "{text}"
         );
         assert!(
@@ -6583,18 +6564,18 @@ mod task_app_conductor_render {
         }
         let buffer = draw_app(&mut app, 120, 30, false);
         let text = screen(&buffer);
-        assert!(text.contains("wiadomość (wymagane)"), "{text}");
+        assert!(text.contains("message (required)"), "{text}");
         assert!(cursor_follows(&buffer, "> Dlaczego?"), "{text}");
         assert!(
-            text.contains("Enter wyślij") && text.contains("Ctrl+J nowa linia"),
+            text.contains("Enter send") && text.contains("Ctrl+J new line"),
             "{text}"
         );
-        assert!(text.contains("Esc koniec pisania"), "{text}");
+        assert!(text.contains("Esc end typing"), "{text}");
 
         press(&mut app, KeyCode::Esc);
         let text = screen(&draw_app(&mut app, 120, 30, false));
         assert!(
-            text.contains("✎ szkic: Dlaczego?"),
+            text.contains("✎ draft: Dlaczego?"),
             "the draft stays in view:\n{text}"
         );
     }
@@ -6607,13 +6588,13 @@ mod task_app_conductor_render {
         );
         let text = screen(&draw_app(&mut app, 120, 30, false));
         assert!(
-            text.contains("◆ dyrygent niedostępny: brak harnessu dyrygenta"),
+            text.contains("◆ conductor unavailable: brak harnessu dyrygenta"),
             "{text}"
         );
-        assert!(!text.contains("c napisz"), "{text}");
+        assert!(!text.contains("c write"), "{text}");
         let buffer = draw_app(&mut app, 100, 30, true);
         assert!(
-            screen(&buffer).contains("dyrygent niedostępny"),
+            screen(&buffer).contains("conductor unavailable"),
             "no colour, still said in words"
         );
     }
@@ -6681,14 +6662,14 @@ mod task_app_conductor_render {
         let lines: Vec<&str> = working.lines().collect();
         let row = lines
             .iter()
-            .position(|line| line.contains("⠋ dyrygent pracuje"));
+            .position(|line| line.contains("⠋ the conductor works"));
         let chat = lines.iter().position(|line| line.contains("Czy revise?"));
         assert!(
             row.zip(chat).is_some_and(|(row, chat)| chat < row),
             "the row is under the chat:\n{working}"
         );
         assert!(answered.contains("Raczej revise."), "{answered}");
-        assert!(!answered.contains("dyrygent pracuje"), "{answered}");
+        assert!(!answered.contains("the conductor works"), "{answered}");
     }
 
     #[test]
@@ -6767,7 +6748,7 @@ mod task_app_create_render {
                                 "attempts",
                                 ParamType::Integer,
                                 false,
-                                Some("ile razy ponawiać"),
+                                Some("how many times to retry"),
                             ),
                             workflow_input("dry_run", ParamType::Boolean, false, None),
                         ],
@@ -6803,20 +6784,20 @@ mod task_app_create_render {
         keys(&mut app, "NAR-18");
         let screen = draw_app(&mut app, 130, 34, false);
         for expected in [
-            "Nowe zadanie",
-            "→ trafi na koniec kolejki",
+            "New task",
+            "→ goes to the end of the queue",
             "implement-feature",
             "Pełny cykl",
-            "ticket_id (wymagane) · numer zgłoszenia",
+            "ticket_id (required) · numer zgłoszenia",
             "> NAR-18",
             "attempts",
             "dry_run",
             "> ‹ false ›",
             "target_repo",
             "> ‹ narsor ›",
-            "brak pola tekstowego w tym workflow",
+            "no text field in this workflow",
             // The list of tasks is where it was.
-            "Zadania",
+            "Tasks",
             "NAR-14",
             "NAR-12",
         ] {
@@ -6833,15 +6814,18 @@ mod task_app_create_render {
         keys(&mut app, "NAR-18");
         let screen = draw_app(&mut app, 72, 30, false);
         for expected in [
-            "Nowe zadanie",
-            "→ trafi na koniec kolejki",
+            "New task",
+            "→ goes to the end of the queue",
             "implement-feature",
             "ticket_id",
             "> NAR-18",
         ] {
             assert!(screen.contains(expected), "{expected}:\n{screen}");
         }
-        assert!(!screen.contains("Zadania"), "the list gives way:\n{screen}");
+        assert!(
+            !screen.contains("╭ Tasks") && !screen.contains("╭▸ Tasks"),
+            "the list gives way:\n{screen}"
+        );
         for row in screen.lines() {
             assert!(row.chars().count() <= 72, "{row}");
         }
@@ -6871,11 +6855,14 @@ mod task_app_create_render {
             let mut app = app();
             open_prompt_form(&mut app, &["prompt"]);
             let listed = draw_app(&mut app, width, height, false);
-            assert!(listed.contains("Akcje"), "{listed}");
+            assert!(listed.contains("Actions"), "{listed}");
             // On the list the fields give way: the description has the room.
-            assert!(listed.contains("Opis"), "{width}x{height}:\n{listed}");
             assert!(
-                !listed.contains("Ticket") && !listed.contains("Tytuł"),
+                listed.contains("Description"),
+                "{width}x{height}:\n{listed}"
+            );
+            assert!(
+                !listed.contains("Ticket") && !listed.contains("Title"),
                 "{width}x{height}:\n{listed}"
             );
 
@@ -6892,7 +6879,7 @@ mod task_app_create_render {
             for expected in [
                 "ship",
                 "Wysyła zmianę.",
-                "prompt (wymagane)",
+                "prompt (required)",
                 "> pierwsza",
                 "  druga",
             ] {
@@ -6902,7 +6889,7 @@ mod task_app_create_render {
                 );
             }
             assert!(
-                !screen.contains("Akcje") && !screen.contains("Opis"),
+                !screen.contains("Actions") && !screen.contains("Description"),
                 "{screen}"
             );
         }
@@ -6986,7 +6973,7 @@ mod task_app_create_render {
         for (width, height) in [(120, 34), (60, 20), (40, 10)] {
             let screen = draw_app(&mut app, width, height, false);
             assert!(
-                screen.contains("Zatwierdzić formularz?"),
+                screen.contains("Confirm the form?"),
                 "{width}x{height}\n{screen}"
             );
         }
@@ -6994,7 +6981,7 @@ mod task_app_create_render {
         let screen = draw_app(&mut app, 120, 34, false);
         let bar = screen.lines().last().unwrap();
         assert_eq!(bar.trim(), "", "{bar}");
-        assert!(!bar.contains("wyjście"), "no global keys in the bar: {bar}");
+        assert!(!bar.contains("quit"), "no global keys in the bar: {bar}");
         // `q` and `?` are not commands while the window is open, and not text.
         app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
         app.on_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
@@ -7002,14 +6989,14 @@ mod task_app_create_render {
         assert!(!app.is_help_open());
         assert!(!app.should_quit());
         let screen = draw_app(&mut app, 120, 34, false);
-        assert!(!screen.contains("Wyjść z TUI?"), "{screen}");
+        assert!(!screen.contains("Quit the TUI?"), "{screen}");
         // A paste does not reach the field behind it.
-        app.on_paste("wklejone");
+        app.on_paste("pasted");
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(!app.form_confirming());
         let screen = draw_app(&mut app, 120, 34, false);
         assert!(
-            screen.contains("tekst") && !screen.contains("wklejone"),
+            screen.contains("tekst") && !screen.contains("pasted"),
             "{screen}"
         );
     }
@@ -7033,7 +7020,7 @@ mod task_app_create_render {
             .collect();
         assert!(!filled.is_empty(), "the field in edit is filled");
         // The bar shows the first field in edit; the prompt below is not.
-        let prompt_row = row_of(&buffer, "prompt (wymagane)");
+        let prompt_row = row_of(&buffer, "prompt (required)");
         assert!(!filled.contains(&prompt_row), "{filled:?} vs {prompt_row}");
         // Without colour there is no fill at all.
         let plain = draw_buffer(&mut app, 120, 34, true);
@@ -7070,7 +7057,7 @@ mod task_app_create_render {
         keys(&mut app, "notatki");
         let screen = draw_app(&mut app, 100, 30, false);
         assert!(
-            screen.contains("notatki") && screen.contains("prompt (wymagane)"),
+            screen.contains("notatki") && screen.contains("prompt (required)"),
             "{screen}"
         );
         assert!(
@@ -7086,7 +7073,7 @@ mod task_app_create_render {
         press(&mut app, KeyCode::Enter);
         let screen = draw_app(&mut app, 100, 24, false);
         assert!(
-            screen.contains("brak pola tekstowego w tym workflow"),
+            screen.contains("no text field in this workflow"),
             "{screen}"
         );
     }
@@ -7111,7 +7098,7 @@ mod task_app_create_render {
         let rows: Vec<&str> = screen.lines().collect();
         let header = rows
             .iter()
-            .position(|row| row.contains("prompt (wymagane)"))
+            .position(|row| row.contains("prompt (required)"))
             .unwrap_or_else(|| panic!("{screen}"));
         let folded = rows.iter().position(|row| row.contains("notatki")).unwrap();
         assert!(folded < header, "{screen}");
@@ -7148,7 +7135,7 @@ mod task_app_create_render {
         }
         let screen = draw_app(&mut app, 130, 34, false);
         assert!(
-            screen.contains("✗ Pole 'attempts' wymaga liczby całkowitej."),
+            screen.contains("✗ Field 'attempts' needs an integer."),
             "{screen}"
         );
     }
@@ -7193,10 +7180,10 @@ mod task_app_create_render {
 
         keys(&mut app, "a");
         let buffer = draw_buffer(&mut app, 130, 30, false);
-        assert_bracketed(&buffer, "1 dodaj repozytorium", true, false);
+        assert_bracketed(&buffer, "1 add a repository", true, false);
         press(&mut app, KeyCode::Enter);
         let buffer = draw_buffer(&mut app, 130, 30, false);
-        assert_bracketed(&buffer, "1 dodaj repozytorium", false, false);
+        assert_bracketed(&buffer, "1 add a repository", false, false);
     }
 
     #[test]
@@ -7211,7 +7198,7 @@ mod task_app_create_render {
         press(&mut app, KeyCode::Down);
         let screen = draw_app(&mut app, 130, 34, false);
         assert!(
-            screen.contains("niedostępne: serwer zdalny nie czyta plików z dysku"),
+            screen.contains("unavailable: serwer zdalny nie czyta plików z dysku"),
             "{screen}"
         );
     }
@@ -7245,7 +7232,7 @@ mod task_app_create_render {
         );
         let screen = draw_app(&mut app, 130, 40, false);
         for expected in [
-            "naruszeń: 3",
+            "violations: 3",
             "1. state 'plan' has no transition",
             "2. state 'ship' is not reachable",
             "3. input 'ticket' is declared twice",
@@ -7269,12 +7256,12 @@ mod task_app_create_render {
             panic!("a send was expected");
         };
         let sending = draw_app(&mut app, 130, 30, false);
-        assert_three_lines(&sending, "↻  id:task-", "   NAR-18", "   wysyłanie…");
+        assert_three_lines(&sending, "↻  id:task-", "   NAR-18", "   sending…");
         for expected in [
             "id:task-",
             "NAR-18",
-            "wysyłanie…",
-            "Serwer jeszcze nie potwierdził zadania",
+            "sending…",
+            "The server has not confirmed the task yet",
         ] {
             assert!(sending.contains(expected), "{expected}:\n{sending}");
         }
@@ -7293,12 +7280,12 @@ mod task_app_create_render {
                 .await;
         });
         let unsent = draw_app(&mut app, 130, 30, false);
-        assert_three_lines(&unsent, "!  id:task-", "   NAR-18", "   nie wysłano");
+        assert_three_lines(&unsent, "!  id:task-", "   NAR-18", "   not sent");
         for expected in [
             "!  id:task-",
             "NAR-18",
-            "nie wysłano",
-            "Dane zostały zachowane",
+            "not sent",
+            "The data was kept",
             &id,
         ] {
             assert!(unsent.contains(expected), "{expected}:\n{unsent}");
@@ -7315,11 +7302,11 @@ mod task_app_create_render {
         ));
         let screen = draw_app(&mut app, 130, 30, false);
         for expected in [
-            "Historia",
+            "History",
             "NAR-9",
             "NAR-8",
-            "Przebieg",
-            "wczytuję przebieg",
+            "Progress",
+            "loading the progress",
         ] {
             assert!(screen.contains(expected), "{expected}:\n{screen}");
         }
@@ -7327,7 +7314,7 @@ mod task_app_create_render {
             !screen.contains("NAR-14"),
             "the task list gives way:\n{screen}"
         );
-        assert!(!screen.contains("archiwum"), "no status column:\n{screen}");
+        assert!(!screen.contains("archive "), "no status column:\n{screen}");
 
         // The bracket covers the line of the selected entry, and only of
         // it: cyan while the list has the focus, the rules across the whole
@@ -7433,12 +7420,12 @@ mod task_app_create_render {
             "fix-bug",
             stamp(created).as_str(),
             stamp(ended).as_str(),
-            "razem $1.30 · ✨ $1.00 ↑304 ↓72k · ⚡ $0.30",
+            "total $1.30 · ✨ $1.00 ↑304 ↓72k · ⚡ $0.30",
         ] {
             assert!(row.contains(expected), "{expected}:\n{screen}");
         }
-        assert!(!row.contains("archiwum"), "{row}");
-        let order: Vec<usize> = ["NAR-9", "Raport old", "fix-bug", "razem"]
+        assert!(!row.contains("archive "), "{row}");
+        let order: Vec<usize> = ["NAR-9", "Raport old", "fix-bug", "total"]
             .iter()
             .map(|cell| row.find(cell).unwrap())
             .collect();
@@ -7563,7 +7550,7 @@ mod task_app_create_render {
 
         let screen = draw_app(&mut app, layout::SPLIT_MIN_WIDTH, 30, false);
 
-        for expected in ["razem $1.10", "✨ $1.00 ↑80k ↓5k", "⚡ $0.10 ↑1k ↓100"] {
+        for expected in ["total $1.10", "✨ $1.00 ↑80k ↓5k", "⚡ $0.10 ↑1k ↓100"] {
             assert!(screen.contains(expected), "{expected}:\n{screen}");
         }
         let list = layout::list_width(layout::SPLIT_MIN_WIDTH, true);
@@ -7591,7 +7578,7 @@ mod task_app_create_render {
         keys(&mut app, "v");
         let screen = draw_app(&mut app, 180, 30, false);
         for expected in [
-            "razem $1.20",
+            "total $1.20",
             "plan #1",
             "implement #1",
             "review #1",
@@ -7606,10 +7593,10 @@ mod task_app_create_render {
             assert!(screen.contains(expected), "{expected}:\n{screen}");
         }
         for absent in [
-            "storage usunięty",
-            "podąża",
-            "rozmowa kroku",
-            "brak rozmowy",
+            "storage deleted",
+            "following",
+            "step conversation",
+            "no conversation",
         ] {
             assert!(!screen.contains(absent), "{absent}:\n{screen}");
         }
@@ -7687,20 +7674,20 @@ mod task_app_create_render {
         let screen = draw_app(&mut app, 160, 30, false);
         assert!(screen.contains("✗ brak miejsca na dysku"), "{screen}");
         for absent in [
-            "wczytuję rozmowę kroku",
-            "rozmowa usunięta przy archiwizacji",
+            "loading the step conversation",
+            "storage deleted at archive",
         ] {
             assert!(!screen.contains(absent), "{absent}:\n{screen}");
         }
     }
 
     #[test]
-    fn the_history_tab_strip_has_only_przebieg_and_info() {
+    fn the_history_tab_strip_has_only_progress_and_info() {
         let mut app = history_axis(many_steps(2));
         let screen = draw_app(&mut app, 130, 30, false);
-        assert!(screen.contains("Przebieg"), "{screen}");
+        assert!(screen.contains("Progress"), "{screen}");
         assert!(screen.contains("Info"), "{screen}");
-        for removed in ["Rozmowa", "Zdarzenia", "Dyrygent", "Stan"] {
+        for removed in ["Conversation", "Events", "Conductor", "State"] {
             assert!(!screen.contains(removed), "{removed}:\n{screen}");
         }
     }
@@ -7714,10 +7701,7 @@ mod task_app_create_render {
         nothing_kept.timeline = None;
         app.on_history_timeline("old", Ok(nothing_kept));
         let screen = draw_app(&mut app, 130, 30, false);
-        assert!(
-            screen.contains("storage usunięty przy archiwizacji"),
-            "{screen}"
-        );
+        assert!(screen.contains("storage deleted at archive"), "{screen}");
     }
 
     #[test]
@@ -7735,10 +7719,10 @@ mod task_app_create_render {
         );
         let screen = draw_app(&mut app, 160, 30, false);
         assert!(
-            screen.contains("nie udało się wczytać przebiegu: serwer zajęty"),
+            screen.contains("could not load the progress: serwer zajęty"),
             "{screen}"
         );
-        assert!(!screen.contains("storage usunięty"), "{screen}");
+        assert!(!screen.contains("storage deleted"), "{screen}");
     }
 
     /// The first screen rows of the selected history entry and of the other
@@ -7778,7 +7762,7 @@ mod task_app_create_render {
         let buffer = draw_buffer(&mut app, 130, 34, false);
         assert_frame(&buffer, 0, list_right, ROUNDED, Color::DarkGray);
         assert_frame(&buffer, detail_left, 129, ROUNDED, Color::Cyan);
-        assert!(rows(&buffer)[1].contains("Nowe zadanie"));
+        assert!(rows(&buffer)[1].contains("New task"));
 
         // The History list is the wider one.
         let history_left = layout::list_width(130, true);
@@ -7787,7 +7771,7 @@ mod task_app_create_render {
         alt(&mut app, '2');
         app.open_history(listing(vec![archived("old", "NAR-9", 5)], "c"));
         let buffer = draw_buffer(&mut app, 130, 30, false);
-        assert!(rows(&buffer)[1].contains("Historia"));
+        assert!(rows(&buffer)[1].contains("History"));
         assert_frame(&buffer, 0, history_right, ROUNDED, Color::Cyan);
         assert_frame(&buffer, history_left, 129, ROUNDED, Color::DarkGray);
         press(&mut app, KeyCode::Enter);
@@ -7803,7 +7787,7 @@ mod task_app_create_render {
             "git@github.com:acme/docs.git",
         )]));
         let buffer = draw_buffer(&mut app, 130, 30, false);
-        assert!(rows(&buffer)[1].contains("Repozytoria (1)"));
+        assert!(rows(&buffer)[1].contains("Repositories (1)"));
         assert_frame(&buffer, 0, 129, ROUNDED, Color::Cyan);
     }
 
@@ -7813,14 +7797,11 @@ mod task_app_create_render {
         alt(&mut app, '2');
         app.open_history(listing(vec![archived("old", "NAR-9", 5)], "c"));
         let list = draw_app(&mut app, 80, 24, false);
-        assert!(
-            list.contains("Historia") && list.contains("NAR-9"),
-            "{list}"
-        );
-        assert!(!list.contains("Przebieg"), "{list}");
+        assert!(list.contains("History") && list.contains("NAR-9"), "{list}");
+        assert!(!list.contains("Progress"), "{list}");
         press(&mut app, KeyCode::Enter);
         let details = draw_app(&mut app, 80, 24, false);
-        assert!(details.contains("Przebieg"), "{details}");
+        assert!(details.contains("Progress"), "{details}");
         assert_eq!(
             details.lines().last().unwrap().trim(),
             "? help",
@@ -7840,27 +7821,30 @@ mod task_app_create_render {
         ]));
         let list = draw_app(&mut app, 130, 30, false);
         for expected in [
-            "Repozytoria (2)",
+            "Repositories (2)",
             "docs",
             "narsor",
             "git@github.com:acme/docs.git",
             "github",
-            "gałąź main",
+            "branch main",
         ] {
             assert!(list.contains(expected), "{expected}:\n{list}");
         }
-        assert!(!list.contains("Zadania"), "no task list beside:\n{list}");
+        assert!(
+            !list.contains("╭ Tasks") && !list.contains("╭▸ Tasks"),
+            "no task list beside:\n{list}"
+        );
 
         keys(&mut app, "a");
         press(&mut app, KeyCode::Enter);
         keys(&mut app, "evil");
         let form = draw_app(&mut app, 130, 30, false);
         for expected in [
-            "nowe repozytorium",
-            "dodaj repozytorium",
+            "new repository",
+            "add a repository",
             "id",
             "remote",
-            "(wymagane)",
+            "(required)",
         ] {
             assert!(form.contains(expected), "{expected}:\n{form}");
         }
@@ -7877,10 +7861,10 @@ mod task_app_create_render {
         keys(&mut app, "d");
         let screen = draw_app(&mut app, 130, 30, false);
         for expected in [
-            "Usuń repozytorium !",
-            "Usuwa repozytorium docs",
-            "potwierdź",
-            "anuluj",
+            "Delete the repository !",
+            "Deletes the repository docs",
+            "confirm",
+            "cancel",
         ] {
             assert!(screen.contains(expected), "{expected}:\n{screen}");
         }
@@ -7935,8 +7919,8 @@ mod task_app_harness_render {
         let top = header(&mut app(None), 120);
         for expected in [
             "narsor · local ● live",
-            "harness claude-code (konfiguracja)",
-            "sloty 2/3",
+            "harness claude-code (config)",
+            "slots 2/3",
             "? 0 · ! 0",
         ] {
             assert!(top.contains(expected), "{expected:?} is missing: {top:?}");
@@ -7946,10 +7930,10 @@ mod task_app_harness_render {
     #[test]
     fn at_80_columns_the_slots_go_first() {
         let top = header(&mut app(None), 80);
-        assert!(!top.contains("sloty"), "{top:?}");
+        assert!(!top.contains("slots"), "{top:?}");
         for expected in [
             "narsor · local",
-            "harness claude-code (konfiguracja)",
+            "harness claude-code (config)",
             "? 0 · ! 0",
         ] {
             assert!(top.contains(expected), "{expected:?} is missing: {top:?}");
@@ -7959,9 +7943,9 @@ mod task_app_harness_render {
     #[test]
     fn at_60_columns_the_view_name_stays_whole_and_the_harness_name_gives_way() {
         let top = header(&mut app(None), 60);
-        assert!(!top.contains("sloty"), "{top:?}");
+        assert!(!top.contains("slots"), "{top:?}");
         assert!(!top.contains("local"), "{top:?}");
-        for expected in ["narsor", "▾ Taski ", "harness claude… (konf.)", "? 0 · ! 0"] {
+        for expected in ["narsor", "▾ Tasks ", "harness claude-c… (cfg)", "? 0 · ! 0"] {
             assert!(top.contains(expected), "{expected:?} is missing: {top:?}");
         }
     }
@@ -8001,18 +7985,18 @@ mod task_app_harness_render {
         });
         let text = screen(&buffer);
         for expected in [
-            " Domyślny harness ",
-            "● domyślny z konfiguracji (claude-code)",
+            " Default harness ",
+            "● default from the config (claude-code)",
             "claude-code",
             "codex",
             "opencode",
         ] {
             assert!(text.contains(expected), "{expected:?} is missing:\n{text}");
         }
-        let y = u16::try_from(row_of(&buffer, " Domyślny harness ")).unwrap();
+        let y = u16::try_from(row_of(&buffer, " Default harness ")).unwrap();
         let x = column_of(&buffer, y, 0, "╭").expect("the list's frame");
         assert_eq!(cell_at(&buffer, x, y).1, Color::Cyan, "the focus frame");
-        assert_bracketed(&buffer, "1 ● domyślny z konfiguracji", true, false);
+        assert_bracketed(&buffer, "1 ● default from the config", true, false);
     }
 
     #[test]
@@ -8638,9 +8622,9 @@ mod stacked_form {
     fn standard() -> Vec<ChooserField> {
         vec![
             ChooserField::text("Ticket"),
-            ChooserField::text("Tytuł"),
+            ChooserField::text("Title"),
             ChooserField::text("Repo"),
-            ChooserField::multiline("Opis").required(),
+            ChooserField::multiline("Description").required(),
         ]
     }
 
@@ -8677,7 +8661,7 @@ mod stacked_form {
             .labelled("Repozytorium"),
             ChooserField::suggest(branch_field_name("repo"), vec!["main".into()])
                 .starting_from(branch),
-            ChooserField::multiline("Opis"),
+            ChooserField::multiline("Description"),
         ]
     }
 
@@ -8696,9 +8680,9 @@ mod stacked_form {
         let header = row_of(&rows, "Repozytorium", &buffer);
         let value = row_of(&rows, "‹ acme/web ›", &buffer);
         assert_eq!(value, header + 1, "{}", screen(&buffer));
-        assert!(rows[value].contains("gałąź: main"), "{}", screen(&buffer));
+        assert!(rows[value].contains("branch: main"), "{}", screen(&buffer));
         assert!(
-            rows[value + 1].trim().is_empty() || rows[value + 1].starts_with("Opis"),
+            rows[value + 1].trim().is_empty() || rows[value + 1].starts_with("Description"),
             "no suggestion row under it:\n{}",
             screen(&buffer)
         );
@@ -8715,9 +8699,9 @@ mod stacked_form {
             }
             let buffer = draw_chooser(WIDTH, 20, &mut chooser, &styles);
             let rows = rows(&buffer);
-            let value = row_of(&rows, "gałąź: ", &buffer);
-            let start = rows[value].find("gałąź: ").unwrap();
-            let box_start = rows[value][..start].chars().count() + "gałąź: ".chars().count();
+            let value = row_of(&rows, "branch: ", &buffer);
+            let start = rows[value].find("branch: ").unwrap();
+            let box_start = rows[value][..start].chars().count() + "branch: ".chars().count();
             let cells = filled(&buffer, value, &styles);
             let width = usize::from(WIDTH);
             if focus_steps == 2 {
@@ -8758,7 +8742,7 @@ mod stacked_form {
         press(&mut chooser, KeyCode::Down);
         let branch = draw_chooser(WIDTH, 20, &mut chooser, &styles);
         assert_eq!(reversed(&branch), 1, "{}", screen(&branch));
-        let (y, x) = spot(&branch, "gałąź:");
+        let (y, x) = spot(&branch, "branch:");
         assert_eq!(
             cell_at(&branch, x, y).1,
             Color::Cyan,
@@ -8766,7 +8750,7 @@ mod stacked_form {
         );
         type_text(&mut chooser, "-x");
         let typed = screen(&draw_chooser(WIDTH, 20, &mut chooser, &styles));
-        assert!(typed.contains("gałąź: main-x"), "{typed}");
+        assert!(typed.contains("branch: main-x"), "{typed}");
     }
 
     #[test]
@@ -8779,7 +8763,7 @@ mod stacked_form {
         press(&mut chooser, KeyCode::End);
         let buffer = draw_chooser(WIDTH, 20, &mut chooser, &styles);
         let rows = rows(&buffer);
-        let value = row_of(&rows, "gałąź: ", &buffer);
+        let value = row_of(&rows, "branch: ", &buffer);
         assert!(rows[value].contains("xend"), "{}", screen(&buffer));
         assert!(!rows[value].contains("feature/"), "{}", screen(&buffer));
         let cursor = buffer.content()[value * usize::from(WIDTH)..(value + 1) * usize::from(WIDTH)]
@@ -8801,7 +8785,7 @@ mod stacked_form {
         type_text(&mut chooser, "-x");
         let buffer = draw_chooser(WIDTH, 12, &mut chooser, &styles);
         let rows = rows(&buffer);
-        let value = row_of(&rows, "gałąź: main-x", &buffer);
+        let value = row_of(&rows, "branch: main-x", &buffer);
         assert!(
             rows[value].contains("…"),
             "the id is cut: {}",
@@ -8828,7 +8812,7 @@ mod stacked_form {
             .content()
             .iter()
             .any(|cell| cell.modifier.contains(Modifier::UNDERLINED)));
-        assert!(screen(&buffer).contains("gałąź: main"));
+        assert!(screen(&buffer).contains("branch: main"));
     }
 
     #[test]
@@ -8843,7 +8827,8 @@ mod stacked_form {
             assert_eq!(found.len(), 1, "{needle}:\n{}", screen(&buffer));
             found[0]
         };
-        let (ticket, title, repo, text) = (at("Ticket"), at("Tytuł"), at("Repo"), at("Opis"));
+        let (ticket, title, repo, text) =
+            (at("Ticket"), at("Title"), at("Repo"), at("Description"));
         assert!(ticket < title && title < repo && repo < text);
         // The value is under its label.
         for label in [ticket, title, repo, text] {
@@ -8861,7 +8846,7 @@ mod stacked_form {
         let buffer = draw_chooser(WIDTH, 30, &mut chooser, &styles);
         let header = rows(&buffer)
             .iter()
-            .position(|row| row.contains("Opis"))
+            .position(|row| row.contains("Description"))
             .unwrap();
         // From the row under the header to the last row of the area.
         let area_end = rows(&buffer).len() - 1;
@@ -8900,7 +8885,7 @@ mod stacked_form {
         let buffer = draw_chooser(WIDTH, 20, &mut chooser, &styles);
         let label = rows(&buffer)
             .iter()
-            .position(|row| row.contains("Tytuł"))
+            .position(|row| row.contains("Title"))
             .unwrap();
         assert!(!filled(&buffer, label, &styles).iter().any(|&on| on));
         let cells = filled(&buffer, label + 1, &styles);
@@ -8920,7 +8905,7 @@ mod stacked_form {
         let rows = rows(&buffer);
         let last = rows.iter().position(|row| row.contains("Repo")).unwrap();
         assert!(
-            rows[last + 2].contains("brak pola tekstowego"),
+            rows[last + 2].contains("no text field"),
             "{}",
             screen(&buffer)
         );
@@ -8933,7 +8918,7 @@ mod stacked_form {
             ChooserField::text("drugie"),
             ChooserField::text("trzecie"),
             ChooserField::text("czwarte"),
-            ChooserField::multiline("Opis"),
+            ChooserField::multiline("Description"),
         ]);
         for _ in 0..3 {
             press(&mut chooser, KeyCode::Down);
@@ -8951,7 +8936,7 @@ mod stacked_form {
         let buffer = draw_chooser(60, 12, &mut chooser, &Styles::new(false));
         let screen = screen(&buffer);
         assert!(
-            screen.contains("Ticket (wymagane) · numer zadania w Jirze"),
+            screen.contains("Ticket (required) · numer zadania w Jirze"),
             "{screen}"
         );
         assert!(
@@ -8962,16 +8947,16 @@ mod stacked_form {
 
     #[test]
     fn a_description_longer_than_the_row_is_cut_and_the_label_stays_whole() {
-        let mut chooser = entered(vec![ChooserField::text("Tytuł")
+        let mut chooser = entered(vec![ChooserField::text("Title")
             .required()
             .described("opis, który nie zmieści się w jednym wierszu tego okna")]);
         let buffer = draw_chooser(30, 12, &mut chooser, &Styles::new(false));
         let screen = screen(&buffer);
         let header = screen
             .lines()
-            .find(|row| row.contains("Tytuł"))
+            .find(|row| row.contains("Title"))
             .unwrap_or_else(|| panic!("{screen}"));
-        assert!(header.contains("Tytuł (wymagane) · "), "{header}");
+        assert!(header.contains("Title (required) · "), "{header}");
         assert!(header.contains('…'), "{header}");
     }
 
@@ -8989,14 +8974,14 @@ mod stacked_form {
     fn a_complaint_is_drawn_under_the_value_of_its_field() {
         let mut chooser = entered(vec![
             ChooserField::text("Ticket").required(),
-            ChooserField::text("Tytuł"),
-            ChooserField::multiline("Opis"),
+            ChooserField::text("Title"),
+            ChooserField::multiline("Description"),
         ]);
         press(&mut chooser, KeyCode::Enter);
         let buffer = draw_chooser(WIDTH, 20, &mut chooser, &Styles::new(false));
         let rows = rows(&buffer);
         let label = rows.iter().position(|row| row.contains("Ticket")).unwrap();
-        let next = rows.iter().position(|row| row.contains("Tytuł")).unwrap();
+        let next = rows.iter().position(|row| row.contains("Title")).unwrap();
         assert!(rows[label + 1].starts_with('>'), "{}", screen(&buffer));
         if next > label + 2 {
             assert!(rows[label + 2].contains('✗'), "{}", screen(&buffer));
@@ -9011,7 +8996,7 @@ mod stacked_form {
         let mut chooser = Chooser::new(vec![item]).with_inputs_layout();
         let buffer = draw_chooser(WIDTH, 20, &mut chooser, &Styles::new(false));
         let screen = screen(&buffer);
-        for label in ["Ticket", "Tytuł", "Repo"] {
+        for label in ["Ticket", "Title", "Repo"] {
             assert!(!screen.contains(label), "{label}:\n{screen}");
         }
         assert!(screen.contains("go"), "{screen}");
@@ -9029,12 +9014,12 @@ mod stacked_form {
         ];
         let fields = workflow_input_fields(&inputs);
         let labels: Vec<&str> = fields.iter().map(ChooserField::label).collect();
-        assert_eq!(labels, ["ticket_id", "Opis", "custom_input"]);
+        assert_eq!(labels, ["ticket_id", "Description", "custom_input"]);
         let names: Vec<&str> = fields.iter().map(|field| field.name.as_str()).collect();
         assert_eq!(names, ["ticket_id", "description", "custom_input"]);
         let mut chooser = entered(fields);
         let screen = screen(&draw_chooser(WIDTH, 20, &mut chooser, &Styles::new(false)));
-        assert!(screen.contains("Opis (wymagane)"), "{screen}");
+        assert!(screen.contains("Description (required)"), "{screen}");
         assert!(!screen.contains("description"), "{screen}");
     }
 
@@ -9052,13 +9037,13 @@ mod stacked_form {
             )],
         );
         let labels: Vec<&str> = fields.iter().map(ChooserField::label).collect();
-        assert_eq!(labels, ["code", "code · gałąź"]);
+        assert_eq!(labels, ["code", "code · branch"]);
         let names: Vec<&str> = fields.iter().map(|field| field.name.as_str()).collect();
-        assert_eq!(names, ["code · repozytorium", "code · gałąź"]);
+        assert_eq!(names, ["code · repository", "code · branch"]);
         assert!(fields[0].required);
         assert_eq!(
             fields[0].description.as_deref(),
-            Some("repozytorium · kod zmiany")
+            Some("repository · kod zmiany")
         );
         assert_eq!(fields[1].value(), "jojo");
         let mut chooser = entered(fields);
@@ -9078,7 +9063,7 @@ mod stacked_form {
     }
 }
 
-/// A workflow choice in *Rozmowa* is a block with its own background (or
+/// A workflow choice in *Conversation* is a block with its own background (or
 /// reversed without colour) from the content column to the right edge; the
 /// bar's two columns and every other entry stay as they are.
 mod workflow_choice_render {
@@ -9106,7 +9091,7 @@ mod workflow_choice_render {
         .with_presentation(TranscriptPresentation::Agent)
     }
 
-    /// *Rozmowa* of step `brainstorm` with `messages`, then `choices`.
+    /// *Conversation* of step `brainstorm` with `messages`, then `choices`.
     fn conversation(messages: Vec<TranscriptEntry>, choices: Vec<Event>) -> Conversation {
         let mut step = position("brainstorm", PositionStatus::Succeeded);
         step.conversation = ConversationState::Recorded;
@@ -9179,13 +9164,13 @@ mod workflow_choice_render {
         })
     }
 
-    /// The rows of every choice card: from a `WYBÓR WORKFLOW` header to the
+    /// The rows of every choice card: from a `WORKFLOW CHOICE` header to the
     /// blank row after it.
     fn choice_rows(buffer: &Buffer) -> Vec<u16> {
         let mut inside = false;
         let mut found = Vec::new();
         for (y, row) in rows(buffer).iter().enumerate() {
-            if row.contains("WYBÓR WORKFLOW") {
+            if row.contains("WORKFLOW CHOICE") {
                 inside = true;
             } else if row.trim().is_empty() {
                 inside = false;
@@ -9279,7 +9264,7 @@ mod workflow_choice_render {
         let headers: Vec<Color> = rows(&buffer)
             .iter()
             .enumerate()
-            .filter(|(_, row)| row.contains("WYBÓR WORKFLOW"))
+            .filter(|(_, row)| row.contains("WORKFLOW CHOICE"))
             .map(|(y, _)| buffer[(PREFIX_WIDTH, y as u16)].fg)
             .collect();
         assert_eq!(headers, [Color::Green, Color::Indexed(130), Color::Cyan]);
@@ -9323,7 +9308,7 @@ mod workflow_choice_render {
         let text = rows(&buffer);
         let choice = text
             .iter()
-            .find(|row| row.contains("wybrał opcję"))
+            .find(|row| row.contains("chose the option"))
             .unwrap_or_else(|| panic!("{}", screen(&buffer)));
         assert!(choice.trim_end().ends_with('…'), "{}", screen(&buffer));
         assert!(!screen(&buffer).contains("review"), "{}", screen(&buffer));
@@ -9416,9 +9401,9 @@ mod workflow_choice_render {
         let buffer = drawn(60, 6, &mut tab, &styles, false, true);
         let mut visible = rows(&buffer);
         let activity = visible.pop().unwrap();
-        assert!(activity.contains("agent nie pracuje"), "{activity}");
+        assert!(activity.contains("agent does not work"), "{activity}");
         assert!(
-            !visible[0].contains("WYBÓR WORKFLOW"),
+            !visible[0].contains("WORKFLOW CHOICE"),
             "{}",
             screen(&buffer)
         );
@@ -9751,7 +9736,7 @@ mod task_app_usage_render {
         let now = Instant::now();
         let shown = bar_row(&render_at(&mut app, 160, &Styles::new(false), now));
         assert!(
-            shown.starts_with("✗ strumień zdarzeń zakończony: API request rejected (bad): x"),
+            shown.starts_with("✗ event stream ended: API request rejected (bad): x"),
             "{shown:?}"
         );
         assert!(shown.ends_with(AE4), "{shown:?}");
@@ -9766,7 +9751,7 @@ mod task_app_usage_render {
         ));
         assert!(gone.starts_with(" Esc menu  ? help"), "{gone:?}");
         assert!(gone.ends_with(AE4), "{gone:?}");
-        assert!(!gone.contains("strumień"), "{gone:?}");
+        assert!(!gone.contains("event stream"), "{gone:?}");
     }
 
     #[test]
@@ -9775,7 +9760,7 @@ mod task_app_usage_render {
         let mut app = app();
         app.set_harness_usage(state(vec![claude(UsageStatus::Allowed)]));
         let width: u16 = 100;
-        let prefix = "✗ strumień zdarzeń zakończony: API request rejected (bad): ";
+        let prefix = "✗ event stream ended: API request rejected (bad): ";
         let detail = "y".repeat(usize::from(width) - prefix.chars().count() - 2);
         notify(&mut app, &detail);
         let buffer = render(&mut app, width, &styles);
@@ -9796,7 +9781,7 @@ mod task_app_usage_render {
     #[test]
     fn beside_a_notification_the_right_side_keeps_only_whole_parts() {
         const CODEX: &str = "codex 5h 12% ↻3h0m";
-        let prefix = "✗ strumień zdarzeń zakończony: API request rejected (bad): ";
+        let prefix = "✗ event stream ended: API request rejected (bad): ";
         let width: u16 = 160;
         let claude_len = AE4.chars().count();
         let two = format!("{AE4} | {CODEX}");
@@ -9921,7 +9906,7 @@ mod task_app_usage_render {
         quitting.set_harness_usage(state(vec![claude(UsageStatus::Allowed)]));
         press(&mut quitting, KeyCode::Char('q'));
         let row = bar_row(&render(&mut quitting, 160, &Styles::new(false)));
-        assert!(row.contains("zamknij"), "{row:?}");
+        assert!(row.contains("close"), "{row:?}");
         assert!(!row.contains("claude"), "{row:?}");
     }
 
@@ -9933,7 +9918,7 @@ mod task_app_usage_render {
         let request = opening.on_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT));
         opening.dispatch(request).await;
         let row = bar_row(&render(&mut opening, 160, &Styles::new(false)));
-        assert!(row.contains("wróć"), "{row:?}");
+        assert!(row.contains("back"), "{row:?}");
         assert!(!row.contains("claude"), "{row:?}");
     }
 
@@ -9960,7 +9945,7 @@ mod task_app_usage_render {
         history.on_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT));
         history.open_history(listing(vec![archived("old", "NAR-9", 5)], "c"));
         let screen_text = screen(&render(&mut history, 160, &Styles::new(false)));
-        assert!(screen_text.contains("Historia"), "{screen_text}");
+        assert!(screen_text.contains("History"), "{screen_text}");
         assert!(shown(&mut history).ends_with(AE4));
 
         let mut overlay = app();
@@ -9971,7 +9956,7 @@ mod task_app_usage_render {
     }
 }
 
-/// *Stan*: the rows, their markers, the time of the read and what the tab says
+/// *State*: the rows, their markers, the time of the read and what the tab says
 /// when there is no state.
 mod task_app_state_render {
     use super::*;
@@ -10042,8 +10027,8 @@ mod task_app_state_render {
         app.on_state_read("a", Ok(plan_state()));
         let folded = draw_app(&mut app, 130, 30);
         for expected in [
-            "stan z 2026-11-22 10:00:00 UTC",
-            "Ctrl+R odśwież",
+            "state from 2026-11-22 10:00:00 UTC",
+            "Ctrl+R refresh",
             "› context:variables:plan: first",
             "· conductor: (no conductor state)",
         ] {
@@ -10065,7 +10050,7 @@ mod task_app_state_render {
     #[test]
     fn the_tab_says_the_reader_is_starting_and_keeps_the_rows_when_a_reread_fails() {
         let mut app = opened();
-        assert!(draw_app(&mut app, 130, 30).contains("odczytuję stan…"));
+        assert!(draw_app(&mut app, 130, 30).contains("reading the state…"));
 
         app.on_state_read(
             "a",
@@ -10075,22 +10060,22 @@ mod task_app_state_render {
             }),
         );
         let starting = draw_app(&mut app, 130, 30);
-        assert!(starting.contains("czytelnik się uruchamia"), "{starting}");
+        assert!(starting.contains("the reader is starting"), "{starting}");
 
         app.on_state_read("a", Ok(plan_state()));
         app.on_state_read(
             "a",
             Err(ClientError::Degraded {
                 code: "runner_timeout".to_string(),
-                message: "runner nie odpowiada".to_string(),
+                message: "the runner does not answer".to_string(),
                 retry_after: None,
             }),
         );
         let failed = draw_app(&mut app, 130, 30);
-        assert!(failed.contains("nie udało się odświeżyć stanu"), "{failed}");
+        assert!(failed.contains("could not refresh the state"), "{failed}");
         assert!(failed.contains("context:variables:plan"), "{failed}");
         assert!(
-            failed.contains("stan z 2026-11-22 10:00:00 UTC"),
+            failed.contains("state from 2026-11-22 10:00:00 UTC"),
             "{failed}"
         );
     }
@@ -10223,11 +10208,11 @@ mod popup_padding {
     #[test]
     fn every_popup_keeps_a_blank_column_inside_both_sides_of_its_frame() {
         let cases: [(&str, fn() -> TaskApp, &str); 6] = [
-            ("send confirmation", send_confirmation, "Potwierdzenie"),
+            ("send confirmation", send_confirmation, "Confirmation"),
             ("help", || after_keys("?"), "Help"),
             ("view menu", || after_keys("q"), "Menu"),
-            ("action menu", || after_keys("."), "Akcje ·"),
-            ("harness list", harness_list, "Domyślny harness"),
+            ("action menu", || after_keys("."), "Actions ·"),
+            ("harness list", harness_list, "Default harness"),
             ("new task strip", new_task_strip, "fix-bug"),
         ];
         let mut touching = Vec::new();

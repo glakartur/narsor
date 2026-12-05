@@ -38,10 +38,10 @@ function BranchField({ api, id, field, repository, value, problem, onInput }) {
   useEffect(() => {
     if (!repository) return undefined;
     let live = true;
-    setBranches({ list: [], note: 'wczytuję gałęzie…' });
+    setBranches({ list: [], note: 'loading branches…' });
     api.branches(repository).then(
       (answer) => live && setBranches({ list: answer.branches ?? [], note: null }),
-      (error) => live && setBranches({ list: [], note: `gałęzie niedostępne: ${error.message}` }),
+      (error) => live && setBranches({ list: [], note: `branches unavailable: ${error.message}` }),
     );
     return () => { live = false; };
   }, [repository]);
@@ -49,7 +49,7 @@ function BranchField({ api, id, field, repository, value, problem, onInput }) {
     <label for=${id}>${field.label}</label>
     <input id=${id} type="text" list=${`${id}-list`} value=${value} autocomplete="off" onInput=${(event) => onInput(event.currentTarget.value)} />
     <datalist id=${`${id}-list`}>${branches.list.map((branch) => html`<option value=${branch} />`)}</datalist>
-    <div class="field-help">${problem ? html`<span class="role-problem">${problem}</span>` : html`<span class="muted">${branches.note ?? 'można wpisać inną gałąź'}</span>`}</div>
+    <div class="field-help">${problem ? html`<span class="role-problem">${problem}</span>` : html`<span class="muted">${branches.note ?? 'you can type another branch'}</span>`}</div>
   </div>`;
 }
 
@@ -118,7 +118,7 @@ export function NewTask({ store, onClose, onCreated }) {
     try {
       await store.mutate(
         (client) => (request.kind === 'path' ? client.startTaskFromPath(request.body) : client.createTask(request.body)),
-        { success: 'zadanie utworzone — trafi na koniec kolejki', failure: 'nie utworzono zadania' },
+        { success: 'task created: it goes to the end of the queue', failure: 'task not created' },
       ).then((result) => {
         if (result === undefined) { setSending(null); return; }
         Object.assign(draft, { workflow: null, texts: {}, path: '' });
@@ -133,15 +133,15 @@ export function NewTask({ store, onClose, onCreated }) {
   let form;
   if (current === PATH) {
     form = html`<div class="field">
-        <label for="nt-path">Ścieżka do pliku workflow na dysku serwera</label>
+        <label for="nt-path">Path to the workflow file on the server's disk</label>
         <div class="row"><input id="nt-path" type="text" value=${path} placeholder="/home/…/flow.yaml"
           onInput=${(event) => { setPath(event.currentTarget.value); setChecked(null); }} />
-          <button type="button" onClick=${check} disabled=${!path.trim()}>Sprawdź</button></div>
+          <button type="button" onClick=${check} disabled=${!path.trim()}>Check</button></div>
       </div>
       ${checked && !checked.valid && html`<ul class="violations">${(checked.violations ?? []).map((v) => html`<li class="role-problem">${v}</li>`)}</ul>`}`;
   }
   if (workflow && !workflow.valid && current !== PATH) {
-    form = html`<p class="role-problem">Tego workflow nie da się wybrać:</p>
+    form = html`<p class="role-problem">This workflow cannot be chosen:</p>
       <ul class="violations">${(workflow.violations ?? []).map((v) => html`<li>${v}</li>`)}</ul>`;
   } else if (workflow?.valid) {
     form = html`${form ?? ''}
@@ -161,10 +161,10 @@ export function NewTask({ store, onClose, onCreated }) {
         onClick=${(event) => event.stopPropagation()}
         onKeyDown=${(event) => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>
         <div class="dialog-head">
-          <h2 id="nt-title">Nowe zadanie <span class="muted small-text">trafi na koniec kolejki</span></h2>
-          <button class="icon" onClick=${onClose} aria-label="Zamknij">✕</button>
+          <h2 id="nt-title">New task <span class="muted small-text">goes to the end of the queue</span></h2>
+          <button class="icon" onClick=${onClose} aria-label="Close">✕</button>
         </div>
-        ${catalogue.loading && html`<p class="muted">wczytuję workflow…</p>`}
+        ${catalogue.loading && html`<p class="muted">loading workflows…</p>`}
         ${catalogue.error && html`<p class="role-problem">${catalogue.error}</p>`}
         ${!catalogue.loading && !catalogue.error && html`
           <div class="newtask">
@@ -176,21 +176,21 @@ export function NewTask({ store, onClose, onCreated }) {
                   <span class="muted small-text">${item.origin_label ?? item.source}${item.version ? ` · v${item.version}` : ''}</span>
                 </button></li>`)}
               <li><button role="option" aria-selected=${current === PATH} disabled=${!pathsAllowed}
-                title=${pathsAllowed ? '' : catalogue.capabilities?.workflow_paths_reason ?? 'ten serwer nie czyta plików workflow ze swojego dysku'}
+                title=${pathsAllowed ? '' : catalogue.capabilities?.workflow_paths_reason ?? 'this server does not read workflow files from its disk'}
                 class=${`workflow-item${current === PATH ? ' chosen' : ''}`} onClick=${() => setChosen(PATH)}>
-                <span class="action-label">ścieżka…</span>
-                <span class="muted small-text">${pathsAllowed ? 'plik na dysku serwera' : 'niedostępne na tym serwerze'}</span>
+                <span class="action-label">path…</span>
+                <span class="muted small-text">${pathsAllowed ? 'file on the server\'s disk' : 'not available on this server'}</span>
               </button></li>
             </ul>
             <form class="newtask-form" onSubmit=${(event) => { event.preventDefault(); submit(sending?.state === 'lost' ? sending : null); }}>
-              ${form ?? html`<p class="muted">Wybierz workflow.</p>`}
+              ${form ?? html`<p class="muted">Choose a workflow.</p>`}
               ${error && html`<p class="role-problem" role="alert">${error}</p>`}
-              ${sending?.state === 'lost' && html`<p class="role-problem">nie wysłano — odpowiedź serwera nie dotarła. Ponowienie wyśle to samo zadanie (${sending.taskId}).</p>`}
+              ${sending?.state === 'lost' && html`<p class="role-problem">not sent: the server's answer did not arrive. A retry sends the same task (${sending.taskId}).</p>`}
               <div class="buttons">
                 <button type="submit" class="primary" disabled=${!workflow?.valid || sending?.state === 'sending'}>
-                  ${sending?.state === 'sending' ? 'wysyłanie…' : sending?.state === 'lost' ? 'Ponów' : 'Utwórz zadanie'}
+                  ${sending?.state === 'sending' ? 'sending…' : sending?.state === 'lost' ? 'Retry' : 'Create task'}
                 </button>
-                <button type="button" onClick=${onClose}>Zamknij</button>
+                <button type="button" onClick=${onClose}>Close</button>
               </div>
             </form>
           </div>`}

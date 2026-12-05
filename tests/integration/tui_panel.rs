@@ -164,7 +164,7 @@ fn the_first_line_names_the_kinds_of_reply_in_the_servers_order() {
         for _ in 0..2 {
             let drawn = screen(&mut app, 120, 40);
             assert!(drawn.contains(titles), "{drawn}");
-            assert!(!drawn.contains("Esc przełącza"), "{drawn}");
+            assert!(!drawn.contains("Esc toggles"), "{drawn}");
             assert!(!drawn.contains("1/2") && !drawn.contains("2/2"), "{drawn}");
             key(&mut app, KeyCode::PageDown);
         }
@@ -368,10 +368,7 @@ fn a_refused_confirmation_says_why_in_the_panel_and_keeps_the_text() {
     assert_eq!(key(&mut app, KeyCode::Enter), Request::None);
 
     let drawn = screen(&mut app, 120, 40);
-    assert!(
-        drawn.contains("✗") && drawn.contains("zablokowana"),
-        "{drawn}"
-    );
+    assert!(drawn.contains("✗") && drawn.contains("blocked"), "{drawn}");
     assert!(drawn.contains("v2"), "{drawn}");
 }
 
@@ -459,7 +456,7 @@ fn tab_and_esc_fold_the_panel_and_tab_brings_back_the_form_with_its_draft() {
         assert_eq!(waiting.active_form(), Some(PanelFormKind::Chat));
         let folded = screen(&mut app, 120, 40);
         assert!(folded.contains("[TAB] answer"), "{folded}");
-        assert!(!folded.contains("Rozmowa z agentem"), "{folded}");
+        assert!(!folded.contains("Chat with the agent"), "{folded}");
 
         key(&mut app, KeyCode::Tab);
         assert!(app.panel_focused());
@@ -642,7 +639,7 @@ fn a_wait_the_server_gave_no_definition_for_shows_no_content() {
     assert_eq!(shown(&app), None);
     let drawn = screen(&mut app, 120, 40);
     assert!(
-        drawn.contains("Treść oczekiwania jeszcze nie dotarła"),
+        drawn.contains("The text of the wait has not arrived yet"),
         "{drawn}"
     );
 }
@@ -665,7 +662,7 @@ fn the_chat_box_grows_with_the_text_up_to_half_the_details() {
     let height = |screen: &str| {
         screen
             .lines()
-            .position(|row| row.contains("Rozmowa z agentem"))
+            .position(|row| row.contains("Chat with the agent"))
             .map(|top| screen.lines().count() - top)
             .expect("the chat heading")
     };
@@ -733,7 +730,7 @@ fn the_entry_limit_form_sends_the_reset_decision_on_its_wait() {
     key(&mut app, KeyCode::Down);
     let request = enter_until_sent(&mut app);
     assert_eq!(request.waiting_id, "ep-q");
-    assert_eq!(request.summary, "wyzerowano licznik i kontynuowano");
+    assert_eq!(request.summary, "counter reset and continued");
     let Submit::Input { delivery, .. } = request.submit else {
         panic!("the entry limit answers the pending input");
     };
@@ -790,7 +787,7 @@ fn nothing_is_sent_from_a_form_that_has_no_entry() {
     assert_eq!(panel.active_form(), Some(PanelFormKind::Chat));
     assert_eq!(
         panel.prepare(&task, &choice(0)).unwrap_err(),
-        "Nie ma czego wysłać."
+        "There is nothing to send."
     );
 }
 
@@ -805,7 +802,7 @@ fn an_action_the_owner_panel_does_not_have_is_refused() {
     let mut panel = synced(&task);
     assert_eq!(
         panel.prepare(&task, &choice(99)).unwrap_err(),
-        "Ta akcja nie istnieje."
+        "This action does not exist."
     );
     let request = panel.prepare(&task, &choice(0)).expect("the first action");
     assert_eq!(request.submit, Submit::Owner(OwnerCommand::Start));
@@ -826,7 +823,7 @@ fn an_action_the_operator_panel_does_not_have_is_refused() {
     let mut panel = synced(&task);
     assert_eq!(
         panel.prepare(&task, &choice(99)).unwrap_err(),
-        "Ta akcja nie istnieje."
+        "This action does not exist."
     );
 }
 
@@ -845,7 +842,7 @@ fn a_wait_of_a_kind_the_client_does_not_know_has_no_content_to_send() {
     let mut panel = synced(&task);
     assert_eq!(
         panel.prepare(&task, &choice(0)).unwrap_err(),
-        "Treść oczekiwania jeszcze nie dotarła."
+        "The text of the wait has not arrived yet."
     );
 }
 
@@ -855,7 +852,7 @@ fn an_empty_message_is_not_sent() {
     let mut panel = synced(&task);
     assert_eq!(
         panel.prepare_comment(&task, String::new()).unwrap_err(),
-        "Napisz, co agent ma zobaczyć."
+        "Write what the agent should see."
     );
 }
 
@@ -877,7 +874,10 @@ fn a_second_prepare_of_the_same_decision_waits_for_the_first() {
     let task = provisioning_failed();
     let mut panel = synced(&task);
     panel.prepare(&task, &choice(0)).expect("the first send");
-    assert_eq!(panel.prepare(&task, &choice(0)).unwrap_err(), "Zapis trwa.");
+    assert_eq!(
+        panel.prepare(&task, &choice(0)).unwrap_err(),
+        "A save is in progress."
+    );
 }
 
 #[test]
@@ -891,7 +891,7 @@ fn a_second_comment_of_the_same_text_waits_for_the_first() {
         panel
             .prepare_comment(&task, "uwaga".to_string())
             .unwrap_err(),
-        "Zapis trwa."
+        "A save is in progress."
     );
 }
 
@@ -921,7 +921,7 @@ fn the_panel_says_the_save_is_running_while_the_first_send_is_not_settled() {
         assert_eq!(key(&mut app, KeyCode::Enter), Request::None);
     }
     let drawn = screen(&mut app, 120, 40);
-    assert!(drawn.contains("Zapis trwa"), "{drawn}");
+    assert!(drawn.contains("A save is in progress"), "{drawn}");
 }
 
 #[test]
@@ -944,7 +944,7 @@ fn an_irreversible_action_that_the_operator_declines_can_be_prepared_again() {
         "the window opens again"
     );
     let drawn = screen(&mut app, 120, 40);
-    assert!(!drawn.contains("Zapis trwa"), "{drawn}");
+    assert!(!drawn.contains("A save is in progress"), "{drawn}");
 }
 
 /// What the bar of notices says last.
@@ -965,7 +965,7 @@ fn a_new_default_form_warns_the_operator_who_was_typing() {
     app.load(listing(vec![titled(permission_wait(), "NAR-12")], "d"));
 
     assert_eq!(shown(&app), Some(PanelFormKind::Permission));
-    assert!(note(&app).contains("formularz zmieniony"), "{}", note(&app));
+    assert!(note(&app).contains("the form changed"), "{}", note(&app));
     assert_eq!(app.notifier().latest().unwrap().severity, Severity::Warning);
 }
 
@@ -979,7 +979,7 @@ fn a_new_default_form_warns_the_operator_who_was_confirming() {
 
     app.load(listing(vec![titled(permission_wait(), "NAR-12")], "d"));
 
-    assert!(note(&app).contains("formularz zmieniony"), "{}", note(&app));
+    assert!(note(&app).contains("the form changed"), "{}", note(&app));
 }
 
 /// [`permission_wait`] under another waiting identity.
@@ -1033,11 +1033,7 @@ fn a_new_default_form_does_not_warn_the_operator_who_was_not_writing() {
     app.load(listing(vec![titled(permission_wait(), "NAR-12")], "d"));
 
     assert_eq!(shown(&app), Some(PanelFormKind::Permission));
-    assert!(
-        !note(&app).contains("formularz zmieniony"),
-        "{}",
-        note(&app)
-    );
+    assert!(!note(&app).contains("the form changed"), "{}", note(&app));
 }
 
 #[test]
@@ -1048,11 +1044,7 @@ fn the_draft_of_a_form_stays_when_page_down_switches_to_the_chat() {
 
     key(&mut app, KeyCode::PageDown);
     assert_eq!(shown(&app), Some(PanelFormKind::Chat));
-    assert!(
-        !note(&app).contains("formularz zmieniony"),
-        "{}",
-        note(&app)
-    );
+    assert!(!note(&app).contains("the form changed"), "{}", note(&app));
     assert!(
         app.detail()
             .draft("a")
@@ -1125,7 +1117,7 @@ fn a_read_that_changes_the_chosen_entry_closes_the_window_and_the_panel_says_so(
 
     assert!(!app.form_confirming(), "the window of another entry closed");
     let drawn = screen(&mut app, 120, 40);
-    assert!(drawn.contains("Lista opcji"), "{drawn}");
+    assert!(drawn.contains("The list of options"), "{drawn}");
 }
 
 #[test]
@@ -1386,7 +1378,7 @@ fn loaded(task: TaskSummary) -> TaskApp {
     app
 }
 
-/// `.`, then the entry *Wybierz wyjście* of the menu.
+/// `.`, then the entry *Choose exit* of the menu.
 fn choose_exit_choice(app: &mut TaskApp) {
     key(app, KeyCode::Char('.'));
     let labels = app
@@ -1396,7 +1388,7 @@ fn choose_exit_choice(app: &mut TaskApp) {
         .labels();
     let index = labels
         .iter()
-        .position(|label| label == "Wybierz wyjście")
+        .position(|label| label == "Choose exit")
         .unwrap_or_else(|| panic!("no exit choice in {labels:?}"));
     key(app, KeyCode::Char(char::from(b'1' + index as u8)));
     assert_eq!(key(app, KeyCode::Enter), Request::None);
@@ -1474,7 +1466,7 @@ fn the_form_asked_for_goes_with_a_note_when_the_exits_leave_the_offer() {
     assert_eq!(shown(&app), None);
     assert!(!app.panel_focused());
     assert!(
-        note(&app).contains("nie jest już dostępna"),
+        note(&app).contains("is no longer available"),
         "{}",
         note(&app)
     );
@@ -1532,7 +1524,7 @@ fn an_exit_the_offer_no_longer_has_is_not_sent() {
     assert!(confirming(&app), "the same exit stays asked about");
 
     assert_eq!(key(&mut app, KeyCode::Enter), Request::None);
-    assert!(note(&app).contains("niedostępne"), "{}", note(&app));
+    assert!(note(&app).contains("unavailable"), "{}", note(&app));
 }
 
 #[test]

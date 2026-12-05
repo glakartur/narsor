@@ -1,6 +1,6 @@
-//! *Rozmowa*: the conversation of one step of the task, picked on a strip of
+//! *Conversation*: the conversation of one step of the task, picked on a strip of
 //! steps (newest first, `←` / `→`), and the per-attempt cache that it and
-//! *Przebieg* show a step from.
+//! *Progress* show a step from.
 //!
 //! Pages come through the control plane's relay
 //! (`GET /control/v1/tasks/:id/attempts/:attempt/conversation`), which waits
@@ -192,7 +192,7 @@ impl ReadFailure {
     /// The reason alone.
     pub fn detail(&self) -> &str {
         match self {
-            Self::Starting => "wczytywanie…",
+            Self::Starting => "loading…",
             Self::Unavailable(detail) | Self::RecordUnreadable(detail) | Self::Failed(detail) => {
                 detail
             }
@@ -204,26 +204,26 @@ impl ReadFailure {
     pub fn note(&self, step: Option<&str>) -> (String, Role) {
         match self {
             Self::Starting => (
-                "◌ wczytywanie rozmowy… zadanie jest zatrzymane, czytelnik się uruchamia"
+                "◌ loading the conversation… the task is stopped, the reader is starting"
                     .to_string(),
                 Role::Attention,
             ),
             Self::Unavailable(detail) => (
-                format!("◌ rozmowa niedostępna: {}", one_line(detail)),
+                format!("◌ conversation unavailable: {}", one_line(detail)),
                 Role::Attention,
             ),
             Self::RecordUnreadable(detail) => (
-                format!("✗ nie udało się odczytać zapisu: {}", one_line(detail)),
+                format!("✗ could not read the record: {}", one_line(detail)),
                 Role::Problem,
             ),
             Self::Failed(detail) => (
                 match step {
                     Some(step) => format!(
-                        "✗ nie udało się wczytać rozmowy ({}: {})",
+                        "✗ could not load the conversation ({}: {})",
                         one_line(step),
                         one_line(detail)
                     ),
-                    None => format!("✗ nie udało się wczytać rozmowy: {}", one_line(detail)),
+                    None => format!("✗ could not load the conversation: {}", one_line(detail)),
                 },
                 Role::Problem,
             ),
@@ -232,28 +232,28 @@ impl ReadFailure {
 }
 
 /// The badge of a conversation read from the task's record written at
-/// `recorded_at`, seen `now`, fitted to `width` columns: "zapis sprzed 3 min",
-/// or "zapis · 3 min" where that does not fit. Words, not a colour, so it
+/// `recorded_at`, seen `now`, fitted to `width` columns: "record from 3 min ago",
+/// or "record · 3 min" where that does not fit. Words, not a colour, so it
 /// reads the same without colours.
 pub fn record_badge(recorded_at: Option<DateTime<Utc>>, now: DateTime<Utc>, width: u16) -> String {
     let Some(at) = recorded_at else {
-        return if usize::from(width) >= "rozmowa z zapisu".chars().count() {
-            "rozmowa z zapisu".to_string()
+        return if usize::from(width) >= "conversation from the record".chars().count() {
+            "conversation from the record".to_string()
         } else {
-            "zapis".to_string()
+            "record".to_string()
         };
     };
     let (since, age) = match RecordAge::between(now, at) {
-        RecordAge::JustNow => ("chwili".to_string(), "przed chwilą".to_string()),
+        RecordAge::JustNow => ("a moment".to_string(), "a moment ago".to_string()),
         RecordAge::Minutes(minutes) => (format!("{minutes} min"), format!("{minutes} min")),
         RecordAge::Hours(hours) => (format!("{hours} h"), format!("{hours} h")),
         RecordAge::Days(days) => (format!("{days} d"), format!("{days} d")),
     };
-    let wide = format!("zapis sprzed {since}");
+    let wide = format!("record from {since} ago");
     if wide.chars().count() <= usize::from(width) {
         wide
     } else {
-        format!("zapis · {age}")
+        format!("record · {age}")
     }
 }
 
@@ -489,7 +489,7 @@ pub fn transcript_action(transcript: &mut TranscriptState, action: Action) {
     }
 }
 
-/// A step entry as the strip of *Rozmowa* names it.
+/// A step entry as the strip of *Conversation* names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepChip {
     /// The label of the entry, unique within the timeline.
@@ -498,7 +498,7 @@ pub struct StepChip {
     pub icon: Option<&'static str>,
 }
 
-/// *Rozmowa*: the conversation of one step entry at a time, picked on the
+/// *Conversation*: the conversation of one step entry at a time, picked on the
 /// strip of steps above it, newest first. Following (`f`) keeps the newest
 /// step and its newest entry in view; picking a step by hand or scrolling up
 /// in its conversation ends it. Each step
@@ -748,10 +748,10 @@ impl Conversation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope<'a> {
     /// Every step, each under its heading: the order of steps and choices
-    /// over the whole task, which *Rozmowa* once showed in one piece.
+    /// over the whole task, which *Conversation* once showed in one piece.
     Whole,
     /// One entry into a step: its attempts and the choices made in it, no
-    /// heading (*Przebieg*).
+    /// heading (*Progress*).
     Step { state_id: &'a str, visit: u32 },
 }
 
@@ -1087,9 +1087,9 @@ fn workflow_choice_entry(event: &Event, by_person: bool) -> Option<TranscriptEnt
         } => {
             reason = reasoning.as_deref().filter(|text| !text.trim().is_empty());
             if by_person {
-                ("użytkownik".to_string(), output_label.clone(), Operator)
+                ("user".to_string(), output_label.clone(), Operator)
             } else if provider == "conductor" {
-                ("Dyrygent".to_string(), output_label.clone(), Conductor)
+                ("Conductor".to_string(), output_label.clone(), Conductor)
             } else {
                 (
                     format!("agent · {}", one_line(provider)),
@@ -1103,25 +1103,25 @@ fn workflow_choice_entry(event: &Event, by_person: bool) -> Option<TranscriptEnt
             output_label: Some(output),
             ..
         } if *kind == ConductorDecisionKind::ChooseOutput => {
-            ("Dyrygent".to_string(), output.clone(), Conductor)
+            ("Conductor".to_string(), output.clone(), Conductor)
         }
         EventData::HumanInputReceived {
             answered_by,
             output_label: Some(output),
             ..
         } if answered_by.unwrap_or_default() == AnsweredBy::Operator => {
-            ("użytkownik".to_string(), output.clone(), Operator)
+            ("user".to_string(), output.clone(), Operator)
         }
         EventData::HumanTransitionSelected { to_state, .. } => {
-            ("użytkownik".to_string(), to_state.clone(), Operator)
+            ("user".to_string(), to_state.clone(), Operator)
         }
         _ => return None,
     };
 
-    let mut lines = vec![format!("{actor} wybrał opcję: {}", one_line(&choice))];
+    let mut lines = vec![format!("{actor} chose the option: {}", one_line(&choice))];
     if let Some(reason) = reason {
         lines.push(format!(
-            "uzasadnienie: {}",
+            "rationale: {}",
             crate::domain::display::without_unsafe_chars(reason)
         ));
     }
@@ -1132,7 +1132,7 @@ fn workflow_choice_entry(event: &Event, by_person: bool) -> Option<TranscriptEnt
             Vec::new(),
         )
         .with_header(format!(
-            "WYBÓR WORKFLOW · {}",
+            "WORKFLOW CHOICE · {}",
             event.timestamp.format("%H:%M:%S")
         ))
         .with_presentation(presentation)
@@ -1154,10 +1154,10 @@ fn conductor_answer_entry(event: &Event) -> Option<TranscriptEntry> {
     else {
         return None;
     };
-    let mut lines = vec!["Dyrygent odpowiedział na pytanie agenta".to_string()];
+    let mut lines = vec!["The conductor answered the agent question".to_string()];
     if let Some(rationale) = rationale.as_deref().filter(|text| !text.trim().is_empty()) {
         lines.push(format!(
-            "uzasadnienie: {}",
+            "rationale: {}",
             crate::domain::display::without_unsafe_chars(rationale)
         ));
     }
@@ -1168,7 +1168,7 @@ fn conductor_answer_entry(event: &Event) -> Option<TranscriptEntry> {
             Vec::new(),
         )
         .with_header(format!(
-            "ODPOWIEDŹ DYRYGENTA · {}",
+            "CONDUCTOR ANSWER · {}",
             event.timestamp.format("%H:%M:%S")
         ))
         .with_presentation(TranscriptPresentation::Conductor)
@@ -1359,7 +1359,7 @@ fn step_strip_line(
 ) -> (Line<'static>, Option<(usize, usize)>) {
     let steps = conversation.steps();
     if steps.is_empty() {
-        return (Line::styled("brak kroków", styles.of(Role::Done)), None);
+        return (Line::styled("no steps", styles.of(Role::Done)), None);
     }
     let items: Vec<StripItem> = steps
         .iter()
@@ -1542,19 +1542,19 @@ fn activity_row(
 ) -> Line<'static> {
     let works = conversation.agent_works();
     let work = if works {
-        "agent pracuje"
+        "agent works"
     } else {
-        "agent nie pracuje"
+        "agent does not work"
     };
     let (follow, role) = if conversation.follows() {
-        ("śledzi".to_string(), Role::Live)
+        ("tracking".to_string(), Role::Live)
     } else {
         let key = key_of(
             Stack::layered(Context::AgentConversation, Context::Details),
             Action::Follow,
         )
         .unwrap_or_else(|| "f".to_string());
-        (format!("{key} włącz śledzenie"), Role::Attention)
+        (format!("{key} turn tracking on"), Role::Attention)
     };
     activity_line(
         styles,
@@ -1600,13 +1600,13 @@ pub fn render(
     conversation.window = None;
     if conversation.transcript().entries().is_empty() {
         let text = if conversation.is_loading() {
-            format!("{glyph} wczytuję rozmowę kroku…")
+            format!("{glyph} loading the step conversation…")
         } else if conversation.record().is_some() {
-            "brak zapisanej rozmowy".to_string()
+            "no recorded conversation".to_string()
         } else if conversation.steps().is_empty() {
-            "brak rozmowy — żaden krok nie zapisał jej jeszcze".to_string()
+            "no conversation — no step has recorded one yet".to_string()
         } else {
-            "brak rozmowy w tym kroku".to_string()
+            "no conversation in this step".to_string()
         };
         frame.render_widget(
             Paragraph::new(Line::styled(text, styles.of(Role::Done))),
@@ -1626,8 +1626,8 @@ pub fn render(
     );
     let transcript_area = if mode != DisplayMode::Rendered {
         let label = match mode {
-            DisplayMode::Chronology => "chronologia · v: RAW · r: źródło",
-            DisplayMode::Raw => "RAW · v: rozmowa",
+            DisplayMode::Chronology => "chronology · v: RAW · r: source",
+            DisplayMode::Raw => "RAW · v: conversation",
             DisplayMode::Rendered => unreachable!(),
         };
         frame.render_widget(

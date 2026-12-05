@@ -141,7 +141,7 @@ pub fn value_rows(field: &ChooserField, width: usize, focused: bool) -> usize {
         .max(1)
 }
 
-/// The row above a field's value: its label, `(wymagane)`, `◆` and ` · description`.
+/// The row above a field's value: its label, `(required)`, `◆` and ` · description`.
 /// The label and the marks always show; the description takes the rest of
 /// `width` and ends in `…` where it is cut.
 pub fn header_line(
@@ -157,7 +157,7 @@ pub fn header_line(
     };
     let mut spans = vec![Span::styled(one_line(field.label()), label_style)];
     if field.required {
-        spans.push(Span::styled(" (wymagane)", styles.of(Role::Done)));
+        spans.push(Span::styled(" (required)", styles.of(Role::Done)));
     }
     if field.is_proposed() {
         spans.push(Span::styled(" ◆", styles.of(Role::Conductor)));
@@ -194,7 +194,7 @@ pub enum RowFocus {
 const BRANCH_GAP: &str = "   ";
 
 /// The words before the branch's box.
-const BRANCH_LABEL: &str = "gałąź: ";
+const BRANCH_LABEL: &str = "branch: ";
 
 /// The cells left free after the branch's box, at the right edge.
 const BRANCH_RIGHT_GAP: usize = 1;
@@ -203,7 +203,7 @@ const BRANCH_RIGHT_GAP: usize = 1;
 const MIN_BRANCH_BOX: usize = 12;
 
 /// One row for a repository and its branch:
-/// `> ‹ repo ›   gałąź: [branch      ]`. The repository is drawn as a select
+/// `> ‹ repo ›   branch: [branch      ]`. The repository is drawn as a select
 /// (the editing fill under `‹ … ›` while it has the focus); the branch is a
 /// box from its label to one cell before the edge, filled while it has the
 /// focus like every field being edited, and scrolled sideways to keep the

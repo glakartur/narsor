@@ -181,30 +181,30 @@ pub fn derive_task_state(
 /// (`Finished`), or that is archived or being archived, is refused whatever
 /// its runner state. `holds_slot` is [`TaskRecord::holds_capacity`]: for a
 /// `Queued` task, whether the scheduler admitted it. The reasons are for the
-/// owner, in Polish like the rest of the offer.
+/// owner, in English like the rest of the offer.
 pub fn environment_refresh_refusal(
     runner_state: RunnerState,
     task_state: TaskState,
     holds_slot: bool,
 ) -> Option<String> {
     let reason = match runner_state {
-        RunnerState::Archiving | RunnerState::Archived => "zadanie jest archiwizowane",
-        _ if task_state == TaskState::Finished => "zadanie jest zakończone",
+        RunnerState::Archiving | RunnerState::Archived => "the task is being archived",
+        _ if task_state == TaskState::Finished => "the task is finished",
         RunnerState::Stopped | RunnerState::Interrupted => return None,
         RunnerState::Queued if !holds_slot => return None,
         RunnerState::Queued => {
-            "zadanie zostało dopuszczone i zaraz ruszy — gdy ruszy, wstrzymaj je, a potem \
-             odśwież środowisko"
+            "the task was admitted and starts soon — pause it once it starts, then refresh the \
+             environment"
         }
         RunnerState::Provisioning | RunnerState::Running => {
-            "zadanie działa — wstrzymaj je, a potem odśwież środowisko"
+            "the task is running — pause it, then refresh the environment"
         }
         RunnerState::PauseRequested => {
-            "zadanie jest wstrzymywane — poczekaj, aż się zatrzyma, a potem odśwież środowisko"
+            "the task is pausing — wait until it stops, then refresh the environment"
         }
         RunnerState::Unknown => {
-            "nie wiadomo, czy zadanie jeszcze działa — poczekaj, aż kontroler to ustali, \
-             a potem odśwież środowisko"
+            "it is not known whether the task still runs — wait until the controller finds out, \
+             then refresh the environment"
         }
     };
     Some(reason.to_string())

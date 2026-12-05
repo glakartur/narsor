@@ -3,8 +3,8 @@
   "def": {
    "composer": {
     "entry": 0,
-    "help": "Odpowiada agentowi.",
-    "label": "Odpowiedź agentowi"
+    "help": "Answers the agent.",
+    "label": "Answer to the agent"
    },
    "context": [
     {
@@ -15,7 +15,7 @@
    "continuation": "resume_agent",
    "entries": [
     {
-     "description": "Odpowiedź wznawia sesję agenta.",
+     "description": "The answer resumes the session of the agent.",
      "fields": [
       {
        "kind": {
@@ -27,11 +27,11 @@
        "required": true
       }
      ],
-     "label": "Odpowiedz agentowi",
+     "label": "Answer the agent",
      "plan": "answer",
      "recommended": false,
      "resumes": "review_scope",
-     "summary": "odpowiedziano agentowi"
+     "summary": "answered the agent"
     }
    ],
    "episode": "ep-q"
@@ -61,33 +61,33 @@
      "tone": "plain"
     },
     {
-     "text": "Wejścia: 5/5",
+     "text": "Entries: 5/5",
      "tone": "problem"
     }
    ],
    "continuation": "entry_limit",
    "entries": [
     {
-     "description": "Uruchom krok jeszcze raz, zwiększając licznik.",
-     "label": "Kontynuuj",
+     "description": "Run the step once more, raising the counter.",
+     "label": "Continue",
      "plan": {
       "entry_limit": {
        "decision": "continue"
       }
      },
      "recommended": false,
-     "summary": "kontynuowano po limicie"
+     "summary": "continued after the limit"
     },
     {
-     "description": "Wyzeruj licznik wejść i uruchom krok. Limit przestaje chronić przed pętlą, aż licznik znów dojdzie do 5.",
-     "label": "Wyzeruj licznik",
+     "description": "Reset the entry counter and run the step. The limit stops guarding against a loop until the counter reaches 5 again.",
+     "label": "Reset counter",
      "plan": {
       "entry_limit": {
        "decision": "reset_counter"
       }
      },
      "recommended": false,
-     "summary": "wyzerowano licznik i kontynuowano"
+     "summary": "counter reset and continued"
     }
    ],
    "episode": "ep-q"
@@ -174,18 +174,18 @@
      "tone": "problem"
     },
     {
-     "text": "katalog: /tmp/task",
+     "text": "directory: /tmp/task",
      "tone": "dim"
     },
     {
-     "text": "reguły zgody: Bash(cargo test)",
+     "text": "permission rules: Bash(cargo test)",
      "tone": "dim"
     }
    ],
    "continuation": "resolve_permission",
    "entries": [
     {
-     "description": "Agent wznowi tę sesję z informacją, że te operacje są zablokowane.",
+     "description": "The agent resumes this session and learns that these operations are blocked.",
      "fields": [
       {
        "kind": {
@@ -197,7 +197,7 @@
        "required": false
       }
      ],
-     "label": "Odmów",
+     "label": "Deny",
      "plan": {
       "permission": {
        "decision": {
@@ -207,11 +207,11 @@
       }
      },
      "recommended": false,
-     "summary": "odmówiono dostępu agentowi"
+     "summary": "denied the agent"
     },
     {
-     "description": "Agent wznowi sesję i może je uruchomić. Reguły tylko dla bieżącego tasku: Bash(cargo test)",
-     "label": "Zezwól dokładnie na to polecenie",
+     "description": "The agent resumes its session and can run them. Rules for the current task only: Bash(cargo test)",
+     "label": "Allow exactly this command",
      "plan": {
       "permission": {
        "decision": {
@@ -221,11 +221,11 @@
       }
      },
      "recommended": false,
-     "summary": "zezwolono na tę operację"
+     "summary": "allowed this operation"
     },
     {
-     "description": "Zgoda obejmie te grupy poleceń do końca bieżącego tasku.",
-     "label": "Zezwól na grupę: Bash(cargo test *)",
+     "description": "The permission covers these command groups until the end of the current task.",
+     "label": "Allow the group: Bash(cargo test *)",
      "plan": {
       "permission": {
        "decision": {
@@ -235,13 +235,13 @@
       }
      },
      "recommended": false,
-     "summary": "zezwolono na grupę poleceń w tym tasku"
+     "summary": "allowed the command group in this task"
     },
     {
-     "description": "Wpisz całe polecenie albo jego początek z * na końcu, np. npm run *. Zgoda obejmie pasujące polecenia Bash do końca bieżącego tasku.",
+     "description": "Type the whole command or its start with * at the end, for example npm run *. The permission covers the matching Bash commands until the end of the current task.",
      "fields": [
       {
-       "description": "Polecenie złożone (&&, ;, |, pętla) Claude Code sprawdza po częściach: wtedy pomoże tylko *. Sam * zezwala na KAŻDE polecenie Bash.",
+       "description": "Claude Code checks a compound command (&&, ;, |, loop) part by part: then only * helps. A lone * allows EVERY Bash command.",
        "kind": {
         "text": {
          "multiline": false
@@ -252,7 +252,7 @@
        "value": "cargo test"
       }
      ],
-     "label": "Zezwól według wzorca…",
+     "label": "Allow by pattern…",
      "plan": {
       "permission": {
        "decision": {
@@ -262,7 +262,7 @@
       }
      },
      "recommended": false,
-     "summary": "zezwolono na polecenia według wzorca w tym tasku"
+     "summary": "allowed the commands that match the pattern in this task"
     }
    ],
    "episode": "ep-q"
@@ -304,8 +304,8 @@
   "def": {
    "composer": {
     "entry": 1,
-    "help": "Wysyła wiadomość do agenta.",
-    "label": "Odpowiedź do rozmowy"
+    "help": "Sends a message to the agent.",
+    "label": "Reply in the conversation"
    },
    "context": [
     {
@@ -317,7 +317,7 @@
      "tone": "problem"
     },
     {
-     "text": "◆ dyrygent: Testy przechodzą.",
+     "text": "◆ conductor: Testy przechodzą.",
      "tone": "conductor"
     }
    ],
@@ -327,7 +327,7 @@
      "description": "Funkcja gotowa.",
      "fields": [
       {
-       "description": "wymagane, chyba że kontekst już ma wartość",
+       "description": "required unless the context already has a value",
        "kind": {
         "text": {
          "multiline": true
@@ -364,10 +364,10 @@
       }
      },
      "recommended": true,
-     "summary": "rozwiązano problem: implemented"
+     "summary": "problem resolved: implemented"
     },
     {
-     "description": "Wiadomość wznawia ten sam krok agenta; wynik ustawi on sam.",
+     "description": "The message resumes the same agent step; the agent sets the result itself.",
      "fields": [
       {
        "kind": {
@@ -379,11 +379,11 @@
        "required": true
       }
      ],
-     "label": "Napisz do agenta",
+     "label": "Write to the agent",
      "plan": "message",
      "recommended": false,
      "resumes": "implement",
-     "summary": "wysłano wiadomość do agenta"
+     "summary": "message sent to the agent"
     }
    ],
    "episode": "ep-p"
@@ -454,7 +454,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano approved"
+     "summary": "answered approved"
     },
     {
      "description": "Zakres wymaga poprawy. Agent planu wznowi swoją sesję.",
@@ -479,7 +479,7 @@
      "recommended": false,
      "resumes": "",
      "resumes_attempt": "act-plan",
-     "summary": "odpowiedziano revise ↩ wraca do agenta"
+     "summary": "answered revise ↩ returns to the agent"
     },
     {
      "description": "",
@@ -502,7 +502,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano reject"
+     "summary": "answered reject"
     }
    ],
    "episode": "ep-1"
@@ -551,7 +551,7 @@
      "tone": "plain"
     },
     {
-     "text": "uzasadnienie: Plan czeka na decyzję o migracji.",
+     "text": "reason: Plan czeka na decyzję o migracji.",
      "tone": "plain"
     },
     {
@@ -586,7 +586,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano approved"
+     "summary": "answered approved"
     },
     {
      "description": "Zakres wymaga poprawy. Agent planu wznowi swoją sesję.",
@@ -611,7 +611,7 @@
      "recommended": false,
      "resumes": "",
      "resumes_attempt": "act-plan",
-     "summary": "odpowiedziano revise ↩ wraca do agenta"
+     "summary": "answered revise ↩ returns to the agent"
     },
     {
      "description": "",
@@ -634,7 +634,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano reject"
+     "summary": "answered reject"
     }
    ],
    "episode": "ep-1"
@@ -696,7 +696,7 @@
      "tone": "plain"
     },
     {
-     "text": "uzasadnienie: brak uzasadnienia",
+     "text": "reason: brak uzasadnienia",
      "tone": "plain"
     },
     {
@@ -731,7 +731,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano approved"
+     "summary": "answered approved"
     },
     {
      "description": "Zakres wymaga poprawy. Agent planu wznowi swoją sesję.",
@@ -756,7 +756,7 @@
      "recommended": false,
      "resumes": "",
      "resumes_attempt": "act-plan",
-     "summary": "odpowiedziano revise ↩ wraca do agenta"
+     "summary": "answered revise ↩ returns to the agent"
     },
     {
      "description": "",
@@ -779,7 +779,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano reject"
+     "summary": "answered reject"
     }
    ],
    "episode": "ep-1"
@@ -864,7 +864,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano out1"
+     "summary": "answered out1"
     },
     {
      "description": "",
@@ -887,7 +887,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano out2"
+     "summary": "answered out2"
     },
     {
      "description": "",
@@ -910,7 +910,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano out3"
+     "summary": "answered out3"
     },
     {
      "description": "",
@@ -933,7 +933,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano out4"
+     "summary": "answered out4"
     },
     {
      "description": "",
@@ -956,7 +956,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano out5"
+     "summary": "answered out5"
     },
     {
      "description": "",
@@ -979,7 +979,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano out6"
+     "summary": "answered out6"
     }
    ],
    "episode": "ep-1"
@@ -1029,7 +1029,7 @@
      "tone": "plain"
     },
     {
-     "text": "wybór agenta: approved",
+     "text": "agent's choice: approved",
      "tone": "plain"
     },
     {
@@ -1037,7 +1037,7 @@
      "tone": "dim"
     },
     {
-     "text": "uzasadnienie: Dokument jest kompletny.",
+     "text": "reason: Dokument jest kompletny.",
      "tone": "plain"
     },
     {
@@ -1052,14 +1052,14 @@
    "continuation": "approve_output",
    "entries": [
     {
-     "description": "Przyjmuje wynik agenta; zadanie idzie dalej.",
-     "label": "Akceptuj",
+     "description": "Accepts the result of the agent; the task goes on.",
+     "label": "Accept",
      "plan": "approve",
      "recommended": false,
-     "summary": "zaakceptowano approved"
+     "summary": "accepted approved"
     },
     {
-     "description": "Agent wznowi swoją sesję z Twoim komentarzem i przygotuje nowy wynik.",
+     "description": "The agent resumes its session with your comment and prepares a new result.",
      "fields": [
       {
        "kind": {
@@ -1071,11 +1071,11 @@
        "required": true
       }
      ],
-     "label": "Zwróć agentowi",
+     "label": "Return to the agent",
      "plan": "return",
      "recommended": false,
      "resumes": "doc_review",
-     "summary": "zwrócono agentowi"
+     "summary": "returned to the agent"
     }
    ],
    "episode": "ep-a"
@@ -1124,7 +1124,7 @@
      "tone": "plain"
     },
     {
-     "text": "wybór agenta: approved",
+     "text": "agent's choice: approved",
      "tone": "plain"
     },
     {
@@ -1132,21 +1132,21 @@
      "tone": "dim"
     },
     {
-     "text": "uzasadnienie: brak uzasadnienia",
+     "text": "reason: no reason given",
      "tone": "plain"
     }
    ],
    "continuation": "approve_output",
    "entries": [
     {
-     "description": "Przyjmuje wynik agenta; zadanie idzie dalej.",
-     "label": "Akceptuj",
+     "description": "Accepts the result of the agent; the task goes on.",
+     "label": "Accept",
      "plan": "approve",
      "recommended": false,
-     "summary": "zaakceptowano approved"
+     "summary": "accepted approved"
     },
     {
-     "description": "Agent wznowi swoją sesję z Twoim komentarzem i przygotuje nowy wynik.",
+     "description": "The agent resumes its session with your comment and prepares a new result.",
      "fields": [
       {
        "kind": {
@@ -1158,11 +1158,11 @@
        "required": true
       }
      ],
-     "label": "Zwróć agentowi",
+     "label": "Return to the agent",
      "plan": "return",
      "recommended": false,
      "resumes": "doc_review",
-     "summary": "zwrócono agentowi"
+     "summary": "returned to the agent"
     }
    ],
    "episode": "ep-a"
@@ -1202,7 +1202,7 @@
      "tone": "plain"
     },
     {
-     "text": "uzasadnienie: ok[31m czerwony",
+     "text": "reason: ok[31m czerwony",
      "tone": "plain"
     },
     {
@@ -1237,7 +1237,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano approved"
+     "summary": "answered approved"
     },
     {
      "description": "Zakres wymaga poprawy. Agent planu wznowi swoją sesję.",
@@ -1262,7 +1262,7 @@
      "recommended": false,
      "resumes": "",
      "resumes_attempt": "act-plan",
-     "summary": "odpowiedziano revise ↩ wraca do agenta"
+     "summary": "answered revise ↩ returns to the agent"
     },
     {
      "description": "",
@@ -1285,7 +1285,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano reject"
+     "summary": "answered reject"
     }
    ],
    "episode": "ep-1"
@@ -1370,7 +1370,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano approved"
+     "summary": "answered approved"
     },
     {
      "description": "Zakres wymaga poprawy. Agent planu wznowi swoją sesję.",
@@ -1395,7 +1395,7 @@
      "recommended": false,
      "resumes": "",
      "resumes_attempt": "act-plan",
-     "summary": "odpowiedziano revise ↩ wraca do agenta"
+     "summary": "answered revise ↩ returns to the agent"
     },
     {
      "description": "",
@@ -1418,7 +1418,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano reject"
+     "summary": "answered reject"
     }
    ],
    "episode": "ep-1"
@@ -1463,8 +1463,8 @@
   "def": {
    "composer": {
     "entry": 0,
-    "help": "Odpowiada agentowi.",
-    "label": "Odpowiedź agentowi"
+    "help": "Answers the agent.",
+    "label": "Answer to the agent"
    },
    "context": [
     {
@@ -1475,7 +1475,7 @@
    "continuation": "resume_agent",
    "entries": [
     {
-     "description": "Odpowiedź wznawia sesję agenta.",
+     "description": "The answer resumes the session of the agent.",
      "fields": [
       {
        "kind": {
@@ -1487,11 +1487,11 @@
        "required": true
       }
      ],
-     "label": "Odpowiedz agentowi",
+     "label": "Answer the agent",
      "plan": "answer",
      "recommended": false,
      "resumes": "review_scope",
-     "summary": "odpowiedziano agentowi"
+     "summary": "answered the agent"
     }
    ],
    "episode": "ep-1"
@@ -1539,7 +1539,7 @@
      "tone": "plain"
     },
     {
-     "text": "wybór agenta: reviewed",
+     "text": "agent's choice: reviewed",
      "tone": "plain"
     },
     {
@@ -1547,21 +1547,21 @@
      "tone": "dim"
     },
     {
-     "text": "uzasadnienie: brak uzasadnienia",
+     "text": "reason: no reason given",
      "tone": "plain"
     }
    ],
    "continuation": "approve_output",
    "entries": [
     {
-     "description": "Przyjmuje wynik agenta; zadanie idzie dalej.",
-     "label": "Akceptuj",
+     "description": "Accepts the result of the agent; the task goes on.",
+     "label": "Accept",
      "plan": "approve",
      "recommended": false,
-     "summary": "zaakceptowano reviewed"
+     "summary": "accepted reviewed"
     },
     {
-     "description": "Agent wznowi swoją sesję z Twoim komentarzem i przygotuje nowy wynik.",
+     "description": "The agent resumes its session with your comment and prepares a new result.",
      "fields": [
       {
        "kind": {
@@ -1573,11 +1573,11 @@
        "required": true
       }
      ],
-     "label": "Zwróć agentowi",
+     "label": "Return to the agent",
      "plan": "return",
      "recommended": false,
      "resumes": "review_scope",
-     "summary": "zwrócono agentowi"
+     "summary": "returned to the agent"
     }
    ],
    "episode": "ep-1"
@@ -1621,8 +1621,8 @@
   "def": {
    "composer": {
     "entry": 0,
-    "help": "Odpowiada agentowi.",
-    "label": "Odpowiedź agentowi"
+    "help": "Answers the agent.",
+    "label": "Answer to the agent"
    },
    "context": [
     {
@@ -1633,7 +1633,7 @@
    "continuation": "resume_agent",
    "entries": [
     {
-     "description": "Odpowiedź wznawia sesję agenta.",
+     "description": "The answer resumes the session of the agent.",
      "fields": [
       {
        "kind": {
@@ -1645,11 +1645,11 @@
        "required": true
       }
      ],
-     "label": "Odpowiedz agentowi",
+     "label": "Answer the agent",
      "plan": "answer",
      "recommended": false,
      "resumes": "review",
-     "summary": "odpowiedziano agentowi"
+     "summary": "answered the agent"
     }
    ],
    "episode": "ep-q"
@@ -1703,7 +1703,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano approved"
+     "summary": "answered approved"
     },
     {
      "description": "Zakres wymaga poprawy.",
@@ -1728,7 +1728,7 @@
      "recommended": false,
      "resumes": "",
      "resumes_attempt": "act-plan",
-     "summary": "odpowiedziano revise ↩ wraca do agenta"
+     "summary": "answered revise ↩ returns to the agent"
     },
     {
      "description": "",
@@ -1751,7 +1751,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano reject"
+     "summary": "answered reject"
     }
    ],
    "episode": "ep-1"
@@ -1824,7 +1824,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano approved"
+     "summary": "answered approved"
     },
     {
      "description": "Zakres wymaga poprawy.",
@@ -1849,7 +1849,7 @@
      "recommended": false,
      "resumes": "",
      "resumes_attempt": "act-plan",
-     "summary": "odpowiedziano revise ↩ wraca do agenta"
+     "summary": "answered revise ↩ returns to the agent"
     },
     {
      "description": "",
@@ -1872,7 +1872,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano reject"
+     "summary": "answered reject"
     }
    ],
    "episode": "ep-2"
@@ -1922,7 +1922,7 @@
      "tone": "plain"
     },
     {
-     "text": "wybór agenta: reviewed",
+     "text": "agent's choice: reviewed",
      "tone": "plain"
     },
     {
@@ -1930,21 +1930,21 @@
      "tone": "dim"
     },
     {
-     "text": "uzasadnienie: brak uzasadnienia",
+     "text": "reason: no reason given",
      "tone": "plain"
     }
    ],
    "continuation": "approve_output",
    "entries": [
     {
-     "description": "Przyjmuje wynik agenta; zadanie idzie dalej.",
-     "label": "Akceptuj",
+     "description": "Accepts the result of the agent; the task goes on.",
+     "label": "Accept",
      "plan": "approve",
      "recommended": false,
-     "summary": "zaakceptowano reviewed"
+     "summary": "accepted reviewed"
     },
     {
-     "description": "Agent wznowi swoją sesję z Twoim komentarzem i przygotuje nowy wynik.",
+     "description": "The agent resumes its session with your comment and prepares a new result.",
      "fields": [
       {
        "kind": {
@@ -1956,11 +1956,11 @@
        "required": true
       }
      ],
-     "label": "Zwróć agentowi",
+     "label": "Return to the agent",
      "plan": "return",
      "recommended": false,
      "resumes": "review_scope",
-     "summary": "zwrócono agentowi"
+     "summary": "returned to the agent"
     }
    ],
    "episode": "ep-a"
@@ -1999,8 +1999,8 @@
   "def": {
    "composer": {
     "entry": 2,
-    "help": "Wysyła wiadomość do agenta.",
-    "label": "Odpowiedź do rozmowy"
+    "help": "Sends a message to the agent.",
+    "label": "Reply in the conversation"
    },
    "context": [
     {
@@ -2012,7 +2012,7 @@
      "tone": "problem"
     },
     {
-     "text": "odrzucona odpowiedź agenta: brak etykiety …Done, all tests pass.",
+     "text": "rejected answer of the agent: brak etykiety …Done, all tests pass.",
      "tone": "dim"
     }
    ],
@@ -2022,7 +2022,7 @@
      "description": "Funkcja gotowa.",
      "fields": [
       {
-       "description": "wymagane, chyba że kontekst już ma wartość",
+       "description": "required unless the context already has a value",
        "kind": {
         "text": {
          "multiline": true
@@ -2057,13 +2057,13 @@
       }
      },
      "recommended": false,
-     "summary": "rozwiązano problem: implemented"
+     "summary": "problem resolved: implemented"
     },
     {
      "description": "Najpierw decyzja człowieka.",
      "fields": [
       {
-       "description": "wymagane przez stan, do którego prowadzi etykieta",
+       "description": "required by the state that the label leads to",
        "kind": {
         "text": {
          "multiline": true
@@ -2098,10 +2098,10 @@
       }
      },
      "recommended": false,
-     "summary": "rozwiązano problem: needs_human_decision"
+     "summary": "problem resolved: needs_human_decision"
     },
     {
-     "description": "Wiadomość wznawia ten sam krok agenta; wynik ustawi on sam.",
+     "description": "The message resumes the same agent step; the agent sets the result itself.",
      "fields": [
       {
        "kind": {
@@ -2113,11 +2113,11 @@
        "required": true
       }
      ],
-     "label": "Napisz do agenta",
+     "label": "Write to the agent",
      "plan": "message",
      "recommended": false,
      "resumes": "implement",
-     "summary": "wysłano wiadomość do agenta"
+     "summary": "message sent to the agent"
     }
    ],
    "episode": "ep-p"
@@ -2173,8 +2173,8 @@
   "def": {
    "composer": {
     "entry": 2,
-    "help": "Wysyła wiadomość do agenta.",
-    "label": "Odpowiedź do rozmowy"
+    "help": "Sends a message to the agent.",
+    "label": "Reply in the conversation"
    },
    "context": [
     {
@@ -2186,11 +2186,11 @@
      "tone": "problem"
     },
     {
-     "text": "odrzucona odpowiedź agenta: brak etykiety …Done, all tests pass.",
+     "text": "rejected answer of the agent: brak etykiety …Done, all tests pass.",
      "tone": "dim"
     },
     {
-     "text": "◆ dyrygent: Odpowiedź mówi, że testy przechodzą.",
+     "text": "◆ conductor: Odpowiedź mówi, że testy przechodzą.",
      "tone": "conductor"
     }
    ],
@@ -2200,7 +2200,7 @@
      "description": "Funkcja gotowa.",
      "fields": [
       {
-       "description": "wymagane, chyba że kontekst już ma wartość",
+       "description": "required unless the context already has a value",
        "kind": {
         "text": {
          "multiline": true
@@ -2248,13 +2248,13 @@
       }
      },
      "recommended": true,
-     "summary": "rozwiązano problem: implemented"
+     "summary": "problem resolved: implemented"
     },
     {
      "description": "Najpierw decyzja człowieka.",
      "fields": [
       {
-       "description": "wymagane przez stan, do którego prowadzi etykieta",
+       "description": "required by the state that the label leads to",
        "kind": {
         "text": {
          "multiline": true
@@ -2289,10 +2289,10 @@
       }
      },
      "recommended": false,
-     "summary": "rozwiązano problem: needs_human_decision"
+     "summary": "problem resolved: needs_human_decision"
     },
     {
-     "description": "Wiadomość wznawia ten sam krok agenta; wynik ustawi on sam.",
+     "description": "The message resumes the same agent step; the agent sets the result itself.",
      "fields": [
       {
        "kind": {
@@ -2304,11 +2304,11 @@
        "required": true
       }
      ],
-     "label": "Napisz do agenta",
+     "label": "Write to the agent",
      "plan": "message",
      "recommended": false,
      "resumes": "implement",
-     "summary": "wysłano wiadomość do agenta"
+     "summary": "message sent to the agent"
     }
    ],
    "episode": "ep-p"
@@ -2372,8 +2372,8 @@
   "def": {
    "composer": {
     "entry": 0,
-    "help": "Odpowiada agentowi.",
-    "label": "Odpowiedź agentowi"
+    "help": "Answers the agent.",
+    "label": "Answer to the agent"
    },
    "context": [
     {
@@ -2384,7 +2384,7 @@
    "continuation": "resume_agent",
    "entries": [
     {
-     "description": "Odpowiedź wznawia sesję agenta.",
+     "description": "The answer resumes the session of the agent.",
      "fields": [
       {
        "kind": {
@@ -2396,11 +2396,11 @@
        "required": true
       }
      ],
-     "label": "Odpowiedz agentowi",
+     "label": "Answer the agent",
      "plan": "answer",
      "recommended": false,
      "resumes": "review_scope",
-     "summary": "odpowiedziano agentowi"
+     "summary": "answered the agent"
     }
    ],
    "episode": "ep-q"
@@ -2427,8 +2427,8 @@
   "def": {
    "composer": {
     "entry": 0,
-    "help": "Odpowiada agentowi.",
-    "label": "Odpowiedź agentowi"
+    "help": "Answers the agent.",
+    "label": "Answer to the agent"
    },
    "context": [
     {
@@ -2439,7 +2439,7 @@
    "continuation": "resume_agent",
    "entries": [
     {
-     "description": "Odpowiedź wznawia sesję agenta.",
+     "description": "The answer resumes the session of the agent.",
      "fields": [
       {
        "kind": {
@@ -2452,11 +2452,11 @@
        "value": "wersja 2"
       }
      ],
-     "label": "Odpowiedz agentowi",
+     "label": "Answer the agent",
      "plan": "answer",
      "recommended": false,
      "resumes": "review_scope",
-     "summary": "odpowiedziano agentowi"
+     "summary": "answered the agent"
     }
    ],
    "episode": "ep-q"
@@ -2510,7 +2510,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano answered"
+     "summary": "answered answered"
     },
     {
      "description": "",
@@ -2533,7 +2533,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano replan"
+     "summary": "answered replan"
     }
    ],
    "episode": "ep-g"
@@ -2578,7 +2578,7 @@
      "tone": "plain"
     },
     {
-     "text": "wybór agenta: reviewed",
+     "text": "agent's choice: reviewed",
      "tone": "plain"
     },
     {
@@ -2586,21 +2586,21 @@
      "tone": "dim"
     },
     {
-     "text": "uzasadnienie: brak uzasadnienia",
+     "text": "reason: no reason given",
      "tone": "plain"
     }
    ],
    "continuation": "approve_output",
    "entries": [
     {
-     "description": "Przyjmuje wynik agenta; zadanie idzie dalej.",
-     "label": "Akceptuj",
+     "description": "Accepts the result of the agent; the task goes on.",
+     "label": "Accept",
      "plan": "approve",
      "recommended": false,
-     "summary": "zaakceptowano reviewed"
+     "summary": "accepted reviewed"
     },
     {
-     "description": "Sesji agenta nie da się wznowić: komentarz zaczyna nową sesję i nowy wynik.",
+     "description": "The agent session cannot be resumed: the comment starts a new session and a new result.",
      "fields": [
       {
        "kind": {
@@ -2612,11 +2612,11 @@
        "required": true
       }
      ],
-     "label": "Nowa sesja",
+     "label": "New session",
      "plan": "return",
      "recommended": false,
      "resumes": "review_scope",
-     "summary": "zwrócono agentowi"
+     "summary": "returned to the agent"
     }
    ],
    "episode": "ep-a"
@@ -2682,7 +2682,7 @@
       }
      },
      "recommended": false,
-     "summary": "odpowiedziano approve"
+     "summary": "answered approve"
     },
     {
      "description": "",
@@ -2706,7 +2706,7 @@
      },
      "recommended": false,
      "resumes": "",
-     "summary": "odpowiedziano revise ↩ wraca do agenta"
+     "summary": "answered revise ↩ returns to the agent"
     }
    ],
    "episode": "ep-r"
@@ -2763,7 +2763,7 @@
    ],
    "entries": [
     {
-     "label": "Odpowiedz",
+     "label": "Answer",
      "description": "Which one?",
      "fields": [
       {
@@ -2782,7 +2782,7 @@
        "label_field": null
       }
      },
-     "summary": "odpowiedziano"
+     "summary": "answered"
     }
    ]
   }
@@ -2799,18 +2799,18 @@
      "tone": "problem"
     },
     {
-     "text": "katalog: /tmp/task",
+     "text": "directory: /tmp/task",
      "tone": "dim"
     },
     {
-     "text": "regu\u0142y zgody: Bash(cargo test)",
+     "text": "permission rules: Bash(cargo test)",
      "tone": "dim"
     }
    ],
    "continuation": "resolve_permission",
    "entries": [
     {
-     "description": "Agent wznowi t\u0119 sesj\u0119 z informacj\u0105, \u017ce te operacje s\u0105 zablokowane.",
+     "description": "The agent resumes this session and learns that these operations are blocked.",
      "fields": [
       {
        "kind": {
@@ -2822,7 +2822,7 @@
        "required": false
       }
      ],
-     "label": "Odm\u00f3w",
+     "label": "Deny",
      "plan": {
       "permission": {
        "decision": {
@@ -2832,11 +2832,11 @@
       }
      },
      "recommended": false,
-     "summary": "odm\u00f3wiono dost\u0119pu agentowi"
+     "summary": "denied the agent"
     },
     {
-     "description": "Agent wznowi sesj\u0119 i mo\u017ce je uruchomi\u0107. Regu\u0142y tylko dla bie\u017c\u0105cego tasku: Bash(cargo test)",
-     "label": "Zezw\u00f3l dok\u0142adnie na to polecenie",
+     "description": "The agent resumes its session and can run them. Rules for the current task only: Bash(cargo test)",
+     "label": "Allow exactly this command",
      "plan": {
       "permission": {
        "decision": {
@@ -2846,11 +2846,11 @@
       }
      },
      "recommended": false,
-     "summary": "zezwolono na t\u0119 operacj\u0119"
+     "summary": "allowed this operation"
     },
     {
-     "description": "Zgoda obejmie te grupy polece\u0144 do ko\u0144ca bie\u017c\u0105cego tasku.",
-     "label": "Zezw\u00f3l na grup\u0119: Bash(cargo test *)",
+     "description": "The permission covers these command groups until the end of the current task.",
+     "label": "Allow the group: Bash(cargo test *)",
      "plan": {
       "permission": {
        "decision": {
@@ -2860,13 +2860,13 @@
       }
      },
      "recommended": false,
-     "summary": "zezwolono na grup\u0119 polece\u0144 w tym tasku"
+     "summary": "allowed the command group in this task"
     },
     {
-     "description": "Wpisz ca\u0142e polecenie albo jego pocz\u0105tek z * na ko\u0144cu, np. npm run *. Zgoda obejmie pasuj\u0105ce polecenia Bash do ko\u0144ca bie\u017c\u0105cego tasku.",
+     "description": "Type the whole command or its start with * at the end, for example npm run *. The permission covers the matching Bash commands until the end of the current task.",
      "fields": [
       {
-       "description": "Polecenie z\u0142o\u017cone (&&, ;, |, p\u0119tla) Claude Code sprawdza po cz\u0119\u015bciach: wtedy pomo\u017ce tylko *. Sam * zezwala na KA\u017bDE polecenie Bash.",
+       "description": "Claude Code checks a compound command (&&, ;, |, loop) part by part: then only * helps. A lone * allows EVERY Bash command.",
        "kind": {
         "text": {
          "multiline": false
@@ -2877,7 +2877,7 @@
        "value": "cargo test"
       }
      ],
-     "label": "Zezw\u00f3l wed\u0142ug wzorca\u2026",
+     "label": "Allow by pattern\u2026",
      "plan": {
       "permission": {
        "decision": {
@@ -2887,7 +2887,7 @@
       }
      },
      "recommended": false,
-     "summary": "zezwolono na polecenia wed\u0142ug wzorca w tym tasku"
+     "summary": "allowed the commands that match the pattern in this task"
     }
    ],
    "episode": "ep-p2"
@@ -2936,7 +2936,7 @@
    "continuation": "resume_agent",
    "entries": [
     {
-     "description": "Odpowiedź wznawia sesję agenta.",
+     "description": "The answer resumes the session of the agent.",
      "fields": [
       {
        "kind": {
@@ -2971,11 +2971,11 @@
        "required": false
       }
      ],
-     "label": "Odpowiedz agentowi",
+     "label": "Answer the agent",
      "plan": "answer",
      "recommended": false,
      "resumes": "review_scope",
-     "summary": "odpowiedziano agentowi"
+     "summary": "answered the agent"
     }
    ],
    "episode": "ep-q"
@@ -3020,7 +3020,7 @@
    "continuation": "resume_agent",
    "entries": [
     {
-     "description": "Odpowiedź wznawia sesję agenta.",
+     "description": "The answer resumes the session of the agent.",
      "fields": [
       {
        "kind": {
@@ -3055,11 +3055,11 @@
        "required": false
       }
      ],
-     "label": "Odpowiedz agentowi",
+     "label": "Answer the agent",
      "plan": "answer",
      "recommended": false,
      "resumes": "review_scope",
-     "summary": "odpowiedziano agentowi"
+     "summary": "answered the agent"
     }
    ],
    "episode": "ep-q"
@@ -3104,7 +3104,7 @@
    "continuation": "resume_agent",
    "entries": [
     {
-     "description": "Odpowiedź wznawia sesję agenta.",
+     "description": "The answer resumes the session of the agent.",
      "fields": [
       {
        "kind": {
@@ -3139,11 +3139,11 @@
        "required": false
       }
      ],
-     "label": "Odpowiedz agentowi",
+     "label": "Answer the agent",
      "plan": "answer",
      "recommended": false,
      "resumes": "review_scope",
-     "summary": "odpowiedziano agentowi"
+     "summary": "answered the agent"
     }
    ],
    "episode": "ep-q"

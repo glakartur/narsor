@@ -1,7 +1,7 @@
 //! The installation's default agent harness (U5, R12–R15).
 //!
 //! The header says which harness is in force — `harness claude-code
-//! (konfiguracja)` while the configured value holds, `harness opencode` once
+//! (config)` while the configured value holds, `harness opencode` once
 //! an override replaced it — and Harness in the view menu, from any view,
 //! opens the list to change it. It is one setting of the
 //! daemon (`/settings/agent-harness`), not of a task: the same thing
@@ -17,7 +17,7 @@
 //!
 //! # The list
 //!
-//! First "domyślny z konfiguracji (<configured>)", which removes the
+//! First "default from the config (<configured>)", which removes the
 //! override, then the harnesses the daemon supports, in its order. The one in
 //! force is marked `●` and greyed out: choosing it changes nothing. The list
 //! closes as soon as a choice is made; until the daemon answers, the header
@@ -34,10 +34,10 @@ use super::notify::Severity;
 use super::{failure_reason, Request, TaskApp};
 
 /// Why the entry in force cannot be chosen.
-const CURRENT: &str = "to jest obecny wybór";
+const CURRENT: &str = "this is the current choice";
 
 /// Shown when the daemon names no harness at all.
-const NONE_SUPPORTED: &str = "demon nie zgłasza obsługiwanych harnessów";
+const NONE_SUPPORTED: &str = "the daemon reports no supported harnesses";
 
 /// One entry of the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,11 +77,11 @@ impl HarnessList {
                 let marker = if current(choice) { "● " } else { "  " };
                 let item = match choice {
                     Choice::Configured => ChooserItem::new(
-                        format!("{marker}domyślny z konfiguracji ({configured})"),
+                        format!("{marker}default from the config ({configured})"),
                         format!(
-                            "Usuwa nadpisanie: akcje agentów, które nie wskazują harnessu w \
-                             workflow, i dyrygenci idą na harnessie z konfiguracji demona \
-                             ({configured})."
+                            "Removes the override: agent actions that name no harness in the \
+                             workflow, and the conductors, use the harness from the daemon \
+                             config ({configured})."
                         ),
                     ),
                     Choice::Named(name) => {
@@ -89,16 +89,16 @@ impl HarnessList {
                         ChooserItem::new(
                             format!("{marker}{name}"),
                             format!(
-                                "Ustawia „{name}” jako domyślny harness instalacji: dla akcji \
-                                 agentów, które nie wskazują harnessu w workflow, i dla \
-                                 dyrygentów. Zostaje do zmiany albo powrotu do konfiguracji."
+                                "Sets \"{name}\" as the default harness of the installation: for \
+                                 agent actions that name no harness in the workflow, and for \
+                                 the conductors. It stays until you change it or go back to the config."
                             ),
                         )
                     }
                     Choice::Nothing => ChooserItem::new(
                         format!("  {NONE_SUPPORTED}"),
-                        "Demon nie podał listy harnessów, które obsługuje; zostaje tylko \
-                         wartość z konfiguracji.",
+                        "The daemon gave no list of the harnesses it supports; only the \
+                         value from the config stays.",
                     )
                     .unavailable(NONE_SUPPORTED),
                 };
@@ -186,7 +186,7 @@ impl TaskApp {
             self.notify(
                 Severity::Error,
                 format!(
-                    "domyślny harness: nie udało się odczytać — {}",
+                    "default harness: could not read — {}",
                     failure_reason(&error)
                 ),
             );
@@ -252,22 +252,19 @@ impl TaskApp {
         match result {
             Ok(snapshot) => {
                 let tail = if snapshot.override_harness.is_none() {
-                    " (konfiguracja)"
+                    " (config)"
                 } else {
                     ""
                 };
                 self.notify(
                     Severity::Success,
-                    format!("domyślny harness: {}{tail}", snapshot.effective),
+                    format!("default harness: {}{tail}", snapshot.effective),
                 );
                 self.harness_selection = Some(snapshot);
             }
             Err(error) => self.notify(
                 Severity::Error,
-                format!(
-                    "domyślny harness nie zmieniony — {}",
-                    failure_reason(&error)
-                ),
+                format!("default harness not changed — {}", failure_reason(&error)),
             ),
         }
     }

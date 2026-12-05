@@ -1,8 +1,8 @@
 //! The screen: geometry, the header line and the shortcut bar.
 //!
 //! ```text
-//! narsor · local ● live      harness claude-code (konfiguracja) · sloty 2/3 · ? 1 · ! 1
-//! ╭▸ Zadania ───────────────╮╭ NAR-14 Edycja ───────────────────────────╮
+//! narsor · local ● live      harness claude-code (config) · slots 2/3 · ? 1 · ! 1
+//! ╭▸ Tasks ─────────────────╮╭ NAR-14 Edit ───────────────────────────╮
 //! │ ● NAR-14  edit          ││ details                                  │
 //! │ …                       ││                                          │
 //! ╰─────────────────────────╯╰──────────────────────────────────────────╯
@@ -124,7 +124,7 @@ pub fn areas(area: Rect, focus: Focus) -> Areas {
 
 /// As [`areas`], for a view that takes the `whole_body` — the region of the
 /// list and the details as one area, in [`Areas::detail`], and no list
-/// (Repozytoria and Automatyzacje, R20) — or not.
+/// (Repositories and Automations, R20) — or not.
 pub fn areas_for(area: Rect, focus: Focus, whole_body: bool) -> Areas {
     areas_of(area, focus, whole_body, false)
 }
@@ -271,7 +271,7 @@ fn render_view(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles
     let still = app.standing_glyph();
     let loading = app.loading_label("loading…");
     if let View::Opening(kind) = app.view {
-        let text = app.loading_label("wczytuję…");
+        let text = app.loading_label("loading…");
         let inner = styles.render_panel(frame, area, kind.title(), focused);
         frame.render_widget(
             Paragraph::new(Line::styled(text, styles.of(Role::Done))),
@@ -306,12 +306,12 @@ fn render_view(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles
 fn render_too_small(frame: &mut Frame, area: Rect, styles: &Styles) {
     let lines = vec![
         Line::styled(
-            "Terminal za mały — powiększ okno",
+            "Terminal too small — enlarge the window",
             styles.of(Role::Attention),
         ),
         Line::styled(
             format!(
-                "min. {MIN_WIDTH}×{MIN_HEIGHT}, jest {}×{}",
+                "min. {MIN_WIDTH}×{MIN_HEIGHT}, now {}×{}",
                 area.width, area.height
             ),
             styles.of(Role::Done),
@@ -368,7 +368,7 @@ fn render_header(
     )
 }
 
-/// `▾ Taski`: the view shown, and the mark that it opens a menu.
+/// `▾ Tasks`: the view shown, and the mark that it opens a menu.
 fn view_name(app: &TaskApp, styles: &Styles) -> Line<'static> {
     Line::from(Span::styled(
         format!("▾ {} ", app.main_view().title()),
@@ -377,7 +377,7 @@ fn view_name(app: &TaskApp, styles: &Styles) -> Line<'static> {
 }
 
 /// How far the header gave up detail to fit, step by step (R12): first the
-/// slots, then the age of the data, then `(konfiguracja)` becomes `(konf.)`,
+/// slots, then the age of the data, then `(config)` becomes `(cfg)`,
 /// then the connection's name. What is still missing comes off the harness
 /// name. The counters `? n · ! n` always stay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -457,7 +457,7 @@ fn harness_name(app: &TaskApp) -> String {
     }
 }
 
-/// `harness claude-code (konfiguracja)`, `harness opencode`, `harness ?`, or
+/// `harness claude-code (config)`, `harness opencode`, `harness ?`, or
 /// `harness opencode…` while a change waits for its answer. The name is cut
 /// to `room` columns.
 fn harness_spans(app: &TaskApp, styles: &Styles, fit: Fit, room: usize) -> Vec<Span<'static>> {
@@ -472,9 +472,9 @@ fn harness_spans(app: &TaskApp, styles: &Styles, fit: Fit, room: usize) -> Vec<S
             configured: true, ..
         } => {
             let note = if fit < Fit::ShortConfig {
-                " (konfiguracja)"
+                " (config)"
             } else {
-                " (konf.)"
+                " (cfg)"
             };
             spans.push(Span::styled(note, styles.of(Role::Done)));
         }
@@ -483,7 +483,7 @@ fn harness_spans(app: &TaskApp, styles: &Styles, fit: Fit, room: usize) -> Vec<S
     spans
 }
 
-/// `harness … · sloty 2/3 · ? 1 · ! 1`; the slots go once `fit` says so.
+/// `harness … · slots 2/3 · ? 1 · ! 1`; the slots go once `fit` says so.
 fn header_right(app: &TaskApp, styles: &Styles, fit: Fit, room: usize) -> Line<'static> {
     let Counters {
         questions,
@@ -495,8 +495,8 @@ fn header_right(app: &TaskApp, styles: &Styles, fit: Fit, room: usize) -> Line<'
     if fit < Fit::NoSlots {
         if let Some(Slots { used, limit }) = app.list().slots() {
             let text = match limit {
-                Some(limit) => format!("sloty {used}/{limit}"),
-                None => format!("sloty {used}"),
+                Some(limit) => format!("slots {used}/{limit}"),
+                None => format!("slots {used}"),
             };
             spans.push(separator());
             spans.push(Span::styled(text, styles.of(Role::Calm)));
@@ -519,11 +519,11 @@ fn header_right(app: &TaskApp, styles: &Styles, fit: Fit, room: usize) -> Line<'
 
 fn render_empty(frame: &mut Frame, area: Rect, app: &TaskApp, styles: &Styles) {
     let text = if app.is_refreshing() {
-        app.loading_label("wczytuję zadania…")
+        app.loading_label("loading tasks…")
     } else if app.connection().is_live() {
-        "brak zadań".to_string()
+        "no tasks".to_string()
     } else {
-        "brak danych".to_string()
+        "no data".to_string()
     };
     let line = Line::styled(format!(" {text}"), styles.of(Role::Done));
     // Inside the list's frame, on its first row.
@@ -562,15 +562,15 @@ pub fn render_bar(
     }
     if matches!(app.view, View::Opening(_)) {
         // The keys `on_opening_key` takes: `Esc`, and `q`, which opens the
-        // view menu on Wyjście, as everywhere (R9).
+        // view menu on Quit, as everywhere (R9).
         let hints = vec![
             (
                 keymap::Key::code(crossterm::event::KeyCode::Esc).display(),
-                "wróć",
+                "back",
             ),
             (
                 keymap::key_of(Context::Global, Action::Quit).unwrap_or_default(),
-                "wyjście",
+                "quit",
             ),
         ];
         let hints = keymap::hint_line_from(hints, styles, usize::from(area.width));

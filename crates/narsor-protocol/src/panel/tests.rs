@@ -150,14 +150,14 @@ fn a_question_is_answered_with_the_typed_text() {
     let delivery = choose(&definition, 0, &[("answer", "v2")]);
     assert_eq!(delivery.episode.as_deref(), Some("ep-q"));
     assert_eq!(delivery.values.get("answer"), Some(&json!("v2")));
-    assert_eq!(definition.entries[0].summary, "odpowiedziano agentowi");
+    assert_eq!(definition.entries[0].summary, "answered the agent");
 }
 
 #[test]
 fn a_question_without_text_or_option_is_refused() {
     let definition = definition_of(question());
     let refused = deliver(&definition, 0, &[]);
-    assert_eq!(refused.unwrap_err(), "Wpisz odpowiedź albo wybierz opcję.");
+    assert_eq!(refused.unwrap_err(), "Type an answer or choose an option.");
 }
 
 #[test]
@@ -165,19 +165,19 @@ fn a_question_is_the_composer_when_its_only_field_is_the_answer() {
     let definition = definition_of(question());
     let composer = definition.composer.expect("a composer");
     assert_eq!(composer.entry, 0);
-    assert_eq!(composer.label, "Odpowiedź agentowi");
+    assert_eq!(composer.label, "Answer to the agent");
 }
 
 #[test]
 fn an_approval_is_accepted_or_returned_to_the_agent() {
     let definition = definition_of(approval());
-    assert_eq!(labels(&definition), ["Akceptuj", "Zwróć agentowi"]);
+    assert_eq!(labels(&definition), ["Accept", "Return to the agent"]);
     let accepted = choose(&definition, 0, &[]);
     assert_eq!(accepted.action, Some(HumanInputActionDto::Approve));
     let returned = choose(&definition, 1, &[(COMMENT_TO_AGENT, "popraw")]);
     assert_eq!(returned.action, Some(HumanInputActionDto::Resume));
     assert_eq!(returned.comment.as_deref(), Some("popraw"));
-    assert_eq!(definition.entries[0].summary, "zaakceptowano reviewed");
+    assert_eq!(definition.entries[0].summary, "accepted reviewed");
 }
 
 #[test]
@@ -187,7 +187,7 @@ fn a_gate_offers_its_outputs_and_completes_the_step_with_the_chosen_one() {
     let delivery = choose(&definition, 1, &[]);
     assert_eq!(delivery.chosen_label.as_deref(), Some("reject"));
     assert_eq!(delivery.episode.as_deref(), Some("ep-g"));
-    assert_eq!(definition.entries[1].summary, "odpowiedziano reject");
+    assert_eq!(definition.entries[1].summary, "answered reject");
 }
 
 #[test]
@@ -255,10 +255,7 @@ fn an_output_takes_artifacts_variables_and_extra_lines() {
         1,
         &[(EXTRA_VARIABLES_FIELD.to_string(), "a=1\na=2".to_string())],
     );
-    assert_eq!(
-        twice.unwrap_err(),
-        "Klucz 'variables.a' jest podany dwa razy."
-    );
+    assert_eq!(twice.unwrap_err(), "The key 'variables.a' is given twice.");
     let broken = deliver(
         &definition,
         1,
@@ -282,7 +279,7 @@ fn an_output_that_resumes_the_agent_names_its_attempt_and_state() {
     assert_eq!(unknown.entries[0].resumes_attempt.as_deref(), Some("att-1"));
     assert_eq!(
         unknown.entries[0].summary,
-        "odpowiedziano revise ↩ wraca do agenta"
+        "answered revise ↩ returns to the agent"
     );
 
     let named = define(&pending, &|attempt| {
@@ -295,12 +292,12 @@ fn an_output_that_resumes_the_agent_names_its_attempt_and_state() {
 fn a_resolvable_bash_denial_offers_scoped_allows_and_a_refusal() {
     let definition = definition_of(permission("cargo test"));
     let all = labels(&definition);
-    assert_eq!(all[0], "Odmów");
+    assert_eq!(all[0], "Deny");
     assert!(all.len() >= 2, "{all:?}");
     let refusal = choose(&definition, 0, &[]);
     let decision = refusal.permission_decision.expect("a decision");
     assert_eq!(decision.decision, PermissionDecisionKindDto::Deny);
-    assert_eq!(definition.entries[0].summary, "odmówiono dostępu agentowi");
+    assert_eq!(definition.entries[0].summary, "denied the agent");
 }
 
 #[test]
@@ -309,7 +306,7 @@ fn a_pattern_without_a_rule_is_refused_at_the_delivery() {
     let pattern = definition
         .entries
         .iter()
-        .position(|entry| entry.label.starts_with("Zezwól według wzorca"))
+        .position(|entry| entry.label.starts_with("Allow by pattern"))
         .expect("a pattern entry");
     let empty = deliver(
         &definition,
@@ -328,7 +325,7 @@ fn the_decision_at_the_limit_is_sent_as_its_field() {
     let definition = definition_of(limit());
     assert_eq!(
         labels(&definition),
-        ["clean", "findings", "Kontynuuj", "Wyzeruj licznik"]
+        ["clean", "findings", "Continue", "Reset counter"]
     );
     let delivery = choose(&definition, 2, &[]);
     assert_eq!(
@@ -340,10 +337,7 @@ fn the_decision_at_the_limit_is_sent_as_its_field() {
         reset.values.get(ENTRY_LIMIT_DECISION_FIELD),
         Some(&Value::String(ENTRY_LIMIT_RESET_COUNTER.to_string()))
     );
-    assert_eq!(
-        definition.entries[3].summary,
-        "wyzerowano licznik i kontynuowano"
-    );
+    assert_eq!(definition.entries[3].summary, "counter reset and continued");
 }
 
 #[test]
@@ -368,7 +362,7 @@ fn an_entry_that_does_not_exist_is_refused() {
     let definition = definition_of(gate());
     assert_eq!(
         deliver(&definition, 9, &[]).unwrap_err(),
-        "Ta akcja nie istnieje."
+        "This action does not exist."
     );
 }
 
@@ -536,4 +530,32 @@ fn a_stored_form_without_the_new_fields_still_reads() {
         .outputs
         .iter()
         .all(|output| output.requires_variables.is_empty()));
+}
+
+#[test]
+fn field_keys_stay_fixed_and_show_english_labels() {
+    let keys_and_labels = [
+        (
+            MESSAGE_FIELD,
+            "Wiadomość dla agenta",
+            "Message to the agent",
+        ),
+        (
+            COMMENT_TO_AGENT,
+            "Komentarz dla agenta",
+            "Comment to the agent",
+        ),
+        (PATTERN_FIELD, "Wzorzec polecenia", "Command pattern"),
+        (
+            EXTRA_VARIABLES_FIELD,
+            "variables (klucz=wartość)",
+            "Variables (key=value)",
+        ),
+        (COMMENT_FIELD, "komentarz", "Comment"),
+    ];
+    for (key, wire, label) in keys_and_labels {
+        assert_eq!(key, wire);
+        assert_eq!(field_label(key), label);
+    }
+    assert_eq!(field_label("answer"), "answer");
 }
