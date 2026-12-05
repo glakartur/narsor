@@ -1017,7 +1017,8 @@ async fn long_polls_hold_no_permit_while_they_wait() {
     let runner = &fx.runners[0];
 
     // More waiting polls than a task has permits. Each is started after the
-    // store step of the one before ended, so only a permit held during the
+    // store step of the one before ended (150 ms leaves room on a loaded
+    // machine), so only a permit held during the
     // wait could refuse one.
     let mut polls = Vec::new();
     for _ in 0..6 {
@@ -1025,7 +1026,7 @@ async fn long_polls_hold_no_permit_while_they_wait() {
         polls.push(tokio::spawn(async move {
             send_poll(router, &runner).await.status()
         }));
-        tokio::time::sleep(StdDuration::from_millis(50)).await;
+        tokio::time::sleep(StdDuration::from_millis(150)).await;
     }
 
     for poll in polls {
