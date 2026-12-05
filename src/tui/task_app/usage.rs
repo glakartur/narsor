@@ -46,7 +46,7 @@ use narsor_protocol::harness;
 use ratatui::text::Span;
 
 use crate::api::{ClientError, UsageSource};
-use crate::usage_text::{percent, time_to_reset};
+use crate::usage_text::{age, percent, time_to_reset};
 
 use super::super::scroll::one_line;
 use super::super::style::{Role, Styles};
@@ -164,7 +164,8 @@ fn harness_segments(
         .collect()
 }
 
-/// One harness: its short name, then its limits.
+/// One harness: its short name, its limits, then how old the reading is when
+/// it is not fresh.
 fn harness_segment(
     view: &HarnessUsageView,
     now: DateTime<Utc>,
@@ -178,6 +179,9 @@ fn harness_segment(
     for (index, limit) in view.limits.iter().enumerate() {
         spans.push(Span::raw(if index == 0 { " " } else { LIMIT_SEPARATOR }));
         spans.push(limit_span(limit, now, styles));
+    }
+    if let Some(age) = age(now, view.observed_at) {
+        spans.push(Span::raw(format!("{LIMIT_SEPARATOR}{age}")));
     }
     spans
 }
@@ -544,6 +548,26 @@ mod tests {
             )]);
             let spans = bar_spans(&usage, now(), &Styles::new(false), 200);
             assert_eq!(text(&spans), "claude 5h 50% ↻0m");
+        }
+
+        #[test]
+        fn a_reading_that_is_not_fresh_shows_how_old_it_is() {
+            for (age, shown) in [
+                (Duration::seconds(30), "claude 5h 40% ↻45m"),
+                (Duration::minutes(3), "claude 5h 40% ↻45m · 3m temu"),
+                (
+                    Duration::hours(2) + Duration::minutes(5),
+                    "claude 5h 40% ↻45m · 2h5m temu",
+                ),
+            ] {
+                let mut view = harness(
+                    "claude-code",
+                    vec![limit("5h", 0.4, Duration::minutes(45), None)],
+                );
+                view.observed_at = now() - age;
+                let spans = bar_spans(&state(vec![view]), now(), &Styles::new(false), 200);
+                assert_eq!(text(&spans), shown);
+            }
         }
 
         #[test]

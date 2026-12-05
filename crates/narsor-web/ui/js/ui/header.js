@@ -37,6 +37,7 @@ export function Header({ state, now, onHelp, onSignOut, onDialog }) {
             <span class="usage-group">
               <strong>${group.name}</strong>
               ${group.limits.map((limit) => html`<span class=${limit.role ? `role-${limit.role}` : ''}>${limit.role ? '! ' : ''}${limit.text}</span>`)}
+              ${group.age && html`<span class="muted">${group.age}</span>`}
             </span>`)}
         </div>`}
     </header>`;

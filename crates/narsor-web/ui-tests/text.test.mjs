@@ -2,6 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { driftRow, harnessShort, harnessText, usageGroups } from '../ui/js/text.js';
 
+test('a usage reading that is not fresh shows how old it is', () => {
+  const now = '2026-11-13T10:00:00Z';
+  const limits = [{ window: '5h', utilization: 0.4, resets_at: '2026-11-13T10:45:00Z', status: null }];
+  const ageAt = (observedAt) => usageGroups({ harnesses: [{ harness: 'claude-code', observed_at: observedAt, limits }] }, now)[0].age;
+  assert.deepEqual(
+    ['2026-11-13T09:59:30Z', '2026-11-13T09:57:00Z', '2026-11-13T07:55:00Z'].map(ageAt),
+    [undefined, '3m temu', '2h5m temu'],
+  );
+});
+
 test('usage groups follow the TUI format and colour by status', () => {
   const now = '2026-11-13T10:00:00Z';
   const groups = usageGroups({
