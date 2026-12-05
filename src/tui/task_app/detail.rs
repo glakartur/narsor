@@ -1,14 +1,15 @@
 //! The details of the selected task: a header (the title when the frame's edge
-//! cuts it, a row for each workspace, the status line and — when a harness
-//! reported any — the task's usage) and an optional notice, a rule, the tabs,
-//! a second rule, and what the active tab shows. The two rules, in the colour
+//! cuts it, the status line, the task's usage when a harness reported any, an
+//! optional notice, and a grey rule over a row for each workspace), a rule, the
+//! tabs, a second rule, and what the active tab shows. The two rules, in the colour
 //! of the frame, join the frame's sides and make the tabs a distinct strip.
 //!
 //! ```text
-//! code: orders-api · ⎇ feat/nar-12-orders → main · +120 −34 · #42 ↗
-//! docs: orders-docs · ⎇ main
 //! ● running · step 3 · implement · code-review v3 · 14m
 //! total $68.30 · ✨ $34.15 ↑304 ↓72k (👥 2 $12 ↑100 ↓20k) · ⚡ $34.15 ↑304 ↓72k
+//!  ── workspaces ──────────────────────────────────────────────────
+//! [code] orders-api  · ⎇ feat/nar-12-orders → main · +120 −34 · #42 ↗
+//! [docs] orders-docs · ⎇ main
 //! ├──────────────────────────────────────────────────────────────────┤
 //! │  Conversation   Progress   Events   Conductor   State   Info      │
 //! ├──━━━━━━━─────────────────────────────────────────────────────────┤
@@ -591,7 +592,7 @@ pub fn short_task_id(task_id: &str) -> String {
 const SEPARATOR_ROW: u16 = 1;
 
 /// Splits the details `area`: a header `header_lines` high — the lines of
-/// [`header`], the notice if there is one and the rule —
+/// [`header`] (the notice included) and the rule —
 /// the content and — when `panel_height` is not zero — a panel at
 /// the bottom. The content never goes below one row.
 pub fn areas(area: Rect, header_lines: u16, panel_height: u16) -> Areas {
@@ -1427,10 +1428,11 @@ pub(super) fn render_view(
         .and_then(|response| response.timeline.as_ref())
         .and_then(task_usage_text::sum);
     let notice = notice(view.task, styles, stale, inner_width);
-    let (mut lines, spots) = header(
+    let (lines, spots) = header(
         view.task,
         &view.detail.progress,
         usage.as_ref(),
+        notice,
         styles,
         HeaderOptions {
             stale,
@@ -1441,7 +1443,7 @@ pub(super) fn render_view(
     );
     let base_lines = u16::try_from(lines.len())
         .unwrap_or(u16::MAX)
-        .saturating_add(SEPARATOR_ROW + u16::from(notice.is_some()));
+        .saturating_add(SEPARATOR_ROW);
     let panel_height = match actions.as_deref() {
         Some(panel) => actions::panel_height(panel, area.width),
         None => view
@@ -1456,7 +1458,6 @@ pub(super) fn render_view(
         parts.content.width.saturating_sub(3),
         parts.content.height.saturating_sub(2),
     );
-    lines.extend(notice);
     let header_content = Rect::new(
         parts.header.x.saturating_add(2),
         parts.header.y,
@@ -1887,6 +1888,7 @@ fn header(
     task: &TaskSummary,
     progress: &Progress,
     usage: Option<&TaskUsage>,
+    notice: Option<Line<'static>>,
     styles: &Styles,
     options: HeaderOptions,
 ) -> (Vec<Line<'static>>, Vec<LinkSpot>) {
@@ -1902,19 +1904,6 @@ fn header(
     if title_cut {
         lines.push(title_line(task, styles, greyed(Role::Calm, stale), width));
     }
-    let mut spots = Vec::new();
-    for row in workspace_rows::rows(&task.workspaces, width) {
-        let row_index = u16::try_from(lines.len()).unwrap_or(u16::MAX);
-        let (line, link) = workspace_line(&row, styles, stale);
-        spots.extend(link.map(|(column, width, url)| LinkSpot {
-            row: row_index,
-            column,
-            width,
-            url,
-        }));
-        lines.push(line);
-    }
-
     lines.push(status_line(task, progress, styles, stale, width));
 
     if let Some(usage) = usage {
@@ -1930,7 +1919,38 @@ fn header(
             )));
         }
     }
+    lines.extend(notice);
+
+    let mut spots = Vec::new();
+    if !task.workspaces.is_empty() {
+        lines.push(workspaces_rule(task.workspaces.len(), styles, width));
+    }
+    for row in workspace_rows::rows(&task.workspaces, width) {
+        let row_index = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+        let (line, link) = workspace_line(&row, styles, stale);
+        spots.extend(link.map(|(column, width, url)| LinkSpot {
+            row: row_index,
+            column,
+            width,
+            url,
+        }));
+        lines.push(line);
+    }
     (lines, spots)
+}
+
+/// The grey rule above the workspace rows, ` ── workspaces ───── `, with a
+/// blank cell at each end; `workspace` when the task has one (a monorepo).
+fn workspaces_rule(count: usize, styles: &Styles, width: usize) -> Line<'static> {
+    let label = if count == 1 {
+        "workspace"
+    } else {
+        "workspaces"
+    };
+    let lead = format!(" ── {label} ");
+    let fill = width.saturating_sub(cells(&lead) + 1);
+    let text = fit_cells(&format!("{lead}{} ", "─".repeat(fill)), width);
+    Line::from(Span::styled(text, styles.of(Role::Done)))
 }
 
 /// The usage line in `width` cells: whole, else without the subagents, else

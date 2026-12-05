@@ -2254,12 +2254,14 @@ mod task_app_detail_render {
     }
 
     const TITLE_ROW: usize = 2;
-    const WORKSPACE_ROW: usize = 2;
-    /// After two workspaces.
-    const STATE_ROW: usize = WORKSPACE_ROW + 2;
+    const STATE_ROW: usize = 2;
     const USAGE_ROW: usize = STATE_ROW + 1;
-    const TABS_ROW: usize = 6;
-    const TAB_MARKER_ROW: usize = 7;
+    /// The rule over the workspaces, when the task has no usage line.
+    const WORKSPACES_RULE_ROW: usize = STATE_ROW + 1;
+    const WORKSPACE_ROW: usize = WORKSPACES_RULE_ROW + 1;
+    /// After the status line, the rule and two workspaces.
+    const TABS_ROW: usize = 7;
+    const TAB_MARKER_ROW: usize = 8;
 
     fn render_at(app: &mut TaskApp, styles: &Styles, width: u16, height: u16) -> Buffer {
         draw(width, height, |frame| {
@@ -2326,13 +2328,13 @@ mod task_app_detail_render {
             "the title is on the edge only"
         );
         let code = &rows[WORKSPACE_ROW];
-        assert!(code.contains("│  code: orders-api"), "{code}");
+        assert!(code.contains("│  [code] orders-api"), "{code}");
         assert!(code.contains("orders-api"), "{code}");
         assert!(code.contains("⎇ feat/nar-12-orders → main"), "{code}");
         assert!(code.contains("#42 ↗") && !code.contains("PR"), "{code}");
         let docs = &rows[WORKSPACE_ROW + 1];
         assert!(
-            docs.contains("docs:") && docs.contains("orders-docs"),
+            docs.contains("[docs]") && docs.contains("orders-docs"),
             "{docs}"
         );
         assert!(
@@ -2391,7 +2393,7 @@ mod task_app_detail_render {
         let mut app = running_app();
         let buffer = render_at(&mut app, &Styles::new(false), 120, 40);
         let tabs_y = u16::try_from(row_of(&buffer, "Progress")).unwrap();
-        let first_y = u16::try_from(row_of(&buffer, "code:")).unwrap();
+        let first_y = u16::try_from(row_of(&buffer, "● running")).unwrap();
         assert_eq!(first_y, 2, "no blank row above the header");
         for y in first_y..=tabs_y + 1 {
             for cell in row_cells(&buffer, y, layout::LIST_WIDTH + 1..buffer.area.width - 1) {
@@ -2520,9 +2522,9 @@ mod task_app_detail_render {
         let rows = rows(&render_at(app, &Styles::new(false), width, 30));
         let row = rows
             .iter()
-            .find(|row| row.contains("│  code"))
+            .find(|row| row.contains("│  [code]"))
             .unwrap_or_else(|| panic!("no workspace row in {rows:#?}"));
-        row[row.find("│  code").unwrap()..].to_string()
+        row[row.find("│  [code]").unwrap()..].to_string()
     }
 
     #[test]
@@ -2570,7 +2572,7 @@ mod task_app_detail_render {
             "then the repository: {cut_repo}"
         );
         for row in [&cut_branch, &cut_repo] {
-            assert!(row.contains("code:") && row.contains("#42 ↗"), "{row}");
+            assert!(row.contains("[code]") && row.contains("#42 ↗"), "{row}");
         }
     }
 
@@ -2591,7 +2593,50 @@ mod task_app_detail_render {
                 rows[WORKSPACE_ROW + at]
             );
         }
-        assert!(rows[WORKSPACE_ROW + names.len() + 2].contains("Progress"));
+        assert!(
+            rows[WORKSPACES_RULE_ROW].contains("── workspaces ──"),
+            "{}",
+            rows[WORKSPACES_RULE_ROW]
+        );
+        assert!(rows[WORKSPACE_ROW + names.len() + 1].contains("Progress"));
+    }
+
+    #[test]
+    fn a_grey_rule_says_workspace_or_workspaces_over_the_rows() {
+        let workspace = |name: &str| header_workspace(name, &format!("repo-{name}"), "main");
+        let cases = [
+            (vec![workspace("code")], Some("── workspace ──")),
+            (
+                vec![workspace("code"), workspace("docs")],
+                Some("── workspaces ──"),
+            ),
+            (vec![], None),
+        ];
+        for (workspaces, label) in cases {
+            let mut app = app_with_workspaces(workspaces);
+            let buffer = render(&mut app, &Styles::new(false));
+            let rows = rows(&buffer);
+            let rule = &rows[WORKSPACES_RULE_ROW];
+            let Some(label) = label else {
+                assert!(
+                    !rule.contains("workspace"),
+                    "no workspaces, no rule: {rule}"
+                );
+                continue;
+            };
+            assert!(rule.contains(label), "{label} in {rule}");
+            assert!(
+                rule.contains("│   ── ") && rule.trim_end().ends_with("─  │"),
+                "a blank cell at each end: {rule}"
+            );
+            let x = u16::try_from(rule[..rule.find("──").unwrap()].chars().count()).unwrap();
+            let y = u16::try_from(WORKSPACES_RULE_ROW).unwrap();
+            assert_eq!(buffer[(x, y)].fg, Color::DarkGray, "{rule}");
+            assert!(
+                rows[WORKSPACE_ROW].contains("[code] repo-code"),
+                "{rows:#?}"
+            );
+        }
     }
 
     /// The cell where `needle` starts on the workspace row of `buffer`.
@@ -2600,7 +2645,7 @@ mod task_app_detail_render {
         let (y, row) = rows
             .iter()
             .enumerate()
-            .find(|(_, row)| row.contains("code:"))
+            .find(|(_, row)| row.contains("[code]"))
             .unwrap_or_else(|| panic!("no workspace row in {rows:#?}"));
         let byte = row
             .find(needle)
@@ -2626,10 +2671,10 @@ mod task_app_detail_render {
         let buffer = render_at(&mut app, &Styles::new(false), 120, 30);
         let row = rows(&buffer)
             .into_iter()
-            .find(|row| row.contains("code:"))
+            .find(|row| row.contains("[code]"))
             .unwrap();
         assert!(
-            row.contains("code: orders-api · ⎇ feat/x → main · +123 −45 · #42 ↗"),
+            row.contains("[code] orders-api · ⎇ feat/x → main · +123 −45 · #42 ↗"),
             "{row}"
         );
         assert_eq!(workspace_cell(&buffer, "+123").fg, Color::Green);
@@ -2737,7 +2782,8 @@ mod task_app_detail_render {
     }
 
     #[test]
-    fn a_title_the_edge_cuts_is_said_on_the_first_header_row_before_the_workspaces() {
+    fn a_title_the_edge_cuts_is_said_on_the_first_header_row_before_the_status_and_the_workspaces()
+    {
         let title = "Przebudowa obsługi zamówień hurtowych wraz z migracją danych klientów";
         let mut app = labelled_app_with_workspaces(
             title,
@@ -2756,21 +2802,11 @@ mod task_app_detail_render {
             "{}",
             rows[TITLE_ROW]
         );
-        assert!(
-            rows[TITLE_ROW + 1].contains("code:"),
-            "{}",
-            rows[TITLE_ROW + 1]
-        );
-        assert!(
-            rows[TITLE_ROW + 2].contains("docs:"),
-            "{}",
-            rows[TITLE_ROW + 2]
-        );
-        assert!(
-            rows[TITLE_ROW + 3].contains("● running"),
-            "{}",
-            rows[TITLE_ROW + 3]
-        );
+        let expected = ["● running", "── workspaces ──", "[code]", "[docs]"];
+        for (offset, needle) in expected.iter().enumerate() {
+            let row = &rows[TITLE_ROW + 1 + offset];
+            assert!(row.contains(needle), "{needle} in {row}");
+        }
     }
 
     /// A running task titled `title`, with `workspaces` in its header.
@@ -2899,7 +2935,7 @@ mod task_app_detail_render {
     }
 
     #[test]
-    fn the_header_shows_what_the_task_used_in_a_row_under_the_workspaces() {
+    fn the_header_shows_what_the_task_used_in_a_row_above_the_workspaces() {
         let mut app = running_app_with_usage(vec![
             reported(80_000, 5_000, (30_000, 2_000), 0.8),
             None,
@@ -2907,9 +2943,9 @@ mod task_app_detail_render {
         ]);
         let rows = rows(&render(&mut app, &Styles::new(false)));
         assert!(
-            rows[WORKSPACE_ROW].contains("#42 ↗"),
-            "{}",
-            rows[WORKSPACE_ROW]
+            rows[USAGE_ROW + 2].contains("#42 ↗"),
+            "after the usage and the rule: {}",
+            rows[USAGE_ROW + 2]
         );
         assert!(
             rows[USAGE_ROW].contains("total $1.20 · ✨ $1.20 ↑120k ↓8k (👥 2 ↑40k ↓3k)"),
@@ -2996,6 +3032,11 @@ mod task_app_detail_render {
             rows[USAGE_ROW + 1].contains("opencode unavailable"),
             "{}",
             rows[USAGE_ROW + 1]
+        );
+        assert!(
+            rows[USAGE_ROW + 2].contains("── workspaces ──"),
+            "the notice stays above the workspaces: {}",
+            rows[USAGE_ROW + 2]
         );
         assert!(
             rows[TABS_ROW + 2].contains("Progress"),
@@ -3598,10 +3639,9 @@ mod task_app_detail_render {
         let buffer = render(&mut app, &Styles::new(false));
         let rows = rows(&buffer);
         assert!(
-            rows[WORKSPACE_ROW].contains("waits for a slot (2/3)")
-                && !rows[WORKSPACE_ROW].contains('#'),
+            rows[STATE_ROW].contains("waits for a slot (2/3)") && !rows[STATE_ROW].contains('#'),
             "{}",
-            rows[WORKSPACE_ROW]
+            rows[STATE_ROW]
         );
         let screen = screen(&buffer);
         assert!(screen.contains("not started yet, queued"), "{screen}");
@@ -3652,9 +3692,9 @@ mod task_app_detail_render {
         app.load(listing(vec![waiting], "c"));
         let buffer = render(&mut app, &Styles::new(false));
         assert!(
-            rows(&buffer)[WORKSPACE_ROW].contains("controller offline 4m"),
+            rows(&buffer)[STATE_ROW].contains("controller offline 4m"),
             "{}",
-            rows(&buffer)[WORKSPACE_ROW]
+            rows(&buffer)[STATE_ROW]
         );
     }
 

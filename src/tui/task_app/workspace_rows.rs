@@ -2,8 +2,8 @@
 //! columns aligned between the rows and cut to the width of the terminal.
 //!
 //! ```text
-//! code: orders-api · ⎇ feat/nar-12-orders → main · +120 −34 · #42 ↗
-//! docs: orders-docs · ⎇ main
+//! [code] orders-api  · ⎇ feat/nar-12-orders → main · +120 −34 · #42 ↗
+//! [docs] orders-docs · ⎇ main
 //! ```
 //!
 //! A separator ` · ` stands before the branch, the changes and the pull
@@ -100,7 +100,7 @@ impl Entry {
             )),
         };
         Self {
-            name: format!("{}:", super::super::scroll::one_line(&workspace.name)),
+            name: format!("[{}]", super::super::scroll::one_line(&workspace.name)),
             repo: super::super::scroll::one_line(&workspace.repo),
             branch,
             base_branch,
