@@ -223,7 +223,7 @@ the gate starts to wait ─▶ in (each automation that has one) ─▶ the step
   at a time. `in` of a new episode waits until `out` of the previous
   episode of the task has ended, so a loop back to the same gate never
   finds the old label.
-- **Restart.** The action *Uruchom od nowa* of a gate that waits starts the
+- **Restart.** The action *Start again* of a gate that waits starts the
   step again in a new episode: `out` of the old episode runs, then `in` of
   the new one. A runner of an older version refuses the restart of a
   waiting gate, and the refusal is shown.
@@ -268,7 +268,7 @@ the gate starts to wait ─▶ in (each automation that has one) ─▶ the step
 
 The task view shows the `failure` status of a gate step whose `in` failed,
 and each attempt of `in` and `out` as an event in the step's history
-(*Przebieg*). An attempt is never a new step. `check` runs report nothing
+(*Progress*). An attempt is never a new step. `check` runs report nothing
 to the task. `narsor-cli task show` prints the same status in a `Gate`
 block: the phase, one line for each script (its status, attempts, last
 error and next attempt) and the held exit; `--json` has it in
@@ -564,13 +564,13 @@ catalogue, the files that cannot be used, and from the state the entries,
 the runs and the errors. To change a queue or an automation, change its
 file in the catalogue.
 
-- **TUI**: the *Automatyzacje* view (the view menu, or `Alt+3`). The list shows each queue with its
+- **TUI**: the *Automations* view (the view menu, or `Alt+3`). The list shows each queue with its
   number of entries and a mark on a queue that does not run, and under it
   the catalogue files that cannot be used. `Enter` opens a queue: its
   automations (description, scripts, state, last and next run, errors,
   secret names), its entries (task, step, episode, start, params, and for
   each automation how it handled the entry), and the problem of its file.
-- **WebUI**: the *Automatyzacje* page (`#/automations`, from the view menu in the header). It shows
+- **WebUI**: the *Automations* page (`#/automations`, from the view menu in the header). It shows
   the same data.
 - **CLI**: `narsor-cli queue list` and `narsor-cli queue show QUEUE`
   ([CLI reference](cli.md#queue)).
@@ -578,7 +578,7 @@ file in the catalogue.
 The task list shows one mark on a task while the current wait episode of
 the task has a queue entry. The task view shows what section 4 says: the
 `failure` status of a gate step whose `in` failed, and the attempts of `in`
-and `out` in *Przebieg*.
+and `out` in *Progress*.
 
 ## 10. Secrets
 

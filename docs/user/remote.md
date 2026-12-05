@@ -36,7 +36,7 @@ narsor [--server URL]                         # the TUI over the same control pl
 ```
 
 For an archived task, `task show` prints the run kept at archive: the total
-usage (`Usage      razem $…`) and one line per step (label, status, action
+usage (`Usage      total $…`) and one line per step (label, status, action
 type, start → end), with an indented line for the harness, model, effort,
 tokens, subagents, cost and conductor cost the harness reported. A figure the
 harness did not report is left out, never shown as `$0`. A task archived

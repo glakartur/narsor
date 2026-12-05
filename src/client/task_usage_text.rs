@@ -213,7 +213,7 @@ pub fn step_cells(usage: Option<&PositionUsage>) -> StepCells {
             .map_or_else(String::new, |cost| format!("${cost:.2}")),
         conductor_cost: usage
             .conductor_cost_usd
-            .map_or_else(String::new, |cost| format!("dyr. ${cost:.2}")),
+            .map_or_else(String::new, |cost| format!("cond. ${cost:.2}")),
         ..StepCells::default()
     };
     if let Some(counts) = usage.total {
@@ -864,7 +864,7 @@ mod tests {
         let cells = step_cells(Some(&usage));
 
         assert_eq!(cells.cost, "$0.50");
-        assert_eq!(cells.conductor_cost, "dyr. $0.05");
+        assert_eq!(cells.conductor_cost, "cond. $0.05");
         assert!(step_cells(Some(&used((1, 1), None, 0.5)))
             .conductor_cost
             .is_empty());

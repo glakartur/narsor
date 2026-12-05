@@ -10,7 +10,7 @@ installation's default harness (the operator's choice — *Harness* in the view 
 `narsor-cli harness default set` — or else the one `server.agent_harness` names) that
 reads the task. In its automatic work it never writes the task. In the chat it can make two narrow changes (see [Chat mode](#chat-mode)). There is no per-task choice: a changed
 default reaches the conductor of every task, running ones included, from its
-next invocation; the *Dyrygent* tab names the harness it runs on. It has one history per
+next invocation; the *Conductor* tab names the harness it runs on. It has one history per
 execution, with its chat, kept on the task's storage beside the execution, so
 it survives a restart of the runner, the server and the interface.
 
@@ -47,13 +47,13 @@ It steps in on its own in five places, each with fixed limits:
 
 Every decision it takes is an event with its confidence and rationale
 (`narsor-cli events <id>`). For an answer to an agent, the rationale is also in the
-conversation of the step, under *ODPOWIEDŹ DYRYGENTA*.
+conversation of the step, under *CONDUCTOR ANSWER*.
 
 **Cost.** What the conductor uses is counted apart from the agents. The tokens
 and the cost of a conductor run go to the step it decided in. The agent numbers
-never include them. The usage line of a task starts with `razem` (the sum), then
+never include them. The usage line of a task starts with `total` (the sum), then
 `✨` with the agents' numbers alone and `⚡` with the conductor's, when it
-reported any use. In the step list of *Przebieg*, a `dyr.` value
+reported any use. In the step list of *Progress*, a `cond.` value
 shows the conductor's part of a step. If the conductor itself cannot answer, its invocation is
 repeated once — also across a restart of the runner — and then the operator gets a
 problem with the raw error; a failure of the conductor never triggers the
@@ -76,12 +76,12 @@ Every task has a main thread: messages sent without a thread go there, and so
 does all chat written before threads existed. Gate summaries and the errors
 of the conductor's own work also appear in the main thread.
 
-- **TUI:** the *Dyrygent* tab has a one-row chat list above the history:
-  *nowy czat* first, then the main thread, then the other threads. Choose
-  *nowy czat* to start a thread; your first message gives it its title.
+- **TUI:** the *Conductor* tab has a one-row chat list above the history:
+  *new chat* first, then the main thread, then the other threads. Choose
+  *new chat* to start a thread; your first message gives it its title.
   Choose a thread to see its history and to write in it.
-- **Web:** the *Dyrygent* tab has a thread selector above the chat, in the
-  same order: *+ nowy czat*, *główny czat*, then the other threads.
+- **Web:** the *Conductor* tab has a thread selector above the chat, in the
+  same order: *+ new chat*, *main chat*, then the other threads.
 - **CLI:** `narsor-cli task conductor threads TASK_ID` lists the threads and
   their ids. `task conductor chat TASK_ID --thread ID TEXT` writes in a
   thread, and `--new-thread` starts one. `task conductor history TASK_ID

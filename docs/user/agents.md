@@ -105,7 +105,7 @@ notice of the engine, and any question when no conductor is attached. The
 conductor answers at most 5 questions for one entry into a step. The sixth goes
 to the operator. A new entry into the step counts from zero again. Each answer
 of the conductor is an event with its rationale, and the conversation shows it
-as *ODPOWIEDŹ DYRYGENTA* with the reason. The answer resumes the same agent
+as *CONDUCTOR ANSWER* with the reason. The answer resumes the same agent
 session with the state's normal permissions. `autopilot` does not change the
 rescue of a missing JSON answer. A workflow sets `autopilot` like any variable,
 for example with `set` on a choice. The value `true` no longer turns it on: use
@@ -173,7 +173,7 @@ still carries only the harness's final text — the event log is not a place
 for megabytes of tool chatter — but nothing said over the stream is lost: the
 conversation record is the byte-for-byte source of truth for what the harness
 actually said, in order, prompt included. `narsor-cli conversation <id> <attempt>`
-(and the TUI's *Rozmowa* tab) read it through the task's runner, and the conductor
+(and the TUI's *Conversation* tab) read it through the task's runner, and the conductor
 copies it into its context files. A conversation
 record's key is the attempt's `action_execution_id` — the same idempotency key
 D24 already assigns fresh on every attempt — so a retried step never shares
@@ -232,8 +232,8 @@ stop:
   answer has the shape the step expects). With a usable answer the step goes on.
 - Every denial that did not stop the step is recorded as the event
   `permission_denied_ignored` (tool, call id, one-line summary, reason when
-  known, and the source: `agent` or the subagent's name). The *Zdarzenia* row reads
-  `odmowa pominięta · <agent | subagent name> · <tool> · <key parameter>`; the
+  known, and the source: `agent` or the subagent's name). The *Events* row reads
+  `refusal skipped · <agent | subagent name> · <tool> · <key parameter>`; the
   details window holds the full input.
 
 The narsor talks to the main agent only. A subagent is recognised by the

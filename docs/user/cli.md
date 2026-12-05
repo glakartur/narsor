@@ -176,7 +176,7 @@ $ narsor-cli events 4f1c8f0e-...-9b21
 ### `steps <EXECUTION_ID>`
 
 The step timeline that the task's runner last reported, kept in the task
-record: one line per action attempt — the CLI counterpart of the *Przebieg* tab of the
+record: one line per action attempt — the CLI counterpart of the *Progress* tab of the
 TUI. A state visited twice, or retried once, produces two or three lines,
 never one line mutated in place: `<state> #n` counts attempts of that state
 across the whole execution, so a retried step shows up as `plan #1` (failed)
@@ -205,7 +205,7 @@ One agent attempt's conversation, in order, read through the task's runner.
 `events`. Each conversation element is one line: entry number, timestamp,
 category (`sent`, `thinking`, `agent`, `question`, `tool`, `result`,
 `technical`, `unclassified`) and the same one-line summary the TUI's
-*Rozmowa* tab shows. Lines that narsor wrote (the prompt, the outcome) are
+*Conversation* tab shows. Lines that narsor wrote (the prompt, the outcome) are
 printed whole; an unclassified entry shows the start of its raw line. A line
 of a subagent is indented and starts with `↳ [name]`. An attempt with
 no conversation record — a script step, an agent step whose conversation
