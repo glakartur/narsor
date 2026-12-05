@@ -16,17 +16,35 @@ export function harnessShort(id) {
 }
 
 /**
+ * How old a usage reading is: `3m temu`, in the units of `timeToReset`;
+ * `null` while it is under a minute old or has no time. The harness reports a
+ * limit only when one of its own requests sees it change, so a reading can
+ * trail the value the person sees in the harness itself.
+ */
+export function usageAge(now, observedAt) {
+  if (!observedAt) return null;
+  const minutes = Math.floor((new Date(now) - new Date(observedAt)) / 60000);
+  if (!(minutes >= 1)) return null;
+  return `${timeToReset(observedAt, now)} temu`;
+}
+
+/**
  * The usage limits of the header: one group per harness, each with its
- * limits as `{text, role}`. Example text: `5h 1% ↻4h10m`.
+ * limits as `{text, role}`, and `age` when the reading is not fresh. Example
+ * text: `5h 1% ↻4h10m`.
  */
 export function usageGroups(usage, now) {
-  return (usage?.harnesses ?? []).map((harness) => ({
-    name: harnessShort(harness.harness),
-    limits: (harness.limits ?? []).map((limit) => ({
-      text: `${limit.window} ${percent(limit.utilization)}% ↻${timeToReset(now, limit.resets_at)}`,
-      role: limit.status === 'allowed_warning' ? 'attention' : limit.status === 'rejected' ? 'problem' : null,
-    })),
-  }));
+  return (usage?.harnesses ?? []).map((harness) => {
+    const age = usageAge(now, harness.observed_at);
+    return {
+      name: harnessShort(harness.harness),
+      limits: (harness.limits ?? []).map((limit) => ({
+        text: `${limit.window} ${percent(limit.utilization)}% ↻${timeToReset(now, limit.resets_at)}`,
+        role: limit.status === 'allowed_warning' ? 'attention' : limit.status === 'rejected' ? 'problem' : null,
+      })),
+      ...(age ? { age } : {}),
+    };
+  });
 }
 
 /** The harness text of the header, as in the TUI. */
