@@ -12137,6 +12137,50 @@ mod task_app_create {
         }
 
         #[test]
+        fn a_workflow_input_named_path_keeps_its_own_value() {
+            let mut app = app_with(vec![]);
+            open_form(&mut app);
+            choose(&mut app, PATH_LABEL);
+            press(&mut app, KeyCode::Enter);
+            typed(&mut app, "/srv/ok.yaml");
+            app.on_path_checked(
+                "/srv/ok.yaml",
+                Ok(ValidateWorkflowResponse {
+                    valid: true,
+                    name: Some("my-flow".to_string()),
+                    version: Some(4),
+                    state_count: 2,
+                    initial_state: Some("start".to_string()),
+                    inputs: vec![workflow_input("path", ParamType::String, true, None)],
+                    workspaces: vec![],
+                    violations: vec![],
+                }),
+            );
+
+            // Past the form's own path, ticket and title fields.
+            for _ in 0..3 {
+                press(&mut app, KeyCode::Down);
+            }
+            typed(&mut app, "operator-value");
+            let Request::SendTask(_) = press(&mut app, KeyCode::Enter) else {
+                panic!("the task should be sent");
+            };
+            assert_eq!(
+                app.outgoing()[0].send,
+                CreateHow::Path {
+                    workflow: "/srv/ok.yaml".to_string(),
+                    inputs: json!({ "path": "operator-value" })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    workspaces: Default::default(),
+                    ticket: None,
+                    title: None,
+                }
+            );
+        }
+
+        #[test]
         fn a_path_that_could_not_be_checked_says_why_in_the_description() {
             let mut app = app_with(vec![]);
             open_form(&mut app);

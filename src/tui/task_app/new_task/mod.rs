@@ -120,7 +120,7 @@ pub const RETRY_AFTER: Duration = Duration::from_secs(1);
 pub const PATH_LABEL: &str = "path…";
 
 /// The field of that entry the path is typed into.
-pub const PATH_FIELD: &str = "path";
+pub const PATH_FIELD: &str = "Path";
 
 /// The form's own ticket field of every entry. Its name is what the operator
 /// reads and the key its value comes back under; it stays apart from the

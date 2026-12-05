@@ -1943,7 +1943,11 @@ impl WaitingPanel {
         {
             let chat = self.chat.draft_text();
             if !chat.is_empty() {
-                drafts.push(("Message to the agent".to_string(), chat));
+                drafts.push((
+                    narsor_protocol::panel::field_label(narsor_protocol::panel::MESSAGE_FIELD)
+                        .to_string(),
+                    chat,
+                ));
             }
         }
         drafts
