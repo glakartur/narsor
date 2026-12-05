@@ -14,8 +14,8 @@ execution: code
 
 - **Objective:** A person who uses Narsor reads every text that Narsor itself writes for them in one language of their choice, English or Polish, in `narsor-cli`, in the terminal interface and in the browser interface. Without a choice, the language is English.
 - **Means:** One language setting `global.language` in the configuration file (default English), and translated texts in all three clients and in the texts the server writes for them (KD2, KD3). The texts live in code as English–Polish pairs (KTD1); the server writes its texts in its own language (KTD4). There is no `--lang` flag (KD4).
-- **Product authority:** the request of 2026-12-05 (the language switch in the configuration file with English as the default, `--lang` on the CLI, the TUI and the web UI on the configured language), and the answers of the person on the pull request: Q1 (the server writes its texts in its own configured language, and `--lang` is dropped), Q2 (`global.language` with `en` and `pl`) and Q3 (`--help` stays English). Each point that neither settled is an assumption in Key Decisions or in the Key Technical Decisions, also posted as a resolved `[A<n>]` thread on the pull request; an `(A<n>)` mark in this document names that thread.
-- **Open blockers:** none. Q4 (configuration errors and `config show`) is open on the pull request; the plan proceeds on its recommended option, and only U5, R7 and R12 change if the answer differs.
+- **Product authority:** the request of 2026-12-05 (the language switch in the configuration file with English as the default, `--lang` on the CLI, the TUI and the web UI on the configured language), and the answers of the person on the pull request: Q1 (the server writes its texts in its own configured language, and `--lang` is dropped), Q2 (`global.language` with `en` and `pl`), Q3 (`--help` stays English) and Q4 (configuration errors and `config show` stay English). Each point that neither settled is an assumption in Key Decisions or in the Key Technical Decisions, also posted as a resolved `[A<n>]` thread on the pull request; an `(A<n>)` mark in this document names that thread.
+- **Open blockers:** none. The person answered Q1–Q4 on the pull request. Q5 (reasons that step runners write) is open; the plan proceeds on its recommended option, and only R12, KTD6 and U3 change if the answer differs.
 - **Execution profile:** Deep. One pull request with all units (U1–U8). No project rule asks for a separate PR or a person's review of each PR.
 - **Stop conditions:** stop and ask on the pull request when a text that the plan classifies as translatable turns out to be a key that another component matches (KTD5), or when a change would need a new field in the client–server protocol (KD3).
 - **Who finishes:** `ce-work` implements the units on the branch `narsor/ce-20261205-085342` and updates the draft pull request.
@@ -24,7 +24,7 @@ execution: code
 
 ## Product Contract
 
-Product Contract preservation: clarified, no scope change — R1 and KD1 no longer name `narsor-cli tui` (no such command exists; the TUI is the `narsor` binary); F1 and R14 add the restart of the local server, without which F1's outcome does not hold; KD10 names the process that writes the server texts (KTD6). Changed pending Q4: R7 and R12 also keep configuration errors and `config show` English. Clarified from KD1: R12 names the controller-written details that KD1 leaves as they are (A18).
+Product Contract preservation: clarified, no scope change — R1 and KD1 no longer name `narsor-cli tui` (no such command exists; the TUI is the `narsor` binary); F1 and R14 add the restart of the local server, without which F1's outcome does not hold; KD10 names the process that writes the server texts (KTD6). Changed by Q4: R7 and R12 also keep configuration errors and `config show` English; R6 and R13 point to these exceptions. Changed pending Q5: R12 also leaves the reasons that step runners write as they are. Clarified from KD1: R12 names the controller-written details that KD1 leaves as they are (A18).
 
 ### Summary
 
@@ -42,7 +42,7 @@ Earlier plans settled the language one change at a time ("text that this work ad
 - KD2. **One setting `global.language` with the values `en` and `pl`, default `en`, in the `global` section** so that all clients read the same value from one file. It follows the existing per-setting cascade: the environment variable `NARSOR_GLOBAL__LANGUAGE`, then the file, then the built-in `en` (no flag, see KD4). Confirmed by the person on Q2 (option 1). Not taken: one key per client section (`tui.language`, `web.language`, `cli.language`), because three keys for one preference let the clients disagree; full locale tags (`en-US`, `pl-PL`), because two languages need no regions. Governs R2, R3, R4.
 - KD3. **The server writes its person-facing texts in its own configured language, the same for every client.** Decided by the person on Q1 (option 3). The client–server protocol does not change: requests carry no language, and the server sends finished text as today. All clients of one server share the language of its texts. Not taken: each request names the client's language and the server answers in it (the person chose the smaller change); the server sends message codes with parameters and every client renders them (a larger protocol change, and the web UI would need its own copy of every server text). Governs R10.
 - KD4. **No `--lang` flag.** Decided by the person on Q1: the request asked for `--lang` on the CLI, but with KD3 a flag could change only the client's own texts and not the server texts, so the person dropped it. Every client takes its language only from the setting of KD2. This replaces the earlier assumption that `--lang` is a global flag of `narsor-cli` (A2). Not taken: keeping `--lang` for the client's own texts only (one command output would then mix two languages). Governs R5.
-- KD5. **`--help`, usage text and argument errors of the command-line parser stay English in this work.** Confirmed by the person on Q3 (option 1); they stay English whatever the setting. Rationale: they are written before the configuration is read, and they cover every flag and command of two binaries. Not taken: translating them now (a large share of the work for text that developers and operators mostly read). Governs R7.
+- KD5. **`--help`, usage text, argument errors of the command-line parser, configuration errors and the `config show` table stay English in this work.** Confirmed by the person on Q3 (option 1); they stay English whatever the setting. The same applies to configuration errors and the `narsor-cli config show` table, decided by the person on Q4 (option 1). Rationale: parser texts are written before the configuration is read, and they cover every flag and command of two binaries; configuration errors come from shared code in `crates/narsor-shared/src/config/` that every binary, server binaries too, prints at start-up, often before the language itself is known, and `config show` prints setting keys, sources and binary names. Not taken: translating them now (a large share of the work for text that developers and operators mostly read; for configuration errors about 100 more messages and an English fallback when the language setting itself is broken). Governs R7, R12.
 - KD6. **An unknown language value is an error that names the setting and the allowed values**, like other invalid settings. Not taken: a silent fallback to English, which hides a typo such as `lang: PL-pl`. Governs R4.
 - KD7. **Text that a person or an agent wrote is shown as written:** workflow YAML (state names, descriptions, option labels, gate questions), agent output, chat messages, task parameters and texts the server already stored before the change. Only Narsor's own words change language. Not taken: re-translating stored history (Narsor cannot translate free text, and stored records keep no message codes). Governs R11.
 - KD8. **The web UI uses the language of the `narsor-web` process that serves it**, not a choice in the browser. Rationale: the request says the web UI follows the configuration. Not taken: reading the browser's language, or a language switch in the page (both deferred). Governs R8.
@@ -61,8 +61,8 @@ Earlier plans settled the language one change at a time ("text that this work ad
 
 **What changes language**
 
-- R6. In the CLI, every human-readable message, table header, status word, warning and error that Narsor writes is in the configured language.
-- R7. In the CLI, machine-readable output keeps its form whatever the language: JSON keys, enum values, exit codes and the layout that scripts parse; `--help` and parser errors stay English (KD5). Pending Q4: configuration errors and the `config show` table stay English too.
+- R6. In the CLI, every human-readable message, table header, status word, warning and error that Narsor writes is in the configured language, except the texts that R7 keeps English.
+- R7. In the CLI, machine-readable output keeps its form whatever the language: JSON keys, enum values, exit codes and the layout that scripts parse; `--help` and parser errors stay English (KD5). Configuration errors and the `config show` table stay English too (KD5, Q4).
 - R8. In the TUI and in the web UI, every label, menu entry, key description, help text, notification, placeholder, empty-state text and error message that Narsor writes is in the configured language.
 - R9. Dates, times, plural forms of nouns and number formats follow the configured language in all three clients; the web page states its language to the browser.
 - R10. Texts that the server writes for a person — action names and descriptions, refusal reasons, panel questions and labels, entry-limit and other step messages — are in the language configured for the server, for every client and in `--json` output too (KD3, KD10).
@@ -70,8 +70,8 @@ Earlier plans settled the language one change at a time ("text that this work ad
 
 **Completeness**
 
-- R12. In either language, when the client and the server use the same language, a screen or command output that Narsor fully controls shows no text in the other language; the only exceptions are the texts of R11, the parser texts of R7, and diagnostic details that the controller writes, which KD1 leaves as they are. Pending Q4: configuration errors and the `config show` table are exceptions too.
-- R13. Every Narsor text has both an English and a Polish version, and the test suite fails when one is missing.
+- R12. In either language, when the client and the server use the same language, a screen or command output that Narsor fully controls shows no text in the other language; the only exceptions are the texts of R11; the parser texts, configuration errors and the `config show` table of R7 (KD5, Q4); diagnostic details that the controller writes, which KD1 leaves as they are; and, pending Q5, the reasons that step runners write into problems, transitions and history (KTD6).
+- R13. Every Narsor text that R7 does not keep English has both an English and a Polish version, and the test suite fails when one is missing.
 - R14. The user documentation describes the setting, its environment variable, the default, that the server texts follow the server's setting (KD10), that a running local server must restart to change its language, and the change of default for current Polish readers.
 
 ### Key Flows
@@ -99,7 +99,7 @@ Earlier plans settled the language one change at a time ("text that this work ad
 
 - Languages other than English and Polish; the setting accepts only these two values in this work.
 - A language switch inside the TUI or the web page, and detection of the browser or terminal language (`LANG`).
-- Translated `--help`, usage text and parser errors (KD5, Q3).
+- Translated `--help`, usage text, parser errors, configuration errors and the `config show` table (KD5, Q3, Q4).
 - A `--lang` flag on `narsor-cli` or `narsor`, and any per-client or per-request language for server texts (KD3, KD4, Q1).
 - Server and controller binaries' own console output and logs, agent prompts, texts that observers post to pull requests, and the documentation under `docs/` (KD1). The person-facing texts that the server sends to clients are in scope (R10).
 - Translating workflow YAML, agent output or stored history (KD7).
@@ -109,7 +109,7 @@ Earlier plans settled the language one change at a time ("text that this work ad
 #### Deferred to Follow-Up Work
 
 - Merging the two help models of the TUI (residual finding #174) before or after translation; this work translates both as they are.
-- Translating `--help`, usage text and parser errors (KD5).
+- Translating `--help`, usage text, parser errors, configuration errors and the `config show` table (KD5).
 
 ### Dependencies / Assumptions
 
@@ -126,10 +126,11 @@ None. The questions asked on the pull request have answers:
 - Q1. How does the language of a client reach the server for the texts of R10? **Answer: it does not.** The server writes its texts in its own configured language for every client (option 3), and `--lang` is dropped (KD3, KD4).
 - Q2. What are the name and the values of the configuration key? **Answer: `global.language` with `en` and `pl`**, environment variable `NARSOR_GLOBAL__LANGUAGE` (option 1, KD2).
 - Q3. Does this work translate `--help`, usage text and parser errors of `narsor-cli` and `narsor`? **Answer: no**, they stay English, and a later change can translate them (option 1, KD5).
+- Q4. Do configuration errors and the `narsor-cli config show` table stay English? **Answer: yes**, like parser texts (option 1, KD5). R7 and R12 name them as exceptions, and U5 leaves them as they are.
 
 **Open on the pull request (not blocking)**
 
-- Q4. Do configuration errors and the `narsor-cli config show` table stay English? The plan proceeds on option 1 (yes, like parser texts): configuration errors come from shared code in `crates/narsor-shared/src/config/` that every binary, server binaries too, prints at start-up, often before the language itself is known, and `config show` prints setting keys, sources and binary names. Option 2: translate both when `global.language` resolves, with English as the fallback when the language setting itself is broken (about 100 more messages, U5 grows). Only U5, R7 and R12 change with the answer.
+- Q5. Do the reasons that step runners write stay as written? Runners write English reasons into output problems, manual transitions and workflow events (for example `entry limit reached (3/3)`, `Step 'review' chosen by <user>.`, `the agent did not give a usable output label even when asked again: …`), and clients show them in the answer panel and in history. Many of them embed agent, harness or conductor text. The plan proceeds on option 1: the server rebuilds the fixed instructions of pending inputs (KTD6), and the reasons stay as written, like controller-written details; R12 names them as an exception. Option 2: the server also recognises every reason template (about 15, several with free text inside) and rebuilds it. Option 3: runners get the language (a change to the credential-scrubbing allow-list and the Kubernetes admission policy). Only R12, KTD6 and U3 change with the answer.
 
 **Answered during planning**
 
@@ -168,13 +169,16 @@ None. The questions asked on the pull request have answers:
 
   The inventory covers the whole server side, `crates/narsor-engine/src/` and the routes of `crates/narsor-server/src/api/`, and follows every code path that puts a `String` into a response DTO, not only the Polish literals. Not taken: keeping all `ProtocolError` messages English and mapping codes in clients (one code such as `operator_command_refused` carries many reasons, so a client cannot map it).
 - KTD5. **Fixed wire keys keep their current values, and each client shows its own label for them (A11).** The panel field names `MESSAGE_FIELD`, `COMMENT_TO_AGENT`, `PATTERN_FIELD`, `EXTRA_VARIABLES_FIELD` and `COMMENT_FIELD` (`komentarz`) are both the label shown and the key that `deliver` uses (`crates/narsor-protocol/src/panel/`, `crates/narsor-web/ui/js/panel.js:9-13`). They keep their current Polish values on the wire, also in `--json`. A shared client function maps each known key to a label in the client language; the TUI, the CLI and the web UI use it at every place that shows a field name, including error messages that embed it. Workflow-defined field names are not mapped (KD7). Not taken: translating the names on the server (`deliver` then finds no value and sends an empty message with no error); renaming them to English keys (a client of the old version would break against a new server); an additive `label` field (a protocol change that KD3 rules out).
-- KTD6. **Step runners get no language; the server re-renders the fixed texts that runners store (A12).** Runners lose every `NARSOR_*` variable (`crates/narsor-controller/src/local/process.rs`, `is_controller_setting`) and Kubernetes runner Pods get no configuration file, with an admission policy that refuses new environment values. So `narsor-server`, which has the language, rebuilds these texts when it builds a view:
+- KTD6. **Step runners get no language; the server re-renders the fixed texts that runners store (A12, A19).** Runners lose every `NARSOR_*` variable (`crates/narsor-controller/src/local/process.rs`, `is_controller_setting`) and Kubernetes runner Pods get no configuration file, with an admission policy that refuses new environment values. So `narsor-server`, which has the language, rebuilds these texts when it builds a view:
   - the entry-limit question and its field description, from `EntryLimitView` and the state id;
   - the `NO_REASON` sentinel `brak uzasadnienia` (`crates/narsor-protocol/src/display.rs`);
   - `STORAGE_DELETED_AT_ARCHIVE`, which archives store;
-  - the timeout reason, whose current Polish template the server recognises and maps; the runner keeps writing it unchanged, because it is also agent input in step memory (KD1).
+  - the timeout reason, whose current Polish template the server recognises and maps; the runner keeps writing it unchanged, because it is also agent input in step memory (KD1);
+  - the English instructions of pending inputs that runners build from a fixed template (A19): the three output-problem instructions with the state id (`crates/narsor-exec/src/engine/runner/output/problem.rs`), the permission-decision instruction with the harness name (`crates/narsor-exec/src/engine/actions/session.rs`), and the two session-unavailable instructions (`crates/narsor-exec/src/engine/runner/human_input/delivery.rs`, `crates/narsor-exec/src/engine/runner/step/attempt.rs`). These templates move to `narsor-protocol` as one function per template that both the runner and the server use, so the server recognises exactly what the runner writes; the runner's stored text does not change.
 
-  The mapping runs at both points that convert a pending input (`tasks/summary.rs` and `tasks/executions.rs`) and where the archived view is built. Stored literals from before the change map the same way. Not taken: forwarding `NARSOR_GLOBAL__LANGUAGE` to runners (it changes the credential-scrubbing allow-list and the Kubernetes admission policy, a security-reviewed surface, for four sentences).
+  Pending Q5: the reasons that runners write into output problems, manual transitions and workflow events (`runner/step/run_loop.rs`, `runner/human_input/operations.rs`, `runner/output/`, `runner/lifecycle/`) stay as written, like controller-written details (KTD4), because many of them embed agent, harness or conductor text. An instruction that a conductor or an agent wrote (`runner/step/attempt.rs`, `decision.message`) is agent text (KD7).
+
+  The mapping runs at both points that convert a pending input (`tasks/summary.rs` and `tasks/executions.rs`) and where the archived view is built. Stored literals from before the change map the same way. Not taken: forwarding `NARSOR_GLOBAL__LANGUAGE` to runners (it changes the credential-scrubbing allow-list and the Kubernetes admission policy, a security-reviewed surface, for a handful of fixed sentences).
 - KTD7. **The web UI loads one JSON dictionary before its modules run (A13).** `crates/narsor-web/ui/i18n/en.json` and `pl.json` are embedded like the other UI files. `narsor-web` serves the dictionary of its configured language at one fixed address under `/ui/`, which the gateway serves without a token, so the sign-in page can use it. A new `ui/js/i18n.js` loads it with a top-level `await` and exports the lookup, the plural helper and the locale; modules that build text constants at load time keep working, because they evaluate after `i18n.js` resolves. `narsor-web` fills `index.html` at serve time (the `lang` attribute, the boot text and the `<noscript>` text) on both paths that serve it (`/ui/` and `/ui/index.html`; `/` and `/ui` only redirect); the strict content security policy rules out an inline script. Dates use `pl-PL` and `en-GB`, both with a 24-hour clock as today. Not taken: a JSON module import (`with { type: 'json' }`), which older supported browsers lack; one JS module per language (a Rust test would have to parse JavaScript to compare keys).
 - KTD8. **Existing tests pin the language that their assertions use; new tests cover the other language (A14).** The test builders of the TUI and the server set the language explicitly: TUI tests that assert Polish set the per-thread override to Polish; server tests and the client test helpers `task_actions` and `task_panel` (`tests/integration/task_app_support/mod.rs`) take the language. Tests that assert today's mixed screens pin Polish, and their assertions on texts that are English today change to the new Polish half (for example the shortcut bar and the help title); this is the only change to existing assertions. Tests on a multi-thread runtime or in background tasks, which the per-thread override does not reach, assert English, the default. New tests: one English sweep per client that renders the main screens and fails on any Polish letter or known Polish word outside fixture data (R12), and Polish spot checks of each area. Not taken: rewriting about 600 Polish assertions into English (large churn that proves nothing new).
 - KTD9. **CLI human lines are translated; confirmation prompts accept `y` and `yes` in both languages (A15).** Scripts read `--json` and exit codes (R7). A `[y/N]` prompt becomes `[t/N]` in Polish and accepts `y`, `yes`, `t` and `tak` in both languages, because scripts pipe `yes`. No script in the repository parses a human CLI line (checked with a search of `dist/`, `deploy/` and `examples/`).
@@ -208,6 +212,7 @@ flowchart TB
 
 - A16. The local server must restart to change its language; the docs say so (F1, R14), and nothing detects the mismatch. Old binaries that read a shared file with `global.language` stop with "unknown key"; all binaries upgrade together.
 - A17. The TUI problem log (the `D` key, `src/tui/task_app/problems.rs`) stays English: it is a file for bug reports, not a screen. Conductor proposal texts that the runner writes (`crates/narsor-exec/src/conductor/response.rs`) are stored chat history (KD7). Text that `narsor-cli daemon stop` relays from the server's console is server console output (KD1).
+- A19. The server also rebuilds the English instructions that runners write for pending inputs (output problem, permission decision, unavailable session), through templates shared in `narsor-protocol` (KTD6). Without it, a Polish answer panel shows these English sentences, against R12. Not taken: matching the runner's sentences by copied string patterns on the server (a later wording change in the runner silently stops the mapping); giving runners the language (KTD6).
 
 ### Sequencing
 
@@ -271,22 +276,24 @@ U1 first. U2 and U3 change the server; U4 builds the shared client pieces; U5 an
 ### U3. Fixed texts that runners store, rebuilt on the server
 
 - **Goal:** the stored fixed texts of KTD6 show in the server language, for new and old records.
-- **Requirements:** R10, R11, R12; KD10; KTD6.
+- **Requirements:** R10, R11, R12; KD10; KTD6; A19; Q5.
 - **Dependencies:** U2.
 - **Files:**
   - `crates/narsor-engine/src/controller_protocol/service/tasks/summary.rs`, `crates/narsor-engine/src/controller_protocol/service/tasks/executions.rs`, `crates/narsor-engine/src/orchestration/model.rs` (archived view)
   - `crates/narsor-protocol/src/display.rs` (`NO_REASON` stays the stored literal; a pair holds the shown text)
+  - A new module in `crates/narsor-protocol/src/` with the shared instruction templates of KTD6, and their callers in `crates/narsor-exec/src/engine/runner/output/problem.rs`, `crates/narsor-exec/src/engine/actions/session.rs`, `crates/narsor-exec/src/engine/runner/human_input/delivery.rs` and `crates/narsor-exec/src/engine/runner/step/attempt.rs`
   - Tests: the test modules of `tasks/summary.rs` and `tasks/executions.rs`, `crates/narsor-exec/src/engine/actions/` tests
 - **Approach:**
-  1. Add one server-side function that takes a stored text and the language and returns the text to show: it recognises the entry-limit continuation (rebuilt from `EntryLimitView` and the state id), the `NO_REASON` literal, the archived-storage literal and the timeout template; every other text passes through unchanged (KD7).
+  1. Add one server-side function that takes a stored text and the language and returns the text to show: it recognises the entry-limit continuation (rebuilt from `EntryLimitView` and the state id), the `NO_REASON` literal, the archived-storage literal, the timeout template and the shared instruction templates of KTD6; every other text passes through unchanged (KD7), and so do the runner-written reasons (pending Q5).
   2. Call it at both pending-input conversion points and where the archived view is built.
-  3. Keep the stored data and the runner unchanged: the runner writes the same fields and texts as today.
+  3. Keep the stored data unchanged: the runner writes the same fields and texts as today, now through the shared templates.
 - **Execution note:** start with a failing test that builds a summary from a pending input stored with today's Polish entry-limit text and expects the English question.
 - **Test scenarios:**
   - A pending entry-limit input stored with the old Polish instruction shows the English question with the entry count and limit when the service is English.
   - A gate reason that is exactly `brak uzasadnienia` shows as the English placeholder; a real reason that contains these words stays unchanged.
   - A timeout reason in the runner's Polish template shows in the service language with the seconds kept.
   - The same pending input read through the executions endpoint shows the same text as through the summary.
+  - An output-problem input that a runner stored with its English instruction shows the Polish instruction with the same state id when the service is Polish; an instruction that a conductor wrote stays as written.
 - **Verification:** no runner code reads the language; the stored pending input of a new run still deserializes in the old shape.
 
 ### U4. Shared client texts and labels for fixed keys
@@ -313,13 +320,13 @@ U1 first. U2 and U3 change the server; U4 builds the shared client pieces; U5 an
 ### U5. CLI output in the client language
 
 - **Goal:** every human line of `narsor-cli` follows the client language.
-- **Requirements:** R6, R7, R12; KD5; KTD9; Q4.
+- **Requirements:** R6, R7, R12; KD5; KTD9.
 - **Dependencies:** U4.
 - **Files:**
   - `src/cli/remote.rs`, `src/cli/commands/` (all command modules), `src/cli/init.rs`, `src/cli/connection_profile.rs`, `src/cli/daemon.rs` (its own lines only)
   - Tests: `tests/integration/cli_*.rs`, a new Polish CLI test file declared in `tests/integration/main.rs`
 - **Approach:**
-  1. Turn every human `println!`/`eprintln!` text into a pair; leave `--json`, `--help`, parser errors and, per Q4, configuration errors and `config show` English.
+  1. Turn every human `println!`/`eprintln!` text into a pair; leave `--json`, `--help`, parser errors, configuration errors and `config show` English (KD5).
   2. Change the confirmation prompts as KTD9 describes.
 - **Test scenarios:**
   - Covers AE5. `queue list --json` output keeps keys and enum values in Polish and English.
@@ -341,11 +348,13 @@ U1 first. U2 and U3 change the server; U4 builds the shared client pieces; U5 an
   2. Turn the literals into pairs area by area; `keymap::check_consistency` also fails on an empty English or Polish text.
   3. `field_of_refusal` matches both language variants of the repository refusals that U2 turns into pairs, so a form error finds its field in either server language.
   4. The archived-storage message and other texts that the TUI shares with the server use the client language for the TUI's own words.
+  5. Code that picks a style or a behaviour by comparing a shown text, such as `label_role` in `src/tui/task_app/list.rs` (the `nie wysłano` label is a problem), decides from the state that produced the text, so it works in both languages.
 - **Test scenarios:**
   - Covers AE1. With no override, the task list and the help window render with English labels only.
   - Covers AE6. A gate whose question is written in Polish, shown in English: the question stays Polish, and the labels around it are English.
   - A repository registration refused with the server's Polish text marks the id field, as it does with the English text.
   - A help window in Polish shows the current Polish key descriptions.
+  - A task that was not sent shows its label with the problem style in English and in Polish.
 - **Verification:** the English sweep over the main views (task list, task detail tabs, answer panel, history, repositories, automations, help) finds no Polish letter or known Polish word outside fixture data.
 
 ### U7. Web UI in the configured language
@@ -399,7 +408,7 @@ The `#[ignore]`d process and cluster tests are not needed for this change.
 ## Definition of Done
 
 - `cargo test --workspace` passes, including the English sweeps of U5 and U6 and the dictionary parity test of U7.
-- Every Rust text that a person reads is a pair or an exhaustive `match` (R13); a search for Polish letters in `src/`, `crates/narsor-engine/src/` and `crates/narsor-web/ui/js/` outside pair constants, dictionaries, tests, the KTD5 fixed wire keys and the KTD6 stored literals finds nothing.
+- Every Rust text that a person reads, except the texts that R7 keeps English, is a pair or an exhaustive `match` (R13); a search for Polish letters in `src/`, `crates/narsor-engine/src/` and `crates/narsor-web/ui/js/` outside pair constants, dictionaries, tests, the KTD5 fixed wire keys and the KTD6 stored literals finds nothing.
 - The fixed wire keys of KTD5 have their current values.
 - No runner code reads the language (KTD6).
 - The docs of U8 are updated.
