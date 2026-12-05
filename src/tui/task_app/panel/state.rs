@@ -292,6 +292,10 @@ impl Entry {
                 _ => None,
             };
         }
+        if matches!(key.code, KeyCode::PageDown | KeyCode::PageUp) && self.pages_the_question() {
+            self.page_question(key.code == KeyCode::PageDown);
+            return Some(PanelEffect::None);
+        }
         let rows = self.question_rows(self.question_width()).len();
         Some(match action {
             Some(Action::Down)
@@ -869,6 +873,7 @@ impl WaitingPanel {
             self.current = index;
             let entry = &mut self.entries[index];
             entry.question.focused = false;
+            entry.chooser.select(0);
         }
         if self.slot() == Slot::Manual {
             if let Some(chooser) = self.forms.as_mut().and_then(|f| f.manual.as_mut()) {

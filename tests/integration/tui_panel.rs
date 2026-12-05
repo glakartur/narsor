@@ -28,7 +28,7 @@ use narsor_protocol::api::{
     PermissionDecisionKindDto, ENTRY_LIMIT_CONTINUE, ENTRY_LIMIT_DECISION_FIELD,
     ENTRY_LIMIT_RESET_COUNTER,
 };
-use narsor_protocol::panel::PanelContextLine;
+use narsor_protocol::panel::{PanelContextLine, PanelEntry, PanelPlan};
 
 use crate::task_app_support;
 
@@ -1129,6 +1129,34 @@ fn a_read_that_changes_the_chosen_entry_closes_the_window_and_the_panel_says_so(
 }
 
 #[test]
+fn page_keys_scroll_an_unfolded_question_in_a_panel_without_server_forms() {
+    let mut form = question();
+    form["continuation"] = json!("resolve_output");
+    form["outputs"] = json!([{ "label": "go" }, { "label": "stop" }]);
+    let mut task = with_pending(running(), form);
+    task.panel = None;
+    let lines: Vec<String> = (1..=12).map(|n| format!("linia {n} pytania")).collect();
+    task.runner.as_mut().expect("a runner").problem =
+        Some(narsor_engine::controller_protocol::RunnerProblem {
+            code: "ep-q".to_string(),
+            message: lines.join("\n"),
+        });
+    let mut app = opened(task);
+    let _ = screen(&mut app, 60, 24);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Enter);
+    let before = screen(&mut app, 60, 24);
+    assert!(before.contains("linia 1 pytania"), "{before}");
+
+    key(&mut app, KeyCode::PageDown);
+
+    let paged = screen(&mut app, 60, 24);
+    assert!(!paged.contains("linia 1 pytania"), "{paged}");
+}
+
+#[test]
 fn once_the_connection_is_back_the_first_enter_in_the_window_sends() {
     let mut app = opened(asking());
     key(&mut app, KeyCode::Enter);
@@ -1512,13 +1540,32 @@ fn the_menu_entry_opens_the_wait_for_an_output_on_its_action_form() {
     let mut form = question();
     form["continuation"] = json!("resolve_output");
     form["outputs"] = json!([{ "label": "go" }, { "label": "stop" }]);
-    let task = task_app_support::with_transitions(
+    let mut task = with_panel(task_app_support::with_transitions(
         with_pending(running(), form),
         "review_scope",
         &[("go", "next", None), ("stop", "cancelled", None)],
         Some(&["plan"]),
-    );
+    ));
+    for form in task.panel.as_mut().expect("a panel").forms.iter_mut() {
+        if let Some(definition) = form.definition.as_mut() {
+            definition.entries = ["go", "stop"]
+                .map(|label| PanelEntry {
+                    label: label.to_string(),
+                    description: String::new(),
+                    fields: Vec::new(),
+                    resumes: None,
+                    resumes_attempt: None,
+                    recommended: false,
+                    plan: PanelPlan::Answer,
+                    summary: String::new(),
+                })
+                .to_vec();
+        }
+    }
     let mut app = loaded(task);
+    choose_exit_choice(&mut app);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Tab);
 
     choose_exit_choice(&mut app);
 
@@ -1527,6 +1574,12 @@ fn the_menu_entry_opens_the_wait_for_an_output_on_its_action_form() {
     let drawn = screen(&mut app, 120, 40);
     assert!(drawn.contains("Która wersja API?"), "{drawn}");
     assert!(!drawn.contains("Override"), "{drawn}");
+    let waiting = app.detail().view("a").expect("the view").waiting();
+    assert_eq!(
+        waiting.chooser().map(|chooser| chooser.selected()),
+        Some(0),
+        "the cursor is on the first output"
+    );
 }
 
 #[test]
