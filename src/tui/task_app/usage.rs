@@ -554,10 +554,10 @@ mod tests {
         fn a_reading_that_is_not_fresh_shows_how_old_it_is() {
             for (age, shown) in [
                 (Duration::seconds(30), "claude 5h 40% ↻45m"),
-                (Duration::minutes(3), "claude 5h 40% ↻45m · 3m ago"),
+                (Duration::minutes(3), "claude 5h 40% ↻45m · 3m temu"),
                 (
                     Duration::hours(2) + Duration::minutes(5),
-                    "claude 5h 40% ↻45m · 2h5m ago",
+                    "claude 5h 40% ↻45m · 2h5m temu",
                 ),
             ] {
                 let mut view = harness(

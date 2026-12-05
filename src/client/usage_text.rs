@@ -35,7 +35,7 @@ pub fn time_to_reset(now: DateTime<Utc>, resets_at: DateTime<Utc>) -> String {
     }
 }
 
-/// How old a reading is: `3m ago`, with the units of [`time_to_reset`]; `None`
+/// How old a reading is: `3m temu`, with the units of [`time_to_reset`]; `None`
 /// while it is under a minute old, or when `observed_at` is not in the past.
 ///
 /// The harness reports a limit only when one of its own requests sees it
@@ -45,7 +45,7 @@ pub fn age(now: DateTime<Utc>, observed_at: DateTime<Utc>) -> Option<String> {
     if (now - observed_at).num_minutes() < 1 {
         return None;
     }
-    Some(format!("{} ago", time_to_reset(observed_at, now)))
+    Some(format!("{} temu", time_to_reset(observed_at, now)))
 }
 
 #[cfg(test)]
