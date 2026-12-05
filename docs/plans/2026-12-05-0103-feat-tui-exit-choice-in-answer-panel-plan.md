@@ -15,7 +15,7 @@ execution: code
 - **Objective:** An operator who chooses the exit of a workflow step sees one view and one behaviour, whether they come from the `.` action menu or from the task details. That view shows the question in full when the operator needs it and wastes no rows.
 - **Means:** The `.` entry *Wybierz wyjście* opens the answer panel of the task details on its *Action* form. The stepped submenu of exits goes away. The override goes out of *Wybierz wyjście*. The answer panel gets a foldable, focusable question and loses its blank rows and `g`/`G`.
 - **Product authority:** Artur's request of 2026-12-05 (the two screens and the three notes, quoted in Problem Frame). Each point the request did not settle is an assumption in Key Decisions, also posted as a resolved `[A<n>]` thread on the pull request.
-- **Open blockers:** None. One question for the person (Outstanding Questions, Q1) does not block planning: the recommended answer is the behaviour this document specifies.
+- **Open blockers:** None. The one question for the person (Q1, the forced jump of a running task) has its answer: option 1, recorded in Key Decisions.
 
 ---
 
@@ -74,6 +74,7 @@ The code today (see Sources): the server builds the `.` submenu of exits and the
 - **The label stays *Wybierz wyjście*.** The request says "Wybierz akcję" once and *Wybierz wyjście* elsewhere; the plan of 2026-12-04 chose *Wybierz wyjście* to tell it from *Zmień krok*. Not taken: rename to *Wybierz akcję* (it undoes that choice and names no exit). Governs R3.
 - **For a task that waits on nothing, the panel's *Action* form lists the exits themselves.** Today its only choice opens the `.` submenu; with R3 that would be a loop. Not taken: keep the one choice (loop, or the old submenu stays alive). Governs R6.
 - **A working agent keeps its manual exit, and the panel does not open by itself for it.** Today `.` offers the exits while the agent works, and the panel shows no form then. The capability stays; the panel shows the *Action* form for a working task only when `.` → *Wybierz wyjście* asks for it. Not taken: drop the exit choice while the agent works (a capability nobody asked to remove); show the panel for every working task (changes the default view of every task). Governs R5, R7.
+- **A running task has no forced jump in the TUI or the web client; the operator stops the task, then uses *Zmień krok*.** Artur answered Q1 with option 1 on 2026-12-05 ([thread](https://github.com/glakartur/narsor/pull/180#discussion_r4808008904)). The CLI keeps `task transition --override`. Not taken: extend *Zmień krok* to a running task (separate work: the step change relies on a stopped runner); keep the override in the `.` menu under *Zmień krok* while the task runs (a second path to the same operation, against note 2). Governs R1, R2.
 - **The question rules hold for every form of the answer panel that has a question.** The request shows the *Action* form of a wait, but the same panel draws the answer, permission and entry-limit forms; one rule for all keeps them alike. It reuses the existing behaviour of an agent's question with a menu. Not taken: only the *Action* form (two behaviours in one panel). Governs R9–R14.
 - **`g`/`G` leave only the answer panel.** The note is about the panel; other views (lists, transcript, help) keep their keys. Not taken: remove `g`/`G` from the whole TUI (out of scope). Governs R15.
 - **The whole context of the wait is the question.** The reason line (`uzasadnienie: …`) and the other context lines count in the 5 lines and fold with the text. Not taken: keep the reason outside the fold (one more rule, and it can be long too). Governs R9.
@@ -116,7 +117,7 @@ The code today (see Sources): the server builds the `.` submenu of exits and the
 
 ### Scope Boundaries
 
-- Not in scope: making *Zmień krok* available for a running task (see Q1).
+- Not in scope: making *Zmień krok* available for a running task (Q1, answered: stop the task first).
 - Not in scope: showing the target state (`→ cancelled`) in the choices of a wait form; the wait form shows what the workflow gives it, as today.
 - Not in scope: the layout of the web client's panel; it gets only what the server changes (R1, R5, R6).
 - Not in scope: `g`/`G` in other views of the TUI.
@@ -133,9 +134,9 @@ The code today (see Sources): the server builds the `.` submenu of exits and the
 
 - None.
 
-**For the person (does not block planning)**
+**Answered by the person**
 
-- Q1. With the override gone from *Wybierz wyjście* (R1), a running task has no forced jump in the TUI or the web client: *Zmień krok* needs a stopped task, so the operator stops the task first. Recommended: accept that (stop, then *Zmień krok*). Other options: extend *Zmień krok* to a running task (separate work); keep the override in the `.` menu under *Zmień krok* while the task runs.
+- Q1. With the override gone from *Wybierz wyjście* (R1), a running task has no forced jump in the TUI or the web client: *Zmień krok* needs a stopped task, so the operator stops the task first. Answer (Artur, 2026-12-05): option 1, accept that (stop, then *Zmień krok*). See Key Decisions.
 
 **Deferred to Planning**
 
