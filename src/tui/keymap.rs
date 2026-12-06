@@ -98,6 +98,9 @@ pub enum Context {
     Reading,
     /// A layer over either details: the task-wide agent conversation.
     AgentConversation,
+    /// A layer over [`Context::Details`]: the *Conductor* tab, where `Tab`
+    /// opens the chat box.
+    Conductor,
     /// The list of the queues (read only) has the focus.
     Queues,
     /// One queue: its automations and its entries.
@@ -112,7 +115,7 @@ pub enum Context {
 
 impl Context {
     /// Every context, in the order help and tests walk them.
-    pub const ALL: [Context; 20] = [
+    pub const ALL: [Context; 21] = [
         Context::Global,
         Context::List,
         Context::Details,
@@ -129,6 +132,7 @@ impl Context {
         Context::StepConversation,
         Context::Reading,
         Context::AgentConversation,
+        Context::Conductor,
         Context::Queues,
         Context::QueueDetail,
         Context::ViewMenu,
@@ -153,6 +157,7 @@ impl Context {
             Self::StepConversation => "step conversation",
             Self::Reading => "reading",
             Self::AgentConversation => "conversation",
+            Self::Conductor => "conductor",
             Self::Queues => "queues",
             Self::QueueDetail => "queue",
             Self::ViewMenu => "view menu",
@@ -170,6 +175,7 @@ impl Context {
                 | Self::StepConversation
                 | Self::Reading
                 | Self::AgentConversation
+                | Self::Conductor
         )
     }
 
@@ -196,13 +202,14 @@ pub struct Stack {
 
 impl Stack {
     /// The stacks with a layer, each layer over the bases it goes with.
-    pub const LAYERED: [Stack; 6] = [
+    pub const LAYERED: [Stack; 7] = [
         Stack::layered(Context::Axis, Context::Details),
         Stack::layered(Context::StepConversation, Context::Details),
         Stack::layered(Context::Reading, Context::Details),
         Stack::layered(Context::HistoryAxis, Context::HistoryDetails),
         Stack::layered(Context::Reading, Context::HistoryDetails),
         Stack::layered(Context::AgentConversation, Context::Details),
+        Stack::layered(Context::Conductor, Context::Details),
     ];
 
     /// `layer` over `base`.
@@ -226,7 +233,13 @@ impl Stack {
     /// The contexts to look in, first to last.
     pub fn scopes(self) -> impl Iterator<Item = Context> {
         let global = self.base.inherits_global().then_some(Context::Global);
-        let reading = (self.layer == Some(Context::AgentConversation)).then_some(Context::Reading);
+        // The agent conversation and the *Conductor* tab refine the reader:
+        // its keys work under theirs.
+        let reading = matches!(
+            self.layer,
+            Some(Context::AgentConversation | Context::Conductor)
+        )
+        .then_some(Context::Reading);
         [self.layer, reading, Some(self.base), global]
             .into_iter()
             .flatten()
@@ -806,12 +819,20 @@ pub static BINDINGS: &[Binding] = &[
     ),
     // The *Conductor* tab. Help only: the tab draws its own line of them, and
     // help lists them only on that tab ([`tab_of`]); so `Ctrl+R` of *State*.
+    // `Tab` writes there: the answer panel never takes the focus on that tab.
     bind(
-        Context::Details,
-        Key::char('c'),
+        Context::Conductor,
+        Key::code(KeyCode::Tab),
         Action::Compose,
         "",
-        "write to the conductor (Enter sends, Ctrl+J new line, Esc ends)",
+        "write to the conductor (Enter sends, Ctrl+J new line, Tab or Esc ends)",
+    ),
+    bind(
+        Context::Conductor,
+        Key::code(KeyCode::BackTab),
+        Action::Compose,
+        "",
+        "write to the conductor (Enter sends, Ctrl+J new line, Tab or Esc ends)",
     ),
     bind(
         Context::Details,
@@ -1823,6 +1844,11 @@ const MORE_KEYS_ALLOWED: &[(Action, &[Key])] = &[
         Action::SwitchFocus,
         &[Key::code(KeyCode::Tab), Key::code(KeyCode::BackTab)],
     ),
+    // On *Conductor* the same two keys go into the chat box and out of it.
+    (
+        Action::Compose,
+        &[Key::code(KeyCode::Tab), Key::code(KeyCode::BackTab)],
+    ),
     // The key gives the direction of the step, as a digit gives the entry.
     (
         Action::Step,
@@ -1906,12 +1932,13 @@ pub fn check_consistency(bindings: &[Binding]) -> Result<(), Vec<String>> {
             {
                 // Agent conversations deliberately refine the generic reader:
                 // `v` changes their projection while generic readers retain
-                // their local raw shortcut.
+                // their local raw shortcut. The *Conductor* tab refines `Tab`
+                // of the details: there it opens the chat box.
                 if (other.context == Context::AgentConversation
                     && binding.context == Context::Reading)
                     || (matches!(
                         other.context,
-                        Context::AgentConversation | Context::StepConversation
+                        Context::AgentConversation | Context::StepConversation | Context::Conductor
                     ) && binding.context == Context::Details)
                 {
                     continue;

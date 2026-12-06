@@ -59,7 +59,7 @@ repeated once — also across a restart of the runner — and then the operator 
 problem with the raw error; a failure of the conductor never triggers the
 conductor again.
 
-**The chat** (`c` in the task view, or `narsor-cli task conductor chat|history`) lets
+**The chat** (`Tab` on the *Conductor* tab of the task view, or `narsor-cli task conductor chat|history`) lets
 you talk to the conductor about the task. In chat mode the conductor answers in
 plain text. It reads the real files of the task. It can change two things on the
 task and work on repository branches (see [Chat mode](#chat-mode)). It makes no

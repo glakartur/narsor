@@ -14,11 +14,13 @@ pub mod chat;
 pub mod header;
 pub mod input;
 mod legacy;
+pub mod line;
 pub mod request;
 mod state;
 pub mod switcher;
 
 mod app;
 
+pub use line::WaitSummary;
 pub use request::{AnswerRequest, PanelEffect, Submit, SyncEffect};
 pub use state::{Released, WaitingPanel};

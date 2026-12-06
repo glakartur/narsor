@@ -1703,3 +1703,128 @@ fn the_exit_form_takes_only_the_rows_it_needs_and_has_no_scroll_keys() {
     let help = screen(&mut app, 120, 40);
     assert!(!help.contains("scroll the context"), "{help}");
 }
+
+// -- the Conductor tab: one waiting line, the answer on Progress ------------
+
+mod conductor_tab {
+    use super::*;
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use narsor::tui::task_app::DetailTab;
+
+    /// `task` loaded with the *Conductor* tab chosen and the keys on the list.
+    fn on_conductor(task: TaskSummary) -> TaskApp {
+        let mut app = app();
+        app.load(listing(vec![titled(task, "NAR-12")], "c"));
+        app.detail_mut().set_tab(DetailTab::Conductor);
+        app
+    }
+
+    fn waits() -> TaskSummary {
+        asking()
+    }
+
+    #[test]
+    fn ae5_enter_on_a_waiting_task_opens_progress_with_the_panel_focused() {
+        let mut app = on_conductor(waits());
+
+        key(&mut app, KeyCode::Enter);
+
+        assert_eq!(app.detail().tab(), DetailTab::Progress);
+        assert!(app.panel_focused());
+    }
+
+    #[test]
+    fn ae4_forms_alone_are_no_wait_no_line_and_enter_stays_on_conductor() {
+        let mut app = on_conductor(working_with_exits());
+        assert!(app.list().selected().unwrap().attention.is_empty());
+
+        key(&mut app, KeyCode::Enter);
+
+        assert_eq!(app.detail().tab(), DetailTab::Conductor);
+        assert!(!app.panel_focused());
+        let drawn = screen(&mut app, 120, 40);
+        assert!(!drawn.contains("answer on Progress"), "{drawn}");
+        assert!(!drawn.contains("[TAB]"), "no folded panel either: {drawn}");
+    }
+
+    #[test]
+    fn the_line_follows_the_waits_of_the_task_without_a_key() {
+        let mut app = on_conductor(waits());
+        key(&mut app, KeyCode::Enter);
+        app.detail_mut().set_tab(DetailTab::Conductor);
+        let drawn = screen(&mut app, 120, 40);
+        assert!(
+            drawn.contains("? The agent waits for your answer · review_scope ·"),
+            "{drawn}"
+        );
+        assert!(drawn.contains("answer on Progress"), "{drawn}");
+
+        let approval = with_panel(waiting_on(
+            with_pending(running(), question()),
+            AttentionKind::Approval,
+            "w2",
+            Some("review_scope"),
+        ));
+        app.load(listing(vec![titled(approval, "NAR-12")], "d"));
+        let drawn = screen(&mut app, 120, 40);
+        assert!(drawn.contains(" · 1/2 · answer on Progress"), "{drawn}");
+
+        app.load(listing(vec![titled(working_with_exits(), "NAR-12")], "e"));
+        assert!(!screen(&mut app, 120, 40).contains("answer on Progress"));
+    }
+
+    #[test]
+    fn a_wait_whose_content_has_not_arrived_says_only_that_the_task_waits() {
+        let task = with_panel(waiting_on(
+            running(),
+            AttentionKind::Question,
+            "w1",
+            Some("review_scope"),
+        ));
+        let mut app = on_conductor(task);
+        key(&mut app, KeyCode::Enter);
+        app.detail_mut().set_tab(DetailTab::Conductor);
+
+        let drawn = screen(&mut app, 120, 40);
+
+        assert!(
+            drawn.contains("? The task waits for you · review_scope ·"),
+            "{drawn}"
+        );
+    }
+
+    #[test]
+    fn a_click_on_the_waiting_line_does_not_give_the_panel_the_keys() {
+        let mut app = on_conductor(waits());
+        key(&mut app, KeyCode::Enter);
+        app.detail_mut().set_tab(DetailTab::Conductor);
+        let drawn = screen(&mut app, 120, 40);
+        let (row, line) = drawn
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains("answer on Progress"))
+            .expect("the waiting line");
+        let column = line.chars().position(|c| c == '?').expect("its glyph");
+
+        app.on_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: column as u16,
+            row: row as u16,
+            modifiers: KeyModifiers::NONE,
+        });
+
+        assert_eq!(app.detail().tab(), DetailTab::Conductor);
+        assert!(!app.panel_focused());
+    }
+
+    #[test]
+    fn the_exit_choice_from_conductor_opens_the_action_form_on_progress() {
+        let mut app = on_conductor(working_with_exits());
+
+        choose_exit_choice(&mut app);
+
+        assert_eq!(app.detail().tab(), DetailTab::Progress);
+        assert!(app.panel_focused());
+        assert_eq!(shown(&app), Some(PanelFormKind::Action));
+    }
+}
