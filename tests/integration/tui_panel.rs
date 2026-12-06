@@ -1827,4 +1827,19 @@ mod conductor_tab {
         assert!(app.panel_focused());
         assert_eq!(shown(&app), Some(PanelFormKind::Action));
     }
+
+    #[test]
+    fn an_exit_choice_that_cannot_open_leaves_the_operator_on_conductor() {
+        // No panel from the server: the *Action* form cannot be shown.
+        let mut task = working_with_exits();
+        task.panel = None;
+        let mut app = on_conductor(task);
+
+        choose_exit_choice(&mut app);
+
+        assert_eq!(app.detail().tab(), DetailTab::Conductor);
+        assert!(!app.panel_focused());
+        assert!(note(&app).contains("no longer available"), "{}", note(&app));
+    }
 }
+
