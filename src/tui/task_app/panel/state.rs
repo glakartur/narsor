@@ -545,24 +545,11 @@ impl Entry {
 
     /// `?` for what asks, `!` for what is wrong.
     fn glyph(&self) -> char {
-        match self.item.kind {
-            AttentionKind::Question
-            | AttentionKind::Approval
-            | AttentionKind::EntryLimit
-            | AttentionKind::ConductorProposal => '?',
-            AttentionKind::Problem
-            | AttentionKind::FailedStep
-            | AttentionKind::ProvisioningFailed => '!',
-            AttentionKind::Unrecognized => '?',
-        }
+        super::line::glyph(self.item.kind)
     }
 
     fn role(&self) -> Role {
-        if self.glyph() == '?' {
-            Role::Attention
-        } else {
-            Role::Problem
-        }
+        super::line::role(self.item.kind)
     }
 
     /// The lines under the context: what went wrong.
@@ -770,6 +757,38 @@ impl WaitingPanel {
     /// The index (0-based) of the waiting shown.
     pub fn current_index(&self) -> usize {
         self.current
+    }
+
+    /// The wait the waiting line of the *Conductor* tab names, out of the
+    /// task's `attention`: the one the panel shows, else the first. None when
+    /// nothing waits — server forms and drafts alone are not a wait. A wait
+    /// the panel has no entry for (no form answers it yet) counts as one
+    /// whose content has not arrived.
+    pub fn wait_summary(&self, attention: &[AttentionItem]) -> Option<super::line::WaitSummary> {
+        let shown = self
+            .entries
+            .get(self.current)
+            .or_else(|| self.entries.first())
+            .and_then(|entry| {
+                attention
+                    .iter()
+                    .position(|item| item.waiting_id == entry.item.waiting_id)
+                    .map(|index| (index, Some(entry)))
+            });
+        let (index, entry) = match shown {
+            Some(found) => found,
+            None if attention.is_empty() => return None,
+            None => (0, None),
+        };
+        let item = &attention[index];
+        Some(super::line::WaitSummary {
+            kind: item.kind,
+            state: item.state_id.clone(),
+            since: item.since,
+            content_missing: entry.is_none_or(|entry| matches!(entry.model, Model::Missing)),
+            index: index + 1,
+            count: attention.len(),
+        })
     }
 
     /// Whether the panel is folded to its one line.
@@ -1877,6 +1896,40 @@ impl WaitingPanel {
             );
         }
         paint_waiting_panel(frame, area, styles, focused);
+    }
+
+    /// Draws the waiting line of the *Conductor* tab into the first row of
+    /// `area`: who waits and for what, never the panel itself. `as_of` is the
+    /// server's now, which the age is counted to.
+    pub fn render_wait_line(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        styles: &Styles,
+        stale: bool,
+        attention: &[AttentionItem],
+        as_of: chrono::DateTime<chrono::Utc>,
+    ) {
+        let Some(summary) = self.wait_summary(attention) else {
+            return;
+        };
+        if area.height == 0 || area.width < 3 {
+            return;
+        }
+        let row = Rect::new(area.x + 2, area.y, area.width - 3, 1);
+        let role = if stale {
+            Role::Done
+        } else {
+            super::line::role(summary.kind)
+        };
+        let text = super::line::text(&summary, as_of, usize::from(row.width));
+        frame.render_widget(Paragraph::new(Line::styled(text, styles.strong(role))), row);
+        paint_waiting_panel(
+            frame,
+            Rect::new(area.x, area.y, area.width, 1),
+            styles,
+            false,
+        );
     }
 
     fn render_released(&self, frame: &mut Frame, area: Rect, styles: &Styles) {

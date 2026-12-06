@@ -244,6 +244,7 @@ fn detail_keys(base: Context, tab: DetailTab, step: StepFocus) -> Stack {
         (DetailTab::Progress, StepFocus::Axis, Context::HistoryDetails) => Context::HistoryAxis,
         (DetailTab::Progress, StepFocus::Axis, _) => Context::Axis,
         (DetailTab::Conversation, _, _) => Context::AgentConversation,
+        (DetailTab::Conductor, _, Context::Details) => Context::Conductor,
         _ => Context::Reading,
     };
     Stack::layered(layer, base)
@@ -1146,7 +1147,9 @@ impl TaskApp {
         }
         if self.conductor_typing() {
             if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) && !self.conductor_confirming() {
-                self.focus_panel();
+                // `Tab` leaves the chat box as it entered it; the text stays
+                // as a draft. The answer panel is not reached from this tab.
+                self.end_conductor_compose();
                 return Request::None;
             }
             return self.on_conductor_typing_key(key);

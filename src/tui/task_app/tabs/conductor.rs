@@ -27,17 +27,18 @@
 //!
 //! # What the operator can do
 //!
-//! * `c` writes to the conductor: a text box (the shared [`Chooser`] field, so
-//!   `Ctrl+J` is a new line, `Esc` leaves it with the text kept and `Shift+Delete`
-//!   clears it);
+//! * `Tab` writes to the conductor: a text box (the shared [`Chooser`] field, so
+//!   `Ctrl+J` is a new line, `Tab` or `Esc` leaves it with the text kept and
+//!   `Shift+Delete` clears it);
 //!   `Enter` sends `ConductorChat` through the operator commands. What is typed
 //!   survives a refresh and a move to another task, and counts as a draft when
 //!   the operator quits.
 //! * `u` undoes the selected decision after a `y` / `n` window.
 //!
-//! A proposal of the conductor's is *not* answered here: it waits in the panel
-//! "Waiting for you" (an `AttentionKind::ConductorProposal`), and the tab only
-//! says where it is.
+//! Nothing that waits for the operator is answered here, a proposal of the
+//! conductor's (an `AttentionKind::ConductorProposal`) included: the tab shows
+//! no answer panel, only one waiting line that says who waits, for what, and
+//! that the answer is given on *Progress* ([`super::super::panel::line`]).
 //!
 //! Every text that comes from the conductor or the runner is passed through
 //! [`sanitize`] or [`one_line`] before it is drawn; the operator's own text is
@@ -637,8 +638,8 @@ impl Conductor {
 fn new_composer(text: &str) -> Chooser {
     let composer = Chooser::new(vec![ChooserItem::new(
         "Message to the conductor",
-        "The conductor answers with an entry in the chat; its proposals appear in the \
-         \"Waiting for you\" panel.",
+        "The conductor answers with an entry in the chat; its proposals are answered on \
+         Progress.",
     )
     .with_field(ChooserField::multiline(MESSAGE).required().with_value(text))]);
     composer.confirming_submit().clearing_drafts()
@@ -909,7 +910,9 @@ fn key_line(conductor: &Conductor, ready: bool, styles: &Styles) -> Line<'static
         parts.extend(
             key_of(Context::Panel, Action::ClearDraft).map(|key| format!("{key} clear draft")),
         );
-        parts.extend(named(Action::Cancel, "end typing"));
+        parts.extend(
+            key_of(Context::Form, Action::Cancel).map(|key| format!("Tab/{key} end typing")),
+        );
     } else {
         let named =
             |action, what: &str| key_of(TAB_KEYS, action).map(|key| format!("{key} {what}"));
@@ -1042,6 +1045,14 @@ impl TaskApp {
         request
     }
 
+    /// Leaves the text box of the selected task; what was typed stays.
+    pub(in crate::tui::task_app) fn end_conductor_compose(&mut self) {
+        if let Some(id) = self.list.selected_id().map(str::to_string) {
+            self.detail.view_mut(&id).conductor.end_compose();
+            self.sync_draft(&id);
+        }
+    }
+
     /// A paste into the text box: it stays there as a draft, never sent.
     pub(in crate::tui::task_app) fn on_conductor_paste(&mut self, pasted: &str) {
         let Some(id) = self.list.selected_id().map(str::to_string) else {
@@ -1118,7 +1129,7 @@ impl TaskApp {
         None
     }
 
-    /// A key of the tab that is not about reading: `c`, `u`, `w`, and the
+    /// A key of the tab that is not about reading: `Tab`, `u`, `w`, and the
     /// arrows of the chat list, which do nothing on another tab.
     pub(in crate::tui::task_app) fn on_conductor_action(&mut self, action: Action) -> Request {
         let Some(id) = self.list.selected_id().map(str::to_string) else {

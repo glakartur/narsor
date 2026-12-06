@@ -814,7 +814,7 @@ mod foundations {
         /// Every text that names a key ("press X") gets one from the table.
         #[test]
         fn every_key_named_in_a_text_exists() {
-            let tab_keys = Stack::layered(Context::Reading, Context::Details);
+            let tab_keys = Stack::layered(Context::Conductor, Context::Details);
             let mut named: Vec<(Stack, Action)> = vec![
                 (Context::Details.into(), Action::RereadState),
                 (Context::Details.into(), Action::RetrySend),
@@ -1005,16 +1005,23 @@ mod foundations {
             }
 
             // AE3: the conductor's and the state's keys only on their tab.
-            for (tab, present, absent) in [
-                (None, &[][..], &["c", "u", "m", "Ctrl+R", "←"][..]),
+            let conductor = Stack::layered(Context::Conductor, Context::Details);
+            for (stack, tab, present, absent) in [
+                (reading, None, &[][..], &["c", "u", "m", "Ctrl+R", "←"][..]),
                 (
+                    conductor,
                     Some(TabKeys::Conductor),
-                    &["c", "u", "m", "←/→"][..],
-                    &["Ctrl+R"][..],
+                    &["Tab/Shift+Tab", "u", "m", "←/→"][..],
+                    &["c", "Ctrl+R"][..],
                 ),
-                (Some(TabKeys::State), &["Ctrl+R"][..], &["c", "u", "m"][..]),
+                (
+                    reading,
+                    Some(TabKeys::State),
+                    &["Ctrl+R"][..],
+                    &["c", "u", "m"][..],
+                ),
             ] {
-                let content = keymap::help_content(reading, tab, false, true);
+                let content = keymap::help_content(stack, tab, false, true);
                 for key in present {
                     assert!(row_of(&content, key).is_some(), "{key} on {tab:?}");
                 }
@@ -1143,9 +1150,12 @@ mod foundations {
         fn every_stack_has_its_layer_first_then_its_base_then_the_global_keys() {
             for stack in Stack::LAYERED {
                 assert!(stack.layer.is_some_and(Context::is_layer), "{stack:?}");
-                let expected = if stack.layer == Some(Context::AgentConversation) {
+                let expected = if matches!(
+                    stack.layer,
+                    Some(Context::AgentConversation | Context::Conductor)
+                ) {
                     vec![
-                        Context::AgentConversation,
+                        stack.layer.unwrap(),
                         Context::Reading,
                         stack.base,
                         Context::Global,
@@ -5896,7 +5906,7 @@ mod task_app_detail {
                 app.key_context(),
                 Stack::layered(Context::Axis, Context::Details)
             );
-            for tab in [DetailTab::Events, DetailTab::Conductor, DetailTab::Info] {
+            for tab in [DetailTab::Events, DetailTab::Info] {
                 app.detail_mut().set_tab(tab);
                 assert_eq!(
                     app.key_context(),
@@ -5904,6 +5914,11 @@ mod task_app_detail {
                     "{tab:?}"
                 );
             }
+            app.detail_mut().set_tab(DetailTab::Conductor);
+            assert_eq!(
+                app.key_context(),
+                Stack::layered(Context::Conductor, Context::Details)
+            );
             app.detail_mut().set_tab(DetailTab::Conversation);
             assert_eq!(
                 app.key_context(),
@@ -9861,7 +9876,7 @@ mod task_app_conductor {
     }
 
     #[test]
-    fn tab_while_composing_a_conductor_message_switches_panels_and_keeps_the_draft() {
+    fn tab_opens_and_leaves_the_conductor_box_and_never_reaches_the_panel() {
         let mut app = app();
         let task = waiting_on(running("a", 1), AttentionKind::Question, "review", None);
         app.load(listing(vec![titled(task, "NAR-12")], "c"));
@@ -9881,27 +9896,52 @@ mod task_app_conductor {
             press(&mut app, KeyCode::Tab);
         }
 
-        ch(&mut app, 'c');
+        // AE1, R7: `Tab` opens the box and leaves it; the panel of the
+        // waiting task never takes the keys on this tab.
+        assert!(!app.panel_focused());
+        press(&mut app, KeyCode::Tab);
         typed(&mut app, "zachowaj tę wiadomość");
         assert!(app.detail().view("a").unwrap().conductor().is_typing());
         press(&mut app, KeyCode::Tab);
-        assert!(app.panel_focused(), "Tab moves from the draft to waiting");
-        press(&mut app, KeyCode::Tab);
+        assert!(!app.panel_focused(), "Tab does not move into the panel");
         assert!(
-            app.detail().view("a").unwrap().conductor().is_typing(),
-            "Tab returns to the conductor draft"
+            !app.detail().view("a").unwrap().conductor().is_typing(),
+            "Tab leaves the box"
         );
         assert_eq!(
             app.detail().view("a").unwrap().conductor().draft(),
             "zachowaj tę wiadomość"
         );
+        assert!(screen(&mut app, 120, 40).contains("✎ draft: zachowaj tę wiadomość"));
+        app.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+        assert!(
+            app.detail().view("a").unwrap().conductor().is_typing(),
+            "Shift+Tab opens the box again"
+        );
+        app.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+        assert!(!app.detail().view("a").unwrap().conductor().is_typing());
+        // `c` is not a key of the tab any more, and `Enter` reads, not writes.
+        ch(&mut app, 'c');
+        assert!(!app.detail().view("a").unwrap().conductor().is_typing());
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.detail().view("a").unwrap().conductor().is_typing());
+        // R3: `Esc` in the box keeps the text; `Esc` outside goes to the list.
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(
+            app.detail().view("a").unwrap().conductor().draft(),
+            "zachowaj tę wiadomość"
+        );
+        assert_eq!(app.focus(), Focus::Details);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.focus(), Focus::List);
     }
 
     #[test]
     fn shift_delete_clears_the_conductor_box_while_typing_and_not_the_kept_draft() {
         let mut app = tab_app();
         read(&mut app, conductor_view(vec![], json!({})));
-        ch(&mut app, 'c');
+        press(&mut app, KeyCode::Tab);
         typed(&mut app, "napisane");
         assert!(screen(&mut app, 120, 40).contains("Shift+Delete clear draft"));
         app.on_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::SHIFT));
@@ -10002,7 +10042,7 @@ mod task_app_conductor {
         fn a_paste_into_the_message_box_is_a_draft_not_a_message() {
             let mut app = tab_app();
             read(&mut app, conductor_view(vec![], json!({})));
-            ch(&mut app, 'c');
+            press(&mut app, KeyCode::Tab);
             app.on_paste("Czy revise?\nq");
             assert_eq!(conductor(&app).draft(), "Czy revise?\nq");
             assert!(conductor(&app).is_typing(), "the keys stay in the box");
@@ -10040,7 +10080,7 @@ mod task_app_conductor {
 
             let mut app = tab_app();
             read(&mut app, conductor_view(vec![], json!({})));
-            ch(&mut app, 'c');
+            press(&mut app, KeyCode::Tab);
             app.open_view_menu(MenuItem::Quit);
             app.on_paste("tekst");
             assert_eq!(conductor(&app).draft(), "");
@@ -10056,7 +10096,7 @@ mod task_app_conductor {
         fn alt_0_opens_the_view_menu_only_outside_the_message_box() {
             let mut app = tab_app();
             read(&mut app, conductor_view(vec![], json!({})));
-            ch(&mut app, 'c');
+            press(&mut app, KeyCode::Tab);
             typed(&mut app, "ab");
             let alt_0 = KeyEvent::new(KeyCode::Char('0'), KeyModifiers::ALT);
             app.on_key(alt_0);
@@ -10095,7 +10135,7 @@ mod task_app_conductor {
         fn a_message_goes_out_as_a_conductor_chat_exactly_as_typed() {
             let mut app = tab_app();
             read(&mut app, conductor_view(vec![], json!({})));
-            ch(&mut app, 'c');
+            press(&mut app, KeyCode::Tab);
             assert!(conductor(&app).is_typing());
             assert_eq!(
                 app.key_context().base,
@@ -10190,7 +10230,7 @@ mod task_app_conductor {
         fn what_was_typed_survives_a_refresh_and_a_visit_to_another_task() {
             let mut app = tab_app();
             read(&mut app, conductor_view(vec![], json!({})));
-            ch(&mut app, 'c');
+            press(&mut app, KeyCode::Tab);
             typed(&mut app, "pół zdania");
             press(&mut app, KeyCode::Esc);
             assert!(!conductor(&app).is_typing(), "Esc leaves the box");
@@ -10206,7 +10246,7 @@ mod task_app_conductor {
             assert!(app.detail().has_drafts());
             assert!(screen(&mut app, 120, 30).contains("draft: pół zdania"));
 
-            ch(&mut app, 'c');
+            press(&mut app, KeyCode::Tab);
             typed(&mut app, " i reszta");
             assert_eq!(conductor(&app).draft(), "pół zdania i reszta");
         }
@@ -10215,7 +10255,7 @@ mod task_app_conductor {
         fn q_and_the_question_mark_are_text_while_typing_then_quit_requires_a_second_q() {
             let mut app = tab_app();
             read(&mut app, conductor_view(vec![], json!({})));
-            ch(&mut app, 'c');
+            press(&mut app, KeyCode::Tab);
             typed(&mut app, "q?");
             assert!(!app.should_quit());
             assert!(!app.is_help_open());
@@ -10232,7 +10272,7 @@ mod task_app_conductor {
         fn a_blank_message_is_not_sent() {
             let mut app = tab_app();
             read(&mut app, conductor_view(vec![], json!({})));
-            ch(&mut app, 'c');
+            press(&mut app, KeyCode::Tab);
             typed(&mut app, "   ");
             assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
             assert!(conductor(&app).is_typing());
@@ -10477,19 +10517,27 @@ mod task_app_conductor {
         }
 
         #[test]
-        fn a_proposal_from_the_chat_is_answered_in_the_panel_not_in_the_tab() {
+        fn a_proposal_from_the_chat_is_answered_on_progress_not_in_the_tab() {
             let mut app = waiting_app();
             read(&mut app, proposal_view());
             let text = screen(&mut app, 120, 40);
-            assert!(text.contains("Conductor proposal"), "the panel: {text}");
             assert!(
-                text.contains("conductor proposes: Uruchom krok od nowa"),
-                "{text}"
+                text.contains("? The conductor waits for your decision on its proposal"),
+                "the waiting line: {text}"
             );
+            assert!(text.contains("answer on Progress"), "{text}");
+            assert!(!text.contains("Conductor proposal"), "no panel: {text}");
+            assert!(!text.contains("conductor proposes:"), "no panel: {text}");
+            assert!(text.contains("Uruchom krok od nowa"), "the chat: {text}");
             assert!(
-                text.contains("(proposal: waits for you in the panel below)"),
+                text.contains("(proposal: waits for you — answer on Progress)"),
                 "the tab says where it is answered: {text}"
             );
+            assert!(!app.panel_focused(), "the panel has no keys on Conductor");
+            assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
+
+            app.detail_mut().set_tab(DetailTab::Progress);
+            assert!(app.panel_focused(), "the panel keeps its focus on Progress");
             let answer = match press(&mut app, KeyCode::Enter) {
                 Request::Answer(answer) => *answer,
                 other => panic!("an answer was expected, got {other:?}"),
@@ -10561,8 +10609,11 @@ mod task_app_conductor {
                 text.contains("conductor unavailable: brak harnessu dyrygenta"),
                 "{text}"
             );
-            assert!(!text.contains("c write"), "no box, no hint for it: {text}");
-            ch(&mut app, 'c');
+            assert!(
+                !text.contains("Tab write"),
+                "no box, no hint for it: {text}"
+            );
+            press(&mut app, KeyCode::Tab);
             assert!(!conductor(&app).is_typing());
             assert!(
                 note(&app).contains("brak harnessu dyrygenta"),
@@ -10594,7 +10645,7 @@ mod task_app_conductor {
                 "{text}"
             );
             assert!(text.contains("Stara odpowiedź"), "{text}");
-            ch(&mut app, 'c');
+            press(&mut app, KeyCode::Tab);
             assert!(!conductor(&app).is_typing());
         }
 
@@ -10612,7 +10663,7 @@ mod task_app_conductor {
             );
             let text = screen(&mut app, 120, 30);
             assert!(text.contains("zadanie nie ma żywego runnera"), "{text}");
-            ch(&mut app, 'c');
+            press(&mut app, KeyCode::Tab);
             assert!(!conductor(&app).is_typing());
         }
 
@@ -10691,7 +10742,7 @@ mod task_app_conductor {
                 text.contains("could not refresh (runner nie odpowiedział)"),
                 "{text}"
             );
-            ch(&mut app, 'c');
+            press(&mut app, KeyCode::Tab);
             assert!(
                 conductor(&app).is_typing(),
                 "the conductor is still there to write to"
@@ -10708,7 +10759,7 @@ mod task_app_conductor {
         fn the_tab_keys_say_they_belong_to_the_tab_elsewhere() {
             let mut app = tab_app();
             app.detail_mut().set_tab(DetailTab::Progress);
-            for key in ['c', 'u', 'm'] {
+            for key in ['u', 'm'] {
                 ch(&mut app, key);
                 assert!(
                     note(&app).contains("Conductor tab"),
@@ -10735,7 +10786,7 @@ mod task_app_conductor {
             read(&mut app, conductor_view(vec![], json!({})));
             let text = screen(&mut app, 120, 30);
             assert!(text.contains(" · harness claude-code"), "{text}");
-            assert!(text.contains("c write"), "{text}");
+            assert!(text.contains("Tab write"), "{text}");
             assert!(!text.contains("C harness"), "{text}");
             // The installation's default is chosen from the view menu only.
             assert_eq!(ch(&mut app, 'C'), Request::None);
@@ -10871,17 +10922,13 @@ mod task_app_conductor {
     fn the_keys_of_the_tab_are_in_the_key_map_and_in_help() {
         assert_eq!(keymap::check_consistency(keymap::BINDINGS), Ok(()));
         for (action, key) in [
-            (Action::Compose, "c"),
+            (Action::Compose, "Tab/Shift+Tab"),
             (Action::UndoDecision, "u"),
             (Action::LoadMore, "m"),
         ] {
-            assert_eq!(
-                keymap::key_of(Context::Details, action).as_deref(),
-                Some(key)
-            );
             assert!(
                 keymap::help_content(
-                    keymap::Stack::layered(Context::Reading, Context::Details),
+                    keymap::Stack::layered(Context::Conductor, Context::Details),
                     Some(keymap::TabKeys::Conductor),
                     false,
                     true,
@@ -10924,7 +10971,7 @@ mod task_app_conductor {
             press(&mut app, KeyCode::Left);
             assert_eq!(conductor(&app).selected_thread(), None, "on nowy czat");
 
-            ch(&mut app, 'c');
+            press(&mut app, KeyCode::Tab);
             typed(&mut app, "Plan wydania");
             let request = act(press(&mut app, KeyCode::Enter));
 
@@ -11042,7 +11089,7 @@ mod task_app_conductor {
                     conductor_view(vec![], json!({ "threads": threads() })),
                 );
                 press(&mut app, KeyCode::Left);
-                ch(&mut app, 'c');
+                press(&mut app, KeyCode::Tab);
                 typed(&mut app, "Plan wydania");
                 let start = press(&mut app, KeyCode::Enter);
                 let first = act(start.clone()).send;
@@ -11165,7 +11212,7 @@ mod task_app_conductor {
                 "{rows:#?}"
             );
             assert!(rows.iter().any(|row| row.contains("Witaj")), "{rows:#?}");
-            ch(&mut app, 'c');
+            press(&mut app, KeyCode::Tab);
             typed(&mut app, "Hej");
             assert_eq!(
                 sent_command(press(&mut app, KeyCode::Enter)),
@@ -13807,7 +13854,7 @@ mod task_app_harness {
                 },
             )),
         );
-        ch(&mut app, 'c');
+        press(&mut app, KeyCode::Tab);
         assert_eq!(app.key_context().base, Context::Form);
         assert_eq!(ch(&mut app, 'C'), Request::None);
         assert!(app.overlay().is_none());

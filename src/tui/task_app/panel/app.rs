@@ -15,7 +15,7 @@ use crate::tui::scroll::one_line;
 use crate::tui::task_app::background::{DetailJob, JobKey, Outcome};
 use crate::tui::task_app::notify::Severity;
 use crate::tui::task_app::tabs::conductor;
-use crate::tui::task_app::{failure_reason, Request, TaskApp};
+use crate::tui::task_app::{failure_reason, DetailTab, Request, TaskApp};
 
 use super::request::{AnswerRequest, PanelEffect, Submit};
 use super::state::{one_line_per_row, WaitingPanel};
@@ -27,10 +27,13 @@ use super::state::{one_line_per_row, WaitingPanel};
 impl TaskApp {
     /// Whether the panel has the keyboard: the focus is in the details, on
     /// the panel, and there is a panel.
+    /// The panel never has it on the *Conductor* tab, which shows only the
+    /// waiting line.
     pub fn panel_focused(&self) -> bool {
         matches!(self.view, crate::tui::task_app::View::Tasks)
             && self.focus == crate::tui::task_app::Focus::Details
             && self.panel_focus
+            && self.detail.tab() != DetailTab::Conductor
             && self.selected_panel().is_some_and(WaitingPanel::is_present)
     }
 
@@ -53,7 +56,9 @@ impl TaskApp {
     }
 
     /// `Enter` on the list: the details of the selected task, and — when it
-    /// waits — its panel unfolded with the focus on the actions.
+    /// waits — its panel unfolded with the focus on the actions. On the
+    /// *Conductor* tab, which has no panel, a task that waits opens on
+    /// *Progress*; one that does not stays on *Conductor*.
     pub(in crate::tui::task_app) fn open_selected(&mut self) {
         let Some(id) = self.list.selected_id().map(str::to_string) else {
             return;
@@ -63,6 +68,16 @@ impl TaskApp {
         self.back_to_axis();
         self.detail.view_mut(&id).details_opened = true;
         self.sync_waiting();
+        if self.detail.tab() == DetailTab::Conductor {
+            let waits = self
+                .list
+                .selected()
+                .is_some_and(|task| !task.attention.is_empty());
+            if !waits {
+                return;
+            }
+            self.detail.set_tab(DetailTab::Progress);
+        }
         if let Some(view) = self.detail.views.get_mut(&id) {
             if view.waiting.is_present() {
                 view.waiting.expand();
@@ -78,6 +93,12 @@ impl TaskApp {
         let Some(id) = self.list.selected_id().map(str::to_string) else {
             return;
         };
+        // The *Action* form lives in the panel, which *Conductor* does not
+        // show: the choice is made on *Progress*.
+        let from = self.detail.tab();
+        if from == DetailTab::Conductor {
+            self.detail.set_tab(DetailTab::Progress);
+        }
         self.detail.view_mut(&id).waiting.request_exit_choice();
         self.open_selected();
         let shown = self
@@ -86,6 +107,7 @@ impl TaskApp {
             .get_mut(&id)
             .is_some_and(|view| view.waiting.show_action_form());
         if !shown {
+            self.detail.set_tab(from);
             self.panel_focus = false;
             self.detail.view_mut(&id).waiting.end_exit_request();
             self.notify(
@@ -121,11 +143,15 @@ impl TaskApp {
         self.sync_waiting();
     }
 
-    /// `Tab` in the details: to the panel, unfolding it.
+    /// `Tab` in the details: to the panel, unfolding it. Not on the
+    /// *Conductor* tab, where the answer is given on *Progress*.
     pub(in crate::tui::task_app) fn focus_panel(&mut self) {
         let Some(id) = self.list.selected_id().map(str::to_string) else {
             return;
         };
+        if self.detail.tab() == DetailTab::Conductor {
+            return;
+        }
         match self.detail.views.get_mut(&id) {
             Some(view) if view.waiting.is_present() => {
                 view.waiting.expand();

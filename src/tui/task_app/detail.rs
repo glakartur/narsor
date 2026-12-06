@@ -1444,8 +1444,15 @@ pub(super) fn render_view(
     let base_lines = u16::try_from(lines.len())
         .unwrap_or(u16::MAX)
         .saturating_add(SEPARATOR_ROW);
+    // The *Conductor* tab has no answer panel: one waiting line, or nothing.
     let panel_height = match actions.as_deref() {
         Some(panel) => actions::panel_height(panel, area.width),
+        None if view.tab == DetailTab::Conductor => u16::from(
+            view.detail
+                .waiting
+                .wait_summary(&view.task.attention)
+                .is_some(),
+        ),
         None => view
             .detail
             .waiting
@@ -1692,6 +1699,15 @@ pub(super) fn render_view(
     if let (Some(place), Some(panel)) = (parts.panel, actions) {
         actions::render_panel(frame, place, "", panel, styles);
         panel.in_details = true;
+    } else if let Some(panel) = parts.panel.filter(|_| view.tab == DetailTab::Conductor) {
+        view.detail.waiting.render_wait_line(
+            frame,
+            panel,
+            styles,
+            stale,
+            &view.task.attention,
+            view.task.as_of,
+        );
     } else if let Some(panel) = parts.panel {
         view.detail.waiting.render(
             frame,

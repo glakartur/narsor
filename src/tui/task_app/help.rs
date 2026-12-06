@@ -104,6 +104,7 @@ fn place_name(stack: Stack, tab: Option<DetailTab>) -> String {
         Some(Context::Axis | Context::HistoryAxis) => in_details("Progress"),
         Some(Context::StepConversation) => in_details("Progress: step conversation"),
         Some(Context::AgentConversation) => in_details("Conversation"),
+        Some(Context::Conductor) => in_details("Conductor"),
         Some(_) => in_details(tab.map_or("Details", DetailTab::title)),
         None => match stack.base {
             Context::Global => "Narsor",
@@ -125,7 +126,8 @@ fn place_name(stack: Stack, tab: Option<DetailTab>) -> String {
             | Context::HistoryAxis
             | Context::StepConversation
             | Context::Reading
-            | Context::AgentConversation => "Details",
+            | Context::AgentConversation
+            | Context::Conductor => "Details",
         }
         .to_string(),
     }

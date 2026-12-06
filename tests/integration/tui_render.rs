@@ -6534,7 +6534,7 @@ mod task_app_conductor_render {
             "Raczej revise — brak planu migracji.",
             "(decision; u — undo)",
             "confidence: low",
-            "c write",
+            "Tab write",
             "u undo decision",
             "m more entries",
         ] {
@@ -6552,7 +6552,7 @@ mod task_app_conductor_render {
         // so the latest entry — the conductor's decision — is the one in view.
         assert!(text.contains("CONDUCTOR · Conductor"), "{text}");
         assert!(text.contains("Wybrano revise"), "{text}");
-        assert!(text.contains("c write"), "{text}");
+        assert!(text.contains("Tab write"), "{text}");
     }
 
     #[test]
@@ -6598,7 +6598,7 @@ mod task_app_conductor_render {
     #[test]
     fn writing_shows_the_box_with_the_text_and_the_keys_of_the_box() {
         let mut app = opened(running(), true);
-        press(&mut app, KeyCode::Char('c'));
+        press(&mut app, KeyCode::Tab);
         for character in "Dlaczego?".chars() {
             press(&mut app, KeyCode::Char(character));
         }
@@ -6631,7 +6631,7 @@ mod task_app_conductor_render {
             text.contains("◆ conductor unavailable: brak harnessu dyrygenta"),
             "{text}"
         );
-        assert!(!text.contains("c write"), "{text}");
+        assert!(!text.contains("Tab write"), "{text}");
         let buffer = draw_app(&mut app, 100, 30, true);
         assert!(
             screen(&buffer).contains("conductor unavailable"),
@@ -6658,7 +6658,7 @@ mod task_app_conductor_render {
             screen(&reading)
         );
 
-        press(&mut app, KeyCode::Char('c'));
+        press(&mut app, KeyCode::Tab);
         let writing = draw_app(&mut app, 120, 30, false);
         assert_eq!(
             bar(&writing),
@@ -6718,7 +6718,7 @@ mod task_app_conductor_render {
         for (width, height) in [(20, 6), (30, 8), (80, 5)] {
             draw_app(&mut app, width, height, false);
         }
-        press(&mut app, KeyCode::Char('c'));
+        press(&mut app, KeyCode::Tab);
         draw_app(&mut app, 24, 7, false);
     }
 }

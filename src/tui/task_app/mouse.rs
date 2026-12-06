@@ -199,6 +199,10 @@ impl TaskApp {
         let Some(id) = self.selected_task_id() else {
             return;
         };
+        // On *Conductor* the place of the panel holds only the waiting line.
+        if self.detail.tab() == DetailTab::Conductor {
+            return;
+        }
         if gesture == Gesture::Click {
             self.focus = Focus::Details;
             self.focus_panel();

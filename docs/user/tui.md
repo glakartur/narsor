@@ -342,6 +342,14 @@ before it sends.
 the panel back on the form shown last, and a new waiting unfolds it. In a
 confirmation, `Esc` only closes the confirmation.
 
+The *Conductor* tab has no answer panel. When the task waits for you, the tab
+shows one line in its place that says who waits and for what (for example
+`? The agent waits for your answer · review · 2m · answer on Progress`), with
+`n/m` when more than one thing waits. You answer on *Progress*: `Enter` on the
+list, or *Choose exit* in the action menu, opens *Progress* with the panel.
+When nothing waits, the tab shows no line, even when the server offers a
+message to the agent.
+
 `Shift+Delete` throws a reply draft away: in a text field of the panel (the
 message to the agent, a waiting's text field) it empties that field and only
 that field, and on *Draft without a wait* it removes the drafts listed there.
@@ -446,7 +454,7 @@ itself. It goes on by a comment (agent), *Start again* (script step),
 | the panel: *Archive* (`! nieodwracalne`) | archive; only when the run reached a terminal state of its workflow (move a stuck task there with *Choose exit* or *Change step* first) | `narsor-cli task archive` |
 | `o` (task details, task context menu) | open a pull request link of a workspace in the browser; the list has no `o` | — |
 | the answer panel: *Write to the agent* | write to the agent, in one step; the list has no `c`: the server picks what it does by the way the task is stopped — a question: a message in the same session; an approval or a permission: a refusal with your note, never an approval; a stop: the note goes to the agent and the task resumes. A text that was not sent stays as a draft of the task | — |
-| `c` (*Conductor*) | write to the conductor | `narsor-cli task conductor chat` |
+| `Tab` (*Conductor*) | write to the conductor | `narsor-cli task conductor chat` |
 | `Ctrl+R` (*State*) | read the execution state again | `narsor-cli task state` |
 | the panel | confirm / reject a proposal, restart a failed step with a note | `narsor-cli task conductor confirm` / `reject`, `narsor-cli task restart-step` |
 | `N` | new task (a catalogue workflow, or the path of a definition); each workspace the workflow leaves open has a repository field and a branch field, preselected with the repository's default branch, with the branches of the remote as suggestions (you can always type another one) | `narsor-cli task create <workflow> [--repository WORKSPACE=ID] [--branch WORKSPACE=BRANCH]`, `narsor-cli task create --file <path>`; the catalogue is `narsor-cli task workflows`, the check of a file `narsor-cli task validate <path>` |
@@ -537,7 +545,7 @@ and opens the view menu on *Quit*). A capital letter is the key with
 | — *Progress* in the history | `Esc` list, `↓` / `↑` `Home` / `End` pick a step, `v` one row or full rows per step (the steps of an archived run cannot be opened or followed) |
 | — *Progress*, a step's conversation | `Esc` back to the steps, `↓` / `↑` `PgUp` / `PgDn` pick and scroll, `Home` / `End` start / end, `Enter` expand an entry (a subagent's group `▸` / `▾` too), `v` next view (rendered → chronology → raw), `r` raw source of the entry |
 | — *Conversation* | `Esc` list, `←` / `→` newer / older step on the step strip, `↓` / `↑` `PgUp` / `PgDn` `Home` / `End` scroll, `Enter` expand an entry, `v` next view, `r` raw source of the entry, `Ctrl+V` raw all, `f` follow the newest step |
-| — *Conductor* | `←` / `→` previous / next chat on the chat list (the first one is *new chat*), `c` write in the chosen chat (`Shift+Delete` in the text box clears it), `u` undo the selected decision, `m` load more entries, `Esc` list, `↓` / `↑` `PgUp` / `PgDn` `Home` / `End` scroll, `Enter` expand an entry, `v` raw entry, `Ctrl+V` raw all, `f` to the end and follow |
+| — *Conductor* | `←` / `→` previous / next chat on the chat list (the first one is *new chat*), `Tab` / `Shift+Tab` write in the chosen chat and leave the text box with the text kept (`Esc` leaves it too, `Shift+Delete` in the text box clears it), `u` undo the selected decision, `m` load more entries, `Esc` list, `↓` / `↑` `PgUp` / `PgDn` `Home` / `End` scroll, `Enter` expand an entry, `v` raw entry, `Ctrl+V` raw all, `f` to the end and follow |
 | — *Events*, *State*, *Info* | `Esc` list, `↓` / `↑` `PgUp` / `PgDn` `Home` / `End` scroll, `Enter` expand an entry, `v` raw entry, `Ctrl+V` raw all, `f` to the end and follow, `Ctrl+R` read the state again (*State*) |
 | Panel | `↓` / `↑` actions and fields, `Tab` back to the details, `Enter` send, `Ctrl+J` new line (also `Shift+Enter` / `Alt+Enter` where the terminal reports modifiers), `Shift+Delete` clear the text field (or the drafts of *Draft without a wait*), `Esc` fold (with the server's forms: next form), `1`–`9` choose, `PgDn` / `PgUp` next / previous kind of reply, `[` / `]` previous / next waiting (not with the server's forms) |
 | Menu (the action panel) | `↓` / `↑`, `1`–`9`, `Enter`, `Esc`, `+` / `-` move in the queue, `o` open a link |

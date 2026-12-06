@@ -23,8 +23,8 @@ use crate::tui::transcript::{
 };
 
 /// The keys in force on the *Conductor* tab, which its text names: the task
-/// details read through the reading layer.
-pub const TAB_KEYS: Stack = Stack::layered(Context::Reading, Context::Details);
+/// details read through the *Conductor* layer (over the reading layer).
+pub const TAB_KEYS: Stack = Stack::layered(Context::Conductor, Context::Details);
 
 /// The `kind` a chat decision entry records for a carried-out proposal.
 const EXECUTED: &str = "execute_proposal";
@@ -217,12 +217,12 @@ pub fn tab_items(entries: &[ChatEntry], decisions: &[DecisionView]) -> Vec<ChatI
 /// knows the proposal, from the history otherwise.
 fn proposal_word(item: &ChatItem, proposal: Option<&ProposalView>) -> &'static str {
     match proposal.map(|proposal| proposal.state) {
-        Some(ViewProposalState::Pending) => "waits for you in the panel below",
+        Some(ViewProposalState::Pending) => "waits for you — answer on Progress",
         Some(ViewProposalState::Executed) => "executed",
         Some(ViewProposalState::Rejected) => "rejected",
         Some(ViewProposalState::Stale) => "stale: the run moved on",
         None => match item.proposal.unwrap_or(ProposalState::Open) {
-            ProposalState::Open => "waits for you in the panel below",
+            ProposalState::Open => "waits for you — answer on Progress",
             ProposalState::Executed => "executed",
             ProposalState::Rejected => "rejected",
         },
