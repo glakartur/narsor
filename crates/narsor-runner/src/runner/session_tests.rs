@@ -4088,6 +4088,70 @@ async fn failed_in_a_session(root: &TempRoot) -> PathBuf {
     storage
 }
 
+/// A runner the owner stopped while the step after its pause ran, after the
+/// step's harness reported the session `s-lost`: the stop settled the cut
+/// attempt (the execution is `Unknown`) and the session closed cleanly at
+/// the safe point; the storage it leaves.
+async fn stopped_cleanly_mid_step(root: &TempRoot) -> PathBuf {
+    let storage = lost_mid_step(root).await;
+    let task_storage = TaskStorage::new(&storage);
+    let store = task_storage.store();
+    let execution_id = store.list_execution_ids().unwrap().remove(0);
+    reconcile(&store, &execution_id).unwrap();
+    assert_eq!(
+        store.load_execution(&execution_id).unwrap().status,
+        ExecutionStatus::Unknown
+    );
+    let mut session = task_storage.session().unwrap().expect("a session");
+    session.closed = Some(storage::SessionClose {
+        at: Utc::now(),
+        reason: "paused at a safe point".to_string(),
+    });
+    task_storage.write_session(&session).unwrap();
+    storage
+}
+
+/// The owner stopped the task in the middle of an agent step and then
+/// resumed it: the cut step goes on. With a comment it continues in its
+/// own session and the comment reaches the agent once; without one the
+/// step starts afresh, as any recovery without an owner's message does.
+#[tokio::test]
+async fn a_resume_after_a_stop_mid_step_continues_the_cut_step() {
+    for launch in [launch_with_comment("pod-2"), launch_without_comment()] {
+        let commented = launch.resume_message.is_some();
+        let root = TempRoot::new();
+        let storage = stopped_cleanly_mid_step(&root).await;
+        let mut fixture = resumed(&root, &storage, Some(launch));
+
+        assert_eq!(fixture.begin().await, None);
+        fixture.settled().await;
+
+        let calls = fixture.agent.calls();
+        assert!(!calls.is_empty(), "commented: {commented}: no agent worked");
+        assert_eq!(
+            calls[0].resume_session.as_deref(),
+            commented.then_some("s-lost"),
+            "commented: {commented}"
+        );
+        if commented {
+            assert!(
+                calls[0].prompt.starts_with("Mind the flaky test."),
+                "{}",
+                calls[0].prompt
+            );
+        } else {
+            assert!(calls[0].prompt.contains("Second."), "{}", calls[0].prompt);
+        }
+        assert_eq!(fixture.status(), ExecutionStatus::Completed);
+        if commented {
+            assert_eq!(
+                fixture.session.taken_resume_message_key().as_deref(),
+                Some("c-1")
+            );
+        }
+    }
+}
+
 /// The owner wrote to the agent after the workload was lost mid-step: the
 /// recovery continues the lost attempt's session with the comment, and the
 /// next poll says it was taken.
