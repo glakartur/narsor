@@ -63,7 +63,6 @@ fn the_example_task_image_seals_with_its_scripts() {
         .runtime()
         .expect("runtime.yaml parses")
         .expect("runtime.yaml exists");
-    assert!(!located.legacy, "the example uses the runtime directory");
     let runtime = located.catalog;
     assert_eq!(runtime.problems(), Vec::<String>::new());
 

@@ -6,6 +6,61 @@ listed here need no special order. The update notes of the remote backends
 (automatic resume, the read-only runner) are in
 [Remote execution backends](remote-backends.md).
 
+## Update that removes the version migrations
+
+This update removes the one-time conversions of older installations. The
+installer no longer has the "Data migration" and "Runtime catalogue" steps,
+and the release no longer ships `narsor-migrate`. The last release with
+them is v0.53.0.
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| `narsor-migrate` | Shipped with the `local` and `server` roles; the installer ran it | Not shipped; the installer removes an old copy from the binary directory |
+| Installer option `--migrate` | Let a non-interactive installation run the data migration | Removed: the installer passes it to `narsor-cli init`, which refuses it |
+| Old layout (D82) | `narsor-server` refused to start until the data was moved | Not checked: the server starts as a new, empty installation beside the old files |
+| Old runtime catalogue `{catalog}/runtime.yaml` | Read, with a warning, while `{catalog}/runtime/runtime.yaml` did not exist | Not read: the catalogue has no runtime catalogue until you move the file |
+| `{old state}/observers/` | The server warned at start that the records are ignored | No warning |
+
+### Before the update
+
+An installation that was first installed with v0.34.0 or later, and whose
+installer did all its steps, needs nothing. For all other installations,
+make sure that no older data is left:
+
+1. Update to v0.53.0 with the installer of v0.53.0:
+
+   ```bash
+   curl -fsSL https://github.com/glakartur/narsor/releases/download/v0.53.0/install.sh | bash
+   ```
+
+   Do not use the installer of a newer release for this step: it refuses
+   the v0.53.0 archive, because that archive holds `narsor-migrate`.
+2. Let the installer do the "Data migration" and the "Runtime catalogue"
+   steps (see [Update to a directory per program](#update-to-a-directory-per-program-state-ownership)
+   and [Update to the runtime directory](#update-to-the-runtime-directory)).
+   Make sure that the two steps print:
+
+   ```text
+   No data of an older version to migrate.
+   No old runtime catalogue to move.
+   ```
+
+   If you are not sure, run the installer of v0.53.0 again, or run its
+   checks by hand. They change nothing:
+
+   ```bash
+   narsor-migrate --dry-run          # prints "Nothing to migrate."
+   narsor-migrate runtime-catalog    # prints "No runtime catalogue at the old place …"
+   ```
+
+3. Then update to this version.
+
+### Rollback
+
+Install v0.53.0 again. This update changes no stored data.
+
 ## Update to English client texts
 
 This update changes the language of the texts that narsor writes. The TUI and
@@ -218,6 +273,11 @@ update of the server: the old server refuses `task create` without
 
 ## Update to the runtime directory
 
+> The installer and `narsor-migrate` that this section names are in v0.53.0
+> and earlier releases. Later releases do not move the files and do not read
+> the old place; see
+> [Update that removes the version migrations](#update-that-removes-the-version-migrations).
+
 This update moves the runtime catalogue and the component scripts it names
 into one directory of the catalogue, `{catalog}/runtime/`:
 
@@ -425,6 +485,11 @@ storage), so do not roll back the runners while refreshed tasks must run.
 Tasks that you did not refresh are not affected.
 
 ## Update to a directory per program (state ownership)
+
+> `narsor-migrate` and the installer step that this section names are in
+> v0.53.0 and earlier releases. Later releases do not move the data and do
+> not refuse to start on the old layout; see
+> [Update that removes the version migrations](#update-that-removes-the-version-migrations).
 
 This update gives every program a directory of its own below the state
 root and the work root. The installer of the new version moves an existing

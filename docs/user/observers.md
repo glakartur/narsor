@@ -671,8 +671,7 @@ Earlier versions kept observers in `observers/` below the old state root
 (`global.root` with the built-in values), with
 script versions and approvals, and managed them with `narsor-cli observer
 …` and the forms of the TUI and the WebUI. That is removed: Narsor no
-longer reads those records, and the server logs one warning at start while
-the directory has them. Write each observer again as an automation and a
+longer reads those records. Write each observer again as an automation and a
 queue in the catalogue (the condition, the schedule, the mode, the secret
 names move to the queue and automation files, the script names the
 workflow of its tasks in `narsor-cli task create`, and the script gets

@@ -9,10 +9,10 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use narsor_engine::automations::HookPhase;
 use narsor_engine::domain::TaskId;
 use narsor_engine::observers::{
-    parse_script_output, queue_entry_id, stored_observers_warning, ActiveRun, AutomationKey,
-    AutomationRecord, AutomationState, ContractError, EntryWrite, ObserverError, ObserverStore,
-    QueueEntry, RunEntry, RunFailure, RunStatus, ScriptInput, AUTOMATION_RECORD_VERSION,
-    KEPT_RUN_FAILURES, MAX_SCRIPT_OUTPUT_BYTES, RUN_FAILURE_VERSION, SCRIPT_CONTRACT_VERSION,
+    parse_script_output, queue_entry_id, ActiveRun, AutomationKey, AutomationRecord,
+    AutomationState, ContractError, EntryWrite, ObserverError, ObserverStore, QueueEntry, RunEntry,
+    RunFailure, RunStatus, ScriptInput, AUTOMATION_RECORD_VERSION, KEPT_RUN_FAILURES,
+    MAX_SCRIPT_OUTPUT_BYTES, RUN_FAILURE_VERSION, SCRIPT_CONTRACT_VERSION,
 };
 use narsor_engine::orchestration::OwnerRef;
 use narsor_engine::persistence::paths::temp_path_for;
@@ -352,19 +352,6 @@ fn records_errors_and_entries_survive_a_restart_and_stray_writes_are_swept() {
         store.queue_entries(&owner(), "mr-review").unwrap(),
         vec![entry]
     );
-}
-
-#[test]
-fn stored_observers_of_an_older_version_are_only_reported() {
-    // R22: no migration; the record is never read, the server warns once.
-    let root = TempRoot::new();
-    let old = root.path.join("observers").join("obs-1");
-    fs::create_dir_all(&old).unwrap();
-    fs::write(old.join("observer.json"), br#"{"record_version": 2}"#).unwrap();
-
-    let warning = stored_observers_warning(&root.path).expect("a warning");
-    assert!(warning.contains("ignored"), "{warning}");
-    assert!(root.store().list_readable().unwrap().is_empty());
 }
 
 // ---------------------------------------------------------------------------

@@ -42,9 +42,6 @@
 //! A run in progress lives in the record only (`active_run`). A run leaves
 //! a file only when it fails or is lost; a successful run changes the
 //! record and nothing else.
-//!
-//! The records of the stored observers of older versions
-//! (`{state}/observers/`) are never read here ([`super::migrate`]).
 
 use super::model::{
     sha256_hex, AutomationKey, AutomationRecord, QueueEntry, RunFailure, AUTOMATION_RECORD_VERSION,

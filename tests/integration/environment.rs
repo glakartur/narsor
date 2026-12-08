@@ -403,52 +403,6 @@ fn a_local_task_seals_the_global_task_image_with_its_script_text() {
     );
 }
 
-/// The scripts of `runtime.yaml` at the old place, the catalogue root,
-/// resolve from the root, as they did before the runtime directory.
-#[test]
-fn an_old_runtime_catalogue_seals_as_before_and_one_in_both_places_is_refused() {
-    let root = TempRoot::new();
-    root.write_workflow("bare", &workflow_yaml("bare", None));
-    fs::remove_dir_all(root.path().join("runtime")).unwrap();
-    fs::create_dir_all(root.path().join("components")).unwrap();
-    fs::write(
-        root.path().join("components/glab.sh"),
-        "apt-get install -y glab\n",
-    )
-    .unwrap();
-    let runtime = format!(
-        "bundle: ghcr.io/narsor/runtime@{}\ntask_image:\n  base: debian:trixie-slim\n  \
-         components:\n    - {{ name: glab, install: components/glab.sh }}\n",
-        digest('b')
-    );
-    fs::write(root.path().join("runtime.yaml"), &runtime).unwrap();
-
-    let environment = root.resolve(&on_local("bare")).unwrap().spec.environment;
-    let task_image = environment.task_image.expect("sealed task image");
-    assert_eq!(
-        task_image.components[0].install,
-        "apt-get install -y glab\n"
-    );
-
-    fs::create_dir_all(root.path().join("runtime")).unwrap();
-    fs::write(root.path().join("runtime/runtime.yaml"), &runtime).unwrap();
-    let error = root
-        .resolve(&on_local("bare"))
-        .expect_err("two runtime files");
-    let text = error.to_string();
-    assert!(
-        text.contains(&root.path().join("runtime.yaml").display().to_string())
-            && text.contains(
-                &root
-                    .path()
-                    .join("runtime/runtime.yaml")
-                    .display()
-                    .to_string()
-            ),
-        "{text}"
-    );
-}
-
 /// A `v2` workflow over two registered repositories that pins no image.
 const TWO_REPOSITORIES: &str = "schema: v2\nname: two\nversion: 1\nglobals:\n  workspaces:\n    \
 code: { primary: true, repository: app }\n    docs: { repository: handbook }\n\

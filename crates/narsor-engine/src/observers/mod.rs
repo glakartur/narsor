@@ -11,8 +11,6 @@
 //! * [`schedule_expr`] — five-field cron expressions of schedules;
 //! * [`store`] — the file layout under
 //!   `{state}/observer-queues/`, and its locks;
-//! * [`migrate`] — the startup warning about stored observers of older
-//!   versions, which nothing reads;
 //! * [`contract`] — what a script reads on stdin and must print on stdout.
 //!
 //! The control plane owns the schedule and the effect routes; the worker
@@ -20,7 +18,6 @@
 //! durable storage.
 
 pub mod contract;
-pub mod migrate;
 pub mod model;
 pub mod schedule_expr;
 pub mod store;
@@ -30,7 +27,6 @@ pub use contract::{
     ScriptOutput, ScriptVariable, ENTRY_DONE_EXIT_CODE, MAX_SCRIPT_OUTPUT_BYTES,
     SCRIPT_CONTRACT_VERSION,
 };
-pub use migrate::stored_observers_warning;
 pub use model::*;
 pub use schedule_expr::{CronSchedule, MAX_CRON_LEN};
 pub use store::{

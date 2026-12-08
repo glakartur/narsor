@@ -11,8 +11,7 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use narsor_engine::controller_protocol::{ProtocolService, RunOutcome, RunReport};
 use narsor_engine::domain::TaskId;
 use narsor_engine::observers::{
-    queue_entry_id, stored_observers_warning, AutomationKey, AutomationRecord, AutomationState,
-    RunStatus,
+    queue_entry_id, AutomationKey, AutomationRecord, AutomationState, RunStatus,
 };
 use narsor_engine::orchestration::{Clock, CommandRequest, ControlPlane, OwnerCommand, OwnerRef};
 use narsor_engine::persistence::ServerStatePaths;
@@ -217,33 +216,6 @@ fn a_restart_after_hours_of_downtime_owes_one_run_and_keeps_the_error() {
     assert_eq!(errors[0].sequence, 1);
     assert_eq!(errors[0].status, RunStatus::Failed);
     assert_eq!(errors[0].stderr.as_deref(), Some("source unavailable"));
-}
-
-#[test]
-fn stored_observers_of_an_older_version_are_reported_and_never_scheduled() {
-    // R22: a hard cutover; the old record is not read, nothing runs.
-    let fx = Fixture::new();
-    // The layout migration leaves old records at the old state root.
-    let old = fx.root.join("observers").join("obs-1");
-    fs::create_dir_all(&old).unwrap();
-    fs::write(
-        old.join("observer.json"),
-        serde_json::to_vec(&json!({
-            "record_version": 2,
-            "state": "active",
-            "approved_version": 1,
-            "config": {"name": "jira-new", "queue": "jira-new", "mode": "always"},
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let restarted = Fixture::service_on(&fx.root, &fx.clock);
-    run_periodic_pass(&restarted);
-
-    assert!(stored_observers_warning(&fx.root).is_some());
-    assert!(restarted.claim_observer_run().unwrap().is_none());
-    assert!(restarted.observers().list_readable().unwrap().is_empty());
 }
 
 #[test]

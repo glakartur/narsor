@@ -26,8 +26,6 @@
 //!                                        controller identities, runner sessions
 //!     materials/…                     -- bounded task materials (U9): manifests
 //!                                        and blobs, outside any workspace
-//!     observers/…                     -- records of the removed stored observers:
-//!                                        never read, only reported at start
 //!     observer-queues/entries/…       -- entries of observer queues (wait
 //!                                        episodes of decision gates)
 //!     observer-queues/automations/{queue}/{automation}/…
@@ -312,15 +310,6 @@ pub const MATERIAL_RECORD_FILE: &str = "material.json";
 
 /// Directory of one material's content-addressed blobs.
 pub const MATERIAL_BLOBS_DIR: &str = "blobs";
-
-/// Where stored observers lived before automations moved to the catalogue,
-/// directly under the state root. Nothing reads it any more: the server
-/// only warns at start that records are left there (R22).
-pub const OBSERVERS_DIR: &str = "observers";
-
-/// The record file of a stored observer, as the startup warning looks for
-/// it.
-pub const OBSERVER_RECORD_FILE: &str = "observer.json";
 
 /// The runtime state of catalogue automations, inside
 /// [`OBSERVER_QUEUES_DIR`]: one directory per queue, one per automation
@@ -987,19 +976,6 @@ impl CatalogPaths {
     /// `{root}/runtime/components`
     pub fn runtime_components_dir(&self) -> PathBuf {
         self.runtime_dir().join(COMPONENTS_DIR)
-    }
-
-    /// `{root}/runtime.yaml`: where older catalogues keep the runtime
-    /// catalogue. It is read until the operator moves it into
-    /// [`Self::runtime_dir`].
-    pub fn legacy_runtime_file(&self) -> PathBuf {
-        self.root.join(RUNTIME_FILE)
-    }
-
-    /// `{root}/components`: where older catalogues keep the component
-    /// scripts.
-    pub fn legacy_components_dir(&self) -> PathBuf {
-        self.root.join(COMPONENTS_DIR)
     }
 }
 

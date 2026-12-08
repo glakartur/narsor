@@ -39,13 +39,12 @@ use narsor_engine::controller_protocol::{AutoResumePass, ProtocolService};
 use narsor_engine::engine::HarnessRegistry;
 use narsor_engine::environment::{BackendKind, BackendRecord, EnvironmentCatalog};
 use narsor_engine::launch::{CatalogLaunchResolver, HarnessDefaults};
-use narsor_engine::observers::{stored_observers_warning, ObserverStore};
+use narsor_engine::observers::ObserverStore;
 use narsor_engine::orchestration::ControlPlane;
 use narsor_engine::persistence::{DaemonInfo, DefaultHarnessSelector};
 use narsor_engine::workflows::WorkflowResolver;
 
 use narsor_shared::cli_error::{CliError, Result};
-use narsor_shared::config::old_layout::old_state_root;
 
 /// How many times a starting daemon tries the instance lock, and the pause
 /// between tries: about 20 s, longer than a predecessor's shutdown drain.
@@ -104,14 +103,6 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     )
     .await
     .map_err(|error| CliError::failure(error.to_string()))?;
-    // An installation of the old layout is moved by `narsor-migrate`, never
-    // here: refused before anything reads the server's files (KTD10).
-    crate::layout_guard::refuse_old_layout(config, &paths).map_err(CliError::failure)?;
-    // Stored observers of older versions are never read or moved:
-    // automations and queues are catalogue files now (R22). Say so once.
-    if let Some(warning) = stored_observers_warning(&old_state_root(config)) {
-        tracing::warn!("daemon: {warning}");
-    }
     // Refused before anything starts, not after the controller enrolled.
     run.prepare()
         .map_err(|error| CliError::failure(error.to_string()))?;

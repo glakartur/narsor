@@ -759,9 +759,7 @@ fn is_network_failure(text: &str) -> bool {
 /// of the canonical path of the controller's state directory — the value
 /// the label had when it was computed from the controller's directory at
 /// every start, so a controller keeps recognising the images it built for
-/// as long as its directory does not move. `narsor-migrate`, which moves an
-/// old controller's files, writes this file beforehand from the old
-/// directory with the same formula, so the earlier images stay its own. When the file cannot be
+/// as long as its directory does not move. When the file cannot be
 /// written, the computed value is used for this run.
 pub fn controller_id(paths: &ControllerStatePaths) -> String {
     let file = paths.controller_id_file();

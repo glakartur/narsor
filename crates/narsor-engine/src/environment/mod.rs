@@ -15,7 +15,7 @@
 //! | owner default profile (R16) | setting `server.defaults.profile` |
 //! | backends (R3) | `{catalog}/backends/{id}.yaml` — [`BackendRecord`] |
 //! | profiles (R16) | `{catalog}/profiles/{id}.yaml` — [`ProfileRecord`] |
-//! | runtime bundle, tools, task image (R20) | `{catalog}/runtime/runtime.yaml` (older catalogues: `{catalog}/runtime.yaml`) — [`RuntimeCatalog`]; its scripts beside it in `{catalog}/runtime/components/` |
+//! | runtime bundle, tools, task image (R20) | `{catalog}/runtime/runtime.yaml` — [`RuntimeCatalog`]; its scripts beside it in `{catalog}/runtime/components/` |
 //! | repository base image (R15) | `{catalog}/repositories/{id}.yaml` `base_image` |
 //! | workflow / step image (R15) | workflow `globals.image`, state `image` |
 //!
