@@ -41,9 +41,8 @@ The installer can do steps 1 and 3 for you: for the `local` role,
 `controller.local.mode: docker` and, when the catalogue has no runtime
 catalogue yet, creates `{catalog}/runtime/runtime.yaml` with the example
 task image (`base-tools` and `claude-code`) and copies the component scripts
-into `{catalog}/runtime/components/`. An existing `runtime.yaml`, in
-`{catalog}/runtime/` or at the old place `{catalog}/runtime.yaml`, is left
-unchanged. When `init` keeps an existing configuration (an update), the work
+into `{catalog}/runtime/components/`. An existing
+`{catalog}/runtime/runtime.yaml` is left unchanged. When `init` keeps an existing configuration (an update), the work
 mode that configuration sets is the default answer, and
 `--non-interactive` uses it unless `--local-mode` is given. Then store the
 Claude Code token (step 2):

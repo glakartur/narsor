@@ -457,7 +457,6 @@ repository registry and the other catalogue files. With the built-in values
 
 ```text
 {root}/                              # the catalogue (server.catalog)
-├── backups/                         # 0700: backups of narsor-migrate (layout-migration-*.tar.zst)
 ├── state/                           # the state root (server.state)
 │   ├── run/                         # 0700: the meeting place of the server and its clients
 │   │   ├── daemon.json              # discovery: address, token, pid (0600)
@@ -469,15 +468,13 @@ repository registry and the other catalogue files. With the built-in values
 │   │   ├── materials/               # task materials
 │   │   ├── observer-queues/         # queue entries, automation state
 │   │   ├── agent-harness.json       # the default harness selection
-│   │   ├── daemon.instance.lock     # held by the running server
-│   │   └── layout-migrated          # marker of the one-time layout migration (narsor-migrate)
+│   │   └── daemon.instance.lock     # held by the running server
 │   ├── narsor-controller-local/     # the local controller (narsor-controller local)
 │   │   ├── credential(.lock)        # its identity, written at enrollment
 │   │   ├── controller-id            # label of the Docker images it builds
 │   │   ├── secrets/                 # token store of the Docker mode (`secret set`), 0700
 │   │   ├── images/                  # task image cache and refresh marker
-│   │   ├── tasks/{task_id}.json     # last runner kind and image of a task
-│   │   └── layout-migrated
+│   │   └── tasks/{task_id}.json     # last runner kind and image of a task
 │   ├── narsor-web/                  # web-session, web-open.html (0600)
 │   └── narsor/                      # the TUI: narsor.log, only with RUST_LOG set
 └── work/                            # the work root (server.work)
@@ -521,10 +518,9 @@ other program finds its own directory:
 - the controller gives each runner the paths of one task only (workload
   directory, task storage, secrets directory).
 
-An older installation keeps its files at the old places until
-`narsor-migrate` moves them once (the installer runs it). Until then, a new
-`narsor-server` refuses to start. See
-[Updates](../operations/updates.md#update-to-a-directory-per-program-state-ownership).
+This version does not read or move the files of an installation older than
+this layout. See
+[Updates](../operations/updates.md#update-that-removes-the-version-migrations).
 
 Every write of `state.json` and `context.json` is atomic (temporary file in
 the same directory, `fsync`, `rename`), and event numbering increases

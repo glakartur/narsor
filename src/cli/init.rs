@@ -403,13 +403,12 @@ fn runtime_dir(catalog: &Path) -> PathBuf {
     catalog.join("runtime")
 }
 
-/// The runtime catalogue file `catalog` already has: in the runtime
-/// directory, or at the catalogue root where older catalogues keep it.
+/// The runtime catalogue file `catalog` already has in the runtime
+/// directory.
 fn existing_runtime_file(catalog: &Path) -> Result<Option<PathBuf>> {
     let candidates = [
         runtime_dir(catalog).join("runtime.yaml"),
         runtime_dir(catalog).join("runtime.yml"),
-        catalog.join("runtime.yaml"),
     ];
     for file in candidates {
         if path_exists(&file)? {
@@ -420,10 +419,8 @@ fn existing_runtime_file(catalog: &Path) -> Result<Option<PathBuf>> {
 }
 
 /// Writes the task image into `catalog/runtime/` when the catalogue has
-/// no runtime catalogue in either place. Returns the runtime catalogue
-/// file and whether it was written now. An existing file is never
-/// replaced, and nothing is written beside an old one: two runtime
-/// catalogues stop every task.
+/// no runtime catalogue. Returns the runtime catalogue file and whether it
+/// was written now. An existing file is never replaced.
 fn write_task_image(catalog: &Path) -> Result<(PathBuf, bool)> {
     if let Some(existing) = existing_runtime_file(catalog)? {
         return Ok((existing, false));
@@ -2077,17 +2074,14 @@ mod tests {
     }
 
     #[test]
-    fn rerun_keeps_the_configuration_and_an_existing_task_image_in_either_place() {
+    fn rerun_keeps_the_configuration_and_an_existing_task_image() {
         let layout = narsor_engine::persistence::paths::CatalogPaths::new("/c");
         assert_eq!(runtime_dir(Path::new("/c")), layout.runtime_dir());
         assert_eq!(
-            [layout.runtime_file(), layout.legacy_runtime_file()],
-            [
-                runtime_dir(Path::new("/c")).join("runtime.yaml"),
-                Path::new("/c").join("runtime.yaml")
-            ]
+            layout.runtime_file(),
+            runtime_dir(Path::new("/c")).join("runtime.yaml")
         );
-        for existing in ["runtime.yaml", "runtime/runtime.yaml"] {
+        for existing in ["runtime/runtime.yaml", "runtime/runtime.yml"] {
             let install = Installation::new("rerun");
             // The catalogue the existing file names, not the default one.
             let catalog = install.root.join("elsewhere");

@@ -206,7 +206,7 @@ keeps the workflow, inputs and workspace (see
 | --- | --- |
 | Backends | `{catalog}/backends/{id}.yaml` |
 | Profiles | `{catalog}/profiles/{id}.yaml` |
-| Runtime bundle and tool images | `{catalog}/runtime/runtime.yaml` (older catalogues: `{catalog}/runtime.yaml`, see [Updates](updates.md#update-to-the-runtime-directory)) |
+| Runtime bundle and tool images | `{catalog}/runtime/runtime.yaml` |
 | Repository base image (deprecated) | `{catalog}/repositories/{id}.yaml`, key `base_image` |
 | Workflow image | workflow `globals.image` |
 | Global task image (fallback) | `{catalog}/runtime/runtime.yaml`, key `task_image`; its scripts in `{catalog}/runtime/components/` |
@@ -328,10 +328,7 @@ key names the target file:
 The init script splits an automation key at its last `--`: the file names
 have no `--`, so an automation name may have one. It empties
 `automations/` and `queues/` before the copy, so an automation or a queue
-removed from the ConfigMap is gone after the next start. It also deletes
-`{catalog}/runtime.yaml` before the copy: on a catalogue that persists
-between starts, a runtime catalogue left at that old place beside
-`runtime/runtime.yaml` stops every task. The ConfigMap does not carry
+removed from the ConfigMap is gone after the next start. The ConfigMap does not carry
 component scripts; a global task image there uses no components (see
 above). A queue is used
 only when every automation it names is complete; the problems are shown in
