@@ -171,6 +171,11 @@ pub const PROBLEM_READER_UNAVAILABLE: &str = "reader_unavailable";
 /// incarnation to recover it (R13).
 pub const PROBLEM_OWNER_DECISION: &str = "owner_decision_required";
 
+/// The runner's comment on the recovery of a step a stop cut mid-pass:
+/// whether its last action had an effect is not known.
+const RESUME_OF_A_CUT_STEP: &str =
+    "owner resume of a step that was cut while it ran; its effect is unknown";
+
 /// Everything that can stop a runner.
 #[derive(Debug, thiserror::Error)]
 pub enum RunnerError {
@@ -1703,9 +1708,12 @@ impl Session {
     /// Goes on after a stop with nothing to reconcile. A step that failed
     /// and the owner wrote to since is recovered with the comment, in the
     /// session it failed in when there is one; a running or paused execution
-    /// gets the comment for the work that goes on. Any other execution (one
-    /// that waits for an event or has ended) cannot take it: the comment
-    /// stays stored and the launch goes on without it.
+    /// gets the comment for the work that goes on. A step cut mid-pass by a
+    /// stop (`Unknown`) is recovered, with the comment when there is one, as
+    /// a recovery after a loss is: the owner's resume is the decision it
+    /// waits for. Any other execution (one that waits for an event or has
+    /// ended) cannot take it: the comment stays stored and the launch goes
+    /// on without it.
     fn go_on(&mut self) -> Result<(), RunnerError> {
         let Some(execution_id) = self.execution_id.clone() else {
             self.take_resume_message()?;
@@ -1719,6 +1727,14 @@ impl Session {
                 }
             }
             ExecutionStatus::Running | ExecutionStatus::Paused => self.take_resume_message()?,
+            ExecutionStatus::Unknown => {
+                let message = self.untaken_resume_message()?;
+                return self.recover_with_message(
+                    &execution_id,
+                    Some(RESUME_OF_A_CUT_STEP.to_string()),
+                    message,
+                );
+            }
             _ => {
                 if self.untaken_resume_message()?.is_some() {
                     tracing::warn!(
