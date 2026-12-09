@@ -159,7 +159,8 @@ pub fn public_router(auth: OwnerAuth, catalog_dir: PathBuf, services: ApiService
             auth.clone(),
             gate::require_owner,
         ))
-        .merge(gate::auth_routes(auth));
+        .merge(gate::auth_routes(auth))
+        .merge(gate::client_config_routes(services.oidc_client));
     if let Some(control) = control {
         router = router
             .merge(protocol_http::controller_routes(Arc::clone(&control)))

@@ -229,6 +229,7 @@ pub async fn start_with_harness_selector(
             connection_name: None,
             branch_lister: None,
             internal_routes: None,
+            oidc_client: None,
         },
     )
     .await
@@ -259,6 +260,9 @@ pub struct ApiServices {
     /// behind the gateway secret); never served on the public listener,
     /// and not at all without an internal listener.
     pub internal_routes: Option<axum::Router>,
+    /// The login configuration published on `GET /auth/v1/client-config`
+    /// (public listener, no token); `None` answers `404`.
+    pub oidc_client: Option<OidcClientConfig>,
 }
 
 impl fmt::Debug for ApiServices {
@@ -271,6 +275,7 @@ impl fmt::Debug for ApiServices {
             .field("connection_name", &self.connection_name)
             .field("branch_lister", &self.branch_lister.is_some())
             .field("internal_routes", &self.internal_routes.is_some())
+            .field("oidc_client", &self.oidc_client)
             .finish()
     }
 }

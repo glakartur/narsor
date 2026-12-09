@@ -115,6 +115,12 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         bootstrap,
         gateway_secret_file,
     } = settings;
+    // Taken out before `server_security` consumes the plan: the public
+    // listener publishes it on `GET /auth/v1/client-config`.
+    let oidc_client = match &security {
+        SecurityPlan::Network(plan) => plan.client.clone(),
+        SecurityPlan::Trusted { .. } => None,
+    };
     let security = server_security(security, &paths)?;
 
     let control_plane = recover_orchestration_at_startup(ControlPlane::new(paths.clone()));
@@ -208,6 +214,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
             control: Some(Arc::clone(&control)),
             local_launch: Some(launch),
             internal_routes,
+            oidc_client,
             ..ApiServices::default()
         },
         security,
