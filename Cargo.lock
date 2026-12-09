@@ -1913,6 +1913,7 @@ dependencies = [
  "libc",
  "narsor-protocol",
  "narsor-shared",
+ "rand 0.10.4",
  "reqwest",
  "serde",
  "serde_json",

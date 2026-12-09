@@ -17,6 +17,7 @@ mod engine_support;
 mod environment_support;
 mod gate_support;
 mod kubernetes_support;
+mod oidc_issuer_support;
 mod task_app_support;
 
 mod actions_agent;
@@ -24,6 +25,7 @@ mod actions_human;
 mod actions_script;
 mod agent_harness_selection;
 mod api_client_failures;
+mod auth_login;
 mod automations_catalog;
 mod backend_contract;
 mod bootstrap_enrollment;

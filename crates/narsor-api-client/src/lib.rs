@@ -18,6 +18,7 @@ pub mod api {
     mod discovery;
     pub mod dto;
     pub mod launch;
+    pub mod login;
     pub mod token;
 
     pub use client::{

@@ -1341,7 +1341,7 @@ fn path_segment<'a>(what: &str, value: &'a str) -> Result<&'a str, ClientError> 
 }
 
 /// Checks and normalizes the base URL of [`ApiClient::remote`].
-pub(super) fn normalize_base_url(raw: &str) -> Result<String, String> {
+pub(crate) fn normalize_base_url(raw: &str) -> Result<String, String> {
     let url = reqwest::Url::parse(raw.trim())
         .map_err(|error| format!("'{raw}' is not a URL: {error}"))?;
     if !url.username().is_empty() || url.password().is_some() {
