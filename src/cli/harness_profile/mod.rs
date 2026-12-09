@@ -131,6 +131,7 @@ pub async fn edit_with_environment(
     environment: &BTreeMap<String, String>,
     mut confirm: impl FnMut(&str) -> Result<bool, CliError>,
 ) -> Result<(), CliError> {
+    let started = std::time::SystemTime::now();
     if let Some(namespace) = &args.namespace {
         check_namespace(namespace, "--namespace")?;
     }
@@ -196,6 +197,12 @@ pub async fn edit_with_environment(
         .session_parent
         .clone()
         .unwrap_or_else(std::env::temp_dir);
+    // A session an earlier edit could not remove (killed, power lost) still
+    // holds a login: remove it before laying out a new one.
+    let removed = session::remove_leftover_sessions(&parent, started);
+    if removed > 0 {
+        eprintln!("Removed {removed} session(s) an earlier edit left behind.");
+    }
     let session =
         EditSession::open(&parent, mappings.clone(), &current).map_err(CliError::failure)?;
 
@@ -345,13 +352,21 @@ async fn run_claude(
     session: &EditSession,
     environment: &BTreeMap<String, String>,
 ) -> Result<std::process::ExitStatus, CliError> {
+    use tokio::signal::unix::{signal, SignalKind};
+
+    let handle = |kind: SignalKind, name: &str| {
+        signal(kind).map_err(|error| CliError::failure(format!("cannot handle {name}: {error}")))
+    };
     // Ctrl-C belongs to Claude Code: without a handler of its own, this
     // process would die with it and leave the session's login on disk.
-    let _interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-        .map_err(|error| CliError::failure(format!("cannot handle Ctrl-C: {error}")))?;
-    // Nothing of this process's environment but the terminal's: no API key,
-    // no NARSOR_* setting, no kube credentials.
-    let mut command = std::process::Command::new(program);
+    let _interrupt = handle(SignalKind::interrupt(), "Ctrl-C")?;
+    // A SIGTERM or SIGHUP (a closed terminal) ends the harness and the
+    // session: the caller drops it, so its login does not stay on disk.
+    let mut terminate = handle(SignalKind::terminate(), "SIGTERM")?;
+    let mut hangup = handle(SignalKind::hangup(), "SIGHUP")?;
+    // Nothing of this process's environment but the terminal's and the
+    // network's: no API key, no NARSOR_* setting, no kube credentials.
+    let mut command = tokio::process::Command::new(program);
     command
         .env_clear()
         .envs(
@@ -361,11 +376,24 @@ async fn run_claude(
         )
         .env(CLAUDE_CONFIG_DIR_ENV, session.config_dir())
         .env("HOME", session.home_dir())
-        .current_dir(session.home_dir());
-    tokio::task::spawn_blocking(move || command.status())
-        .await
-        .map_err(|error| CliError::failure(error.to_string()))?
-        .map_err(|error| CliError::failure(format!("cannot start {}: {error}", program.display())))
+        .current_dir(session.home_dir())
+        .kill_on_drop(true);
+    let mut child = command.spawn().map_err(|error| {
+        CliError::failure(format!("cannot start {}: {error}", program.display()))
+    })?;
+    let signal = tokio::select! {
+        status = child.wait() => {
+            return status.map_err(|error| CliError::failure(error.to_string()));
+        }
+        _ = terminate.recv() => "SIGTERM",
+        _ = hangup.recv() => "SIGHUP",
+    };
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+    Err(CliError::failure(format!(
+        "ended by {signal}: {} was stopped and nothing was saved",
+        display_name(CLAUDE_CODE)
+    )))
 }
 
 /// Shows the user what saving would write: a diff per changed key (the

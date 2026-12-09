@@ -440,3 +440,52 @@ async fn the_harness_gets_the_proxy_and_certificate_settings_and_nothing_else() 
         assert!(!names.iter().any(|name| name == kept_out), "{kept_out}");
     }
 }
+
+#[tokio::test]
+async fn sessions_left_by_an_ended_edit_are_removed_and_nothing_else() {
+    let fixture = Fixture::new(PROFILE);
+    fixture.seed_secret(&[("settings", r#"{"model":"opus"}"#)]);
+    let sessions = fixture.dir.join("sessions");
+    let leftover = |name: &str, owner: Option<String>| {
+        let dir = sessions.join(name);
+        fs::create_dir_all(dir.join("config")).unwrap();
+        fs::write(dir.join("config/.credentials.json"), "{}").unwrap();
+        if let Some(owner) = owner {
+            fs::write(dir.join("owner"), owner).unwrap();
+        }
+        dir
+    };
+    // A process that has ended.
+    let mut ended = std::process::Command::new("true").spawn().unwrap();
+    let ended_pid = ended.id();
+    ended.wait().unwrap();
+    let dead = leftover("narsor-profile-edit-dead", Some(format!("{ended_pid} 1")));
+    let unowned = leftover("narsor-profile-edit-unowned", None);
+    // This test process: a session still in use.
+    let ticks = narsor_shared::process_liveness::process_start_ticks(std::process::id()).unwrap();
+    let live = leftover(
+        "narsor-profile-edit-live",
+        Some(format!("{} {ticks}", std::process::id())),
+    );
+    let other = leftover("other-dir", None);
+    let target = leftover("target", None);
+    std::os::unix::fs::symlink(&target, sessions.join("narsor-profile-edit-link")).unwrap();
+
+    edit(fixture.args("true")).await.unwrap();
+
+    assert!(!dead.exists(), "the session of an ended process is removed");
+    assert!(
+        !unowned.exists(),
+        "an older session without an owner is removed"
+    );
+    assert!(live.exists(), "a session in use is kept");
+    assert!(other.exists());
+    assert!(
+        target.join("config/.credentials.json").exists(),
+        "a link is not followed"
+    );
+    assert!(sessions
+        .join("narsor-profile-edit-link")
+        .symlink_metadata()
+        .is_ok());
+}
