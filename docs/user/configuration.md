@@ -164,6 +164,10 @@ its new one; the program still starts on the values it found.
 | `server.oidc.audience` | `NARSOR_SERVER__OIDC__AUDIENCE` | empty |
 | `server.tls.termination` | `NARSOR_SERVER__TLS__TERMINATION` | `none` |
 | `server.tls.trusted_proxies` | `NARSOR_SERVER__TLS__TRUSTED_PROXIES` | empty |
+| `server.bootstrap_enrollment.backend` | `NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__BACKEND` | empty (no bootstrap enrollment; network mode only). The backend whose first controller enrolls with a pre-shared code. |
+| `server.bootstrap_enrollment.name` | `NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__NAME` | empty. The name the bootstrap-enrolled controller identity gets. |
+| `server.bootstrap_enrollment.code_file` | `NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__CODE_FILE` | empty. The file with the code; read at start only while the backend has no controller. |
+| `server.gateway_secret_file` | `NARSOR_SERVER__GATEWAY_SECRET_FILE` | empty (no internal status routes). The file with the secret the platform gateway sends to `/internal/v1/bootstrap-status`; read on every request. |
 | `server.observer.enabled` | `NARSOR_SERVER__OBSERVER__ENABLED` (`false` or `true`) | `false` |
 | `server.observer.server_url` | `NARSOR_SERVER__OBSERVER__SERVER_URL` | empty (the server's own address) |
 | `server.observer.secrets_dir` | `NARSOR_SERVER__OBSERVER__SECRETS_DIR` | empty |
@@ -320,6 +324,10 @@ for the upgrade steps.
 | `server.tls.termination` | `tls_termination` | server |
 | `server.tls.trusted_proxies` | `trusted_proxies` | server |
 | `server.cors_allowed_origins` | `cors_allowed_origins` | server |
+| `server.bootstrap_enrollment.backend` | (new) | server |
+| `server.bootstrap_enrollment.name` | (new) | server |
+| `server.bootstrap_enrollment.code_file` | (new) | server |
+| `server.gateway_secret_file` | (new) | server |
 | `server.observer.enabled` | `observer_worker` (`on`/`off`, now `true`/`false`) | server |
 | `server.observer.server_url` | `observer_worker_server` | server |
 | `server.observer.secrets_dir` | `observer_secrets_dir` | server |

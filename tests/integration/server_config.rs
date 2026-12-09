@@ -232,3 +232,31 @@ fn old_flat_names_are_ignored_and_named_in_one_warning() {
         None
     );
 }
+
+#[test]
+fn bootstrap_settings_are_checked_together() {
+    const NETWORK: &str =
+        "server:\n  mode: network\n  oidc:\n    issuer: https://issuer.example\n    \
+         audience: narsor\n  tls:\n    termination: proxy\n    trusted_proxies: [10.0.0.0/8]\n";
+    const TRUSTED: &str = "server:\n  mode: trusted\n";
+    let backend = "server.bootstrap_enrollment.backend";
+    let code_file = "server.bootstrap_enrollment.code_file";
+    for (base, settings, expected) in [
+        (NETWORK, "backend: k8s\n    code_file: /x", None),
+        (NETWORK, "backend: k8s", Some(code_file)),
+        (NETWORK, "code_file: /x", Some(backend)),
+        (NETWORK, "name: n", Some(backend)),
+        (NETWORK, "backend: local\n    code_file: /x", Some(backend)),
+        (TRUSTED, "backend: k8s\n    code_file: /x", Some(backend)),
+    ] {
+        let file = ConfigFile::new(&format!("{base}  bootstrap_enrollment:\n    {settings}\n"));
+        let problems = file.server_problems(&[]);
+        match expected {
+            None => assert_eq!(problems, Vec::<String>::new(), "{settings}"),
+            Some(path) => {
+                assert_eq!(problems.len(), 1, "{settings}: {problems:?}");
+                assert_names(&problems, &[path]);
+            }
+        }
+    }
+}

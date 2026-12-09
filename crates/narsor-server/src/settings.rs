@@ -13,6 +13,11 @@ use narsor_engine::auth::{SecurityPlan, SecuritySettings, ServerMode};
 use narsor_engine::config::{local_controller, Environment, Problem, Resolved};
 use narsor_engine::launch::OwnerDefaults;
 
+use std::path::PathBuf;
+
+use narsor_engine::config::SettingKey;
+
+use crate::bootstrap::{bootstrap_plan, BootstrapPlan};
 use crate::observer_worker::{observer_plan, ObserverPlan};
 
 /// What the daemon starts with, every rule between the settings checked.
@@ -24,6 +29,11 @@ pub struct ServerSettings {
     pub observer: Option<ObserverPlan>,
     /// The defaults of a task whose request names none.
     pub owner_defaults: OwnerDefaults,
+    /// The bootstrap enrollment code to register at start, `None` for none.
+    pub bootstrap: Option<BootstrapPlan>,
+    /// The file with the secret the internal status routes require, `None`
+    /// when those routes do not exist.
+    pub gateway_secret_file: Option<PathBuf>,
 }
 
 impl ServerSettings {
@@ -54,6 +64,9 @@ pub fn configure(
     let observer = observer_plan(config, needs_url)
         .map_err(|found| problems.extend(found))
         .ok();
+    let bootstrap = bootstrap_plan(config, network)
+        .map_err(|found| problems.extend(found))
+        .ok();
     if !network {
         let controller = local_controller::resolve(config.file().path(), environment);
         for error in controller.errors() {
@@ -73,12 +86,18 @@ pub fn configure(
         }
     }
 
-    match (security, observer) {
-        (Some(security), Some(observer)) if problems.is_empty() => Ok(ServerSettings {
-            security,
-            observer,
-            owner_defaults: OwnerDefaults::from_config(config),
-        }),
+    match (security, observer, bootstrap) {
+        (Some(security), Some(observer), Some(bootstrap)) if problems.is_empty() => {
+            Ok(ServerSettings {
+                security,
+                observer,
+                owner_defaults: OwnerDefaults::from_config(config),
+                bootstrap,
+                gateway_secret_file: config
+                    .text(SettingKey::GatewaySecretFile)
+                    .map(PathBuf::from),
+            })
+        }
         _ => Err(problems),
     }
 }

@@ -803,6 +803,28 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
             Ok(SettingValue::Text(written.to_string()))
         }
 
+        // Empty text is "no bootstrap enrollment".
+        SettingKey::BootstrapEnrollmentBackend if text.trim().is_empty() => {
+            Ok(SettingValue::Text(String::new()))
+        }
+        SettingKey::BootstrapEnrollmentBackend => BackendId::parse(text.trim())
+            .map(|id| SettingValue::Text(id.to_string()))
+            .map_err(|error| error.to_string()),
+
+        SettingKey::BootstrapEnrollmentName => Ok(SettingValue::Text(text.trim().to_string())),
+
+        SettingKey::BootstrapEnrollmentCodeFile | SettingKey::GatewaySecretFile => {
+            let written = text.trim();
+            let file = expand_home(written)?;
+            if !file.is_empty() && !std::path::Path::new(&file).is_absolute() {
+                return Err(format!(
+                    "'{written}' is not an absolute path; name the file absolutely, or leave it \
+                     empty"
+                ));
+            }
+            Ok(SettingValue::Text(file))
+        }
+
         SettingKey::LocalCodexHome
         | SettingKey::LocalClaudeConfigDir
         | SettingKey::LocalClaudeProfileSource => {

@@ -301,6 +301,16 @@ pub enum SettingKey {
     /// Browser origins allowed to call the API; empty denies every
     /// cross-origin request.
     CorsAllowedOrigins,
+    /// The backend whose first controller enrolls with a pre-shared code
+    /// (network mode); empty means no bootstrap enrollment.
+    BootstrapEnrollmentBackend,
+    /// The name the bootstrap-enrolled controller identity gets.
+    BootstrapEnrollmentName,
+    /// The file holding the pre-shared bootstrap enrollment code.
+    BootstrapEnrollmentCodeFile,
+    /// The file holding the secret the platform gateway presents on the
+    /// internal status routes; empty means those routes do not exist.
+    GatewaySecretFile,
     /// Whether the server starts the observer worker and supervises it, with
     /// a key it makes at each start (D5).
     ObserverEnabled,
@@ -363,7 +373,7 @@ pub enum SettingKey {
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 37] = [
+    pub const ALL: [SettingKey; 41] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
         SettingKey::CatalogDir,
@@ -383,6 +393,10 @@ impl SettingKey {
         SettingKey::TlsTermination,
         SettingKey::TrustedProxies,
         SettingKey::CorsAllowedOrigins,
+        SettingKey::BootstrapEnrollmentBackend,
+        SettingKey::BootstrapEnrollmentName,
+        SettingKey::BootstrapEnrollmentCodeFile,
+        SettingKey::GatewaySecretFile,
         SettingKey::ObserverEnabled,
         SettingKey::ObserverServerUrl,
         SettingKey::ObserverSecretsDir,
@@ -436,6 +450,10 @@ impl SettingKey {
             SettingKey::TlsTermination => "server.tls.termination",
             SettingKey::TrustedProxies => "server.tls.trusted_proxies",
             SettingKey::CorsAllowedOrigins => "server.cors_allowed_origins",
+            SettingKey::BootstrapEnrollmentBackend => "server.bootstrap_enrollment.backend",
+            SettingKey::BootstrapEnrollmentName => "server.bootstrap_enrollment.name",
+            SettingKey::BootstrapEnrollmentCodeFile => "server.bootstrap_enrollment.code_file",
+            SettingKey::GatewaySecretFile => "server.gateway_secret_file",
             SettingKey::ObserverEnabled => "server.observer.enabled",
             SettingKey::ObserverServerUrl => "server.observer.server_url",
             SettingKey::ObserverSecretsDir => "server.observer.secrets_dir",
@@ -467,6 +485,10 @@ impl SettingKey {
         Some(match self {
             SettingKey::GlobalRoot
             | SettingKey::ServerInternalBind
+            | SettingKey::BootstrapEnrollmentBackend
+            | SettingKey::BootstrapEnrollmentName
+            | SettingKey::BootstrapEnrollmentCodeFile
+            | SettingKey::GatewaySecretFile
             | SettingKey::LocalMode
             | SettingKey::LocalDockerUpdateInterval => return None,
             SettingKey::LogLevel => "log_level",
@@ -569,6 +591,10 @@ impl SettingKey {
             | SettingKey::TlsTermination
             | SettingKey::TrustedProxies
             | SettingKey::CorsAllowedOrigins
+            | SettingKey::BootstrapEnrollmentBackend
+            | SettingKey::BootstrapEnrollmentName
+            | SettingKey::BootstrapEnrollmentCodeFile
+            | SettingKey::GatewaySecretFile
             | SettingKey::ObserverEnabled
             | SettingKey::ObserverServerUrl
             | SettingKey::ObserverSecretsDir
@@ -635,6 +661,10 @@ impl SettingKey {
             | SettingKey::OidcAudience
             | SettingKey::OwnerSubject
             | SettingKey::ServerInternalBind
+            | SettingKey::BootstrapEnrollmentBackend
+            | SettingKey::BootstrapEnrollmentName
+            | SettingKey::BootstrapEnrollmentCodeFile
+            | SettingKey::GatewaySecretFile
             | SettingKey::AgentArgs
             | SettingKey::ConductorModel
             | SettingKey::ConductorEffort

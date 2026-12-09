@@ -761,6 +761,26 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         "Address of the internal listener for controllers, runners and the observer worker (network mode); empty is none.",
     ),
     (
+        SettingKey::BootstrapEnrollmentBackend,
+        "\"\"",
+        "Backend whose first controller enrolls with a pre-shared code (network mode); empty is none.",
+    ),
+    (
+        SettingKey::BootstrapEnrollmentName,
+        "\"\"",
+        "Name of the bootstrap-enrolled controller identity.",
+    ),
+    (
+        SettingKey::BootstrapEnrollmentCodeFile,
+        "\"\"",
+        "File with the pre-shared bootstrap enrollment code; read only until the backend has a controller.",
+    ),
+    (
+        SettingKey::GatewaySecretFile,
+        "\"\"",
+        "File with the secret the platform gateway presents on the internal status routes; read per request; empty: no such routes.",
+    ),
+    (
         SettingKey::ObserverEnabled,
         "false",
         "When true, the server starts the observer worker (needs server.observer.script_user; see the installation guide).",

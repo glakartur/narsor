@@ -112,6 +112,8 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         security,
         observer,
         owner_defaults,
+        bootstrap,
+        gateway_secret_file: _gateway_secret_file,
     } = settings;
     let security = server_security(security, &paths)?;
 
@@ -178,6 +180,11 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         }));
     }
     let control = Arc::new(service);
+    // Before the API serves: the backend's controller may already be
+    // trying to enroll with the code.
+    let _bootstrap_report = bootstrap
+        .as_ref()
+        .map(|plan| crate::bootstrap::register(&control, plan));
     let _scheduler = spawn_periodic_admission(Arc::clone(&control));
 
     let api_handle = crate::api::serve(
