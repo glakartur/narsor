@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Instalator wydania Narsor dla Linux x86_64.
 #
-# Instalacja:    install.sh [wersja] [--role local|frontend|server] [--bin-dir KATALOG]
+# Instalacja:    install.sh [wersja] [--role local|frontend|server|admin] [--bin-dir KATALOG]
 #                           [--with-frontend] [--update-bashrc] [--non-interactive]
 #                           [--stop-running] [--progress]
 #                           [opcje narsor-cli init, np. --data-dir, --config-file]
@@ -30,7 +30,10 @@ repository="glakartur/narsor"
 target="x86_64-unknown-linux-gnu"
 archive="narsor-linux-x86_64-gnu.tar.gz"
 version="${NARSOR_VERSION:-latest}"
-all_binaries=(narsor narsor-cli narsor-web narsor-server narsor-controller narsor-runner narsor-observer-worker)
+# The binaries of a Narsor installation; narsor-admin (the platform
+# administrator's tool) is installed only by the admin role.
+instance_binaries=(narsor narsor-cli narsor-web narsor-server narsor-controller narsor-runner narsor-observer-worker)
+all_binaries=("${instance_binaries[@]}" narsor-admin)
 # Binaries of older releases that this release no longer ships: install and
 # uninstall remove them from the binary directory.
 retired_binaries=(narsor-migrate)
@@ -59,7 +62,7 @@ manifest_version() {
 usage() {
     cat <<'USAGE'
 Instalacja:
-  install.sh [wersja] [--role local|frontend|server] [--bin-dir KATALOG]
+  install.sh [wersja] [--role local|frontend|server|admin] [--bin-dir KATALOG]
              [--with-frontend] [--update-bashrc] [--non-interactive]
              [--stop-running] [--progress]
              [opcje narsor-cli init, np. --data-dir, --config-file]
@@ -97,11 +100,12 @@ ask() {
 
 # Menu sterowany strzałkami (lub j/k) i Enter.
 select_role() {
-    local -a keys=(local frontend server)
+    local -a keys=(local frontend server admin)
     local -a labels=(
         "Local     TUI, CLI, server and controller on this machine"
         "Frontend  TUI and CLI for a separately operated server"
         "Server    network server, controller and runner"
+        "Admin     narsor-admin, to manage instances on Kubernetes"
     )
     local index=0 key rest position count=${#keys[@]}
     printf 'Role (↑/↓ to move, Enter to confirm)\n' >&2
@@ -144,15 +148,16 @@ ask_path() {
 
 binaries_for_role() {
     case "$role" in
-        local) printf '%s\n' "${all_binaries[@]}" ;;
+        local) printf '%s\n' "${instance_binaries[@]}" ;;
         frontend) printf '%s\n' narsor narsor-cli narsor-web ;;
         server)
             if ((with_frontend)); then
-                printf '%s\n' "${all_binaries[@]}"
+                printf '%s\n' "${instance_binaries[@]}"
             else
                 printf '%s\n' narsor-server narsor-controller narsor-runner narsor-observer-worker
             fi
             ;;
+        admin) printf '%s\n' narsor-admin ;;
     esac
 }
 
@@ -352,7 +357,7 @@ install() {
 
     while IFS= read -r entry; do
         case "$entry" in
-            manifest.json|narsor|narsor-cli|narsor-web|narsor-server|narsor-controller|narsor-runner|narsor-observer-worker) ;;
+            manifest.json|narsor|narsor-cli|narsor-web|narsor-server|narsor-controller|narsor-runner|narsor-observer-worker|narsor-admin) ;;
             *) fail "unexpected path in release archive: $entry" ;;
         esac
     done < <(tar -tzf "$work_dir/$archive")
@@ -373,14 +378,14 @@ install() {
 
     step "Role"
     if [[ -z "$role" ]]; then
-        ((interactive)) || fail "non-interactive installation requires --role local, frontend, or server"
+        ((interactive)) || fail "non-interactive installation requires --role local, frontend, server, or admin"
         select_role
     else
         printf 'Role: %s\n' "$role"
     fi
     case "$role" in
-        local|frontend|server) ;;
-        *) fail "role must be local, frontend, or server" ;;
+        local|frontend|server|admin) ;;
+        *) fail "role must be local, frontend, server, or admin" ;;
     esac
     step "Binary directory"
     if [[ -z "$bin_dir" ]]; then
@@ -397,12 +402,17 @@ install() {
 
     # Konfiguracja najpierw: błąd walidacji nie zostawia po sobie binariów.
     step "Configuration"
-    local init_args=(init --role "$role")
-    ((non_interactive)) && init_args+=(--non-interactive)
-    if ((interactive)); then
-        "$work_dir/narsor-cli" "${init_args[@]}" "${passthrough[@]}" </dev/tty
+    if [[ "$role" == admin ]]; then
+        # narsor-admin reads its own admin.yaml (docs/operations/administration.md).
+        printf 'narsor-admin reads ~/.config/narsor/admin.yaml; see the administration guide.\n'
     else
-        "$work_dir/narsor-cli" "${init_args[@]}" "${passthrough[@]}"
+        local init_args=(init --role "$role")
+        ((non_interactive)) && init_args+=(--non-interactive)
+        if ((interactive)); then
+            "$work_dir/narsor-cli" "${init_args[@]}" "${passthrough[@]}" </dev/tty
+        else
+            "$work_dir/narsor-cli" "${init_args[@]}" "${passthrough[@]}"
+        fi
     fi
 
     step "Installing binaries"
