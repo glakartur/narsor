@@ -145,12 +145,15 @@ Warning: NetworkPolicies are only a default: confirm that the cluster's network 
 (repeatable); each gets the ClusterRole `admin` in the namespace. In order,
 `add`:
 
-1. refuses an installed release (use `upgrade`), and a registry entry that
-   points the user to another namespace;
+1. refuses a registry entry that points the user to another namespace.
+   When the release is already installed, it skips steps 2–4 and does not
+   change the chart (only `upgrade` does), so a rerun after a failed
+   registry, rollout or wait step finishes the instance;
 2. refuses a Namespace or a Secret of the instance that narsor-admin did not
    create (they carry no label `app.kubernetes.io/created-by: narsor-admin`),
    unless you pass `--adopt`: then the Namespace is taken over and such
-   Secrets are kept as they are;
+   Secrets are kept as they are. This check runs only before the chart is
+   installed;
 3. creates the Namespace `narsor-u-<user>` with its labels and Helm's
    adoption metadata, the Secrets `narsor-bootstrap-enrollment` (key `code`)
    and `narsor-gateway-secret` (key `secret`), and the admission parameters

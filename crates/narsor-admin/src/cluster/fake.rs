@@ -47,6 +47,9 @@ pub struct FakeCluster {
     /// Fails the n-th Helm upgrade (1-based).
     pub fail_helm_call: Cell<Option<usize>>,
     helm_calls: Cell<usize>,
+    /// Fails the next call of this method once (`registry_set`,
+    /// `rollout_status`).
+    pub fail_once: Cell<Option<&'static str>>,
 }
 
 impl FakeCluster {
@@ -77,6 +80,14 @@ impl FakeCluster {
             (namespace.to_string(), secret.to_string()),
             (key.to_string(), value.to_string(), BTreeMap::new()),
         );
+    }
+
+    fn fail(&self, method: &str) -> Result<()> {
+        if self.fail_once.get() == Some(method) {
+            self.fail_once.set(None);
+            return Err(AdminError::Cluster(format!("{method}: connection lost")));
+        }
+        Ok(())
     }
 
     pub fn set_replicas(&self, namespace: &str, replicas: i32) {
@@ -236,6 +247,7 @@ impl Cluster for FakeCluster {
     }
 
     fn rollout_status(&self, _namespace: &str, name: &str, _timeout: Duration) -> Result<()> {
+        self.fail("rollout_status")?;
         self.record(Op::Rollout(name.to_string()));
         Ok(())
     }
@@ -262,6 +274,7 @@ impl Cluster for FakeCluster {
     }
 
     fn registry_set(&self, user: &str, namespace: &str) -> Result<()> {
+        self.fail("registry_set")?;
         self.registry
             .borrow_mut()
             .insert(user.to_string(), namespace.to_string());

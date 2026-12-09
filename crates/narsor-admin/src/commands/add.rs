@@ -34,15 +34,9 @@ pub fn run(
     out: &mut dyn Write,
 ) -> Result<()> {
     let name = InstanceName::new(user)?;
-    if cluster
+    let installed = cluster
         .release(&name.release)?
-        .is_some_and(|release| release.status == "deployed")
-    {
-        return Err(AdminError::Invalid(format!(
-            "{} is already installed; use `narsor-admin upgrade {user}` to change it",
-            name.release
-        )));
-    }
+        .is_some_and(|release| release.status == "deployed");
     if let Some(other) = cluster
         .registry()?
         .get(user)
@@ -54,30 +48,21 @@ pub fn run(
         )));
     }
 
-    refuse_foreign_objects(cluster, &name, adopt)?;
-    let (labels, annotations) = namespace_metadata(config, &name);
-    cluster.ensure_namespace(&name, &labels, &annotations)?;
-    cluster.create_secret_if_absent(
-        &name.namespace,
-        BOOTSTRAP_SECRET,
-        "code",
-        &bootstrap_code(),
-    )?;
-    cluster.create_secret_if_absent(
-        &name.namespace,
-        GATEWAY_SECRET,
-        "secret",
-        &gateway_secret(),
-    )?;
-    let values = instance_values(config, &name, subjects, images, true);
-    // Before any Pod or PVC: the admission bindings deny them without it.
-    cluster.ensure_admission_params(&name, &values)?;
-    cluster.helm_upgrade(
-        &name.release,
-        &values,
-        &format!("narsor {}", images.version),
-        true,
-    )?;
+    let write = |error: std::io::Error| AdminError::Failed(error.to_string());
+    if installed {
+        // A rerun after the chart was installed (the registry, the rollout
+        // or the wait failed), or an add of a finished instance: the chart
+        // is not touched again; only `upgrade` changes it.
+        writeln!(
+            out,
+            "{} is already installed; its images and subjects stay as they are \
+             (use `narsor-admin upgrade {user}` to change them).",
+            name.release
+        )
+        .map_err(write)?;
+    } else {
+        install(cluster, config, &name, subjects, images, adopt)?;
+    }
     cluster.registry_set(user, &name.namespace)?;
 
     let timeout = Duration::from_secs(config.ready_timeout_secs);
@@ -86,7 +71,6 @@ pub fn run(
 
     let url = config.instance_url_for(user);
     let code = sanitize(status.claim_code.as_deref().unwrap_or("-"));
-    let write = |error: std::io::Error| AdminError::Failed(error.to_string());
     writeln!(
         out,
         "Instance {} is ready.\nURL:        {url}\nClaim code: {code}\n\
@@ -103,6 +87,43 @@ pub fn run(
         )
         .map_err(write)?;
     }
+    Ok(())
+}
+
+/// Makes the instance's Namespace, Secrets and admission parameters, then
+/// installs the chart.
+fn install(
+    cluster: &dyn Cluster,
+    config: &AdminConfig,
+    name: &InstanceName,
+    subjects: &[Subject],
+    images: &ImageSet,
+    adopt: bool,
+) -> Result<()> {
+    refuse_foreign_objects(cluster, name, adopt)?;
+    let (labels, annotations) = namespace_metadata(config, name);
+    cluster.ensure_namespace(name, &labels, &annotations)?;
+    cluster.create_secret_if_absent(
+        &name.namespace,
+        BOOTSTRAP_SECRET,
+        "code",
+        &bootstrap_code(),
+    )?;
+    cluster.create_secret_if_absent(
+        &name.namespace,
+        GATEWAY_SECRET,
+        "secret",
+        &gateway_secret(),
+    )?;
+    let values = instance_values(config, name, subjects, images, true);
+    // Before any Pod or PVC: the admission bindings deny them without it.
+    cluster.ensure_admission_params(name, &values)?;
+    cluster.helm_upgrade(
+        &name.release,
+        &values,
+        &format!("narsor {}", images.version),
+        true,
+    )?;
     Ok(())
 }
 

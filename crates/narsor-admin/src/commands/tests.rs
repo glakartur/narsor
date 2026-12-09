@@ -144,24 +144,68 @@ fn a_rerun_add_keeps_existing_secrets() {
 }
 
 #[test]
-fn add_refuses_an_installed_instance() {
+fn add_on_an_installed_instance_changes_nothing_and_names_upgrade() {
     let cluster = FakeCluster::default();
     add_ready(&cluster, &config(""), "alice", "1.4.0");
     cluster.ops.borrow_mut().clear();
-    let subjects = [Subject::parse("User:alice").unwrap()];
-    let error = add::run(
+    let subjects = [Subject::parse("User:bob").unwrap()];
+    let mut out = Vec::new();
+    add::run(
         &cluster,
         &config(""),
         "alice",
         &subjects,
-        &images("1.4.0"),
+        &images("1.5.0"),
         false,
-        &mut Vec::new(),
+        &mut out,
     )
-    .expect_err("installed")
-    .to_string();
-    assert!(error.contains("upgrade"), "{error}");
-    assert!(cluster.ops().is_empty());
+    .expect("an installed instance is reported again");
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("upgrade"), "{out}");
+    assert!(out.contains("Claim code: claim-code-1"), "{out}");
+    assert!(
+        cluster
+            .ops()
+            .iter()
+            .all(|op| matches!(op, Op::Rollout(_) | Op::RegistrySet(_))),
+        "{:?}",
+        cluster.ops()
+    );
+}
+
+#[test]
+fn a_rerun_after_the_chart_finishes_what_add_left() {
+    for failing in ["registry_set", "rollout_status"] {
+        let cluster = FakeCluster::default();
+        cluster.set_status("narsor-u-alice", status(false, BootstrapState::Ready));
+        let subjects = [Subject::parse("User:alice").unwrap()];
+        let run = |out: &mut Vec<u8>| {
+            add::run(
+                &cluster,
+                &config(""),
+                "alice",
+                &subjects,
+                &images("1.4.0"),
+                false,
+                out,
+            )
+        };
+        cluster.fail_once.set(Some(failing));
+        assert!(run(&mut Vec::new()).is_err(), "{failing}");
+        cluster.ops.borrow_mut().clear();
+
+        let mut out = Vec::new();
+        run(&mut out).unwrap_or_else(|error| panic!("{failing}: the rerun failed: {error}"));
+        assert!(
+            !cluster.ops().iter().any(|op| matches!(op, Op::Helm { .. })),
+            "{failing}: {:?}",
+            cluster.ops()
+        );
+        assert_eq!(cluster.registry().unwrap()["alice"], "narsor-u-alice");
+        assert!(String::from_utf8(out)
+            .unwrap()
+            .contains("Claim code: claim-code-1"));
+    }
 }
 
 #[test]
