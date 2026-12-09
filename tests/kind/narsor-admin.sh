@@ -7,7 +7,8 @@
 #
 # The cluster must already run plan B's narsor-platform chart and pull from
 # the registry the images of <images.json> live in; deploy/kind/smoke-charts.sh
-# --keep sets one up. The test pushes a second image set (the same images
+# --keep sets one up; make <images.json> with dist/images/build.sh ... --push
+# | dist/images/images-json.sh. The test pushes a second image set (the same images
 # with one more label) to that registry for the two-step upgrade.
 #
 # Variables:

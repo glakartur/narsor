@@ -41,6 +41,18 @@ refuses "an upper-case name" "$(sed 's#ghcr.io/acme/narsor-controller#ghcr.io/Gl
 refuses "an unknown component" "$good
 gateway ghcr.io/acme/narsor-gateway@$d1" "gateway"
 
+# A registry with a port is a registry like any other.
+ported="$(sed 's#ghcr.io/#registry.example.com:5000/#' <<<"$good")"
+json="$(printf '%s\n' "$ported" | bash "$script" 1.4.0)" || fail "a registry with a port was refused"
+jq -e --arg d1 "$d1" '.images.server == "registry.example.com:5000/acme/narsor-server@\($d1)"' \
+    <<<"$json" >/dev/null || fail "unexpected manifest with a port: $json"
+refuses "a tag instead of a digest, with a port" \
+    "$(sed 's#narsor-server@sha256:1*#narsor-server:1.4.0#' <<<"$ported")" "server"
+refuses "an upper-case name, with a port" \
+    "$(sed 's#acme/narsor-runtime#Acme/narsor-runtime#' <<<"$ported")" "runtime"
+refuses "a port that is not a number" \
+    "$(sed 's#:5000/acme/narsor-controller#:http/acme/narsor-controller#' <<<"$ported")" "controller"
+
 if printf '%s\n' "$good" | bash "$script" >/dev/null 2>&1; then
     fail "accepted a missing version argument"
 fi

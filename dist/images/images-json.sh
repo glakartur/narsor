@@ -24,7 +24,8 @@ declare -A refs=()
 while read -r component ref; do
     [[ -n "${component:-}" ]] || continue
     [[ " ${components[*]} " == *" $component "* ]] || fail "unknown component: $component"
-    [[ "$ref" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] \
+    # <host>[:<port>]/<path>@sha256:<64 hex>, lower case.
+    [[ "$ref" =~ ^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$ ]] \
         || fail "$component: not a lower-case name with a sha256 digest: $ref"
     refs["$component"]="$ref"
 done
