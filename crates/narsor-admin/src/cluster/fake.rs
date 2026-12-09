@@ -29,13 +29,16 @@ pub enum Op {
     DeleteNamespace(String),
 }
 
+/// One key, its value, and the Secret's labels.
+pub type FakeSecret = (String, String, BTreeMap<String, String>);
+
 #[derive(Default)]
 pub struct FakeCluster {
     pub ops: RefCell<Vec<Op>>,
     pub releases: RefCell<BTreeMap<String, (Release, Value)>>,
     pub namespaces: RefCell<BTreeMap<String, BTreeMap<String, String>>>,
     /// `(namespace, name)` → `(key, value, labels)`.
-    pub secrets: RefCell<BTreeMap<(String, String), (String, String, BTreeMap<String, String>)>>,
+    pub secrets: RefCell<BTreeMap<(String, String), FakeSecret>>,
     pub deployments: RefCell<BTreeMap<(String, String), Deployment>>,
     pub registry: RefCell<BTreeMap<String, String>>,
     pub gateway: RefCell<BTreeMap<String, BTreeMap<String, String>>>,
