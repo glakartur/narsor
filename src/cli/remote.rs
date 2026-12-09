@@ -2543,8 +2543,19 @@ pub async fn login(
     let tokens =
         match login::choose_flow(options.device, &metadata, &options.environment).map_err(fail)? {
             login::LoginFlow::AuthorizationCode => {
+                let remote = options.environment.ssh_session && !options.environment.display;
                 let show = |url: &str| {
                     eprintln!("Open this URL to sign in:\n{url}");
+                    if remote {
+                        eprintln!(
+                            "You are on SSH without a display and the identity provider offers \
+                             no device code: the browser must reach the redirect on this host. \
+                             Set a fixed port with --redirect-uri \
+                             http://127.0.0.1:8400/callback (also registered at the provider) \
+                             and forward it with ssh -L 8400:127.0.0.1:8400, or open the URL in \
+                             a browser on this host."
+                        );
+                    }
                     open(url);
                 };
                 login::authorization_code_login(&metadata, &client, &show, LOGIN_TIMEOUT).await
