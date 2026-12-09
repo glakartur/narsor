@@ -334,7 +334,8 @@ pub enum Command {
         json: bool,
     },
 
-    /// Network-mode identity: claim the installation, see who you are.
+    /// Network-mode identity: sign in or out, claim the installation, see
+    /// who you are.
     Auth {
         /// What to do.
         #[command(subcommand)]

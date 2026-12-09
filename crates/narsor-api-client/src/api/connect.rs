@@ -33,6 +33,18 @@ impl ServerTarget {
     }
 }
 
+/// The remote server of `target`: `--server` / `NARSOR_SERVER`, else the
+/// connection profile; `None` means the local daemon.
+pub fn resolve_server(target: &ServerTarget) -> Result<Option<String>, String> {
+    Ok(match &target.server {
+        Some(server) => Some(server.clone()),
+        None => match super::connection_profile::default_connection_profile_path() {
+            Some(path) => super::connection_profile::read_connection_profile(&path)?,
+            None => None,
+        },
+    })
+}
+
 /// A client for `target`: the remote control plane when it names one,
 /// else the local daemon of `state`, launched when none runs.
 ///
@@ -42,14 +54,7 @@ pub async fn connect(
     state_root: &Path,
     flags: &Flags,
 ) -> Result<ApiClient, String> {
-    let server = match &target.server {
-        Some(server) => Some(server.clone()),
-        None => match super::connection_profile::default_connection_profile_path() {
-            Some(path) => super::connection_profile::read_connection_profile(&path)?,
-            None => None,
-        },
-    };
-    match server {
+    match resolve_server(target)? {
         Some(server) => {
             let login_dir = super::login::default_login_dir();
             let token = super::login::choose_token_source(

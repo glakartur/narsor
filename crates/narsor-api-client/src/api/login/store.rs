@@ -240,6 +240,35 @@ pub async fn fresh_access_token(path: &Path, rejected: Option<&str>) -> Result<S
     Ok(login.tokens.access_token)
 }
 
+/// Revokes the refresh token of `login` at its revocation endpoint
+/// (RFC 7009); `Ok(false)` when there is nothing to revoke or nowhere to.
+pub async fn revoke_login(login: &StoredLogin) -> Result<bool, LoginError> {
+    let (Some(endpoint), Some(token)) = (
+        login.revocation_endpoint.as_deref(),
+        login.tokens.refresh_token.as_deref(),
+    ) else {
+        return Ok(false);
+    };
+    let response = super::issuer_http()?
+        .post(endpoint)
+        .form(&[
+            ("token", token),
+            ("token_type_hint", "refresh_token"),
+            ("client_id", login.client_id.as_str()),
+        ])
+        .send()
+        .await
+        .map_err(|error| LoginError::Issuer(format!("cannot reach {endpoint}: {error}")))?;
+    if response.status().is_success() {
+        Ok(true)
+    } else {
+        Err(LoginError::Issuer(format!(
+            "the revocation endpoint answered {}",
+            response.status()
+        )))
+    }
+}
+
 /// The token source of a remote server: `explicit` when given, else the
 /// login store's file of `server_url` when there is one.
 pub fn choose_token_source(

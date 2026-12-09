@@ -15,6 +15,7 @@ use narsor::api::login::{
     LoginError, LoginFlow, ProviderMetadata, StoredLogin, TokenSet,
 };
 use narsor::api::{OidcClientConfig, TokenSource};
+use narsor::cli::remote::{login, logout, LoginOptions};
 
 use crate::oidc_issuer_support::{follow, FakeIssuer, FakeIssuerOptions};
 
@@ -453,4 +454,135 @@ async fn a_rejected_token_is_refreshed_even_before_expiry() {
 
     assert_eq!(whoami.subject.as_deref(), Some("ann"));
     assert_eq!(issuer.token_calls("refresh_token"), 1);
+}
+
+// ---------------------------------------------------------------------------
+// `narsor-cli auth login` and `auth logout`.
+
+/// A stand-in Narsor server: `client-config` pointing at `issuer` (or `404`
+/// when `publish` is false) and `whoami`, which accepts the tokens `issuer`
+/// issued unless `accept` is false.
+async fn narsor_server(issuer: &FakeIssuer, publish: bool, accept: bool) -> String {
+    let config = client(&issuer.issuer(), &[("audience", "https://narsor.example")]);
+    let tokens = issuer.clone();
+    let mut router = Router::new().route(
+        "/auth/v1/whoami",
+        get(move |headers: axum::http::HeaderMap| {
+            let tokens = tokens.clone();
+            async move {
+                let bearer = headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.strip_prefix("Bearer "))
+                    .map(str::to_string);
+                let known =
+                    bearer.is_some_and(|token| tokens.issued_access_tokens().contains(&token));
+                if !(accept && known) {
+                    return Err(StatusCode::UNAUTHORIZED);
+                }
+                Ok(Json(serde_json::json!({
+                    "mode": "network", "issuer": tokens.issuer(), "subject": "ann",
+                    "owner": false, "claimed": false, "expires_at": null
+                })))
+            }
+        }),
+    );
+    if publish {
+        router = router.route(
+            "/auth/v1/client-config",
+            get(move || async move { Json(config) }),
+        );
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    url
+}
+
+fn login_options() -> LoginOptions {
+    LoginOptions {
+        environment: FlowEnvironment {
+            ssh_session: false,
+            display: true,
+        },
+        ..LoginOptions::default()
+    }
+}
+
+#[tokio::test]
+async fn login_stores_the_token_and_reports_the_identity() {
+    let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
+    let server = narsor_server(&issuer, true, true).await;
+    let dir = TempDir::new();
+
+    let summary = login(&server, login_options(), &dir.0, &browser(None))
+        .await
+        .unwrap_or_else(|error| panic!("{}", error.message));
+
+    assert_eq!(summary.subject.as_deref(), Some("ann"));
+    assert!(!summary.owner);
+    assert!(!summary.claimed);
+    let stored = load_login(&login_path(&dir.0, &server).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        Some(&stored.tokens.access_token),
+        issuer.issued_access_tokens().last()
+    );
+    assert_eq!(
+        issuer.authorize_params()[0]["audience"],
+        "https://narsor.example"
+    );
+}
+
+#[tokio::test]
+async fn login_reports_a_token_the_server_rejects() {
+    let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
+    let server = narsor_server(&issuer, true, false).await;
+    let dir = TempDir::new();
+
+    let error = login(&server, login_options(), &dir.0, &browser(None))
+        .await
+        .unwrap_err();
+
+    assert!(
+        error.message.contains("server.oidc.audience"),
+        "{}",
+        error.message
+    );
+}
+
+#[tokio::test]
+async fn login_without_published_config_needs_issuer_and_client_id() {
+    let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
+    let server = narsor_server(&issuer, false, true).await;
+    let dir = TempDir::new();
+
+    let error = login(&server, login_options(), &dir.0, &browser(None))
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.exit_code, 2);
+    assert!(error.message.contains("--issuer"), "{}", error.message);
+    assert!(error.message.contains("--client-id"), "{}", error.message);
+}
+
+#[tokio::test]
+async fn logout_revokes_and_removes_the_login() {
+    let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
+    let server = narsor_server(&issuer, true, true).await;
+    let dir = TempDir::new();
+    login(&server, login_options(), &dir.0, &browser(None))
+        .await
+        .unwrap_or_else(|error| panic!("{}", error.message));
+    let path = login_path(&dir.0, &server).unwrap();
+    let refresh = load_login(&path).unwrap().unwrap().tokens.refresh_token;
+
+    let signed_out = logout(&server, &dir.0)
+        .await
+        .unwrap_or_else(|error| panic!("{}", error.message));
+
+    assert!(signed_out);
+    assert!(!path.exists());
+    assert_eq!(issuer.revocations(), vec![refresh.unwrap()]);
 }

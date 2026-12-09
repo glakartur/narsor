@@ -52,10 +52,20 @@ resume` tries at once; `task pause` cancels the planned resume. See
 [Scheduling](../operations/remote-backends.md#10-scheduling).
 
 Without `--server` these use the local daemon (trusted mode). For a network
-deployment pass `--server https://…` (or `NARSOR_SERVER`) and an OIDC access
-token via `NARSOR_TOKEN_FILE`, `NARSOR_TOKEN_COMMAND` or `NARSOR_TOKEN`; a
-fresh installation is claimed once with `narsor-cli auth claim <code>`, and the
-owner enrolls controllers with `narsor-cli controller enroll-code <backend>`.
+deployment the whole setup is:
+
+```bash
+export NARSOR_SERVER=https://narsor.example.com/u/<user>
+narsor-cli auth login            # sign in with the company identity provider
+narsor-cli auth claim <code>     # once, for a fresh installation
+narsor                           # the TUI
+```
+
+`auth login` stores a refreshable token for that server; see
+[`auth login`](cli.md#auth-login-and-auth-logout). An OIDC access token from
+`NARSOR_TOKEN_FILE`, `NARSOR_TOKEN_COMMAND` or `NARSOR_TOKEN` still works and
+wins over the stored login. The owner enrolls controllers with
+`narsor-cli controller enroll-code <backend>`.
 
 Installation, network mode (OIDC, owner claim, TLS proxy), the backend and
 image catalogue, secrets, the Kubernetes manifests, controller enrollment and

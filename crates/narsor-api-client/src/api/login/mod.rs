@@ -29,7 +29,7 @@ pub use flows::{
 };
 pub use store::{
     choose_token_source, default_login_dir, fresh_access_token, load_login, login_path,
-    remove_login, save_login, StoredLogin,
+    remove_login, revoke_login, save_login, StoredLogin,
 };
 
 /// Why a login (or a refresh) did not give a token.
