@@ -761,6 +761,26 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         "Address of the internal listener for controllers, runners and the observer worker (network mode); empty is none.",
     ),
     (
+        SettingKey::OidcClientId,
+        "\"\"",
+        "OIDC client id the CLI login uses; empty publishes no login configuration.",
+    ),
+    (
+        SettingKey::OidcClientScopes,
+        "[]",
+        "Scopes the CLI login asks for; empty is openid and offline_access.",
+    ),
+    (
+        SettingKey::OidcClientExtraParams,
+        "[]",
+        "Extra authorization parameters of the CLI login, key=value (an audience, for example).",
+    ),
+    (
+        SettingKey::OidcClientRedirectUri,
+        "\"\"",
+        "Loopback redirect URI of the CLI login; empty is http://127.0.0.1/callback on any port.",
+    ),
+    (
         SettingKey::BootstrapEnrollmentBackend,
         "\"\"",
         "Backend whose first controller enrolls with a pre-shared code (network mode); empty is none.",

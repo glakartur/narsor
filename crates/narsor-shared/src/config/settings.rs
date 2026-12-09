@@ -291,6 +291,16 @@ pub enum SettingKey {
     OidcIssuer,
     /// The audience every accepted token must carry.
     OidcAudience,
+    /// The public OIDC client id `narsor-cli auth login` uses; empty means
+    /// the server publishes no login configuration.
+    OidcClientId,
+    /// The scopes the login asks for; empty means `openid offline_access`.
+    OidcClientScopes,
+    /// Extra authorization request parameters of the login, `key=value`.
+    OidcClientExtraParams,
+    /// The loopback redirect URI of the login; empty means
+    /// `http://127.0.0.1/callback` on an ephemeral port.
+    OidcClientRedirectUri,
     /// The OIDC subject that owns the installation (R38); unset means the
     /// first identity presenting the one-time claim code becomes the owner.
     OwnerSubject,
@@ -373,7 +383,7 @@ pub enum SettingKey {
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 41] = [
+    pub const ALL: [SettingKey; 45] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
         SettingKey::CatalogDir,
@@ -389,6 +399,10 @@ impl SettingKey {
         SettingKey::ServerInternalBind,
         SettingKey::OidcIssuer,
         SettingKey::OidcAudience,
+        SettingKey::OidcClientId,
+        SettingKey::OidcClientScopes,
+        SettingKey::OidcClientExtraParams,
+        SettingKey::OidcClientRedirectUri,
         SettingKey::OwnerSubject,
         SettingKey::TlsTermination,
         SettingKey::TrustedProxies,
@@ -446,6 +460,10 @@ impl SettingKey {
             SettingKey::ServerInternalBind => "server.internal.bind",
             SettingKey::OidcIssuer => "server.oidc.issuer",
             SettingKey::OidcAudience => "server.oidc.audience",
+            SettingKey::OidcClientId => "server.oidc.client_id",
+            SettingKey::OidcClientScopes => "server.oidc.client_scopes",
+            SettingKey::OidcClientExtraParams => "server.oidc.client_extra_params",
+            SettingKey::OidcClientRedirectUri => "server.oidc.client_redirect_uri",
             SettingKey::OwnerSubject => "server.owner_subject",
             SettingKey::TlsTermination => "server.tls.termination",
             SettingKey::TrustedProxies => "server.tls.trusted_proxies",
@@ -485,6 +503,10 @@ impl SettingKey {
         Some(match self {
             SettingKey::GlobalRoot
             | SettingKey::ServerInternalBind
+            | SettingKey::OidcClientId
+            | SettingKey::OidcClientScopes
+            | SettingKey::OidcClientExtraParams
+            | SettingKey::OidcClientRedirectUri
             | SettingKey::BootstrapEnrollmentBackend
             | SettingKey::BootstrapEnrollmentName
             | SettingKey::BootstrapEnrollmentCodeFile
@@ -587,6 +609,10 @@ impl SettingKey {
             | SettingKey::ServerInternalBind
             | SettingKey::OidcIssuer
             | SettingKey::OidcAudience
+            | SettingKey::OidcClientId
+            | SettingKey::OidcClientScopes
+            | SettingKey::OidcClientExtraParams
+            | SettingKey::OidcClientRedirectUri
             | SettingKey::OwnerSubject
             | SettingKey::TlsTermination
             | SettingKey::TrustedProxies
@@ -659,6 +685,10 @@ impl SettingKey {
             // the ones it needs (`crate::auth::SecuritySettings::validate`).
             SettingKey::OidcIssuer
             | SettingKey::OidcAudience
+            | SettingKey::OidcClientId
+            | SettingKey::OidcClientScopes
+            | SettingKey::OidcClientExtraParams
+            | SettingKey::OidcClientRedirectUri
             | SettingKey::OwnerSubject
             | SettingKey::ServerInternalBind
             | SettingKey::BootstrapEnrollmentBackend
@@ -688,6 +718,8 @@ impl SettingKey {
             SettingKey::TrustedProxies
                 | SettingKey::CorsAllowedOrigins
                 | SettingKey::LocalWorkspaceRoots
+                | SettingKey::OidcClientScopes
+                | SettingKey::OidcClientExtraParams
         )
     }
 

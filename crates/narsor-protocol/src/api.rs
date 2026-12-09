@@ -171,6 +171,24 @@ pub struct WhoAmIResponse {
     pub expires_at: Option<DateTime<Utc>>,
 }
 
+/// The public OIDC client settings an instance publishes on
+/// `GET /auth/v1/client-config`, so `narsor-cli auth login` needs only the
+/// instance URL. A public client: there is never a secret here.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OidcClientConfig {
+    /// The issuer the server trusts (`server.oidc.issuer`).
+    pub issuer: String,
+    /// The public client id (`server.oidc.client_id`).
+    pub client_id: String,
+    /// The scopes to ask for; empty means the client's default.
+    pub scopes: Vec<String>,
+    /// Extra authorization request parameters (an Auth0 `audience`, …).
+    pub extra_params: BTreeMap<String, String>,
+    /// The loopback redirect URI, when the provider needs a fixed one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_uri: Option<String>,
+}
+
 /// Result of confirming or rejecting a conductor proposal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

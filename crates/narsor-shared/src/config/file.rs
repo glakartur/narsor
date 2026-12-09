@@ -740,6 +740,48 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
             Ok(SettingValue::Text(items.join(",")))
         }
 
+        SettingKey::OidcClientId => {
+            let written = text.trim();
+            if written
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control())
+            {
+                return Err(format!(
+                    "'{}' is not a client id (no spaces or control characters)",
+                    written.escape_default()
+                ));
+            }
+            Ok(SettingValue::Text(written.to_string()))
+        }
+
+        SettingKey::OidcClientScopes => {
+            let items = split_list(text);
+            let mut scopes = Vec::with_capacity(items.len());
+            for item in &items {
+                scopes.push(super::security_validation::parse_scope(item)?);
+            }
+            Ok(SettingValue::Text(scopes.join(",")))
+        }
+
+        SettingKey::OidcClientExtraParams => {
+            let items = split_list(text);
+            let mut keys = std::collections::BTreeSet::new();
+            for item in &items {
+                let (key, _) = super::security_validation::parse_extra_param(item)?;
+                if !keys.insert(key.clone()) {
+                    return Err(format!("the parameter '{key}' is listed twice"));
+                }
+            }
+            Ok(SettingValue::Text(items.join(",")))
+        }
+
+        SettingKey::OidcClientRedirectUri => {
+            if text.trim().is_empty() {
+                return Ok(SettingValue::Text(String::new()));
+            }
+            super::security_validation::parse_redirect_uri(text).map(SettingValue::Text)
+        }
+
         SettingKey::LocalWorkspaceRoots => {
             let items = split_list(text);
             let mut roots = Vec::with_capacity(items.len());

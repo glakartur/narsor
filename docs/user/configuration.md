@@ -162,6 +162,10 @@ its new one; the program still starts on the values it found.
 | `server.cors_allowed_origins` | `NARSOR_SERVER__CORS_ALLOWED_ORIGINS` | empty |
 | `server.oidc.issuer` | `NARSOR_SERVER__OIDC__ISSUER` | empty |
 | `server.oidc.audience` | `NARSOR_SERVER__OIDC__AUDIENCE` | empty |
+| `server.oidc.client_id` | `NARSOR_SERVER__OIDC__CLIENT_ID` | empty (no login configuration is published; network mode only). The public OIDC client id `narsor-cli auth login` uses. |
+| `server.oidc.client_scopes` | `NARSOR_SERVER__OIDC__CLIENT_SCOPES` | empty (the login asks for `openid offline_access`). A list of scopes. |
+| `server.oidc.client_extra_params` | `NARSOR_SERVER__OIDC__CLIENT_EXTRA_PARAMS` | empty. A list of `key=value` authorization parameters (for example `audience=https://narsor.example.com`); a value cannot hold a comma. |
+| `server.oidc.client_redirect_uri` | `NARSOR_SERVER__OIDC__CLIENT_REDIRECT_URI` | empty (`http://127.0.0.1/callback` on an ephemeral port). A loopback `http://` URI with a path. |
 | `server.tls.termination` | `NARSOR_SERVER__TLS__TERMINATION` | `none` |
 | `server.tls.trusted_proxies` | `NARSOR_SERVER__TLS__TRUSTED_PROXIES` | empty |
 | `server.bootstrap_enrollment.backend` | `NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__BACKEND` | empty (no bootstrap enrollment; network mode only). The backend whose first controller enrolls with a pre-shared code. |

@@ -84,3 +84,91 @@ pub fn parse_origin(text: &str) -> Result<String, String> {
     }
     Ok(url.origin().ascii_serialization())
 }
+
+/// The authorization request parameters the login sets itself; an extra
+/// parameter must not override them.
+pub const RESERVED_LOGIN_PARAMS: [&str; 7] = [
+    "client_id",
+    "redirect_uri",
+    "response_type",
+    "scope",
+    "state",
+    "code_challenge",
+    "code_challenge_method",
+];
+
+/// One OAuth scope: non-empty, no whitespace, control character, `"` or `\`.
+pub fn parse_scope(text: &str) -> Result<String, String> {
+    let scope = text.trim();
+    if scope.is_empty() {
+        return Err("an empty scope was found".to_string());
+    }
+    if scope
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control() || ch == '"' || ch == '\\')
+    {
+        return Err(format!(
+            "'{}' is not one scope; a scope has no space, quote, backslash or control \
+             character (list each scope as an item of its own)",
+            scope.escape_default()
+        ));
+    }
+    Ok(scope.to_string())
+}
+
+/// One extra authorization parameter, `key=value`: the key is
+/// `[A-Za-z0-9_.-]+` and not one the login sets itself.
+pub fn parse_extra_param(text: &str) -> Result<(String, String), String> {
+    let item = text.trim();
+    let Some((key, value)) = item.split_once('=') else {
+        return Err(format!("'{}' is not key=value", item.escape_default()));
+    };
+    if key.is_empty()
+        || !key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
+    {
+        return Err(format!(
+            "'{}' is not a parameter name (letters, digits, '_', '.', '-')",
+            key.escape_default()
+        ));
+    }
+    if RESERVED_LOGIN_PARAMS.contains(&key) {
+        return Err(format!(
+            "'{key}' is set by the login itself and cannot be an extra parameter"
+        ));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!("the value of '{key}' holds a control character"));
+    }
+    Ok((key.to_string(), value.to_string()))
+}
+
+/// The login's loopback redirect URI: `http://` on `127.0.0.1`,
+/// `localhost` or `[::1]`, a path, no query or fragment; the port is
+/// optional (absent or `0` is an ephemeral port).
+pub fn parse_redirect_uri(text: &str) -> Result<String, String> {
+    let written = text.trim();
+    let url = Url::parse(written).map_err(|error| format!("'{written}' is not a URL: {error}"))?;
+    let loopback = matches!(
+        url.host_str(),
+        Some("127.0.0.1") | Some("localhost") | Some("[::1]")
+    );
+    if url.scheme() != "http" || !loopback {
+        return Err(format!(
+            "'{written}' is not a loopback redirect URI; use http://127.0.0.1, \
+             http://localhost or http://[::1] with a path, for example \
+             http://127.0.0.1:8400/callback"
+        ));
+    }
+    if url.path().is_empty() || url.path() == "/" {
+        return Err(format!("'{written}' needs a path, for example /callback"));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(format!("'{written}' must not carry a query or a fragment"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(format!("'{written}' must not carry user information"));
+    }
+    Ok(written.to_string())
+}

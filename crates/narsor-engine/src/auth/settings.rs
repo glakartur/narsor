@@ -9,12 +9,17 @@
 //! TLS policy; trusted mode must stay on loopback — is checked here, once, by
 //! [`SecuritySettings::validate`], before the daemon touches anything.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+
+use narsor_protocol::api::OidcClientConfig;
 
 use ipnet::IpNet;
 use reqwest::Url;
 
-use crate::config::{settings, Problem, Resolved, SettingKey};
+use crate::config::{
+    parse_extra_param, parse_redirect_uri, parse_scope, settings, Problem, Resolved, SettingKey,
+};
 
 use super::oidc::OidcSettings;
 
@@ -60,6 +65,15 @@ pub struct SecuritySettings {
     pub trusted_proxies: Vec<String>,
     /// Browser origins allowed to call the API.
     pub cors_allowed_origins: Vec<String>,
+    /// The public client id the CLI login uses; `None` publishes no login
+    /// configuration.
+    pub oidc_client_id: Option<String>,
+    /// The scopes the login asks for.
+    pub oidc_client_scopes: Vec<String>,
+    /// Extra authorization parameters of the login, `key=value`.
+    pub oidc_client_extra_params: Vec<String>,
+    /// The login's loopback redirect URI.
+    pub oidc_client_redirect_uri: Option<String>,
 }
 
 impl SecuritySettings {
@@ -76,6 +90,10 @@ impl SecuritySettings {
             tls_termination: TlsTermination::None,
             trusted_proxies: Vec::new(),
             cors_allowed_origins: Vec::new(),
+            oidc_client_id: None,
+            oidc_client_scopes: Vec::new(),
+            oidc_client_extra_params: Vec::new(),
+            oidc_client_redirect_uri: None,
         }
     }
 
@@ -106,6 +124,12 @@ impl SecuritySettings {
             tls_termination,
             trusted_proxies: config.list(SettingKey::TrustedProxies),
             cors_allowed_origins: config.list(SettingKey::CorsAllowedOrigins),
+            oidc_client_id: config.text(SettingKey::OidcClientId).map(str::to_string),
+            oidc_client_scopes: config.list(SettingKey::OidcClientScopes),
+            oidc_client_extra_params: config.list(SettingKey::OidcClientExtraParams),
+            oidc_client_redirect_uri: config
+                .text(SettingKey::OidcClientRedirectUri)
+                .map(str::to_string),
         }
     }
 
@@ -166,6 +190,19 @@ impl SecuritySettings {
             (SettingKey::OidcIssuer, self.oidc_issuer.is_some()),
             (SettingKey::OidcAudience, self.oidc_audience.is_some()),
             (SettingKey::OwnerSubject, self.owner_subject.is_some()),
+            (SettingKey::OidcClientId, self.oidc_client_id.is_some()),
+            (
+                SettingKey::OidcClientScopes,
+                !self.oidc_client_scopes.is_empty(),
+            ),
+            (
+                SettingKey::OidcClientExtraParams,
+                !self.oidc_client_extra_params.is_empty(),
+            ),
+            (
+                SettingKey::OidcClientRedirectUri,
+                self.oidc_client_redirect_uri.is_some(),
+            ),
             (SettingKey::ServerInternalBind, self.internal_bind.is_some()),
             (SettingKey::TrustedProxies, !self.trusted_proxies.is_empty()),
             (
@@ -290,10 +327,12 @@ impl SecuritySettings {
             }
         };
         let internal_bind = self.internal_bind_address(bind.as_deref(), problems);
+        let client = self.client_config(issuer.as_deref(), problems);
         let bind = *bind?.first()?;
         Some(SecurityPlan::Network(NetworkPlan {
             bind,
             internal_bind: internal_bind?,
+            client: client?,
             oidc: OidcSettings::new(issuer?, audience?),
             owner_subject: self
                 .owner_subject
@@ -306,6 +345,95 @@ impl SecuritySettings {
 }
 
 impl SecuritySettings {
+    /// The login configuration the server publishes: `Some(None)` without a
+    /// client id, `None` when a value is unusable (the problems are
+    /// recorded). Each value was checked on its own while the configuration
+    /// was resolved; they are checked again here because `SecuritySettings`
+    /// is public and may be built by hand.
+    fn client_config(
+        &self,
+        issuer: Option<&str>,
+        problems: &mut Vec<Problem>,
+    ) -> Option<Option<OidcClientConfig>> {
+        let Some(client_id) = &self.oidc_client_id else {
+            let without_id = [
+                (
+                    SettingKey::OidcClientScopes,
+                    !self.oidc_client_scopes.is_empty(),
+                ),
+                (
+                    SettingKey::OidcClientExtraParams,
+                    !self.oidc_client_extra_params.is_empty(),
+                ),
+                (
+                    SettingKey::OidcClientRedirectUri,
+                    self.oidc_client_redirect_uri.is_some(),
+                ),
+            ];
+            let id = SettingKey::OidcClientId;
+            let mut refused = false;
+            for (key, set) in without_id {
+                if set {
+                    refused = true;
+                    problems.push(Problem::at(
+                        key,
+                        format!(
+                            "{key} is set, but {id} is not; the login configuration is \
+                             published only with a client id — set {id} or remove {key}"
+                        ),
+                    ));
+                }
+            }
+            return if refused { None } else { Some(None) };
+        };
+        let before = problems.len();
+        let mut scopes = Vec::with_capacity(self.oidc_client_scopes.len());
+        for scope in &self.oidc_client_scopes {
+            match parse_scope(scope) {
+                Ok(scope) => scopes.push(scope),
+                Err(message) => problems.push(Problem::at(
+                    SettingKey::OidcClientScopes,
+                    format!("{}: {message}", SettingKey::OidcClientScopes),
+                )),
+            }
+        }
+        let mut extra_params = BTreeMap::new();
+        for item in &self.oidc_client_extra_params {
+            match parse_extra_param(item) {
+                Ok((key, value)) => {
+                    extra_params.insert(key, value);
+                }
+                Err(message) => problems.push(Problem::at(
+                    SettingKey::OidcClientExtraParams,
+                    format!("{}: {message}", SettingKey::OidcClientExtraParams),
+                )),
+            }
+        }
+        let redirect_uri = match &self.oidc_client_redirect_uri {
+            Some(uri) => match parse_redirect_uri(uri) {
+                Ok(uri) => Some(uri),
+                Err(message) => {
+                    problems.push(Problem::at(
+                        SettingKey::OidcClientRedirectUri,
+                        format!("{}: {message}", SettingKey::OidcClientRedirectUri),
+                    ));
+                    None
+                }
+            },
+            None => None,
+        };
+        if problems.len() != before {
+            return None;
+        }
+        Some(Some(OidcClientConfig {
+            issuer: issuer?.to_string(),
+            client_id: client_id.trim().to_string(),
+            scopes,
+            extra_params,
+            redirect_uri,
+        }))
+    }
+
     /// The internal listener's address: `Some(None)` when there is none,
     /// `None` when the value is unusable (the problem is recorded).
     fn internal_bind_address(
@@ -376,6 +504,9 @@ pub struct NetworkPlan {
     pub internal_bind: Option<SocketAddr>,
     /// The trusted issuer and audience.
     pub oidc: OidcSettings,
+    /// The login configuration published on `GET /auth/v1/client-config`,
+    /// `Some` exactly when `server.oidc.client_id` is set.
+    pub client: Option<OidcClientConfig>,
     /// The owner bound by deployment config, if any.
     pub owner_subject: Option<String>,
     /// Which peers may connect.
@@ -577,6 +708,10 @@ mod tests {
             tls_termination: TlsTermination::Proxy,
             trusted_proxies: vec!["10.0.0.0/8".to_string()],
             cors_allowed_origins: Vec::new(),
+            oidc_client_id: None,
+            oidc_client_scopes: Vec::new(),
+            oidc_client_extra_params: Vec::new(),
+            oidc_client_redirect_uri: None,
         }
     }
 
