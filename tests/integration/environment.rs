@@ -2069,3 +2069,38 @@ fn a_refresh_against_a_broken_catalogue_is_refused_like_a_create() {
     let error = refresh(&root, &launch).expect_err("invalid runtime");
     assert!(matches!(error, LaunchError::InvalidRuntime(_)), "{error:?}");
 }
+
+#[test]
+fn two_secrets_delivered_to_one_target_are_refused() {
+    let root = two_repository_root(RepositoryEntry::new("app", "https://example.com/app.git"));
+    let mut k8s = backend("k8s");
+    k8s.secrets.push(BackendSecret {
+        name: "claude-token".to_string(),
+        tool: "claude-code".to_string(),
+        key: "narsor-claude/token".to_string(),
+        delivery: SecretDelivery::Env("OTHER".to_string()),
+    });
+    root.catalog().save_backend(&k8s).unwrap();
+    // The profile's github-token is delivered as GH_TOKEN by the backend.
+    root.catalog()
+        .save_profile(&profile(&["github-token"], &[]))
+        .unwrap();
+    let components = "  components:\n    - name: claude-code\n      \
+                      install: { inline: \"echo claude\" }\n      \
+                      secrets: [{ name: claude-token, env: GH_TOKEN }]\n";
+    global_task_image(&root, components);
+    global_task_image(
+        &root,
+        &format!("{components}{}", built_line(&current_fingerprint(&root))),
+    );
+
+    let error = root
+        .resolve(&intent("two"))
+        .expect_err("one variable, two secrets");
+
+    assert_eq!(error.code(), "invalid_runtime", "{error}");
+    let message = error.to_string();
+    for text in ["claude-token", "github-token", "GH_TOKEN"] {
+        assert!(message.contains(text), "{text}: {message}");
+    }
+}

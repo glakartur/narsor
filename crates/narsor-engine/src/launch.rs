@@ -1149,7 +1149,8 @@ impl SecretSet {
     }
 
     /// Adds `reference`, refusing one whose name the set holds with another
-    /// delivery.
+    /// delivery, and one delivered to the target (an environment variable
+    /// or a file) of another secret.
     fn insert_unique(&mut self, reference: SecretReference) -> Result<(), LaunchError> {
         if let Some(present) = self.0.get(&reference.name) {
             if present.delivery != reference.delivery {
@@ -1158,6 +1159,16 @@ impl SecretSet {
                     reference.name, present.delivery, reference.delivery
                 )]));
             }
+        }
+        if let Some(other) = self
+            .0
+            .values()
+            .find(|other| other.name != reference.name && other.delivery == reference.delivery)
+        {
+            return Err(LaunchError::InvalidRuntime(vec![format!(
+                "secrets '{}' and '{}' are both delivered as {}",
+                other.name, reference.name, reference.delivery
+            )]));
         }
         self.insert(reference);
         Ok(())
