@@ -1,0 +1,323 @@
+#!/usr/bin/env bash
+# Smoke test of the Helm charts (deploy/helm) on a kind cluster: installs
+# narsor-platform and two instances (alice, bob), enrolls alice's
+# controller through the internal Service, and checks the listeners, the
+# shared admission bindings and that the seeded objects survive upgrades.
+# For a test only.
+#
+#   deploy/kind/smoke-charts.sh [--keep]
+#
+# --keep leaves the cluster running at the end.
+#
+# Variables:
+#   NARSOR_KIND_CLUSTER        kind cluster name (default: narsor-charts)
+#   NARSOR_KIND_REGISTRY       local registry the cluster pulls from
+#                              (default: localhost:5001)
+#   NARSOR_KIND_REGISTRY_NAME  its container (default: kind-registry)
+#   NARSOR_RELEASE_DIR         release archives for dist/images/build.sh
+#                              (default: build them with dist/package-linux.sh)
+#
+# Needs docker, kind, kubectl, helm (>= 3.14), curl, python3 with
+# `cryptography`, and openssl. Exits 0 only when every check passes.
+set -euo pipefail
+
+KEEP=false
+case "${1:-}" in
+    "") ;;
+    --keep) KEEP=true ;;
+    *) printf 'usage: %s [--keep]\n' "$0" >&2; exit 2 ;;
+esac
+
+REPO="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+CLUSTER="${NARSOR_KIND_CLUSTER:-narsor-charts}"
+REGISTRY="${NARSOR_KIND_REGISTRY:-localhost:5001}"
+REGISTRY_NAME="${NARSOR_KIND_REGISTRY_NAME:-kind-registry}"
+REGISTRY_PORT="${REGISTRY##*:}"
+CONTEXT="kind-$CLUSTER"
+SYSTEM_NS=narsor-system
+OIDC_PORT=5556
+LOCAL_PORT=18080
+
+cd "$REPO"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/narsor-smoke-charts.XXXXXX")"
+FORWARD_PID=""
+
+cleanup() {
+    local status=$?
+    [[ -n "$FORWARD_PID" ]] && kill "$FORWARD_PID" 2>/dev/null || true
+    rm -rf "$WORK"
+    if ! $KEEP; then
+        kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
+    fi
+    exit "$status"
+}
+trap cleanup EXIT
+
+step() { printf '\n== %s\n' "$*" >&2; }
+ok() { printf 'ok   %s\n' "$*"; }
+fail() {
+    printf 'FAIL %s\n' "$*"
+    exit 1
+}
+require() { command -v "$1" >/dev/null || fail "$1 is not on PATH"; }
+kube() { kubectl --context "$CONTEXT" "$@"; }
+
+for tool in docker kind kubectl helm curl python3 openssl; do require "$tool"; done
+
+# 1. The cluster with the kind local-registry recipe.
+create_cluster() {
+    step "Cluster $CLUSTER with registry $REGISTRY"
+    if [[ "$(docker inspect -f '{{.State.Running}}' "$REGISTRY_NAME" 2>/dev/null)" != true ]]; then
+        docker run -d --restart=always -p "127.0.0.1:$REGISTRY_PORT:5000" --network bridge \
+            --name "$REGISTRY_NAME" registry:2 >/dev/null
+    fi
+    if ! kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
+        kind create cluster --name "$CLUSTER" --wait 120s --config=- <<EOF
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".registry]
+      config_path = "/etc/containerd/certs.d"
+EOF
+    fi
+    for node in $(kind get nodes --name "$CLUSTER"); do
+        docker exec "$node" mkdir -p "/etc/containerd/certs.d/$REGISTRY"
+        printf '[host."http://%s:5000"]\n' "$REGISTRY_NAME" \
+            | docker exec -i "$node" cp /dev/stdin "/etc/containerd/certs.d/$REGISTRY/hosts.toml"
+    done
+    if [[ "$(docker inspect -f '{{json .NetworkSettings.Networks.kind}}' "$REGISTRY_NAME")" == null ]]; then
+        docker network connect kind "$REGISTRY_NAME"
+    fi
+    kube apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: local-registry-hosting
+  namespace: kube-public
+data:
+  localRegistryHosting.v1: |
+    host: "$REGISTRY"
+EOF
+    ok "cluster $CLUSTER"
+}
+
+# 2. The images, by digest.
+build_images() {
+    step "Images"
+    local release="${NARSOR_RELEASE_DIR:-}"
+    if [[ -z "$release" ]]; then
+        bash dist/package-linux.sh >&2
+        release=dist/release
+    fi
+    dist/images/build.sh "$release" "$REGISTRY/narsor" smoke --push > "$WORK/images.txt"
+    image() { awk -v c="$1" '$1 == c { print $2 }' "$WORK/images.txt"; }
+    SERVER_IMAGE="$(image server)"
+    CONTROLLER_IMAGE="$(image controller)"
+    RUNTIME_IMAGE="$(image runtime)"
+    TASK_BASE_IMAGE="$(image task-base)"
+
+    local oidc="$REGISTRY/narsor/narsor-dev-oidc"
+    docker build --quiet -f deploy/kind/dev-oidc.Dockerfile -t "$oidc:smoke" deploy/kind >&2
+    docker push --quiet "$oidc:smoke" >&2
+    OIDC_IMAGE="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$oidc:smoke" \
+        | grep -m1 "^$oidc@sha256:")"
+    for reference in "$SERVER_IMAGE" "$CONTROLLER_IMAGE" "$RUNTIME_IMAGE" "$TASK_BASE_IMAGE" "$OIDC_IMAGE"; do
+        [[ "$reference" == *@sha256:* ]] || fail "image without a digest: '$reference'"
+    done
+    ok "images pushed by digest"
+}
+
+# 3. The platform chart.
+install_platform() {
+    step "narsor-platform"
+    helm --kube-context "$CONTEXT" upgrade --install narsor-platform deploy/helm/narsor-platform \
+        -n "$SYSTEM_NS" --create-namespace \
+        --set storageClass.provisioner=rancher.io/local-path >/dev/null
+    ok "narsor-platform installed"
+}
+
+# 4. Two instances, each with a development OIDC issuer beside its server.
+install_instance() {
+    local user="$1" ns="narsor-u-$1"
+    step "narsor-$user"
+    cat > "$WORK/values-$user.yaml" <<EOF
+images:
+  server: $SERVER_IMAGE
+  controller: $CONTROLLER_IMAGE
+  runtime: $RUNTIME_IMAGE
+  taskBase: $TASK_BASE_IMAGE
+server:
+  extraContainers:
+    - name: oidc
+      image: $OIDC_IMAGE
+      args: ["serve", "/var/lib/oidc", "--port", "$OIDC_PORT"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - { name: oidc, mountPath: /var/lib/oidc, readOnly: true }
+  extraVolumes:
+    - name: oidc
+      secret:
+        secretName: narsor-dev-oidc
+EOF
+    helm --kube-context "$CONTEXT" upgrade --install "narsor-$user" deploy/helm/narsor-instance \
+        -n "$SYSTEM_NS" -f "$WORK/values-$user.yaml" \
+        --set user="$user" \
+        --set oidc.issuer="http://127.0.0.1:$OIDC_PORT" \
+        --set oidc.audience=narsor-api \
+        --set server.ownerSubject=kind-owner \
+        --set 'server.trustedProxies={127.0.0.1/32}' >/dev/null
+    kube -n "$ns" create secret generic narsor-dev-oidc \
+        --from-file=oidc-key.pem="$WORK/oidc/oidc-key.pem" --dry-run=client -o yaml \
+        | kube apply -f - >/dev/null
+    ok "narsor-$user installed"
+}
+
+# 5. The server is ready on its internal listener.
+check_ready() {
+    local ns="narsor-u-$1"
+    kube -n "$ns" rollout status deploy/narsor-server --timeout=300s >&2 \
+        || { kube -n "$ns" get pods >&2; fail "narsor-server in $ns did not become ready"; }
+    kube -n "$ns" exec deploy/narsor-server -c server -- \
+        curl -fsS "http://127.0.0.1:8081/internal/v1/ready" >/dev/null \
+        || fail "GET /internal/v1/ready inside the server Pod of $ns"
+    ok "$ns: the server is ready (internal /internal/v1/ready)"
+}
+
+forward() {
+    local ns="$1"
+    kube -n "$ns" port-forward svc/narsor-server "$LOCAL_PORT:8080" >/dev/null 2>&1 &
+    FORWARD_PID=$!
+    local _
+    for _ in $(seq 1 30); do
+        [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$LOCAL_PORT/")" != 000 ]] && return
+        sleep 1
+    done
+    fail "port-forward to narsor-server in $ns"
+}
+
+stop_forward() {
+    kill "$FORWARD_PID" 2>/dev/null || true
+    wait "$FORWARD_PID" 2>/dev/null || true
+    FORWARD_PID=""
+}
+
+# GET or POST on the public port: "<status> <body file>".
+public() {
+    local method="$1" path="$2" proxied="$3" body="${4:-}"
+    local args=(-s -o "$WORK/body" -w '%{http_code}' -X "$method"
+        -H "Authorization: Bearer $(cat "$WORK/token")")
+    $proxied && args+=(-H 'X-Forwarded-Proto: https')
+    [[ -n "$body" ]] && args+=(-H 'Content-Type: application/json' -d "$body")
+    curl "${args[@]}" "http://127.0.0.1:$LOCAL_PORT$path"
+}
+
+# 6. The controller enrolls through the internal Service and takes the lease.
+check_enrollment() {
+    local ns=narsor-u-alice status code
+    step "Enrollment in $ns"
+    forward "$ns"
+    python3 deploy/kind/dev-oidc.py mint "$WORK/oidc" --port "$OIDC_PORT" --out "$WORK/token" >&2
+    status="$(public POST /control/v1/backends/k8s/enrollments true '{"name": "kind"}')"
+    [[ "$status" == 200 || "$status" == 201 ]] \
+        || fail "enrollment code: HTTP $status $(cat "$WORK/body")"
+    code="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["enrollment_code"])' "$WORK/body")"
+    kube -n "$ns" create secret generic narsor-bootstrap-enrollment --from-literal=code="$code" \
+        --dry-run=client -o yaml | kube apply -f - >/dev/null
+    kube -n "$ns" rollout restart deploy/narsor-controller >/dev/null
+    local _
+    for _ in $(seq 1 30); do
+        status="$(public GET /control/v1/controllers true)"
+        if [[ "$status" == 200 ]] && python3 -c \
+            'import json,sys; sys.exit(0 if any(c["holds_lease"] for c in json.load(open(sys.argv[1]))["controllers"]) else 1)' \
+            "$WORK/body"; then
+            ok "$ns: the controller reached narsor-server.$ns.svc:8081 and holds the lease"
+            return
+        fi
+        sleep 2
+    done
+    kube -n "$ns" logs deploy/narsor-controller --tail=30 >&2 || true
+    fail "$ns: the controller did not take the lease within 60 s"
+}
+
+# 7. The public listener checks the proxy and has no internal routes.
+check_public_port() {
+    local status
+    status="$(public GET /control/v1/controllers false)"
+    [[ "$status" == 403 ]] || fail "public port without X-Forwarded-Proto: HTTP $status, expected 403"
+    ok "public port: a request not from the proxy is refused (403)"
+    status="$(public GET /internal/v1/ready true)"
+    [[ "$status" == 404 ]] || fail "public port, /internal/v1/ready: HTTP $status, expected 404"
+    ok "public port: /internal/v1/ready is not served (404)"
+    stop_forward
+}
+
+# 8. The shared bindings deny a foreign Pod, and deny everything without
+# parameters.
+check_admission() {
+    local ns=narsor-u-bob output
+    step "Admission in $ns"
+    # A Pod that passes Pod Security "restricted", so that only the Narsor
+    # policies can refuse it.
+    local overrides='{"spec": {"securityContext": {"runAsNonRoot": true, "runAsUser": 1000,
+        "seccompProfile": {"type": "RuntimeDefault"}},
+      "containers": [{"name": "probe", "image": "busybox",
+        "securityContext": {"allowPrivilegeEscalation": false, "capabilities": {"drop": ["ALL"]}}}]}}'
+    probe() {
+        kube -n "$ns" run "probe-$1" --image=busybox --restart=Never --overrides="$overrides" \
+            --as="system:serviceaccount:$ns:narsor-controller" 2>&1 || true
+    }
+    output="$(probe 1)"
+    [[ "$output" == *"narsor-task-pods"*"denied"* ]] || fail "busybox as the controller: $output"
+    ok "$ns: a foreign Pod of the controller is denied by narsor-task-pods"
+    kube -n "$ns" delete configmap narsor-admission >/dev/null
+    output="$(probe 2)"
+    [[ "$output" == *"no params found"* ]] || fail "without narsor-admission: $output"
+    ok "$ns: without narsor-admission the Pod is denied (missing parameters)"
+    output="$(kube -n default run probe-default --image=busybox --restart=Never --dry-run=server 2>&1)" \
+        || fail "a Pod outside the Narsor namespaces was refused: $output"
+    ok "default: a Pod outside the Narsor namespaces is admitted"
+}
+
+# 9. The user's edits survive upgrades with seed=false and seed=true.
+check_seed_kept() {
+    local ns=narsor-u-alice seed
+    step "Seed kept in $ns"
+    kube -n "$ns" patch configmap narsor-catalog --type merge \
+        -p '{"data": {"notes.txt": "edited by the user"}}' >/dev/null
+    for seed in false true; do
+        helm --kube-context "$CONTEXT" upgrade narsor-alice deploy/helm/narsor-instance \
+            -n "$SYSTEM_NS" --reuse-values --set seed="$seed" >/dev/null
+        [[ "$(kube -n "$ns" get configmap narsor-catalog -o jsonpath='{.data.notes\.txt}')" \
+            == "edited by the user" ]] || fail "the catalogue edit is gone after the upgrade with seed=$seed"
+        for name in narsor-admission narsor-controller-config; do
+            kube -n "$ns" get configmap "$name" >/dev/null 2>&1 \
+                || fail "$name is gone after the upgrade with seed=$seed"
+        done
+        ok "$ns: the user's catalogue edit survives helm upgrade with seed=$seed"
+    done
+}
+
+mkdir -p "$WORK/oidc"
+(umask 077 && openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
+    -out "$WORK/oidc/oidc-key.pem" 2>/dev/null)
+
+create_cluster
+build_images
+install_platform
+install_instance alice
+install_instance bob
+check_ready alice
+check_ready bob
+check_enrollment
+check_public_port
+check_admission
+check_seed_kept
+step "All checks passed"
+if $KEEP; then
+    printf 'The cluster %s is kept (--keep).\n' "$CLUSTER" >&2
+fi
