@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use narsor::cli::commands::CliError;
-use narsor::cli::harness_profile::{edit, edit_with, HarnessProfileEditArgs};
+use narsor::cli::harness_profile::{
+    edit, edit_with, edit_with_environment, HarnessProfileEditArgs,
+};
 use serde_json::{json, Value};
 
 const SECRET: &str = "narsor-claude-profile";
@@ -380,4 +382,61 @@ async fn a_stored_profile_that_runs_programs_starts_only_after_a_confirmation() 
     .await
     .expect("plain");
     assert!(started(&fixture));
+}
+
+#[tokio::test]
+async fn the_harness_gets_the_proxy_and_certificate_settings_and_nothing_else() {
+    let fixture = Fixture::new(PROFILE);
+    fixture.seed_secret(&[("settings", r#"{"model":"opus"}"#)]);
+    let seen = fixture.dir.join("env");
+    let environment: BTreeMap<String, String> = [
+        ("PATH", "/usr/bin:/bin"),
+        ("HTTPS_PROXY", "http://proxy:3128"),
+        ("https_proxy", "http://proxy:3128"),
+        ("HTTP_PROXY", "http://proxy:3128"),
+        ("http_proxy", "http://proxy:3128"),
+        ("NO_PROXY", "localhost"),
+        ("no_proxy", "localhost"),
+        ("SSL_CERT_FILE", "/etc/ca.pem"),
+        ("SSL_CERT_DIR", "/etc/certs"),
+        ("NODE_EXTRA_CA_CERTS", "/etc/extra.pem"),
+        ("ANTHROPIC_API_KEY", "secret"),
+        ("KUBECONFIG", "/home/u/.kube/config"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_string(), value.to_string()))
+    .collect();
+
+    edit_with_environment(
+        fixture.args(&format!("env > '{}'", seen.display())),
+        &environment,
+        |_: &str| -> Result<bool, CliError> { panic!("no question") },
+    )
+    .await
+    .unwrap();
+
+    let names: Vec<String> = fs::read_to_string(&seen)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.split_once('=').map(|(name, _)| name.to_string()))
+        .collect();
+    for passed in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "NODE_EXTRA_CA_CERTS",
+    ] {
+        assert!(
+            names.iter().any(|name| name == passed),
+            "{passed}: {names:?}"
+        );
+    }
+    for kept_out in ["ANTHROPIC_API_KEY", "KUBECONFIG"] {
+        assert!(!names.iter().any(|name| name == kept_out), "{kept_out}");
+    }
 }

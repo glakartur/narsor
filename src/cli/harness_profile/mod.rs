@@ -29,9 +29,11 @@ use crate::cli::commands::CliError;
 /// The key of the controller's backend configuration in its ConfigMap.
 const BACKEND_CONFIG_KEY: &str = "backend.yaml";
 
-/// The variables of this process's environment the harness inherits: what a
-/// terminal program needs, nothing else.
-const HARNESS_ENVS: [&str; 7] = [
+/// The variables of this process's environment the harness inherits: what
+/// a terminal program needs, and how this computer reaches the network (a
+/// proxy, its own certificate authorities) so the login works behind a
+/// corporate proxy. Nothing else: no API key, no kube credentials.
+const HARNESS_ENVS: [&str; 16] = [
     "PATH",
     "TERM",
     "COLORTERM",
@@ -39,6 +41,15 @@ const HARNESS_ENVS: [&str; 7] = [
     "LC_ALL",
     "LC_CTYPE",
     "TZ",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
 ];
 
 /// What `harness-profile` can do.
@@ -105,6 +116,19 @@ pub async fn edit(args: HarnessProfileEditArgs) -> Result<(), CliError> {
 /// One edit session; `confirm` asks the user a yes/no question.
 pub async fn edit_with(
     args: HarnessProfileEditArgs,
+    confirm: impl FnMut(&str) -> Result<bool, CliError>,
+) -> Result<(), CliError> {
+    let environment: BTreeMap<String, String> = std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect();
+    edit_with_environment(args, &environment, confirm).await
+}
+
+/// [`edit_with`] with `environment` in place of this process's: the
+/// harness inherits only [`HARNESS_ENVS`] of it.
+pub async fn edit_with_environment(
+    args: HarnessProfileEditArgs,
+    environment: &BTreeMap<String, String>,
     mut confirm: impl FnMut(&str) -> Result<bool, CliError>,
 ) -> Result<(), CliError> {
     if let Some(namespace) = &args.namespace {
@@ -179,7 +203,7 @@ pub async fn edit_with(
     eprintln!(
         "Starting {claude_code} on the profile of Secret '{secret_name}'. Close it to continue."
     );
-    let status = run_claude(&args.claude_command, &session).await?;
+    let status = run_claude(&args.claude_command, &session, environment).await?;
     if !status.success() {
         eprintln!("{claude_code} exited with {status}; its changes can still be saved.");
     }
@@ -319,6 +343,7 @@ fn new_secret(name: &str, data: &BTreeMap<String, Vec<u8>>) -> Value {
 async fn run_claude(
     program: &Path,
     session: &EditSession,
+    environment: &BTreeMap<String, String>,
 ) -> Result<std::process::ExitStatus, CliError> {
     // Ctrl-C belongs to Claude Code: without a handler of its own, this
     // process would die with it and leave the session's login on disk.
@@ -332,7 +357,7 @@ async fn run_claude(
         .envs(
             HARNESS_ENVS
                 .iter()
-                .filter_map(|name| std::env::var_os(name).map(|value| (*name, value))),
+                .filter_map(|name| environment.get(*name).map(|value| (*name, value))),
         )
         .env(CLAUDE_CONFIG_DIR_ENV, session.config_dir())
         .env("HOME", session.home_dir())
