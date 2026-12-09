@@ -8,6 +8,7 @@ use std::io::IsTerminal;
 
 use clap::{Args, Parser, Subcommand};
 use narsor_admin::cluster::cli::CliCluster;
+use narsor_admin::commands::upgrade::{self, Selection};
 use narsor_admin::commands::{add, claim_code, list, remove};
 use narsor_admin::config::AdminConfig;
 use narsor_admin::images::{ImageSet, ImagesSource};
@@ -125,9 +126,15 @@ fn run(cli: Cli) -> Result<()> {
             claim_code::run(&cluster, &user, &mut out)
         }
         Command::Upgrade(args) => {
-            let _ = load_images(&config, Some(&args.images))?;
-            let _ = (args.all, args.users);
-            Ok(())
+            // Refused before anything changes: a wrong version or a tag
+            // instead of a digest.
+            let images = load_images(&config, Some(&args.images))?;
+            let selection = if args.all {
+                Selection::All
+            } else {
+                Selection::Users(args.users)
+            };
+            upgrade::run(&cluster, &config, selection, &images, &mut out).map(|_| ())
         }
     }
 }

@@ -1,0 +1,346 @@
+//! `upgrade`: move instances to a release, the server before the
+//! controller, a sleeping instance without waking it.
+
+use std::io::Write;
+
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::cluster::{Cluster, Deployment};
+use crate::config::AdminConfig;
+use crate::images::ImageSet;
+use crate::names::InstanceName;
+use crate::values::{instance_values, set_path, Subject};
+use crate::{AdminError, Result};
+
+/// One step of an instance's upgrade.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpgradeStep {
+    /// `helm upgrade` with every image of the target except the
+    /// controller, which is `controller_image`.
+    Helm {
+        /// The controller image this step installs.
+        controller_image: String,
+    },
+    /// Wait for the Deployment's rollout.
+    Rollout(&'static str),
+}
+
+/// Which instances to upgrade.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Selection {
+    /// Every instance of the registry.
+    All,
+    /// These users; each must be in the registry.
+    Users(Vec<String>),
+}
+
+/// What happened to each instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpgradeSummary {
+    /// `(user, outcome)` in the order they ran.
+    pub outcomes: Vec<(String, Outcome)>,
+}
+
+/// The outcome of one instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Upgraded and rolled out.
+    Upgraded,
+    /// Asleep: applied, takes effect at the next wake.
+    Asleep,
+    /// Failed with the reason.
+    Failed(String),
+}
+
+/// The steps of one instance.
+pub fn upgrade_steps(
+    asleep: bool,
+    current: &Deployment,
+    current_controller_image: &str,
+    target: &ImageSet,
+) -> Vec<UpgradeStep> {
+    let to_target = UpgradeStep::Helm {
+        controller_image: target.controller.clone(),
+    };
+    if asleep {
+        // Applied without a rollout: the next wake starts the new images.
+        return vec![to_target];
+    }
+    if current.images.iter().any(|image| *image == target.server) {
+        // A rerun after a failed controller step: the server is done.
+        return vec![to_target, UpgradeStep::Rollout("narsor-controller")];
+    }
+    vec![
+        UpgradeStep::Helm {
+            controller_image: current_controller_image.to_string(),
+        },
+        UpgradeStep::Rollout("narsor-server"),
+        to_target,
+        UpgradeStep::Rollout("narsor-controller"),
+    ]
+}
+
+/// Upgrades the selected instances one after another; a failure is
+/// reported and the next instance goes on. An error when any failed.
+pub fn run(
+    cluster: &dyn Cluster,
+    config: &AdminConfig,
+    selection: Selection,
+    images: &ImageSet,
+    out: &mut dyn Write,
+) -> Result<UpgradeSummary> {
+    let registry = cluster.registry()?;
+    let users: Vec<String> = match selection {
+        Selection::All => registry.keys().cloned().collect(),
+        Selection::Users(users) => {
+            let unknown: Vec<&str> = users
+                .iter()
+                .filter(|user| !registry.contains_key(*user))
+                .map(String::as_str)
+                .collect();
+            if !unknown.is_empty() {
+                return Err(AdminError::Invalid(format!(
+                    "not in the registry: {}; see `narsor-admin instance list`",
+                    unknown.join(", ")
+                )));
+            }
+            users
+        }
+    };
+    let write = |error: std::io::Error| AdminError::Failed(error.to_string());
+    let mut summary = UpgradeSummary {
+        outcomes: Vec::new(),
+    };
+    for user in users {
+        let outcome = match upgrade_one(cluster, config, &user, images) {
+            Ok(outcome) => outcome,
+            Err(error) => Outcome::Failed(error.to_string()),
+        };
+        let line = match &outcome {
+            Outcome::Upgraded => format!("{user}: upgraded to {}", images.version),
+            Outcome::Asleep => format!("{user}: asleep (applied at next wake)"),
+            Outcome::Failed(reason) => format!("{user}: failed: {reason}"),
+        };
+        writeln!(out, "{line}").map_err(write)?;
+        summary.outcomes.push((user, outcome));
+    }
+    let failed = summary
+        .outcomes
+        .iter()
+        .filter(|(_, outcome)| matches!(outcome, Outcome::Failed(_)))
+        .count();
+    if failed > 0 {
+        return Err(AdminError::Failed(format!(
+            "{failed} instance(s) failed to upgrade; rerun the command for them"
+        )));
+    }
+    Ok(summary)
+}
+
+fn upgrade_one(
+    cluster: &dyn Cluster,
+    config: &AdminConfig,
+    user: &str,
+    images: &ImageSet,
+) -> Result<Outcome> {
+    let name = InstanceName::new(user)?;
+    let server = cluster
+        .deployment(&name.namespace, "narsor-server")?
+        .ok_or_else(|| AdminError::Failed(format!("{} has no narsor-server", name.namespace)))?;
+    let current_controller = cluster
+        .deployment(&name.namespace, "narsor-controller")?
+        .and_then(|deployment| deployment.images.into_iter().next())
+        .unwrap_or_else(|| images.controller.clone());
+    let asleep = server.replicas == 0;
+    let values = upgrade_values(cluster, config, &name, images)?;
+    let description = format!("narsor {}", images.version);
+    let timeout = Duration::from_secs(config.ready_timeout_secs);
+    for step in upgrade_steps(asleep, &server, &current_controller, images) {
+        match step {
+            UpgradeStep::Helm { controller_image } => {
+                let mut values = values.clone();
+                set_path(
+                    &mut values,
+                    "images.controller",
+                    Value::String(controller_image),
+                );
+                cluster.helm_upgrade(&name.release, &values, &description, false)?;
+            }
+            UpgradeStep::Rollout(deployment) => {
+                cluster.rollout_status(&name.namespace, deployment, timeout)?;
+            }
+        }
+    }
+    Ok(if asleep {
+        Outcome::Asleep
+    } else {
+        Outcome::Upgraded
+    })
+}
+
+/// The values of an upgrade: the admin configuration and the target
+/// images, `seed: false`, with `user`, `namespace` and `owner` taken back
+/// from the release.
+fn upgrade_values(
+    cluster: &dyn Cluster,
+    config: &AdminConfig,
+    name: &InstanceName,
+    images: &ImageSet,
+) -> Result<Value> {
+    let current = cluster.release_values(&name.release)?;
+    let subjects: Vec<Subject> = current["owner"]["kubeSubjects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .cloned()
+        .map(Subject::from_value)
+        .collect();
+    let mut values = instance_values(config, name, &subjects, images, false);
+    for key in ["user", "namespace", "owner"] {
+        if !current[key].is_null() {
+            set_path(&mut values, key, current[key].clone());
+        }
+    }
+    Ok(values)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cluster::fake::{FakeCluster, Op};
+    use crate::commands::tests::{add_ready, config, images};
+
+    fn deployment(image: &str) -> Deployment {
+        Deployment {
+            replicas: 1,
+            annotations: Default::default(),
+            images: vec![image.to_string()],
+        }
+    }
+
+    #[test]
+    fn upgrade_steps_table() {
+        let (old, new) = (images("1.4.0"), images("1.5.0"));
+        let helm = |image: &str| UpgradeStep::Helm {
+            controller_image: image.to_string(),
+        };
+        for (asleep, server, expected) in [
+            (true, &old.server, vec![helm(&new.controller)]),
+            (
+                false,
+                &old.server,
+                vec![
+                    helm(&old.controller),
+                    UpgradeStep::Rollout("narsor-server"),
+                    helm(&new.controller),
+                    UpgradeStep::Rollout("narsor-controller"),
+                ],
+            ),
+            (
+                false,
+                &new.server,
+                vec![
+                    helm(&new.controller),
+                    UpgradeStep::Rollout("narsor-controller"),
+                ],
+            ),
+        ] {
+            assert_eq!(
+                upgrade_steps(asleep, &deployment(server), &old.controller, &new),
+                expected,
+                "asleep={asleep} server={server}"
+            );
+        }
+    }
+
+    #[test]
+    fn upgrade_never_wakes_a_sleeping_instance() {
+        let cluster = FakeCluster::default();
+        let config = config("");
+        add_ready(&cluster, &config, "alice", "1.4.0");
+        cluster.set_replicas("narsor-u-alice", 0);
+        cluster.ops.borrow_mut().clear();
+
+        let mut out = Vec::new();
+        let summary = run(
+            &cluster,
+            &config,
+            Selection::All,
+            &images("1.5.0"),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(
+            cluster.ops(),
+            [Op::Helm {
+                install: false,
+                server: images("1.5.0").server,
+                controller: images("1.5.0").controller,
+            }]
+        );
+        let server = cluster
+            .deployment("narsor-u-alice", "narsor-server")
+            .unwrap()
+            .unwrap();
+        assert_eq!(server.replicas, 0);
+        assert_eq!(summary.outcomes, [("alice".to_string(), Outcome::Asleep)]);
+        let values = cluster.release_values("narsor-u-alice").unwrap();
+        assert_eq!(values["seed"], false);
+        assert_eq!(values["owner"]["kubeSubjects"][0]["name"], "alice");
+    }
+
+    #[test]
+    fn upgrade_continues_after_a_failed_instance() {
+        let cluster = FakeCluster::default();
+        let config = config("");
+        for user in ["alice", "bob", "carol"] {
+            add_ready(&cluster, &config, user, "1.4.0");
+        }
+        cluster.ops.borrow_mut().clear();
+        // Three adds made calls 1–3; alice's upgrade makes 4 and 5.
+        cluster.fail_helm_call.set(Some(6));
+
+        let mut out = Vec::new();
+        let error = run(
+            &cluster,
+            &config,
+            Selection::All,
+            &images("1.5.0"),
+            &mut out,
+        )
+        .expect_err("one instance failed");
+        assert!(error.to_string().contains('1'), "{error}");
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("alice: upgraded"), "{out}");
+        assert!(out.contains("bob: failed"), "{out}");
+        assert!(out.contains("carol: upgraded"), "{out}");
+        for (user, version) in [("alice", "1.5.0"), ("bob", "1.4.0"), ("carol", "1.5.0")] {
+            let server = cluster
+                .deployment(&format!("narsor-u-{user}"), "narsor-server")
+                .unwrap()
+                .unwrap();
+            assert_eq!(server.images, [images(version).server], "{user}");
+        }
+    }
+
+    #[test]
+    fn upgrade_refuses_unknown_users() {
+        let cluster = FakeCluster::default();
+        let config = config("");
+        add_ready(&cluster, &config, "alice", "1.4.0");
+        cluster.ops.borrow_mut().clear();
+        let selection = Selection::Users(vec!["nobody".to_string()]);
+        let error = run(
+            &cluster,
+            &config,
+            selection,
+            &images("1.5.0"),
+            &mut Vec::new(),
+        )
+        .expect_err("unknown user");
+        assert!(error.to_string().contains("nobody"), "{error}");
+        assert!(cluster.ops().is_empty());
+    }
+}
