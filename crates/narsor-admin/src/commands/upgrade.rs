@@ -68,7 +68,7 @@ pub fn upgrade_steps(
         // Applied without a rollout: the next wake starts the new images.
         return vec![to_target];
     }
-    if current.images.iter().any(|image| *image == target.server) {
+    if current.images.contains(&target.server) {
         // A rerun after a failed controller step: the server is done.
         return vec![to_target, UpgradeStep::Rollout("narsor-controller")];
     }
