@@ -41,7 +41,8 @@ required.
 - A two-command admin experience: install the platform once, add a user
   with one command that ends with a claim code to hand to the user.
 - One command to update every instance to a new release.
-- A user needs no Kubernetes access: only a URL and their company login.
+- Daily work needs only a URL and the company login; Kubernetes access is
+  for configuring one's own instance (see "Roles").
 - An idle instance (no task holds a slot, no timer due soon, no client
   connected) holds no Pods and no CPU or memory requests.
 - The first request to a sleeping instance wakes it; the user waits, not
@@ -108,28 +109,73 @@ required.
   namespace-provisioning tool the organisation already uses. The same split
   is used when the Narsor administrator is a cluster administrator.
 - **Trust:** the Narsor administrator can read every user's Secrets
-  (harness profile, Git tokens). Users get no Kubernetes access and must not
-  hold the administrator's rights over the Narsor namespaces.
+  (harness profile, Git tokens).
+- **Roles: the administrator installs, the user configures.** The user is a
+  developer and is the master of their own namespace; Narsor restricts them
+  only where security or shared cost requires it. See "Roles" below.
 - **An open frontend keeps the instance awake** (variant A). The instance
   sleeps only after the last client connection closed and the idle period
   passed. Clients are not changed to mark passive requests.
 - Start with a few users.
 - **The controller never runs a harness.** `narsor-controller kubernetes
   edit-claude-profile` (runs Claude Code inside the controller Pod through
-  `kubectl exec`) is removed. Its replacement is `narsor-cli harness-profile
-  edit` on the user's computer: it runs the local harness in a temporary
-  configuration directory, shows the same diff and warnings as today, and
-  sends only the profile files through the owner API; the server hands them
-  to the controller, which only writes the profile Secret (`update` on that
-  one Secret by name, as today). The controller image holds only
-  `narsor-controller` and a CA bundle. Users need no `kubectl exec`.
+  `kubectl exec`) is removed. The user edits the harness profile on their
+  own computer and writes it to the profile Secret with their namespace
+  rights; `narsor-cli harness-profile edit` helps (runs the local harness in
+  a temporary configuration directory, shows the same diff and warnings as
+  today, then writes the Secret with the user's kube credentials). The
+  controller image holds only `narsor-controller` and a CA bundle.
 - **No harness in release artifacts.** Neither the runtime bundle nor the
-  default task base image contains Claude Code. A harness reaches a task as
-  a **tool image** (`runtime.yaml` → `tools`, copied to `/opt/narsor-tools`,
-  chosen per profile). The admin builds harness tool images if they want
-  them; the repository has only an example Dockerfile in `examples/`. The
-  plan must first verify that a harness works end to end as a tool image
-  (PATH, configuration directory) and close the gaps.
+  default task base image contains Claude Code. The user brings a harness
+  the same way as in the local Docker mode: a component script in
+  `runtime.yaml` → `task_image`.
+- **Task images are built outside the cluster from the same `runtime.yaml`
+  (variant 3).** `narsor-cli image build --push <registry>` reuses the
+  local Docker mode's build (base + component layers), pushes the image to
+  a registry the user can write to, and records its digest in the user's
+  `runtime.yaml`; the Kubernetes backend then uses that digest, as for any
+  image. It runs on the user's computer or in their CI. Building inside the
+  cluster (BuildKit/Kaniko) was rejected for now: it needs relaxed Pod
+  security and registry write credentials in the cluster. Running the
+  scripts at Pod start was rejected: root, slow, not repeatable. On
+  Kubernetes a component's `secrets` map to Secrets in the namespace;
+  `home` (host files) has no host to copy from and is refused there.
+
+## Roles
+
+The Narsor **administrator** installs and keeps the platform; the
+**user** (a developer) configures and uses their own instance.
+
+| The user, with the built-in `admin` role bound in their namespace | The administrator (protects the cluster and shared cost) |
+| --- | --- |
+| Secrets: Git tokens, harness profile, any secret their images need | the Namespace object and its Pod Security labels (`restricted`) |
+| the catalogue: `runtime.yaml`, components, profiles, workflows, automations, queues, repositories | `ResourceQuota` and `LimitRange` (the `admin` role can only read them) — the cost ceiling |
+| backend limits and task resources, within the quota | the shared admission policies, the gateway, the Ingress |
+| the admission parameters `narsor-admission` (allowed registries and secrets) | blocking task traffic to other in-cluster services, if the organisation wants it (see below) |
+| images, `imagePullSecret`s, restarts, logs | the Narsor version and fleet updates |
+
+- The admission policy protects the user's secrets from their own
+  controller if it is compromised; it does not protect the cluster from the
+  user. So its parameters are the user's.
+- **Task egress.** The `admin` role may edit NetworkPolicies, so a
+  namespace-level egress block does not bind the user. An organisation that
+  must keep agents away from other teams' services enforces that at cluster
+  level (AdminNetworkPolicy, Calico or Cilium cluster-wide policies). The
+  instance chart's default NetworkPolicies stay as a sensible default.
+- **Namespace per user is enough.** On a plain cluster: the namespace and a
+  RoleBinding to `admin`. On Rancher: all Narsor namespaces may share one
+  project owned by the Narsor administrator; users are not members of that
+  project, only bound in their own namespace.
+- A user can break only their own instance (e.g. delete the gateway's
+  RoleBinding and lose sleep/wake). That is their responsibility.
+- **Upgrades must not overwrite user configuration.** The catalogue
+  ConfigMap, `narsor-admission` and the backend configuration are created by
+  the chart on install only and never replaced by `helm upgrade`
+  (`helm.sh/resource-policy: keep` plus a `lookup` guard, or kept outside
+  the release — builder's call). The catalogue is no longer copied over the
+  server's catalogue at every start if that would undo user edits
+  (builder's call how: the user edits the ConfigMap and the copy keeps
+  running, or the server reads it directly).
 
 ## Approaches considered
 
@@ -279,8 +325,9 @@ project. It wraps Helm (shells out to `helm`, a documented dependency) and
 keeps a small platform config (`~/.config/narsor/admin.yaml`: kube context,
 base domain, OIDC values, release image digests, default quota).
 
-- `narsor-admin instance add <user>`: creates the namespace (with the
-  configured labels and annotations), generates a **bootstrap enrollment
+- `narsor-admin instance add <user> --subject <kube user or group>`:
+  creates the namespace (with the configured labels and annotations), the
+  quota, a RoleBinding of the user to the built-in `admin` role, generates a **bootstrap enrollment
   secret** (below), installs `narsor-instance`, waits until the controller
   holds its lease, reads the claim code from the server, and prints the
   user's URL and claim code with the two commands the user runs.
@@ -435,8 +482,8 @@ Today no images are published: a release is a Linux archive
   base image; today the binaries need glibc 2.39 or newer, which excludes
   many base images (Ubuntu 22.04 has 2.35). The bundle contract already
   says "statically linked or carrying its own loader".
-- **Harness tool images are not published** (see the decision above); an
-  example Dockerfile shows how to build one.
+- **No harness images are published** (see the decisions above); the
+  example catalogue's `claude-code` component shows how to bring one.
 - Builder's call: whether to add arm64 images now (the release is x86_64
   only).
 
@@ -450,6 +497,8 @@ Each part delivers something usable:
 2. `narsor-admin` and bootstrap enrollment (one-command user add, fleet
    upgrade).
 3. `narsor-cli auth login` (user setup without a token helper).
+E. `narsor-cli image build --push` and `narsor-cli harness-profile edit`;
+   removal of `edit-claude-profile` from the controller.
 4. `narsor-gateway`, the sleep endpoint, the "waking" client message (cost
    savings). Before part 4, the shared Ingress routes directly to each
    server Service, and instances never sleep.
