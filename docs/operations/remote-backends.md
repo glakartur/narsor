@@ -285,11 +285,23 @@ anything is queued. The image of a task is the first of:
 3. the repository's `base_image` — **deprecated**: it still works and logs a
    warning at task creation; move the image to `globals.image` or to the
    global task image;
-4. the global `task_image` of `runtime.yaml`, by its `base` — **only when it
-   has no `components`**. A backend that runs images does not build images:
-   a global task image with components is refused with
-   `task_image_needs_build`. Components are built only by the local backend
-   in Docker mode (see [Local tasks in Docker](../user/local-docker.md)).
+4. the global `task_image` of `runtime.yaml`: the **built task image** when
+   it has `components`, its `base` otherwise. A backend that runs images
+   builds nothing: build the image on your own computer or in CI with
+   `narsor-cli image build --push <registry-prefix>`, which pushes it and
+   records it in `runtime.yaml` as `task_image.built` (see
+   [The same image on Kubernetes](../user/local-docker.md#the-same-image-on-kubernetes)).
+   Task creation refuses:
+   * `task_image_needs_build` — components, but no `built` record;
+   * `task_image_stale` — the `built` record was made from another
+     `base` or other components (its `fingerprint` does not match): build
+     again and update the catalogue;
+   * `task_image_home_unsupported` — a component has `home`: there is no
+     host to copy files from. Install the files in the image or deliver
+     them as a secret file.
+
+   Every secret of the task image (`task_image.secrets` and each
+   component's `secrets`) must be a backend secret, see §4.
 
 ```yaml
 # {catalog}/repositories/api.yaml (narsor-cli repo add …, then edit)
@@ -297,9 +309,13 @@ remote: https://github.com/acme/api.git
 base_image: ghcr.io/acme/api-dev@sha256:<64 hex>      # deprecated, still read
 git_credential: github-token     # optional: backend secret used for the clone
 
-# {catalog}/runtime/runtime.yaml — the last fallback, without components here
+# {catalog}/runtime/runtime.yaml — the last fallback
 task_image:
   base: ghcr.io/acme/dev@sha256:<64 hex>
+  components:
+    - { name: glab, install: components/glab/install.sh }
+  # written by `narsor-cli image build --push registry.example/team`
+  built: { image: "registry.example/team/narsor-task-image@sha256:<64 hex>", fingerprint: "<64 hex>" }
 ```
 
 **A tag needs a digest on Kubernetes.** Every image of an image-running
@@ -345,8 +361,9 @@ have no `--`, so an automation name may have one. It empties
 removed from the ConfigMap is gone after the next start. It never touches
 `repositories/`: the repository registry that `narsor-cli repo add` writes
 stays on the server's volume. The ConfigMap does not carry
-component scripts; a global task image there uses no components (see
-above). A queue is used
+component scripts, and needs none: a global task image with components
+needs its `built` record (see above), and the scripts stay on the machine
+that runs `narsor-cli image build`. A queue is used
 only when every automation it names is complete; the problems are shown in
 the queue views (`narsor-cli queue list`). To add the example catalogue
 ([`examples/catalog/`](../../examples/catalog/)), add one key per file
@@ -373,6 +390,15 @@ The values of the automations' secrets are not in the ConfigMap: see
   never copied into the workspace, the task storage or the control plane.
   Their validity and rotation are the owner's and the tool provider's
   responsibility.
+* **Task image secrets are backend secrets.** On a backend that runs images,
+  each name in `task_image.secrets` and in a component's `secrets` of
+  `runtime.yaml` must be registered in `backends/<id>.yaml` `secrets`
+  (which gives its `key`, `secret-name/key`), and that `secret-name/key`
+  must be in `allowed_secrets` and the admission ConfigMap. The delivery
+  (`env` or `file`) comes from `runtime.yaml`: the image knows where its
+  tool reads the value. A name that the backend does not register refuses
+  task creation with `unregistered_secret`, naming the secret and the
+  component.
 
 **Observer secrets are a separate scope.** The secrets of the catalogue's
 [automations](../user/observers.md) are not backend secrets: a task, a
@@ -670,27 +696,36 @@ profile. Profile files are written readable by their owner only. Nothing is
 ever written back: changes a task's harness makes stay in that task.
 `harness_home.claude_profile_source` is set from `claude_profile_secret` and
 may not be set by hand. Set the same name in the admission ConfigMap's
-`profileSecret` and the controller Role's `resourceNames` rule.
+`profileSecret`. The controller Role does not name it: the controller can
+neither read nor update any Secret.
 
-**Editing the profile.** The controller is the only part of Narsor that
-writes the profile Secret; its Role may `get` and `update` that one Secret
-by name, and task Pods have no Kubernetes access at all. To change the
-profile — log Claude Code in again, add permission rules, MCP servers,
-plugins or skills — run an edit session in the controller's Pod:
+**Editing the profile.** You edit the profile Secret on your own computer
+with `narsor-cli harness-profile edit`. It needs `kubectl` with a context
+that may get, create and update Secrets and get ConfigMaps in the namespace
+(the namespace `admin` role has these rights), and Claude Code (`claude`, or
+name it with `--claude-command`). No part of Narsor with Kubernetes rights
+runs a harness, and task Pods have no Kubernetes access at all.
 
 ```bash
-kubectl -n narsor-user exec -it deploy/narsor-controller -- \
-  /opt/narsor/bin/narsor-controller kubernetes edit-claude-profile
+narsor-cli harness-profile edit --namespace narsor-user
 ```
 
-The controller image must have Claude Code on its `PATH` (or name it with
-`--claude-command`). The session:
+It reads `claude_profile_secret`, `claude_profile_files` and `namespace`
+from `backend.yaml` in the ConfigMap `narsor-controller-config`
+(`--config-map`), or from a file (`--backend-config`). The namespace is
+`--namespace`, else the configuration's, else that of the kubectl context
+(`--context`). The session:
 
-1. reads the Secret and writes each mapped key at its path in a private
-   directory under `NARSOR_PROFILE_EDIT_DIR` (`/tmp`, an `emptyDir`);
+1. reads the Secret (a missing Secret is an empty profile, created when you
+   save) and writes each mapped key at its path in a private directory
+   under the system's temporary directory (`--session-parent`). When the
+   stored profile already makes Claude Code run programs (the warnings of
+   step 4), it shows them and asks before Claude Code starts; `--yes` does
+   not answer this question, `--trust-stored-profile` does;
 2. runs Claude Code in your terminal with that directory as
-   `CLAUDE_CONFIG_DIR`, an empty private `HOME` and no API key; make your
-   changes and close it;
+   `CLAUDE_CONFIG_DIR`, an empty private `HOME` and none of your
+   environment but the terminal's (no API key, no kube credentials); make
+   your changes and close it;
 3. collects the profile files — the mapped paths, plus `settings.json`,
    `settings.local.json`, `.credentials.json`, `.claude.json`, `.mcp.json`,
    `CLAUDE.md`, `skills/`, `agents/`, `commands/`, `output-styles/` and the
@@ -701,12 +736,14 @@ The controller image must have Claude Code on its `PATH` (or name it with
    and a few harmless settings (`model`, `theme`, `outputStyle`, `language`
    and the like) — permissions, hooks, MCP servers, plugins, skills, agents,
    commands, `CLAUDE.md`, mapped scripts — then asks before saving and writes
-   the changed keys, keeping every other key of the Secret. `--yes` skips
-   the question only when there is no warning, e.g. to rotate the login.
+   the changed keys with `kubectl replace` (or `kubectl create`), keeping
+   every other key of the Secret. The Secret goes to `kubectl` on stdin,
+   never on its command line. `--yes` skips the question only when there is
+   no warning, e.g. to rotate the login.
 
 A profile file with no mapping is reported as not saved: add a
-`key=path` entry to `claude_profile_files`, restart the controller and edit
-again. A mapped file you delete stays in the Secret, because task Pods mount
+`key=path` entry to `claude_profile_files`, restart the controller (so that
+task Pods mount the new key) and edit again. A mapped file you delete stays in the Secret, because task Pods mount
 every mapped key. The write carries no `resourceVersion`: when the Secret was
 changed outside Narsor meanwhile, the last write wins. Changes made outside
 Narsor are accepted as they are. Task Pods take the new profile at their

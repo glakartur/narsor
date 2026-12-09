@@ -21,6 +21,7 @@ decisions behind this structure, see `architecture.md`.
 | `narsor-server` | The daemon (control plane): the API server, its lifecycle and the child processes it supervises. It passes the state and work roots to the local controller. |
 | `narsor-runner` | The isolated task runner: the Engine run against one portable task storage. It also serves the operation socket of the conductor chat (`runner/operations.rs`), writes `runner-state.json` (`runner/runner_state.rs`) and is the MCP helper of the chat (`narsor-runner conductor-tools`, `conductor_tools.rs`). |
 | `narsor-controller` | The environment controller process: `narsor-controller local` and `narsor-controller kubernetes`. Local: `ControllerStatePaths`/`ControllerWorkPaths` (`local/paths.rs`, `narsor-controller-local/` below the roots it is given) and the wake sources (SIGCHLD of its runners, `docker events`). Kubernetes: the watch of its managed Pods. |
+| `narsor-docker` | The `docker` CLI behind the `DockerTransport` trait (with push), its in-memory fake for tests, and the task image build (`task_image.rs`: Dockerfile, build context, `version` scripts). Shared by the local controller's Docker mode and `narsor-cli image build`. |
 | `narsor-observer-worker` | The observer worker: claims the due runs of the catalogue's automations (`in`, `check`, `out`) and executes their scripts. |
 | `narsor-admin` | The platform administrator's tool: adds, lists, removes and upgrades the instances of a Kubernetes cluster through the `helm` and `kubectl` command-line tools (`cluster.rs` is that boundary). |
 | `narsor-web` | The browser interface: serves the single-page application and proxies `/control/v1` to a `narsor-server`. `WebStatePaths` (`paths.rs`): the session files in `state/narsor-web/`. |
@@ -29,7 +30,8 @@ decisions behind this structure, see `architecture.md`.
 
 Taken from the `[dependencies]` sections of the `Cargo.toml` files. An arrow
 means "depends on". Every crate except `narsor-protocol` also depends on
-`narsor-protocol` directly; those edges are left out for readability.
+`narsor-protocol` directly (except `narsor-docker`); those edges are left
+out for readability.
 
 ```mermaid
 graph TD
@@ -45,6 +47,10 @@ graph TD
   ctrl[narsor-controller] --> cc
   ctrl --> cr
   ctrl --> model
+  ctrl --> docker[narsor-docker]
+  narsor --> docker
+  narsor --> model
+  docker --> model
   engine --> exec
   engine --> cc
   engine --> cr
@@ -66,13 +72,14 @@ graph TD
 
 | Crate | Depends on |
 |---|---|
-| `narsor` (root) | api-client, protocol, shared |
+| `narsor` (root) | api-client, docker, model, protocol, shared |
 | `narsor-web` | api-client, protocol, shared |
 | `narsor-observer-worker` | api-client, protocol |
 | `narsor-admin` | protocol, shared |
 | `narsor-server` | api-client, engine, controller-runtime, protocol, shared |
 | `narsor-runner` | exec, controller-client, protocol |
-| `narsor-controller` | model, controller-client, controller-runtime, protocol, shared |
+| `narsor-controller` | model, docker, controller-client, controller-runtime, protocol, shared |
+| `narsor-docker` | model |
 | `narsor-engine` | exec, model, store, controller-client, controller-runtime, protocol, shared |
 | `narsor-exec` | model, store, protocol, shared |
 | `narsor-controller-client` | model, controller-runtime, protocol, shared |
@@ -144,7 +151,9 @@ graph TD
 | `narsor-cli` | `narsor-server`, `narsor-web`, `narsor`, `narsor-runner`, `narsor-controller` | `config show`: run each sibling binary with `--check-config` and merge the JSON reports | process (`src/cli/commands/config.rs`) |
 | `narsor-server` | `narsor-observer-worker` | Start and supervise when `server.observer.enabled` is `true` | process (`server/src/observer_worker.rs`) |
 | `narsor-controller` (local, kubernetes) | `narsor-server` | Enroll, lease, heartbeat, commands, acks, reports | HTTP, `/controller/v1` |
-| `narsor-controller local` | `narsor-runner` | One runner per task: a host process, or a container in the Docker work mode | process (`narsor-controller/src/local/process.rs`), `docker` CLI (`narsor-controller/src/local/container/`) |
+| `narsor-controller local` | `narsor-runner` | One runner per task: a host process, or a container in the Docker work mode | process (`narsor-controller/src/local/process.rs`), `docker` CLI (`narsor-controller/src/local/container/`, `narsor-docker`) |
+| `narsor-cli` | `docker` | `image build --push`: build the task image of `runtime.yaml`, push it with the user's `docker login` | `docker` CLI (`src/cli/commands/image_build.rs`, `narsor-docker`) |
+| `narsor-cli` | `kubectl` | `harness-profile edit`: read the controller's ConfigMap and the profile Secret, write the Secret (on stdin) with the user's kube credentials | `kubectl` CLI (`src/cli/harness_profile/kubectl.rs`) |
 | `narsor-controller kubernetes` | Kubernetes | One Pod (command `narsor-runner`) and one PVC per task | Kubernetes API (`controller/src/kubernetes/manifest.rs`) |
 | `narsor-runner` | `narsor-server` | Poll, renew, snapshots, usage, materials | HTTP, `/runner/v1` ([runner report contract](runner-report-contract.md)) |
 | `narsor-runner` | agent harness, scripts, git | Execute workflow actions | process (`engine/src/engine/actions/`) |

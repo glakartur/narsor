@@ -543,6 +543,29 @@ images at the next task start, without waiting for
 `controller.local.docker.update_interval`. See
 [Local tasks in Docker](local-docker.md#updates).
 
+### `image build --push <REGISTRY_PREFIX> [--runtime FILE] [--user UID:GID]`
+
+Builds the task image of `runtime.yaml` (default
+`{catalog}/runtime/runtime.yaml`) for a backend that runs images, as the
+local controller builds it, pushes it as
+`REGISTRY_PREFIX/narsor-task-image:<tag>` with your own `docker login`, and
+records its digest in `runtime.yaml` as `task_image.built`. Every comment and
+every other value of the file stays. `--user` is the user the task runs as
+(default `1000:1000`, the Kubernetes backend's default). Needs `docker`. A
+push that fails leaves `runtime.yaml` unchanged. See
+[The same image on Kubernetes](local-docker.md#the-same-image-on-kubernetes).
+
+### `harness-profile edit [--namespace NS] [--context CTX] [--config-map NAME | --backend-config FILE] [--yes] [--trust-stored-profile]`
+
+Edits the Claude profile Secret of a Kubernetes backend in Claude Code on
+this computer and saves the changed files with your own `kubectl`. Reads no
+Narsor configuration. Needs `kubectl` (rights to get, create and update
+Secrets and get ConfigMaps in the namespace) and Claude Code
+(`--claude-command`). A stored profile that makes Claude Code run programs
+starts only after you confirm it (or with `--trust-stored-profile`); a
+change that does so is saved only after you confirm it, never with `--yes`.
+See [Remote execution backends](../operations/remote-backends.md#56-user-owned-objects).
+
 ## Exit codes
 
 The exit codes are a contract for CI:
