@@ -52,7 +52,7 @@ section belongs to one program:
 | Section | Read by |
 |---|---|
 | `global` | every program |
-| `server` | `narsor-server` (the daemon); `server.state` also by `narsor-cli`, `narsor` and `narsor-web` |
+| `server` | `narsor-server` (the daemon); `server.state` also by `narsor-cli`, `narsor` and `narsor-web`; `server.catalog` also by `narsor-cli` (`image build`) |
 | `controller` | `narsor-controller local` |
 | `runner` | `narsor-runner` |
 | `tui` | `narsor` and `narsor-cli` (which hosts the `tui` command) |
@@ -61,8 +61,8 @@ section belongs to one program:
 
 **Section ownership.** A program reads `global` and its own sections, and
 nothing else, with two named exceptions: the clients (`narsor-cli`, `narsor`,
-`narsor-web`) read `server.state` to find the local daemon in `state/run/`, and `narsor-cli`
-reads the whole `tui` section. A program checks only what it reads, so an
+`narsor-web`) read `server.state` to find the local daemon in `state/run/`, `narsor-cli`
+reads `server.catalog` (for `image build`), and `narsor-cli` reads the whole `tui` section. A program checks only what it reads, so an
 error in the `web` section does not stop the server or a runner, and an error
 in `global` stops every program. Each setting has exactly one place in the
 tree: there is no inheritance between sections. A group of settings that
@@ -311,7 +311,7 @@ for the upgrade steps.
 |---|---|---|
 | `global.root` | (new; `--root`) | all |
 | `global.log_level` | `log_level` | all (used by `narsor-cli`, `narsor`, `narsor-server`) |
-| `server.catalog` | `catalog_dir` | server |
+| `server.catalog` | `catalog_dir` | server; cli |
 | `server.state` | `state_dir` | server; cli, tui, web |
 | `server.work` | `work_dir` | server |
 | `server.agent_harness` | `agent_harness` | server |
@@ -380,7 +380,7 @@ SETTING                       VALUE                    SOURCE    READ BY
 global.root                   /srv/narsor              file      narsor-cli, narsor-server, narsor-web, narsor, narsor-runner, narsor-controller
 global.log_level              info                     file      narsor-cli, narsor-server, narsor-web, narsor, narsor-runner, narsor-controller
 [server]
-server.catalog                /srv/narsor              built-in  narsor-server
+server.catalog                /srv/narsor              built-in  narsor-cli, narsor-server
 server.state                  /srv/narsor/state        file      narsor-cli, narsor-server, narsor-web, narsor
 …
 server.mode                   network                  file      narsor-server

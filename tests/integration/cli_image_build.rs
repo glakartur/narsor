@@ -197,3 +197,41 @@ fn a_failed_push_names_the_registry_and_leaves_runtime_yaml_alone() {
     assert!(error.message.contains("docker login"), "{}", error.message);
     assert_eq!(fs::read(&file).unwrap(), before);
 }
+
+/// `narsor-cli image build` finds `{catalog}/runtime/runtime.yaml` through
+/// the CLI's own configuration: `server.catalog` is resolved for it.
+#[tokio::test]
+async fn the_command_reads_the_catalogue_of_the_cli_configuration() {
+    use clap::Parser as _;
+
+    let temp = TempDir::new();
+    let catalog = temp.0.join("catalog");
+    fs::create_dir_all(&catalog).unwrap();
+    let file = temp.0.join("config.yaml");
+    fs::write(
+        &file,
+        format!("server:\n  catalog: {}\n", catalog.display()),
+    )
+    .unwrap();
+    let flags = narsor::config::Flags {
+        root: None,
+        config: Some(file.clone()),
+    };
+    let resolved = narsor::config::resolve(&flags, &Default::default(), narsor::config::Scope::CLI);
+    let cli = narsor::cli::Cli::parse_from([
+        "narsor-cli",
+        "--config",
+        file.to_str().unwrap(),
+        "image",
+        "build",
+        "--push",
+        "registry.example/team",
+    ]);
+
+    let code = narsor::cli::run(cli, resolved).await;
+
+    assert_eq!(
+        code, 2,
+        "a usage error: the catalogue has no runtime/runtime.yaml"
+    );
+}
