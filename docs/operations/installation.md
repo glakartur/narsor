@@ -250,7 +250,8 @@ the imported profile. If none is set, local-daemon discovery remains in use.
 ## Start the server and workstation controller
 
 Server installation configures `server.mode: network`, the `server.oidc`
-group, proxy TLS termination and the trusted proxy list (`server.tls`), and a separate `kind: local`,
+group (to let users sign in with `narsor-cli auth login`, add the client
+settings of [the login configuration](oidc-login.md)), proxy TLS termination and the trusted proxy list (`server.tls`), and a separate `kind: local`,
 `trust_scope: workstation` backend in the catalogue. It prints commands to
 start the server with the selected config file and the controller separately.
 No systemd unit or Kubernetes resources are installed; the VM's existing

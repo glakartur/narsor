@@ -129,6 +129,10 @@ server:
   oidc:
     issuer: https://login.example.com/realms/dev
     audience: narsor-api             # the token's `aud` must contain this
+    client_id: narsor-cli            # optional: publish the login configuration
+    client_scopes: []                # optional, see oidc-login.md
+    client_extra_params: []          # optional, key=value
+    client_redirect_uri: ""          # optional, a loopback http:// URI
   tls:
     termination: proxy
     trusted_proxies:                 # IPs or CIDRs of the proxy; never "everything"
@@ -186,8 +190,11 @@ browsers refuse every cross-origin call. List exact origins
 **Tokens for clients.** The CLI and TUI never take a token on the command
 line. They read, in this order: `--token-file` / `NARSOR_TOKEN_FILE` (a file
 your token helper keeps fresh), `--token-command` / `NARSOR_TOKEN_COMMAND`
-(a command printing a token, e.g. `oidc-token narsor`), or `NARSOR_TOKEN`
-(a fixed token). After a `401` the file or command is read again and the
+(a command printing a token, e.g. `oidc-token narsor`), `NARSOR_TOKEN`
+(a fixed token), or the login store that `narsor-cli auth login` writes.
+With `server.oidc.client_id` set, the server publishes its login
+configuration and a user needs no token helper: see
+[the login configuration](oidc-login.md). After a `401` the file or command is read again and the
 request retried once; a `403` (not the owner, or not through the proxy) is
 never retried. The server URL must be `https://` (plain `http://` is
 accepted for a loopback host only).
@@ -1162,6 +1169,7 @@ narsor-cli task materials upload <task> <path>... [--id ID] [--label T] [--ttl-s
 narsor-cli task materials list|show <task> [<material>]
 narsor-cli task materials download <task> <material> <dest-dir> [--force]
 narsor-cli task materials delete <task> <material>
+narsor-cli auth login [--device] [--no-browser] | logout
 narsor-cli auth whoami | claim <code>
 narsor-cli controller enroll-code <backend> | list | revoke <id>
 narsor                                   # the interface; over --server when given

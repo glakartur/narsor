@@ -1,0 +1,222 @@
+# Login configuration for `narsor-cli auth login`
+
+This guide is for the administrator of a network-mode Narsor server. It
+tells you how to register one OIDC client at your identity provider and how
+to configure the server so that a user needs only the instance URL:
+
+```bash
+export NARSOR_SERVER=https://narsor.example.com/u/ann
+narsor-cli auth login
+narsor-cli auth claim <code>     # once, for an instance without an owner
+narsor                            # the TUI
+```
+
+The server settings are in [the configuration reference](../user/configuration.md)
+and the network-mode setup is in [remote backends, §2](remote-backends.md#network-mode).
+
+## 1. What the CLI does
+
+1. It reads `GET <server>/auth/v1/client-config`. This route is public (no
+   token). It gives the issuer, the client id, the scopes, the extra
+   authorization parameters and, optionally, the redirect URI.
+2. It reads the issuer's discovery document
+   (`<issuer>/.well-known/openid-configuration`). The `issuer` in the
+   document must be equal to the configured issuer, character for
+   character.
+3. It signs the user in with one of two flows:
+   - **Authorization code with PKCE** (`S256`), with a redirect to a
+     listener on the user's own computer (`http://127.0.0.1/callback` by
+     default, on a random port). The CLI prints the URL and tries to open
+     a browser.
+   - **Device code** (RFC 8628), only when the discovery document lists a
+     `device_authorization_endpoint`. The CLI uses it when the user gives
+     `--device`, or on an SSH session without a display.
+4. It stores the tokens in `~/.cache/narsor/login/<hash>.json`
+   (`$XDG_CACHE_HOME` when it is set), mode `0600`, in a directory of mode
+   `0700`. There is one file for each server URL, so two instances behind
+   two path prefixes of one host have two logins.
+5. It sends the **access token** to the server (never the ID token) and
+   calls `auth whoami` to make sure that the server accepts it.
+
+`narsor-cli`, the TUI `narsor` and `narsor-web` (with `web.token: server`)
+then use the stored login. They refresh the access token with the refresh
+token shortly before it expires. When several processes find an expired
+token at the same time, only one of them refreshes it (a file lock), so a
+provider that rotates refresh tokens does not revoke the login.
+
+**Token sources, in order.** `--token-file` / `NARSOR_TOKEN_FILE`, then
+`--token-command` / `NARSOR_TOKEN_COMMAND`, then `NARSOR_TOKEN`, then the
+login store. A configured source always wins over the login store.
+
+**Register one public client.** All instances of the platform share one
+client registration. It is a public client: there is no client secret
+anywhere. `narsor-cli auth logout` revokes the refresh token (when the
+provider has a revocation endpoint) and deletes the file.
+
+## 2. The settings
+
+| Setting | Environment variable | Meaning |
+|---|---|---|
+| `server.oidc.client_id` | `NARSOR_SERVER__OIDC__CLIENT_ID` | The public client id. Empty: the server publishes no login configuration (`404`). |
+| `server.oidc.client_scopes` | `NARSOR_SERVER__OIDC__CLIENT_SCOPES` | The scopes. Empty: `openid offline_access`. |
+| `server.oidc.client_extra_params` | `NARSOR_SERVER__OIDC__CLIENT_EXTRA_PARAMS` | Extra authorization parameters, `key=value`. |
+| `server.oidc.client_redirect_uri` | `NARSOR_SERVER__OIDC__CLIENT_REDIRECT_URI` | The loopback redirect URI. Empty: `http://127.0.0.1/callback` on a random port. |
+
+```yaml
+server:
+  mode: network
+  oidc:
+    issuer: https://login.example.com/realms/narsor
+    audience: narsor-api
+    client_id: narsor-cli
+    client_scopes: [openid, offline_access]
+    client_extra_params: []
+    client_redirect_uri: "http://127.0.0.1:8400/callback"
+```
+
+Rules:
+
+- The four settings are network-mode settings. The server refuses them in
+  trusted mode, and it refuses scopes, extra parameters or a redirect URI
+  without a client id.
+- A scope has no space, quote, backslash or control character. Write each
+  scope as one list item.
+- An extra parameter key has only letters, digits, `_`, `.` and `-`. The
+  keys `client_id`, `redirect_uri`, `response_type`, `scope`, `state`,
+  `code_challenge` and `code_challenge_method` are refused: the login sets
+  them itself. In the environment variable the list is comma-separated, so
+  a value cannot contain a comma.
+- The redirect URI is `http://` on `127.0.0.1`, `localhost` or `[::1]`, with
+  a path and without a query or a fragment. A missing port or port `0`
+  means a random port. Use a fixed port when your provider compares the
+  port of the redirect URI exactly.
+
+A user can replace each value for one login: `--issuer`, `--client-id`,
+`--scope` (repeatable; replaces the list), `--extra-param KEY=VALUE`
+(repeatable; merged by key), `--redirect-uri`.
+
+The `narsor-instance` Helm chart has the values `oidc.clientId`,
+`oidc.clientScopes`, `oidc.clientExtraParams` (a map) and
+`oidc.clientRedirectUri`. `narsor-admin` writes them from the `oidc` block
+of `~/.config/narsor/admin.yaml` (`client_id`, `client_scopes`,
+`client_extra_params`, `client_redirect_uri`).
+
+## 3. Examples
+
+The providers differ only in the values of the settings. The steps below
+are a starting point: **check them against your provider version.**
+
+### Entra ID
+
+1. Register an application. Add the platform "Mobile and desktop
+   applications" with the redirect URI `http://localhost/callback`. Entra ID
+   ignores the port of a `localhost` redirect URI, so the random port works.
+2. Set "Allow public client flows" to yes if you want the device code flow.
+3. In "Expose an API", set the application ID URI `api://<app-id>` and add a
+   scope, for example `narsor`.
+4. To limit who can sign in, set "Assignment required" on the enterprise
+   application and assign a group.
+
+```yaml
+server:
+  oidc:
+    issuer: https://login.microsoftonline.com/<tenant-id>/v2.0
+    audience: api://<app-id>     # or <app-id>, per accessTokenAcceptedVersion
+    client_id: <app-id>
+    client_scopes: [openid, offline_access, "api://<app-id>/narsor"]
+    client_redirect_uri: http://localhost/callback
+```
+
+The setting that differs: **`client_scopes`** must contain a scope of the
+exposed API. Without it Entra ID issues an access token for Microsoft
+Graph, and the server rejects it.
+
+### Auth0
+
+1. Create a "Native" application. Add the callback URL
+   `http://127.0.0.1:8400/callback`.
+2. In the advanced settings, enable the grant "Refresh Token" and, if you
+   want it, "Device Code". Enable refresh token rotation.
+3. Create an API with the identifier `https://narsor.example.com`.
+
+```yaml
+server:
+  oidc:
+    issuer: https://<tenant>.eu.auth0.com/     # with the trailing /, as discovery shows it
+    audience: https://narsor.example.com
+    client_id: <client-id>
+    client_extra_params: ["audience=https://narsor.example.com"]
+    client_redirect_uri: http://127.0.0.1:8400/callback
+```
+
+The setting that differs: **`client_extra_params`** must contain the
+`audience` of the API. Without it Auth0 issues an opaque access token that
+the server cannot verify.
+
+### CAS
+
+1. Add an OIDC service definition for a public client: no client secret,
+   PKCE required, `serviceId` that matches `http://127.0.0.1:8400/callback`.
+2. Set `supportedGrantTypes` to `authorization_code` and `refresh_token`.
+3. Enable JWT access tokens (`jwtAccessToken: true`) and set the audience
+   that the server expects.
+
+```yaml
+server:
+  oidc:
+    issuer: https://cas.example.com/cas/oidc
+    audience: narsor-api
+    client_id: narsor-cli
+    client_scopes: [openid, offline_access]
+    client_redirect_uri: http://127.0.0.1:8400/callback
+```
+
+The setting that differs: none on the Narsor side. On the CAS side the
+access tokens must be **JWTs** with the right audience; an opaque access
+token is rejected.
+
+### Keycloak
+
+1. Create a client with "Client authentication" off (a public client) and
+   "Standard flow" on. Set "Proof Key for Code Exchange Code Challenge
+   Method" to `S256`. Turn on "OAuth 2.0 Device Authorization Grant" if you
+   want it.
+2. Add the valid redirect URI `http://127.0.0.1:8400/callback`.
+3. Add an audience mapper (or a client scope with one) that adds
+   `narsor-api` to the access token.
+
+```yaml
+server:
+  oidc:
+    issuer: https://keycloak.example.com/realms/<realm>
+    audience: narsor-api
+    client_id: narsor-cli
+    client_redirect_uri: http://127.0.0.1:8400/callback
+```
+
+The setting that differs: none on the Narsor side. On the Keycloak side
+the **audience mapper** is necessary; without it the access token does not
+contain `narsor-api`.
+
+### Check the configuration
+
+For each provider:
+
+```bash
+narsor-cli --server https://narsor.example.com/u/ann auth login
+narsor-cli --server https://narsor.example.com/u/ann auth whoami
+```
+
+`auth login` prints `Signed in as <subject> at <issuer>.` when the server
+accepts the token.
+
+## 4. Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `Signed in, but <server> rejects the token` | The access token does not have the audience `server.oidc.audience`. Add the API scope (Entra ID), the `audience` extra parameter (Auth0), JWT access tokens (CAS) or an audience mapper (Keycloak). |
+| The browser cannot reach the redirect (SSH session) | Use `narsor-cli auth login --device` when the provider offers the device code flow. Otherwise set a fixed port in the redirect URI and forward it: `ssh -L 8400:127.0.0.1:8400 <host>`, or open the printed URL on the remote computer. |
+| `invalid_grant` on refresh, "the login … has expired or was revoked" | The refresh token expired, was revoked, or was used twice with refresh token rotation. Run `narsor-cli auth login` again. |
+| Tokens are rejected right after login, or `exp`/`nbf` errors | The clock of the server or of the user's computer is wrong. The server allows 30 s of skew; synchronize the clocks (NTP). |
+| `auth login` says the instance publishes no login configuration | `server.oidc.client_id` is not set. Set it, or pass `--issuer` and `--client-id`. |
+| The discovery document names another issuer | The configured issuer must be equal to the `issuer` of the discovery document, including a trailing `/`. |
