@@ -1934,6 +1934,7 @@ dependencies = [
  "libc",
  "narsor-controller-client",
  "narsor-controller-runtime",
+ "narsor-docker",
  "narsor-model",
  "narsor-protocol",
  "narsor-shared",
@@ -1983,6 +1984,20 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "narsor-docker"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "libc",
+ "narsor-model",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
  "tracing",
  "uuid",
 ]
