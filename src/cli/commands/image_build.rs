@@ -62,6 +62,23 @@ pub fn image_build_with(
     args: &ImageBuildArgs,
     context_parent: &Path,
 ) -> Result<BuiltTaskImage> {
+    image_build_reporting(
+        docker,
+        catalog,
+        args,
+        context_parent,
+        &mut std::io::stderr(),
+    )
+}
+
+/// [`image_build_with`], its warnings written to `warnings`.
+pub fn image_build_reporting(
+    docker: &dyn DockerTransport,
+    catalog: &Path,
+    args: &ImageBuildArgs,
+    context_parent: &Path,
+    warnings: &mut dyn std::io::Write,
+) -> Result<BuiltTaskImage> {
     let file = args
         .runtime
         .clone()
@@ -88,7 +105,8 @@ pub fn image_build_with(
         }
     };
     for component in definition.components.iter().filter(|c| !c.home.is_empty()) {
-        eprintln!(
+        let _ = writeln!(
+            warnings,
             "narsor-cli: warning: component '{}' copies host files into HOME ('home'); a \
              backend that runs images refuses it. The image is still usable by the local \
              controller.",
@@ -108,15 +126,25 @@ pub fn image_build_with(
         ))
     })?;
     let fingerprint = definition.fingerprint();
-    let versions = task_image::check_versions(
+    let versions = task_image::check_versions_reporting(
         &sealed,
         &BTreeMap::new(),
         VERSION_TIMEOUT,
         VERSION_OUTPUT_CAP,
+        &mut |component, error, _| {
+            let _ = writeln!(
+                warnings,
+                "narsor-cli: warning: the version script of component '{component}' {error}; \
+                 the build goes on with an empty version"
+            );
+        },
     );
     let base = &sealed.base.reference;
     if let Err(error) = docker.pull_image(base) {
-        eprintln!("narsor-cli: warning: cannot pull the base {base}, using a local copy: {error}");
+        let _ = writeln!(
+            warnings,
+            "narsor-cli: warning: cannot pull the base {base}, using a local copy: {error}"
+        );
     }
     let base_id = docker
         .inspect_image(base)

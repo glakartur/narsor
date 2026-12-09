@@ -7,7 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use narsor::cli::commands::{image_build_with, record_built, ImageBuildArgs};
+use narsor::cli::commands::{
+    image_build_reporting, image_build_with, record_built, ImageBuildArgs,
+};
 use narsor_docker::docker_fake::{DockerCall, FakeDocker};
 use narsor_model::domain::runtime_catalog::{BuiltTaskImage, RuntimeCatalog};
 
@@ -234,4 +236,29 @@ async fn the_command_reads_the_catalogue_of_the_cli_configuration() {
         code, 2,
         "a usage error: the catalogue has no runtime/runtime.yaml"
     );
+}
+
+#[test]
+fn a_failing_version_script_is_reported_and_the_build_goes_on() {
+    let temp = TempDir::new();
+    let file = catalogue(&temp.0);
+    let text = fs::read_to_string(&file)
+        .unwrap()
+        .replacen("echo 1.2.3", "exit 3", 1);
+    fs::write(&file, text).unwrap();
+    let docker = FakeDocker::new();
+    let mut warnings = Vec::new();
+
+    image_build_reporting(
+        &docker,
+        &temp.0,
+        &args("registry.example/team"),
+        &temp.0,
+        &mut warnings,
+    )
+    .expect("the build goes on");
+
+    let warnings = String::from_utf8(warnings).unwrap();
+    assert!(warnings.contains("component 'claude-code'"), "{warnings}");
+    assert!(warnings.contains("empty version"), "{warnings}");
 }

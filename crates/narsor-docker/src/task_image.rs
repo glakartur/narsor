@@ -44,12 +44,40 @@ impl BuildFailure {
 
 /// The `version` output of every component of `image` that has a script,
 /// each run with `timeout` and at most `cap` bytes of output kept. A script
-/// that fails keeps its output from `previous`, if any.
+/// that fails keeps its output from `previous`, if any, and is logged.
 pub fn check_versions(
     image: &TaskImage,
     previous: &BTreeMap<String, String>,
     timeout: Duration,
     cap: usize,
+) -> BTreeMap<String, String> {
+    check_versions_reporting(
+        image,
+        previous,
+        timeout,
+        cap,
+        &mut |component, error, kept| {
+            let kept = if kept {
+                "its previous version"
+            } else {
+                "an empty version"
+            };
+            tracing::warn!(
+                "task image: the version script of component '{component}' {error}; keeping {kept}"
+            );
+        },
+    )
+}
+
+/// [`check_versions`], each failing script handed to `report`: the
+/// component, why, and whether a previous output is kept (else the build
+/// argument is empty).
+pub fn check_versions_reporting(
+    image: &TaskImage,
+    previous: &BTreeMap<String, String>,
+    timeout: Duration,
+    cap: usize,
+    report: &mut dyn FnMut(&str, &str, bool),
 ) -> BTreeMap<String, String> {
     let mut versions = BTreeMap::new();
     for component in &image.components {
@@ -61,12 +89,9 @@ pub fn check_versions(
                 versions.insert(component.name.clone(), output);
             }
             Err(error) => {
-                tracing::warn!(
-                    "task image: the version script of component '{}' {error}; keeping its \
-                     previous version",
-                    component.name
-                );
-                if let Some(output) = previous.get(&component.name) {
+                let kept = previous.get(&component.name);
+                report(&component.name, &error.to_string(), kept.is_some());
+                if let Some(output) = kept {
                     versions.insert(component.name.clone(), output.clone());
                 }
             }
