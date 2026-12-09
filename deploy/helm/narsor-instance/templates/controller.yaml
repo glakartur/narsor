@@ -43,6 +43,9 @@ metadata:
   namespace: {{ $ns }}
   labels:
     {{- include "narsor-instance.labels" . | nindent 4 }}
+  # The controller's identity: kept on uninstall, like the namespace.
+  annotations:
+    {{- include "narsor-instance.kept" . | nindent 4 }}
 spec:
   accessModes: ["ReadWriteOnce"]
   {{- with .Values.persistence.storageClassName }}

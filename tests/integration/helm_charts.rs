@@ -389,6 +389,16 @@ fn the_instance_chart_renders_one_locked_down_instance() {
     }
     let task = named(&documents, "ServiceAccount", "narsor-task").unwrap();
     assert_eq!(task["automountServiceAccountToken"], false);
+
+    // `helm uninstall` keeps the data volumes, as it keeps the namespace.
+    for name in ["narsor-server-data", "narsor-controller-state"] {
+        let claim = named(&documents, "PersistentVolumeClaim", name).unwrap();
+        assert_eq!(
+            claim["metadata"]["annotations"]["helm.sh/resource-policy"],
+            "keep",
+            "{name}"
+        );
+    }
 }
 
 /// The seeded catalogue, written to a directory by the chart's own copy
@@ -440,6 +450,19 @@ fn the_seeded_admission_parameters_agree_with_the_controller_configuration() {
     // The images of the instance pass admission without any value set.
     assert_eq!(config.allowed_registries, ["registry.example/narsor/"]);
 
+    // An empty extra registry never becomes an allow-everything prefix.
+    let with_empty = helm_template_typed(
+        "narsor-instance",
+        "narsor-system",
+        &[("backend.allowedRegistries", "{,ghcr.io/acme/}")],
+    )
+    .expect("the chart renders");
+    let params = named(&with_empty, "ConfigMap", "narsor-admission").unwrap();
+    assert_eq!(
+        params["data"]["allowedRegistries"],
+        "registry.example/narsor/,ghcr.io/acme/"
+    );
+
     // The seeded catalogue is one the server can use.
     let (_dir, root) = seeded_catalog(&documents);
     let catalog = EnvironmentCatalog::new(&root);
@@ -457,12 +480,7 @@ fn the_seeded_admission_parameters_agree_with_the_controller_configuration() {
 #[test]
 #[ignore = "needs helm on PATH; CI runs it"]
 fn user_owned_objects_are_seeded_once_and_kept() {
-    let user_owned = [
-        "narsor-catalog",
-        "narsor-admission",
-        "narsor-controller-config",
-        "narsor-gateway-state",
-    ];
+    let user_owned = ["narsor-catalog", "narsor-admission", "narsor-controller-config"];
     for (seed, rendered) in [("true", true), ("false", false)] {
         let documents = instance_typed(&[("seed", seed)]);
         for name in user_owned {
@@ -477,6 +495,13 @@ fn user_owned_objects_are_seeded_once_and_kept() {
             }
         }
         assert!(named(&documents, "ConfigMap", "narsor-server-config").is_some());
+        // The gateway cannot create its state, so it never depends on seed.
+        let state = named(&documents, "ConfigMap", "narsor-gateway-state")
+            .unwrap_or_else(|| panic!("seed={seed}: narsor-gateway-state"));
+        assert_eq!(
+            state["metadata"]["annotations"]["helm.sh/resource-policy"],
+            "keep"
+        );
         assert!(named(&documents, "Deployment", "narsor-server").is_some());
         assert!(named(&documents, "Deployment", "narsor-controller").is_some());
     }
@@ -554,12 +579,20 @@ fn optional_objects_follow_their_switches() {
 #[ignore = "needs helm on PATH; CI runs it"]
 fn the_instance_chart_refuses_what_it_cannot_install() {
     let long = "a".repeat(55);
+    let bare_runtime = format!("busybox@sha256:{}", "a".repeat(64));
     // (typed --set, release namespace, the value the error names)
     for (sets, release_namespace, named_value) in [
         (
             vec![("images.server", "registry.example/narsor/server:1.0")],
             "narsor-system",
             "images.server",
+        ),
+        // Without a registry, the prefix would be empty and allow every
+        // image.
+        (
+            vec![("images.runtime", &bare_runtime)],
+            "narsor-system",
+            "images.runtime",
         ),
         (vec![("user", "Alice")], "narsor-system", "user"),
         (vec![("user", long.as_str())], "narsor-system", "user"),

@@ -17,8 +17,8 @@
 {{- end -}}
 {{- range $key := list "server" "controller" "runtime" "taskBase" -}}
 {{- $image := toString (index $.Values.images $key) -}}
-{{- if not (regexMatch "^[a-z0-9.:/_-]+@sha256:[0-9a-f]{64}$" $image) -}}
-{{- fail (printf "images.%s %q must be an image by digest (<name>@sha256:<64 hex>)" $key $image) -}}
+{{- if not (regexMatch "^[a-z0-9.:_-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$" $image) -}}
+{{- fail (printf "images.%s %q must be an image by digest with its registry (<registry>/<repository>@sha256:<64 hex>)" $key $image) -}}
 {{- end -}}
 {{- end -}}
 {{- if not .Values.oidc.issuer -}}
@@ -41,7 +41,7 @@
 {{/* The registries a task image may come from. */}}
 {{- define "narsor-instance.allowedRegistries" -}}
 {{- $list := list (include "narsor-instance.registryPrefix" .Values.images.runtime) (include "narsor-instance.registryPrefix" .Values.images.taskBase) -}}
-{{- $list = concat $list .Values.backend.allowedRegistries | uniq -}}
+{{- $list = concat $list (.Values.backend.allowedRegistries | default list) | compact | uniq -}}
 {{- toJson $list -}}
 {{- end -}}
 

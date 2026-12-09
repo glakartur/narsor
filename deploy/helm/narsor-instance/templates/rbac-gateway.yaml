@@ -27,9 +27,9 @@ rules:
     resources: ["services", "endpoints"]
     verbs: ["get"]
 ---
-{{- if include "narsor-instance.seeded" (dict "root" . "name" "narsor-gateway-state") }}
-# The gateway's state of this instance, created empty and then written only
-# by the gateway: owner-iss and owner-sub (the owner a sleeping instance
+{{- if not (lookup "v1" "ConfigMap" $ns "narsor-gateway-state") }}
+# The gateway's state of this instance, created empty whatever `seed` says
+# (the gateway cannot create it) and then written only by the gateway: owner-iss and owner-sub (the owner a sleeping instance
 # wakes for) and wake-at (the time the instance must be awake again).
 apiVersion: v1
 kind: ConfigMap

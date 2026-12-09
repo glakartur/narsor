@@ -1019,6 +1019,20 @@ pub fn check_pod_shape(pod: &Value, policy: &ShapePolicy) -> Result<(), Vec<Stri
     if field("ephemeralContainers").is_some() {
         problems.push("ephemeral containers are not allowed".to_string());
     }
+    // The egress NetworkPolicy selects task Pods by these labels.
+    let label = |key: &str| {
+        pod.pointer("/metadata/labels")
+            .and_then(|labels| labels.get(key))
+            .and_then(Value::as_str)
+    };
+    if label(MANAGED_BY.0) != Some(MANAGED_BY.1)
+        || !matches!(label(COMPONENT_LABEL), Some("workload" | READER_COMPONENT))
+    {
+        problems.push(format!(
+            "task Pods carry {}: {} and {COMPONENT_LABEL} workload or {READER_COMPONENT}",
+            MANAGED_BY.0, MANAGED_BY.1
+        ));
+    }
     if pod.pointer("/spec/securityContext/runAsNonRoot") != Some(&Value::Bool(true)) {
         problems.push("securityContext.runAsNonRoot must be true".to_string());
     }

@@ -553,6 +553,15 @@ limited to `-o json` and one `port-forward` line.
     `meta.helm.sh/release-namespace`). The chart then adopts it, and the
     Secrets can exist before any Pod starts (Rancher also needs the project
     annotation at creation);
+  - together with the Namespace and the Secrets, before `helm install`,
+    `narsor-admin` creates the ConfigMap `narsor-admission` (the same data
+    the chart would seed, with the chart's keep annotation and the Helm
+    adoption metadata) when it does not exist yet. Reason (plan B final
+    review): the shared admission bindings deny every Pod and PVC in a
+    labelled namespace whose `narsor-admission` the API server's parameter
+    cache has not seen yet, so a ConfigMap created by the same
+    `helm install` as the PVCs can make the install fail. The chart skips
+    rendering it when it exists (its `lookup` guard);
   - the registry is `kubectl patch configmap narsor-instances --type merge`
     (`null` deletes a key). It is created first when it is missing;
   - `internal_get` starts `kubectl port-forward -n <ns> service/narsor-server :<internalPort> --address 127.0.0.1`,
@@ -649,7 +658,7 @@ limited to `-o json` and one `port-forward` line.
 
 - [ ] **Step 1: Write the failing tests** with `FakeCluster`:
   - `add_prepares_secrets_before_the_chart_and_registers_after_it`: the op
-    log starts `Namespace, Secret(bootstrap), Secret(gateway), Helm{install:true}, Registry(set), Rollout(narsor-server)`.
+    log starts `Namespace, Secret(bootstrap), Secret(gateway), AdmissionParams, Helm{install:true}, Registry(set), Rollout(narsor-server)`.
     The output contains the URL and the fake's claim code.
   - `a_rerun_add_keeps_existing_secrets`: the first Helm call fails, so
     the result is an error and the registry has no entry. A second `add`

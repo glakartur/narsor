@@ -49,7 +49,8 @@ spec:
 ---
 # Task Pods: the server's internal port, DNS, and the internet without the
 # private ranges. Link-local (cloud metadata), loopback, "this network" and
-# multicast are always blocked; blockedCidrs adds to them.
+# multicast are always blocked unless an extraTo rule allows them
+# (NetworkPolicy rules are a union); blockedCidrs adds to them.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

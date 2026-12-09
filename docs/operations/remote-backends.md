@@ -484,6 +484,26 @@ helm install narsor-alice deploy/helm/narsor-instance -n narsor-system \
   --set 'owner.kubeSubjects[0].apiGroup=rbac.authorization.k8s.io'
 ```
 
+**Create `narsor-admission` first.** The shared bindings deny every Pod and
+PVC in a labelled namespace until the API server has seen that namespace's
+`narsor-admission` ConfigMap. When `helm install` creates it together with
+the PVCs, a PVC can be denied with "no params found" and the install fails.
+Create the namespace (with Helm's adoption metadata, so the release can
+take it over) and the ConfigMap before the first install; the chart then
+skips the ConfigMap, because it already exists. Or, after such a failure,
+run the same `helm upgrade --install` again:
+
+```bash
+kubectl create namespace narsor-u-alice
+kubectl label namespace narsor-u-alice app.kubernetes.io/managed-by=Helm
+kubectl annotate namespace narsor-u-alice \
+  meta.helm.sh/release-name=narsor-alice meta.helm.sh/release-namespace=narsor-system
+helm template narsor-alice deploy/helm/narsor-instance -n narsor-system <values> \
+  --show-only templates/admission-params.yaml | kubectl apply -f -
+```
+
+`narsor-admin` (a later version) does this for you.
+
 The release lives **outside** the user namespace (here in `narsor-system`):
 the chart owns the Namespace object and keeps it on uninstall
 (`helm.sh/resource-policy: keep`), together with the user-owned objects. A
@@ -519,8 +539,8 @@ instance namespace.
 | `limitRange.enabled`, `.defaultRequest`, `.default` | `true`; `100m/128Mi`; `1/1Gi` | LimitRange `narsor-limits` |
 | `networkPolicies.enabled` | `true` | the three NetworkPolicies below |
 | `networkPolicies.publicFrom` | `[]` = the gateway | peers allowed to the public port (until the gateway exists: the ingress controller) |
-| `networkPolicies.taskEgress.blockedCidrs` | the private ranges and `100.64.0.0/10` | not reachable from task Pods, in addition to the fixed `169.254.0.0/16` (cloud metadata), `127.0.0.0/8`, `0.0.0.0/8` and `224.0.0.0/4` |
-| `networkPolicies.taskEgress.extraTo` | `[]` | extra egress rules for tasks (internal Git hosts) |
+| `networkPolicies.taskEgress.blockedCidrs` | the private ranges and `100.64.0.0/10` | not reachable from task Pods, in addition to `169.254.0.0/16` (cloud metadata), `127.0.0.0/8`, `0.0.0.0/8` and `224.0.0.0/4`, which are always blocked unless an `extraTo` rule allows them |
+| `networkPolicies.taskEgress.extraTo` | `[]` | extra egress rules for tasks (internal Git hosts); egress rules are a union, so an `ipBlock` here re-opens what the blocked lists close |
 | `networkPolicies.dnsNamespace` | `kube-system` | task DNS egress |
 
 The namespace gets Pod Security `restricted`, the controller's

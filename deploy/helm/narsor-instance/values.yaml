@@ -115,6 +115,8 @@ networkPolicies:
   publicFrom: []
   taskEgress:
     blockedCidrs: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10]
-    # Extra egress rules for tasks (internal Git hosts, for example).
+    # Extra egress rules for tasks (internal Git hosts, for example). Rules
+    # are a union: an ipBlock here re-opens what the blocked lists close,
+    # cloud metadata (169.254.0.0/16) included.
     extraTo: []
   dnsNamespace: kube-system

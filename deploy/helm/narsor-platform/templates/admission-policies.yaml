@@ -58,6 +58,13 @@ spec:
     - expression: "!has(object.spec.ephemeralContainers)"
       message: "ephemeral containers are not allowed"
     - expression: >-
+        has(object.metadata.labels) &&
+        'app.kubernetes.io/managed-by' in object.metadata.labels &&
+        object.metadata.labels['app.kubernetes.io/managed-by'] == 'narsor' &&
+        'narsor.dev/component' in object.metadata.labels &&
+        object.metadata.labels['narsor.dev/component'] in ['workload', 'reader']
+      message: "task Pods carry app.kubernetes.io/managed-by: narsor and narsor.dev/component workload or reader (the egress NetworkPolicy selects them by these labels)"
+    - expression: >-
         has(object.spec.securityContext) &&
         has(object.spec.securityContext.runAsNonRoot) &&
         object.spec.securityContext.runAsNonRoot == true

@@ -855,6 +855,21 @@ fn the_pod_never_restarts_and_hostile_shapes_are_refused() {
                     serde_json::json!([{"secretRef": {"name": "kube-admin"}}])
             }),
         ),
+        // The egress NetworkPolicy selects task Pods by these labels: a Pod
+        // without them would escape it.
+        (
+            "no managed-by label",
+            Box::new(|p| {
+                p["metadata"]["labels"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("app.kubernetes.io/managed-by");
+            }),
+        ),
+        (
+            "other component",
+            Box::new(|p| p["metadata"]["labels"]["narsor.dev/component"] = "storage".into()),
+        ),
     ];
     for (what, mutate) in mutations {
         let mut hostile = pod.clone();
@@ -2318,6 +2333,8 @@ fn the_admission_policy_covers_the_pod_contract() {
         "-launch-",
         "allowedSecrets",
         "valueFrom",
+        "app.kubernetes.io/managed-by",
+        "narsor.dev/component",
     ] {
         assert!(expressions.contains(needle), "no rule mentions {needle}");
     }
