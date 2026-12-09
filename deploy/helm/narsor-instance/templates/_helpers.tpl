@@ -116,6 +116,24 @@ server:
   oidc:
     issuer: {{ .Values.oidc.issuer | quote }}
     audience: {{ .Values.oidc.audience | quote }}
+    {{- with .Values.oidc.clientId }}
+    client_id: {{ . | quote }}
+    {{- end }}
+    {{- with .Values.oidc.clientScopes }}
+    client_scopes:
+      {{- range . }}
+      - {{ . | quote }}
+      {{- end }}
+    {{- end }}
+    {{- with .Values.oidc.clientExtraParams }}
+    client_extra_params:
+      {{- range $key, $value := . }}
+      - {{ printf "%s=%s" $key $value | quote }}
+      {{- end }}
+    {{- end }}
+    {{- with .Values.oidc.clientRedirectUri }}
+    client_redirect_uri: {{ . | quote }}
+    {{- end }}
   tls:
     termination: proxy
     trusted_proxies:

@@ -175,6 +175,40 @@ mod tests {
     }
 
     #[test]
+    fn the_login_configuration_reaches_the_chart_values_in_the_chart_shape() {
+        let name = InstanceName::new("alice").unwrap();
+        let base = "chart: ./chart\ninstance_url: https://n.example/u/{user}\n";
+        let without = AdminConfig::parse(&format!(
+            "{base}oidc: {{issuer: https://issuer.example, audience: narsor}}\n"
+        ))
+        .unwrap();
+        let values = instance_values(&without, &name, &[], &image_set(), true);
+        assert_eq!(
+            values["oidc"],
+            json!({"issuer": "https://issuer.example", "audience": "narsor"})
+        );
+
+        let with = AdminConfig::parse(&format!(
+            "{base}oidc:\n  issuer: https://issuer.example\n  audience: narsor\n  \
+             client_id: narsor-cli\n  client_scopes: [openid]\n  \
+             client_extra_params: {{audience: https://n.example}}\n  \
+             client_redirect_uri: http://127.0.0.1:8400/callback\n"
+        ))
+        .unwrap();
+        let values = instance_values(&with, &name, &[], &image_set(), true);
+        assert_eq!(values["oidc"]["clientId"], "narsor-cli");
+        assert_eq!(values["oidc"]["clientScopes"], json!(["openid"]));
+        assert_eq!(
+            values["oidc"]["clientExtraParams"],
+            json!({"audience": "https://n.example"})
+        );
+        assert_eq!(
+            values["oidc"]["clientRedirectUri"],
+            "http://127.0.0.1:8400/callback"
+        );
+    }
+
+    #[test]
     fn subjects_are_parsed() {
         assert_eq!(
             Subject::parse("ServiceAccount:ci/deployer")

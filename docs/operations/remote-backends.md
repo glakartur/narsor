@@ -528,6 +528,7 @@ instance namespace.
 | `namespaceLabels`, `namespaceAnnotations` | `{}` | added to the Namespace; the Pod Security labels and `narsor.dev/admission` cannot be overridden |
 | `images.server`, `.controller`, `.runtime`, `.taskBase` | required, by digest | Deployments; `runtime.yaml` |
 | `oidc.issuer`, `oidc.audience` | required | `server.oidc.*` |
+| `oidc.clientId`, `oidc.clientScopes`, `oidc.clientExtraParams` (a map), `oidc.clientRedirectUri` | empty (no login configuration) | `server.oidc.client_*`; see [the login configuration](oidc-login.md) |
 | `server.trustedProxies` | required, non-empty list | `server.tls.trusted_proxies` |
 | `server.ownerSubject` | `""` | `server.owner_subject` when set |
 | `server.publicPort`, `server.internalPort` | `8080`, `8081` | binds, container ports, Service |

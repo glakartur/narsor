@@ -100,10 +100,10 @@ oidc:                         # required: the identity provider every instance t
   issuer: https://issuer.example.com
   audience: narsor-api
   # Optional, for clients' login (passed as oidc.clientId, .clientScopes,
-  # .clientExtraParams, .clientRedirectUri when set):
+  # .clientExtraParams, .clientRedirectUri when set; see oidc-login.md):
   # client_id: narsor-cli
   # client_scopes: [openid, offline_access]
-  # client_extra_params: ["audience=narsor-api"]
+  # client_extra_params: {audience: narsor-api}
   # client_redirect_uri: http://127.0.0.1/callback
 images: v1.4.0                # optional default of `instance add --images`
 release_images_url: https://github.com/glakartur/narsor/releases/download/{tag}/images.json

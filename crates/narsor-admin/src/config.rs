@@ -63,9 +63,10 @@ pub struct OidcValues {
     /// The scopes clients ask for (`oidc.clientScopes`).
     #[serde(default)]
     pub client_scopes: Option<Vec<String>>,
-    /// Extra authorization parameters (`oidc.clientExtraParams`).
+    /// Extra authorization parameters, name to value
+    /// (`oidc.clientExtraParams`, a map like the chart's).
     #[serde(default)]
-    pub client_extra_params: Option<Vec<String>>,
+    pub client_extra_params: Option<std::collections::BTreeMap<String, String>>,
     /// The redirect URI (`oidc.clientRedirectUri`).
     #[serde(default)]
     pub client_redirect_uri: Option<String>,

@@ -834,3 +834,62 @@ fn the_instance_chart_hands_the_bootstrap_code_to_server_and_controller() {
         );
     }
 }
+
+/// The login configuration the rendered server config publishes, as the
+/// server itself reads and validates that config.
+fn published_login(documents: &[Value]) -> Option<narsor_protocol::api::OidcClientConfig> {
+    use narsor_engine::auth::SecurityPlan;
+    use narsor_engine::config::cascade::ConfigCascade;
+    use narsor_engine::config::resolve::{resolve_with, Environment, Flags};
+    use narsor_engine::config::Scope;
+
+    let server_config = named(documents, "ConfigMap", "narsor-server-config").unwrap();
+    let dir = std::env::temp_dir().join(format!("narsor-helm-login-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.yaml");
+    std::fs::write(
+        &path,
+        server_config["data"]["config.yaml"].as_str().unwrap(),
+    )
+    .unwrap();
+    let env = Environment::new();
+    let cascade = ConfigCascade::with_dirs(Some(path), None, None);
+    let resolved = resolve_with(&Flags::default(), &env, &cascade, Scope::SERVER);
+    let settings = narsor_server::settings::configure(&resolved, &env);
+    let _ = std::fs::remove_dir_all(&dir);
+    match settings
+        .unwrap_or_else(|problems| panic!("the server refuses: {problems:?}"))
+        .security
+    {
+        SecurityPlan::Network(plan) => plan.client,
+        SecurityPlan::Trusted { .. } => panic!("not network mode"),
+    }
+}
+
+#[test]
+#[ignore = "needs helm on PATH; CI runs it"]
+fn the_instance_chart_publishes_the_login_configuration_it_is_given() {
+    assert_eq!(published_login(&instance(&[])), None);
+
+    let documents = instance_typed(&[
+        ("oidc.clientId", "narsor-cli"),
+        ("oidc.clientScopes", "{openid,offline_access}"),
+        ("oidc.clientExtraParams.audience", "https://n"),
+        ("oidc.clientExtraParams.prompt", "login"),
+        ("oidc.clientRedirectUri", "http://127.0.0.1:8400/callback"),
+    ]);
+
+    assert_eq!(
+        published_login(&documents),
+        Some(narsor_protocol::api::OidcClientConfig {
+            issuer: "https://issuer.example".to_string(),
+            client_id: "narsor-cli".to_string(),
+            scopes: vec!["openid".to_string(), "offline_access".to_string()],
+            extra_params: [("audience", "https://n"), ("prompt", "login")]
+                .into_iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+            redirect_uri: Some("http://127.0.0.1:8400/callback".to_string()),
+        })
+    );
+}

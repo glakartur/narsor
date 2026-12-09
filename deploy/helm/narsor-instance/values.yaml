@@ -22,6 +22,17 @@ images:
 oidc:
   issuer: ""
   audience: ""
+  # Optional: the login configuration `narsor-cli auth login` reads from
+  # GET /auth/v1/client-config (docs/operations/oidc-login.md). Empty
+  # clientId publishes none; the other three need a clientId.
+  clientId: ""
+  # The scopes; empty means openid offline_access.
+  clientScopes: []
+  # Extra authorization parameters, for example {audience: https://narsor.example.com}.
+  # A value cannot contain a comma.
+  clientExtraParams: {}
+  # A loopback http:// redirect URI; empty means http://127.0.0.1/callback.
+  clientRedirectUri: ""
 
 server:
   # Required: the addresses or CIDR ranges of the TLS-terminating proxies
