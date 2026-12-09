@@ -27,6 +27,9 @@ pub const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1/callback";
 /// nothing and it is not a JWT.
 const FALLBACK_LIFETIME_SECS: i64 = 300;
 
+/// The longest `expires_in` believed: one year.
+const MAX_LIFETIME_SECS: i64 = 31_536_000;
+
 /// The device code grant type (RFC 8628).
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
@@ -333,14 +336,7 @@ async fn token_call(endpoint: &str, form: &[(&str, &str)]) -> Result<TokenSet, T
             "the token endpoint sent no usable access token: {error}"
         )))
     })?;
-    let now = Utc::now();
-    let lifetime = answer
-        .expires_in
-        .as_ref()
-        .and_then(|value| value.as_i64().or_else(|| value.as_str()?.parse().ok()))
-        .map(|seconds| now + chrono::Duration::seconds(seconds))
-        .or_else(|| jwt_expiry(&answer.access_token))
-        .unwrap_or(now + chrono::Duration::seconds(FALLBACK_LIFETIME_SECS));
+    let lifetime = expires_at(Utc::now(), answer.expires_in.as_ref(), &answer.access_token);
     Ok(TokenSet {
         access_token: answer.access_token,
         refresh_token: answer.refresh_token.filter(|token| !token.is_empty()),
@@ -373,6 +369,22 @@ fn with(error: &str, description: &str) -> String {
     }
 }
 
+/// When an access token issued at `now` expires: `now + expires_in` (0 s
+/// to one year), else its `exp` claim when it is a JWT, else five minutes.
+fn expires_at(now: DateTime<Utc>, expires_in: Option<&Value>, access_token: &str) -> DateTime<Utc> {
+    expires_in
+        .and_then(|value| value.as_i64().or_else(|| value.as_str()?.parse().ok()))
+        .and_then(|seconds| {
+            // A year at most; a negative or absurd answer is not trusted.
+            if !(0..=MAX_LIFETIME_SECS).contains(&seconds) {
+                return None;
+            }
+            now.checked_add_signed(chrono::Duration::try_seconds(seconds)?)
+        })
+        .or_else(|| jwt_expiry(access_token))
+        .unwrap_or(now + chrono::Duration::seconds(FALLBACK_LIFETIME_SECS))
+}
+
 /// The `exp` claim of a JWT access token, decoded without verification:
 /// only to schedule the refresh. `None` for an opaque token.
 fn jwt_expiry(token: &str) -> Option<DateTime<Utc>> {
@@ -387,6 +399,20 @@ fn jwt_expiry(token: &str) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unusable_expires_in_falls_back_to_five_minutes() {
+        let now = Utc::now();
+        for (expires_in, expected) in [
+            (serde_json::json!(3600), 3600),
+            (serde_json::json!("3600"), 3600),
+            (serde_json::json!(i64::MAX), FALLBACK_LIFETIME_SECS),
+            (serde_json::json!(-30), FALLBACK_LIFETIME_SECS),
+        ] {
+            let expiry = expires_at(now, Some(&expires_in), "opaque");
+            assert_eq!((expiry - now).num_seconds(), expected, "{expires_in}");
+        }
+    }
 
     #[test]
     fn the_expiry_of_a_jwt_access_token_is_its_exp_claim() {
