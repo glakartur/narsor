@@ -16,6 +16,12 @@ pub mod fake;
 pub const REGISTRY_CONFIGMAP: &str = "narsor-instances";
 /// The ConfigMap of an instance's admission parameters (plan B).
 pub const ADMISSION_CONFIGMAP: &str = "narsor-admission";
+/// The label `narsor-admin` sets on every object it creates; an existing
+/// object without it was made by somebody else.
+pub const CREATED_BY_LABEL: &str = "app.kubernetes.io/created-by";
+/// The value of [`CREATED_BY_LABEL`].
+pub const CREATED_BY: &str = "narsor-admin";
+
 /// The ConfigMap the gateway keeps an instance's sleep state in.
 pub const GATEWAY_STATE_CONFIGMAP: &str = "narsor-gateway-state";
 
@@ -63,6 +69,14 @@ pub trait Cluster {
         labels: &BTreeMap<String, String>,
         annotations: &BTreeMap<String, String>,
     ) -> Result<()>;
+    /// The labels of the Namespace, `None` when it does not exist.
+    fn namespace_labels(&self, namespace: &str) -> Result<Option<BTreeMap<String, String>>>;
+    /// The labels of the Secret, `None` when it does not exist.
+    fn secret_labels(
+        &self,
+        namespace: &str,
+        secret: &str,
+    ) -> Result<Option<BTreeMap<String, String>>>;
     /// Creates the instance's `narsor-admission` ConfigMap, exactly as the
     /// chart would seed it from `values`, when it does not exist yet;
     /// whether it was created. Without it, the shared admission bindings
@@ -72,8 +86,9 @@ pub trait Cluster {
         name: &InstanceName,
         values: &serde_json::Value,
     ) -> Result<bool>;
-    /// Creates the Secret with one key when it does not exist; whether it
-    /// was created. An existing Secret is never changed.
+    /// Creates the Secret with one key, labelled [`CREATED_BY_LABEL`], when
+    /// it does not exist; whether it was created. An existing Secret is
+    /// never changed.
     fn create_secret_if_absent(
         &self,
         namespace: &str,

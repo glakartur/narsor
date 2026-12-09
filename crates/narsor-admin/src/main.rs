@@ -50,6 +50,10 @@ enum InstanceCommand {
         /// configuration).
         #[arg(long)]
         images: Option<String>,
+        /// Install into a Namespace, and keep Secrets, that narsor-admin
+        /// did not create.
+        #[arg(long)]
+        adopt: bool,
     },
     /// List the instances.
     List,
@@ -103,13 +107,16 @@ fn run(cli: Cli) -> Result<()> {
             user,
             subjects,
             images,
+            adopt,
         }) => {
             let subjects = subjects
                 .iter()
                 .map(|subject| Subject::parse(subject))
                 .collect::<Result<Vec<_>>>()?;
             let images = load_images(&config, images.as_deref())?;
-            add::run(&cluster, &config, &user, &subjects, &images, &mut out)
+            add::run(
+                &cluster, &config, &user, &subjects, &images, adopt, &mut out,
+            )
         }
         Command::Instance(InstanceCommand::List) => list::run(&cluster, &mut out),
         Command::Instance(InstanceCommand::Remove { user, yes }) => {

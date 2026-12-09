@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use narsor_protocol::internal::{BootstrapState, BootstrapStatus};
 
 use super::status::{fetch_bootstrap_status, GATEWAY_SECRET};
-use crate::cluster::Cluster;
+use crate::cluster::{Cluster, CREATED_BY, CREATED_BY_LABEL};
 use crate::config::AdminConfig;
 use crate::images::ImageSet;
 use crate::names::InstanceName;
@@ -30,6 +30,7 @@ pub fn run(
     user: &str,
     subjects: &[Subject],
     images: &ImageSet,
+    adopt: bool,
     out: &mut dyn Write,
 ) -> Result<()> {
     let name = InstanceName::new(user)?;
@@ -53,6 +54,7 @@ pub fn run(
         )));
     }
 
+    refuse_foreign_objects(cluster, &name, adopt)?;
     let (labels, annotations) = namespace_metadata(config, &name);
     cluster.ensure_namespace(&name, &labels, &annotations)?;
     cluster.create_secret_if_absent(
@@ -100,6 +102,39 @@ pub fn run(
              plugin enforces them (set network_policies_enforced: true)"
         )
         .map_err(write)?;
+    }
+    Ok(())
+}
+
+/// Refuses, before any change, a Namespace or Secret of the instance that
+/// narsor-admin did not create (no [`CREATED_BY_LABEL`]), unless `adopt`:
+/// then the Namespace is taken over and the Secrets are kept as they are.
+fn refuse_foreign_objects(cluster: &dyn Cluster, name: &InstanceName, adopt: bool) -> Result<()> {
+    if adopt {
+        return Ok(());
+    }
+    let ours = |labels: &BTreeMap<String, String>| {
+        labels.get(CREATED_BY_LABEL).map(String::as_str) == Some(CREATED_BY)
+    };
+    if let Some(labels) = cluster.namespace_labels(&name.namespace)? {
+        if !ours(&labels) {
+            return Err(AdminError::Invalid(format!(
+                "the namespace {} exists and narsor-admin did not create it; check whose it is, \
+                 then pass --adopt to install the instance into it",
+                name.namespace
+            )));
+        }
+    }
+    for secret in [BOOTSTRAP_SECRET, GATEWAY_SECRET] {
+        if let Some(labels) = cluster.secret_labels(&name.namespace, secret)? {
+            if !ours(&labels) {
+                return Err(AdminError::Invalid(format!(
+                    "the Secret {secret} in {} exists and narsor-admin did not create it; \
+                     delete it, or pass --adopt to keep and use it",
+                    name.namespace
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -176,6 +211,7 @@ pub fn namespace_metadata(
         ("pod-security.kubernetes.io/enforce", "restricted"),
         ("pod-security.kubernetes.io/enforce-version", "latest"),
         ("narsor.dev/admission", "enforce"),
+        (CREATED_BY_LABEL, CREATED_BY),
     ] {
         labels.insert(key.to_string(), value.to_string());
     }

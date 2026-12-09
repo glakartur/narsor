@@ -11,7 +11,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::{
-    Cluster, Deployment, Release, ADMISSION_CONFIGMAP, GATEWAY_STATE_CONFIGMAP, REGISTRY_CONFIGMAP,
+    Cluster, Deployment, Release, ADMISSION_CONFIGMAP, CREATED_BY, CREATED_BY_LABEL,
+    GATEWAY_STATE_CONFIGMAP, REGISTRY_CONFIGMAP,
 };
 use crate::config::AdminConfig;
 use crate::names::InstanceName;
@@ -193,7 +194,7 @@ impl CliCluster {
             "metadata": {
                 "name": REGISTRY_CONFIGMAP,
                 "namespace": self.system_namespace,
-                "labels": {"app.kubernetes.io/part-of": "narsor"},
+                "labels": {"app.kubernetes.io/part-of": "narsor", CREATED_BY_LABEL: CREATED_BY},
             },
             "data": {},
         }))
@@ -398,6 +399,50 @@ impl Cluster for CliCluster {
             .map(|_| ())
     }
 
+    fn namespace_labels(&self, namespace: &str) -> Result<Option<BTreeMap<String, String>>> {
+        let text = self.kubectl(&[
+            "get",
+            "namespace",
+            namespace,
+            "--ignore-not-found",
+            "-o",
+            "json",
+        ])?;
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        let object: Value = serde_json::from_str(&text)
+            .map_err(|error| AdminError::Cluster(format!("kubectl get namespace: {error}")))?;
+        Ok(Some(string_map(&object["metadata"]["labels"])))
+    }
+
+    fn secret_labels(
+        &self,
+        namespace: &str,
+        secret: &str,
+    ) -> Result<Option<BTreeMap<String, String>>> {
+        // Only the metadata: the value is not read here.
+        if !self.exists(namespace, "secret", secret)? {
+            return Ok(None);
+        }
+        let text = self.kubectl(&[
+            "get",
+            "secret",
+            secret,
+            "-n",
+            namespace,
+            "-o",
+            "jsonpath={.metadata.labels}",
+        ])?;
+        let labels: Value = if text.trim().is_empty() {
+            json!({})
+        } else {
+            serde_json::from_str(&text)
+                .map_err(|error| AdminError::Cluster(format!("kubectl get secret: {error}")))?
+        };
+        Ok(Some(string_map(&labels)))
+    }
+
     fn ensure_admission_params(&self, name: &InstanceName, values: &Value) -> Result<bool> {
         if self.exists(&name.namespace, "configmap", ADMISSION_CONFIGMAP)? {
             return Ok(false);
@@ -430,6 +475,11 @@ impl Cluster for CliCluster {
         for (key, value) in string_map(&self.adoption_annotations(&name.release)) {
             annotations[key] = Value::String(value);
         }
+        let labels = &mut manifest["metadata"]["labels"];
+        if !labels.is_object() {
+            *labels = json!({});
+        }
+        labels[CREATED_BY_LABEL] = json!(CREATED_BY);
         self.create(&manifest)
     }
 
@@ -450,7 +500,7 @@ impl Cluster for CliCluster {
             "metadata": {
                 "name": secret,
                 "namespace": namespace,
-                "labels": {"app.kubernetes.io/part-of": "narsor"},
+                "labels": {"app.kubernetes.io/part-of": "narsor", CREATED_BY_LABEL: CREATED_BY},
             },
             "stringData": { key: value },
         }))

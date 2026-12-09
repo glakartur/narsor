@@ -1,13 +1,13 @@
 //! An in-memory [`Cluster`] that records every change it is asked for.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use narsor_protocol::internal::BootstrapStatus;
 use serde_json::Value;
 
-use super::{Cluster, Deployment, Release};
+use super::{Cluster, Deployment, Release, CREATED_BY, CREATED_BY_LABEL};
 use crate::names::InstanceName;
 use crate::{AdminError, Result};
 
@@ -33,8 +33,9 @@ pub enum Op {
 pub struct FakeCluster {
     pub ops: RefCell<Vec<Op>>,
     pub releases: RefCell<BTreeMap<String, (Release, Value)>>,
-    pub namespaces: RefCell<BTreeSet<String>>,
-    pub secrets: RefCell<BTreeMap<(String, String), (String, String)>>,
+    pub namespaces: RefCell<BTreeMap<String, BTreeMap<String, String>>>,
+    /// `(namespace, name)` → `(key, value, labels)`.
+    pub secrets: RefCell<BTreeMap<(String, String), (String, String, BTreeMap<String, String>)>>,
     pub deployments: RefCell<BTreeMap<(String, String), Deployment>>,
     pub registry: RefCell<BTreeMap<String, String>>,
     pub gateway: RefCell<BTreeMap<String, BTreeMap<String, String>>>,
@@ -58,6 +59,21 @@ impl FakeCluster {
         self.statuses
             .borrow_mut()
             .insert(namespace.to_string(), status);
+    }
+
+    /// A Namespace somebody else made.
+    pub fn foreign_namespace(&self, namespace: &str) {
+        self.namespaces
+            .borrow_mut()
+            .insert(namespace.to_string(), BTreeMap::new());
+    }
+
+    /// A Secret somebody else made.
+    pub fn foreign_secret(&self, namespace: &str, secret: &str, key: &str, value: &str) {
+        self.secrets.borrow_mut().insert(
+            (namespace.to_string(), secret.to_string()),
+            (key.to_string(), value.to_string(), BTreeMap::new()),
+        );
     }
 
     pub fn set_replicas(&self, namespace: &str, replicas: i32) {
@@ -148,12 +164,32 @@ impl Cluster for FakeCluster {
     fn ensure_namespace(
         &self,
         name: &InstanceName,
-        _labels: &BTreeMap<String, String>,
+        labels: &BTreeMap<String, String>,
         _annotations: &BTreeMap<String, String>,
     ) -> Result<()> {
-        self.namespaces.borrow_mut().insert(name.namespace.clone());
+        self.namespaces
+            .borrow_mut()
+            .entry(name.namespace.clone())
+            .or_default()
+            .extend(labels.clone());
         self.record(Op::Namespace(name.namespace.clone()));
         Ok(())
+    }
+
+    fn namespace_labels(&self, namespace: &str) -> Result<Option<BTreeMap<String, String>>> {
+        Ok(self.namespaces.borrow().get(namespace).cloned())
+    }
+
+    fn secret_labels(
+        &self,
+        namespace: &str,
+        secret: &str,
+    ) -> Result<Option<BTreeMap<String, String>>> {
+        Ok(self
+            .secrets
+            .borrow()
+            .get(&(namespace.to_string(), secret.to_string()))
+            .map(|(_, _, labels)| labels.clone()))
     }
 
     fn ensure_admission_params(&self, _name: &InstanceName, _values: &Value) -> Result<bool> {
@@ -174,7 +210,8 @@ impl Cluster for FakeCluster {
         if secrets.contains_key(&id) {
             return Ok(false);
         }
-        secrets.insert(id, (key.to_string(), value.to_string()));
+        let labels = BTreeMap::from([(CREATED_BY_LABEL.to_string(), CREATED_BY.to_string())]);
+        secrets.insert(id, (key.to_string(), value.to_string(), labels));
         Ok(true)
     }
 
@@ -183,8 +220,8 @@ impl Cluster for FakeCluster {
             .secrets
             .borrow()
             .get(&(namespace.to_string(), secret.to_string()))
-            .filter(|(k, _)| k == key)
-            .map(|(_, v)| v.clone()))
+            .filter(|(k, _, _)| k == key)
+            .map(|(_, v, _)| v.clone()))
     }
 
     fn deployment(&self, namespace: &str, name: &str) -> Result<Option<Deployment>> {
@@ -201,7 +238,7 @@ impl Cluster for FakeCluster {
     }
 
     fn data_summary(&self, namespace: &str) -> Result<Vec<String>> {
-        Ok(if self.namespaces.borrow().contains(namespace) {
+        Ok(if self.namespaces.borrow().contains_key(namespace) {
             vec![
                 "PVC narsor-server-data (10Gi)".to_string(),
                 "Secret narsor-gateway-secret".to_string(),

@@ -59,6 +59,7 @@ pub(crate) fn add_ready(cluster: &FakeCluster, config: &AdminConfig, user: &str,
         user,
         &subjects,
         &images(version),
+        false,
         &mut Vec::new(),
     )
     .expect("add");
@@ -76,6 +77,7 @@ fn add_prepares_secrets_before_the_chart_and_registers_after_it() {
         "alice",
         &subjects,
         &images("1.4.0"),
+        false,
         &mut out,
     )
     .expect("add");
@@ -120,6 +122,7 @@ fn a_rerun_add_keeps_existing_secrets() {
             "alice",
             &subjects,
             &images("1.4.0"),
+            false,
             &mut Vec::new(),
         )
     };
@@ -152,6 +155,7 @@ fn add_refuses_an_installed_instance() {
         "alice",
         &subjects,
         &images("1.4.0"),
+        false,
         &mut Vec::new(),
     )
     .expect_err("installed")
@@ -171,6 +175,7 @@ fn add_reports_the_last_state_when_the_controller_never_takes_the_lease() {
         "alice",
         &subjects,
         &images("1.4.0"),
+        false,
         &mut Vec::new(),
     )
     .expect_err("never ready")
@@ -330,4 +335,64 @@ fn instance_text_reaches_the_terminal_without_control_characters() {
         );
         assert!(out.contains("\\x1b"), "{out:?}");
     }
+}
+
+#[test]
+fn add_never_adopts_foreign_objects_unless_asked() {
+    let subjects = [Subject::parse("User:alice").unwrap()];
+    let add = |cluster: &FakeCluster, adopt: bool| {
+        cluster.set_status("narsor-u-alice", status(false, BootstrapState::Ready));
+        add::run(
+            cluster,
+            &config(""),
+            "alice",
+            &subjects,
+            &images("1.4.0"),
+            adopt,
+            &mut Vec::new(),
+        )
+    };
+
+    // A Namespace narsor-admin did not create.
+    let cluster = FakeCluster::default();
+    cluster.foreign_namespace("narsor-u-alice");
+    let error = add(&cluster, false)
+        .expect_err("foreign namespace")
+        .to_string();
+    assert!(
+        error.contains("narsor-u-alice") && error.contains("--adopt"),
+        "{error}"
+    );
+    assert!(cluster.ops().is_empty());
+    add(&cluster, true).expect("--adopt takes the namespace over");
+    assert_eq!(cluster.registry().unwrap()["alice"], "narsor-u-alice");
+
+    // A Secret narsor-admin did not create, in its own Namespace.
+    let cluster = FakeCluster::default();
+    add(&cluster, false).expect("fresh");
+    cluster.releases.borrow_mut().clear();
+    cluster.foreign_secret("narsor-u-alice", BOOTSTRAP_SECRET, "code", "planted");
+    cluster.ops.borrow_mut().clear();
+    let error = add(&cluster, false)
+        .expect_err("foreign secret")
+        .to_string();
+    assert!(
+        error.contains(BOOTSTRAP_SECRET) && error.contains("--adopt"),
+        "{error}"
+    );
+    assert!(cluster.ops().is_empty());
+    add(&cluster, true).expect("--adopt keeps the secret");
+    assert_eq!(
+        cluster
+            .read_secret("narsor-u-alice", BOOTSTRAP_SECRET, "code")
+            .unwrap()
+            .as_deref(),
+        Some("planted")
+    );
+
+    // A rerun over its own objects needs no --adopt.
+    let cluster = FakeCluster::default();
+    cluster.fail_helm_call.set(Some(1));
+    assert!(add(&cluster, false).is_err());
+    add(&cluster, false).expect("the rerun is idempotent");
 }
