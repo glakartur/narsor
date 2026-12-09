@@ -2,8 +2,10 @@
 //!
 //! It answers every request that is not the callback with `404` and keeps
 //! waiting (a browser asks for `/favicon.ico`, prefetches…). The callback
-//! ends the login: with the code, or — on a provider `error` or a `state`
-//! that does not match — with [`LoginError::Denied`].
+//! with this login's `state` ends the login: with the code, or — on a
+//! provider `error` — with [`LoginError::Denied`]. A callback with another
+//! `state` (a stale tab, another local program) gets `400` and the wait
+//! goes on.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
@@ -22,6 +24,8 @@ const MAX_HEAD: usize = 8 * 1024;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 
 const DONE_PAGE: &str = "Narsor login finished. You can close this window.";
+const STALE_PAGE: &str =
+    "This is not the Narsor login in progress. Start the login again from the terminal.";
 const FAILED_PAGE: &str = "Narsor login failed. Return to the terminal for details.";
 
 /// A bound loopback listener and the redirect URI that reaches it.
@@ -63,10 +67,19 @@ impl Loopback {
             .port();
         let mut listeners = vec![listener];
         if host == "localhost" {
-            // A browser may resolve localhost to ::1 first. Best effort: a
-            // host without IPv6 still has the IPv4 listener.
-            if let Ok(v6) = TcpListener::bind((Ipv6Addr::LOCALHOST, bound)).await {
-                listeners.push(v6);
+            // A browser may resolve localhost to ::1 first. A host without
+            // IPv6 keeps the IPv4 listener only; but a port somebody else
+            // holds on ::1 would hand them the callback, so that fails.
+            match TcpListener::bind((Ipv6Addr::LOCALHOST, bound)).await {
+                Ok(v6) => listeners.push(v6),
+                Err(error) if error.kind() == std::io::ErrorKind::AddrNotAvailable => {}
+                Err(error) => {
+                    return Err(LoginError::Io(format!(
+                        "cannot listen on [::1]:{bound} for the login callback ({error}); \
+                         another program may hold the port: choose another port, or use \
+                         127.0.0.1 in the redirect URI"
+                    )))
+                }
             }
         }
         url.set_port(Some(bound))
@@ -131,7 +144,13 @@ async fn serve(
         respond(&mut stream, "404 Not Found", "Not found.").await;
         return None;
     };
-    let outcome = callback_outcome(&url, expected_state);
+    // A callback of another login (a stale tab, another local program)
+    // must not end this one: it is refused, and the wait goes on.
+    if state_of(&url).as_deref() != Some(expected_state) {
+        respond(&mut stream, "400 Bad Request", STALE_PAGE).await;
+        return None;
+    }
+    let outcome = callback_outcome(&url);
     let page = if outcome.is_ok() {
         DONE_PAGE
     } else {
@@ -141,19 +160,19 @@ async fn serve(
     Some(outcome)
 }
 
-fn callback_outcome(url: &Url, expected_state: &str) -> Result<String, LoginError> {
+fn state_of(url: &Url) -> Option<String> {
+    url.query_pairs()
+        .find(|(key, _)| key == "state")
+        .map(|(_, value)| value.into_owned())
+}
+
+/// The code of a callback that carries this login's state.
+fn callback_outcome(url: &Url) -> Result<String, LoginError> {
     let param = |name: &str| {
         url.query_pairs()
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.into_owned())
     };
-    if param("state").as_deref() != Some(expected_state) {
-        return Err(LoginError::Denied(
-            "the login callback carried a state this login did not send (a forged or stale \
-             callback)"
-                .to_string(),
-        ));
-    }
     if let Some(error) = param("error") {
         let description = param("error_description")
             .map(|text| format!(": {}", printable(&text)))

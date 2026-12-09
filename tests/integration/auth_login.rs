@@ -118,38 +118,90 @@ async fn stray_requests_do_not_end_the_login() {
 }
 
 #[tokio::test]
-async fn a_denied_or_forged_callback_ends_the_login() {
+async fn a_denied_callback_ends_the_login() {
     let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
     let metadata = discover(&issuer.issuer()).await.unwrap();
-    for (query, expected) in [
-        (
-            "error=access_denied&error_description=no%0Away&state={state}",
-            "access_denied",
-        ),
-        ("code=stolen&state=forged", "state"),
-    ] {
-        let open = move |url: &str| {
-            let callback = redirect_of(url);
-            let query = query.replace("{state}", &param(url, "state"));
-            tokio::spawn(async move {
-                reqwest::get(format!("{callback}?{query}")).await.unwrap();
-            });
-        };
+    let open = |url: &str| {
+        let callback = redirect_of(url);
+        let state = param(url, "state");
+        tokio::spawn(async move {
+            let query = format!("error=access_denied&error_description=no%0Away&state={state}");
+            reqwest::get(format!("{callback}?{query}")).await.unwrap();
+        });
+    };
 
-        let error = authorization_code_login(
-            &metadata,
-            &client(&issuer.issuer(), &[]),
-            &open,
-            LOGIN_TIMEOUT,
-        )
+    let error = authorization_code_login(
+        &metadata,
+        &client(&issuer.issuer(), &[]),
+        &open,
+        LOGIN_TIMEOUT,
+    )
+    .await
+    .unwrap_err();
+
+    assert!(
+        matches!(&error, LoginError::Denied(text) if text.contains("access_denied") && !text.contains('\n')),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_callback_with_another_state_does_not_end_the_login() {
+    // A stale tab or another local process must not cancel the login.
+    let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
+    let metadata = discover(&issuer.issuer()).await.unwrap();
+    let open = |url: &str| {
+        let callback = redirect_of(url);
+        let url = url.to_string();
+        tokio::spawn(async move {
+            for query in [
+                "code=stolen&state=forged",
+                "error=access_denied&state=stale",
+            ] {
+                let status = reqwest::get(format!("{callback}?{query}"))
+                    .await
+                    .unwrap()
+                    .status();
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+            }
+            follow(&url).await;
+        });
+    };
+
+    let tokens = authorization_code_login(
+        &metadata,
+        &client(&issuer.issuer(), &[]),
+        &open,
+        LOGIN_TIMEOUT,
+    )
+    .await
+    .unwrap();
+
+    assert!(tokens.access_token.starts_with("at-"));
+}
+
+#[tokio::test]
+async fn a_localhost_redirect_refuses_a_port_taken_on_ipv6() {
+    // Another local user listening on [::1]:<port> would get the callback.
+    let Ok(taken) = tokio::net::TcpListener::bind("[::1]:0").await else {
+        return; // no IPv6 loopback here
+    };
+    let port = taken.local_addr().unwrap().port();
+    let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
+    let metadata = discover(&issuer.issuer()).await.unwrap();
+    let client = OidcClientConfig {
+        redirect_uri: Some(format!("http://localhost:{port}/callback")),
+        ..client(&issuer.issuer(), &[])
+    };
+    let opened = std::sync::atomic::AtomicBool::new(false);
+    let open = |_: &str| opened.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let error = authorization_code_login(&metadata, &client, &open, LOGIN_TIMEOUT)
         .await
         .unwrap_err();
 
-        assert!(
-            matches!(&error, LoginError::Denied(text) if text.contains(expected) && !text.contains('\n')),
-            "{error:?}"
-        );
-    }
+    assert!(error.to_string().contains(&port.to_string()), "{error}");
+    assert!(!opened.load(std::sync::atomic::Ordering::SeqCst));
 }
 
 #[test]
