@@ -86,6 +86,8 @@ fn main() -> ExitCode {
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
+            // Errors quote kubectl, helm and the instance.
+            let error = narsor_admin::output::sanitize(&error.to_string());
             eprintln!("narsor-admin: {error}");
             ExitCode::FAILURE
         }

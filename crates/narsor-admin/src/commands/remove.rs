@@ -4,6 +4,7 @@ use std::io::{BufRead, Write};
 
 use crate::cluster::Cluster;
 use crate::names::InstanceName;
+use crate::output::sanitize;
 use crate::{AdminError, Result};
 
 /// Removes `user`'s instance after the administrator typed the user name
@@ -23,7 +24,7 @@ pub fn run(
     let data = cluster.data_summary(&name.namespace)?;
     writeln!(out, "Removing {} deletes its data:", name.namespace).map_err(write)?;
     for item in &data {
-        writeln!(out, "  {item}").map_err(write)?;
+        writeln!(out, "  {}", sanitize(item)).map_err(write)?;
     }
     if !yes {
         if !interactive {

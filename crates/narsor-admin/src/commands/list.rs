@@ -5,6 +5,7 @@ use std::io::Write;
 use super::status::{fetch_bootstrap_status, fetch_sleep_status};
 use crate::cluster::Cluster;
 use crate::names::InstanceName;
+use crate::output::sanitize;
 use crate::{AdminError, Result};
 
 /// Prints the instances of the registry, sorted by user.
@@ -19,7 +20,8 @@ pub fn run(cluster: &dyn Cluster, out: &mut dyn Write) -> Result<()> {
     ]
     .map(str::to_string)];
     for (user, namespace) in cluster.registry()? {
-        rows.push(row(cluster, &user, &namespace)?);
+        // Every cell may come from the instance's user.
+        rows.push(row(cluster, &user, &namespace)?.map(|cell| sanitize(&cell)));
     }
     let mut widths = [0usize; 6];
     for row in &rows {

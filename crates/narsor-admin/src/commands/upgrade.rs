@@ -11,6 +11,7 @@ use crate::cluster::{Cluster, Deployment};
 use crate::config::AdminConfig;
 use crate::images::ImageSet;
 use crate::names::InstanceName;
+use crate::output::sanitize;
 use crate::values::{instance_values, set_path, Subject};
 use crate::{AdminError, Result};
 
@@ -121,7 +122,7 @@ pub fn run(
         let line = match &outcome {
             Outcome::Upgraded => format!("{user}: upgraded to {}", images.version),
             Outcome::Asleep => format!("{user}: asleep (applied at next wake)"),
-            Outcome::Failed(reason) => format!("{user}: failed: {reason}"),
+            Outcome::Failed(reason) => format!("{user}: failed: {}", sanitize(reason)),
         };
         writeln!(out, "{line}").map_err(write)?;
         summary.outcomes.push((user, outcome));

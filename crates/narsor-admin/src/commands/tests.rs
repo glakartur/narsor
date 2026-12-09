@@ -293,3 +293,41 @@ fn claim_code_prints_the_code_until_claimed() {
         .unwrap()
         .contains("alice has claimed the instance"));
 }
+
+#[test]
+fn instance_text_reaches_the_terminal_without_control_characters() {
+    let cluster = FakeCluster::default();
+    let config = config("");
+    add_ready(&cluster, &config, "alice", "1.4.0");
+    cluster.set_replicas("narsor-u-alice", 0);
+    cluster.gateway.borrow_mut().insert(
+        "narsor-u-alice".to_string(),
+        BTreeMap::from([("wake-at".to_string(), "\u{1b}]0;owned\u{7}".to_string())]),
+    );
+    cluster
+        .releases
+        .borrow_mut()
+        .get_mut("narsor-u-alice")
+        .unwrap()
+        .0
+        .description = "narsor \u{9b}2J".to_string();
+    let mut listed = Vec::new();
+    list::run(&cluster, &mut listed).unwrap();
+
+    add_ready(&cluster, &config, "bob", "1.4.0");
+    let mut evil = status(false, BootstrapState::Ready);
+    evil.claim_code = Some("code\u{1b}[2J\r\n".to_string());
+    cluster.set_status("narsor-u-bob", evil);
+    let mut code = Vec::new();
+    claim_code::run(&cluster, "bob", &mut code).unwrap();
+
+    for out in [listed, code] {
+        let out = String::from_utf8(out).unwrap();
+        let body = out.trim_end_matches('\n');
+        assert!(
+            !body.chars().any(|c| c != '\n' && c.is_control()),
+            "{out:?}"
+        );
+        assert!(out.contains("\\x1b"), "{out:?}");
+    }
+}

@@ -11,6 +11,7 @@ use crate::cluster::Cluster;
 use crate::config::AdminConfig;
 use crate::images::ImageSet;
 use crate::names::InstanceName;
+use crate::output::sanitize;
 use crate::secrets::{bootstrap_code, gateway_secret};
 use crate::values::{instance_values, Subject, BOOTSTRAP_SECRET};
 use crate::{AdminError, Result};
@@ -82,7 +83,7 @@ pub fn run(
     let status = wait_until_ready(cluster, &name, timeout)?;
 
     let url = config.instance_url_for(user);
-    let code = status.claim_code.as_deref().unwrap_or("-");
+    let code = sanitize(status.claim_code.as_deref().unwrap_or("-"));
     let write = |error: std::io::Error| AdminError::Failed(error.to_string());
     writeln!(
         out,
@@ -134,7 +135,7 @@ fn wait_until_ready(
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_string))
                 .unwrap_or_default(),
-            controller.detail.unwrap_or_default(),
+            sanitize(&controller.detail.unwrap_or_default()),
         ),
         None => (
             "unknown".to_string(),

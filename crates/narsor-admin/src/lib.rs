@@ -8,6 +8,7 @@ pub mod config;
 pub mod error;
 pub mod images;
 pub mod names;
+pub mod output;
 pub mod secrets;
 pub mod values;
 
