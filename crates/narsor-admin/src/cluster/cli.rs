@@ -625,10 +625,13 @@ impl Cluster for CliCluster {
             .map_err(|error| AdminError::Cluster(format!("cannot start kubectl: {error}")))?;
         let stdout = child.stdout.take().expect("piped stdout");
         let (sender, receiver) = std::sync::mpsc::channel();
+        // Keep reading after the first line: kubectl writes a line per
+        // connection, and a closed pipe would end it mid-request.
         std::thread::spawn(move || {
-            let mut line = String::new();
-            let _ = BufReader::new(stdout).read_line(&mut line);
-            let _ = sender.send(line);
+            let mut lines = BufReader::new(stdout).lines();
+            let first = lines.next().and_then(|line| line.ok()).unwrap_or_default();
+            let _ = sender.send(first);
+            for _ in lines {}
         });
         let port = receiver
             .recv_timeout(Duration::from_secs(15))
