@@ -747,3 +747,90 @@ fn the_catalog_copy_maps_every_key_and_leaves_the_repositories_alone() {
     assert!(dir.0.join("root/state").is_dir());
     assert!(dir.0.join("root/work").is_dir());
 }
+
+#[test]
+#[ignore = "needs helm on PATH; CI runs it"]
+fn the_instance_chart_hands_the_bootstrap_code_to_server_and_controller() {
+    let documents = instance(&[("bootstrapEnrollment.secretName", "boot")]);
+    let server_deployment = named(&documents, "Deployment", "narsor-server").expect("server");
+    let server = container(server_deployment, "server");
+    for (variable, value) in [
+        ("NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__BACKEND", "k8s"),
+        (
+            "NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__NAME",
+            "narsor-controller",
+        ),
+        (
+            "NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__CODE_FILE",
+            "/var/run/narsor/bootstrap/code",
+        ),
+        (
+            "NARSOR_SERVER__GATEWAY_SECRET_FILE",
+            "/var/run/narsor/gateway/secret",
+        ),
+    ] {
+        assert_eq!(env(server, variable)["value"], value, "{variable}");
+    }
+    let volumes = server_deployment["spec"]["template"]["spec"]["volumes"]
+        .as_array()
+        .unwrap();
+    let volume = |name: &str| {
+        volumes
+            .iter()
+            .find(|v| v["name"] == name)
+            .unwrap_or_else(|| panic!("the volume {name}"))
+    };
+    assert_eq!(
+        volume("bootstrap-enrollment")["secret"]["secretName"],
+        "boot"
+    );
+    assert_eq!(volume("bootstrap-enrollment")["secret"]["optional"], true);
+    assert_eq!(
+        volume("bootstrap-enrollment")["secret"]["items"],
+        json!([{"key": "code", "path": "code"}])
+    );
+    assert_eq!(
+        volume("gateway-secret")["secret"]["secretName"],
+        "narsor-gateway-secret"
+    );
+    assert_eq!(volume("gateway-secret")["secret"]["optional"], true);
+    let mounts = server["volumeMounts"].as_array().unwrap();
+    for (name, path) in [
+        ("bootstrap-enrollment", "/var/run/narsor/bootstrap"),
+        ("gateway-secret", "/var/run/narsor/gateway"),
+    ] {
+        let mount = mounts
+            .iter()
+            .find(|m| m["name"] == name)
+            .unwrap_or_else(|| panic!("the mount {name}"));
+        assert_eq!(mount["mountPath"], path);
+        assert_eq!(mount["readOnly"], true);
+    }
+
+    let controller_deployment =
+        named(&documents, "Deployment", "narsor-controller").expect("controller");
+    let code = &env(
+        container(controller_deployment, "controller"),
+        "NARSOR_ENROLLMENT_CODE",
+    )["valueFrom"]["secretKeyRef"];
+    assert_eq!(
+        code,
+        &json!({"name": "boot", "key": "code", "optional": true})
+    );
+
+    // Plan B's properties that `narsor-admin upgrade` relies on.
+    for deployment in of_kind(&documents, "Deployment") {
+        assert!(
+            deployment["spec"].get("replicas").is_none(),
+            "{} renders replicas",
+            deployment["metadata"]["name"]
+        );
+    }
+    for document in documents.iter().filter(|d| d["kind"] != "Namespace") {
+        assert_eq!(
+            document["metadata"]["namespace"], NS,
+            "{}",
+            document["metadata"]["name"]
+        );
+    }
+}

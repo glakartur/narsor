@@ -84,9 +84,16 @@ owner:
   # Kubernetes subjects bound to the ClusterRole admin in the namespace.
   kubeSubjects: []
 
-# The controller reads its one-time enrollment code from key `code`.
+# The pre-shared one-time enrollment code (key `code` of the Secret, made
+# by narsor-admin before the install): the server registers it for
+# `backend` at every start until that backend has a controller, and the
+# controller enrolls with it. The Secret may be deleted after enrollment.
 bootstrapEnrollment:
   secretName: narsor-bootstrap-enrollment
+  # The backend the code enrolls a controller for; empty is backend.id.
+  backend: ""
+  # The name of the enrolled controller identity.
+  name: narsor-controller
 
 gateway:
   namespace: narsor-system

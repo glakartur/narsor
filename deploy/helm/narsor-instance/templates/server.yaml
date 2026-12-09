@@ -83,6 +83,16 @@ spec:
           env:
             - { name: HOME, value: /var/lib/narsor }
             - { name: RUST_LOG, value: narsor=info }
+            # Bootstrap enrollment and the gateway secret (Secrets made by
+            # narsor-admin; both optional, read from files).
+            - name: NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__BACKEND
+              value: {{ .Values.bootstrapEnrollment.backend | default .Values.backend.id | quote }}
+            - name: NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__NAME
+              value: {{ .Values.bootstrapEnrollment.name | quote }}
+            - name: NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__CODE_FILE
+              value: /var/run/narsor/bootstrap/code
+            - name: NARSOR_SERVER__GATEWAY_SECRET_FILE
+              value: /var/run/narsor/gateway/secret
           ports:
             - { name: public, containerPort: {{ .Values.server.publicPort }} }
             - { name: internal, containerPort: {{ .Values.server.internalPort }} }
@@ -100,6 +110,8 @@ spec:
             - { name: config, mountPath: /etc/narsor, readOnly: true }
             - { name: run, mountPath: /run/narsor }
             - { name: tmp, mountPath: /tmp }
+            - { name: bootstrap-enrollment, mountPath: /var/run/narsor/bootstrap, readOnly: true }
+            - { name: gateway-secret, mountPath: /var/run/narsor/gateway, readOnly: true }
         {{- with .Values.server.extraContainers }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -125,6 +137,18 @@ spec:
             medium: Memory
         - name: tmp
           emptyDir: {}
+        - name: bootstrap-enrollment
+          secret:
+            secretName: {{ .Values.bootstrapEnrollment.secretName | quote }}
+            items: [{ key: code, path: code }]
+            defaultMode: 0440   # with fsGroup: readable by the Pod user
+            # Deleted by the user after enrollment, or not made yet.
+            optional: true
+        - name: gateway-secret
+          secret:
+            secretName: narsor-gateway-secret
+            defaultMode: 0440
+            optional: true
         {{- with .Values.server.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
