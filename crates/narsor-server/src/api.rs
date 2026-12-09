@@ -228,6 +228,7 @@ pub async fn start_with_harness_selector(
             workflows: None,
             connection_name: None,
             branch_lister: None,
+            internal_routes: None,
         },
     )
     .await
@@ -254,6 +255,10 @@ pub struct ApiServices {
     /// How the branches of a repository's remote are listed. Defaults to
     /// `git ls-remote`; a test names its own so it never runs git.
     pub branch_lister: Option<Arc<dyn BranchLister>>,
+    /// Extra routes of the internal listener only (the status routes
+    /// behind the gateway secret); never served on the public listener,
+    /// and not at all without an internal listener.
+    pub internal_routes: Option<axum::Router>,
 }
 
 impl fmt::Debug for ApiServices {
@@ -265,6 +270,7 @@ impl fmt::Debug for ApiServices {
             .field("workflows", &self.workflows)
             .field("connection_name", &self.connection_name)
             .field("branch_lister", &self.branch_lister.is_some())
+            .field("internal_routes", &self.internal_routes.is_some())
             .finish()
     }
 }
@@ -380,6 +386,7 @@ pub async fn serve(
     // With an internal listener, the observer routes move there; without
     // one, the one listener serves everything (behind the proxy check).
     let control = services.control.clone();
+    let internal_routes = services.internal_routes.clone();
     let mut app = if internal.is_some() {
         routes::public_router(auth, catalog_dir, services)
     } else {
@@ -401,7 +408,10 @@ pub async fn serve(
     // The internal app has no proxy check and no CORS layer: no browser
     // and no proxy is meant to reach it (D91).
     if let Some((listener, _)) = internal {
-        let app = routes::internal_router(control);
+        let mut app = routes::internal_router(control);
+        if let Some(extra) = internal_routes {
+            app = app.merge(extra);
+        }
         tasks.push(spawn_serving(listener, app, shutdown.subscribe()));
     }
 

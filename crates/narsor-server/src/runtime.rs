@@ -113,7 +113,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         observer,
         owner_defaults,
         bootstrap,
-        gateway_secret_file: _gateway_secret_file,
+        gateway_secret_file,
     } = settings;
     let security = server_security(security, &paths)?;
 
@@ -182,10 +182,24 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     let control = Arc::new(service);
     // Before the API serves: the backend's controller may already be
     // trying to enroll with the code.
-    let _bootstrap_report = bootstrap
+    let bootstrap_report = bootstrap
         .as_ref()
         .map(|plan| crate::bootstrap::register(&control, plan));
     let _scheduler = spawn_periodic_admission(Arc::clone(&control));
+    // The platform admin's status route, on the internal listener only.
+    let internal_routes = match &security {
+        ServerSecurity::Network { auth, .. } => Some(crate::internal_status::routes(
+            crate::internal_status::InternalStatusState {
+                control: Arc::clone(&control),
+                auth: Arc::clone(auth),
+                bootstrap: bootstrap_report,
+            },
+            Arc::new(crate::gateway_secret::GatewaySecret::new(
+                gateway_secret_file,
+            )),
+        )),
+        ServerSecurity::Trusted { .. } => None,
+    };
 
     let api_handle = crate::api::serve(
         config.catalog_dir().to_path_buf(),
@@ -193,6 +207,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
             harness_selector: Some(selector),
             control: Some(Arc::clone(&control)),
             local_launch: Some(launch),
+            internal_routes,
             ..ApiServices::default()
         },
         security,
