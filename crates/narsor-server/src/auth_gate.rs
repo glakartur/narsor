@@ -56,9 +56,6 @@ pub use narsor_engine::auth::{ClaimRequest, OwnerBindingSource, OwnerView, WhoAm
 /// How often an open stream re-checks that its identity is still the owner.
 const STREAM_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 
-/// The header a TLS-terminating proxy sets to the scheme the client used.
-const FORWARDED_PROTO: &str = "x-forwarded-proto";
-
 /// Marks a request whose caller may administer the installation: enroll,
 /// list and revoke controllers. In v1 that is exactly the owner (R38); the
 /// marker keeps the role separate from ownership of a task so it can
@@ -456,18 +453,7 @@ pub async fn require_trusted_proxy(
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(peer)| peer.ip());
-    let https = request
-        .headers()
-        .get(FORWARDED_PROTO)
-        .and_then(|value| value.to_str().ok())
-        // A chain of proxies lists one scheme per hop, and a proxy that
-        // appends lets the client forge the leading entries. Only a list in
-        // which every hop is https cannot have been downgraded anywhere.
-        .is_some_and(|value| {
-            value
-                .split(',')
-                .all(|scheme| scheme.trim().eq_ignore_ascii_case("https"))
-        });
+    let https = narsor_auth::proxy::forwarded_https(request.headers());
     match peer {
         Some(peer) if policy.allows(peer) && https => next.run(request).await,
         _ => StatusCode::FORBIDDEN.into_response(),

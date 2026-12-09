@@ -515,23 +515,7 @@ pub struct NetworkPlan {
     pub cors: CorsPolicy,
 }
 
-/// The TLS-termination policy: only these peers, and only for requests the
-/// proxy says arrived over HTTPS.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProxyPolicy {
-    /// Address ranges of the proxies.
-    pub trusted: Vec<IpNet>,
-}
-
-impl ProxyPolicy {
-    /// Whether a connection from `peer` comes from a trusted proxy. An
-    /// IPv4-mapped IPv6 peer is judged as the IPv4 address it carries, so a
-    /// dual-stack socket cannot dodge an IPv4 range.
-    pub fn allows(&self, peer: IpAddr) -> bool {
-        let peer = canonical(peer);
-        self.trusted.iter().any(|range| range.contains(&peer))
-    }
-}
+pub use narsor_auth::proxy::ProxyPolicy;
 
 /// The explicit CORS policy. Empty denies: no CORS header is ever sent, so
 /// a browser refuses every cross-origin call.
@@ -596,13 +580,6 @@ fn loopback_only(address: &SocketAddr) -> Result<(), &'static str> {
         return Err("which is not a loopback address");
     }
     Ok(())
-}
-
-fn canonical(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
-        IpAddr::V4(_) => ip,
-    }
 }
 
 /// Checks an OIDC issuer URL: HTTPS without query, fragment or user info —

@@ -45,7 +45,8 @@ pub use harness_home::{
 pub use resolve::{resolve, ConfigError, Environment, Flags, ObserverWorkerConfig, Resolved};
 pub use scope::Scope;
 pub use security_validation::{
-    is_loopback_host, parse_extra_param, parse_redirect_uri, parse_scope, RESERVED_LOGIN_PARAMS,
+    is_loopback_host, parse_extra_param, parse_issuer, parse_proxy, parse_redirect_uri,
+    parse_scope, RESERVED_LOGIN_PARAMS,
 };
 pub use settings::{
     agent_args_for, agent_args_key, render_value, AgentArgs, Section, SettingKey, SettingValue,
