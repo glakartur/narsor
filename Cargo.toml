@@ -51,6 +51,8 @@ strip = "symbols"
 narsor-protocol = { path = "crates/narsor-protocol" }
 narsor-shared = { path = "crates/narsor-shared" }
 narsor-api-client = { path = "crates/narsor-api-client" }
+narsor-model = { path = "crates/narsor-model" }
+narsor-docker = { path = "crates/narsor-docker" }
 
 tokio = { version = "1", features = ["full"] }
 

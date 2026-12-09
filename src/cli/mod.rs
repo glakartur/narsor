@@ -376,6 +376,10 @@ pub enum ImageCommand {
     /// use, even inside `controller.local.docker.update_interval`. A
     /// changed version rebuilds its layer and the ones after it.
     Refresh,
+    /// Builds the task image of runtime.yaml for a backend that runs
+    /// images, pushes it to REGISTRY_PREFIX and records its digest in
+    /// runtime.yaml.
+    Build(commands::ImageBuildArgs),
 }
 
 /// What `secret` can do.
@@ -682,6 +686,9 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
         Command::Image {
             command: ImageCommand::Refresh,
         } => commands::image_refresh(&state),
+        Command::Image {
+            command: ImageCommand::Build(args),
+        } => commands::image_build(config.catalog_dir(), &args),
         Command::Daemon {
             command: DaemonCommand::Stop,
         } => daemon::stop_daemon(&flags),

@@ -1863,6 +1863,7 @@ dependencies = [
  "narsor-controller",
  "narsor-controller-client",
  "narsor-controller-runtime",
+ "narsor-docker",
  "narsor-engine",
  "narsor-exec",
  "narsor-model",
