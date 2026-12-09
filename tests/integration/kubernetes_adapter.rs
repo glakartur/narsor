@@ -2015,26 +2015,11 @@ fn controller_rbac_is_namespaced_and_minimal() {
         .filter(|(r, _)| r == "secrets")
         .map(|(_, v)| v.as_str())
         .collect();
-    assert!(
-        secrets.contains("create"),
-        "launch Secret creation remains available"
+    assert_eq!(
+        secrets,
+        BTreeSet::from(["create"]),
+        "launch Secret creation only: no Secret, the profile Secret included, is read or updated"
     );
-    let profile_rule = role["rules"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|rule| {
-            rule["resources"] == serde_json::json!(["secrets"])
-                && rule["resourceNames"] == serde_json::json!(["narsor-claude-profile"])
-        })
-        .expect("profile Secret access is name-scoped");
-    let profile_verbs: BTreeSet<&str> = profile_rule["verbs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .collect();
-    assert_eq!(profile_verbs, BTreeSet::from(["get", "update"]));
     for (resource, verb) in [
         ("pods", "get"),
         // The Pod watch that wakes the controller (R4).
