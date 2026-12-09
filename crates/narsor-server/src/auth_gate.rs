@@ -2,6 +2,10 @@
 //! observer worker gates, the claim and identity endpoints, the
 //! trusted-proxy policy, CORS and the stream guard.
 //!
+//! The trusted-proxy policy and CORS cover the public listener only. The
+//! internal listener (`server.internal.bind`) has neither: it serves only
+//! routes that check their own credential (D91).
+//!
 //! # Refusals
 //!
 //! Like every other gate of this API, refusals carry no body: `401` when the

@@ -756,6 +756,11 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         "Address the server listens on.",
     ),
     (
+        SettingKey::ServerInternalBind,
+        "\"\"",
+        "Address of the internal listener for controllers, runners and the observer worker (network mode); empty is none.",
+    ),
+    (
         SettingKey::ObserverEnabled,
         "false",
         "When true, the server starts the observer worker (needs server.observer.script_user; see the installation guide).",

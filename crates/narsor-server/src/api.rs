@@ -80,7 +80,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -121,15 +121,22 @@ impl std::error::Error for ApiStartError {
 /// to one client's lifetime.
 pub struct ApiHandle {
     addr: SocketAddr,
+    internal_addr: Option<SocketAddr>,
     token: String,
-    task: JoinHandle<()>,
-    shutdown: Arc<Notify>,
+    tasks: Vec<JoinHandle<()>>,
+    shutdown: watch::Sender<bool>,
 }
 
 impl ApiHandle {
     /// The address the server is listening on (`127.0.0.1:<port>`).
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// The address of the internal listener (network mode with
+    /// `server.internal.bind`), `None` when there is none.
+    pub fn internal_addr(&self) -> Option<SocketAddr> {
+        self.internal_addr
     }
 
     /// The bearer token every request must present — trusted mode only;
@@ -161,18 +168,15 @@ impl ApiHandle {
     }
 
     /// Stops the server from accepting any *new* connection, immediately —
-    /// wakes [`axum::serve`]'s `with_graceful_shutdown` future without
-    /// waiting for anything.
+    /// wakes [`axum::serve`]'s `with_graceful_shutdown` future of every
+    /// listener without waiting for anything.
     ///
-    /// A [`tokio::sync::Notify`], not a `oneshot`: the signal has to be
-    /// sendable through `&self` (this method takes a borrow, not `self` by
-    /// value), since the caller still needs the handle afterwards to call
-    /// [`ApiHandle::wait_drained`] — `oneshot::Sender::send` consumes the
-    /// sender and cannot be cloned, so it cannot fire from a shared
-    /// reference. `notify_one` is a no-op if the graceful-shutdown future is
-    /// not yet awaiting it (a permit is stored and consumed on its next
-    /// `.notified().await` instead), so calling this exactly once, before
-    /// anything else, is sufficient regardless of scheduling.
+    /// A [`tokio::sync::watch`] channel, not a `oneshot`: the signal has to
+    /// be sendable through `&self` (this method takes a borrow, not `self`
+    /// by value), since the caller still needs the handle afterwards to
+    /// call [`ApiHandle::wait_drained`], and it has to reach both listeners.
+    /// The value stays `true` once sent, so a serving task that starts
+    /// waiting only after this call still sees it.
     ///
     /// Existing connections (in-flight requests, open SSE streams) are left
     /// running; [`ApiHandle::wait_drained`] is what waits for those. Calling
@@ -182,14 +186,16 @@ impl ApiHandle {
     /// `/input`) could still land after the daemon has already decided it is
     /// shutting down.
     pub fn stop_accepting(&self) {
-        self.shutdown.notify_one();
+        self.shutdown.send_replace(true);
     }
 
-    /// Waits for the serving task to actually end — every connection has
+    /// Waits for every serving task to actually end — every connection has
     /// either finished on its own or [`ApiHandle::stop_accepting`] already
     /// asked it to stop accepting new ones.
     pub async fn wait_drained(self) {
-        let _ = self.task.await;
+        for task in self.tasks {
+            let _ = task.await;
+        }
     }
 }
 
@@ -286,6 +292,10 @@ pub enum ServerSecurity {
     Network {
         /// Where to listen.
         bind: SocketAddr,
+        /// Where the internal listener listens, when there is one: the
+        /// controller, runner and observer routes and `/internal/v1`, with
+        /// no trusted-proxy check.
+        internal_bind: Option<SocketAddr>,
         /// Token verification and the installation owner.
         auth: Arc<NetworkAuth>,
         /// The proxies allowed to connect.
@@ -323,7 +333,7 @@ pub async fn serve(
     services: ApiServices,
     security: ServerSecurity,
 ) -> Result<ApiHandle, ApiStartError> {
-    let (bind, auth, proxy, cors) = match security {
+    let (bind, internal_bind, auth, proxy, cors) = match security {
         ServerSecurity::Trusted { bind, cors } => {
             let ip = bind.ip();
             let mapped = matches!(ip, std::net::IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some());
@@ -333,14 +343,15 @@ pub async fn serve(
                 )));
             }
             let token = Uuid::new_v4().to_string();
-            (bind, OwnerAuth::Trusted { token }, None, cors)
+            (bind, None, OwnerAuth::Trusted { token }, None, cors)
         }
         ServerSecurity::Network {
             bind,
+            internal_bind,
             auth,
             proxy,
             cors,
-        } => (bind, OwnerAuth::Network(auth), Some(proxy), cors),
+        } => (bind, internal_bind, OwnerAuth::Network(auth), Some(proxy), cors),
     };
     let token = match &auth {
         OwnerAuth::Trusted { token } => token.clone(),
@@ -348,8 +359,26 @@ pub async fn serve(
     };
     let listener = TcpListener::bind(bind).await.map_err(ApiStartError)?;
     let addr = listener.local_addr().map_err(ApiStartError)?;
+    let internal = match internal_bind {
+        Some(internal_bind) => {
+            let listener = TcpListener::bind(internal_bind)
+                .await
+                .map_err(ApiStartError)?;
+            let addr = listener.local_addr().map_err(ApiStartError)?;
+            Some((listener, addr))
+        }
+        None => None,
+    };
+    let internal_addr = internal.as_ref().map(|(_, addr)| *addr);
 
-    let mut app = routes::router(auth, catalog_dir, services);
+    // With an internal listener, the observer routes move there; without
+    // one, the one listener serves everything (behind the proxy check).
+    let control = services.control.clone();
+    let mut app = if internal.is_some() {
+        routes::public_router(auth, catalog_dir, services)
+    } else {
+        routes::router(auth, catalog_dir, services)
+    };
     if let Some(cors) = gate::cors_layer(&cors) {
         app = app.layer(cors);
     }
@@ -361,23 +390,41 @@ pub async fn serve(
             gate::require_trusted_proxy,
         ));
     }
-    let shutdown = Arc::new(Notify::new());
-    let shutdown_wait = Arc::clone(&shutdown);
-    let task = tokio::spawn(async move {
+    let (shutdown, _) = watch::channel(false);
+    let mut tasks = vec![spawn_serving(listener, app, shutdown.subscribe())];
+    // The internal app has no proxy check and no CORS layer: no browser
+    // and no proxy is meant to reach it (D91).
+    if let Some((listener, _)) = internal {
+        let app = routes::internal_router(control);
+        tasks.push(spawn_serving(listener, app, shutdown.subscribe()));
+    }
+
+    Ok(ApiHandle {
+        addr,
+        internal_addr,
+        token,
+        tasks,
+        shutdown,
+    })
+}
+
+/// Serves `app` on `listener` until `shutdown` turns `true`.
+fn spawn_serving(
+    listener: TcpListener,
+    app: axum::Router,
+    mut shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
         let _ = axum::serve(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .with_graceful_shutdown(async move {
-            shutdown_wait.notified().await;
+            // A dropped handle leaves the server running (see `ApiHandle`).
+            if shutdown.wait_for(|stop| *stop).await.is_err() {
+                std::future::pending::<()>().await;
+            }
         })
         .await;
-    });
-
-    Ok(ApiHandle {
-        addr,
-        token,
-        task,
-        shutdown,
     })
 }

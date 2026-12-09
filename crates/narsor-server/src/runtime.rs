@@ -19,6 +19,7 @@
 //! `server.observer.server_url`) is refused by the configuration step
 //! ([`crate::settings::configure`]), before anything starts.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -251,6 +252,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     tracing::info!(
         pid = info.pid,
         addr = %info.addr,
+        internal_addr = ?api_handle.internal_addr(),
         "daemon: started and discoverable"
     );
 
@@ -353,8 +355,7 @@ fn local_controller_settings(
 }
 
 /// What the daemon starts its observer worker with: the checked `plan`,
-/// with the API's own address when no URL is configured (only a trusted
-/// server gets this far without one).
+/// with the URL [`worker_url`] picks.
 fn observer_worker_settings(
     plan: ObserverPlan,
     config: &Resolved,
@@ -362,14 +363,35 @@ fn observer_worker_settings(
 ) -> Result<ObserverWorkerSettings> {
     Ok(ObserverWorkerSettings {
         program: worker_program().map_err(CliError::failure)?,
-        server: plan
-            .server
-            .unwrap_or_else(|| format!("http://{}", api.addr())),
+        server: worker_url(plan.server, api.addr(), api.internal_addr()),
         secrets_dir: plan.secrets_dir,
         isolation: plan.isolation,
         log_directive: config.log_directive(),
         supervision: narsor_controller_runtime::Supervision::default(),
     })
+}
+
+/// The URL the observer worker reaches the API at: the configured one, else
+/// the internal listener, else the public listener (only a trusted server
+/// gets that far, see [`crate::observer_worker::observer_plan`]). An
+/// unspecified address (`0.0.0.0`, `::`) is reached at the loopback address
+/// of its family, on the same port.
+fn worker_url(
+    configured: Option<String>,
+    public: SocketAddr,
+    internal: Option<SocketAddr>,
+) -> String {
+    if let Some(url) = configured {
+        return url;
+    }
+    let mut addr = internal.unwrap_or(public);
+    if addr.ip().is_unspecified() {
+        addr.set_ip(match addr.ip() {
+            IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        });
+    }
+    format!("http://{addr}")
 }
 
 /// How often the daemon re-evaluates queue admission on its own (U10).
@@ -469,6 +491,7 @@ fn server_security(
     }
     Ok(ServerSecurity::Network {
         bind: network.bind,
+        internal_bind: network.internal_bind,
         auth: Arc::new(NetworkAuth::new(verifier, owners)),
         proxy: network.proxy,
         cors: network.cors,
@@ -669,5 +692,35 @@ mod discovery_watch_tests {
         let read = DiscoveryRead::from_result(Err(io_error(io::ErrorKind::PermissionDenied)));
         assert_eq!(read, DiscoveryRead::Unreadable);
         assert!(!read.needs_rewrite(10));
+    }
+}
+
+#[cfg(test)]
+mod worker_url_tests {
+    use super::*;
+
+    #[test]
+    fn the_observer_worker_gets_a_reachable_url() {
+        let public: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+        for (configured, internal, want) in [
+            (
+                Some("https://narsor.example"),
+                Some("0.0.0.0:8081"),
+                "https://narsor.example",
+            ),
+            (None, Some("0.0.0.0:8081"), "http://127.0.0.1:8081"),
+            (None, Some("[::]:8081"), "http://[::1]:8081"),
+            (None, Some("10.1.2.3:8081"), "http://10.1.2.3:8081"),
+            (None, None, "http://127.0.0.1:4000"),
+        ] {
+            assert_eq!(
+                worker_url(
+                    configured.map(Into::into),
+                    public,
+                    internal.map(|a| a.parse().unwrap())
+                ),
+                want
+            );
+        }
     }
 }

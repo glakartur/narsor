@@ -50,7 +50,8 @@ pub fn configure(
         .validate()
         .map_err(|error| problems.extend(error.problems))
         .ok();
-    let observer = observer_plan(config, network)
+    let needs_url = network && security_settings.internal_bind.is_none();
+    let observer = observer_plan(config, needs_url)
         .map_err(|found| problems.extend(found))
         .ok();
     if !network {

@@ -98,11 +98,13 @@ pub struct ObserverPlan {
 /// The observer worker the configuration enables (`server.observer.*`),
 /// `None` when it enables none, or every reason it could not run.
 ///
-/// `network` is the server's mode: a network server's own address is not
-/// one the worker may use, its requests must come through the TLS proxy.
+/// `needs_url` is true for a network server without an internal listener:
+/// its own address is not one the worker may use, its requests must come
+/// through the TLS proxy. With an internal listener the worker uses that
+/// one, which has no proxy check.
 pub fn observer_plan(
     config: &Resolved,
-    network: bool,
+    needs_url: bool,
 ) -> Result<Option<ObserverPlan>, Vec<Problem>> {
     let Some(worker) = config.observer_worker() else {
         return Ok(None);
@@ -111,6 +113,7 @@ pub fn observer_plan(
     let script_user = SettingKey::ObserverScriptUser.key();
     let same_user = SettingKey::ObserverInsecureSameUser.key();
     let server_url = SettingKey::ObserverServerUrl.key();
+    let internal = SettingKey::ServerInternalBind.key();
     let mut problems = Vec::new();
     let isolation = match (worker.script_user, worker.insecure_same_user) {
         (Some(user), false) => Some(ScriptIsolation::User(user)),
@@ -135,12 +138,12 @@ pub fn observer_plan(
             None
         }
     };
-    if network && worker.server.is_none() {
+    if needs_url && worker.server.is_none() {
         problems.push(Problem::at(
             SettingKey::ObserverServerUrl,
             format!(
                 "{enabled}: true in network mode needs {server_url}: the URL clients reach the \
-                 API at, through the TLS proxy"
+                 API at, through the TLS proxy (or {internal}, whose listener the worker uses)"
             ),
         ));
     }
