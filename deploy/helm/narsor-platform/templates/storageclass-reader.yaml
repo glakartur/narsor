@@ -9,13 +9,17 @@ metadata:
     app.kubernetes.io/part-of: narsor
     app.kubernetes.io/managed-by: {{ .Release.Service }}
 rules:
+  # Only the task storage class (created here or already in the cluster).
   - apiGroups: ["storage.k8s.io"]
     resources: ["storageclasses"]
+    resourceNames: [{{ .Values.storageClass.name | quote }}]
     verbs: ["get"]
 ---
-# One shared binding for every controller. The group includes every
-# ServiceAccount of the cluster. Task Pods mount no token (an admission
-# rule), so the task account cannot use the grant.
+# One shared binding for every controller: the subject is the group
+# system:serviceaccounts so that nothing cluster-scoped is per user, and
+# resourceNames above limits the grant to reading the one task storage class.
+# Task Pods mount no token (an admission rule), so the task account cannot
+# use the grant either.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:

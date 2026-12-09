@@ -72,12 +72,15 @@ metadata:
 rules:
   - apiGroups: ["storage.k8s.io"]
     resources: ["storageclasses"]
+    # Only the task storage class (backend.yaml storage_class).
+    resourceNames: ["narsor-delete"]
     verbs: ["get"]
 ---
 # One shared binding for every controller (installed once per cluster, also
 # by the narsor-platform chart). The group includes every ServiceAccount of
-# the cluster. Task Pods mount no token (an admission rule), so the task
-# account cannot use the grant; reading storage classes is low risk.
+# the cluster; the ClusterRole's resourceNames limits it to reading the task
+# storage class. Task Pods mount no token (an admission rule), so the task
+# account cannot use the grant.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
