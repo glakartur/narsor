@@ -2,6 +2,7 @@
 //! removes Narsor instances on a Kubernetes cluster and upgrades the
 //! fleet, through the `helm` and `kubectl` command-line tools.
 
+pub mod cluster;
 pub mod config;
 pub mod error;
 pub mod images;
