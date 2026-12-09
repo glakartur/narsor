@@ -3,6 +3,7 @@
 //! fleet, through the `helm` and `kubectl` command-line tools.
 
 pub mod cluster;
+pub mod commands;
 pub mod config;
 pub mod error;
 pub mod images;

@@ -1,0 +1,295 @@
+//! The commands against the in-memory cluster.
+
+use std::collections::BTreeMap;
+
+use narsor_protocol::internal::{BootstrapControllerStatus, BootstrapState, BootstrapStatus};
+
+use crate::cluster::fake::{FakeCluster, Op};
+use crate::cluster::Cluster;
+use crate::config::AdminConfig;
+use crate::images::ImageSet;
+use crate::values::{Subject, BOOTSTRAP_SECRET};
+
+use super::*;
+
+const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+pub(crate) fn config(extra: &str) -> AdminConfig {
+    AdminConfig::parse(&format!(
+        "chart: ./chart\ninstance_url: https://narsor.example.com/u/{{user}}\n\
+         oidc: {{issuer: https://issuer.example, audience: narsor}}\n{extra}"
+    ))
+    .unwrap()
+}
+
+pub(crate) fn images(version: &str) -> ImageSet {
+    let image = |name: &str| format!("r.example/narsor/{name}-{version}@{DIGEST}");
+    ImageSet {
+        version: version.to_string(),
+        server: image("server"),
+        controller: image("controller"),
+        runtime: image("runtime"),
+        task_base: image("task-base"),
+        extra: BTreeMap::new(),
+    }
+}
+
+pub(crate) fn status(claimed: bool, state: BootstrapState) -> BootstrapStatus {
+    BootstrapStatus {
+        claimed,
+        claim_code: (!claimed).then(|| "claim-code-1".to_string()),
+        controller: Some(BootstrapControllerStatus {
+            backend: "k8s".to_string(),
+            state,
+            detail: Some("the code waits".to_string()),
+        }),
+    }
+}
+
+/// Adds `user`'s instance on `cluster`, ready and unclaimed.
+pub(crate) fn add_ready(cluster: &FakeCluster, config: &AdminConfig, user: &str, version: &str) {
+    cluster.set_status(
+        &format!("narsor-u-{user}"),
+        status(false, BootstrapState::Ready),
+    );
+    let subjects = [Subject::parse(&format!("User:{user}")).unwrap()];
+    add::run(
+        cluster,
+        config,
+        user,
+        &subjects,
+        &images(version),
+        &mut Vec::new(),
+    )
+    .expect("add");
+}
+
+#[test]
+fn add_prepares_secrets_before_the_chart_and_registers_after_it() {
+    let cluster = FakeCluster::default();
+    cluster.set_status("narsor-u-alice", status(false, BootstrapState::Ready));
+    let mut out = Vec::new();
+    let subjects = [Subject::parse("User:alice").unwrap()];
+    add::run(
+        &cluster,
+        &config(""),
+        "alice",
+        &subjects,
+        &images("1.4.0"),
+        &mut out,
+    )
+    .expect("add");
+
+    let ops = cluster.ops();
+    assert_eq!(
+        ops[..7],
+        [
+            Op::Namespace("narsor-u-alice".to_string()),
+            Op::Secret(BOOTSTRAP_SECRET.to_string()),
+            Op::Secret(status::GATEWAY_SECRET.to_string()),
+            Op::AdmissionParams,
+            Op::Helm {
+                install: true,
+                server: images("1.4.0").server,
+                controller: images("1.4.0").controller,
+            },
+            Op::RegistrySet("alice".to_string()),
+            Op::Rollout("narsor-server".to_string()),
+        ]
+    );
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.contains("URL:        https://narsor.example.com/u/alice"),
+        "{out}"
+    );
+    assert!(out.contains("Claim code: claim-code-1"), "{out}");
+    assert!(out.contains("narsor-cli auth claim claim-code-1"), "{out}");
+    assert!(out.contains("network_policies_enforced"), "{out}");
+}
+
+#[test]
+fn a_rerun_add_keeps_existing_secrets() {
+    let cluster = FakeCluster::default();
+    cluster.set_status("narsor-u-alice", status(false, BootstrapState::Ready));
+    cluster.fail_helm_call.set(Some(1));
+    let subjects = [Subject::parse("User:alice").unwrap()];
+    let run = |cluster: &FakeCluster| {
+        add::run(
+            cluster,
+            &config(""),
+            "alice",
+            &subjects,
+            &images("1.4.0"),
+            &mut Vec::new(),
+        )
+    };
+    assert!(run(&cluster).is_err());
+    assert!(cluster.registry().unwrap().is_empty());
+    let code = cluster
+        .read_secret("narsor-u-alice", BOOTSTRAP_SECRET, "code")
+        .unwrap();
+    assert!(code.is_some());
+
+    run(&cluster).expect("the rerun finishes the instance");
+    assert_eq!(
+        cluster
+            .read_secret("narsor-u-alice", BOOTSTRAP_SECRET, "code")
+            .unwrap(),
+        code
+    );
+    assert_eq!(cluster.registry().unwrap()["alice"], "narsor-u-alice");
+}
+
+#[test]
+fn add_refuses_an_installed_instance() {
+    let cluster = FakeCluster::default();
+    add_ready(&cluster, &config(""), "alice", "1.4.0");
+    cluster.ops.borrow_mut().clear();
+    let subjects = [Subject::parse("User:alice").unwrap()];
+    let error = add::run(
+        &cluster,
+        &config(""),
+        "alice",
+        &subjects,
+        &images("1.4.0"),
+        &mut Vec::new(),
+    )
+    .expect_err("installed")
+    .to_string();
+    assert!(error.contains("upgrade"), "{error}");
+    assert!(cluster.ops().is_empty());
+}
+
+#[test]
+fn add_reports_the_last_state_when_the_controller_never_takes_the_lease() {
+    let cluster = FakeCluster::default();
+    cluster.set_status("narsor-u-alice", status(false, BootstrapState::Waiting));
+    let subjects = [Subject::parse("User:alice").unwrap()];
+    let error = add::run(
+        &cluster,
+        &config("ready_timeout_secs: 0\n"),
+        "alice",
+        &subjects,
+        &images("1.4.0"),
+        &mut Vec::new(),
+    )
+    .expect_err("never ready")
+    .to_string();
+    assert!(error.contains("waiting"), "{error}");
+    assert!(error.contains("the code waits"), "{error}");
+    assert!(error.contains("deploy/narsor-controller"), "{error}");
+}
+
+#[test]
+fn remove_needs_the_user_name() {
+    for (input, yes, removed) in [
+        ("bob\n", false, false),
+        ("alice\n", false, true),
+        ("", true, true),
+    ] {
+        let cluster = FakeCluster::default();
+        add_ready(&cluster, &config(""), "alice", "1.4.0");
+        cluster.ops.borrow_mut().clear();
+        let mut out = Vec::new();
+        let result = remove::run(
+            &cluster,
+            "alice",
+            yes,
+            true,
+            &mut input.as_bytes(),
+            &mut out,
+        );
+        let expected = if removed {
+            vec![
+                Op::RegistryRemove("alice".to_string()),
+                Op::Uninstall("narsor-u-alice".to_string()),
+                Op::DeleteNamespace("narsor-u-alice".to_string()),
+            ]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(result.is_ok(), removed, "{input:?}");
+        assert_eq!(cluster.ops(), expected, "{input:?}");
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("PVC narsor-server-data (10Gi)"), "{out}");
+    }
+}
+
+#[test]
+fn remove_without_a_terminal_needs_yes() {
+    let cluster = FakeCluster::default();
+    add_ready(&cluster, &config(""), "alice", "1.4.0");
+    cluster.ops.borrow_mut().clear();
+    let result = remove::run(
+        &cluster,
+        "alice",
+        false,
+        false,
+        &mut "alice\n".as_bytes(),
+        &mut Vec::new(),
+    );
+    assert!(result.unwrap_err().to_string().contains("--yes"));
+    assert!(cluster.ops().is_empty());
+}
+
+#[test]
+fn list_shows_sleep_and_claim() {
+    let cluster = FakeCluster::default();
+    let config = config("");
+    add_ready(&cluster, &config, "alice", "1.4.0");
+    add_ready(&cluster, &config, "bob", "1.3.0");
+    cluster.set_replicas("narsor-u-alice", 0);
+    cluster.gateway.borrow_mut().insert(
+        "narsor-u-alice".to_string(),
+        BTreeMap::from([("wake-at".to_string(), "2026-12-10T08:00:00Z".to_string())]),
+    );
+    let mut out = Vec::new();
+    list::run(&cluster, &mut out).expect("list");
+    let out = String::from_utf8(out).unwrap();
+    let rows: Vec<Vec<&str>> = out
+        .lines()
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    assert_eq!(
+        rows[0],
+        [
+            "USER",
+            "NAMESPACE",
+            "VERSION",
+            "STATE",
+            "CLAIMED",
+            "NEXT-WAKE"
+        ]
+    );
+    assert_eq!(
+        rows[1],
+        [
+            "alice",
+            "narsor-u-alice",
+            "1.4.0",
+            "asleep",
+            "yes",
+            "2026-12-10T08:00:00Z"
+        ]
+    );
+    assert_eq!(
+        rows[2],
+        ["bob", "narsor-u-bob", "1.3.0", "awake", "no", "-"]
+    );
+}
+
+#[test]
+fn claim_code_prints_the_code_until_claimed() {
+    let cluster = FakeCluster::default();
+    add_ready(&cluster, &config(""), "alice", "1.4.0");
+    let mut out = Vec::new();
+    claim_code::run(&cluster, "alice", &mut out).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap().trim(), "claim-code-1");
+
+    cluster.set_status("narsor-u-alice", status(true, BootstrapState::Ready));
+    let mut out = Vec::new();
+    claim_code::run(&cluster, "alice", &mut out).unwrap();
+    assert!(String::from_utf8(out)
+        .unwrap()
+        .contains("alice has claimed the instance"));
+}

@@ -4,8 +4,15 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use std::io::IsTerminal;
+
 use clap::{Args, Parser, Subcommand};
-use narsor_admin::Result;
+use narsor_admin::cluster::cli::CliCluster;
+use narsor_admin::commands::{add, claim_code, list, remove};
+use narsor_admin::config::AdminConfig;
+use narsor_admin::images::{ImageSet, ImagesSource};
+use narsor_admin::values::Subject;
+use narsor_admin::{AdminError, Result};
 
 #[derive(Parser)]
 #[command(name = "narsor-admin", version = narsor_protocol::VERSION, about = "Manage the Narsor instances of a Kubernetes cluster")]
@@ -85,6 +92,53 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let _ = (cli.config, cli.command);
-    Ok(())
+    let config = AdminConfig::load(cli.config.as_deref())?;
+    let cluster = CliCluster::new(&config)?;
+    let mut out = std::io::stdout();
+    match cli.command {
+        Command::Instance(InstanceCommand::Add {
+            user,
+            subjects,
+            images,
+        }) => {
+            let subjects = subjects
+                .iter()
+                .map(|subject| Subject::parse(subject))
+                .collect::<Result<Vec<_>>>()?;
+            let images = load_images(&config, images.as_deref())?;
+            add::run(&cluster, &config, &user, &subjects, &images, &mut out)
+        }
+        Command::Instance(InstanceCommand::List) => list::run(&cluster, &mut out),
+        Command::Instance(InstanceCommand::Remove { user, yes }) => {
+            let stdin = std::io::stdin();
+            let interactive = stdin.is_terminal();
+            remove::run(
+                &cluster,
+                &user,
+                yes,
+                interactive,
+                &mut stdin.lock(),
+                &mut out,
+            )
+        }
+        Command::Instance(InstanceCommand::ClaimCode { user }) => {
+            claim_code::run(&cluster, &user, &mut out)
+        }
+        Command::Upgrade(args) => {
+            let _ = load_images(&config, Some(&args.images))?;
+            let _ = (args.all, args.users);
+            Ok(())
+        }
+    }
+}
+
+/// The image set of `--images`, else of the configuration's `images`.
+fn load_images(config: &AdminConfig, arg: Option<&str>) -> Result<ImageSet> {
+    let arg = arg.or(config.images.as_deref()).ok_or_else(|| {
+        AdminError::Invalid(
+            "no images: pass --images <images.json|tag> or set images in the configuration"
+                .to_string(),
+        )
+    })?;
+    ImageSet::load(&ImagesSource::parse(arg)?, &config.release_images_url)
 }
