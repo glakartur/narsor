@@ -38,6 +38,11 @@ pub enum TokenSource {
     /// again after every `401` (`oidc-token narsor`, a cloud CLI's
     /// `print-access-token`…).
     Command(String),
+    /// The login store's file of one server (`narsor-cli auth login`): its
+    /// access token, refreshed under a file lock shortly before it expires
+    /// and again after a `401`. Never cached by the client: each request
+    /// reads the small file, so a refresh made by another process is seen.
+    Login(PathBuf),
 }
 
 impl fmt::Debug for TokenSource {
@@ -46,6 +51,7 @@ impl fmt::Debug for TokenSource {
             TokenSource::Static(_) => f.write_str("Static(<redacted>)"),
             TokenSource::File(path) => f.debug_tuple("File").field(path).finish(),
             TokenSource::Command(command) => f.debug_tuple("Command").field(command).finish(),
+            TokenSource::Login(path) => f.debug_tuple("Login").field(path).finish(),
         }
     }
 }
@@ -65,6 +71,9 @@ impl TokenSource {
                     path.display()
                 ))
             })?,
+            TokenSource::Login(path) => super::login::fresh_access_token(path, None)
+                .await
+                .map_err(|error| ClientError::Credential(error.to_string()))?,
             TokenSource::Command(command) => {
                 let output = tokio::process::Command::new("/bin/sh")
                     .arg("-c")
@@ -121,7 +130,7 @@ impl TokenCell {
     pub(crate) fn new(source: TokenSource) -> Self {
         let current = match &source {
             TokenSource::Static(token) => Some(token.clone()),
-            TokenSource::File(_) | TokenSource::Command(_) => None,
+            TokenSource::File(_) | TokenSource::Command(_) | TokenSource::Login(_) => None,
         };
         Self {
             source,
@@ -131,6 +140,9 @@ impl TokenCell {
 
     /// The token to present now, read from the source on first use.
     pub(crate) async fn current(&self) -> Result<String, ClientError> {
+        if let TokenSource::Login(_) = &self.source {
+            return self.source.read().await;
+        }
         let mut current = self.current.lock().await;
         if let Some(token) = current.as_ref() {
             return Ok(token.clone());
@@ -148,6 +160,12 @@ impl TokenCell {
     pub(crate) async fn refresh(&self, rejected: &str) -> Result<bool, ClientError> {
         if !self.source.is_refreshable() {
             return Ok(false);
+        }
+        if let TokenSource::Login(path) = &self.source {
+            let token = super::login::fresh_access_token(path, Some(rejected))
+                .await
+                .map_err(|error| ClientError::Credential(error.to_string()))?;
+            return Ok(token != rejected);
         }
         let mut current = self.current.lock().await;
         if current.as_deref().is_some_and(|token| token != rejected) {

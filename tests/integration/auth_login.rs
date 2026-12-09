@@ -10,10 +10,11 @@ use axum::routing::get;
 use axum::{Json, Router};
 
 use narsor::api::login::{
-    authorization_code_login, choose_flow, device_login, discover, fetch_client_config,
-    FlowEnvironment, LoginError, LoginFlow, ProviderMetadata,
+    authorization_code_login, choose_flow, choose_token_source, device_login, discover,
+    fetch_client_config, fresh_access_token, load_login, login_path, save_login, FlowEnvironment,
+    LoginError, LoginFlow, ProviderMetadata, StoredLogin, TokenSet,
 };
-use narsor::api::OidcClientConfig;
+use narsor::api::{OidcClientConfig, TokenSource};
 
 use crate::oidc_issuer_support::{follow, FakeIssuer, FakeIssuerOptions};
 
@@ -245,4 +246,211 @@ async fn client_config_is_read_under_the_path_prefix() {
 
         assert_eq!(fetched, served.then(|| config.clone()));
     }
+}
+
+// ---------------------------------------------------------------------------
+// The login store and `TokenSource::Login`.
+
+/// A private temporary directory that deletes itself.
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("narsor-login-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const SERVER: &str = "https://narsor.example.com/u/ann";
+
+/// A login saved in `dir` for [`SERVER`], against `issuer`, whose access
+/// token expires `expires_in` seconds from now.
+async fn saved_login(
+    dir: &std::path::Path,
+    issuer: &FakeIssuer,
+    expires_in: i64,
+) -> (std::path::PathBuf, TokenSet) {
+    let metadata = discover(&issuer.issuer()).await.unwrap();
+    let mut tokens = authorization_code_login(
+        &metadata,
+        &client(&issuer.issuer(), &[]),
+        &browser(None),
+        LOGIN_TIMEOUT,
+    )
+    .await
+    .unwrap();
+    tokens.expires_at = chrono::Utc::now() + chrono::Duration::seconds(expires_in);
+    let path = login_path(&dir.join("login"), SERVER).unwrap();
+    save_login(
+        &path,
+        &StoredLogin {
+            server_url: SERVER.to_string(),
+            issuer: issuer.issuer(),
+            client_id: "narsor-cli".to_string(),
+            token_endpoint: metadata.token_endpoint.clone(),
+            revocation_endpoint: metadata.revocation_endpoint.clone(),
+            scopes: vec!["openid".to_string(), "offline_access".to_string()],
+            tokens: tokens.clone(),
+        },
+    )
+    .unwrap();
+    (path, tokens)
+}
+
+#[tokio::test]
+async fn a_saved_login_is_private_and_round_trips() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
+    let dir = TempDir::new();
+
+    let (path, tokens) = saved_login(&dir.0, &issuer, 3600).await;
+
+    let loaded = load_login(&path).unwrap().unwrap();
+    assert_eq!(loaded.tokens, tokens);
+    assert_eq!(loaded.server_url, SERVER);
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), 0o600);
+    assert_eq!(mode(path.parent().unwrap()), 0o700);
+
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let error = load_login(&path).unwrap_err();
+    assert!(
+        error.to_string().contains(&path.display().to_string()),
+        "{error}"
+    );
+}
+
+#[test]
+fn stores_of_two_path_prefixes_on_one_host_are_separate() {
+    let dir = std::path::Path::new("/nonexistent/login");
+    let ann = login_path(dir, "https://narsor.example.com/u/ann").unwrap();
+    assert_ne!(
+        ann,
+        login_path(dir, "https://narsor.example.com/u/bob").unwrap()
+    );
+    assert_eq!(
+        ann,
+        login_path(dir, "https://narsor.example.com/u/ann/").unwrap()
+    );
+}
+
+#[tokio::test]
+async fn an_expired_token_is_refreshed_and_saved() {
+    let issuer = FakeIssuer::start(FakeIssuerOptions {
+        rotate_refresh_tokens: true,
+        ..FakeIssuerOptions::default()
+    })
+    .await;
+    let dir = TempDir::new();
+    let (path, old) = saved_login(&dir.0, &issuer, -10).await;
+
+    let token = fresh_access_token(&path, None).await.unwrap();
+
+    assert_ne!(token, old.access_token);
+    let stored = load_login(&path).unwrap().unwrap().tokens;
+    assert_eq!(stored.access_token, token);
+    assert_ne!(stored.refresh_token, old.refresh_token);
+    assert!(stored.expires_at > chrono::Utc::now());
+}
+
+#[tokio::test]
+async fn concurrent_readers_refresh_once() {
+    let issuer = FakeIssuer::start(FakeIssuerOptions {
+        rotate_refresh_tokens: true,
+        ..FakeIssuerOptions::default()
+    })
+    .await;
+    let dir = TempDir::new();
+    let (path, _) = saved_login(&dir.0, &issuer, -10).await;
+
+    let (first, second) = tokio::join!(
+        fresh_access_token(&path, None),
+        fresh_access_token(&path, None)
+    );
+
+    assert_eq!(first.unwrap(), second.unwrap());
+    assert_eq!(issuer.token_calls("refresh_token"), 1);
+}
+
+#[tokio::test]
+async fn a_revoked_login_asks_for_a_new_login() {
+    let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
+    let dir = TempDir::new();
+    let (path, _) = saved_login(&dir.0, &issuer, -10).await;
+    issuer.refuse_refresh();
+
+    let error = fresh_access_token(&path, None).await.unwrap_err();
+
+    assert!(
+        error.to_string().contains("narsor-cli auth login"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn explicit_sources_win_over_the_login_store() {
+    let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
+    let with_store = TempDir::new();
+    let (path, _) = saved_login(&with_store.0, &issuer, 3600).await;
+    let store = with_store.0.join("login");
+    let empty = TempDir::new();
+    let explicit = TokenSource::File("/run/token".into());
+
+    for (given, dir, expected) in [
+        (
+            Some(explicit.clone()),
+            store.as_path(),
+            Some(format!("{explicit:?}")),
+        ),
+        (
+            None,
+            store.as_path(),
+            Some(format!("{:?}", TokenSource::Login(path.clone()))),
+        ),
+        (None, empty.0.as_path(), None),
+    ] {
+        let chosen = choose_token_source(given, Some(dir), SERVER);
+        assert_eq!(chosen.map(|source| format!("{source:?}")), expected);
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_token_is_refreshed_even_before_expiry() {
+    let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
+    let dir = TempDir::new();
+    let (path, first) = saved_login(&dir.0, &issuer, 3600).await;
+    let rejected = first.access_token.clone();
+    let server = Router::new().route(
+        "/auth/v1/whoami",
+        get(move |headers: axum::http::HeaderMap| {
+            let rejected = rejected.clone();
+            async move {
+                let bearer = headers["authorization"].to_str().unwrap().to_string();
+                if bearer == format!("Bearer {rejected}") {
+                    return Err(StatusCode::UNAUTHORIZED);
+                }
+                Ok(Json(serde_json::json!({
+                    "mode": "network", "issuer": "i", "subject": "ann",
+                    "owner": true, "claimed": true, "expires_at": null
+                })))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+
+    let client = narsor::api::ApiClient::remote(&url, TokenSource::Login(path)).unwrap();
+    let whoami = client.whoami().await.unwrap();
+
+    assert_eq!(whoami.subject.as_deref(), Some("ann"));
+    assert_eq!(issuer.token_calls("refresh_token"), 1);
 }

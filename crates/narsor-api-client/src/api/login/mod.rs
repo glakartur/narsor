@@ -18,15 +18,18 @@ mod discovery;
 mod flows;
 mod loopback;
 mod pkce;
+mod store;
 
 use std::fmt;
 
 pub use discovery::{discover, fetch_client_config, ProviderMetadata};
-#[allow(unused_imports)]
-pub(crate) use flows::token_request;
 pub use flows::{
     authorization_code_login, choose_flow, device_login, DevicePrompt, FlowEnvironment, LoginFlow,
     TokenSet, DEFAULT_REDIRECT_URI, DEFAULT_SCOPES,
+};
+pub use store::{
+    choose_token_source, default_login_dir, fresh_access_token, load_login, login_path,
+    remove_login, save_login, StoredLogin,
 };
 
 /// Why a login (or a refresh) did not give a token.
@@ -46,6 +49,11 @@ pub enum LoginError {
     TimedOut,
     /// A local file or socket failed.
     Io(String),
+    /// The stored login of `server` can no longer be refreshed.
+    NeedsLogin {
+        /// The server the login was for.
+        server: String,
+    },
 }
 
 impl fmt::Display for LoginError {
@@ -65,6 +73,10 @@ impl fmt::Display for LoginError {
             ),
             LoginError::TimedOut => f.write_str("The login was not finished in time."),
             LoginError::Io(detail) => write!(f, "The login failed locally: {detail}."),
+            LoginError::NeedsLogin { server } => write!(
+                f,
+                "The login for {server} has expired or was revoked; run `narsor-cli auth login`."
+            ),
         }
     }
 }

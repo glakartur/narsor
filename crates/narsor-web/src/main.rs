@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Parser;
+use narsor_api_client::api::login;
 use narsor_api_client::api::token::TokenSource;
 use narsor_api_client::api::{ensure_daemon_running, ApiClient, DiscoveryError};
 use narsor_shared::config::{self, CheckReport, Flags};
@@ -162,18 +163,27 @@ async fn upstream(
             Ok(Upstream::reconnecting(client, reconnect))
         }
         UpstreamSetting::Url(url) => {
-            let source = token_source(cli).unwrap_or_else(|| {
+            let source = match settings.token {
+                // The server's own token: an explicit source, else the
+                // login store of `narsor-cli auth login`.
+                TokenMode::Server => {
+                    let login_dir = login::default_login_dir();
+                    login::choose_token_source(token_source(cli), login_dir.as_deref(), url)
+                        .ok_or_else(|| {
+                            format!(
+                                "no token for {url}: run `narsor-cli auth login`, or set \
+                                 NARSOR_TOKEN, NARSOR_TOKEN_FILE (--token-file) or \
+                                 NARSOR_TOKEN_COMMAND (--token-command), or set web.token: \
+                                 passthrough so the browser presents its own token"
+                            )
+                        })?
+                }
                 // In the passthrough mode the browser's token is sent; the
                 // client's own token is never used.
-                TokenSource::Static(String::new())
-            });
-            if settings.token == TokenMode::Server && token_source(cli).is_none() {
-                return Err(format!(
-                    "no token for {url}: set NARSOR_TOKEN, NARSOR_TOKEN_FILE (--token-file) or \
-                     NARSOR_TOKEN_COMMAND (--token-command), or set web.token: passthrough so the \
-                     browser presents its own token"
-                ));
-            }
+                TokenMode::Passthrough => {
+                    token_source(cli).unwrap_or_else(|| TokenSource::Static(String::new()))
+                }
+            };
             let client = ApiClient::remote(url, source).map_err(|error| error.to_string())?;
             Ok(Upstream::fixed(client))
         }

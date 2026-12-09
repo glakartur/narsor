@@ -51,11 +51,17 @@ pub async fn connect(
     };
     match server {
         Some(server) => {
-            let token = target.token.clone().ok_or_else(|| {
+            let login_dir = super::login::default_login_dir();
+            let token = super::login::choose_token_source(
+                target.token.clone(),
+                login_dir.as_deref(),
+                &server,
+            )
+            .ok_or_else(|| {
                 format!(
-                    "no token for {server}: set NARSOR_TOKEN, NARSOR_TOKEN_FILE (--token-file) \
-                     or NARSOR_TOKEN_COMMAND (--token-command) to an OIDC access token for the \
-                     control plane's audience"
+                    "no token for {server}: run `narsor-cli auth login`, or set NARSOR_TOKEN, \
+                     NARSOR_TOKEN_FILE (--token-file) or NARSOR_TOKEN_COMMAND (--token-command) \
+                     to an OIDC access token for the control plane's audience"
                 )
             })?;
             ApiClient::remote(&server, token).map_err(|error| error.to_string())
