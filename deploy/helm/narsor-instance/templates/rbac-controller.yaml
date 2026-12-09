@@ -26,10 +26,6 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    resourceNames: ["narsor-claude-profile"]
-    verbs: ["get", "update"]
   # Diagnostics only (why a Pod does not start); never written.
   - apiGroups: [""]
     resources: ["events"]

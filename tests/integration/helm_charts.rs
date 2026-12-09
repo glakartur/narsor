@@ -383,6 +383,25 @@ fn the_instance_chart_renders_one_locked_down_instance() {
         json!([{"kind": "User", "name": "alice@example.com", "apiGroup": "rbac.authorization.k8s.io"}])
     );
 
+    // The controller may only create Secrets: it never reads or updates
+    // one, the harness profile Secret included (the user edits that one).
+    let controller = named(&documents, "Role", "narsor-controller").unwrap();
+    let secret_rules: Vec<&Value> = controller["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|rule| {
+            rule["resources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("secrets"))
+        })
+        .collect();
+    assert_eq!(
+        secret_rules,
+        [&json!({"apiGroups": [""], "resources": ["secrets"], "verbs": ["create"]})]
+    );
+
     let gateway = named(&documents, "Role", "narsor-gateway").unwrap();
     let deployments = json!(["narsor-server", "narsor-controller"]);
     assert_eq!(

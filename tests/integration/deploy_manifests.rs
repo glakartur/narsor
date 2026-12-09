@@ -88,3 +88,76 @@ fn the_platform_chart_carries_the_reference_admission_policies() {
     assert_eq!(admission_documents(&chart), reference);
     assert!(!std::fs::read_to_string(&chart).unwrap().contains("{{"));
 }
+
+/// The documents of a manifest or a chart template, with every Helm
+/// action left out: a line that is only an action is dropped, an action
+/// inside a line becomes `x`.
+fn yaml_documents(path: &std::path::Path) -> Vec<serde_json::Value> {
+    let text =
+        std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let plain: String = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("{{"))
+        .map(|line| {
+            let mut out = String::new();
+            let mut rest = line;
+            while let Some(start) = rest.find("{{") {
+                out.push_str(&rest[..start]);
+                out.push('x');
+                rest = rest[start..]
+                    .find("}}")
+                    .map_or("", |end| &rest[start + end + 2..]);
+            }
+            out.push_str(rest);
+            out.push('\n');
+            out
+        })
+        .collect();
+    serde_yaml::Deserializer::from_str(&plain)
+        .map(|document| {
+            let value: serde_yaml::Value = serde::Deserialize::deserialize(document)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            serde_json::to_value(value).unwrap()
+        })
+        .collect()
+}
+
+/// The controller never reads or updates a Secret — the harness profile
+/// Secret included, which the user edits with `narsor-cli harness-profile
+/// edit` — and no manifest keeps the removed in-Pod edit session.
+#[test]
+fn the_controller_can_neither_read_nor_update_a_secret() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let roles = [
+        "deploy/kubernetes/controller-rbac.yaml",
+        "deploy/helm/narsor-instance/templates/rbac-controller.yaml",
+    ];
+    for file in roles {
+        let documents = yaml_documents(&root.join(file));
+        let role = documents
+            .iter()
+            .find(|document| {
+                document["kind"] == "Role" && document["metadata"]["name"] == "narsor-controller"
+            })
+            .unwrap_or_else(|| panic!("{file}: no Role narsor-controller"));
+        for rule in role["rules"].as_array().unwrap() {
+            let resources = rule["resources"].as_array().unwrap();
+            if resources.iter().any(|resource| resource == "secrets") {
+                assert_eq!(
+                    rule["verbs"],
+                    serde_json::json!(["create"]),
+                    "{file}: {rule}"
+                );
+            }
+        }
+    }
+    for file in [
+        "deploy/kubernetes/controller.yaml",
+        "deploy/helm/narsor-instance/templates/controller.yaml",
+    ] {
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        for removed in ["edit-claude-profile", "NARSOR_PROFILE_EDIT_DIR"] {
+            assert!(!text.contains(removed), "{file} still names {removed}");
+        }
+    }
+}

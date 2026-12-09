@@ -16,12 +16,10 @@
 #     On its first start the controller enrolls, writes its `nsk.` credential
 #     (0600) to its state volume and from then on ignores the code; delete
 #     the Secret afterwards;
-#   * to edit the Claude profile Secret (claude_profile_secret below), use an
-#     image that also has Claude Code (`claude`) on its PATH, then run
-#       kubectl -n narsor-user exec -it deploy/narsor-controller -- \
-#         /opt/narsor/bin/narsor-controller kubernetes edit-claude-profile
-#     The session runs in the controller's container, in /tmp (an emptyDir),
-#     and is removed when it ends.
+#   * to edit the Claude profile Secret (claude_profile_secret below), run
+#     `narsor-cli harness-profile edit` on your own computer, with Claude Code
+#     and kubectl (rights to get, create and update Secrets and to get
+#     ConfigMaps in this namespace). The controller has no right to it.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -122,9 +120,6 @@ spec:
                   optional: true
             - name: RUST_LOG
               value: narsor=info
-            # Profile edit sessions (edit-claude-profile) live here.
-            - name: NARSOR_PROFILE_EDIT_DIR
-              value: /tmp
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -136,9 +131,7 @@ spec:
               memory: 64Mi
             limits:
               cpu: 500m
-              # Room for a Claude Code profile edit session, which runs in
-              # this container next to the controller.
-              memory: 1Gi
+              memory: 256Mi
           volumeMounts:
             - name: config
               mountPath: /etc/narsor
