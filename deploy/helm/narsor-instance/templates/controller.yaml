@@ -1,0 +1,123 @@
+{{- $ns := include "narsor-instance.namespace" . }}
+{{- if include "narsor-instance.seeded" (dict "root" . "name" "narsor-controller-config") }}
+# The controller's backend configuration. Seeded once, then owned by the
+# user: keep it in step with the ConfigMap narsor-admission.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: narsor-controller-config
+  namespace: {{ $ns }}
+  labels:
+    {{- include "narsor-instance.labels" . | nindent 4 }}
+  annotations:
+    {{- include "narsor-instance.kept" . | nindent 4 }}
+data:
+  backend.yaml: |
+    namespace: {{ $ns }}
+    # Must have reclaimPolicy: Delete — archive destroys the task storage.
+    storage_class: {{ .Values.storageClass | quote }}
+    storage_mib: {{ int .Values.backend.storageMib }}
+    workload_service_account: narsor-task
+    run_as_user: 1000
+    run_as_group: 1000
+    fs_group: 1000
+    allowed_registries:
+      {{- include "narsor-instance.allowedRegistries" . | fromJsonArray | toYaml | nindent 6 }}
+    allowed_secrets:
+      {{- if .Values.backend.allowedSecrets }}
+      {{- toYaml .Values.backend.allowedSecrets | nindent 6 }}
+      {{- else }} []
+      {{- end }}
+    start_timeout_secs: {{ int .Values.backend.startTimeoutSecs }}
+    {{- with .Values.backend.profileSecret }}
+    # The Claude Code profile every Claude Code task Pod mounts read-only.
+    claude_profile_secret: {{ . | quote }}
+    {{- end }}
+---
+{{- end }}
+# The controller's identity lives here; it survives restarts and upgrades.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: narsor-controller-state
+  namespace: {{ $ns }}
+  labels:
+    {{- include "narsor-instance.labels" . | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.persistence.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.controllerSize | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: narsor-controller
+  namespace: {{ $ns }}
+  labels:
+    {{- include "narsor-instance.labels" . | nindent 4 }}
+    app.kubernetes.io/name: narsor-controller
+spec:
+  # No replicas: the default is one, and the gateway scales the Deployment
+  # to zero while the instance sleeps; a rendered count would wake it at
+  # every upgrade. Recreate: the old Pod releases the lease and the state
+  # volume before the new one starts.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: narsor-controller
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: narsor-controller
+    spec:
+      serviceAccountName: narsor-controller
+      # The controller talks to the API server with its own token.
+      automountServiceAccountToken: true
+      securityContext:
+        {{- include "narsor-instance.podSecurity" . | nindent 8 }}
+      containers:
+        - name: controller
+          image: {{ .Values.images.controller | quote }}
+          command: ["/opt/narsor/bin/narsor-controller", "kubernetes"]
+          env:
+            - name: NARSOR_CONTROL_PLANE
+              value: "http://narsor-server.{{ $ns }}.svc:{{ .Values.server.internalPort }}"
+            - name: NARSOR_CONTROLLER_CREDENTIAL_FILE
+              value: /var/lib/narsor-controller/controller.credential
+            - name: NARSOR_KUBERNETES_CONFIG
+              value: /etc/narsor/backend.yaml
+            - name: NARSOR_ENROLLMENT_CODE
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bootstrapEnrollment.secretName | quote }}
+                  key: code
+                  optional: true
+            - name: RUST_LOG
+              value: narsor=info
+          securityContext:
+            {{- include "narsor-instance.restricted" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.controller.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/narsor
+              readOnly: true
+            - name: state
+              mountPath: /var/lib/narsor-controller
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: config
+          configMap:
+            name: narsor-controller-config
+        - name: state
+          persistentVolumeClaim:
+            claimName: narsor-controller-state

@@ -147,7 +147,8 @@ fn the_platform_chart_binds_every_namespace_with_one_binding_per_policy() {
     let role = named(&documents, "ClusterRole", "narsor-controller-storageclasses").unwrap();
     assert_eq!(
         role["rules"],
-        json!([{"apiGroups": ["storage.k8s.io"], "resources": ["storageclasses"], "verbs": ["get"]}])
+        json!([{"apiGroups": ["storage.k8s.io"], "resources": ["storageclasses"],
+                "resourceNames": ["narsor-delete"], "verbs": ["get"]}])
     );
     let binding = named(
         &documents,
@@ -168,10 +169,17 @@ fn the_platform_storage_class_follows_its_values() {
     let without = helm_template_typed(
         "narsor-platform",
         "narsor-system",
-        &[("storageClass.create", "false")],
+        &[("storageClass.create", "false"), ("storageClass.name", "existing-delete")],
     )
     .expect("the chart renders");
     assert!(of_kind(&without, "StorageClass").is_empty());
+    // The controllers may read only the task storage class, also when it
+    // is one the cluster already had.
+    assert_eq!(
+        named(&without, "ClusterRole", "narsor-controller-storageclasses").unwrap()["rules"][0]
+            ["resourceNames"],
+        json!(["existing-delete"])
+    );
     assert_eq!(of_kind(&without, "ValidatingAdmissionPolicyBinding").len(), 3);
 
     let error = helm_template_typed(
@@ -186,12 +194,20 @@ fn the_platform_storage_class_follows_its_values() {
 #[test]
 #[ignore = "needs helm on PATH; CI runs it"]
 fn both_charts_pass_helm_lint() {
-    for args in [vec![
-        "lint",
-        "deploy/helm/narsor-platform",
-        "--set",
-        "storageClass.provisioner=x",
-    ]] {
+    for args in [
+        vec![
+            "lint",
+            "deploy/helm/narsor-platform",
+            "--set",
+            "storageClass.provisioner=x",
+        ],
+        vec![
+            "lint",
+            "deploy/helm/narsor-instance",
+            "-f",
+            "tests/fixtures/helm/instance-values.yaml",
+        ],
+    ] {
         let output = Command::new("helm")
             .current_dir(root())
             .args(&args)
@@ -205,4 +221,421 @@ fn both_charts_pass_helm_lint() {
         );
     }
     assert!(chart_dir("narsor-platform").join("Chart.yaml").exists());
+}
+
+// ---- narsor-instance -------------------------------------------------
+
+const NS: &str = "narsor-u-alice";
+
+fn instance(sets: &[(&str, &str)]) -> Vec<Value> {
+    helm_template("narsor-instance", "narsor-system", sets).expect("the chart renders")
+}
+
+fn instance_typed(sets: &[(&str, &str)]) -> Vec<Value> {
+    helm_template_typed("narsor-instance", "narsor-system", sets).expect("the chart renders")
+}
+
+fn container<'a>(deployment: &'a Value, name: &str) -> &'a Value {
+    deployment["spec"]["template"]["spec"]["containers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == name)
+        .unwrap_or_else(|| panic!("the container {name}"))
+}
+
+fn env<'a>(container: &'a Value, name: &str) -> &'a Value {
+    container["env"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == name)
+        .unwrap_or_else(|| panic!("the variable {name}"))
+}
+
+fn all_containers(documents: &[Value]) -> Vec<&Value> {
+    of_kind(documents, "Deployment")
+        .into_iter()
+        .flat_map(|d| {
+            let spec = &d["spec"]["template"]["spec"];
+            ["initContainers", "containers"]
+                .into_iter()
+                .filter_map(move |key| spec[key].as_array())
+                .flatten()
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "needs helm on PATH; CI runs it"]
+fn the_instance_chart_renders_one_locked_down_instance() {
+    let documents = instance(&[]);
+
+    // One namespace, and everything else inside it.
+    for document in &documents {
+        if document["kind"] == "Namespace" {
+            continue;
+        }
+        assert_eq!(
+            document["metadata"]["namespace"], NS,
+            "{} {}",
+            document["kind"], document["metadata"]["name"]
+        );
+    }
+    let namespaces = of_kind(&documents, "Namespace");
+    assert_eq!(namespaces.len(), 1);
+    let namespace = namespaces[0];
+    assert_eq!(namespace["metadata"]["name"], NS);
+    let labels = &namespace["metadata"]["labels"];
+    assert_eq!(labels["pod-security.kubernetes.io/enforce"], "restricted");
+    assert_eq!(labels["narsor.dev/admission"], "enforce");
+    assert_eq!(
+        namespace["metadata"]["annotations"]["helm.sh/resource-policy"],
+        "keep"
+    );
+
+    let service = named(&documents, "Service", "narsor-server").unwrap();
+    let ports: BTreeSet<(String, u64)> = service["spec"]["ports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["name"].as_str().unwrap().to_string(), p["port"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(
+        ports,
+        BTreeSet::from([("internal".to_string(), 8081), ("public".to_string(), 8080)])
+    );
+
+    // Plans C and F scale these Deployments; a rendered count would make
+    // every upgrade wake a sleeping instance.
+    for name in ["narsor-server", "narsor-controller"] {
+        let deployment = named(&documents, "Deployment", name).unwrap();
+        assert!(deployment["spec"]["replicas"].is_null(), "{name} renders replicas");
+    }
+
+    let controller = container(
+        named(&documents, "Deployment", "narsor-controller").unwrap(),
+        "controller",
+    );
+    assert_eq!(
+        env(controller, "NARSOR_CONTROL_PLANE")["value"],
+        "http://narsor-server.narsor-u-alice.svc:8081"
+    );
+    assert_eq!(
+        env(controller, "NARSOR_ENROLLMENT_CODE")["valueFrom"]["secretKeyRef"],
+        json!({"name": "narsor-bootstrap-enrollment", "key": "code", "optional": true})
+    );
+
+    let server_config = named(&documents, "ConfigMap", "narsor-server-config").unwrap();
+    let config: serde_yaml::Value =
+        serde_yaml::from_str(server_config["data"]["config.yaml"].as_str().unwrap()).unwrap();
+    let config = serde_json::to_value(config).unwrap();
+    assert_eq!(config["server"]["internal"]["bind"], "0.0.0.0:8081");
+    assert_eq!(config["server"]["observer"]["insecure_same_user"], true);
+    assert!(config["server"]["observer"]["server_url"].is_null());
+
+    let server = named(&documents, "Deployment", "narsor-server").unwrap();
+    let probe = &container(server, "server")["readinessProbe"]["httpGet"];
+    assert_eq!(probe["path"], "/internal/v1/ready");
+    assert_eq!(probe["port"], "internal");
+
+    for container in all_containers(&documents) {
+        let name = container["name"].as_str().unwrap();
+        assert_ne!(name, "proxy");
+        assert!(container["image"].as_str().unwrap().contains("@sha256:"), "{name}");
+        let security = &container["securityContext"];
+        assert_eq!(security["allowPrivilegeEscalation"], false, "{name}");
+        assert_eq!(security["capabilities"]["drop"], json!(["ALL"]), "{name}");
+    }
+
+    let owner = named(&documents, "RoleBinding", "narsor-owner").unwrap();
+    assert_eq!(
+        owner["roleRef"],
+        json!({"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "admin"})
+    );
+    assert_eq!(
+        owner["subjects"],
+        json!([{"kind": "User", "name": "alice@example.com", "apiGroup": "rbac.authorization.k8s.io"}])
+    );
+
+    let gateway = named(&documents, "Role", "narsor-gateway").unwrap();
+    let deployments = json!(["narsor-server", "narsor-controller"]);
+    assert_eq!(
+        gateway["rules"],
+        json!([
+            {"apiGroups": ["apps"], "resources": ["deployments/scale"],
+             "resourceNames": deployments, "verbs": ["get", "patch", "update"]},
+            {"apiGroups": ["apps"], "resources": ["deployments"],
+             "resourceNames": deployments, "verbs": ["get", "patch"]},
+            {"apiGroups": [""], "resources": ["services", "endpoints"], "verbs": ["get"]},
+        ])
+    );
+    let gateway_binding = named(&documents, "RoleBinding", "narsor-gateway").unwrap();
+    assert_eq!(
+        gateway_binding["subjects"],
+        json!([{"kind": "ServiceAccount", "name": "narsor-gateway", "namespace": "narsor-system"}])
+    );
+
+    for binding in of_kind(&documents, "RoleBinding") {
+        if binding["metadata"]["name"] != "narsor-owner" {
+            assert_eq!(binding["roleRef"]["kind"], "Role");
+        }
+        assert!(
+            !binding["subjects"].to_string().contains("narsor-task"),
+            "the task account has zero RBAC"
+        );
+    }
+    let task = named(&documents, "ServiceAccount", "narsor-task").unwrap();
+    assert_eq!(task["automountServiceAccountToken"], false);
+}
+
+/// The seeded catalogue, written to a directory by the chart's own copy
+/// script.
+fn seeded_catalog(documents: &[Value]) -> (TempDir, PathBuf) {
+    let catalog = named(documents, "ConfigMap", "narsor-catalog").expect("the seed catalogue");
+    let dir = TempDir::new("seeded");
+    let seed = dir.0.join("seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    for (key, value) in catalog["data"].as_object().unwrap() {
+        std::fs::write(seed.join(key), value.as_str().unwrap()).unwrap();
+    }
+    run_catalog_init(&dir.0);
+    let root = dir.0.join("root/catalog");
+    (dir, root)
+}
+
+#[test]
+#[ignore = "needs helm on PATH; CI runs it"]
+fn the_seeded_admission_parameters_agree_with_the_controller_configuration() {
+    use narsor_controller::kubernetes::manifest::KubernetesBackendConfig;
+    use narsor_engine::environment::EnvironmentCatalog;
+
+    let documents = instance(&[]);
+    let params = named(&documents, "ConfigMap", "narsor-admission").unwrap();
+    let config_map = named(&documents, "ConfigMap", "narsor-controller-config").unwrap();
+    let config: KubernetesBackendConfig =
+        serde_yaml::from_str(config_map["data"]["backend.yaml"].as_str().unwrap()).unwrap();
+    assert!(config.problems().is_empty(), "{:?}", config.problems());
+    assert_eq!(config.namespace.as_deref(), Some(NS));
+    assert_eq!(
+        params["data"]["workloadServiceAccount"],
+        config.workload_service_account.as_str()
+    );
+    assert_eq!(config.workload_service_account, "narsor-task");
+    assert_eq!(params["data"]["storageClass"], config.storage_class.as_str());
+    let list = |key: &str| -> Vec<String> {
+        params["data"][key]
+            .as_str()
+            .unwrap()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    assert_eq!(list("allowedRegistries"), config.allowed_registries);
+    assert_eq!(list("allowedSecrets"), config.allowed_secrets);
+    // The images of the instance pass admission without any value set.
+    assert_eq!(config.allowed_registries, ["registry.example/narsor/"]);
+
+    // The seeded catalogue is one the server can use.
+    let (_dir, root) = seeded_catalog(&documents);
+    let catalog = EnvironmentCatalog::new(&root);
+    let backend = catalog.backend("k8s").unwrap().expect("the backend k8s");
+    assert!(backend.problems().is_empty(), "{:?}", backend.problems());
+    let profile = catalog.profile("default").unwrap().expect("the default profile");
+    assert!(profile.problems().is_empty(), "{:?}", profile.problems());
+    let runtime = catalog.runtime().unwrap().expect("the runtime catalogue").catalog;
+    assert!(runtime.problems().is_empty(), "{:?}", runtime.problems());
+    let runtime_text = std::fs::read_to_string(root.join("runtime/runtime.yaml")).unwrap();
+    assert!(runtime_text.contains("registry.example/narsor/runtime@sha256:"));
+    assert!(runtime_text.contains("registry.example/narsor/task-base@sha256:"));
+}
+
+#[test]
+#[ignore = "needs helm on PATH; CI runs it"]
+fn user_owned_objects_are_seeded_once_and_kept() {
+    let user_owned = ["narsor-catalog", "narsor-admission", "narsor-controller-config"];
+    for (seed, rendered) in [("true", true), ("false", false)] {
+        let documents = instance_typed(&[("seed", seed)]);
+        for name in user_owned {
+            let config_map = named(&documents, "ConfigMap", name);
+            assert_eq!(config_map.is_some(), rendered, "seed={seed}: {name}");
+            if let Some(config_map) = config_map {
+                assert_eq!(
+                    config_map["metadata"]["annotations"]["helm.sh/resource-policy"],
+                    "keep",
+                    "{name}"
+                );
+            }
+        }
+        assert!(named(&documents, "ConfigMap", "narsor-server-config").is_some());
+        assert!(named(&documents, "Deployment", "narsor-server").is_some());
+        assert!(named(&documents, "Deployment", "narsor-controller").is_some());
+    }
+}
+
+#[test]
+#[ignore = "needs helm on PATH; CI runs it"]
+fn optional_objects_follow_their_switches() {
+    for (switch, kind, name) in [
+        ("quota.enabled", "ResourceQuota", "narsor-quota"),
+        ("limitRange.enabled", "LimitRange", "narsor-limits"),
+        ("networkPolicies.enabled", "NetworkPolicy", "narsor-task-egress"),
+    ] {
+        assert!(named(&instance(&[]), kind, name).is_some(), "{kind} by default");
+        let documents = instance_typed(&[(switch, "false")]);
+        assert!(of_kind(&documents, kind).is_empty(), "{switch}=false");
+    }
+    let documents = instance_typed(&[("owner.kubeSubjects", "null")]);
+    assert!(named(&documents, "RoleBinding", "narsor-owner").is_none());
+
+    let gateway_peer = json!({
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "narsor-system"}},
+        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "narsor-gateway"}},
+    });
+    let from = |documents: &[Value], policy: &str| -> Value {
+        named(documents, "NetworkPolicy", policy).unwrap()["spec"]["ingress"][0]["from"].clone()
+    };
+    let defaults = instance(&[]);
+    assert_eq!(from(&defaults, "narsor-server-public"), json!([gateway_peer]));
+    assert_eq!(
+        from(&defaults, "narsor-server-internal"),
+        json!([{"podSelector": {}}, gateway_peer])
+    );
+    let egress = named(&defaults, "NetworkPolicy", "narsor-task-egress")
+        .unwrap()
+        .to_string();
+    assert!(egress.contains("10.0.0.0/8"), "{egress}");
+
+    let replaced = instance(&[(
+        "networkPolicies.publicFrom[0].namespaceSelector.matchLabels.x",
+        "y",
+    )]);
+    assert_eq!(
+        from(&replaced, "narsor-server-public"),
+        json!([{"namespaceSelector": {"matchLabels": {"x": "y"}}}])
+    );
+    assert_eq!(
+        from(&replaced, "narsor-server-internal"),
+        json!([{"podSelector": {}}, gateway_peer])
+    );
+}
+
+#[test]
+#[ignore = "needs helm on PATH; CI runs it"]
+fn the_instance_chart_refuses_what_it_cannot_install() {
+    let long = "a".repeat(55);
+    // (typed --set, release namespace, the value the error names)
+    for (sets, release_namespace, named_value) in [
+        (
+            vec![("images.server", "registry.example/narsor/server:1.0")],
+            "narsor-system",
+            "images.server",
+        ),
+        (vec![("user", "Alice")], "narsor-system", "user"),
+        (vec![("user", long.as_str())], "narsor-system", "user"),
+        (vec![("oidc.issuer", "")], "narsor-system", "oidc.issuer"),
+        (
+            vec![("server.trustedProxies", "null")],
+            "narsor-system",
+            "server.trustedProxies",
+        ),
+        (vec![], NS, "namespace"),
+    ] {
+        let error = helm_template_typed("narsor-instance", release_namespace, &sets)
+            .expect_err(named_value);
+        assert!(error.contains(named_value), "{sets:?}: {error}");
+    }
+}
+
+// ---- the catalogue copy -----------------------------------------------
+
+/// A temporary directory that deletes itself.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("narsor-helm-{name}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Runs the chart's init script on `<dir>/seed`, into `<dir>/root`.
+fn run_catalog_init(dir: &Path) {
+    let output = Command::new("sh")
+        .arg(chart_dir("narsor-instance").join("files/catalog-init.sh"))
+        .env("NARSOR_SEED", dir.join("seed"))
+        .env("NARSOR_ROOT", dir.join("root"))
+        .env("NARSOR_SEED_SECRETS", dir.join("seed-secrets"))
+        .env("NARSOR_SECRETS_DIR", dir.join("secrets"))
+        .output()
+        .expect("sh runs");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn the_catalog_copy_maps_every_key_and_leaves_the_repositories_alone() {
+    let dir = TempDir::new("catalog");
+    let seed = dir.0.join("seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    for key in [
+        "backend-k8s.yaml",
+        "profile-default.yaml",
+        "workflow-w.yaml",
+        "automation-a--b--check.sh",
+        "queue-q.yaml",
+        "runtime.yaml",
+        "notes.txt",
+    ] {
+        std::fs::write(seed.join(key), key).unwrap();
+    }
+    let catalog = dir.0.join("root/catalog");
+    for old in [
+        "automations/old/automation.yaml",
+        "queues/old.yaml",
+        "repositories/api.yaml",
+    ] {
+        let path = catalog.join(old);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "old").unwrap();
+    }
+
+    run_catalog_init(&dir.0);
+
+    for (file, from) in [
+        ("backends/k8s.yaml", "backend-k8s.yaml"),
+        ("profiles/default.yaml", "profile-default.yaml"),
+        ("workflows/w.yaml", "workflow-w.yaml"),
+        ("automations/a--b/check.sh", "automation-a--b--check.sh"),
+        ("queues/q.yaml", "queue-q.yaml"),
+        ("runtime/runtime.yaml", "runtime.yaml"),
+        ("notes.txt", "notes.txt"),
+    ] {
+        assert_eq!(
+            std::fs::read_to_string(catalog.join(file)).ok().as_deref(),
+            Some(from),
+            "{file}"
+        );
+    }
+    assert!(!catalog.join("automations/old").exists());
+    assert!(!catalog.join("queues/old.yaml").exists());
+    assert_eq!(
+        std::fs::read_to_string(catalog.join("repositories/api.yaml")).unwrap(),
+        "old"
+    );
+    assert!(dir.0.join("root/state").is_dir());
+    assert!(dir.0.join("root/work").is_dir());
 }

@@ -1,0 +1,40 @@
+{{- if include "narsor-instance.seeded" (dict "root" . "name" "narsor-catalog") }}
+{{- $b := .Values.backend }}
+# The server's catalogue, seeded once and then owned by the user (key scheme
+# in files/catalog-init.sh). The server copies it at every start; edit it
+# with kubectl and restart the server (kubectl rollout restart
+# deploy/narsor-server).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: narsor-catalog
+  namespace: {{ include "narsor-instance.namespace" . }}
+  labels:
+    {{- include "narsor-instance.labels" . | nindent 4 }}
+  annotations:
+    {{- include "narsor-instance.kept" . | nindent 4 }}
+data:
+  backend-{{ $b.id }}.yaml: |
+    kind: kubernetes
+    trust_scope: dedicated
+    capabilities:
+      pause_resume: true
+      persistent_storage: true
+      archive: true
+    limits:
+      max_concurrent_tasks: {{ int $b.maxConcurrentTasks }}
+      default_resources: { cpu_millicores: {{ int $b.defaultResources.cpuMillicores }}, memory_mib: {{ int $b.defaultResources.memoryMib }} }
+      max_resources: { cpu_millicores: {{ int $b.maxResources.cpuMillicores }}, memory_mib: {{ int $b.maxResources.memoryMib }} }
+    {{- with $b.harnesses }}
+    harnesses: {{ toJson . }}
+    {{- end }}
+  profile-default.yaml: |
+    version: 1
+  runtime.yaml: |
+    bundle: {{ .Values.images.runtime | quote }}
+    task_image:
+      base: {{ .Values.images.taskBase | quote }}
+  {{- with .Values.catalog.files }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
+{{- end }}
