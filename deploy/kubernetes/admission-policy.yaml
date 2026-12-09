@@ -27,7 +27,7 @@ data:
   workloadServiceAccount: narsor-task
   storageClass: narsor-delete
   # Comma-separated registry prefixes, each ending in '/'.
-  allowedRegistries: registry.example/,ghcr.io/narsor/
+  allowedRegistries: registry.example/,ghcr.io/OWNER/
   # Comma-separated `secret-name/key` pairs a task may mount.
   allowedSecrets: narsor-github/token
   # Optional name of the dedicated read-only Claude profile Secret.

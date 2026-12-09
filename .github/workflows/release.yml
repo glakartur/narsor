@@ -30,6 +30,10 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           rustflags: ""
+          target: x86_64-unknown-linux-gnu,x86_64-unknown-linux-musl
+
+      - name: Install musl tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
 
       - name: Test workspace
         run: cargo test --locked --workspace
@@ -59,6 +63,9 @@ jobs:
             "$temp_dir/$binary" --help >/dev/null
           done
 
+      - name: Test the statically linked runner
+        run: bash dist/test-runner-static.sh dist/release/narsor-runner-linux-x86_64-musl.tar.gz
+
       - name: Add installer pinned to this release
         shell: bash
         run: |
@@ -78,12 +85,90 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  publish:
-    name: Attest and publish release
+  images:
+    name: Build, push and attest images
     needs: verify
     runs-on: ubuntu-22.04
     permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download verified build outputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-release
+          path: dist/release
+
+      - name: Log in to GitHub Container Registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push images, write images.json
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          # GHCR names must be lower-case; an owner name may not be.
+          prefix="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          bash dist/images/build.sh dist/release "$prefix" "$version" --push > images.txt
+          bash dist/images/images-json.sh "$version" < images.txt > dist/release/images.json
+          while read -r component ref; do
+            key="${component//-/_}"
+            echo "${key}-name=${ref%@*}" >> "$GITHUB_OUTPUT"
+            echo "${key}-digest=${ref#*@}" >> "$GITHUB_OUTPUT"
+          done < images.txt
+          cat dist/release/images.json
+
+      - name: Attest the server image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.build.outputs.server-name }}
+          subject-digest: ${{ steps.build.outputs.server-digest }}
+          push-to-registry: true
+
+      - name: Attest the controller image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.build.outputs.controller-name }}
+          subject-digest: ${{ steps.build.outputs.controller-digest }}
+          push-to-registry: true
+
+      - name: Attest the runtime image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.build.outputs.runtime-name }}
+          subject-digest: ${{ steps.build.outputs.runtime-digest }}
+          push-to-registry: true
+
+      - name: Attest the task-base image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.build.outputs.task_base-name }}
+          subject-digest: ${{ steps.build.outputs.task_base-digest }}
+          push-to-registry: true
+
+      - name: Upload images.json
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: images-json
+          path: dist/release/images.json
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Attest and publish release
+    needs: [verify, images]
+    runs-on: ubuntu-22.04
+    permissions:
       contents: write
+      packages: read
       attestations: write
       id-token: write
     steps:
@@ -114,14 +199,25 @@ jobs:
           name: linux-release
           path: dist/release
 
-      - name: Verify archive checksum
-        run: (cd dist/release && sha256sum --check narsor-linux-x86_64-gnu.tar.gz.sha256)
+      - name: Download images.json
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: images-json
+          path: dist/release
+
+      - name: Verify archive checksums
+        run: |
+          cd dist/release
+          sha256sum --check narsor-linux-x86_64-gnu.tar.gz.sha256
+          sha256sum --check narsor-runner-linux-x86_64-musl.tar.gz.sha256
 
       - name: Attest release archive
         id: provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/release/narsor-linux-x86_64-gnu.tar.gz
+          subject-path: |
+            dist/release/narsor-linux-x86_64-gnu.tar.gz
+            dist/release/narsor-runner-linux-x86_64-musl.tar.gz
 
       - name: Include provenance bundle in release
         env:
@@ -137,7 +233,10 @@ jobs:
             dist/release/install.sh
             dist/release/narsor-linux-x86_64-gnu.tar.gz
             dist/release/narsor-linux-x86_64-gnu.tar.gz.sha256
+            dist/release/narsor-runner-linux-x86_64-musl.tar.gz
+            dist/release/narsor-runner-linux-x86_64-musl.tar.gz.sha256
             dist/release/provenance.jsonl
+            dist/release/images.json
           )
           # Release (i tag) tworzy człowiek; pipeline dołącza zweryfikowane pliki.
           gh release upload "$GITHUB_REF_NAME" "${assets[@]}" \
@@ -151,18 +250,47 @@ jobs:
         run: |
           set -euo pipefail
           (cd dist/release && sha256sum --check narsor-linux-x86_64-gnu.tar.gz.sha256)
+          (cd dist/release && sha256sum --check narsor-runner-linux-x86_64-musl.tar.gz.sha256)
           assets="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
           for asset in \
             install.sh \
             narsor-linux-x86_64-gnu.tar.gz \
             narsor-linux-x86_64-gnu.tar.gz.sha256 \
-            provenance.jsonl; do
+            narsor-runner-linux-x86_64-musl.tar.gz \
+            narsor-runner-linux-x86_64-musl.tar.gz.sha256 \
+            provenance.jsonl \
+            images.json; do
             grep -Fxq "$asset" <<<"$assets" || {
               echo "release is missing asset: $asset" >&2
               exit 1
             }
           done
-          gh attestation verify \
-            dist/release/narsor-linux-x86_64-gnu.tar.gz \
-            --repo "$GITHUB_REPOSITORY" \
-            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          for archive in narsor-linux-x86_64-gnu.tar.gz narsor-runner-linux-x86_64-musl.tar.gz; do
+            gh attestation verify \
+              "dist/release/$archive" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          done
+
+      - name: Verify published images and their provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          # A re-run pushes new digests, and the registry keeps the old ones:
+          # the release's images.json must be this run's file, and every
+          # version tag must point at the digest it names.
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --pattern images.json --output published-images.json
+          cmp published-images.json dist/release/images.json
+          version="${GITHUB_REF_NAME#v}"
+          jq -r '.images | to_entries[] | .value' dist/release/images.json | while read -r ref; do
+            tagged="$(docker buildx imagetools inspect "${ref%@*}:$version" --format '{{.Manifest.Digest}}')"
+            [[ "$tagged" == "${ref#*@}" ]] \
+              || { echo "${ref%@*}:$version points at $tagged, images.json names ${ref#*@}" >&2; exit 1; }
+            gh attestation verify "oci://$ref" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          done

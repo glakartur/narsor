@@ -1,0 +1,56 @@
+# Narsor container images for Kubernetes. Nothing is compiled here: every
+# target copies binaries of a release. dist/images/build.sh makes the build
+# context from the two release archives:
+#
+#   glibc/  narsor-linux-x86_64-gnu.tar.gz unpacked (server, controller, CLI)
+#   musl/   narsor-runner-linux-x86_64-musl.tar.gz unpacked (static runner)
+#
+# No image contains a harness (Claude Code, Codex, ...): a harness reaches a
+# task as a tool image chosen by its profile.
+
+ARG DEBIAN=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+ARG BUSYBOX=busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+
+# Control plane: narsor-server starts narsor-observer-worker from its own
+# directory; automation scripts call narsor-cli and use curl, jq and git.
+FROM ${DEBIAN} AS server
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl git jq \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 65532 narsor \
+    && useradd --uid 65532 --gid 65532 --create-home --home-dir /home/narsor --shell /usr/sbin/nologin narsor
+COPY glibc/narsor-server glibc/narsor-observer-worker glibc/narsor-cli /opt/narsor/bin/
+ENV PATH=/opt/narsor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ENV HOME=/home/narsor
+USER 65532:65532
+WORKDIR /home/narsor
+ENTRYPOINT ["/opt/narsor/bin/narsor-server"]
+
+# Controller: holds Kubernetes rights, so it carries nothing but itself and
+# a CA bundle — in particular no harness and no shell tools beyond the base.
+FROM ${DEBIAN} AS controller
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY glibc/narsor-controller /opt/narsor/bin/narsor-controller
+ENV PATH=/opt/narsor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+USER 65532:65532
+ENTRYPOINT ["/opt/narsor/bin/narsor-controller"]
+
+# Runtime bundle: never run itself. The task Pod's init container runs
+# `cp -a /narsor/. /opt/narsor/` (busybox provides cp); the runner is
+# statically linked, so it starts in any task base image.
+FROM ${BUSYBOX} AS runtime
+COPY musl/narsor-runner /narsor/bin/narsor-runner
+USER 65532:65532
+
+# Default task base image: what the runner's base image contract needs
+# (/bin/sh, git, a CA bundle, uid 1000 with a home) and nothing else.
+FROM ${DEBIAN} AS task-base
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 narsor \
+    && useradd --uid 1000 --gid 1000 --create-home --shell /bin/sh narsor
+USER 1000:1000
+WORKDIR /home/narsor

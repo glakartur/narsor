@@ -258,10 +258,14 @@ secrets: [github-token]    # names of backend secrets this profile may use
 
 ```yaml
 # {catalog}/runtime/runtime.yaml
-bundle: ghcr.io/narsor/runtime@sha256:<64 hex>
+bundle: ghcr.io/OWNER/narsor-runtime@sha256:<64 hex>   # "runtime" in the release's images.json
 tools:
-  gh: ghcr.io/narsor/tools/gh@sha256:<64 hex>
+  gh: registry.example/tools/gh@sha256:<64 hex>        # tool images are your own
 ```
+
+Every release publishes the bundle and the other Narsor images and lists
+them by digest in `images.json` (see
+[Container images](installation.md#container-images)).
 
 ### Task image precedence and digest policy
 
@@ -626,12 +630,19 @@ nonce); the control plane and the controller clocks must agree within
 
 ### Runtime bundle image
 
-The bundle image (`runtime.yaml` → `bundle`) carries everything Narsor runs in
-a task under `/narsor`: at least `/narsor/bin/narsor-runner`, plus the supported
-harnesses, their portable dependencies and skills. The init container runs
-`cp -a /narsor/. /opt/narsor/`, so the image needs `cp` and the payload must be
-self-contained (statically linked or carrying its own loader and libraries).
-Tool images are copied the same way under `/opt/narsor-tools`.
+The bundle image (`runtime.yaml` → `bundle`) carries what Narsor runs in a
+task under `/narsor`: at least `/narsor/bin/narsor-runner`. The init container
+runs `cp -a /narsor/. /opt/narsor/` as the backend's `run_as_user`, so the
+image needs `cp` and the payload must be self-contained (statically linked or
+carrying its own loader and libraries). Tool images are copied the same way
+under `/opt/narsor-tools`.
+
+The published bundle (`narsor-runtime`) holds a **statically linked** runner
+(musl) and nothing else — no harness. Because the runner brings no libc
+dependency, any task base image that meets the contract below works, whether
+it uses glibc of any version or musl (Alpine). A harness (Claude Code, Codex,
+…) is not part of any published image; bring it in the task base image or as
+a tool image of your own.
 
 ### Repository base image
 
