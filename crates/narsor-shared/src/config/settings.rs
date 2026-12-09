@@ -283,6 +283,10 @@ pub enum SettingKey {
     ServerMode,
     /// The address the daemon's API listens on.
     ServerBind,
+    /// The address of the second, internal listener in network mode
+    /// (controller, runner and observer routes, no trusted-proxy check);
+    /// empty means there is none.
+    ServerInternalBind,
     /// The OIDC issuer network mode trusts, matched exactly.
     OidcIssuer,
     /// The audience every accepted token must carry.
@@ -359,7 +363,7 @@ pub enum SettingKey {
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 36] = [
+    pub const ALL: [SettingKey; 37] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
         SettingKey::CatalogDir,
@@ -372,6 +376,7 @@ impl SettingKey {
         SettingKey::LocalWorkspaceRoots,
         SettingKey::ServerMode,
         SettingKey::ServerBind,
+        SettingKey::ServerInternalBind,
         SettingKey::OidcIssuer,
         SettingKey::OidcAudience,
         SettingKey::OwnerSubject,
@@ -424,6 +429,7 @@ impl SettingKey {
             SettingKey::LocalWorkspaceRoots => "server.local_workspace_roots",
             SettingKey::ServerMode => "server.mode",
             SettingKey::ServerBind => "server.bind",
+            SettingKey::ServerInternalBind => "server.internal.bind",
             SettingKey::OidcIssuer => "server.oidc.issuer",
             SettingKey::OidcAudience => "server.oidc.audience",
             SettingKey::OwnerSubject => "server.owner_subject",
@@ -460,6 +466,7 @@ impl SettingKey {
     pub fn former_key(self) -> Option<&'static str> {
         Some(match self {
             SettingKey::GlobalRoot
+            | SettingKey::ServerInternalBind
             | SettingKey::LocalMode
             | SettingKey::LocalDockerUpdateInterval => return None,
             SettingKey::LogLevel => "log_level",
@@ -555,6 +562,7 @@ impl SettingKey {
             | SettingKey::LocalWorkspaceRoots
             | SettingKey::ServerMode
             | SettingKey::ServerBind
+            | SettingKey::ServerInternalBind
             | SettingKey::OidcIssuer
             | SettingKey::OidcAudience
             | SettingKey::OwnerSubject
@@ -626,6 +634,7 @@ impl SettingKey {
             SettingKey::OidcIssuer
             | SettingKey::OidcAudience
             | SettingKey::OwnerSubject
+            | SettingKey::ServerInternalBind
             | SettingKey::AgentArgs
             | SettingKey::ConductorModel
             | SettingKey::ConductorEffort

@@ -45,6 +45,9 @@ pub struct SecuritySettings {
     pub mode: ServerMode,
     /// `host:port` to listen on.
     pub bind: String,
+    /// `host:port` of the internal listener (network mode only); `None`
+    /// when there is none.
+    pub internal_bind: Option<String>,
     /// The trusted OIDC issuer, matched exactly.
     pub oidc_issuer: Option<String>,
     /// The audience every token must carry.
@@ -66,6 +69,7 @@ impl SecuritySettings {
         Self {
             mode: ServerMode::Trusted,
             bind: settings::DEFAULT_SERVER_BIND.to_string(),
+            internal_bind: None,
             oidc_issuer: None,
             oidc_audience: None,
             owner_subject: None,
@@ -92,6 +96,10 @@ impl SecuritySettings {
                 .text(SettingKey::ServerBind)
                 .unwrap_or(settings::DEFAULT_SERVER_BIND)
                 .to_string(),
+            internal_bind: config
+                .text(SettingKey::ServerInternalBind)
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_string),
             oidc_issuer: config.text(SettingKey::OidcIssuer).map(str::to_string),
             oidc_audience: config.text(SettingKey::OidcAudience).map(str::to_string),
             owner_subject: config.text(SettingKey::OwnerSubject).map(str::to_string),
@@ -158,6 +166,7 @@ impl SecuritySettings {
             (SettingKey::OidcIssuer, self.oidc_issuer.is_some()),
             (SettingKey::OidcAudience, self.oidc_audience.is_some()),
             (SettingKey::OwnerSubject, self.owner_subject.is_some()),
+            (SettingKey::ServerInternalBind, self.internal_bind.is_some()),
             (SettingKey::TrustedProxies, !self.trusted_proxies.is_empty()),
             (
                 SettingKey::TlsTermination,
@@ -280,9 +289,11 @@ impl SecuritySettings {
                 None
             }
         };
+        let internal_bind = self.internal_bind_address(bind.as_deref(), problems);
         let bind = *bind?.first()?;
         Some(SecurityPlan::Network(NetworkPlan {
             bind,
+            internal_bind: internal_bind?,
             oidc: OidcSettings::new(issuer?, audience?),
             owner_subject: self
                 .owner_subject
@@ -291,6 +302,40 @@ impl SecuritySettings {
             proxy: proxy?,
             cors,
         }))
+    }
+}
+
+impl SecuritySettings {
+    /// The internal listener's address: `Some(None)` when there is none,
+    /// `None` when the value is unusable (the problem is recorded).
+    fn internal_bind_address(
+        &self,
+        public: Option<&[SocketAddr]>,
+        problems: &mut Vec<Problem>,
+    ) -> Option<Option<SocketAddr>> {
+        let Some(text) = &self.internal_bind else {
+            return Some(None);
+        };
+        let key = SettingKey::ServerInternalBind;
+        let address = match resolve_bind(text) {
+            Ok(addresses) => *addresses.first()?,
+            Err(message) => {
+                problems.push(Problem::at(key, format!("{key}: {message}")));
+                return None;
+            }
+        };
+        let public_port = public.and_then(|addresses| addresses.first()).map(|a| a.port());
+        if address.port() != 0 && public_port == Some(address.port()) {
+            problems.push(Problem::at(
+                key,
+                format!(
+                    "{key} must name another port than {}",
+                    SettingKey::ServerBind
+                ),
+            ));
+            return None;
+        }
+        Some(Some(address))
     }
 }
 
@@ -324,6 +369,9 @@ pub enum SecurityPlan {
 pub struct NetworkPlan {
     /// Where to listen.
     pub bind: SocketAddr,
+    /// Where the internal listener (controller, runner and observer routes,
+    /// no trusted-proxy check) listens, when there is one.
+    pub internal_bind: Option<SocketAddr>,
     /// The trusted issuer and audience.
     pub oidc: OidcSettings,
     /// The owner bound by deployment config, if any.
@@ -519,7 +567,8 @@ mod tests {
     fn network() -> SecuritySettings {
         SecuritySettings {
             mode: ServerMode::Network,
-            bind: "0.0.0.0:0".to_string(),
+            bind: "0.0.0.0:8080".to_string(),
+            internal_bind: None,
             oidc_issuer: Some("https://issuer.example".to_string()),
             oidc_audience: Some("narsor".to_string()),
             owner_subject: None,
@@ -568,6 +617,37 @@ mod tests {
             "server.tls.trusted_proxies",
         ] {
             assert!(error.contains(named), "{named} missing from: {error}");
+        }
+    }
+
+    #[test]
+    fn the_internal_listener_is_network_only_and_needs_its_own_port() {
+        // (mode settings, internal bind, Ok(expected) or Err(substring))
+        for (settings, internal, expected) in [
+            (network(), Some("0.0.0.0:8081"), Ok(Some("0.0.0.0:8081"))),
+            (network(), None, Ok(None)),
+            (network(), Some("0.0.0.0:8080"), Err("server.internal.bind")),
+            (network(), Some("no-port"), Err("server.internal.bind")),
+            (
+                trusted("127.0.0.1:0"),
+                Some("127.0.0.1:8081"),
+                Err("server.internal.bind"),
+            ),
+        ] {
+            let settings = SecuritySettings {
+                internal_bind: internal.map(str::to_string),
+                ..settings
+            };
+            match (settings.validate(), expected) {
+                (Ok(SecurityPlan::Network(plan)), Ok(want)) => assert_eq!(
+                    plan.internal_bind,
+                    want.map(|a: &str| a.parse().unwrap())
+                ),
+                (Err(error), Err(named)) => {
+                    assert!(error.to_string().contains(named), "{error}")
+                }
+                (other, want) => panic!("{internal:?}: {other:?}, expected {want:?}"),
+            }
         }
     }
 

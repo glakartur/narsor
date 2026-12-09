@@ -629,7 +629,11 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
             ],
         ),
 
-        SettingKey::ServerBind | SettingKey::WebBind => {
+        // Empty text is "no internal listener".
+        SettingKey::ServerInternalBind if text.trim().is_empty() => {
+            Ok(SettingValue::Text(String::new()))
+        }
+        SettingKey::ServerBind | SettingKey::WebBind | SettingKey::ServerInternalBind => {
             super::security_validation::parse_bind(text)
                 .map(|_| SettingValue::Text(text.trim().to_string()))
         }

@@ -157,6 +157,7 @@ its new one; the program still starts on the values it found.
 | `server.local_workspace_roots` | `NARSOR_SERVER__LOCAL_WORKSPACE_ROOTS` | empty |
 | `server.mode` | `NARSOR_SERVER__MODE` | `trusted` |
 | `server.bind` | `NARSOR_SERVER__BIND` | `127.0.0.1:0` |
+| `server.internal.bind` | `NARSOR_SERVER__INTERNAL__BIND` | empty (no internal listener; network mode only) |
 | `server.owner_subject` | `NARSOR_SERVER__OWNER_SUBJECT` | empty |
 | `server.cors_allowed_origins` | `NARSOR_SERVER__CORS_ALLOWED_ORIGINS` | empty |
 | `server.oidc.issuer` | `NARSOR_SERVER__OIDC__ISSUER` | empty |
@@ -312,6 +313,7 @@ for the upgrade steps.
 | `server.local_workspace_roots` | `local_workspace_roots` | server |
 | `server.mode` | `server_mode` | server |
 | `server.bind` | `server_bind` | server |
+| `server.internal.bind` | (new) | server |
 | `server.oidc.issuer` | `oidc_issuer` | server |
 | `server.oidc.audience` | `oidc_audience` | server |
 | `server.owner_subject` | `owner_subject` | server |
