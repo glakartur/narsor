@@ -58,6 +58,7 @@ use narsor_controller_runtime::backend::{
     BackendError, BackendResult, TaskResources, WorkloadLaunch,
 };
 use narsor_model::domain::{ImageReference, ResolvedImage, SecretReference, TaskLaunchSpec};
+use narsor_shared::claude_profile;
 use narsor_shared::config::{HarnessHome, AGENT_ARGS_ENV};
 
 /// Component label of a read-only runner's Pod.
@@ -81,8 +82,6 @@ pub const LAUNCH_MOUNT: &str = "/var/run/narsor/launch";
 pub const SECRETS_MOUNT: &str = "/var/run/narsor/secrets";
 /// Where the Claude profile Secret is mounted, read-only.
 pub const CLAUDE_PROFILE_MOUNT: &str = "/var/run/narsor/claude-profile";
-/// The one profile file, key and path alike, when no mapping is configured.
-const DEFAULT_PROFILE_FILE: &str = "settings.json";
 /// Where a bundle image carries its payload.
 pub const BUNDLE_PAYLOAD: &str = "/narsor";
 /// What every init container runs: copy the payload into its volume.
@@ -282,7 +281,7 @@ impl KubernetesBackendConfig {
                 ));
             }
             for mapping in &self.claude_profile_files {
-                if split_profile_file(mapping).is_none() {
+                if claude_profile::parse_mapping(mapping).is_none() {
                     problems.push(format!(
                         "Claude profile file '{mapping}' must be 'secret-key=relative/path'"
                     ));
@@ -313,14 +312,7 @@ impl KubernetesBackendConfig {
     /// The profile Secret's keys and the paths in Claude's configuration
     /// directory they are files at, in the order configured.
     pub fn claude_profile_mappings(&self) -> Vec<(String, String)> {
-        if self.claude_profile_files.is_empty() {
-            return vec![(DEFAULT_PROFILE_FILE.into(), DEFAULT_PROFILE_FILE.into())];
-        }
-        self.claude_profile_files
-            .iter()
-            .filter_map(|mapping| split_profile_file(mapping))
-            .map(|(key, path)| (key.to_string(), path.to_string()))
-            .collect()
+        claude_profile::profile_mappings(&self.claude_profile_files)
     }
 
     /// The admission rules the generated Pod must satisfy.
@@ -332,16 +324,6 @@ impl KubernetesBackendConfig {
             profile_secret: self.claude_profile_secret.clone(),
         }
     }
-}
-
-fn split_profile_file(mapping: &str) -> Option<(&str, &str)> {
-    let (key, path) = mapping.split_once('=')?;
-    let safe_path = !path.is_empty()
-        && !path.starts_with('/')
-        && path
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..");
-    (names::is_secret_key(key) && safe_path).then_some((key, path))
 }
 
 fn claude_profile_items(config: &KubernetesBackendConfig) -> Vec<Value> {

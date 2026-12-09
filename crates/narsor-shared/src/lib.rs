@@ -28,6 +28,7 @@ pub mod cli_error {
 }
 
 pub mod api_error;
+pub mod claude_profile;
 pub mod config;
 pub mod git;
 pub mod process_liveness;

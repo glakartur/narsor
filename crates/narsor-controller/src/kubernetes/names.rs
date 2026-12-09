@@ -111,16 +111,7 @@ pub fn is_dns_subdomain(name: &str) -> bool {
         })
 }
 
-/// Whether `key` is a valid key of a Secret's data.
-pub fn is_secret_key(key: &str) -> bool {
-    !key.is_empty()
-        && key.len() <= 253
-        && key != "."
-        && key != ".."
-        && key
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-}
+pub use narsor_shared::claude_profile::is_secret_key;
 
 #[cfg(test)]
 mod tests {

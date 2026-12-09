@@ -32,6 +32,7 @@ pub mod commands;
 pub mod connection_profile;
 pub mod control_text;
 pub mod daemon;
+pub mod harness_profile;
 pub mod init;
 pub mod observer_effect;
 mod prompt;
@@ -360,12 +361,21 @@ pub enum Command {
         command: SecretCommand,
     },
 
-    /// Manages the task images the local controller builds for Docker-mode
-    /// tasks.
+    /// Manages task images: those the local controller builds for
+    /// Docker-mode tasks, and the one built here for a backend that runs
+    /// images.
     Image {
         /// What to do with the images.
         #[command(subcommand)]
         command: ImageCommand,
+    },
+
+    /// Manages the harness profile Secret of a Kubernetes backend with your
+    /// own kubectl.
+    HarnessProfile {
+        /// What to do with the profile.
+        #[command(subcommand)]
+        command: harness_profile::HarnessProfileCommand,
     },
 }
 
@@ -520,6 +530,9 @@ impl Command {
             },
             Command::ConnectionProfile { .. } => true,
             Command::Init(_) | Command::Purge(_) => true,
+            // It reads no Narsor configuration: kubectl and the controller's
+            // ConfigMap say everything it needs.
+            Command::HarnessProfile { .. } => true,
             Command::Validate { .. }
             | Command::Run { .. }
             | Command::List
@@ -689,6 +702,7 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
         Command::Image {
             command: ImageCommand::Build(args),
         } => commands::image_build(config.catalog_dir(), &args),
+        Command::HarnessProfile { command } => harness_profile::harness_profile(command).await,
         Command::Daemon {
             command: DaemonCommand::Stop,
         } => daemon::stop_daemon(&flags),

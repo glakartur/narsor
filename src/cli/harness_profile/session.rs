@@ -1,7 +1,7 @@
-//! Editing the Claude Code profile Secret in the controller (R15-R17, KTD7).
+//! Editing the Claude Code profile Secret (R15-R17, KTD7) on the user's own
+//! computer.
 //!
-//! The controller is the only writer of the profile Secret. An edit session
-//! is independent of how the user reaches the harness's terminal:
+//! An edit session is independent of how the Secret is read and written:
 //!
 //! 1. [`EditSession::open`] writes the Secret's files into a private
 //!    directory, each at the path its key is mapped to;
