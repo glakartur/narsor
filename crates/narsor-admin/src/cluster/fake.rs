@@ -239,6 +239,7 @@ impl Cluster for FakeCluster {
     }
 
     fn deployment(&self, namespace: &str, name: &str) -> Result<Option<Deployment>> {
+        self.fail("deployment")?;
         Ok(self
             .deployments
             .borrow()
@@ -313,6 +314,7 @@ impl Cluster for FakeCluster {
     }
 
     fn gateway_state(&self, namespace: &str) -> Result<BTreeMap<String, String>> {
+        self.fail("gateway_state")?;
         Ok(self
             .gateway
             .borrow()

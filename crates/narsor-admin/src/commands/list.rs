@@ -19,9 +19,16 @@ pub fn run(cluster: &dyn Cluster, out: &mut dyn Write) -> Result<()> {
         "NEXT-WAKE",
     ]
     .map(str::to_string)];
+    let mut errors = Vec::new();
     for (user, namespace) in cluster.registry()? {
+        let (cells, row_errors) = row(cluster, &user, &namespace);
         // Every cell may come from the instance's user.
-        rows.push(row(cluster, &user, &namespace)?.map(|cell| sanitize(&cell)));
+        rows.push(cells.map(|cell| sanitize(&cell)));
+        errors.extend(
+            row_errors
+                .into_iter()
+                .map(|error| format!("{user}: {error}")),
+        );
     }
     let mut widths = [0usize; 6];
     for row in &rows {
@@ -38,62 +45,96 @@ pub fn run(cluster: &dyn Cluster, out: &mut dyn Write) -> Result<()> {
         writeln!(out, "{}", line.join("  ").trim_end())
             .map_err(|error| AdminError::Failed(error.to_string()))?;
     }
-    Ok(())
+    if errors.is_empty() {
+        return Ok(());
+    }
+    for error in &errors {
+        writeln!(out, "{}", sanitize(error))
+            .map_err(|error| AdminError::Failed(error.to_string()))?;
+    }
+    Err(AdminError::Failed(format!(
+        "{} error(s) while reading the instances; the cells shown as ? are unknown",
+        errors.len()
+    )))
 }
 
-fn row(cluster: &dyn Cluster, user: &str, namespace: &str) -> Result<[String; 6]> {
+/// One instance's row, and the errors of the cells shown as `?`.
+fn row(cluster: &dyn Cluster, user: &str, namespace: &str) -> ([String; 6], Vec<String>) {
+    let unknown = || "?".to_string();
+    let mut errors = Vec::new();
     let name = InstanceName {
         user: user.to_string(),
         namespace: namespace.to_string(),
         release: InstanceName::new(user).map_or_else(|_| namespace.to_string(), |n| n.release),
     };
-    let version = cluster
-        .release(&name.release)?
-        .map(|release| {
-            release
-                .description
-                .strip_prefix("narsor ")
-                .unwrap_or(&release.description)
-                .to_string()
-        })
-        .unwrap_or_else(|| "-".to_string());
-    let asleep = cluster
-        .deployment(namespace, "narsor-server")?
-        .is_some_and(|deployment| deployment.replicas == 0);
-    let (state, claimed, next_wake) = if asleep {
-        // An unclaimed instance never sleeps.
-        let wake = cluster
-            .gateway_state(namespace)?
-            .get("wake-at")
-            .cloned()
-            .unwrap_or_else(|| "-".to_string());
-        ("asleep".to_string(), "yes".to_string(), wake)
-    } else {
-        let sleep = fetch_sleep_status(cluster, &name);
-        let state = match &sleep {
-            Ok(Some(status)) => status["state"].as_str().unwrap_or("unknown").to_string(),
-            Ok(None) => "awake".to_string(),
-            Err(_) => "unknown".to_string(),
-        };
-        let next_wake = match &sleep {
-            Ok(Some(status)) if status["state"] == "idle" => {
-                status["until"].as_str().unwrap_or("-").to_string()
-            }
-            _ => "-".to_string(),
-        };
-        let claimed = match fetch_bootstrap_status(cluster, &name) {
-            Ok(Some(status)) if status.claimed => "yes",
-            Ok(Some(_)) => "no",
-            _ => "?",
-        };
-        (state, claimed.to_string(), next_wake)
+    let version = match cluster.release(&name.release) {
+        Ok(release) => release
+            .map(|release| {
+                release
+                    .description
+                    .strip_prefix("narsor ")
+                    .unwrap_or(&release.description)
+                    .to_string()
+            })
+            .unwrap_or_else(|| "-".to_string()),
+        Err(error) => {
+            errors.push(error.to_string());
+            unknown()
+        }
     };
-    Ok([
-        user.to_string(),
-        namespace.to_string(),
-        version,
-        state,
-        claimed,
-        next_wake,
-    ])
+    let asleep = match cluster.deployment(namespace, "narsor-server") {
+        Ok(deployment) => Some(deployment.is_some_and(|deployment| deployment.replicas == 0)),
+        Err(error) => {
+            errors.push(error.to_string());
+            None
+        }
+    };
+    let (state, claimed, next_wake) = match asleep {
+        None => (unknown(), unknown(), unknown()),
+        Some(true) => {
+            // An unclaimed instance never sleeps.
+            let wake = match cluster.gateway_state(namespace) {
+                Ok(state) => state
+                    .get("wake-at")
+                    .cloned()
+                    .unwrap_or_else(|| "-".to_string()),
+                Err(error) => {
+                    errors.push(error.to_string());
+                    unknown()
+                }
+            };
+            ("asleep".to_string(), "yes".to_string(), wake)
+        }
+        Some(false) => {
+            let sleep = fetch_sleep_status(cluster, &name);
+            let state = match &sleep {
+                Ok(Some(status)) => status["state"].as_str().unwrap_or("unknown").to_string(),
+                Ok(None) => "awake".to_string(),
+                Err(_) => "unknown".to_string(),
+            };
+            let next_wake = match &sleep {
+                Ok(Some(status)) if status["state"] == "idle" => {
+                    status["until"].as_str().unwrap_or("-").to_string()
+                }
+                _ => "-".to_string(),
+            };
+            let claimed = match fetch_bootstrap_status(cluster, &name) {
+                Ok(Some(status)) if status.claimed => "yes",
+                Ok(Some(_)) => "no",
+                _ => "?",
+            };
+            (state, claimed.to_string(), next_wake)
+        }
+    };
+    (
+        [
+            user.to_string(),
+            namespace.to_string(),
+            version,
+            state,
+            claimed,
+            next_wake,
+        ],
+        errors,
+    )
 }

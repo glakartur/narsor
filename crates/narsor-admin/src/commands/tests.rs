@@ -440,3 +440,31 @@ fn add_never_adopts_foreign_objects_unless_asked() {
     assert!(add(&cluster, false).is_err());
     add(&cluster, false).expect("the rerun is idempotent");
 }
+
+#[test]
+fn list_goes_on_past_an_instance_it_cannot_read() {
+    let cluster = FakeCluster::default();
+    let config = config("");
+    add_ready(&cluster, &config, "alice", "1.4.0");
+    add_ready(&cluster, &config, "bob", "1.4.0");
+    cluster.fail_once.set(Some("deployment"));
+    let mut out = Vec::new();
+    let error = list::run(&cluster, &mut out).expect_err("one row failed");
+    assert!(error.to_string().contains('1'), "{error}");
+    let out = String::from_utf8(out).unwrap();
+    let rows: Vec<Vec<&str>> = out
+        .lines()
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    assert_eq!(
+        rows[1],
+        ["alice", "narsor-u-alice", "1.4.0", "?", "?", "?"],
+        "{out}"
+    );
+    assert_eq!(
+        rows[2],
+        ["bob", "narsor-u-bob", "1.4.0", "awake", "no", "-"],
+        "{out}"
+    );
+    assert!(out.contains("alice: deployment: connection lost"), "{out}");
+}
