@@ -442,6 +442,8 @@ defence: scripts should not print secrets in the first place.
 The Helm charts `deploy/helm/narsor-platform` and
 `deploy/helm/narsor-instance` install Narsor on Kubernetes with these images;
 see [Installing the Kubernetes backend](remote-backends.md#5-installing-the-kubernetes-backend).
+On a multi-user platform, `narsor-admin` installs and upgrades the
+instances from these images; see [Administering Narsor on Kubernetes](administration.md).
 
 Every release publishes the images a Kubernetes installation needs to GitHub
 Container Registry, as `ghcr.io/OWNER/narsor-<component>` (`OWNER` is the

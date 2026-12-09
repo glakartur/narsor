@@ -502,7 +502,10 @@ helm template narsor-alice deploy/helm/narsor-instance -n narsor-system <values>
   --show-only templates/admission-params.yaml | kubectl apply -f -
 ```
 
-`narsor-admin` (a later version) does this for you.
+On a platform with many users, `narsor-admin` does all of this, and the
+controller's enrollment, for you: see
+[Administering Narsor on Kubernetes](administration.md). The manual path
+below stays for a single instance.
 
 The release lives **outside** the user namespace (here in `narsor-system`):
 the chart owns the Namespace object and keeps it on uninstall
@@ -533,7 +536,8 @@ instance namespace.
 | `catalog.files` | `{}` | extra keys of the seeded catalogue (key scheme in §3) |
 | `seed` | `true` | render the user-owned objects that do not exist yet (below) |
 | `owner.kubeSubjects` | `[]` | RoleBinding `narsor-owner` to the ClusterRole `admin`; none when empty |
-| `bootstrapEnrollment.secretName` | `narsor-bootstrap-enrollment` | the controller's `NARSOR_ENROLLMENT_CODE` (key `code`, optional) |
+| `bootstrapEnrollment.secretName` | `narsor-bootstrap-enrollment` | the controller's `NARSOR_ENROLLMENT_CODE` and the server's `server.bootstrap_enrollment.code_file` (key `code`, optional) |
+| `bootstrapEnrollment.backend`, `bootstrapEnrollment.name` | `""` (= `backend.id`), `narsor-controller` | `server.bootstrap_enrollment.backend` and `.name` |
 | `gateway.namespace`, `gateway.serviceAccount`, `gateway.podLabels` | `narsor-system`, `narsor-gateway`, `{app.kubernetes.io/name: narsor-gateway}` | the gateway's scale RoleBinding and NetworkPolicy peer |
 | `quota.enabled`, `quota.hard` | `true`; `requests.cpu: 4`, `requests.memory: 8Gi`, `requests.storage: 200Gi`, `persistentvolumeclaims: 20`, `pods: 20` | ResourceQuota `narsor-quota` |
 | `limitRange.enabled`, `.defaultRequest`, `.default` | `true`; `100m/128Mi`; `1/1Gi` | LimitRange `narsor-limits` |
@@ -780,7 +784,13 @@ Each controller has its own identity scoped to one backend.
 
 3. Hand it to the controller (first start only). The instance chart's
    controller reads it from the Secret `narsor-bootstrap-enrollment`, key
-   `code` (a later version of `narsor-admin` makes this step automatic):
+   `code`. On a platform, `narsor-admin` makes this step automatic: it
+   writes a random code to that Secret, and the server registers it at
+   start (`server.bootstrap_enrollment`; see
+   [Bootstrap enrollment](administration.md#bootstrap-enrollment)). The
+   instance chart's server also reads this Secret, so a code you put there
+   by hand is registered again at each server start, for up to 24 hours,
+   until a controller of the backend exists:
 
    ```bash
    kubectl -n narsor-u-alice create secret generic narsor-bootstrap-enrollment \

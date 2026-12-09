@@ -22,6 +22,7 @@ decisions behind this structure, see `architecture.md`.
 | `narsor-runner` | The isolated task runner: the Engine run against one portable task storage. It also serves the operation socket of the conductor chat (`runner/operations.rs`), writes `runner-state.json` (`runner/runner_state.rs`) and is the MCP helper of the chat (`narsor-runner conductor-tools`, `conductor_tools.rs`). |
 | `narsor-controller` | The environment controller process: `narsor-controller local` and `narsor-controller kubernetes`. Local: `ControllerStatePaths`/`ControllerWorkPaths` (`local/paths.rs`, `narsor-controller-local/` below the roots it is given) and the wake sources (SIGCHLD of its runners, `docker events`). Kubernetes: the watch of its managed Pods. |
 | `narsor-observer-worker` | The observer worker: claims the due runs of the catalogue's automations (`in`, `check`, `out`) and executes their scripts. |
+| `narsor-admin` | The platform administrator's tool: adds, lists, removes and upgrades the instances of a Kubernetes cluster through the `helm` and `kubectl` command-line tools (`cluster.rs` is that boundary). |
 | `narsor-web` | The browser interface: serves the single-page application and proxies `/control/v1` to a `narsor-server`. `WebStatePaths` (`paths.rs`): the session files in `state/narsor-web/`. |
 
 ## Build-time dependencies
@@ -35,6 +36,7 @@ graph TD
   narsor["narsor (TUI + CLI)"] --> api[narsor-api-client]
   web[narsor-web] --> api
   obs[narsor-observer-worker] --> api
+  admin[narsor-admin] --> shared
   server[narsor-server] --> api
   server --> engine[narsor-engine]
   server --> cr[narsor-controller-runtime]
@@ -67,6 +69,7 @@ graph TD
 | `narsor` (root) | api-client, protocol, shared |
 | `narsor-web` | api-client, protocol, shared |
 | `narsor-observer-worker` | api-client, protocol |
+| `narsor-admin` | protocol, shared |
 | `narsor-server` | api-client, engine, controller-runtime, protocol, shared |
 | `narsor-runner` | exec, controller-client, protocol |
 | `narsor-controller` | model, controller-client, controller-runtime, protocol, shared |
