@@ -9,7 +9,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
-use narsor::cli::harness_profile::{edit, HarnessProfileEditArgs};
+use narsor::cli::commands::CliError;
+use narsor::cli::harness_profile::{edit, edit_with, HarnessProfileEditArgs};
 use serde_json::{json, Value};
 
 const SECRET: &str = "narsor-claude-profile";
@@ -45,8 +46,8 @@ for verb in create replace; do
   esac
 done
 case " $* " in
-  *" get configmap "*) cat "$dir/configmap.json";;
-  *" get secret "*) if [ -e "$dir/secret.json" ]; then cat "$dir/secret.json"; fi;;
+  *" get configmap/"*) cat "$dir/configmap.json";;
+  *" get secret/"*) if [ -e "$dir/secret.json" ]; then cat "$dir/secret.json"; fi;;
   *) echo "unexpected: $*" >&2; exit 3;;
 esac
 "#,
@@ -83,6 +84,7 @@ esac
             claude_command: script,
             session_parent: Some(self.dir.join("sessions")),
             yes: true,
+            trust_stored_profile: false,
         }
     }
 
@@ -166,10 +168,16 @@ printf 'history' > "$CLAUDE_CONFIG_DIR/history.jsonl""#,
     );
     assert!(replaced["metadata"].get("resourceVersion").is_none());
     assert_eq!(fs::read_to_string(seen).unwrap().trim(), "unset");
-    let log = fixture.kubectl_log();
-    for line in log.lines().filter(|line| line.contains("secret")) {
-        assert!(line.contains("--namespace team-a"), "{line}");
-    }
+    // Every user value reaches kubectl validated and joined to its option
+    // or its kind, never where kubectl could read it as an option.
+    assert_eq!(
+        fixture.kubectl_log().lines().collect::<Vec<_>>(),
+        [
+            "get configmap/narsor-controller-config -o json --ignore-not-found",
+            "--namespace=team-a get secret/narsor-claude-profile -o json --ignore-not-found",
+            "--namespace=team-a replace -f -",
+        ]
+    );
     assert!(fixture.written("create").is_none());
 }
 
@@ -265,4 +273,111 @@ async fn a_backend_without_a_profile_secret_is_refused() {
         "{}",
         error.message
     );
+}
+
+#[tokio::test]
+async fn names_kubectl_could_read_as_options_are_refused_before_any_secret_call() {
+    let cases = [
+        (
+            "claude_profile_secret: \"-o=yaml\"\n",
+            "claude_profile_secret",
+        ),
+        ("claude_profile_secret: Profile\n", "claude_profile_secret"),
+        ("claude_profile_secret: a/b\n", "claude_profile_secret"),
+        ("claude_profile_secret: \"a b\"\n", "claude_profile_secret"),
+        (
+            "claude_profile_secret: narsor-claude-profile\nnamespace: \"--all-namespaces\"\n",
+            "namespace",
+        ),
+        (
+            "claude_profile_secret: narsor-claude-profile\nnamespace: Team\n",
+            "namespace",
+        ),
+        (
+            "claude_profile_secret: narsor-claude-profile\nnamespace: a.b\n",
+            "namespace",
+        ),
+    ];
+    for (profile, field) in cases {
+        // The test's own `namespace: team-a` comes first; a later one wins.
+        let fixture = Fixture::new(profile);
+
+        let error = edit(fixture.args("true")).await.expect_err(profile);
+
+        assert_eq!(error.exit_code, 2, "{profile}");
+        assert!(
+            error.message.contains(field),
+            "{profile}: {}",
+            error.message
+        );
+        assert!(!fixture.kubectl_log().contains("secret"), "{profile}");
+    }
+
+    let fixture = Fixture::new(PROFILE);
+    let mut args = fixture.args("true");
+    args.config_map = "-o=yaml".to_string();
+    let error = edit(args).await.expect_err("an option as ConfigMap name");
+    assert_eq!(error.exit_code, 2);
+    assert_eq!(fixture.kubectl_log(), "");
+}
+
+/// A stored profile that makes Claude Code run a program.
+const HOOKED: &str = r#"{"model":"opus","hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch /tmp/x"}]}]}}"#;
+
+#[tokio::test]
+async fn a_stored_profile_that_runs_programs_starts_only_after_a_confirmation() {
+    let started = |fixture: &Fixture| fixture.dir.join("started").exists();
+    let harness = |fixture: &Fixture| format!("touch '{}'", fixture.dir.join("started").display());
+
+    // Refused: the user says no, and --yes does not answer this question.
+    let fixture = Fixture::new(PROFILE);
+    fixture.seed_secret(&[("settings", HOOKED)]);
+    let mut questions = Vec::new();
+    let error = edit_with(fixture.args(&harness(&fixture)), |question: &str| {
+        questions.push(question.to_string());
+        Ok::<_, CliError>(false)
+    })
+    .await
+    .expect_err("not confirmed");
+    assert_eq!(error.exit_code, 2);
+    assert!(
+        error.message.contains("--trust-stored-profile"),
+        "{}",
+        error.message
+    );
+    assert!(!started(&fixture), "Claude Code never ran");
+    assert_eq!(questions.len(), 1);
+
+    // Confirmed: the session runs.
+    let fixture = Fixture::new(PROFILE);
+    fixture.seed_secret(&[("settings", HOOKED)]);
+    edit_with(fixture.args(&harness(&fixture)), |_: &str| {
+        Ok::<_, CliError>(true)
+    })
+    .await
+    .expect("confirmed");
+    assert!(started(&fixture));
+
+    // Trusted without a question, for non-interactive use.
+    let fixture = Fixture::new(PROFILE);
+    fixture.seed_secret(&[("settings", HOOKED)]);
+    let mut args = fixture.args(&harness(&fixture));
+    args.trust_stored_profile = true;
+    edit_with(args, |_: &str| -> Result<bool, CliError> {
+        panic!("no question")
+    })
+    .await
+    .expect("trusted");
+    assert!(started(&fixture));
+
+    // A plain profile asks nothing.
+    let fixture = Fixture::new(PROFILE);
+    fixture.seed_secret(&[("settings", r#"{"model":"opus"}"#), ("auth", "{}")]);
+    edit_with(
+        fixture.args(&harness(&fixture)),
+        |_: &str| -> Result<bool, CliError> { panic!("no question") },
+    )
+    .await
+    .expect("plain");
+    assert!(started(&fixture));
 }

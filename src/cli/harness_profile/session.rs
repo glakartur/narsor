@@ -207,6 +207,20 @@ impl ProfileChanges {
 
 const CREDENTIALS_FILE: &str = ".credentials.json";
 
+/// Why the profile stored in `secret` needs the user's approval before
+/// Claude Code runs on it: the same checks as a change from an empty
+/// profile ([`ProfileChanges::review`]), for every mapped key it holds.
+pub fn stored_profile_warnings(
+    secret: &BTreeMap<String, Vec<u8>>,
+    mappings: &[(String, String)],
+) -> Vec<String> {
+    mappings
+        .iter()
+        .filter_map(|(key, path)| Some((path, secret.get(key)?)))
+        .flat_map(|(path, bytes)| review_warnings(path, None, bytes))
+        .collect()
+}
+
 /// Why a change of `path` from `old` to `new` needs the user's explicit
 /// approval: anything but the login and [`SAFE_SETTINGS`] in a settings
 /// file.

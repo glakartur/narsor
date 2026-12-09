@@ -1,6 +1,8 @@
 //! The `kubectl` CLI with the user's own kubeconfig, context and
 //! credentials. Objects go to it on stdin, never on the command line, so a
-//! Secret's values appear in no process list.
+//! Secret's values appear in no process list. Every name it gets is checked
+//! first and joined to its option (`--namespace=…`) or its kind
+//! (`secret/…`), so no value can be read as an option.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -25,10 +27,13 @@ pub struct Kubectl {
 impl Kubectl {
     /// The object `kind`/`name`, `None` when it does not exist.
     pub fn get(&self, kind: &str, name: &str) -> Result<Option<Value>, CliError> {
-        let output = self.run(
-            &["get", kind, name, "-o", "json", "--ignore-not-found"],
-            None,
-        )?;
+        if !is_dns_subdomain(name) {
+            return Err(CliError::usage(format!(
+                "{kind} name {name:?} is not a Kubernetes object name"
+            )));
+        }
+        let object = format!("{kind}/{name}");
+        let output = self.run(&["get", &object, "-o", "json", "--ignore-not-found"], None)?;
         if output.trim().is_empty() {
             return Ok(None);
         }
@@ -52,10 +57,20 @@ impl Kubectl {
     fn run(&self, args: &[&str], stdin: Option<&Value>) -> Result<String, CliError> {
         let mut command = Command::new(&self.program);
         if let Some(context) = &self.context {
-            command.args(["--context", context]);
+            if context.is_empty() || context.chars().any(char::is_control) {
+                return Err(CliError::usage(format!(
+                    "context {context:?} is not usable"
+                )));
+            }
+            command.arg(format!("--context={context}"));
         }
         if let Some(namespace) = &self.namespace {
-            command.args(["--namespace", namespace]);
+            if !is_dns_label(namespace) {
+                return Err(CliError::usage(format!(
+                    "namespace {namespace:?} is not a Kubernetes namespace name"
+                )));
+            }
+            command.arg(format!("--namespace={namespace}"));
         }
         command
             .args(args)
@@ -88,4 +103,23 @@ impl Kubectl {
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
+}
+
+/// Whether `name` is a DNS label (RFC 1123), as a namespace name is: at most
+/// 63 lower-case letters, digits and `-`, starting and ending with a letter
+/// or digit.
+pub fn is_dns_label(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 63
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+}
+
+/// Whether `name` is a DNS subdomain (RFC 1123), as most object names are:
+/// at most 253 characters, DNS labels joined by `.`.
+pub fn is_dns_subdomain(name: &str) -> bool {
+    name.len() <= 253 && name.split('.').all(is_dns_label)
 }

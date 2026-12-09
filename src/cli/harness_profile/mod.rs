@@ -22,8 +22,8 @@ use narsor_shared::claude_profile::{profile_mappings, ProfileSecretSettings};
 use narsor_shared::config::CLAUDE_CONFIG_DIR_ENV;
 use serde_json::{json, Value};
 
-use self::kubectl::Kubectl;
-use self::session::{printable, EditSession, ProfileChanges};
+use self::kubectl::{is_dns_label, is_dns_subdomain, Kubectl};
+use self::session::{printable, stored_profile_warnings, EditSession, ProfileChanges};
 use crate::cli::commands::CliError;
 
 /// The key of the controller's backend configuration in its ConfigMap.
@@ -82,6 +82,12 @@ pub struct HarnessProfileEditArgs {
     /// programs are never saved this way.
     #[arg(long)]
     pub yes: bool,
+    /// Start Claude Code on a stored profile that makes it run programs
+    /// (hooks, MCP servers, plugins, skills, agents, commands, CLAUDE.md…)
+    /// without asking first. Without it such a profile needs an
+    /// interactive yes; `--yes` does not answer that question.
+    #[arg(long)]
+    pub trust_stored_profile: bool,
 }
 
 /// `narsor-cli harness-profile <command>`.
@@ -91,8 +97,25 @@ pub async fn harness_profile(command: HarnessProfileCommand) -> Result<(), CliEr
     }
 }
 
-/// One edit session.
+/// One edit session, asking questions on this terminal.
 pub async fn edit(args: HarnessProfileEditArgs) -> Result<(), CliError> {
+    edit_with(args, confirm).await
+}
+
+/// One edit session; `confirm` asks the user a yes/no question.
+pub async fn edit_with(
+    args: HarnessProfileEditArgs,
+    mut confirm: impl FnMut(&str) -> Result<bool, CliError>,
+) -> Result<(), CliError> {
+    if let Some(namespace) = &args.namespace {
+        check_namespace(namespace, "--namespace")?;
+    }
+    if args.backend_config.is_none() && !is_dns_subdomain(&args.config_map) {
+        return Err(CliError::usage(format!(
+            "--config-map {:?} is not a ConfigMap name",
+            args.config_map
+        )));
+    }
     let kubectl = Kubectl {
         program: args.kubectl.clone(),
         context: args.context.clone(),
@@ -105,8 +128,17 @@ pub async fn edit(args: HarnessProfileEditArgs) -> Result<(), CliError> {
              Secret"
         )));
     };
+    if !is_dns_subdomain(&secret_name) {
+        return Err(CliError::usage(format!(
+            "{source}: claude_profile_secret {secret_name:?} is not a Secret name"
+        )));
+    }
+    let namespace = args.namespace.clone().or(settings.namespace.clone());
+    if let Some(namespace) = &namespace {
+        check_namespace(namespace, &format!("{source}: namespace"))?;
+    }
     let kubectl = Kubectl {
-        namespace: args.namespace.clone().or(settings.namespace.clone()),
+        namespace,
         ..kubectl
     };
     let stored = kubectl.get("secret", &secret_name)?;
@@ -115,6 +147,27 @@ pub async fn edit(args: HarnessProfileEditArgs) -> Result<(), CliError> {
         None => BTreeMap::new(),
     };
     let mappings = profile_mappings(&settings.claude_profile_files);
+    // Claude Code runs this computer's programs as the stored profile says:
+    // a profile that makes it run anything starts only once the user has
+    // seen that and agreed. `--yes` is about saving, not about this.
+    let stored_warnings = stored_profile_warnings(&current, &mappings);
+    if !stored_warnings.is_empty() {
+        for warning in &stored_warnings {
+            eprintln!("WARNING: {warning}");
+        }
+        if !args.trust_stored_profile
+            && !confirm(&format!(
+                "The profile in Secret '{secret_name}' makes {} run programs on this computer \
+                 (see the warnings). Start it? [y/N] ",
+                display_name(CLAUDE_CODE)
+            ))?
+        {
+            return Err(CliError::usage(
+                "not started: the stored profile makes Claude Code run programs; confirm it, or \
+                 pass --trust-stored-profile if you trust it",
+            ));
+        }
+    }
     let parent = args
         .session_parent
         .clone()
@@ -156,6 +209,16 @@ pub async fn edit(args: HarnessProfileEditArgs) -> Result<(), CliError> {
         changes.updated.len()
     );
     Ok(())
+}
+
+fn check_namespace(namespace: &str, field: &str) -> Result<(), CliError> {
+    if is_dns_label(namespace) {
+        Ok(())
+    } else {
+        Err(CliError::usage(format!(
+            "{field} {namespace:?} is not a Kubernetes namespace name"
+        )))
+    }
 }
 
 /// The profile settings and a name for where they came from.
