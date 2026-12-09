@@ -1842,4 +1842,3 @@ mod conductor_tab {
         assert!(note(&app).contains("no longer available"), "{}", note(&app));
     }
 }
-

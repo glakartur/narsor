@@ -53,9 +53,8 @@ fn loopback0() -> SocketAddr {
 }
 
 async fn network_server(internal_bind: Option<SocketAddr>) -> Server {
-    let root = TempRoot(
-        std::env::temp_dir().join(format!("narsor-listeners-{}", uuid::Uuid::new_v4())),
-    );
+    let root =
+        TempRoot(std::env::temp_dir().join(format!("narsor-listeners-{}", uuid::Uuid::new_v4())));
     let (catalog, state) = (root.0.join("catalog"), root.0.join("state"));
     fs::create_dir_all(&catalog).unwrap();
     fs::create_dir_all(&state).unwrap();
@@ -108,7 +107,12 @@ async fn send(addr: SocketAddr, method: &str, path: &str, proxied: bool) -> u16 
             .header("Content-Type", "application/json")
             .body("{}");
     }
-    request.send().await.expect("the request is sent").status().as_u16()
+    request
+        .send()
+        .await
+        .expect("the request is sent")
+        .status()
+        .as_u16()
 }
 
 async fn check(cases: &[(SocketAddr, &str, &str, bool, Expect)]) {
@@ -135,10 +139,22 @@ async fn each_listener_serves_only_its_own_routes() {
         // runner routes for controllers outside the cluster (§14), all
         // behind the proxy check. Never the observer or internal routes.
         (public, "GET", "/internal/v1/ready", true, Status(404)),
-        (public, "POST", "/observer/v1/worker/claim", true, Status(404)),
+        (
+            public,
+            "POST",
+            "/observer/v1/worker/claim",
+            true,
+            Status(404),
+        ),
         (public, "POST", "/controller/v1/heartbeat", true, Served),
         (public, "GET", "/runner/v1/poll", true, Served),
-        (public, "POST", "/controller/v1/heartbeat", false, Status(403)),
+        (
+            public,
+            "POST",
+            "/controller/v1/heartbeat",
+            false,
+            Status(403),
+        ),
         (public, "GET", "/auth/v1/whoami", true, Status(401)),
         (public, "GET", "/auth/v1/whoami", false, Status(403)),
         // The internal listener: machine routes and readiness, no proxy
@@ -161,7 +177,13 @@ async fn without_an_internal_listener_one_listener_serves_everything_behind_the_
     check(&[
         (public, "POST", "/controller/v1/heartbeat", true, Served),
         (public, "POST", "/observer/v1/worker/claim", true, Served),
-        (public, "POST", "/controller/v1/heartbeat", false, Status(403)),
+        (
+            public,
+            "POST",
+            "/controller/v1/heartbeat",
+            false,
+            Status(403),
+        ),
         (public, "GET", "/internal/v1/ready", true, Status(404)),
     ])
     .await;

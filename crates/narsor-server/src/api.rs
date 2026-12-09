@@ -351,7 +351,13 @@ pub async fn serve(
             auth,
             proxy,
             cors,
-        } => (bind, internal_bind, OwnerAuth::Network(auth), Some(proxy), cors),
+        } => (
+            bind,
+            internal_bind,
+            OwnerAuth::Network(auth),
+            Some(proxy),
+            cors,
+        ),
     };
     let token = match &auth {
         OwnerAuth::Trusted { token } => token.clone(),

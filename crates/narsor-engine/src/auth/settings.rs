@@ -324,7 +324,9 @@ impl SecuritySettings {
                 return None;
             }
         };
-        let public_port = public.and_then(|addresses| addresses.first()).map(|a| a.port());
+        let public_port = public
+            .and_then(|addresses| addresses.first())
+            .map(|a| a.port());
         if address.port() != 0 && public_port == Some(address.port()) {
             problems.push(Problem::at(
                 key,
@@ -639,10 +641,9 @@ mod tests {
                 ..settings
             };
             match (settings.validate(), expected) {
-                (Ok(SecurityPlan::Network(plan)), Ok(want)) => assert_eq!(
-                    plan.internal_bind,
-                    want.map(|a: &str| a.parse().unwrap())
-                ),
+                (Ok(SecurityPlan::Network(plan)), Ok(want)) => {
+                    assert_eq!(plan.internal_bind, want.map(|a: &str| a.parse().unwrap()))
+                }
                 (Err(error), Err(named)) => {
                     assert!(error.to_string().contains(named), "{error}")
                 }

@@ -2410,8 +2410,7 @@ fn the_admission_policy_covers_the_pod_contract() {
     assert!(delete_binding["spec"]["matchResources"].is_null());
     let namespace = of_kind(&documents, "Namespace")[0];
     assert_eq!(
-        namespace["metadata"]["labels"]["narsor.dev/admission"],
-        "enforce",
+        namespace["metadata"]["labels"]["narsor.dev/admission"], "enforce",
         "the namespace is one the shared bindings select"
     );
     assert_eq!(

@@ -648,7 +648,10 @@ terminal_states: [completed]
         let base = temp("missing-branch");
         let (bare, _) = origin(&base);
         for (index, (ref_origin, words)) in [
-            (Some(RefOrigin::Repository), "from the repository configuration"),
+            (
+                Some(RefOrigin::Repository),
+                "from the repository configuration",
+            ),
             (None, "not found in repository"),
         ]
         .into_iter()

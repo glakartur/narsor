@@ -2,4 +2,5 @@
 
 mod authentication;
 mod codes;
+pub use codes::BootstrapOutcome;
 mod controllers;

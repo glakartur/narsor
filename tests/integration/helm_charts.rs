@@ -144,7 +144,12 @@ fn the_platform_chart_binds_every_namespace_with_one_binding_per_policy() {
     assert_eq!(classes[0]["reclaimPolicy"], "Delete");
     assert_eq!(classes[0]["provisioner"], "rancher.io/local-path");
 
-    let role = named(&documents, "ClusterRole", "narsor-controller-storageclasses").unwrap();
+    let role = named(
+        &documents,
+        "ClusterRole",
+        "narsor-controller-storageclasses",
+    )
+    .unwrap();
     assert_eq!(
         role["rules"],
         json!([{"apiGroups": ["storage.k8s.io"], "resources": ["storageclasses"],
@@ -156,7 +161,10 @@ fn the_platform_chart_binds_every_namespace_with_one_binding_per_policy() {
         "narsor-controller-storageclasses",
     )
     .unwrap();
-    assert_eq!(binding["roleRef"]["name"], "narsor-controller-storageclasses");
+    assert_eq!(
+        binding["roleRef"]["name"],
+        "narsor-controller-storageclasses"
+    );
     assert_eq!(
         binding["subjects"],
         json!([{"kind": "Group", "name": "system:serviceaccounts", "apiGroup": "rbac.authorization.k8s.io"}])
@@ -169,7 +177,10 @@ fn the_platform_storage_class_follows_its_values() {
     let without = helm_template_typed(
         "narsor-platform",
         "narsor-system",
-        &[("storageClass.create", "false"), ("storageClass.name", "existing-delete")],
+        &[
+            ("storageClass.create", "false"),
+            ("storageClass.name", "existing-delete"),
+        ],
     )
     .expect("the chart renders");
     assert!(of_kind(&without, "StorageClass").is_empty());
@@ -180,7 +191,10 @@ fn the_platform_storage_class_follows_its_values() {
             ["resourceNames"],
         json!(["existing-delete"])
     );
-    assert_eq!(of_kind(&without, "ValidatingAdmissionPolicyBinding").len(), 3);
+    assert_eq!(
+        of_kind(&without, "ValidatingAdmissionPolicyBinding").len(),
+        3
+    );
 
     let error = helm_template_typed(
         "narsor-platform",
@@ -299,7 +313,12 @@ fn the_instance_chart_renders_one_locked_down_instance() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|p| (p["name"].as_str().unwrap().to_string(), p["port"].as_u64().unwrap()))
+        .map(|p| {
+            (
+                p["name"].as_str().unwrap().to_string(),
+                p["port"].as_u64().unwrap(),
+            )
+        })
         .collect();
     assert_eq!(
         ports,
@@ -310,7 +329,10 @@ fn the_instance_chart_renders_one_locked_down_instance() {
     // every upgrade wake a sleeping instance.
     for name in ["narsor-server", "narsor-controller"] {
         let deployment = named(&documents, "Deployment", name).unwrap();
-        assert!(deployment["spec"]["replicas"].is_null(), "{name} renders replicas");
+        assert!(
+            deployment["spec"]["replicas"].is_null(),
+            "{name} renders replicas"
+        );
     }
 
     let controller = container(
@@ -342,7 +364,10 @@ fn the_instance_chart_renders_one_locked_down_instance() {
     for container in all_containers(&documents) {
         let name = container["name"].as_str().unwrap();
         assert_ne!(name, "proxy");
-        assert!(container["image"].as_str().unwrap().contains("@sha256:"), "{name}");
+        assert!(
+            container["image"].as_str().unwrap().contains("@sha256:"),
+            "{name}"
+        );
         let security = &container["securityContext"];
         assert_eq!(security["allowPrivilegeEscalation"], false, "{name}");
         assert_eq!(security["capabilities"]["drop"], json!(["ALL"]), "{name}");
@@ -394,8 +419,7 @@ fn the_instance_chart_renders_one_locked_down_instance() {
     for name in ["narsor-server-data", "narsor-controller-state"] {
         let claim = named(&documents, "PersistentVolumeClaim", name).unwrap();
         assert_eq!(
-            claim["metadata"]["annotations"]["helm.sh/resource-policy"],
-            "keep",
+            claim["metadata"]["annotations"]["helm.sh/resource-policy"], "keep",
             "{name}"
         );
     }
@@ -434,7 +458,10 @@ fn the_seeded_admission_parameters_agree_with_the_controller_configuration() {
         config.workload_service_account.as_str()
     );
     assert_eq!(config.workload_service_account, "narsor-task");
-    assert_eq!(params["data"]["storageClass"], config.storage_class.as_str());
+    assert_eq!(
+        params["data"]["storageClass"],
+        config.storage_class.as_str()
+    );
     let list = |key: &str| -> Vec<String> {
         params["data"][key]
             .as_str()
@@ -468,9 +495,16 @@ fn the_seeded_admission_parameters_agree_with_the_controller_configuration() {
     let catalog = EnvironmentCatalog::new(&root);
     let backend = catalog.backend("k8s").unwrap().expect("the backend k8s");
     assert!(backend.problems().is_empty(), "{:?}", backend.problems());
-    let profile = catalog.profile("default").unwrap().expect("the default profile");
+    let profile = catalog
+        .profile("default")
+        .unwrap()
+        .expect("the default profile");
     assert!(profile.problems().is_empty(), "{:?}", profile.problems());
-    let runtime = catalog.runtime().unwrap().expect("the runtime catalogue").catalog;
+    let runtime = catalog
+        .runtime()
+        .unwrap()
+        .expect("the runtime catalogue")
+        .catalog;
     assert!(runtime.problems().is_empty(), "{:?}", runtime.problems());
     let runtime_text = std::fs::read_to_string(root.join("runtime/runtime.yaml")).unwrap();
     assert!(runtime_text.contains("registry.example/narsor/runtime@sha256:"));
@@ -480,7 +514,11 @@ fn the_seeded_admission_parameters_agree_with_the_controller_configuration() {
 #[test]
 #[ignore = "needs helm on PATH; CI runs it"]
 fn user_owned_objects_are_seeded_once_and_kept() {
-    let user_owned = ["narsor-catalog", "narsor-admission", "narsor-controller-config"];
+    let user_owned = [
+        "narsor-catalog",
+        "narsor-admission",
+        "narsor-controller-config",
+    ];
     for (seed, rendered) in [("true", true), ("false", false)] {
         let documents = instance_typed(&[("seed", seed)]);
         for name in user_owned {
@@ -488,8 +526,7 @@ fn user_owned_objects_are_seeded_once_and_kept() {
             assert_eq!(config_map.is_some(), rendered, "seed={seed}: {name}");
             if let Some(config_map) = config_map {
                 assert_eq!(
-                    config_map["metadata"]["annotations"]["helm.sh/resource-policy"],
-                    "keep",
+                    config_map["metadata"]["annotations"]["helm.sh/resource-policy"], "keep",
                     "{name}"
                 );
             }
@@ -513,9 +550,16 @@ fn optional_objects_follow_their_switches() {
     for (switch, kind, name) in [
         ("quota.enabled", "ResourceQuota", "narsor-quota"),
         ("limitRange.enabled", "LimitRange", "narsor-limits"),
-        ("networkPolicies.enabled", "NetworkPolicy", "narsor-task-egress"),
+        (
+            "networkPolicies.enabled",
+            "NetworkPolicy",
+            "narsor-task-egress",
+        ),
     ] {
-        assert!(named(&instance(&[]), kind, name).is_some(), "{kind} by default");
+        assert!(
+            named(&instance(&[]), kind, name).is_some(),
+            "{kind} by default"
+        );
         let documents = instance_typed(&[(switch, "false")]);
         assert!(of_kind(&documents, kind).is_empty(), "{switch}=false");
     }
@@ -530,7 +574,10 @@ fn optional_objects_follow_their_switches() {
         named(documents, "NetworkPolicy", policy).unwrap()["spec"]["ingress"][0]["from"].clone()
     };
     let defaults = instance(&[]);
-    assert_eq!(from(&defaults, "narsor-server-public"), json!([gateway_peer]));
+    assert_eq!(
+        from(&defaults, "narsor-server-public"),
+        json!([gateway_peer])
+    );
     assert_eq!(
         from(&defaults, "narsor-server-internal"),
         json!([{"podSelector": {}}, gateway_peer])

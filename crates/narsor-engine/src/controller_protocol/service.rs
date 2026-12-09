@@ -15,6 +15,7 @@ use chrono::Duration;
 use tokio::sync::{broadcast, watch};
 
 mod enrollment;
+pub use enrollment::BootstrapOutcome;
 mod lease;
 mod observers;
 mod operator;
