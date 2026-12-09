@@ -90,6 +90,9 @@ Rules:
   a path and without a query or a fragment. A missing port or port `0`
   means a random port. Use a fixed port when your provider compares the
   port of the redirect URI exactly.
+- Prefer `127.0.0.1` where your provider allows it. For `localhost` the CLI
+  listens on both `127.0.0.1` and `[::1]`, and the login fails when another
+  program holds the port on `[::1]` (it would receive the callback).
 
 A user can replace each value for one login: `--issuer`, `--client-id`,
 `--scope` (repeatable; replaces the list), `--extra-param KEY=VALUE`
@@ -110,18 +113,27 @@ are a starting point: **check them against your provider version.**
 
 1. Register an application. Add the platform "Mobile and desktop
    applications" with the redirect URI `http://localhost/callback`. Entra ID
-   ignores the port of a `localhost` redirect URI, so the random port works.
+   ignores the port of a loopback redirect URI, so the random port works.
+   If your tenant accepts `http://127.0.0.1/callback`, use it instead (see
+   the redirect URI rule above).
 2. Set "Allow public client flows" to yes if you want the device code flow.
 3. In "Expose an API", set the application ID URI `api://<app-id>` and add a
    scope, for example `narsor`.
-4. To limit who can sign in, set "Assignment required" on the enterprise
+4. In the manifest of the application that exposes the API, set
+   `requestedAccessTokenVersion` to `2` (in older manifests:
+   `accessTokenAcceptedVersion`). **This is necessary.** With the default
+   (`null`, version 1) Entra ID issues version 1 access tokens. Their `iss`
+   is `https://sts.windows.net/<tenant-id>/`, and the server rejects every
+   token against the version 2.0 issuer below. With version 2 the `aud` of
+   the token is the application id (a GUID), not `api://<app-id>`.
+5. To limit who can sign in, set "Assignment required" on the enterprise
    application and assign a group.
 
 ```yaml
 server:
   oidc:
     issuer: https://login.microsoftonline.com/<tenant-id>/v2.0
-    audience: api://<app-id>     # or <app-id>, per accessTokenAcceptedVersion
+    audience: <app-id>           # the GUID: version 2 tokens carry it in aud
     client_id: <app-id>
     client_scopes: [openid, offline_access, "api://<app-id>/narsor"]
     client_redirect_uri: http://localhost/callback
@@ -129,7 +141,8 @@ server:
 
 The setting that differs: **`client_scopes`** must contain a scope of the
 exposed API. Without it Entra ID issues an access token for Microsoft
-Graph, and the server rejects it.
+Graph, and the server rejects it. On the Entra ID side,
+`requestedAccessTokenVersion: 2` is necessary (step 4).
 
 ### Auth0
 
@@ -137,7 +150,9 @@ Graph, and the server rejects it.
    `http://127.0.0.1:8400/callback`.
 2. In the advanced settings, enable the grant "Refresh Token" and, if you
    want it, "Device Code". Enable refresh token rotation.
-3. Create an API with the identifier `https://narsor.example.com`.
+3. Create an API with the identifier `https://narsor.example.com`. In its
+   settings, turn on "Allow Offline Access"; without it Auth0 issues no
+   refresh token, and the login expires with the access token.
 
 ```yaml
 server:
@@ -157,7 +172,9 @@ the server cannot verify.
 
 1. Add an OIDC service definition for a public client: no client secret,
    PKCE required, `serviceId` that matches `http://127.0.0.1:8400/callback`.
-2. Set `supportedGrantTypes` to `authorization_code` and `refresh_token`.
+2. Set `supportedGrantTypes` to `authorization_code` and `refresh_token`,
+   and set `generateRefreshToken: true`; without it CAS issues no refresh
+   token, and the login expires with the access token.
 3. Enable JWT access tokens (`jwtAccessToken: true`) and set the audience
    that the server expects.
 
@@ -215,6 +232,7 @@ accepts the token.
 | Symptom | Cause and fix |
 |---|---|
 | `Signed in, but <server> rejects the token` | The access token does not have the audience `server.oidc.audience`. Add the API scope (Entra ID), the `audience` extra parameter (Auth0), JWT access tokens (CAS) or an audience mapper (Keycloak). |
+| The server rejects every token, and the audience is right | The `iss` of the access token is not `server.oidc.issuer` (Entra ID version 1 tokens have `https://sts.windows.net/<tenant-id>/`; set `requestedAccessTokenVersion: 2`). To see the claims of a JWT access token, decode its middle part: `cut -d. -f2 <token-file> \| tr '_-' '/+' \| base64 -d 2>/dev/null; echo` (the token is in the `access_token` field of `~/.cache/narsor/login/<hash>.json`). Do not paste tokens into web sites. |
 | The browser cannot reach the redirect (SSH session) | Use `narsor-cli auth login --device` when the provider offers the device code flow. Otherwise set a fixed port in the redirect URI and forward it: `ssh -L 8400:127.0.0.1:8400 <host>`, or open the printed URL on the remote computer. |
 | `invalid_grant` on refresh, "the login … has expired or was revoked" | The refresh token expired, was revoked, or was used twice with refresh token rotation. Run `narsor-cli auth login` again. |
 | Tokens are rejected right after login, or `exp`/`nbf` errors | The clock of the server or of the user's computer is wrong. The server allows 30 s of skew; synchronize the clocks (NTP). |
