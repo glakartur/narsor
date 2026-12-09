@@ -23,8 +23,9 @@ use narsor_engine::domain::{
     TASK_LAUNCH_SPEC_VERSION,
 };
 use narsor_engine::environment::{
-    BackendKind, BackendRecord, EnvironmentCatalog, LaunchError, LaunchIntent, LaunchResolver,
-    ProfileRecord, ResolvedLaunch, StaticImageResolver, TrustScope, WorkspaceRequest,
+    BackendKind, BackendRecord, BackendSecret, EnvironmentCatalog, LaunchError, LaunchIntent,
+    LaunchResolver, ProfileRecord, ResolvedLaunch, RuntimeCatalog, StaticImageResolver, TrustScope,
+    WorkspaceRequest,
 };
 use narsor_engine::registry::{RepositoryEntry, RepositoryRegistry};
 
@@ -490,19 +491,127 @@ fn a_workflow_or_repository_image_wins_over_the_global_task_image() {
     );
 }
 
+/// The `task_image` fingerprint of the `runtime.yaml` the root holds.
+fn current_fingerprint(root: &TempRoot) -> String {
+    let text = fs::read_to_string(root.path().join("runtime/runtime.yaml")).unwrap();
+    let runtime: RuntimeCatalog = serde_yaml::from_str(&text).unwrap();
+    runtime.task_image.expect("a task_image").fingerprint()
+}
+
+const GLAB: &str = "  components:\n    - { name: glab, install: { inline: \"echo glab\" } }\n";
+
+fn built_line(fingerprint: &str) -> String {
+    format!(
+        "  built: {{ image: \"registry.example/team/narsor-task-image@{}\", \
+         fingerprint: \"{fingerprint}\" }}\n",
+        digest('9')
+    )
+}
+
 #[test]
-fn a_global_task_image_with_components_is_refused_on_an_image_backend() {
+fn a_global_task_image_on_an_image_backend_needs_a_current_build() {
     let root = two_repository_root(RepositoryEntry::new("app", "https://example.com/app.git"));
+    let built_image = format!("registry.example/team/narsor-task-image@{}", digest('9'));
+    let with_home = "  components:\n    - { name: glab, install: { inline: \"echo glab\" }, \
+                     home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }] }\n";
+
+    // (components, whether `built` carries the current fingerprint, expected code, text)
+    let cases: [(&str, Option<bool>, Option<&str>, &[&str]); 4] = [
+        (
+            GLAB,
+            None,
+            Some("task_image_needs_build"),
+            &["narsor-cli image build", "globals.image"],
+        ),
+        (GLAB, Some(false), Some("task_image_stale"), &[&built_image]),
+        (GLAB, Some(true), None, &[]),
+        (
+            with_home,
+            Some(true),
+            Some("task_image_home_unsupported"),
+            &["glab"],
+        ),
+    ];
+    for (components, current, code, texts) in cases {
+        global_task_image(&root, components);
+        if let Some(current) = current {
+            let fingerprint = if current {
+                current_fingerprint(&root)
+            } else {
+                "0".repeat(64)
+            };
+            global_task_image(&root, &format!("{components}{}", built_line(&fingerprint)));
+        }
+        let result = root.resolve(&intent("two"));
+        match code {
+            Some(code) => {
+                let error = result.expect_err(code);
+                assert_eq!(error.code(), code, "{error}");
+                for text in texts {
+                    assert!(error.to_string().contains(text), "{text}: {error}");
+                }
+            }
+            None => {
+                let launch = result.expect("the current built image");
+                let base = launch.spec.environment.base_image.expect("base image");
+                assert_eq!(base.pinned, built_image);
+                assert_eq!(base.source, ImageSource::GlobalTaskImage);
+            }
+        }
+    }
+}
+
+#[test]
+fn task_image_secrets_come_from_the_backend_with_the_image_delivery() {
+    let root = two_repository_root(RepositoryEntry::new("app", "https://example.com/app.git"));
+    let mut k8s = backend("k8s");
+    k8s.secrets.push(BackendSecret {
+        name: "claude-token".to_string(),
+        tool: "claude-code".to_string(),
+        key: "narsor-claude/token".to_string(),
+        delivery: SecretDelivery::Env("OTHER".to_string()),
+    });
+    root.catalog().save_backend(&k8s).unwrap();
+    let components = "  components:\n    - name: claude-code\n      \
+                      install: { inline: \"echo claude\" }\n      \
+                      secrets: [{ name: claude-token, env: CLAUDE_CODE_OAUTH_TOKEN }]\n";
+    global_task_image(&root, components);
     global_task_image(
         &root,
-        "  components:\n    - { name: glab, install: { inline: \"echo glab\" } }\n",
+        &format!("{components}{}", built_line(&current_fingerprint(&root))),
     );
 
+    let launch = root.resolve(&intent("two")).expect("registered secret");
+    let reference = launch
+        .spec
+        .environment
+        .secrets
+        .iter()
+        .find(|reference| reference.name == "claude-token")
+        .expect("the image's secret");
+    assert_eq!(reference.key, "narsor-claude/token");
+    assert_eq!(
+        reference.delivery,
+        SecretDelivery::Env("CLAUDE_CODE_OAUTH_TOKEN".to_string())
+    );
+
+    let components = "  components:\n    - name: glab\n      \
+                      install: { inline: \"echo glab\" }\n      \
+                      secrets: [{ name: gitlab-token, env: GITLAB_TOKEN }]\n";
+    global_task_image(&root, components);
+    global_task_image(
+        &root,
+        &format!("{components}{}", built_line(&current_fingerprint(&root))),
+    );
     let error = root
         .resolve(&intent("two"))
-        .expect_err("needs a built image");
-    assert_eq!(error.code(), "task_image_needs_build", "{error}");
-    assert!(error.to_string().contains("globals.image"), "{error}");
+        .expect_err("unregistered secret");
+    assert_eq!(error.code(), "unregistered_secret", "{error}");
+    assert!(
+        error.to_string().contains("gitlab-token")
+            && error.to_string().contains("component 'glab'"),
+        "{error}"
+    );
 }
 
 #[test]
