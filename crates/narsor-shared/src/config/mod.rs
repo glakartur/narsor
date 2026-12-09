@@ -36,7 +36,7 @@ pub mod scope;
 pub(crate) mod security_validation;
 pub mod settings;
 
-pub use cascade::{CascadeError, ConfigCascade, Resolution};
+pub use cascade::{user_config_dir, CascadeError, ConfigCascade, Resolution};
 pub use check::{CheckReport, Problem, CHECK_CONFIG_FLAG};
 pub use file::{FileError, FileValues, ParsedFile};
 pub use harness_home::{

@@ -1,0 +1,189 @@
+//! The chart values of one instance: the admin's `values` first, then the
+//! keys `narsor-admin` owns.
+
+use serde_json::{json, Value};
+
+use crate::config::AdminConfig;
+use crate::images::ImageSet;
+use crate::names::InstanceName;
+use crate::{AdminError, Result};
+
+/// The Secret that holds the bootstrap enrollment code (key `code`).
+pub const BOOTSTRAP_SECRET: &str = "narsor-bootstrap-enrollment";
+
+/// An RBAC subject the instance's owner role is bound to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subject(Value);
+
+impl Subject {
+    /// `User:alice`, `Group:devs` or `ServiceAccount:ns/name` (the kind is
+    /// matched without regard to case).
+    pub fn parse(text: &str) -> Result<Self> {
+        let refuse = || {
+            AdminError::Invalid(format!(
+                "--subject '{text}' is not User:<name>, Group:<name> or \
+                 ServiceAccount:<namespace>/<name>"
+            ))
+        };
+        let (kind, name) = text.split_once(':').ok_or_else(refuse)?;
+        if name.is_empty() {
+            return Err(refuse());
+        }
+        let rbac = "rbac.authorization.k8s.io";
+        let value = match kind.to_ascii_lowercase().as_str() {
+            "user" => json!({"kind": "User", "name": name, "apiGroup": rbac}),
+            "group" => json!({"kind": "Group", "name": name, "apiGroup": rbac}),
+            "serviceaccount" => {
+                let (namespace, account) = name.split_once('/').ok_or_else(refuse)?;
+                if namespace.is_empty() || account.is_empty() {
+                    return Err(refuse());
+                }
+                json!({"kind": "ServiceAccount", "name": account, "namespace": namespace})
+            }
+            _ => return Err(refuse()),
+        };
+        Ok(Self(value))
+    }
+
+    /// A subject read back from a release's values.
+    pub fn from_value(value: Value) -> Self {
+        Self(value)
+    }
+
+    /// The RBAC subject object.
+    pub fn to_value(&self) -> Value {
+        self.0.clone()
+    }
+}
+
+/// The chart values of `name`'s instance.
+pub fn instance_values(
+    config: &AdminConfig,
+    name: &InstanceName,
+    subjects: &[Subject],
+    images: &ImageSet,
+    seed: bool,
+) -> Value {
+    let mut values = config.values.clone();
+    let mut owned = vec![
+        ("user", json!(name.user)),
+        ("namespace", json!(name.namespace)),
+        ("images.server", json!(images.server)),
+        ("images.controller", json!(images.controller)),
+        ("images.runtime", json!(images.runtime)),
+        ("images.taskBase", json!(images.task_base)),
+        ("oidc.issuer", json!(config.oidc.issuer)),
+        ("oidc.audience", json!(config.oidc.audience)),
+        ("seed", json!(seed)),
+        (
+            "owner.kubeSubjects",
+            Value::Array(subjects.iter().map(Subject::to_value).collect()),
+        ),
+        ("bootstrapEnrollment.secretName", json!(BOOTSTRAP_SECRET)),
+        ("gateway.namespace", json!(config.system_namespace)),
+    ];
+    // Plan D's client values, only when the admin set them.
+    let oidc = &config.oidc;
+    for (path, value) in [
+        ("oidc.clientId", oidc.client_id.as_ref().map(|v| json!(v))),
+        (
+            "oidc.clientScopes",
+            oidc.client_scopes.as_ref().map(|v| json!(v)),
+        ),
+        (
+            "oidc.clientExtraParams",
+            oidc.client_extra_params.as_ref().map(|v| json!(v)),
+        ),
+        (
+            "oidc.clientRedirectUri",
+            oidc.client_redirect_uri.as_ref().map(|v| json!(v)),
+        ),
+    ] {
+        if let Some(value) = value {
+            owned.push((path, value));
+        }
+    }
+    for (path, value) in owned {
+        set_path(&mut values, path, value);
+    }
+    values
+}
+
+/// Sets the dotted `path` in `target`, making (or replacing with) objects
+/// on the way.
+pub fn set_path(target: &mut Value, path: &str, value: Value) {
+    let mut node = target;
+    let mut segments = path.split('.').peekable();
+    while let Some(segment) = segments.next() {
+        if !node.is_object() {
+            *node = Value::Object(serde_json::Map::new());
+        }
+        let map = node.as_object_mut().expect("an object");
+        if segments.peek().is_none() {
+            map.insert(segment.to_string(), value);
+            return;
+        }
+        node = map
+            .entry(segment.to_string())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    pub(crate) fn image_set() -> ImageSet {
+        ImageSet {
+            version: "1.4.0".to_string(),
+            server: format!("r.example/narsor/server@{DIGEST}"),
+            controller: format!("r.example/narsor/controller@{DIGEST}"),
+            runtime: format!("r.example/narsor/runtime@{DIGEST}"),
+            task_base: format!("r.example/narsor/task-base@{DIGEST}"),
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn admin_values_cannot_override_owned_keys() {
+        let config = AdminConfig::parse(
+            "chart: ./chart\ninstance_url: https://n.example/u/{user}\n\
+             oidc: {issuer: https://issuer.example, audience: narsor}\n\
+             values: {quota: {enabled: true}, user: mallory, seed: false}\n",
+        )
+        .unwrap();
+        let name = InstanceName::new("alice").unwrap();
+        let subjects = [Subject::parse("group:devs").unwrap()];
+        let values = instance_values(&config, &name, &subjects, &image_set(), true);
+        assert_eq!(values["quota"]["enabled"], true);
+        assert_eq!(values["user"], "alice");
+        assert_eq!(values["namespace"], "narsor-u-alice");
+        assert_eq!(values["seed"], true);
+        assert_eq!(values["images"]["taskBase"], image_set().task_base);
+        assert_eq!(
+            values["owner"]["kubeSubjects"][0],
+            json!({"kind": "Group", "name": "devs", "apiGroup": "rbac.authorization.k8s.io"})
+        );
+        assert_eq!(values["oidc"]["issuer"], "https://issuer.example");
+        assert_eq!(
+            values["bootstrapEnrollment"]["secretName"],
+            BOOTSTRAP_SECRET
+        );
+        assert_eq!(values["gateway"]["namespace"], "narsor-system");
+    }
+
+    #[test]
+    fn subjects_are_parsed() {
+        assert_eq!(
+            Subject::parse("ServiceAccount:ci/deployer")
+                .unwrap()
+                .to_value(),
+            json!({"kind": "ServiceAccount", "name": "deployer", "namespace": "ci"})
+        );
+        for refused in ["alice", "Robot:x", "User:", "ServiceAccount:noslash"] {
+            assert!(Subject::parse(refused).is_err(), "{refused}");
+        }
+    }
+}

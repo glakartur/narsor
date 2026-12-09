@@ -20,6 +20,7 @@ path = "src/main.rs"
 [workspace]
 members = [
     ".",
+    "crates/narsor-admin",
     "crates/narsor-api-client",
     "crates/narsor-controller",
     "crates/narsor-controller-client",
