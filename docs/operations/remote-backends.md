@@ -315,9 +315,12 @@ a pin: a running task follows the installation's default harness (see
 ### The catalogue in a ConfigMap
 
 When the control plane runs in a Pod, the catalogue can come from one
-ConfigMap, copied into `server.catalog` by an init container at every start of
-the Pod (so the ConfigMap wins). A ConfigMap key cannot hold `/`, so the
-key names the target file:
+ConfigMap, `narsor-catalog`, copied into `server.catalog` by the instance
+chart's init container (`deploy/helm/narsor-instance/files/catalog-init.sh`)
+at every start of the Pod. The chart seeds the ConfigMap once; after that it
+belongs to the user, and no upgrade replaces it. Edit it with `kubectl` and
+apply the edit with `kubectl rollout restart deploy/narsor-server`. A
+ConfigMap key cannot hold `/`, so the key names the target file:
 
 | ConfigMap key | Catalogue file |
 | --- | --- |
@@ -332,13 +335,17 @@ key names the target file:
 The init script splits an automation key at its last `--`: the file names
 have no `--`, so an automation name may have one. It empties
 `automations/` and `queues/` before the copy, so an automation or a queue
-removed from the ConfigMap is gone after the next start. The ConfigMap does not carry
+removed from the ConfigMap is gone after the next start. It never touches
+`repositories/`: the repository registry that `narsor-cli repo add` writes
+stays on the server's volume. The ConfigMap does not carry
 component scripts; a global task image there uses no components (see
 above). A queue is used
 only when every automation it names is complete; the problems are shown in
-the queue views (`narsor-cli queue list`). `deploy/kind/server.yaml` has the
-init script and the commands that make the ConfigMap from
-[`examples/catalog/`](../../examples/catalog/).
+the queue views (`narsor-cli queue list`). To add the example catalogue
+([`examples/catalog/`](../../examples/catalog/)), add one key per file
+with that scheme, for example
+`kubectl -n narsor-u-alice create configmap narsor-catalog --from-file=queue-<name>.yaml=<file> … --dry-run=client -o yaml | kubectl apply -f -`
+(keep the seeded keys).
 
 The values of the automations' secrets are not in the ConfigMap: see
 "Observer secrets" in §4.
@@ -383,56 +390,190 @@ Secret with `defaultMode: 0440` so the Pod's user reads it through
 
 ## 5. Installing the Kubernetes backend
 
-Requirements: Kubernetes **1.30 or newer** (ValidatingAdmissionPolicy v1),
-Pod Security Admission, a StorageClass dedicated to task volumes with
-`reclaimPolicy: Delete`, and egress from task Pods and from the controller to
-the control plane over HTTPS.
+Two Helm charts install Narsor on Kubernetes: `deploy/helm/narsor-platform`
+once per cluster, and `deploy/helm/narsor-instance` once per user. Each user
+gets one independent instance (server and controller) in a namespace of
+their own, `narsor-u-<user>`.
 
-The sample manifests install one independent Narsor instance into one
-namespace, `narsor-user`. Before each installation, replace every occurrence
-of `narsor-user` with a unique namespace identifier; this changes the
-namespace, each binding's immutable namespace selector and parameter
-namespace, and the four per-instance cluster-scoped binding names
-(`narsor-user-task-pods`, `narsor-user-task-storage`,
-`narsor-user-controller-delete-guard` and
-`narsor-user-controller-storageclasses`). Do not make multiple people Rancher
-Project Owners of a single Project containing these namespaces: that grants
-them access across the Project. Use one Rancher Project per user, or
-namespace-scoped RBAC instead.
+### 5.1 Requirements
 
-The three `ValidatingAdmissionPolicy` objects are shared cluster policy and
-must be installed by a cluster administrator once. Each instance's
-cluster-scoped bindings are also installed by that administrator. A binding
-covers its user namespace, but its policy is evaluated only for requests made
-by that namespace's `narsor-controller` ServiceAccount. Thus the controller
-and its state PVC can share the namespace with tasks without trusting labels
-that a compromised controller could omit.
+* Kubernetes **1.30 or newer** (ValidatingAdmissionPolicy v1) with Pod
+  Security Admission;
+* Helm **3.14 or newer**;
+* a volume provisioner for the task StorageClass, or an existing class with
+  `reclaimPolicy: Delete`;
+* a network plugin that enforces NetworkPolicies. Without one, only the
+  authorization of each route protects the server's internal port (see
+  "Two listeners" below);
+* the Narsor images by digest (see
+  [Container images](installation.md#container-images)).
 
-Apply the sample instance **in this order**:
+### 5.2 Roles
+
+The Narsor **administrator** installs and keeps the platform; the **user**
+(a developer) configures and uses their own instance.
+
+| The user, with the built-in `admin` role bound in their namespace | The administrator (protects the cluster and shared cost) |
+| --- | --- |
+| Secrets: Git tokens, harness profile, any secret their images need | the Namespace object and its labels (Pod Security `restricted`, `narsor.dev/admission`) |
+| the catalogue: `runtime.yaml`, profiles, workflows, automations, queues, repositories | `ResourceQuota` and `LimitRange` (the `admin` role can only read them) — the cost ceiling |
+| backend limits and task resources, within the quota | the shared admission policies, the gateway, the Ingress |
+| the admission parameters `narsor-admission` (allowed registries and secrets) | blocking task traffic to other in-cluster services, if the organisation wants it |
+| images, `imagePullSecret`s, restarts, logs | the Narsor version and fleet updates |
+
+A **cluster administrator** installs `narsor-platform` once. The **Narsor
+administrator** installs one `narsor-instance` release per user; this needs
+no cluster-scoped object per user. The admission policy protects the user's
+secrets from their own controller if it is compromised; it does not protect
+the cluster from the user, so its parameters are the user's. Do not make
+users members of a shared Rancher Project: bind each user only in their own
+namespace.
+
+### 5.3 The platform (cluster administrator, once)
 
 ```bash
-kubectl apply -f deploy/kubernetes/namespaces.yaml
-kubectl apply -f deploy/kubernetes/workload-serviceaccount.yaml # narsor-task: no token, no RBAC
-kubectl apply -f deploy/kubernetes/controller-rbac.yaml        # namespaced; no exec/attach/port-forward
-kubectl apply -f deploy/kubernetes/admission-policy.yaml       # parameters, policies and per-instance bindings
-kubectl apply -f deploy/kubernetes/controller.yaml             # backend config, state PVC and Deployment
+helm install narsor-platform deploy/helm/narsor-platform \
+  -n narsor-system --create-namespace \
+  --set storageClass.provisioner=<your provisioner, e.g. rancher.io/local-path>
 ```
 
-The admission parameter ConfigMap must exist before the bindings reference
-it, and the controller must start only once the policies are enforced.
+| Value | Default | Use |
+| --- | --- | --- |
+| `storageClass.create` | `true` | create the task StorageClass; `false` when the cluster already has a class with `reclaimPolicy: Delete` |
+| `storageClass.name` | `narsor-delete` | the class name (also of an existing class); give it to every instance as `storageClass` |
+| `storageClass.provisioner` | `""` | required when `create` is true; the chart fails without it |
+| `storageClass.volumeBindingMode` | `WaitForFirstConsumer` | |
+| `storageClass.parameters` | `{}` | provisioner parameters |
 
-The controller's Role grants `list` and `watch` on pods: the controller
-watches its own Pods so that a Pod change wakes it at once. When you
-upgrade a controller, apply `controller-rbac.yaml` again. With an older
-Role the controller logs a warning ("cannot watch the managed Pods") and
-notices Pod changes only at its periodic observation.
+The chart installs the three `ValidatingAdmissionPolicy` objects
+(`narsor-task-pods`, `narsor-task-storage`,
+`narsor-controller-delete-guard`) with **one shared binding per policy**,
+the optional StorageClass, and the ClusterRole
+`narsor-controller-storageclasses` (read the task class only) bound to the
+group `system:serviceaccounts`. Task Pods mount no token, so the task
+account cannot use that grant.
 
-An operator who is only a Rancher Project Owner needs the cluster administrator
-to create the shared policies, the per-user admission bindings and the
-StorageClass read binding.
+The two parameterized bindings take their parameters from the namespace of
+the request (the ConfigMap `narsor-admission`, no `paramRef.namespace`), and
+they cover only the namespaces with the label `narsor.dev/admission:
+enforce`, which the instance chart sets on every Narsor namespace. Each
+policy is evaluated only for requests made by that namespace's
+`narsor-controller` ServiceAccount, so the controller and its state PVC can
+share the namespace with tasks without trusting labels that a compromised
+controller could omit. **A labelled namespace without `narsor-admission`
+is denied** every Pod and PVC creation — the controller's included, and also
+the server's and the controller's own Pods: the API server looks up the
+parameters before it checks who asks. The label selector is what keeps this
+from denying every Pod of the cluster. The delete guard has no parameters
+and binds every namespace.
 
-**One StorageClass name everywhere.** The dedicated class (here
-`narsor-delete`) must have `reclaimPolicy: Delete`, because archive must
+### 5.4 An instance (Narsor administrator, per user)
+
+```bash
+helm install narsor-alice deploy/helm/narsor-instance -n narsor-system \
+  --set user=alice \
+  --set images.server=ghcr.io/OWNER/narsor-server@sha256:… \
+  --set images.controller=ghcr.io/OWNER/narsor-controller@sha256:… \
+  --set images.runtime=ghcr.io/OWNER/narsor-runtime@sha256:… \
+  --set images.taskBase=ghcr.io/OWNER/narsor-task-base@sha256:… \
+  --set oidc.issuer=https://issuer.example \
+  --set oidc.audience=narsor-api \
+  --set 'server.trustedProxies={10.42.0.0/16}' \
+  --set 'owner.kubeSubjects[0].kind=User' \
+  --set 'owner.kubeSubjects[0].name=alice@example.com' \
+  --set 'owner.kubeSubjects[0].apiGroup=rbac.authorization.k8s.io'
+```
+
+The release lives **outside** the user namespace (here in `narsor-system`):
+the chart owns the Namespace object and keeps it on uninstall
+(`helm.sh/resource-policy: keep`), together with the user-owned objects. A
+`helm uninstall` therefore removes no data; delete the namespace explicitly
+to remove the instance and its volumes. The chart refuses a release in the
+instance namespace.
+
+| Value | Default | Use |
+| --- | --- | --- |
+| `user` | required; lowercase letters, digits and `-` (not first or last), at most 54 characters | namespace suffix |
+| `namespace` | `narsor-u-<user>` | every object; must not be the release namespace |
+| `namespaceLabels`, `namespaceAnnotations` | `{}` | added to the Namespace; the Pod Security labels and `narsor.dev/admission` cannot be overridden |
+| `images.server`, `.controller`, `.runtime`, `.taskBase` | required, by digest | Deployments; `runtime.yaml` |
+| `oidc.issuer`, `oidc.audience` | required | `server.oidc.*` |
+| `server.trustedProxies` | required, non-empty list | `server.tls.trusted_proxies` |
+| `server.ownerSubject` | `""` | `server.owner_subject` when set |
+| `server.publicPort`, `server.internalPort` | `8080`, `8081` | binds, container ports, Service |
+| `server.resources`, `controller.resources` | requests `50m/128Mi`, limit `1Gi`; requests `50m/64Mi`, limit `256Mi` | containers |
+| `server.extraContainers`, `server.extraVolumes` | `[]` | appended to the server Pod |
+| `persistence.storageClassName` | `""` (cluster default) | server and controller state PVCs |
+| `persistence.serverSize`, `persistence.controllerSize` | `1Gi`, `16Mi` | PVCs |
+| `storageClass` | `narsor-delete` | task PVCs: `backend.yaml` and `narsor-admission` |
+| `backend.id` | `k8s` | catalogue `backend-<id>.yaml`, `server.defaults.backend` |
+| `backend.maxConcurrentTasks`, `.defaultResources`, `.maxResources`, `.storageMib`, `.harnesses`, `.startTimeoutSecs` | `2`, `{cpuMillicores: 1000, memoryMib: 2048}`, `{2000, 4096}`, `10240`, `[claude-code]`, `900` | seeded `backend.yaml` and catalogue backend |
+| `backend.allowedRegistries` | `[]` | added to the registry prefixes of `images.runtime` and `images.taskBase` |
+| `backend.allowedSecrets`, `backend.profileSecret` | `[]`, `""` | seeded `backend.yaml` and `narsor-admission` |
+| `catalog.files` | `{}` | extra keys of the seeded catalogue (key scheme in §3) |
+| `seed` | `true` | render the user-owned objects that do not exist yet (below) |
+| `owner.kubeSubjects` | `[]` | RoleBinding `narsor-owner` to the ClusterRole `admin`; none when empty |
+| `bootstrapEnrollment.secretName` | `narsor-bootstrap-enrollment` | the controller's `NARSOR_ENROLLMENT_CODE` (key `code`, optional) |
+| `gateway.namespace`, `gateway.serviceAccount`, `gateway.podLabels` | `narsor-system`, `narsor-gateway`, `{app.kubernetes.io/name: narsor-gateway}` | the gateway's scale RoleBinding and NetworkPolicy peer |
+| `quota.enabled`, `quota.hard` | `true`; `requests.cpu: 4`, `requests.memory: 8Gi`, `requests.storage: 200Gi`, `persistentvolumeclaims: 20`, `pods: 20` | ResourceQuota `narsor-quota` |
+| `limitRange.enabled`, `.defaultRequest`, `.default` | `true`; `100m/128Mi`; `1/1Gi` | LimitRange `narsor-limits` |
+| `networkPolicies.enabled` | `true` | the three NetworkPolicies below |
+| `networkPolicies.publicFrom` | `[]` = the gateway | peers allowed to the public port (until the gateway exists: the ingress controller) |
+| `networkPolicies.taskEgress.blockedCidrs` | the private ranges and `100.64.0.0/10` | not reachable from task Pods, in addition to the fixed `169.254.0.0/16` (cloud metadata), `127.0.0.0/8`, `0.0.0.0/8` and `224.0.0.0/4` |
+| `networkPolicies.taskEgress.extraTo` | `[]` | extra egress rules for tasks (internal Git hosts) |
+| `networkPolicies.dnsNamespace` | `kube-system` | task DNS egress |
+
+The namespace gets Pod Security `restricted`, the controller's
+ServiceAccount, Role and RoleBinding, the task ServiceAccount `narsor-task`
+(no token, no RBAC), the server and the controller with their PVCs, the
+Service `narsor-server`, the Role `narsor-gateway` (scale the two
+Deployments through `deployments/scale`, write its own state ConfigMap
+`narsor-gateway-state`, read the Service; it cannot change a Pod template),
+the quota and the LimitRange. The
+Deployments render no `replicas`, so an upgrade never wakes a sleeping
+instance.
+
+**NetworkPolicies.** `narsor-server-public` lets only the gateway (or
+`publicFrom`) reach the public port; `narsor-server-internal` lets Pods of
+the namespace and the gateway reach the internal port; `narsor-task-egress`
+lets task Pods reach the server's internal port, DNS, and addresses outside
+`blockedCidrs`. The `admin` role may edit NetworkPolicies, so these bind the
+user only by default: an organisation that must keep agents away from other
+services enforces that at cluster level (AdminNetworkPolicy, Calico or
+Cilium cluster-wide policies).
+
+### 5.5 Two listeners
+
+The server listens on two ports (`server.bind` and `server.internal.bind`):
+
+| Port | Serves | Checks |
+| --- | --- | --- |
+| `public` (8080) | owner routes, `/auth/v1`, and `/controller/v1`, `/runner/v1` for controllers outside the cluster (§14) | the trusted-proxy check (`X-Forwarded-Proto: https` from `server.tls.trusted_proxies`), then each route's own credential |
+| `internal` (8081) | `/controller/v1`, `/runner/v1`, `/observer/v1`, `GET /internal/v1/ready` | no proxy check; each route checks its own credential (signed controller requests, per-task runner credentials, the observer worker key and run tokens) |
+
+The Service `narsor-server` has both ports. The controller and the task Pods
+use `http://narsor-server.<namespace>.svc:8081`; the readiness probe is
+`GET /internal/v1/ready`. The observer worker uses
+`http://127.0.0.1:8081` (no `server.observer.server_url`). Set
+`server.trustedProxies` to the pod CIDR of the gateway or, until the gateway
+exists, of the ingress controller. An owner route on the internal port, and
+an observer or `/internal/v1` route on the public port, answer `404`.
+
+### 5.6 User-owned objects
+
+The ConfigMaps `narsor-catalog` (§3), `narsor-admission` and
+`narsor-controller-config` (`backend.yaml`) are **seeded once and then owned
+by the user** (the gateway's `narsor-gateway-state` is seeded and kept the
+same way): the chart renders each only when `seed` is true and no object
+of that name exists yet, and always with `helm.sh/resource-policy: keep`. An
+upgrade never replaces or deletes them. The user edits them with `kubectl`,
+together with their Secrets (Git tokens, the Claude profile, observer
+secrets in `narsor-observer-secrets`), and restarts the Deployment that
+reads them (`kubectl rollout restart deploy/narsor-server` for the
+catalogue, `deploy/narsor-controller` for `backend.yaml`).
+
+**One StorageClass name everywhere.** The dedicated class (by default
+`narsor-delete`, from the platform chart) must have `reclaimPolicy: Delete`, because archive must
 destroy the task storage. Use the same name in:
 
 * `backend.yaml` → `storage_class` (controller ConfigMap);
@@ -558,14 +699,53 @@ given them as `env` secrets. For Claude Code on a subscription, a token from
 `claude setup-token` delivered as `!env CLAUDE_CODE_OAUTH_TOKEN` needs no
 writable login directory.
 
-The Deployment runs `narsor-controller kubernetes`; every argument comes
-from the environment (`narsor-controller kubernetes --help` lists the
-variables). `narsor-controller` without a subcommand is a usage error.
+### 5.7 Upgrades
 
-Set in `controller.yaml`: the Narsor release image **by digest**,
-`NARSOR_CONTROL_PLANE` (the URL the controller uses) and, when task Pods
-reach the control plane under another URL, `NARSOR_RUNNER_CONTROL_PLANE`.
-Task Pods need network egress to that URL.
+Upgrade the control plane before the controllers, and never re-seed:
+
+```bash
+helm upgrade narsor-alice deploy/helm/narsor-instance -n narsor-system \
+  --reuse-values --set seed=false --set images.server=…@sha256:…
+kubectl -n narsor-u-alice rollout status deploy/narsor-server
+helm upgrade narsor-alice deploy/helm/narsor-instance -n narsor-system \
+  --reuse-values --set seed=false \
+  --set images.controller=…@sha256:… \
+  --set images.runtime=…@sha256:… --set images.taskBase=…@sha256:…
+```
+
+`images.runtime` and `images.taskBase` reach the seeded `runtime.yaml` and
+the allowed registries only at the first seed; after that, edit
+`narsor-catalog` and `narsor-admission`.
+
+The controller runs `narsor-controller kubernetes`; every argument comes
+from the environment (`narsor-controller kubernetes --help` lists the
+variables). `narsor-controller` without a subcommand is a usage error. The
+controller's Role grants `list` and `watch` on pods: the controller watches
+its own Pods so that a Pod change wakes it at once.
+
+### 5.8 Plain manifests
+
+`deploy/kubernetes/` is the reference the charts are tested against: the
+same policies and shared bindings (a test keeps
+`admission-policy.yaml` identical to the platform chart), and one instance
+in the namespace `narsor-user`. To use it without Helm, install the
+policies, the shared bindings and `controller-rbac.yaml`'s ClusterRole and
+ClusterRoleBinding once per cluster, then per instance replace
+`narsor-user` with the instance namespace and apply:
+
+```bash
+kubectl apply -f deploy/kubernetes/namespaces.yaml             # with the narsor.dev/admission label
+kubectl apply -f deploy/kubernetes/workload-serviceaccount.yaml # narsor-task: no token, no RBAC
+kubectl apply -f deploy/kubernetes/controller-rbac.yaml        # namespaced Role; the shared read binding
+kubectl apply -f deploy/kubernetes/admission-policy.yaml       # parameters, policies, shared bindings
+kubectl apply -f deploy/kubernetes/controller.yaml             # backend config, state PVC and Deployment
+```
+
+The admission parameter ConfigMap must exist before anything else is
+created in the labelled namespace. In `controller.yaml`, set the Narsor
+release image **by digest**, `NARSOR_CONTROL_PLANE` (the URL the controller
+uses) and, when task Pods reach the control plane under another URL,
+`NARSOR_RUNNER_CONTROL_PLANE`. Task Pods need network egress to that URL.
 
 ## 6. Enrolling a controller
 
@@ -578,13 +758,20 @@ Each controller has its own identity scoped to one backend.
    narsor-cli controller enroll-code k8s --name prod-cluster
    ```
 
-3. Hand it to the controller (first start only):
+3. Hand it to the controller (first start only). The instance chart's
+   controller reads it from the Secret `narsor-bootstrap-enrollment`, key
+   `code` (a later version of `narsor-admin` makes this step automatic):
 
    ```bash
-   kubectl -n narsor-user create secret generic narsor-controller-enrollment \
+   kubectl -n narsor-u-alice create secret generic narsor-bootstrap-enrollment \
      --from-literal=code=<code>
-   kubectl apply -f deploy/kubernetes/controller.yaml
+   kubectl -n narsor-u-alice rollout restart deploy/narsor-controller
    ```
+
+   The controller reaches its control plane at the internal Service URL
+   `http://narsor-server.<namespace>.svc:8081` (§5.5). With the plain
+   manifests, the Secret is `narsor-controller-enrollment` (see
+   `deploy/kubernetes/controller.yaml`).
 
 4. On its first start the controller generates an Ed25519 key, redeems the
    code by proving possession of it, and writes its credential
@@ -597,7 +784,7 @@ Each controller has its own identity scoped to one backend.
 5. Delete the enrollment Secret, then check:
 
    ```bash
-   kubectl -n narsor-user delete secret narsor-controller-enrollment
+   kubectl -n narsor-u-alice delete secret narsor-bootstrap-enrollment
    narsor-cli controller list        # the identity holds the backend's lease
    ```
 
@@ -1056,7 +1243,23 @@ The ordinary test suite needs no cluster. Against a real cluster:
    cargo test --test integration kubernetes_adapter::live_cluster_smoke -- --ignored
    ```
 
-2. **Full cycle, by hand, in a disposable namespace** (before exposing a
+2. **The Helm charts on kind** (needs docker, kind, kubectl, helm ≥ 3.14,
+   python3 with `cryptography`; builds the release and its images):
+
+   ```bash
+   deploy/kind/smoke-charts.sh          # --keep leaves the cluster running
+   ```
+
+   It creates a kind cluster with a local registry, installs
+   `narsor-platform` and two instances, enrolls a controller through the
+   internal Service, checks both listeners and the shared admission
+   bindings, and checks that the user's edit of the catalogue survives
+   `helm upgrade` with `seed=false` and `seed=true`. Each check prints
+   `ok`; the script exits non-zero at the first failure.
+   `NARSOR_KIND_CLUSTER`, `NARSOR_KIND_REGISTRY` and `NARSOR_RELEASE_DIR`
+   change the cluster, the registry and the release archives.
+
+3. **Full cycle, by hand, in a disposable namespace** (before exposing a
    network deployment): install section 5 with the namespace and StorageClass
    names changed, enroll a controller, then
 
@@ -1083,8 +1286,20 @@ The ordinary test suite needs no cluster. Against a real cluster:
   [Local tasks in Docker](../user/local-docker.md)). There are no cloud
   adapters.
 * No per-step images on Kubernetes; a fixed `PATH` in the main container.
-* Narsor does not isolate task egress; restrict it with NetworkPolicies or
-  the backend's own mechanisms.
+* Task egress: the instance chart's default NetworkPolicies let task Pods
+  reach only the server's internal port, DNS and addresses outside the
+  private, link-local and loopback ranges. They work only when the
+  network plugin enforces NetworkPolicies, and the user (role `admin`) may
+  edit them; an organisation that must keep agents away from other
+  services enforces that at cluster level.
+* The internal port of the server speaks plain HTTP inside the cluster;
+  NetworkPolicies and each route's own credential protect it. TLS on that
+  port (or a service mesh with mTLS) is a later option.
+* The observer worker on Kubernetes runs with
+  `server.observer.insecure_same_user: true`: automation scripts run as the
+  server's own user, in the server's container, and can read what the
+  server can read (its state, the owner records, the observer secrets).
+  Only the owner's catalogue decides which scripts run.
 * No workspace revisions, local download/upload of a workspace, or central
   replication of task storage. Task storage is not a backup.
 * Task materials are one-off copies, bounded in size (section 11); there is

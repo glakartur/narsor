@@ -7,7 +7,9 @@ them for local, frontend, or server use. It requires `curl` or `wget`,
 The release target is `x86_64-unknown-linux-gnu`, built on Ubuntu 22.04. It
 requires a compatible glibc. A musl-only system such as Alpine is not supported
 by this artifact. Kubernetes installations use the release's
-[container images](#container-images) instead.
+[container images](#container-images) instead, installed with the Helm charts
+in `deploy/helm` (see
+[Installing the Kubernetes backend](remote-backends.md#5-installing-the-kubernetes-backend)).
 
 ## Install a role
 
@@ -436,6 +438,10 @@ replaced by `[masked]`, error messages included. Masking is a second line of
 defence: scripts should not print secrets in the first place.
 
 ## Container images
+
+The Helm charts `deploy/helm/narsor-platform` and
+`deploy/helm/narsor-instance` install Narsor on Kubernetes with these images;
+see [Installing the Kubernetes backend](remote-backends.md#5-installing-the-kubernetes-backend).
 
 Every release publishes the images a Kubernetes installation needs to GitHub
 Container Registry, as `ghcr.io/OWNER/narsor-<component>` (`OWNER` is the

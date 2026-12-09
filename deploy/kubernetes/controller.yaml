@@ -3,7 +3,9 @@
 # Before applying:
 #   * set the image digest of the Narsor release below;
 #   * set NARSOR_CONTROL_PLANE (and NARSOR_RUNNER_CONTROL_PLANE when task
-#     Pods reach the control plane under another URL);
+#     Pods reach the control plane under another URL). In a cluster with the
+#     narsor-instance chart the URL is the server's internal Service,
+#     http://narsor-server.<ns>.svc:8081;
 #   * keep backend.yaml in step with the admission parameters
 #     (admission-policy.yaml, ConfigMap narsor-admission);
 #   * create the one-time enrollment code Secret (first start only). The code
