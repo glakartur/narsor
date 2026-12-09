@@ -1,0 +1,18 @@
+# The values of one test instance (tests/integration/helm_charts.rs).
+user: alice
+images:
+  server: registry.example/narsor/server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  controller: registry.example/narsor/controller@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  runtime: registry.example/narsor/runtime@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  taskBase: registry.example/narsor/task-base@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+oidc:
+  issuer: https://issuer.example
+  audience: narsor-api
+server:
+  trustedProxies: [10.42.0.0/16]
+seed: true
+owner:
+  kubeSubjects:
+    - kind: User
+      name: alice@example.com
+      apiGroup: rbac.authorization.k8s.io

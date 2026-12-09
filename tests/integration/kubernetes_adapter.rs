@@ -2252,10 +2252,13 @@ fn controller_rbac_is_namespaced_and_minimal() {
 
 /// The admission policy rejects every Pod shape but the generated one:
 /// foreign image or registry, privilege and host fields, a foreign service
-/// account, unapproved volumes, claims and secret mappings. Its bindings
-/// cover the dedicated user namespace, but each policy matches only requests
-/// authenticated as the Narsor controller, so a compromised controller cannot
-/// evade the policy by dropping its labels.
+/// account, unapproved volumes, claims and secret mappings. There is one
+/// shared binding per policy for every Narsor namespace (label
+/// `narsor.dev/admission: enforce`), with the parameters taken from the
+/// requesting namespace and a missing `narsor-admission` denied. Each policy
+/// matches only requests authenticated as that namespace's Narsor
+/// controller, so a compromised controller cannot evade the policy by
+/// dropping its labels.
 #[test]
 fn the_admission_policy_covers_the_pod_contract() {
     let documents = deploy_documents();
@@ -2342,15 +2345,16 @@ fn the_admission_policy_covers_the_pod_contract() {
             binding["spec"]["paramRef"]["parameterNotFoundAction"],
             "Deny"
         );
-        assert_eq!(binding["spec"]["paramRef"]["namespace"], NAMESPACE);
+        assert!(binding["spec"]["paramRef"]["namespace"].is_null());
+        // Only the Narsor namespaces: a namespace without parameters is
+        // denied, so an unscoped binding would deny every Pod in the
+        // cluster.
         assert_eq!(
-            binding["spec"]["matchResources"]["namespaceSelector"]["matchLabels"]
-                ["kubernetes.io/metadata.name"],
-            NAMESPACE
+            binding["spec"]["matchResources"],
+            serde_json::json!({
+                "namespaceSelector": {"matchLabels": {"narsor.dev/admission": "enforce"}}
+            })
         );
-        assert!(binding["spec"]["matchResources"]
-            .get("objectSelector")
-            .is_none());
 
         let policy = policies
             .iter()
@@ -2386,10 +2390,16 @@ fn the_admission_policy_covers_the_pod_contract() {
         .iter()
         .find(|b| b["spec"]["policyName"] == "narsor-controller-delete-guard")
         .expect("a delete-guard binding");
+    assert!(delete_binding["spec"]["matchResources"].is_null());
+    let namespace = of_kind(&documents, "Namespace")[0];
     assert_eq!(
-        delete_binding["spec"]["matchResources"]["namespaceSelector"]["matchLabels"]
-            ["kubernetes.io/metadata.name"],
-        NAMESPACE
+        namespace["metadata"]["labels"]["narsor.dev/admission"],
+        "enforce",
+        "the namespace is one the shared bindings select"
+    );
+    assert_eq!(
+        delete_binding["spec"]["validationActions"],
+        serde_json::json!(["Deny"])
     );
 
     // The policy's parameters and the controller's configuration agree.

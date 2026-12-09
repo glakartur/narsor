@@ -1,0 +1,9 @@
+apiVersion: v2
+name: narsor-platform
+description: >-
+  The cluster-wide part of Narsor on Kubernetes, installed once by a cluster
+  administrator: the admission policies with their shared bindings, the task
+  StorageClass and the controllers' read access to storage classes.
+type: application
+version: 0.1.0
+kubeVersion: ">=1.30.0-0"

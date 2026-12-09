@@ -1,0 +1,33 @@
+# The one cluster-scoped read of a controller: it checks that the task
+# storage class deletes volumes with their claims before it creates or
+# deletes a PVC (archive must destroy the task storage).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: narsor-controller-storageclasses
+  labels:
+    app.kubernetes.io/part-of: narsor
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+rules:
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get"]
+---
+# One shared binding for every controller. The group includes every
+# ServiceAccount of the cluster. Task Pods mount no token (an admission
+# rule), so the task account cannot use the grant.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: narsor-controller-storageclasses
+  labels:
+    app.kubernetes.io/part-of: narsor
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: narsor-controller-storageclasses
+subjects:
+  - kind: Group
+    name: system:serviceaccounts
+    apiGroup: rbac.authorization.k8s.io

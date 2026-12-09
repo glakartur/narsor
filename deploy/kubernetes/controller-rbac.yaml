@@ -74,16 +74,19 @@ rules:
     resources: ["storageclasses"]
     verbs: ["get"]
 ---
+# One shared binding for every controller (installed once per cluster, also
+# by the narsor-platform chart). The group includes every ServiceAccount of
+# the cluster. Task Pods mount no token (an admission rule), so the task
+# account cannot use the grant; reading storage classes is low risk.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  # The binding name must be unique per user namespace.
-  name: narsor-user-controller-storageclasses
+  name: narsor-controller-storageclasses
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: narsor-controller-storageclasses
 subjects:
-  - kind: ServiceAccount
-    name: narsor-controller
-    namespace: narsor-user
+  - kind: Group
+    name: system:serviceaccounts
+    apiGroup: rbac.authorization.k8s.io

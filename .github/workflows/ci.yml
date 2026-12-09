@@ -29,6 +29,14 @@ jobs:
       - name: Test workspace
         run: cargo test --locked --workspace
 
+      - name: Install Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+        with:
+          version: v3.16.4
+
+      - name: Test Helm charts
+        run: cargo test --locked --test integration helm_charts -- --ignored
+
       - name: Build and inspect release archive
         run: bash dist/package-linux.sh
 

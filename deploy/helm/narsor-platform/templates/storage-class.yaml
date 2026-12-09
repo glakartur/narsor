@@ -1,0 +1,20 @@
+{{- if .Values.storageClass.create }}
+{{- if not .Values.storageClass.provisioner }}
+{{- fail "storageClass.provisioner is required when storageClass.create is true (or set storageClass.create=false and use an existing class with reclaimPolicy: Delete)" }}
+{{- end }}
+# Task storage: archive deletes the PVC, and the volume goes with it.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: {{ .Values.storageClass.name | quote }}
+  labels:
+    app.kubernetes.io/part-of: narsor
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+provisioner: {{ .Values.storageClass.provisioner | quote }}
+reclaimPolicy: Delete
+volumeBindingMode: {{ .Values.storageClass.volumeBindingMode | quote }}
+{{- with .Values.storageClass.parameters }}
+parameters:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}

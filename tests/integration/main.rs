@@ -59,6 +59,7 @@ mod engine_step_context;
 mod engine_unified_schema;
 mod environment;
 mod frozen_task;
+mod helm_charts;
 mod harness_run;
 mod kubernetes_adapter;
 mod launch_spec_contract;

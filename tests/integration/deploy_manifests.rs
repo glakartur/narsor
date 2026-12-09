@@ -57,3 +57,34 @@ fn the_manifests_name_the_runner_variable_exactly_and_never_a_prefix() {
     );
     assert!(!policy.contains("NARSOR_*") && !policy.contains("startsWith('NARSOR"));
 }
+
+/// The `ValidatingAdmissionPolicy` and `ValidatingAdmissionPolicyBinding`
+/// documents of a YAML file, in their order.
+fn admission_documents(path: &std::path::Path) -> Vec<serde_json::Value> {
+    let text =
+        std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    serde_yaml::Deserializer::from_str(&text)
+        .map(|document| {
+            let value: serde_yaml::Value = serde::Deserialize::deserialize(document)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            serde_json::to_value(value).unwrap()
+        })
+        .filter(|document| {
+            document["kind"] == "ValidatingAdmissionPolicy"
+                || document["kind"] == "ValidatingAdmissionPolicyBinding"
+        })
+        .collect()
+}
+
+/// The platform chart installs exactly the reference policies and shared
+/// bindings that the Kubernetes adapter tests check, so the two cannot
+/// drift; the chart file is plain YAML that Helm passes through unchanged.
+#[test]
+fn the_platform_chart_carries_the_reference_admission_policies() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let chart = root.join("deploy/helm/narsor-platform/templates/admission-policies.yaml");
+    let reference = admission_documents(&root.join("deploy/kubernetes/admission-policy.yaml"));
+    assert_eq!(reference.len(), 6, "three policies and three bindings");
+    assert_eq!(admission_documents(&chart), reference);
+    assert!(!std::fs::read_to_string(&chart).unwrap().contains("{{"));
+}
