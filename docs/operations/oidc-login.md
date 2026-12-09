@@ -111,11 +111,17 @@ are a starting point: **check them against your provider version.**
 
 ### Entra ID
 
-1. Register an application. Add the platform "Mobile and desktop
-   applications" with the redirect URI `http://localhost/callback`. Entra ID
-   ignores the port of a loopback redirect URI, so the random port works.
-   If your tenant accepts `http://127.0.0.1/callback`, use it instead (see
-   the redirect URI rule above).
+1. Register an application with the platform "Mobile and desktop
+   applications" (a public client). Entra ID ignores the port of a loopback
+   redirect URI, so the random port works. Microsoft recommends
+   `127.0.0.1` over `localhost`
+   ([Redirect URI restrictions](https://learn.microsoft.com/entra/identity-platform/reply-url#prefer-127001-over-localhost)).
+   The "Redirect URIs" box of the portal refuses an `http://127.0.0.1` URI,
+   so add `http://127.0.0.1/callback` in the application manifest: in
+   `publicClient.redirectUris`, or in `replyUrlsWithType` with the type
+   `InstalledClient`. Entra ID does not support `[::1]`. If you can use only
+   the portal, add `http://localhost/callback` on the platform and use it as
+   `client_redirect_uri`.
 2. Set "Allow public client flows" to yes if you want the device code flow.
 3. In "Expose an API", set the application ID URI `api://<app-id>` and add a
    scope, for example `narsor`.
@@ -136,7 +142,7 @@ server:
     audience: <app-id>           # the GUID: version 2 tokens carry it in aud
     client_id: <app-id>
     client_scopes: [openid, offline_access, "api://<app-id>/narsor"]
-    client_redirect_uri: http://localhost/callback
+    client_redirect_uri: http://127.0.0.1/callback   # http://localhost/callback if you use only the portal
 ```
 
 The setting that differs: **`client_scopes`** must contain a scope of the
