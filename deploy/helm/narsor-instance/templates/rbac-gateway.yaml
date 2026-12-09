@@ -1,6 +1,8 @@
 {{- $ns := include "narsor-instance.namespace" . }}
 # The gateway (narsor-gateway chart) wakes and puts to sleep this instance:
-# it scales the two Deployments and reads the Service's endpoints.
+# it scales the two Deployments, keeps its state (owner and wake time) in the
+# ConfigMap narsor-gateway-state and reads the Service's endpoints. It
+# cannot change a Deployment's template.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -16,11 +18,31 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments"]
     resourceNames: ["narsor-server", "narsor-controller"]
-    verbs: ["get", "patch"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["narsor-gateway-state"]
+    verbs: ["get", "patch", "update"]
   - apiGroups: [""]
     resources: ["services", "endpoints"]
     verbs: ["get"]
 ---
+{{- if include "narsor-instance.seeded" (dict "root" . "name" "narsor-gateway-state") }}
+# The gateway's state of this instance, created empty and then written only
+# by the gateway: owner-iss and owner-sub (the owner a sleeping instance
+# wakes for) and wake-at (the time the instance must be awake again).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: narsor-gateway-state
+  namespace: {{ $ns }}
+  labels:
+    {{- include "narsor-instance.labels" . | nindent 4 }}
+  annotations:
+    {{- include "narsor-instance.kept" . | nindent 4 }}
+data: {}
+---
+{{- end }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:

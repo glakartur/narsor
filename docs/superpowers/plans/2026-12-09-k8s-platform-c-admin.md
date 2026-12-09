@@ -531,6 +531,8 @@ limited to `-o json` and one `port-forward` line.
       fn registry_set(&self, user: &str, namespace: &str) -> Result<()>;
       fn registry_remove(&self, user: &str) -> Result<()>;
       fn internal_get(&self, namespace: &str, path: &str, bearer: &str) -> Result<Option<(u16, String)>>;
+      /// The `data` of ConfigMap `narsor-gateway-state` (empty when missing).
+      fn gateway_state(&self, namespace: &str) -> Result<BTreeMap<String, String>>;
   }
   pub struct Release { pub status: String, pub description: String }
   pub struct Deployment { pub replicas: i32, pub annotations: BTreeMap<String, String>, pub images: Vec<String> }
@@ -632,7 +634,8 @@ limited to `-o json` and one `port-forward` line.
     the sleep-status `state` (`busy`/`idle`), or `awake` before plan F, or
     `unknown` when the call fails.
   - CLAIMED is `yes`/`no`/`?`.
-  - NEXT-WAKE is the `narsor.io/wake-at` annotation when asleep, the
+  - NEXT-WAKE is the `wake-at` key of the ConfigMap `narsor-gateway-state`
+    (plan B creates it, plan F's gateway writes it) when asleep, the
     sleep-status `until` when idle, or `-`.
   The spec asks for "slots held". The contract's sleep-status has no slot
   count, so STATE shows `busy`. Ruling, see the report.
@@ -663,7 +666,7 @@ limited to `-o json` and one `port-forward` line.
       that order;
     - `--yes` → the same ops.
   - `list_shows_sleep_and_claim`: two instances, one with replicas 0 and
-    a `wake-at` annotation, one awake and unclaimed. Their rows are
+    a `wake-at` key in `narsor-gateway-state`, one awake and unclaimed. Their rows are
     `asleep … yes <time>` and `awake … no -`.
 - [ ] **Step 2: Run** `cargo test -p narsor-admin commands`. Expected: FAIL.
 - [ ] **Step 3: Implement** the four commands and the clap wiring:

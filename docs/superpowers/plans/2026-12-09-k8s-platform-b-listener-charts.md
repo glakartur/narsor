@@ -518,8 +518,12 @@ fn the_observer_worker_gets_a_reachable_url() {
   - `ServiceAccount narsor-task` (`automountServiceAccountToken: false`).
   - `RoleBinding narsor-owner` (ClusterRole `admin`).
   - `Role narsor-gateway`: `deployments/scale` get, patch and update;
-    `deployments` get and patch, `resourceNames: [narsor-server,
-    narsor-controller]`; `services` and `endpoints` get. Also `RoleBinding
+    `deployments` get, both `resourceNames: [narsor-server,
+    narsor-controller]`; `configmaps` get, patch and update with
+    `resourceNames: [narsor-gateway-state]`; `services` and `endpoints`
+    get. (Changed after review: no `patch` on `deployments`; the gateway's
+    state lives in the seeded and kept ConfigMap `narsor-gateway-state`,
+    keys `owner-iss`, `owner-sub`, `wake-at`.) Also `RoleBinding
     narsor-gateway` to `gateway.serviceAccount` in `gateway.namespace`.
   - Seeded and kept: `ConfigMap narsor-admission`, `ConfigMap
     narsor-controller-config` (`backend.yaml`, with `namespace` set to the

@@ -12,8 +12,8 @@ it to sleep (scale 0) when the server says it is idle, and wakes it (scale
 task records and the automation records. A new crate `narsor-gateway`
 (axum listener, reqwest upstream, the controller's hand-written reqwest
 Kubernetes client style) proxies without buffering, keeps only counters in
-memory and reads every other fact from the Deployments and their
-annotations. The OIDC verifier and the trusted-proxy rule move to a small
+memory and reads every other fact from the Deployments and the ConfigMap
+`narsor-gateway-state` of each instance. The OIDC verifier and the trusted-proxy rule move to a small
 shared crate `narsor-auth` so the gateway checks the owner with the
 server's own code. Clients turn the gateway's `503 instance_waking` into
 "Waking the instance…" and retry.
@@ -57,8 +57,11 @@ ServiceAccount; plan B's chart render-test harness under `deploy/helm/`.
   `deploy/helm/narsor-gateway/`, namespace `narsor-system`, ConfigMap
   `narsor-instances`, Secret `narsor-gateway-secret` key `secret`, server
   setting `server.gateway_secret_file`, Deployments `narsor-server` and
-  `narsor-controller`, annotations on Deployment `narsor-server`:
-  `narsor.io/owner-iss`, `narsor.io/owner-sub`, `narsor.io/wake-at`.
+  `narsor-controller`, the gateway's state of an instance in the ConfigMap
+  `narsor-gateway-state` in the instance namespace (created empty and kept
+  by plan B's instance chart), keys `owner-iss`, `owner-sub`, `wake-at`.
+  The gateway never patches a Deployment: it scales them through
+  `deployments/scale` only.
 - `GET /internal/v1/sleep-status` (internal listener only) needs
   `Authorization: Bearer <gateway secret>` and answers exactly
   `{"state":"busy"}` or
@@ -362,7 +365,7 @@ pub struct OwnerIdentity { pub iss: String, pub sub: String }
 ```rust
 pub struct Observation {
     pub server_replicas: u32, pub controller_replicas: u32,
-    pub wake_at: Option<DateTime<Utc>>,          // annotation narsor.io/wake-at
+    pub wake_at: Option<DateTime<Utc>>,          // narsor-gateway-state key wake-at
     pub status: Option<SleepStatus>,              // None: asleep or unreachable
     pub open_connections: usize,
     pub last_request_at: DateTime<Utc>,           // or when the gateway first saw it awake
@@ -420,11 +423,14 @@ request time and transitions in progress.
   an empty fleet), `async fn deployment(&self, ns: &str, name: &str) -> Result<Option<DeploymentView>, KubeError>`,
   `async fn scale(&self, ns: &str, name: &str, replicas: u32) -> Result<(), KubeError>`
   (merge-patch of `deployments/<name>/scale`),
-  `async fn annotate(&self, ns: &str, name: &str, annotations: &BTreeMap<String, Option<String>>) -> Result<(), KubeError>`
-  (merge-patch of `metadata.annotations`, `None` deletes),
+  `async fn state(&self, ns: &str) -> Result<BTreeMap<String, String>, KubeError>`
+  (the `data` of ConfigMap `narsor-gateway-state`; a missing ConfigMap or
+  key is empty),
+  `async fn write_state(&self, ns: &str, entries: &BTreeMap<String, Option<String>>) -> Result<(), KubeError>`
+  (merge-patch of the ConfigMap's `data`, `None` deletes a key),
   `async fn gateway_secret(&self, ns: &str) -> Result<Option<String>, KubeError>`
   (Secret `narsor-gateway-secret`, key `secret`, base64-decoded);
-  `pub struct DeploymentView { pub replicas: u32 /* spec.replicas, absent = 1 */, pub annotations: BTreeMap<String, String> }`;
+  `pub struct DeploymentView { pub replicas: u32 /* spec.replicas, absent = 1 */ }`;
   `pub struct HttpKube` (reqwest, `ClusterAccess::in_cluster`,
   `Content-Type: application/merge-patch+json` for patches);
   `pub struct MemoryKube` (in-memory, public for tests, records the call order).
@@ -447,7 +453,7 @@ request time and transitions in progress.
   `narsor-controller` Deployment, sets the phase from the server's
   replicas (a user first seen awake gets `last_request_at = now`), asks
   `sleep_status` of awake instances, runs `decide`, and applies the
-  action under the instance lock: `Sleep` → annotate `narsor-server`
+  action under the instance lock: `Sleep` → `write_state`
   (`owner-iss`, `owner-sub` from the status, `wake-at` RFC 3339 or
   deleted), scale `narsor-controller` 0, scale `narsor-server` 0;
   `Wake` → `wake(…)` below; `StartController`/`StopController` → scale
@@ -462,8 +468,8 @@ request time and transitions in progress.
 - [ ] **Step 1: Write the failing tests** (`tests/supervisor.rs`):
   `an_idle_claimed_instance_sleeps_with_its_owner_and_wake_time` —
   `MemoryKube` server/controller at 1, status `Idle{until: now+1h, owner alice, claimed}`,
-  `last_request_at` 20 min ago → annotations `owner-iss`, `owner-sub`,
-  `wake-at = now+58m`, call order `annotate server`, `scale controller 0`,
+  `last_request_at` 20 min ago → state keys `owner-iss`, `owner-sub`,
+  `wake-at = now+58m`, call order `write_state`, `scale controller 0`,
   `scale server 0`.
   `a_sleeping_instance_wakes_at_its_wake_time` — server 0, `wake-at` in
   the past, `ready` true → `scale server 1` before `scale controller 1`,
@@ -493,7 +499,7 @@ request time and transitions in progress.
 - Produces (`wake_gate.rs`):
   `pub async fn may_wake(verifier: &OidcVerifier, authorization: Option<&HeaderValue>, owner: Option<&OwnerIdentity>) -> Result<(), WakeRefusal>`,
   `pub enum WakeRefusal { Unauthenticated /*401*/, NotOwner /*403*/ }`.
-  No owner annotation (never claimed, or scaled down by hand) → any
+  No owner in `narsor-gateway-state` (never claimed, or scaled down by hand) → any
   verified token wakes.
 - Produces (`proxy.rs`): `pub fn router(state: Arc<GatewayState>) -> Router`
   with `GET /healthz` (200) and a fallback that:
@@ -533,8 +539,8 @@ request time and transitions in progress.
   the upstream sends one SSE frame and keeps the stream open; the client
   reads the frame within 1 s; `open_connections("alice") == 1`; after the
   client drops the stream, `0` within 1 s.
-  `a_sleeping_instance_wakes_only_for_its_owner` (table, owner annotation
-  `alice`): no token → 401, `bob` token → 403, token of another issuer →
+  `a_sleeping_instance_wakes_only_for_its_owner` (table, owner in the
+  state ConfigMap `alice`): no token → 401, `bob` token → 403, token of another issuer →
   401 — each leaves `MemoryKube` replicas at 0; `alice` token with
   `ready` after 2 s and `Prefer: wait=10` → 200 from upstream, server and
   controller at 1.
@@ -689,7 +695,9 @@ Checks plan B's chart and adds what it lacks; it does not re-plan it.
 
 Required: the Role bound to `system:serviceaccount:<gateway.namespace>:<gateway.serviceAccount>`
 has exactly `apps` `deployments/scale` `get, patch, update` and `apps`
-`deployments` `get, patch`, both `resourceNames: [narsor-server, narsor-controller]`,
+`deployments` `get`, both `resourceNames: [narsor-server, narsor-controller]`,
+`""` `configmaps` `get, patch, update` with `resourceNames:
+[narsor-gateway-state]`,
 and `""` `secrets` `get` with `resourceNames: [narsor-gateway-secret]`
 (no Services or Endpoints: the gateway uses DNS and the readiness
 endpoint); the server mounts Secret `narsor-gateway-secret`
@@ -723,11 +731,13 @@ resets a sleeping instance's replicas).
 `docs/operations/gateway.md` holds: what the gateway does; the values
 table of Task 10; when an instance sleeps (the busy rules, the timers,
 "unclaimed never sleeps", "an open TUI or web page keeps it awake", "an
-automation every few minutes keeps it awake"); the annotations and how to
-read the next wake time (`kubectl get deploy narsor-server -o jsonpath=…`);
-RBAC it gets and why (incl. the risk: `patch deployments` on two named
-Deployments lets the gateway change their Pod template — the gateway is a
-platform component the administrator trusts); trusted proxies — narrow
+automation every few minutes keeps it awake"); the state ConfigMap
+`narsor-gateway-state` and how to read the next wake time (`kubectl get
+configmap narsor-gateway-state -o jsonpath='{.data.wake-at}'`);
+RBAC it gets and why (it scales the two named Deployments through
+`deployments/scale` and cannot change their Pod template; it writes only
+its own state ConfigMap; a user who edits that ConfigMap can only change
+when their own instance wakes); trusted proxies — narrow
 the default private ranges to the ingress controller's Pods; worked
 Ingress examples (ingress-nginx, Traefik, an own route to the Service);
 manual sleep for maintenance (`--sleep=false`); troubleshooting (instance
@@ -741,7 +751,7 @@ reason from the server's debug log).
   cluster is at hand; report it as not run otherwise): install the
   gateway chart with `sleep.idlePeriod=1m`, `sleep.minSleepWindow=1m`;
   claim an instance; close every client; within ~2 min both Deployments
-  are at 0 with `narsor.io/owner-sub` set; `narsor-cli task list` against
+  are at 0 with `owner-sub` set in `narsor-gateway-state`; `narsor-cli task list` against
   `/u/<user>` prints `Waking the instance…` and then the list.
 - [ ] **Step 4: Commit** — `📝 [NARSOR] docs(gateway): sleep, wake and the gateway`.
 
@@ -751,7 +761,7 @@ reason from the server's debug log).
 
 - Spec coverage: routing and prefix stripping (T5, T7); trusted proxy and
   unchanged `Authorization` (T7); unbuffered SSE (T7); owner check before
-  wake with the server's verifier (T1, T7); owner kept in an annotation
+  wake with the server's verifier (T1, T7); owner kept in the ConfigMap `narsor-gateway-state`
   read at sleep time (T4, T6); unclaimed never sleeps (T5); wake order,
   readiness wait, 503 + `Retry-After` (T6, T7); client message (T8);
   busy rules and every timer (T3); connection counting, idle and window

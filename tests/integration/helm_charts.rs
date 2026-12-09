@@ -366,7 +366,9 @@ fn the_instance_chart_renders_one_locked_down_instance() {
             {"apiGroups": ["apps"], "resources": ["deployments/scale"],
              "resourceNames": deployments, "verbs": ["get", "patch", "update"]},
             {"apiGroups": ["apps"], "resources": ["deployments"],
-             "resourceNames": deployments, "verbs": ["get", "patch"]},
+             "resourceNames": deployments, "verbs": ["get"]},
+            {"apiGroups": [""], "resources": ["configmaps"],
+             "resourceNames": ["narsor-gateway-state"], "verbs": ["get", "patch", "update"]},
             {"apiGroups": [""], "resources": ["services", "endpoints"], "verbs": ["get"]},
         ])
     );
@@ -455,7 +457,12 @@ fn the_seeded_admission_parameters_agree_with_the_controller_configuration() {
 #[test]
 #[ignore = "needs helm on PATH; CI runs it"]
 fn user_owned_objects_are_seeded_once_and_kept() {
-    let user_owned = ["narsor-catalog", "narsor-admission", "narsor-controller-config"];
+    let user_owned = [
+        "narsor-catalog",
+        "narsor-admission",
+        "narsor-controller-config",
+        "narsor-gateway-state",
+    ];
     for (seed, rendered) in [("true", true), ("false", false)] {
         let documents = instance_typed(&[("seed", seed)]);
         for name in user_owned {
@@ -507,6 +514,27 @@ fn optional_objects_follow_their_switches() {
         .unwrap()
         .to_string();
     assert!(egress.contains("10.0.0.0/8"), "{egress}");
+    // The fixed ranges stay blocked whatever blockedCidrs says.
+    let except = |documents: &[Value]| -> Value {
+        named(documents, "NetworkPolicy", "narsor-task-egress").unwrap()["spec"]["egress"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|rule| {
+                let block = &rule["to"][0]["ipBlock"];
+                (block["cidr"] == "0.0.0.0/0").then(|| block["except"].clone())
+            })
+            .expect("the internet rule")
+    };
+    let open = instance_typed(&[("networkPolicies.taskEgress.blockedCidrs", "null")]);
+    assert_eq!(
+        except(&open),
+        json!(["169.254.0.0/16", "127.0.0.0/8", "0.0.0.0/8", "224.0.0.0/4"])
+    );
+    let defaults_except = except(&defaults).to_string();
+    for cidr in ["169.254.0.0/16", "10.0.0.0/8", "100.64.0.0/10"] {
+        assert!(defaults_except.contains(cidr), "{cidr}: {defaults_except}");
+    }
 
     let replaced = instance(&[(
         "networkPolicies.publicFrom[0].namespaceSelector.matchLabels.x",
