@@ -212,8 +212,10 @@ false`, and takes only `user`, `namespace` and `owner` back from the release.
 
 - An **awake** instance is upgraded server first: one Helm revision with the
   new server and the old controller, a wait for the server's rollout, then
-  one with the new controller and a wait for its rollout. A rerun after a
-  failed controller step skips the server step.
+  one with the new controller and a wait for its rollout. A rerun when the
+  server already runs the new image skips the server's Helm step, but still
+  waits for its rollout before the controller. The controller image of the
+  first step is the one in the release, not the one in the Deployment.
 - A **sleeping** instance gets one Helm revision and no wait. The chart
   renders no `replicas`, so the upgrade does not wake it; the new version
   runs at its next wake.

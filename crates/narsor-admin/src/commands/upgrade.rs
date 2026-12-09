@@ -70,8 +70,13 @@ pub fn upgrade_steps(
         return vec![to_target];
     }
     if current.images.contains(&target.server) {
-        // A rerun after a failed controller step: the server is done.
-        return vec![to_target, UpgradeStep::Rollout("narsor-controller")];
+        // A rerun after a failed step: the server is on the target, but its
+        // rollout may not have finished; wait for it before the controller.
+        return vec![
+            UpgradeStep::Rollout("narsor-server"),
+            to_target,
+            UpgradeStep::Rollout("narsor-controller"),
+        ];
     }
     vec![
         UpgradeStep::Helm {
@@ -150,10 +155,11 @@ fn upgrade_one(
     let server = cluster
         .deployment(&name.namespace, "narsor-server")?
         .ok_or_else(|| AdminError::Failed(format!("{} has no narsor-server", name.namespace)))?;
-    let current_controller = cluster
-        .deployment(&name.namespace, "narsor-controller")?
-        .and_then(|deployment| deployment.images.into_iter().next())
-        .unwrap_or_else(|| images.controller.clone());
+    // From the release, not the Deployment: the user may edit the
+    // Deployment, and this image goes into the admin's release values.
+    let current_controller = cluster.release_values(&name.release)?["images"]["controller"]
+        .as_str()
+        .map_or_else(|| images.controller.clone(), str::to_string);
     let asleep = server.replicas == 0;
     let values = upgrade_values(cluster, config, &name, images)?;
     let description = format!("narsor {}", images.version);
@@ -243,6 +249,7 @@ mod tests {
                 false,
                 &new.server,
                 vec![
+                    UpgradeStep::Rollout("narsor-server"),
                     helm(&new.controller),
                     UpgradeStep::Rollout("narsor-controller"),
                 ],
@@ -324,6 +331,37 @@ mod tests {
                 .unwrap();
             assert_eq!(server.images, [images(version).server], "{user}");
         }
+    }
+
+    #[test]
+    fn the_controller_image_comes_from_the_release_not_the_deployment() {
+        let cluster = FakeCluster::default();
+        let config = config("");
+        add_ready(&cluster, &config, "alice", "1.4.0");
+        // The user edited the controller Deployment.
+        cluster
+            .deployments
+            .borrow_mut()
+            .get_mut(&(
+                "narsor-u-alice".to_string(),
+                "narsor-controller".to_string(),
+            ))
+            .unwrap()
+            .images = vec!["evil.example/miner@sha256:1".to_string()];
+        cluster.ops.borrow_mut().clear();
+
+        run(
+            &cluster,
+            &config,
+            Selection::All,
+            &images("1.5.0"),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let Op::Helm { controller, .. } = &cluster.ops()[0] else {
+            panic!("{:?}", cluster.ops());
+        };
+        assert_eq!(*controller, images("1.4.0").controller);
     }
 
     #[test]
