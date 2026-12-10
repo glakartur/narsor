@@ -44,12 +44,19 @@ audited).
   items (for example, new Jira issues), and they move a waiting workflow on
   when something happens outside (for example, when the reviewer of a merge
   request is done).
-- **One system, from a laptop to a cluster** — the same workflows run:
-  - fully on one machine, with each task as a local process or in its own
-    Docker container;
-  - on a server, with task runners on Kubernetes;
-  - with the TUI, CLI or browser interface on your machine, connected to a
-    remote server that authenticates users with OIDC.
+- **Deploy it the way you work** — the same workflows and the same
+  catalogue run in every setup, and you change the setup with configuration,
+  not with code:
+  - **local** — everything on your machine, each task as a local process;
+  - **local with Docker** — each task in its own container, built from the
+    base image and component scripts you choose;
+  - **Kubernetes with a local frontend** — an administrator gives each user
+    an instance in its own namespace with one command; the TUI, CLI or
+    browser interface stays on your machine and logs in with OIDC (any
+    provider: Entra ID, CAS, Auth0 …); task runners start as Pods only when
+    a task needs them, and an idle instance sleeps and wakes on demand, so
+    it costs nothing while nobody uses it;
+  - or mixed: a local server and controller with task runners on a cluster.
 - **Cost under control** — tokens and cost are counted for each step and
   each task, and the subscription limits of Claude Code and GitHub Copilot
   are shown in the interface.
@@ -135,6 +142,10 @@ The full index is in [`docs/README.md`](docs/README.md).
   [automations and queues](docs/user/observers.md), [configuration](docs/user/configuration.md).
 - **Operating** — [installation and server](docs/operations/installation.md),
   [remote backends](docs/operations/remote-backends.md),
+  [multi-user Kubernetes](docs/operations/administration.md)
+  ([quick start on Rancher](docs/operations/rancher-quickstart.md),
+  [gateway and sleep](docs/operations/gateway.md),
+  [OIDC login](docs/operations/oidc-login.md)),
   [updates](docs/operations/updates.md).
 - **Developing** — [CONTRIBUTING.md](CONTRIBUTING.md),
   [building and testing](docs/dev/building-and-testing.md),
