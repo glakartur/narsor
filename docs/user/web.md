@@ -84,7 +84,7 @@ The interface has four views, as the TUI has: *Tasks*, *History*,
 | View | Address |
 |---|---|
 | *Tasks* | `#/tasks`, or `#/task/<id>/<tab>` with a task selected |
-| *History* | `#/history` |
+| *History* | `#/history`, or `#/history/<id>` with an archived task selected |
 | *Automations* | `#/automations`, or `#/automations/<queue>` with a queue open |
 | *Repositories* | `#/repositories` |
 
@@ -144,14 +144,37 @@ interface does not know opens *Tasks*.
   you type for a selected `agent` or `profile` step goes to the end of the
   prompt of the first agent attempt of that step, under "Operator recovery
   note:", and does not stay for later runs.
-- **History** (a page): the archived tasks. An archived task opens in a
-  dialog over the page with its
-  header (workspaces, final status, workflow, the usage row with the total
-  cost) and *Progress*: one row per step with harness, model, effort, cost,
-  tokens and subagents, as the run reported them at archive. The steps do not
-  open: the conversation, the events and the conductor were deleted with the
-  storage. A task without a reported timeline says *storage deleted when
-  archived*; a failed read shows its error.
+- **Actions — Clone:** every task, active or archived, offers *Clone*. It
+  opens the new-task dialog filled from the task: ticket, title, workflow,
+  inputs and the repositories of the workspaces you choose. Change any field
+  before you create the task. The new task uses the workflow version that is
+  in the catalogue now; when it differs from the version of the source task,
+  the form says so. Inputs the workflow no longer declares, repositories that
+  are no longer registered, and the profile, harness, resources and backend
+  are not copied; the form names what it left out. When the workflow is no
+  longer in the catalogue, *Clone* is refused with the reason. The new task
+  shares no storage, conversation or history with the source.
+- **History** (a page): the archived tasks, as a table on the left and the
+  details of the selected task on the right. The table has one row per task
+  with ticket, name, workflow, outcome, start, end, duration and cost. Start
+  is when the task was created; end is when its run ended (for a task with no
+  known end, when it was archived). The cost cell shows the total; the full
+  split shows on hover and in the details. `—` means that nothing reported a
+  cost. The outcome is the status the workflow gives the terminal state the
+  task reached (*completed*, *failed*, *cancelled*), or *stopped*, *error* or
+  *in &lt;state&gt;* for a task archived without reaching one; tasks archived
+  before the server recorded outcomes show *unknown*. One search field
+  filters by ticket, name and workflow; a click on a column header sorts by
+  it, a second click reverses the order. The default order is by end, the
+  most recently ended first. The details show the header (title, ticket,
+  workflow and version, workspaces, the full cost line), a summary (outcome,
+  total duration, the time spent waiting for a person against agent and
+  script work, and how many steps ran more than once), the step timeline (each
+  step on a shared time axis with its duration, status and share of the cost),
+  *Info*, *Copy link* and *Clone*. The conversation, the events and the
+  conductor chat were deleted with the storage when the task was archived. A
+  link to a task that is not in the archive opens the History with no
+  selection and a notice.
 
 - **Automations** (a page, read-only): the queues of the
   catalogue with their entries and the catalogue files that cannot be used,
@@ -171,10 +194,10 @@ interface does not know opens *Tasks*.
   an event of the step there. You can still answer the gate. See
   [Automations and queues](observers.md#4-entry-and-exit-scripts).
 
-Below 900 px of width the list and the details are shown one at a time;
-the `←` button in the details goes back to the list (`Esc` does not).
-The address follows the selection (`#/task/<id>/<tab>`), so a reload comes
-back to the same place.
+Below 900 px of width the list (or the History table) and the details are
+shown one at a time; the `←` button in the details goes back to the list
+(`Esc` does not). The address follows the selection (`#/task/<id>/<tab>`,
+`#/history/<id>`), so a reload comes back to the same place.
 
 Changes are blocked while the connection is not live, as in the TUI.
 
@@ -188,11 +211,11 @@ movement is the arrows only.
 
 | Key | Action |
 |---|---|
-| `↓` / `↑` | next / previous task (*Tasks*) |
+| `↓` / `↑` | next / previous task (*Tasks*, *History*) |
 | `Space` | next task that waits for you (*Tasks*) |
-| `/` | filter (*Tasks*) |
+| `/` | filter (*Tasks*), search (*History*) |
 | `z` | hide finished tasks (*Tasks*) |
-| `Enter` | open the details (narrow screen, *Tasks*) |
+| `Enter` | open the details (narrow screen, *Tasks*, *History*) |
 | `[` / `]` | previous / next tab (*Tasks*) |
 | `Home` / `End` | start / end of the conversation (*Conversation*, *Progress*) |
 | `.` | actions of the task (*Tasks*) |
@@ -210,6 +233,6 @@ movement is the arrows only.
   no *Quit*; `Esc` does not open it, and there are no `Alt+digit` keys.
 - A new task that is being sent is shown in the new-task dialog
   (*sending…*, *not sent* with *Retry*), not as a row of the list.
-- *History* shows an archived task in one dialog over the page (header, step rows, *Info*), not in the details pane with tabs.
+- *History* is a sortable, searchable table with a details panel (summary, step timeline, *Info*), not a list with the details pane with tabs.
 - No drag and drop in the queue; use ▲ ▼ or `+` / `-`.
 - No OIDC sign-in in the browser (paste a token).
