@@ -7,10 +7,12 @@ d1="sha256:$(printf '1%.0s' {1..64})"
 d2="sha256:$(printf '2%.0s' {1..64})"
 d3="sha256:$(printf '3%.0s' {1..64})"
 d4="sha256:$(printf '4%.0s' {1..64})"
+d5="sha256:$(printf '5%.0s' {1..64})"
 good="server ghcr.io/acme/narsor-server@$d1
 controller ghcr.io/acme/narsor-controller@$d2
 runtime ghcr.io/acme/narsor-runtime@$d3
-task-base ghcr.io/acme/narsor-task-base@$d4"
+task-base ghcr.io/acme/narsor-task-base@$d4
+gateway ghcr.io/acme/narsor-gateway@$d5"
 
 fail() {
     printf 'test-images-json: %s\n' "$*" >&2
@@ -19,10 +21,11 @@ fail() {
 
 # A complete set of digest references makes the manifest.
 json="$(printf '%s\n' "$good" | bash "$script" 1.4.0)" || fail "complete input was refused"
-jq -e --arg d1 "$d1" --arg d4 "$d4" '
+jq -e --arg d1 "$d1" --arg d4 "$d4" --arg d5 "$d5" '
     .schema == 1
     and .version == "1.4.0"
-    and (.images | keys) == ["controller", "runtime", "server", "task-base"]
+    and (.images | keys) == ["controller", "gateway", "runtime", "server", "task-base"]
+    and .images.gateway == "ghcr.io/acme/narsor-gateway@\($d5)"
     and .images.server == "ghcr.io/acme/narsor-server@\($d1)"
     and .images["task-base"] == "ghcr.io/acme/narsor-task-base@\($d4)"
 ' <<<"$json" >/dev/null || fail "unexpected manifest: $json"
@@ -36,10 +39,11 @@ refuses() {
     [[ "$err" == *"$expected"* ]] || fail "message for $why does not name '$expected': $err"
 }
 refuses "a missing component" "$(sed '/^runtime /d' <<<"$good")" "runtime"
+refuses "a missing gateway" "$(sed '/^gateway /d' <<<"$good")" "gateway"
 refuses "a tag instead of a digest" "$(sed 's#narsor-server@sha256:1*#narsor-server:1.4.0#' <<<"$good")" "server"
 refuses "an upper-case name" "$(sed 's#ghcr.io/acme/narsor-controller#ghcr.io/GlakArtur/narsor-controller#' <<<"$good")" "controller"
 refuses "an unknown component" "$good
-gateway ghcr.io/acme/narsor-gateway@$d1" "gateway"
+dashboard ghcr.io/acme/narsor-dashboard@$d1" "dashboard"
 
 # A registry with a port is a registry like any other.
 ported="$(sed 's#ghcr.io/#registry.example.com:5000/#' <<<"$good")"

@@ -357,7 +357,7 @@ install() {
 
     while IFS= read -r entry; do
         case "$entry" in
-            manifest.json|narsor|narsor-cli|narsor-web|narsor-server|narsor-controller|narsor-runner|narsor-observer-worker|narsor-admin) ;;
+            manifest.json|narsor|narsor-cli|narsor-web|narsor-server|narsor-controller|narsor-runner|narsor-observer-worker|narsor-admin|narsor-gateway) ;;
             *) fail "unexpected path in release archive: $entry" ;;
         esac
     done < <(tar -tzf "$work_dir/$archive")

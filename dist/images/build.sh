@@ -16,7 +16,7 @@
 # Progress goes to stderr.
 set -euo pipefail
 
-components=(server controller runtime task-base)
+components=(server controller runtime task-base gateway)
 
 fail() {
     printf 'build-images: %s\n' "$*" >&2

@@ -37,6 +37,17 @@ ENV PATH=/opt/narsor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin
 USER 65532:65532
 ENTRYPOINT ["/opt/narsor/bin/narsor-controller"]
 
+# Gateway: scales instances and sees every owner's token in transit, so it
+# carries nothing but itself and a CA bundle.
+FROM ${DEBIAN} AS gateway
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY glibc/narsor-gateway /opt/narsor/bin/narsor-gateway
+ENV PATH=/opt/narsor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+USER 65532:65532
+ENTRYPOINT ["/opt/narsor/bin/narsor-gateway"]
+
 # Runtime bundle: never run itself. The task Pod's init container runs
 # `cp -a /narsor/. /opt/narsor/` (busybox provides cp); the runner is
 # statically linked, so it starts in any task base image.

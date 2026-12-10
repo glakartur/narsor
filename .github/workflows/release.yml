@@ -52,14 +52,14 @@ jobs:
           trap 'rm -rf "$temp_dir"' EXIT
           tar -xzf "$archive" -C "$temp_dir"
           "$temp_dir/narsor-cli" --version
-          for binary in narsor narsor-cli narsor-web narsor-server narsor-controller narsor-runner narsor-observer-worker narsor-admin; do
+          for binary in narsor narsor-cli narsor-web narsor-server narsor-controller narsor-runner narsor-observer-worker narsor-admin narsor-gateway; do
             reported="$("$temp_dir/$binary" --version)"
             [[ "$reported" == "$binary $NARSOR_BUILD_VERSION" ]] \
               || { echo "$binary reports '$reported', expected $NARSOR_BUILD_VERSION" >&2; exit 1; }
           done
           grep -Fq "\"version\": \"$NARSOR_BUILD_VERSION\"" "$temp_dir/manifest.json"
           "$temp_dir/narsor-cli" validate tests/fixtures/cli/greet.yaml
-          for binary in narsor narsor-web narsor-server narsor-controller narsor-runner narsor-observer-worker narsor-admin; do
+          for binary in narsor narsor-web narsor-server narsor-controller narsor-runner narsor-observer-worker narsor-admin narsor-gateway; do
             "$temp_dir/$binary" --help >/dev/null
           done
 
@@ -152,6 +152,13 @@ jobs:
         with:
           subject-name: ${{ steps.build.outputs.task_base-name }}
           subject-digest: ${{ steps.build.outputs.task_base-digest }}
+          push-to-registry: true
+
+      - name: Attest the gateway image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.build.outputs.gateway-name }}
+          subject-digest: ${{ steps.build.outputs.gateway-digest }}
           push-to-registry: true
 
       - name: Upload images.json

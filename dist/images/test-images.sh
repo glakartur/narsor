@@ -16,7 +16,7 @@ while read -r component ref; do
     images["$component"]="$ref"
 done
 
-for component in server controller runtime task-base; do
+for component in server controller runtime task-base gateway; do
     [[ -n "${images[$component]:-}" ]] || fail "no $component image in the input"
 done
 
@@ -66,5 +66,15 @@ in_image "$base" 'git --version && test -s /etc/ssl/certs/ca-certificates.crt &&
     || fail "task-base image: git, the CA bundle or a writable HOME is missing"
 [[ "$(in_image "$base" 'id -u'):$(in_image "$base" 'id -g')" == "1000:1000" ]] \
     || fail "task-base image: does not run as 1000:1000"
+
+gateway="${images[gateway]}"
+in_image "$gateway" 'narsor-gateway --version' >/dev/null \
+    || fail "gateway image: narsor-gateway is not on PATH"
+[[ "$(in_image "$gateway" 'ls /opt/narsor/bin')" == "narsor-gateway" ]] \
+    || fail "gateway image: /opt/narsor/bin must hold only narsor-gateway"
+[[ "$(in_image "$gateway" 'id -u'):$(in_image "$gateway" 'id -g')" == "65532:65532" ]] \
+    || fail "gateway image: does not run as 65532:65532"
+in_image "$gateway" 'test -s /etc/ssl/certs/ca-certificates.crt' \
+    || fail "gateway image: no CA bundle"
 
 printf 'test-images: ok (%d images)\n' "${#images[@]}"
