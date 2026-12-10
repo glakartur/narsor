@@ -67,6 +67,16 @@ narsor                           # the TUI
 wins over the stored login. The owner enrolls controllers with
 `narsor-cli controller enroll-code <backend>`.
 
+**A sleeping instance.** On a multi-user platform the URL is
+`https://<host>/u/<user>`, and an instance with nothing to do sleeps after
+about 15 minutes without a client (an open TUI or web page keeps it awake).
+The first request after that wakes it for you — only your own sign-in does —
+and takes up to about a minute: `narsor-cli` prints `Waking the instance…`
+and goes on by itself, and the TUI and the web interface show
+`◌ Waking the instance… (5s)` and retry. Instances with a timer (a
+usage-limit resume, an automation) wake by themselves shortly before it.
+See [The gateway and sleeping instances](../operations/gateway.md).
+
 Installation, network mode (OIDC, owner claim, TLS proxy), the backend and
 image catalogue, secrets, the Kubernetes manifests, controller enrollment and
 credential rotation, lifecycle and scheduling semantics are described in

@@ -109,6 +109,10 @@ images: v1.4.0                # optional default of `instance add --images`
 release_images_url: https://github.com/glakartur/narsor/releases/download/{tag}/images.json
 network_policies_enforced: false   # set true once you confirmed the network plugin enforces them
 ready_timeout_secs: 300       # how long `instance add` waits for the controller
+gateway:                      # optional: `upgrade --all` also moves this release
+  chart: oci://registry.example.com/charts/narsor-gateway   # or a local path
+  # release: narsor-gateway   # the default
+  # chart_version: 1.4.0
 values:                       # extra chart values for every instance
   server:
     trustedProxies: [10.42.0.0/16]
@@ -219,6 +223,11 @@ false`, and takes only `user`, `namespace` and `owner` back from the release.
 - A **sleeping** instance gets one Helm revision and no wait. The chart
   renders no `replicas`, so the upgrade does not wake it; the new version
   runs at its next wake.
+- With `gateway` in `admin.yaml`, `upgrade --all` then runs
+  `helm upgrade <release> <chart> --reuse-values --set-string image=<gateway image>`
+  and prints `gateway: upgraded to <version>` (or `gateway: not upgraded`
+  when `images.json` names no gateway image). Upgrading single users never
+  touches the gateway.
 
 For high-assurance installs, download `images.json`, check it with
 `gh attestation verify`, and pass the file instead of a tag.
@@ -244,8 +253,9 @@ and you can delete the Secret.
 
 ## The gateway secret
 
-The internal route `GET /internal/v1/bootstrap-status` (the claim code and
-the controller's state) needs `Authorization: Bearer <secret>` from the
+The internal routes `GET /internal/v1/bootstrap-status` (the claim code and
+the controller's state) and `GET /internal/v1/sleep-status` (the gateway's
+question whether the instance may sleep) need `Authorization: Bearer <secret>` from the
 Secret `narsor-gateway-secret`. `narsor-admin` reaches it through
 `kubectl port-forward` to the internal port. To rotate the secret, replace
 the Secret's `secret` key: the server reads the file on every request, so no

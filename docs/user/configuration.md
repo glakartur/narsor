@@ -171,7 +171,7 @@ its new one; the program still starts on the values it found.
 | `server.bootstrap_enrollment.backend` | `NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__BACKEND` | empty (no bootstrap enrollment; network mode only). The backend whose first controller enrolls with a pre-shared code. |
 | `server.bootstrap_enrollment.name` | `NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__NAME` | empty. The name the bootstrap-enrolled controller identity gets. |
 | `server.bootstrap_enrollment.code_file` | `NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__CODE_FILE` | empty. The file with the code; read at start only while the backend has no controller. |
-| `server.gateway_secret_file` | `NARSOR_SERVER__GATEWAY_SECRET_FILE` | empty (no internal status routes). The file with the secret the platform gateway sends to `/internal/v1/bootstrap-status`; read on every request. |
+| `server.gateway_secret_file` | `NARSOR_SERVER__GATEWAY_SECRET_FILE` | empty (no internal status routes). The file with the secret the platform gateway and `narsor-admin` send to `/internal/v1/bootstrap-status` and `/internal/v1/sleep-status`; read on every request. |
 | `server.observer.enabled` | `NARSOR_SERVER__OBSERVER__ENABLED` (`false` or `true`) | `false` |
 | `server.observer.server_url` | `NARSOR_SERVER__OBSERVER__SERVER_URL` | empty (the server's own address) |
 | `server.observer.secrets_dir` | `NARSOR_SERVER__OBSERVER__SECRETS_DIR` | empty |

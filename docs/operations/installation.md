@@ -445,6 +445,8 @@ The Helm charts `deploy/helm/narsor-platform` and
 see [Installing the Kubernetes backend](remote-backends.md#5-installing-the-kubernetes-backend).
 On a multi-user platform, `narsor-admin` installs and upgrades the
 instances from these images; see [Administering Narsor on Kubernetes](administration.md).
+Install the gateway (`deploy/helm/narsor-gateway`) after the platform chart;
+see [The gateway and sleeping instances](gateway.md).
 
 Every release publishes the images a Kubernetes installation needs to GitHub
 Container Registry, as `ghcr.io/OWNER/narsor-<component>` (`OWNER` is the
@@ -460,7 +462,8 @@ images by digest only, so the release also has an asset `images.json`:
     "server":     "ghcr.io/OWNER/narsor-server@sha256:…",
     "controller": "ghcr.io/OWNER/narsor-controller@sha256:…",
     "runtime":    "ghcr.io/OWNER/narsor-runtime@sha256:…",
-    "task-base":  "ghcr.io/OWNER/narsor-task-base@sha256:…"
+    "task-base":  "ghcr.io/OWNER/narsor-task-base@sha256:…",
+    "gateway":    "ghcr.io/OWNER/narsor-gateway@sha256:…"
   }
 }
 ```
@@ -471,9 +474,10 @@ images by digest only, so the release also has an asset `images.json`:
 | `narsor-controller` | `narsor-controller` and a CA bundle, nothing else | 65532 |
 | `narsor-runtime` | the runtime bundle: a statically linked `narsor-runner` at `/narsor/bin/` (see [Image contracts](remote-backends.md#8-image-contracts)) | the task Pod's user |
 | `narsor-task-base` | a minimal task base image: `/bin/sh`, `git`, a CA bundle, user 1000 with a home | 1000 |
+| `narsor-gateway` | `narsor-gateway` and a CA bundle, nothing else | 65532 |
 
 **Visibility.** GHCR makes a new package private. The owner of the
-repository makes the four `narsor-*` packages public once; otherwise every
+repository makes the five `narsor-*` packages public once; otherwise every
 cluster needs an `imagePullSecret` with read access to them (a mirror, below,
 avoids that).
 

@@ -23,6 +23,8 @@ decisions behind this structure, see `architecture.md`.
 | `narsor-controller` | The environment controller process: `narsor-controller local` and `narsor-controller kubernetes`. Local: `ControllerStatePaths`/`ControllerWorkPaths` (`local/paths.rs`, `narsor-controller-local/` below the roots it is given) and the wake sources (SIGCHLD of its runners, `docker events`). Kubernetes: the watch of its managed Pods. |
 | `narsor-docker` | The `docker` CLI behind the `DockerTransport` trait (with push), its in-memory fake for tests, and the task image build (`task_image.rs`: Dockerfile, build context, `version` scripts). Shared by the local controller's Docker mode and `narsor-cli image build`. |
 | `narsor-observer-worker` | The observer worker: claims the due runs of the catalogue's automations (`in`, `check`, `out`) and executes their scripts. |
+| `narsor-auth` | Authentication rules shared by `narsor-server` and `narsor-gateway`: the OIDC access-token verifier (`oidc.rs`) and the TLS-terminating proxy rule (`proxy.rs`). Feature `test-support`: an in-process OIDC issuer for tests. |
+| `narsor-gateway` | The multi-user platform's entry: routes `/u/<user>/…` to the user's instance, counts its connections, puts idle instances to sleep and wakes them through their Deployments (`supervisor.rs`, `kube.rs`), and proxies without buffering (`proxy.rs`). |
 | `narsor-admin` | The platform administrator's tool: adds, lists, removes and upgrades the instances of a Kubernetes cluster through the `helm` and `kubectl` command-line tools (`cluster.rs` is that boundary). |
 | `narsor-web` | The browser interface: serves the single-page application and proxies `/control/v1` to a `narsor-server`. `WebStatePaths` (`paths.rs`): the session files in `state/narsor-web/`. |
 
@@ -39,6 +41,11 @@ graph TD
   web[narsor-web] --> api
   obs[narsor-observer-worker] --> api
   admin[narsor-admin] --> shared
+  gateway[narsor-gateway] --> auth[narsor-auth]
+  gateway --> shared
+  engine --> auth
+  server --> auth
+  auth --> shared
   server[narsor-server] --> api
   server --> engine[narsor-engine]
   server --> cr[narsor-controller-runtime]
@@ -76,11 +83,13 @@ graph TD
 | `narsor-web` | api-client, protocol, shared |
 | `narsor-observer-worker` | api-client, protocol |
 | `narsor-admin` | protocol, shared |
-| `narsor-server` | api-client, engine, controller-runtime, protocol, shared |
+| `narsor-gateway` | auth, protocol, shared |
+| `narsor-auth` | protocol, shared |
+| `narsor-server` | api-client, auth, engine, controller-runtime, protocol, shared |
 | `narsor-runner` | exec, controller-client, protocol |
 | `narsor-controller` | model, docker, controller-client, controller-runtime, protocol, shared |
 | `narsor-docker` | model |
-| `narsor-engine` | exec, model, store, controller-client, controller-runtime, protocol, shared |
+| `narsor-engine` | auth, exec, model, store, controller-client, controller-runtime, protocol, shared |
 | `narsor-exec` | model, store, protocol, shared |
 | `narsor-controller-client` | model, controller-runtime, protocol, shared |
 | `narsor-store` | model, protocol |
@@ -160,6 +169,8 @@ graph TD
 | `narsor-runner` | conductor harness (`claude-code`, `codex`) | One chat turn: a session in `conductor-work/` with the opening prompt or the operator's text | process (`narsor-exec/src/conductor/invoke.rs`, `chat_mode.rs`) |
 | conductor harness | `narsor-runner conductor-tools` | Start the MCP helper for one turn. Its socket path and token come from the MCP configuration, not from the conductor's environment | stdio JSON-RPC (`narsor-runner/src/conductor_tools.rs`) |
 | `narsor-runner conductor-tools` | `narsor-runner` (same task) | Pass each tool call as one request line; get one reply line | Unix socket `operations.sock`, mode 0600 (`narsor-protocol/src/conductor_ops.rs`, `runner/operations.rs`) |
+| `narsor-gateway` | `narsor-server` (each instance) | Forward owner traffic to the public port (prefix stripped, unbuffered); ask `GET /internal/v1/sleep-status` (gateway secret) and `GET /internal/v1/ready` on the internal port | HTTP (`narsor-gateway/src/proxy.rs`, `instance_api.rs`) |
+| `narsor-gateway` | Kubernetes | Read the registry `narsor-instances`; per instance read the Deployments, scale them through `deployments/scale`, read and write `narsor-gateway-state`, read `narsor-gateway-secret` | Kubernetes API (`narsor-gateway/src/kube.rs`) |
 | `narsor-observer-worker` | `narsor-server` | Claim due runs (the server holds the claim up to 25 s), report results | HTTP, `/observer/v1/worker` |
 | Automation script (`check` only) | `narsor-cli` → `narsor-server` | Create tasks (`task create`, as the owner does); answer the decision gate of its queue entry (`task decide`, `POST /observer/v1/runs/{run}/decide`) | process, then HTTP `/observer/v1/runs` |
 

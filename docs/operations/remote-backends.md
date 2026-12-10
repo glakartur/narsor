@@ -586,7 +586,8 @@ ServiceAccount, Role and RoleBinding, the task ServiceAccount `narsor-task`
 (no token, no RBAC), the server and the controller with their PVCs, the
 Service `narsor-server`, the Role `narsor-gateway` (scale the two
 Deployments through `deployments/scale`, write its own state ConfigMap
-`narsor-gateway-state`, read the Service; it cannot change a Pod template),
+`narsor-gateway-state`, read the Secret `narsor-gateway-secret`; it cannot
+change a Pod template),
 the quota and the LimitRange. The
 Deployments render no `replicas`, so an upgrade never wakes a sleeping
 instance.
@@ -614,7 +615,10 @@ use `http://narsor-server.<namespace>.svc:8081`; the readiness probe is
 `GET /internal/v1/ready`. The observer worker uses
 `http://127.0.0.1:8081` (no `server.observer.server_url`). Set
 `server.trustedProxies` to the pod CIDR of the gateway or, until the gateway
-exists, of the ingress controller. An owner route on the internal port, and
+exists, of the ingress controller. On a multi-user platform owner traffic
+reaches the server only through the gateway
+([The gateway and sleeping instances](gateway.md)); the Ingress needs no
+settings for event streams beyond its own read timeouts and buffering. An owner route on the internal port, and
 an observer or `/internal/v1` route on the public port, answer `404`.
 
 ### 5.6 User-owned objects
