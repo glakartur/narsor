@@ -617,7 +617,10 @@ use `http://narsor-server.<namespace>.svc:8081`; the readiness probe is
 `server.trustedProxies` to the pod CIDR of the gateway or, until the gateway
 exists, of the ingress controller. On a multi-user platform owner traffic
 reaches the server only through the gateway
-([The gateway and sleeping instances](gateway.md)); the Ingress needs no
+([The gateway and sleeping instances](gateway.md)), by default at
+`https://<user>.<base-domain>` — one browser origin per user; the
+`/u/<user>` path mode shares one origin between users and suits only a
+single user or users who trust each other. The Ingress needs no
 settings for event streams beyond its own read timeouts and buffering. An owner route on the internal port, and
 an observer or `/internal/v1` route on the public port, answer `404`.
 

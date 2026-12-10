@@ -934,6 +934,7 @@ fn gateway(sets: &[(&str, &str)]) -> Result<Vec<Value>, String> {
         ("image", GATEWAY_IMAGE),
         ("oidc.issuer", "https://issuer.example"),
         ("oidc.audience", "narsor"),
+        ("routing.baseDomain", "narsor.example"),
     ];
     all.extend_from_slice(sets);
     helm_template("narsor-gateway", "narsor-system", &all)
@@ -1009,6 +1010,8 @@ fn the_gateway_chart_renders_one_locked_down_gateway() {
         "--trusted-proxies=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7",
         "--public-port=8080",
         "--internal-port=8081",
+        "--route-mode=host",
+        "--base-domain=narsor.example",
     ] {
         assert!(args.iter().any(|arg| arg == expected), "{expected} not in {args:?}");
     }
@@ -1020,6 +1023,7 @@ fn the_gateway_chart_renders_one_locked_down_gateway() {
 #[ignore = "needs helm on PATH; CI runs it"]
 fn the_gateway_chart_follows_its_switches_and_refuses_missing_values() {
     let with_ingress = gateway(&[
+        ("routing.mode", "path"),
         ("ingress.enabled", "true"),
         ("ingress.className", "nginx"),
         ("ingress.host", "narsor.example.com"),
@@ -1040,10 +1044,30 @@ fn the_gateway_chart_follows_its_switches_and_refuses_missing_values() {
         json!([{"hosts": ["narsor.example.com"], "secretName": "narsor-tls"}])
     );
     let args = gateway_args(&with_ingress);
+    assert!(args.contains(&"--route-mode=path".to_string()), "{args:?}");
+    assert!(!args.iter().any(|arg| arg.starts_with("--base-domain")), "{args:?}");
     assert!(args.contains(&"--sleep=false".to_string()), "{args:?}");
     assert!(args.contains(&"--oidc-client-id=narsor-cli".to_string()), "{args:?}");
 
-    for (missing, value) in [("image", "image"), ("oidc.issuer", "oidc.issuer")] {
+    let by_host = gateway(&[
+        ("ingress.enabled", "true"),
+        ("ingress.className", "nginx"),
+        ("ingress.tls.secretName", "narsor-wildcard-tls"),
+    ])
+    .expect("the chart renders");
+    let ingress = named(&by_host, "Ingress", "narsor-gateway").expect("the Ingress");
+    assert_eq!(ingress["spec"]["rules"][0]["host"], "*.narsor.example");
+    assert_eq!(ingress["spec"]["rules"][0]["http"]["paths"][0]["path"], "/");
+    assert_eq!(
+        ingress["spec"]["tls"],
+        json!([{"hosts": ["*.narsor.example"], "secretName": "narsor-wildcard-tls"}])
+    );
+
+    for (missing, value) in [
+        ("image", "image"),
+        ("oidc.issuer", "oidc.issuer"),
+        ("routing.baseDomain", "routing.baseDomain"),
+    ] {
         let error = gateway(&[(missing, "")]).expect_err("refused");
         assert!(error.contains(value), "{missing}: {error}");
     }

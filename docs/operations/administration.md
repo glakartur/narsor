@@ -95,7 +95,8 @@ kube_context: prod            # optional; default: the kubeconfig's current cont
 system_namespace: narsor-system   # where the Helm releases live
 chart: oci://registry.example.com/charts/narsor-instance   # or a local path; required
 chart_version: 1.4.0          # optional; passed as --version
-instance_url: https://narsor.example.com/u/{user}           # required; must contain {user}
+instance_url: https://{user}.narsor.example.com              # required; must contain {user}
+                              # (the gateway's host mode; path mode: https://narsor.example.com/u/{user})
 oidc:                         # required: the identity provider every instance trusts
   issuer: https://issuer.example.com
   audience: narsor-api
@@ -109,7 +110,7 @@ images: v1.4.0                # optional default of `instance add --images`
 release_images_url: https://github.com/glakartur/narsor/releases/download/{tag}/images.json
 network_policies_enforced: false   # set true once you confirmed the network plugin enforces them
 ready_timeout_secs: 300       # how long `instance add` waits for the controller
-gateway:                      # optional: `upgrade --all` also moves this release
+gateway:                      # optional: `upgrade --all` also moves this release (see gateway.md)
   chart: oci://registry.example.com/charts/narsor-gateway   # or a local path
   # release: narsor-gateway   # the default
   # chart_version: 1.4.0

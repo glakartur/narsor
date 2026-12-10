@@ -2,6 +2,18 @@
 # narsor-gateway image of the release (images.json, key "gateway").
 image: ""
 
+# How a request names its instance.
+#   host: https://<user>.<baseDomain>/… — every user has an origin of their
+#         own. Needs wildcard DNS and a wildcard certificate for
+#         *.<baseDomain>. Use it wherever you can.
+#   path: https://<host>/u/<user>/… — one origin shared by every user. A
+#         user controls what their server answers, so path mode is only
+#         for a single user or users who trust each other.
+routing:
+  mode: host
+  # Required in host mode: the domain every user's host is below.
+  baseDomain: ""
+
 # Required: the OIDC issuer the instances trust and the audience of their
 # tokens (the same values as every narsor-instance release).
 oidc:
@@ -35,7 +47,7 @@ sleep:
   startMargin: 2m
   # How long a request waits for a waking instance before 503.
   wakeWait: 60s
-  # Retry-After of that 503.
+  # Retry-After of that 503 (at least 1s).
   retryAfter: 5s
   # How often the instances are checked.
   pollInterval: 30s
@@ -64,9 +76,13 @@ service:
 
 # The shared Ingress in front of the gateway. An organisation may instead
 # route its own Ingress, Gateway API route or load balancer to the Service.
+# In host mode the rule is *.<routing.baseDomain>, path /, and the TLS
+# Secret must hold a wildcard certificate; in path mode the rule is
+# `host` and `path`.
 ingress:
   enabled: false
   className: ""
+  # Path mode only.
   host: ""
   path: /u/
   tls:

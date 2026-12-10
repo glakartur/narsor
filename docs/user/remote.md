@@ -55,7 +55,7 @@ Without `--server` these use the local daemon (trusted mode). For a network
 deployment the whole setup is:
 
 ```bash
-export NARSOR_SERVER=https://narsor.example.com/u/<user>
+export NARSOR_SERVER=https://<user>.narsor.example.com   # or https://narsor.example.com/u/<user>
 narsor-cli auth login            # sign in with the company identity provider
 narsor-cli auth claim <code>     # once, for a fresh installation
 narsor                           # the TUI
@@ -68,7 +68,7 @@ wins over the stored login. The owner enrolls controllers with
 `narsor-cli controller enroll-code <backend>`.
 
 **A sleeping instance.** On a multi-user platform the URL is
-`https://<host>/u/<user>`, and an instance with nothing to do sleeps after
+`https://<user>.<domain>` (or `https://<host>/u/<user>`), and an instance with nothing to do sleeps after
 about 15 minutes without a client (an open TUI or web page keeps it awake).
 The first request after that wakes it for you — only your own sign-in does —
 and takes up to about a minute: `narsor-cli` prints `Waking the instance…`

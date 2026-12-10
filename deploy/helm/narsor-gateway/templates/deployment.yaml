@@ -33,6 +33,10 @@ spec:
           image: {{ .Values.image | quote }}
           args:
             - --bind=0.0.0.0:8080
+            - {{ printf "--route-mode=%v" (.Values.routing.mode) | quote }}
+            {{- if eq .Values.routing.mode "host" }}
+            - {{ printf "--base-domain=%v" (.Values.routing.baseDomain) | quote }}
+            {{- end }}
             - {{ printf "--instances-configmap=%v" (.Values.instancesConfigMap) | quote }}
             - {{ printf "--oidc-issuer=%v" (.Values.oidc.issuer) | quote }}
             - {{ printf "--oidc-audience=%v" (.Values.oidc.audience) | quote }}

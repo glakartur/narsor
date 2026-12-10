@@ -3,8 +3,9 @@
 `narsor-gateway` is the one entry of a multi-user Narsor platform on
 Kubernetes. It runs once, in `narsor-system`, behind the shared Ingress:
 
-- it routes `https://<host>/u/<user>/…` to the instance of `<user>`
-  (`narsor-server.narsor-u-<user>.svc`, public port) and strips the prefix;
+- it routes `https://<user>.<base-domain>/…` (host mode) or
+  `https://<host>/u/<user>/…` (path mode, prefix stripped) to the instance
+  of `<user>` (`narsor-server.narsor-u-<user>.svc`, public port);
 - it is the TLS-terminating proxy every instance trusts: it sets
   `X-Forwarded-Proto: https`, passes `Authorization` unchanged and never
   buffers an event stream;
@@ -19,6 +20,29 @@ in the ConfigMap `narsor-gateway-state` of the instance namespace. After a
 restart the gateway reads them again, and it never puts an instance to sleep
 in its first idle period.
 
+## Host or path routing
+
+Every user controls what their own server answers: a namespace admin can
+run their own image there. In **path mode** every user's instance shares one
+browser origin, so one user's pages could, for example, register a service
+worker or read storage that another user's browser uses for the same
+origin. The gateway refuses service worker scripts (`Service-Worker`
+requests), strips `Service-Worker-Allowed` and `Set-Cookie` from answers and
+sends `Content-Security-Policy: worker-src 'none'` in path mode, but an
+origin shared by people who do not trust each other is still the wrong
+boundary.
+
+- **Host mode** (`routing.mode: host`, the default): each user gets
+  `https://<user>.<baseDomain>`, an origin of their own. It needs a wildcard
+  DNS record and a wildcard certificate for `*.<baseDomain>`. Use it wherever
+  you can.
+- **Path mode** (`routing.mode: path`): `https://<host>/u/<user>`. Use it only
+  for a single user, or users who trust each other.
+
+The gateway matches exactly one DNS label before the base domain
+(`alice.narsor.example.com`; `a.b.narsor.example.com` and other domains get
+`404`), compares case-insensitively and ignores the port.
+
 ## Install
 
 Install the gateway after the platform chart
@@ -31,9 +55,17 @@ helm upgrade --install narsor-gateway deploy/helm/narsor-gateway -n narsor-syste
   --set oidc.issuer=https://issuer.example.com \
   --set oidc.audience=narsor-api \
   --set trustedProxies='{10.42.0.0/16}' \
+  --set routing.baseDomain=narsor.example.com \
   --set ingress.enabled=true --set ingress.className=nginx \
-  --set ingress.host=narsor.example.com --set ingress.tls.secretName=narsor-tls
+  --set ingress.tls.secretName=narsor-wildcard-tls
 ```
+
+The Ingress then serves `*.narsor.example.com`; the Secret holds a wildcard
+certificate. In `admin.yaml` set `instance_url: https://{user}.narsor.example.com`.
+
+Run exactly one gateway replica: its connection counts and transitions live
+in its memory, and two gateways would put an instance to sleep under each
+other's open connections.
 
 The registry ConfigMap `narsor-instances` (user → namespace) belongs to
 `narsor-admin`; this chart never renders it. Add `gateway: {chart: …}` to
@@ -45,6 +77,8 @@ each new release's image (see [Administering Narsor](administration.md)).
 | Value | Default | Meaning |
 | --- | --- | --- |
 | `image` | required | the `narsor-gateway` image by digest |
+| `routing.mode` | `host` | `host`: `<user>.<baseDomain>`; `path`: `/u/<user>` on one shared origin (see above) |
+| `routing.baseDomain` | required in host mode | the domain every user's host is below |
 | `oidc.issuer`, `oidc.audience` | required | the issuer and audience every instance trusts |
 | `oidc.clientId`, `oidc.clientScopes`, `oidc.clientExtraParams`, `oidc.clientRedirectUri` | empty | what `GET /u/<user>/auth/v1/client-config` answers while the instance sleeps; use the instances' values. Empty `clientId` answers `404` |
 | `trustedProxies` | the four private ranges | peers allowed to connect: narrow these to the ingress controller's Pods |
@@ -53,14 +87,14 @@ each new release's image (see [Administering Narsor](administration.md)).
 | `sleep.minSleepWindow` | `10m` | an instance sleeps only when its next timer is further away |
 | `sleep.startMargin` | `2m` | a sleeping instance wakes this long before its next timer |
 | `sleep.wakeWait` | `60s` | how long a request waits for a waking instance |
-| `sleep.retryAfter` | `5s` | `Retry-After` of the `503` after that wait |
+| `sleep.retryAfter` | `5s` | `Retry-After` of the `503` after that wait; at least `1s` |
 | `sleep.pollInterval` | `30s` | how often every instance is checked |
 | `instancesConfigMap` | `narsor-instances` | the registry `narsor-admin` keeps |
 | `serviceAccount.name` | `narsor-gateway` | the name every instance's RoleBinding grants |
 | `instance.publicPort`, `instance.internalPort` | `8080`, `8081` | the ports of each instance's Service |
 | `resources` | requests 50m / 64Mi, limit 256Mi | the gateway container |
 | `service.port` | `80` | the gateway Service |
-| `ingress.enabled`, `.className`, `.host`, `.path`, `.tls.secretName`, `.annotations` | off, empty, empty, `/u/`, empty, `{}` | the optional shared Ingress |
+| `ingress.enabled`, `.className`, `.host`, `.path`, `.tls.secretName`, `.annotations` | off, empty, empty, `/u/`, empty, `{}` | the optional shared Ingress; in host mode its rule is `*.<baseDomain>`, path `/` (`host` and `path` are for path mode) |
 | `podLabels` | `{}` | extra labels of the gateway Pod |
 
 ## When an instance sleeps
@@ -92,8 +126,12 @@ So:
   connection.
 - **An automation every few minutes keeps it awake.** That is correct;
   `narsor-admin instance list` shows the next wake time.
-- A request answered `401` or `403` (a scanner, a stranger) does not count
-  as activity.
+- Only the owner's requests count as activity: a request counts when its
+  bearer token verifies as the owner's (any valid token while the owner is
+  not known yet) and the instance did not answer `401` or `403`. A scanner's
+  tokenless requests, even answered `200` or `404`, do not keep an instance
+  awake.
+- A queued task waiting for a slot keeps the instance awake.
 
 ## Waking
 
@@ -133,6 +171,12 @@ ConfigMap `narsor-gateway-state`, and `get` on the Secret
 cluster-scoped rights and never lists namespaces. A user who edits
 `narsor-gateway-state` changes only when their own instance wakes.
 
+The gateway reaches each instance by the name of its Service
+`narsor-server`, which the user can change (an `ExternalName` Service points
+it anywhere). Restrict the gateway's egress with cluster policy (a
+NetworkPolicy on the gateway Pod, or AdminNetworkPolicy) to the pod and
+service ranges of the cluster and the API server.
+
 ## Ingress examples
 
 **ingress-nginx** — the chart's Ingress with event streams left unbuffered
@@ -142,8 +186,7 @@ and long reads allowed:
 ingress:
   enabled: true
   className: nginx
-  host: narsor.example.com
-  tls: {secretName: narsor-tls}
+  tls: {secretName: narsor-wildcard-tls}   # *.<routing.baseDomain>
   annotations:
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
@@ -156,12 +199,12 @@ ingress:
 ingress:
   enabled: true
   className: traefik
-  host: narsor.example.com
-  tls: {secretName: narsor-tls}
+  tls: {secretName: narsor-wildcard-tls}   # *.<routing.baseDomain>
 ```
 
 **Your own route** — leave `ingress.enabled` false and send
-`https://<host>/u/` to the Service `narsor-gateway` port 80 (a Gateway API
+`https://*.<baseDomain>/` (host mode) or `https://<host>/u/` (path mode) to
+the Service `narsor-gateway` port 80 (a Gateway API
 `HTTPRoute`, a load balancer). Whatever terminates TLS must set
 `X-Forwarded-Proto: https` and connect from an address in `trustedProxies`.
 
