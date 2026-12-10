@@ -28,17 +28,30 @@ export function suggestedBranch(workspace, repositories, repositoryId) {
 }
 
 /**
+ * The launch of a clone draft (`GET …/clone-draft`) when it is for
+ * `workflow`, else `null`: a draft fills only the form of its own workflow.
+ */
+function draftLaunch(workflow, draft) {
+  const launch = draft?.launch;
+  return launch && launch.workflow_id === workflow.name ? launch : null;
+}
+
+/**
  * The fields of a workflow's form, in screen order. Each field:
  * `{name, label, type, options, required, description, initial, max, workspace?, role?}`.
+ * With a clone `draft` for this workflow, the initial values come from the
+ * draft (ticket, title, inputs, workspace repository and branch).
  */
-export function formFields(workflow, repositories) {
+export function formFields(workflow, repositories, draft = null) {
+  const launch = draftLaunch(workflow, draft);
   const fields = [
-    { name: TICKET_FIELD, label: TICKET_FIELD, type: 'text', max: TICKET_MAX, description: 'Jira issue number, optional', initial: '' },
-    { name: TITLE_FIELD, label: TITLE_FIELD, type: 'text', max: TITLE_MAX, description: 'short title, optional; without it the conductor sets one', initial: '' },
+    { name: TICKET_FIELD, label: TICKET_FIELD, type: 'text', max: TICKET_MAX, description: 'Jira issue number, optional', initial: launch?.ticket ?? '' },
+    { name: TITLE_FIELD, label: TITLE_FIELD, type: 'text', max: TITLE_MAX, description: 'short title, optional; without it the conductor sets one', initial: launch?.title ?? '' },
   ];
   for (const workspace of workflow.workspaces ?? []) {
     const ids = repositories.map((repo) => repo.id);
-    const firstRepo = ids[0] ?? '';
+    const cloned = launch?.workspaces?.[workspace.name] ?? {};
+    const firstRepo = cloned.repository ?? ids[0] ?? '';
     fields.push({
       name: repositoryField(workspace.name),
       label: `${workspace.name} · repository`,
@@ -54,7 +67,7 @@ export function formFields(workflow, repositories) {
       name: branchField(workspace.name),
       label: `${workspace.name} · branch`,
       type: 'branch',
-      initial: suggestedBranch(workspace, repositories, firstRepo),
+      initial: cloned.branch ?? suggestedBranch(workspace, repositories, firstRepo),
       workspace: workspace.name,
       role: 'branch',
     });
@@ -62,6 +75,8 @@ export function formFields(workflow, repositories) {
   for (const input of workflow.inputs ?? []) {
     const type = { boolean: 'select', integer: 'integer', text: 'multiline' }[input.type] ?? 'text';
     const hasDefault = input.default !== undefined && input.default !== null;
+    const clonedValue = launch?.inputs?.[input.name];
+    const hasCloned = clonedValue !== undefined && clonedValue !== null;
     fields.push({
       name: input.name,
       label: INPUT_LABELS[input.name] ?? input.name,
@@ -69,11 +84,28 @@ export function formFields(workflow, repositories) {
       options: input.type === 'boolean' ? ['true', 'false'] : [],
       required: Boolean(input.required) && !hasDefault,
       description: inputDescription(input),
-      initial: hasDefault ? asText(input.default) : input.type === 'boolean' ? 'false' : '',
+      initial: hasCloned ? asText(clonedValue)
+        : hasDefault ? asText(input.default) : input.type === 'boolean' ? 'false' : '',
       input,
     });
   }
   return fields;
+}
+
+/**
+ * The note above a form filled from a clone draft when the catalogue has
+ * another version of the workflow than the source task ran; else `null`.
+ */
+export function cloneVersionNote(draft) {
+  const launch = draft?.launch;
+  const source = draft?.source_workflow_version;
+  if (!launch || source === null || source === undefined || source === launch.workflow_version) return null;
+  return `The new task uses ${launch.workflow_id} v${launch.workflow_version}; the source task ran v${source}.`;
+}
+
+/** The notices of a clone draft: what could not be carried over. */
+export function cloneNotices(draft) {
+  return (draft?.notices ?? []).filter((notice) => typeof notice === 'string' && notice.trim());
 }
 
 /** What is wrong with a field, or `null`. */

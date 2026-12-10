@@ -413,7 +413,11 @@ th[aria-sort='ascending'] .sort-button, th[aria-sort='descending'] .sort-button 
 .history-body .info { padding: 0; }
 .history-summary { margin: 0; gap: 4px; }
 .history-cost { overflow-wrap: anywhere; }
-.history-actions { flex: none; }
+.history-actions { flex: 0 1 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; max-width: 55%; }
+.copy-link-field { width: 24ch; font-size: 12px; }
+.clone-reason { overflow-wrap: anywhere; }
+.clone-note { padding: 8px 12px; border-radius: 8px; background: var(--surface-2); }
+.clone-note p { margin: 0; }
 .history-timeline { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 12.5px; }
 .timeline-row {
   display: grid;

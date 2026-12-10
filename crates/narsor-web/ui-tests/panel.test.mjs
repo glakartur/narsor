@@ -94,3 +94,8 @@ test('the notice of an environment refresh counts the changes, or says nothing c
   assert.match(refreshed, /^environment refreshed: 3 changes/);
   assert.match(refreshOutcomeText({ type: 'unchanged', identity: 'a' }), /^environment unchanged/);
 });
+
+test('a clone send takes the clone route; an unknown send asks for a newer client', () => {
+  assert.deepEqual(resolveSend({ type: 'clone' }, {}), { route: 'clone', body: null });
+  assert.throws(() => resolveSend({ type: 'teleport' }, {}), /newer version of the client/);
+});

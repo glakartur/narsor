@@ -249,6 +249,8 @@ export function resolveSend(send, texts) {
     }
     case 'refresh_environment':
       return { route: 'refresh_environment', body: null };
+    case 'clone':
+      return { route: 'clone', body: null };
     default:
       throw new Error('This action needs a newer version of the client.');
   }

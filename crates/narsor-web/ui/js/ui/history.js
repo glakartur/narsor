@@ -7,7 +7,7 @@
 // On a narrow screen one pane shows at a time, as on the Tasks page: the
 // shell's `details-open` class shows the details, *Back* the table.
 
-import { html, useEffect, useMemo, useState } from '../lib.js';
+import { html, useEffect, useMemo, useRef, useState } from '../lib.js';
 import {
   DEFAULT_SORT, historyRow, runSummary, shownHistoryRows, spanText, summaryText, timelineLayout, toggleSort,
 } from '../history.js';
@@ -139,9 +139,43 @@ function SummaryCard({ row, summary }) {
   </div>`;
 }
 
-// `actions`: the slot for the actions of the archived task in the header
-// (Copy link and *Clone*, U8); empty until then.
-function HistoryDetailsBody({ store, row, actions, onBack }) {
+/** The address of a History selection: this page's address and the task, never the token. */
+function historyLink(taskId) {
+  return `${window.location.origin}${window.location.pathname}#/history/${encodeURIComponent(taskId)}`;
+}
+
+function CopyLink({ store, taskId }) {
+  const [shown, setShown] = useState(null);
+  const field = useRef(null);
+  useEffect(() => { field.current?.select(); }, [shown]);
+  const copy = async () => {
+    const link = historyLink(taskId);
+    try {
+      await navigator.clipboard.writeText(link);
+      setShown(null);
+      store.notify('success', 'link copied');
+    } catch {
+      setShown(link);
+      store.notify('warning', 'the browser did not allow copying: copy the selected link');
+    }
+  };
+  return html`<button class="small" onClick=${copy}>Copy link</button>
+    ${shown && html`<input class="copy-link-field" type="text" readonly aria-label="Link to this task" value=${shown} ref=${field}
+      onFocus=${(event) => event.currentTarget.select()} />`}`;
+}
+
+// *Clone* reads the clone draft once per selected task: while it loads the
+// button says "checking…"; a refusal or an error disables it with the reason.
+function CloneButton({ store, taskId, onClone }) {
+  const read = useRead((signal) => store.api.cloneDraft(taskId, signal), taskId);
+  const draft = read.data;
+  const reason = read.loading ? null : read.error;
+  return html`<button class="small" disabled=${!draft || Boolean(reason)} title=${reason ?? undefined}
+      onClick=${() => onClone?.(draft)}>${read.loading ? 'checking…' : 'Clone'}</button>
+    ${reason && html`<span class="role-attention small-text clone-reason">${reason}</span>`}`;
+}
+
+function HistoryDetailsBody({ store, row, onClone, onBack }) {
   const task = row.task;
   const read = useRead((signal) => store.api.timeline(task.task_id, signal), task.task_id);
   const run = archivedRun(read);
@@ -151,7 +185,10 @@ function HistoryDetailsBody({ store, row, actions, onBack }) {
       <div class="pane-head">
         <button class="small back" onClick=${onBack} aria-label="Back to the list">←</button>
         <h2 class="details-title" title=${task.task_id}><span class="muted mono">${row.ticket}</span> ${row.name}</h2>
-        ${actions && html`<span class="buttons history-actions">${actions}</span>`}
+        <span class="buttons history-actions">
+          <${CopyLink} store=${store} taskId=${task.task_id} />
+          <${CloneButton} store=${store} taskId=${task.task_id} onClone=${onClone} />
+        </span>
       </div>
       <div class="details-meta">
         <${Workspaces} task=${task} />
@@ -171,21 +208,21 @@ function HistoryDetailsBody({ store, row, actions, onBack }) {
   </section>`;
 }
 
-function HistoryDetails({ store, archive, row, actions, onBack }) {
+function HistoryDetails({ store, archive, row, onClone, onBack }) {
   if (!row) {
     const text = archive.loading && !archive.data ? 'loading…' : 'select a task';
     return html`<section class="pane details-pane empty-details" aria-label="Archived task details"><p class="empty">${text}</p></section>`;
   }
-  return html`<${HistoryDetailsBody} key=${row.taskId} store=${store} row=${row} actions=${actions} onBack=${onBack} />`;
+  return html`<${HistoryDetailsBody} key=${row.taskId} store=${store} row=${row} onClone=${onClone} onBack=${onBack} />`;
 }
 
 /**
  * The History page. `shownRef.current` gets the task ids of the shown rows
  * (searched, sorted), which the page keys step over; `filterRef` is the
  * search field. `onOpen` shows the details on a narrow screen, `onBack`
- * the table. `actions` go into the details header.
+ * the table. `onClone(draft)` opens the new-task dialog from a clone draft.
  */
-export function History({ store, state, shownRef, filterRef, onOpen, onBack, actions = null }) {
+export function History({ store, state, shownRef, filterRef, onOpen, onBack, onClone }) {
   const [archive, reload] = useArchive(store.api);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState(DEFAULT_SORT);
@@ -218,6 +255,6 @@ export function History({ store, state, shownRef, filterRef, onOpen, onBack, act
   return html`<main class="panes history-panes">
     <${HistoryTable} archive=${archive} onRetry=${reload} rows=${rows} total=${tasks.length} query=${query} onQuery=${setQuery}
       sort=${sort} onSort=${(key) => setSort((old) => toggleSort(old, key))} selectedId=${selectedId} filterRef=${filterRef} onSelect=${select} />
-    <${HistoryDetails} store=${store} archive=${archive} row=${selectedRow} actions=${actions} onBack=${onBack} />
+    <${HistoryDetails} store=${store} archive=${archive} row=${selectedRow} onClone=${onClone} onBack=${onBack} />
   </main>`;
 }

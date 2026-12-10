@@ -10,7 +10,7 @@ import { ActionPanel } from './actions.js';
 import { hasUnsentDraft } from './answer.js';
 import { Details, TABS } from './details.js';
 import { Header } from './header.js';
-import { NewTask } from './newtask.js';
+import { NewTask, hasTypedNewTask } from './newtask.js';
 import { Harness, Limit, Repositories } from './settings.js';
 import { History, focusHistoryRow } from './history.js';
 import { Help } from './help.js';
@@ -45,6 +45,8 @@ export function App({ store, onSignOut }) {
   const [detailsOpen, setDetailsOpen] = useState(addressedTask);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
+  // The clone draft the new-task dialog opens from, if any.
+  const [cloneDraft, setCloneDraft] = useState(null);
   // A History address that names a task opens its details (narrow screen), as on Tasks.
   const [historyDetailsOpen, setHistoryDetailsOpen] = useState(() => store.state.page === 'history' && store.state.historyTaskId !== null);
   const [dialog, setDialog] = useState(null);
@@ -96,6 +98,15 @@ export function App({ store, onSignOut }) {
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, [store]);
+  // Opens the new-task dialog filled from a clone draft; asks first when the
+  // dialog holds typed text. Returns whether it opened.
+  const openClone = (draft) => {
+    if (hasTypedNewTask() && !window.confirm('The new-task form has text you typed. Replace it with the copy of this task?')) return false;
+    setCloneDraft(draft);
+    setNewOpen(true);
+    return true;
+  };
+  const closeNew = () => { setNewOpen(false); setCloneDraft(null); };
   const openTask = (taskId) => {
     store.openTasks(taskId);
     setDetailsOpen(true);
@@ -180,7 +191,7 @@ export function App({ store, onSignOut }) {
         onActions=${() => setActionsOpen(true)} onQueue=${(queue) => store.openAutomations(queue)} />
     </main>`,
     history: () => html`<${History} store=${store} state=${state} shownRef=${historyShownRef} filterRef=${historySearchRef}
-      onOpen=${() => setHistoryDetailsOpen(true)} onBack=${closeHistoryDetails} />`,
+      onOpen=${() => setHistoryDetailsOpen(true)} onBack=${closeHistoryDetails} onClone=${openClone} />`,
     automations: () => html`<${Queues} store=${store} state=${state} onOpenTask=${openTask} />`,
     repositories: () => html`<${Repositories} store=${store} />`,
   };
@@ -191,11 +202,11 @@ export function App({ store, onSignOut }) {
       ${pages[state.page]()}
       <${Toast} notification=${state.notification} />
       ${help && html`<${Help} onClose=${() => setHelp(false)} />`}
-      ${newOpen && html`<${NewTask} store=${store} onClose=${() => setNewOpen(false)}
-        onCreated=${(id) => { setNewOpen(false); store.select(id); }} />`}
+      ${newOpen && html`<${NewTask} store=${store} clone=${cloneDraft} onClose=${closeNew}
+        onCreated=${(id) => { closeNew(); store.select(id); }} />`}
       ${dialog?.kind === 'harness' && html`<${Harness} store=${store} onClose=${() => setDialog(null)} />`}
       ${dialog?.kind === 'limit' && html`<${Limit} store=${store} onClose=${() => setDialog(null)} />`}
-      ${actionsOpen && selected && html`<${ActionPanel} store=${store} task=${selected} onClose=${() => setActionsOpen(false)}
+      ${actionsOpen && selected && html`<${ActionPanel} store=${store} task=${selected} onClose=${() => setActionsOpen(false)} onClone=${openClone}
         onAnswer=${() => document.querySelector('.answer-panel input, .answer-panel textarea')?.focus()} />`}
     </div>`;
 }

@@ -2,15 +2,29 @@
 // server's disk, when the server reads them), its fields, and the request.
 // The task id is made before the first attempt, so a retry after a lost
 // answer sends the same request under the same id and the server never makes
-// two tasks. The draft outlives closing the dialog.
+// two tasks. What the owner typed outlives closing the dialog; so does a
+// clone draft the dialog was opened from (`GET …/clone-draft`), which fills
+// the form of its own workflow.
 
 import { html, useEffect, useRef, useState } from '../lib.js';
 import { newTaskId } from '../api.js';
-import { buildLaunch, formFields, repositoryField } from '../newtask.js';
+import {
+  buildLaunch, cloneNotices, cloneVersionNote, formFields, repositoryField,
+} from '../newtask.js';
 import { Field } from './fields.js';
 
 const PATH = '\u0000path';
-const draft = { workflow: null, texts: {}, path: '' };
+const remembered = { workflow: null, texts: {}, path: '', clone: null };
+
+/** Whether the new-task dialog holds text the owner typed and did not send. */
+export function hasTypedNewTask() {
+  return Boolean(remembered.path.trim()) || Object.values(remembered.texts).some((text) => String(text ?? '').trim());
+}
+
+/** Starts the dialog again from a clone draft: what was typed before is dropped. */
+function startFrom(clone) {
+  Object.assign(remembered, { workflow: clone.launch?.workflow_id ?? null, texts: {}, path: '', clone });
+}
 
 function useCatalogue(api) {
   const [state, setState] = useState({ loading: true });
@@ -53,26 +67,35 @@ function BranchField({ api, id, field, repository, value, problem, onInput }) {
   </div>`;
 }
 
-export function NewTask({ store, onClose, onCreated }) {
+/**
+ * The dialog. `clone`: a clone draft to start from (it replaces what was
+ * typed; the caller asks first when there is any, see `hasTypedNewTask`).
+ */
+export function NewTask({ store, clone = null, onClose, onCreated }) {
   const api = store.api;
   const catalogue = useCatalogue(api);
-  const [chosen, setChosen] = useState(draft.workflow);
-  const [texts, setTexts] = useState(draft.texts);
-  const [path, setPath] = useState(draft.path);
+  const [start] = useState(() => { if (clone) startFrom(clone); return { ...remembered }; });
+  const [chosen, setChosen] = useState(start.workflow);
+  const [texts, setTexts] = useState(start.texts);
+  const [path, setPath] = useState(start.path);
   const [checked, setChecked] = useState(null);
   const [problems, setProblems] = useState({});
   const [error, setError] = useState(null);
   const [sending, setSending] = useState(null);
   const ref = useRef(null);
   useEffect(() => { ref.current?.focus(); }, []);
-  useEffect(() => { Object.assign(draft, { workflow: chosen, texts, path }); }, [chosen, texts, path]);
+  useEffect(() => { Object.assign(remembered, { workflow: chosen, texts, path }); }, [chosen, texts, path]);
 
   const workflows = catalogue.workflows ?? [];
   const repositories = catalogue.repositories ?? [];
   const pathsAllowed = catalogue.capabilities?.workflow_paths;
   const current = chosen ?? workflows.find((workflow) => workflow.valid)?.name ?? null;
   const workflow = current === PATH ? checked : workflows.find((item) => item.name === current) ?? null;
-  const fields = workflow?.valid ? formFields(workflow, repositories) : [];
+  const fields = workflow?.valid ? formFields(workflow, repositories, start.clone) : [];
+  // The clone's note and notices show with the form of its own workflow.
+  const cloneShown = current !== PATH && start.clone?.launch?.workflow_id === current ? start.clone : null;
+  const versionNote = cloneVersionNote(cloneShown);
+  const notices = cloneNotices(cloneShown);
 
   const setText = (name, text) => {
     const field = fields.find((item) => item.name === name);
@@ -121,7 +144,7 @@ export function NewTask({ store, onClose, onCreated }) {
         { success: 'task created: it goes to the end of the queue', failure: 'task not created' },
       ).then((result) => {
         if (result === undefined) { setSending(null); return; }
-        Object.assign(draft, { workflow: null, texts: {}, path: '' });
+        Object.assign(remembered, { workflow: null, texts: {}, path: '', clone: null });
         onCreated(taskId);
       });
     } catch (problem) {
@@ -146,6 +169,10 @@ export function NewTask({ store, onClose, onCreated }) {
   } else if (workflow?.valid) {
     form = html`${form ?? ''}
       ${workflow.description && html`<p class="muted">${workflow.description}</p>`}
+      ${cloneShown && html`<div class="clone-note" role="note">
+        <p>Filled from task <span class="mono">${cloneShown.source_task_id}</span>.${versionNote ? ` ${versionNote}` : ''}</p>
+        ${notices.length > 0 && html`<ul class="violations">${notices.map((notice) => html`<li class="role-attention">${notice}</li>`)}</ul>`}
+      </div>`}
       ${fields.map((field, i) => (field.role === 'branch'
         ? html`<${BranchField} api=${api} id=${`nt-${i}`} field=${field}
             repository=${(texts[repositoryField(field.workspace)] ?? fields.find((f) => f.name === repositoryField(field.workspace)).initial).trim()}
