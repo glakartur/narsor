@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Creates a disposable kind cluster for testing the Narsor Kubernetes backend.
+#
+# The script installs everything from deploy/kubernetes except controller.yaml
+# (it needs a Narsor image, a control plane URL and an enrollment code), then
+# writes the files for the live cluster smoke test.
+#
+# Usage:
+#   deploy/kind/setup.sh            # create or update the cluster
+#   deploy/kind/setup.sh --delete   # delete the cluster and its local files
+#
+# Environment:
+#   NARSOR_KIND_CLUSTER    kind cluster name (default: narsor)
+#   NARSOR_KIND_NAMESPACE  Narsor namespace (default: narsor-user)
+set -euo pipefail
+
+REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+MANIFESTS="$REPO_ROOT/deploy/kubernetes"
+CLUSTER="${NARSOR_KIND_CLUSTER:-narsor}"
+NAMESPACE="${NARSOR_KIND_NAMESPACE:-narsor-user}"
+CONTEXT="kind-$CLUSTER"
+STORAGE_CLASS=narsor-delete
+# Smoke test credentials stay in the git-ignored build directory.
+STATE_DIR="$REPO_ROOT/target/kind-$CLUSTER"
+
+die() {
+    printf 'Error: %s\n' "$*" >&2
+    exit 1
+}
+
+require() {
+    command -v "$1" >/dev/null 2>&1 || die "command '$1' not found (install package '$2')"
+}
+
+kube() {
+    kubectl --context "$CONTEXT" "$@"
+}
+
+cluster_exists() {
+    kind get clusters 2>/dev/null | grep -qx -- "$CLUSTER"
+}
+
+# Applies a sample manifest with the sample namespace replaced. The binding
+# names contain the namespace too, so one replacement covers all of them.
+apply_manifest() {
+    sed "s/narsor-user/$NAMESPACE/g" "$MANIFESTS/$1" | kube apply -f -
+}
+
+delete_cluster() {
+    if cluster_exists; then
+        kind delete cluster --name "$CLUSTER"
+    else
+        printf 'kind cluster "%s" does not exist.\n' "$CLUSTER"
+    fi
+    rm -rf -- "$STATE_DIR"
+}
+
+check_server_version() {
+    local minor
+    minor="$(kube version -o json | sed -n '/"serverVersion"/,/}/s/.*"minor": *"\([0-9]*\).*/\1/p')"
+    [[ -n "$minor" ]] || die "cannot read the Kubernetes server version"
+    ((minor >= 30)) || die "Narsor needs Kubernetes 1.30+, the cluster has 1.$minor"
+}
+
+# A copy of kind's default local-path class. Narsor refuses a class whose
+# volumes outlive their claims, because archive must destroy task storage.
+create_storage_class() {
+    local provisioner
+    provisioner="$(kube get storageclass standard -o jsonpath='{.provisioner}')"
+    kube apply -f - <<EOF
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: $STORAGE_CLASS
+provisioner: $provisioner
+reclaimPolicy: Delete
+volumeBindingMode: WaitForFirstConsumer
+EOF
+}
+
+write_smoke_files() {
+    local kubeconfig
+    mkdir -p -- "$STATE_DIR"
+    chmod 700 -- "$STATE_DIR"
+    kubeconfig="$(kind get kubeconfig --name "$CLUSTER")"
+
+    sed -n 's/^ *certificate-authority-data: *//p' <<<"$kubeconfig" | base64 -d >"$STATE_DIR/ca.pem"
+    (
+        umask 077
+        kube -n "$NAMESPACE" create token narsor-controller --duration=24h >"$STATE_DIR/controller.token"
+    )
+
+    cat >"$STATE_DIR/smoke.env" <<EOF
+export NARSOR_K8S_SMOKE_API_SERVER=$(sed -n 's/^ *server: *//p' <<<"$kubeconfig")
+export NARSOR_K8S_SMOKE_NAMESPACE=$NAMESPACE
+export NARSOR_K8S_SMOKE_TOKEN_FILE=$STATE_DIR/controller.token
+export NARSOR_K8S_SMOKE_CA_FILE=$STATE_DIR/ca.pem
+export NARSOR_K8S_SMOKE_STORAGE_CLASS=$STORAGE_CLASS
+EOF
+}
+
+main() {
+    require kind kind
+    require kubectl kubectl
+    require docker docker
+    docker info >/dev/null 2>&1 || die "Docker is not running or not accessible (docker group?)"
+
+    if [[ "${1:-}" == "--delete" ]]; then
+        delete_cluster
+        return
+    fi
+    [[ $# -eq 0 ]] || die "unknown argument: $1"
+
+    if cluster_exists; then
+        printf 'kind cluster "%s" exists, updating its resources.\n' "$CLUSTER"
+    else
+        kind create cluster --name "$CLUSTER" --wait 120s
+    fi
+
+    check_server_version
+    create_storage_class
+
+    # The order from docs/operations/remote-backends.md, section 5.
+    apply_manifest namespaces.yaml
+    apply_manifest workload-serviceaccount.yaml
+    apply_manifest controller-rbac.yaml
+    apply_manifest admission-policy.yaml
+
+    write_smoke_files
+
+    cat <<EOF
+
+Cluster "$CLUSTER" is ready (context: $CONTEXT, namespace: $NAMESPACE).
+
+Smoke test (the token is valid for 24 h; run this script again to renew it):
+  source $STATE_DIR/smoke.env
+  cargo test --test kubernetes_adapter live_cluster_smoke -- --ignored
+
+controller.yaml is not installed. Before you install it, set the Narsor image,
+NARSOR_CONTROL_PLANE and the Secret with the enrollment code (see controller.yaml).
+deploy/kind/server.sh up does this for a local test.
+EOF
+}
+
+main "$@"

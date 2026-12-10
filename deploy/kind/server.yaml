@@ -1,0 +1,232 @@
+# narsor-server in kind, for a test only. Not for production.
+#
+# One Pod, three containers that talk over loopback:
+#   * server  - narsor-server in network mode on 127.0.0.1:8080;
+#   * proxy   - Caddy on :8443, sets X-Forwarded-Proto: https (trusted proxy
+#               127.0.0.1); the Service exposes this port;
+#   * oidc    - deploy/kind/dev-oidc.py on 127.0.0.1:5556, signing key from
+#               the Secret narsor-dev-oidc (the same key mints tokens on the
+#               workstation).
+# The server starts the observer worker (narsor-observer-worker) as its own
+# child process; it runs the scripts of the catalogue's automations.
+#
+# Expects in the namespace: Secret narsor-dev-oidc (oidc-key.pem), ConfigMaps
+# narsor-server-proxy (Caddyfile) and narsor-catalog (catalogue files), the
+# Secret narsor-observer-secrets (one key per automation secret name; may be
+# empty), and the image narsor-server below (replace SERVER_IMAGE).
+#
+# Catalogue keys of narsor-catalog (a ConfigMap key cannot hold '/'):
+#   backend-<id>.yaml                -> backends/<id>.yaml
+#   profile-<id>.yaml                -> profiles/<id>.yaml
+#   workflow-<name>.yaml             -> workflows/<name>.yaml
+#   automation-<name>--<file>        -> automations/<name>/<file>
+#                                       (automation.yaml, check.sh, in.sh, out.sh)
+#   queue-<name>.yaml                -> queues/<name>.yaml
+#   anything else (runtime.yaml)     -> <key>
+# For example, the example catalogue from a checkout of the repository (a
+# queue is used only with every automation it names):
+#   args=
+#   for f in examples/catalog/automations/*/*; do
+#     args="$args --from-file=automation-$(basename "$(dirname "$f")")--$(basename "$f")=$f"
+#   done
+#   for f in examples/catalog/queues/*; do
+#     args="$args --from-file=queue-$(basename "$f")=$f"
+#   done
+#   kubectl -n narsor-user create configmap narsor-catalog $args \
+#     --from-file=workflow-compound-engineering-change.yaml=workflows/compound-engineering-change.yaml
+#   kubectl -n narsor-user create secret generic narsor-observer-secrets \
+#     --from-file=gitlab-token=/dev/stdin <<<"$GITLAB_TOKEN"
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: narsor-server-config
+  namespace: narsor-user
+data:
+  config.yaml: |
+    global:
+      root: /var/lib/narsor
+    server:
+      # Relative to global.root: /var/lib/narsor/catalog and so on.
+      catalog: catalog
+      state: state
+      work: work
+      mode: network
+      bind: 127.0.0.1:8080
+      owner_subject: kind-owner
+      oidc:
+        issuer: http://127.0.0.1:5556
+        audience: narsor-api
+      tls:
+        termination: proxy
+        trusted_proxies:
+          - 127.0.0.1
+      defaults:
+        backend: k8s
+      # Observer worker. All containers of this Pod run as one user, so the
+      # scripts cannot run as a user of their own: insecure_same_user is for
+      # this test only. The worker reaches the API through the proxy.
+      observer:
+        enabled: true
+        insecure_same_user: true
+        server_url: http://127.0.0.1:8443
+        secrets_dir: /run/narsor/observer-secrets
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: narsor-server-data
+  namespace: narsor-user
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: narsor-server
+  namespace: narsor-user
+  labels:
+    app.kubernetes.io/name: narsor-server
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: narsor-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: narsor-server
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # The catalogue comes from a ConfigMap whose keys cannot hold '/'
+        # (the key scheme is in the header of this file). Copied on every
+        # start, so the ConfigMap wins; the automations and queues are
+        # emptied first, so one removed from the ConfigMap is gone.
+        #
+        # The observer secrets come from a Secret whose keys are the secret
+        # names. The worker refuses a secrets directory that others can
+        # open, and a Secret volume is open to all, so the files are copied
+        # into a 0700 directory in memory (emptyDir, medium Memory). A
+        # change of the Secret applies at the next start of the Pod.
+        - name: catalog
+          image: SERVER_IMAGE
+          command:
+            - sh
+            - -ec
+            - |
+              root=/var/lib/narsor/catalog
+              rm -rf "$root/automations" "$root/queues"
+              mkdir -p "$root/backends" "$root/profiles" "$root/workflows" \
+                "$root/automations" "$root/queues" \
+                /var/lib/narsor/state /var/lib/narsor/work
+              for file in /seed/*; do
+                name=$(basename "$file")
+                case "$name" in
+                  backend-*)  cp "$file" "$root/backends/${name#backend-}" ;;
+                  profile-*)  cp "$file" "$root/profiles/${name#profile-}" ;;
+                  workflow-*) cp "$file" "$root/workflows/${name#workflow-}" ;;
+                  automation-*--*)
+                    rest=${name#automation-}
+                    mkdir -p "$root/automations/${rest%--*}"
+                    cp "$file" "$root/automations/${rest%--*}/${rest##*--}" ;;
+                  queue-*)    cp "$file" "$root/queues/${name#queue-}" ;;
+                  *)          cp "$file" "$root/$name" ;;
+                esac
+              done
+              secrets=/run/narsor/observer-secrets
+              mkdir -p -m 0700 "$secrets"
+              chmod 0700 "$secrets"
+              for file in /seed-secrets/*; do
+                [ -f "$file" ] || continue
+                install -m 0600 "$file" "$secrets/$(basename "$file")"
+              done
+          securityContext: &restricted
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/narsor }
+            - { name: catalog, mountPath: /seed, readOnly: true }
+            - { name: observer-secrets, mountPath: /seed-secrets, readOnly: true }
+            - { name: run, mountPath: /run/narsor }
+      containers:
+        - name: server
+          image: SERVER_IMAGE
+          command: ["/opt/narsor/bin/narsor-server", "--config", "/etc/narsor/config.yaml"]
+          env:
+            - { name: HOME, value: /var/lib/narsor }
+            - { name: RUST_LOG, value: narsor=info }
+          securityContext: *restricted
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/narsor }
+            - { name: config, mountPath: /etc/narsor, readOnly: true }
+            - { name: run, mountPath: /run/narsor }
+        - name: proxy
+          image: SERVER_IMAGE
+          command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+          env:
+            - { name: XDG_CONFIG_HOME, value: /tmp/caddy }
+            - { name: XDG_DATA_HOME, value: /tmp/caddy }
+          ports:
+            - { name: http, containerPort: 8443 }
+          securityContext: *restricted
+          volumeMounts:
+            - { name: proxy, mountPath: /etc/caddy, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+        - name: oidc
+          image: SERVER_IMAGE
+          command: ["python3", "/opt/narsor/bin/dev-oidc.py", "serve", "/var/lib/oidc", "--port", "5556"]
+          securityContext: *restricted
+          volumeMounts:
+            - { name: oidc, mountPath: /var/lib/oidc, readOnly: true }
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: narsor-server-data
+        - name: config
+          configMap:
+            name: narsor-server-config
+        - name: catalog
+          configMap:
+            name: narsor-catalog
+        - name: proxy
+          configMap:
+            name: narsor-server-proxy
+        - name: oidc
+          secret:
+            secretName: narsor-dev-oidc
+        - name: observer-secrets
+          secret:
+            secretName: narsor-observer-secrets
+            defaultMode: 0440   # with fsGroup: readable by the Pod user
+            optional: true
+        - name: run
+          emptyDir:
+            medium: Memory
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: narsor-server
+  namespace: narsor-user
+spec:
+  selector:
+    app.kubernetes.io/name: narsor-server
+  ports:
+    - name: http
+      port: 8443
+      targetPort: http

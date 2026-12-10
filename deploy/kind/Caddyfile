@@ -1,0 +1,16 @@
+# Test proxy in front of narsor-server (network mode). Not for production.
+#
+# It speaks plain HTTP but tells the server the client used HTTPS, so the
+# server's trusted-proxy check passes. The CLI reaches it on 127.0.0.1:8443,
+# Pods in kind on the docker gateway of the `kind` network (172.18.0.1:8443).
+{
+	admin off
+	auto_https off
+}
+
+:8443 {
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Forwarded-Proto https
+		flush_interval -1
+	}
+}
