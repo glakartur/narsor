@@ -22,6 +22,8 @@ mod operator;
 mod reads;
 mod runner_channel;
 mod scheduling;
+mod sleep;
+pub use sleep::{BusyReason, SleepVerdict};
 mod tasks;
 #[cfg(test)]
 mod tests;

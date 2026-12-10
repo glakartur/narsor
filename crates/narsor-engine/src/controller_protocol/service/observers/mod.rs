@@ -30,6 +30,7 @@ pub(in crate::controller_protocol::service) mod tests;
 
 pub use effects::MAX_EFFECT_DATA_BYTES;
 pub(crate) use entries::gate_scripts;
+pub(in crate::controller_protocol::service) use schedule::catalog_pairs;
 pub use schedule::{
     retry_delay_secs, ClaimedObserverRun, ObserverPass, RunOutcome, RunReport,
     MAX_CONSECUTIVE_FAILURES, MAX_RETRY_DELAY_SECS, MAX_STORED_LOG_BYTES, RUN_DEADLINE_MARGIN_SECS,

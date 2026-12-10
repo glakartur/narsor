@@ -242,7 +242,7 @@ pub use narsor_protocol::controller::ObserverRunOutcome as RunOutcome;
 pub use narsor_protocol::controller::ObserverRunReport as RunReport;
 
 /// The pairs of the catalogue's active queues, with their queue.
-fn catalog_pairs(catalog: &AutomationCatalogLoad) -> BTreeMap<AutomationKey, &Queue> {
+pub(in crate::controller_protocol::service) fn catalog_pairs(catalog: &AutomationCatalogLoad) -> BTreeMap<AutomationKey, &Queue> {
     let mut pairs = BTreeMap::new();
     for (name, queue) in &catalog.queues {
         for automation in &queue.automations {
