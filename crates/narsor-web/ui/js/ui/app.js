@@ -23,6 +23,9 @@ import { Toast } from './toast.js';
 
 const TAB_KEYS = TABS.map(([key]) => key);
 
+// The key actions every page shares (`keys.js`); the others act on their page.
+const EVERY_PAGE_ACTIONS = new Set(['help', 'refresh']);
+
 function typing(target) {
   return target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 }
@@ -76,7 +79,7 @@ export function App({ store, onSignOut }) {
     const sameView = shown.page === state.page && (state.page !== 'automations' || shown.queue === state.queue);
     if (sameView) window.history.replaceState(null, '', hash);
     else window.history.pushState(null, '', hash);
-  }, [state.page, state.queue, state.selectedTaskId, state.tab]);
+  }, [state.page, state.queue, state.selectedTaskId, state.tab, state.historyTaskId]);
   useEffect(() => {
     // An address that names another task opens its details (narrow screen);
     // coming back to the tasks view keeps the details as they were.
@@ -148,6 +151,8 @@ export function App({ store, onSignOut }) {
         return;
       }
       const action = pageKeyAction(event, store.state.page);
+      // The History keys act on the History view, which handles them itself.
+      if (store.state.page === 'history' && !EVERY_PAGE_ACTIONS.has(action)) return;
       if (action && keyActions[action]() !== false) event.preventDefault();
     };
     window.addEventListener('keydown', onKey);

@@ -206,7 +206,8 @@ export function sumUsage(timeline) {
   return sum;
 }
 
-const money = (value) => `$${value.toFixed(2)}`;
+/** An amount in dollars: `$1.50`. */
+export const money = (value) => `$${value.toFixed(2)}`;
 const tokens = (counts) => `↑${scaled(counts.input)} ↓${scaled(counts.output)}`;
 const together = (count) => `↕${scaled(count)}`;
 const group = (parts) => parts.filter(Boolean).join(' ');

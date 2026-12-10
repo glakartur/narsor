@@ -65,3 +65,25 @@ test('page keys: Enter and Space on a focused control keep its native activation
   assert.equal(key(' ', on(false)), 'nextWaiting');
   assert.equal(key('ArrowDown', on(true)), 'next', 'other keys still work on a control');
 });
+
+test('a selected archived task is in the address and comes back from it', () => {
+  assert.deepEqual(routeOf('#/history/task%201'), { page: 'history', taskId: 'task 1' });
+  assert.deepEqual(routeOf('#/history'), { page: 'history', taskId: null });
+  const store = new Store({});
+  store.openRoute(routeOf('#/history/task%201'));
+  assert.equal(store.state.historyTaskId, 'task 1');
+  assert.equal(hashOf(store.state), '#/history/task%201');
+  store.openRoute(routeOf('#/tasks'));
+  store.openRoute(routeOf('#/history'));
+  assert.equal(hashOf(store.state), '#/history/task%201', 'History shows its last selection');
+});
+
+test('page keys on History: arrows move, Enter opens the details, / searches; task keys do not apply', () => {
+  const key = (k, page = 'history') => pageKeyAction({ key: k }, page);
+  assert.equal(key('ArrowDown'), 'next');
+  assert.equal(key('ArrowUp'), 'previous');
+  assert.equal(key('Enter'), 'openDetails');
+  assert.equal(key('/'), 'filter');
+  for (const taskOnly of [' ', 'z', 'N', '.', '+', '-']) assert.equal(key(taskOnly), null, taskOnly);
+  for (const page of ['automations', 'repositories']) assert.equal(key('ArrowDown', page), null, page);
+});

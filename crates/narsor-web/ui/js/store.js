@@ -126,7 +126,8 @@ export const PAGES = VIEWS.map(([page]) => page);
 
 /**
  * The view an address names: `#/tasks`, `#/task/<id>/<tab>`, `#/history`,
- * `#/automations`, `#/automations/<queue>` or `#/repositories`. The old
+ * `#/history/<id>`, `#/automations`, `#/automations/<queue>` or
+ * `#/repositories`. The old
  * `#/queues…` addresses name the automations page. Any other address
  * names the tasks page.
  */
@@ -137,7 +138,7 @@ export function routeOf(hash) {
     case 'task': if (name) return { page: 'tasks', taskId: name, tab: tab ?? null }; break;
     case 'automations':
     case 'queues': return { page: 'automations', queue: name };
-    case 'history':
+    case 'history': return { page: 'history', taskId: name };
     case 'repositories': return { page: kind };
     default: break;
   }
@@ -148,7 +149,7 @@ export function routeOf(hash) {
 export function hashOf(state) {
   switch (state.page) {
     case 'automations': return state.queue ? `#/automations/${encodeURIComponent(state.queue)}` : '#/automations';
-    case 'history': return '#/history';
+    case 'history': return state.historyTaskId ? `#/history/${encodeURIComponent(state.historyTaskId)}` : '#/history';
     case 'repositories': return '#/repositories';
     default: return state.selectedTaskId ? `#/task/${encodeURIComponent(state.selectedTaskId)}/${state.tab}` : '#/tasks';
   }
@@ -184,6 +185,27 @@ export function nextWaiting(rows, selected) {
     if (needsOperator(stateIcon(task))) return task.task_id;
   }
   return null;
+}
+
+/**
+ * The History selection after a step of `delta` over the shown rows (task
+ * ids, in table order): the next or previous row, staying at the ends.
+ * With no selection, or one the search hides, it is the first shown row.
+ */
+export function historyStep(shownIds, selected, delta) {
+  if (!shownIds.length) return selected;
+  const index = shownIds.indexOf(selected);
+  if (index < 0) return shownIds[0];
+  return shownIds[Math.min(shownIds.length - 1, Math.max(0, index + delta))];
+}
+
+/**
+ * The notice for a History selection that is not in the loaded archive
+ * (`archived`: the task summaries); `null` when it is, or nothing is selected.
+ */
+export function missingHistoryTask(taskId, archived) {
+  if (!taskId || (archived ?? []).some((task) => task.task_id === taskId)) return null;
+  return `task ${taskId} is not in the archive`;
 }
 
 const browserClock = {
@@ -463,7 +485,24 @@ export class Store {
       if (route.tab && (!tabs || tabs.includes(route.tab))) patch.tab = route.tab;
     }
     if (patch.page === 'automations' && route.queue !== undefined) patch.queue = route.queue;
+    if (patch.page === 'history' && route.taskId) patch.historyTaskId = route.taskId;
     this.set(patch);
+  }
+
+  /** Moves the History selection by `delta` over the shown rows (task ids). */
+  stepHistory(shownIds, delta) {
+    this.set({ historyTaskId: historyStep(shownIds, this.state.historyTaskId, delta) });
+  }
+
+  /**
+   * Once the archive is loaded: a selection not in it is dropped, with a
+   * notice, so History shows no selection (an old or foreign link).
+   */
+  settleHistorySelection(archived) {
+    const notice = missingHistoryTask(this.state.historyTaskId, archived);
+    if (!notice) return;
+    this.set({ historyTaskId: null });
+    this.notify('warning', notice);
   }
 
   /** Opens the automations page: the list of queues, or one queue. */
