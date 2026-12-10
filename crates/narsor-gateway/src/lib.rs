@@ -19,6 +19,8 @@ pub mod decision;
 pub mod fleet;
 pub mod instance_api;
 pub mod kube;
+pub mod proxy;
 pub mod route;
 pub mod settings;
 pub mod supervisor;
+pub mod wake_gate;

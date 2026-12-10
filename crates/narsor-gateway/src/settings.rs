@@ -167,12 +167,13 @@ impl GatewaySettings {
         if poll_interval.is_zero() {
             check("--poll-interval", Err("must be longer than 0s".to_string()));
         }
-        if !args.upstream_template.contains("{namespace}")
-            || !args.upstream_template.contains("{port}")
+        let template = &args.upstream_template;
+        if !(template.starts_with("http://") || template.starts_with("https://"))
+            || !template.contains("{port}")
         {
             check(
                 "--upstream-template",
-                Err("must contain {namespace} and {port}".to_string()),
+                Err("must be an http(s) URL with {port}".to_string()),
             );
         }
         let client_config = client_config(&args, &mut problems);
