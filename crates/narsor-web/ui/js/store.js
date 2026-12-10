@@ -52,6 +52,15 @@ export function reconnectDelay(failures) {
   return Math.min(250 * 2 ** (failures - 1), 15_000);
 }
 
+/** How long the interface waits for a waking instance before it treats
+ * the answers as an ordinary failure (as `narsor-cli` does). */
+export const WAKE_BUDGET_MS = 180_000;
+
+/** The wait a `503 instance_waking` asks for: its `Retry-After`, at least a second. */
+export function wakingDelay(error, fallback) {
+  return Math.max(1000, error?.retryAfterMs ?? fallback);
+}
+
 /** The text and role of the connection state. */
 export function connectionText(connection, now) {
   switch (connection.state) {
@@ -311,12 +320,21 @@ export class Store {
       harnessPending: null,
       connection: { ...this.state.connection, state: 'live', lastData: now, retryAt: null },
     };
+    this.wakingSince = null;
     this.set(patch);
     if (selected !== null && old.some((task) => task.task_id === selected) && !tasks.some((task) => task.task_id === selected)) {
       const gone = old.find((task) => task.task_id === selected);
       const chosen = tasks.find((task) => task.task_id === next);
       this.notify('warning', `${titleOf(gone)}: gone from the list (archived)${chosen ? `; selected ${titleOf(chosen)}` : ''}`);
     }
+  }
+
+  /** Whether the instance has been waking for less than the budget; the
+   * first waking answer starts the budget, any data ends it. */
+  withinWakeBudget() {
+    const now = this.clock.now();
+    if (this.wakingSince === null || this.wakingSince === undefined) this.wakingSince = now;
+    return now - this.wakingSince < WAKE_BUDGET_MS;
   }
 
   onFailure(error) {
@@ -327,13 +345,17 @@ export class Store {
     }
     this.failures += 1;
     let delay = retryDelay(this.failures);
-    const connection = this.state.connection;
-    if (error?.waking) {
-      delay = error.retryAfterMs ?? delay;
+    let connection = this.state.connection;
+    if (error?.waking && this.withinWakeBudget()) {
+      delay = wakingDelay(error, delay);
       this.set({ connection: { ...connection, state: 'waking', retryAt: this.clock.now() + delay } });
     } else if (!error?.transient) {
       this.set({ connection: { ...connection, state: 'disconnected', retryAt: null } });
-    } else if (connection.lastData !== null) {
+    } else if (connection.lastData === null) {
+      if (connection.state === 'waking') {
+        this.set({ connection: { ...connection, state: 'connecting', retryAt: null } });
+      }
+    } else {
       this.set({ connection: { ...connection, state: 'retrying', retryAt: this.clock.now() + delay } });
     }
     this.schedule('refresh', delay, () => this.refresh());
@@ -354,6 +376,7 @@ export class Store {
       for await (const envelope of this.api.streamEvents(this.state.cursor, controller.signal)) {
         delivered = true;
         this.streamFailures = 0;
+        this.wakingSince = null;
         this.set({
           cursor: envelope.cursor,
           connection: { ...this.state.connection, state: 'live', lastData: this.clock.now(), retryAt: null },
@@ -373,8 +396,9 @@ export class Store {
       if (controller.signal.aborted) return;
       if (error?.transient) {
         this.streamFailures += 1;
-        const delay = error.waking ? (error.retryAfterMs ?? reconnectDelay(this.streamFailures)) : reconnectDelay(this.streamFailures);
-        const state = error.waking ? 'waking' : 'retrying';
+        const waking = error.waking && this.withinWakeBudget();
+        const delay = waking ? wakingDelay(error, reconnectDelay(this.streamFailures)) : reconnectDelay(this.streamFailures);
+        const state = waking ? 'waking' : 'retrying';
         this.set({ connection: { ...this.state.connection, state, retryAt: this.clock.now() + delay } });
         this.schedule('stream', delay, () => this.ensureStream());
       } else if (error?.kind === 'unauthorized' || error?.kind === 'forbidden') {

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  Store, connectionText, mutationGate, nextWaiting, reconnectDelay, refusalOf, retryDelay, settleSelection, staleLabel,
+  Store, WAKE_BUDGET_MS, connectionText, mutationGate, nextWaiting, reconnectDelay, refusalOf, retryDelay, settleSelection, staleLabel,
 } from '../ui/js/store.js';
 import { ApiError } from '../ui/js/api.js';
 
@@ -180,4 +180,20 @@ test('a waking instance has its own text, countdown and gate', () => {
     mutationGate({ state: 'waking', lastData: null, retryAt: 5000 }, 0),
     'waking the instance: actions that change state are blocked',
   );
+});
+
+test('a waking instance waits at least a second and only for a while', async () => {
+  const clock = fakeClock();
+  const waking = new ApiError({ status: 503, code: 'instance_waking', kind: 'degraded', retryAfterMs: 0 });
+  const api = fakeApi([waking]);
+  const store = new Store(api, { clock });
+  await store.refresh();
+  assert.equal(store.state.connection.state, 'waking');
+  assert.equal(store.state.connection.retryAt - clock.now(), 1000);
+
+  // Still waking after the budget: an ordinary retry with its back-off.
+  clock.advance(WAKE_BUDGET_MS + 1000);
+  await flush();
+  assert.equal(store.state.connection.state, 'connecting');
+  store.stop();
 });

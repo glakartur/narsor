@@ -124,6 +124,14 @@ async fn nothing_told_carries_the_token() {
 /// the first `waking` requests, then the task list; it records the `Prefer`
 /// header of every request.
 async fn waking_gateway(waking: usize) -> (SocketAddr, Arc<Mutex<Vec<Option<String>>>>) {
+    waking_gateway_after(waking, "1").await
+}
+
+/// [`waking_gateway`] with the `Retry-After` value `retry_after`.
+async fn waking_gateway_after(
+    waking: usize,
+    retry_after: &'static str,
+) -> (SocketAddr, Arc<Mutex<Vec<Option<String>>>>) {
     use axum::http::{HeaderMap, StatusCode};
     use axum::response::IntoResponse;
     let prefers: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
@@ -142,7 +150,7 @@ async fn waking_gateway(waking: usize) -> (SocketAddr, Arc<Mutex<Vec<Option<Stri
             if count <= waking {
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
-                    [("retry-after", "1"), ("content-type", "application/json")],
+                    [("retry-after", retry_after), ("content-type", "application/json")],
                     r#"{"code":"instance_waking","message":"Waking the instance…"}"#,
                 )
                     .into_response()
@@ -216,4 +224,16 @@ async fn the_event_stream_reports_a_waking_instance() {
         Some(Some(Duration::from_secs(1))),
         "{first}"
     );
+}
+
+#[tokio::test]
+async fn a_zero_retry_after_still_waits_a_second() {
+    let (address, prefers) = waking_gateway_after(2, "0").await;
+    let client = remote_client(address).with_wake_retry(Duration::from_secs(30), |_| {});
+
+    let started = std::time::Instant::now();
+    client.control_tasks().await.expect("the list after the wake");
+
+    assert!(started.elapsed() >= Duration::from_secs(2), "{:?}", started.elapsed());
+    assert_eq!(prefers.lock().unwrap().len(), 3);
 }

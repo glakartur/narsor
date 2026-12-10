@@ -1336,7 +1336,11 @@ impl ApiClient {
             let Some(delay) = error.waking() else {
                 return result;
             };
-            let delay = delay.unwrap_or(DEFAULT_WAKE_DELAY);
+            // At least a second: a `Retry-After: 0` must not become a
+            // request loop.
+            let delay = delay
+                .unwrap_or(DEFAULT_WAKE_DELAY)
+                .max(Duration::from_secs(1));
             if started.elapsed() + delay > retry.budget {
                 return result;
             }
