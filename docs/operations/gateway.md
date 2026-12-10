@@ -39,6 +39,23 @@ boundary.
 - **Path mode** (`routing.mode: path`): `https://<host>/u/<user>`. Use it only
   for a single user, or users who trust each other.
 
+In path mode the service worker blocks are not enough on their own: if a
+user opens another user's `/u/<name>/…` page in the tab that holds their
+token, that page can read the token from the tab's `sessionStorage`, and it
+can open or frame the other user's pages and script them as the same origin.
+
+**Use a dedicated base domain** in host mode, such as `narsor.example.com`,
+never the company's main domain (`example.com`). User hosts are same-site
+with every other host under the base domain, so a user's server could set
+cookies for sibling applications there, and user names could collide with
+real host names (`www`, `login`), whose own DNS records win over the
+wildcard. Adding the base domain to the Public Suffix List is optional
+extra hardening.
+
+The gateway refuses every request that fetches a service worker script, in
+both modes. Narsor's web UI uses none; a page that needs one does not work
+through the gateway.
+
 The gateway matches exactly one DNS label before the base domain
 (`alice.narsor.example.com`; `a.b.narsor.example.com` and other domains get
 `404`), compares case-insensitively and ignores the port.
