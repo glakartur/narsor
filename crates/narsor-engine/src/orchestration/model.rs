@@ -10,7 +10,9 @@ use crate::domain::human_input::HumanInputDelivery;
 pub use crate::domain::runner_snapshot::{
     PendingInputRef, RunnerSnapshot, RETIRED_CONDUCTOR_HARNESS,
 };
-use crate::domain::{BackendId, ExecutionStatus, TaskId, TaskLaunchSpec, WorkspaceHeader};
+use crate::domain::{
+    BackendId, ExecutionStatus, TaskId, TaskLaunchSpec, TerminalStatus, WorkspaceHeader,
+};
 use chrono::{DateTime, Utc};
 use narsor_protocol::api::{ConversationState, Timeline};
 use narsor_protocol::controller::{MoveTaskTarget, STORAGE_DELETED_AT_ARCHIVE};
@@ -477,6 +479,14 @@ pub struct TaskRecord {
     /// before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_run: Option<ArchivedRun>,
+    /// How the task ended (R19, R20). Set by every runner snapshot that
+    /// reports a terminal state of the sealed workflow, so the latest end
+    /// wins (a finished task can be sent back to a step and end again);
+    /// frozen at archive, which fills it when it is still missing
+    /// ([`TaskOutcome::at_archive`]). `None` before the task ended and for
+    /// records archived before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<TaskOutcome>,
     /// Where the timeline of the last runner snapshot is stored; `None`
     /// when that snapshot had none, when no runner reported yet, for an
     /// archival task, and for a record of a version before 4, whose
@@ -1109,6 +1119,88 @@ pub struct ArchivedRun {
     /// The last reported workspace headers, as reported.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<WorkspaceHeader>,
+}
+
+/// How a task ended, as its record keeps it ([`TaskRecord::outcome`]).
+/// `state` is the workflow state the runner last reported; `None` when no
+/// runner reported one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TaskOutcome {
+    /// The run reached a terminal state of its workflow, with the status
+    /// the workflow declares for it (`completed` when it declares none).
+    Terminal {
+        state: String,
+        status: TerminalStatus,
+    },
+    /// The task was archived while stopped (or pausing) short of a
+    /// terminal state.
+    Stopped {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<String>,
+    },
+    /// The task was archived after its run failed short of a terminal
+    /// state, or after its workload was lost.
+    Error {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<String>,
+    },
+    /// The task was archived in any other state short of a terminal one:
+    /// queued, starting or running.
+    Unfinished {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<String>,
+    },
+}
+
+impl TaskOutcome {
+    /// The terminal outcome the last runner snapshot of `record` shows: its
+    /// execution status is terminal and the state it reports is `terminal`
+    /// in the sealed workflow (D80). The status is the one the workflow
+    /// declares for that state, `completed` for the list form of
+    /// `terminal_states`. `None` otherwise, and when the sealed workflow
+    /// cannot be read. Parses the sealed workflow only for a terminal
+    /// execution status, so a running task's reports do not pay for it.
+    pub fn terminal_of(record: &TaskRecord) -> Option<Self> {
+        let snapshot = &record.runner.as_ref()?.snapshot;
+        if !snapshot.execution_status.is_terminal() {
+            return None;
+        }
+        let state = snapshot.execution_cursor.current_state.as_deref()?;
+        let definition = record.launch_spec.definition().ok()?;
+        let declared = definition.states.get(state).filter(|s| s.terminal)?;
+        Some(Self::Terminal {
+            state: state.to_string(),
+            status: declared.terminal_status.unwrap_or_default(),
+        })
+    }
+
+    /// The outcome a task gets when it is archived without one: the
+    /// terminal rule first ([`Self::terminal_of`]: a task that ended before
+    /// the outcome was recorded), else from the runner state it was archived
+    /// from (`previous`) and its last runner snapshot:
+    ///
+    /// * `error`: the last snapshot's execution status is `failed`, or the
+    ///   task was `Interrupted` or `Unknown` (its workload was lost);
+    /// * `stopped`: the task was `Stopped` or `PauseRequested`;
+    /// * `unfinished`: anything else (queued, provisioning, running).
+    ///
+    /// Each carries the state the last snapshot reported.
+    pub fn at_archive(record: &TaskRecord, previous: RunnerState) -> Self {
+        if let Some(terminal) = Self::terminal_of(record) {
+            return terminal;
+        }
+        let snapshot = record.runner.as_ref().map(|runner| &runner.snapshot);
+        let state = snapshot.and_then(|snapshot| snapshot.execution_cursor.current_state.clone());
+        let failed =
+            snapshot.is_some_and(|snapshot| snapshot.execution_status == ExecutionStatus::Failed);
+        match previous {
+            _ if failed => Self::Error { state },
+            RunnerState::Interrupted | RunnerState::Unknown => Self::Error { state },
+            RunnerState::Stopped | RunnerState::PauseRequested => Self::Stopped { state },
+            _ => Self::Unfinished { state },
+        }
+    }
 }
 
 /// `timeline` reduced to what outlives the task storage: one header row per

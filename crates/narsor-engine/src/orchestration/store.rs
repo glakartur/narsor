@@ -1431,6 +1431,7 @@ mod tests {
         let mut stored: serde_json::Value =
             serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         stored.as_object_mut().unwrap().remove("archived_run");
+        stored.as_object_mut().unwrap().remove("outcome");
         fs::write(&file, serde_json::to_vec(&stored).unwrap()).unwrap();
 
         let loaded = OrchestrationStore::new(paths).load_task(&task_id);
@@ -1439,6 +1440,7 @@ mod tests {
         let record = loaded.expect("an old-shape archived record loads");
         assert!(record.runner_state.is_archival());
         assert_eq!(record.archived_run, None);
+        assert_eq!(record.outcome, None);
     }
 
     #[test]

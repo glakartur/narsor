@@ -7421,6 +7421,7 @@ mod task_app_create_render {
                     .with_ymd_and_hms(2026, 11, 12, 12, 0, 0)
                     .unwrap(),
             ),
+            outcome: None,
         });
         task
     }
@@ -7447,9 +7448,9 @@ mod task_app_create_render {
             vec![archived_with_run("old", Some("NAR-9"), Some(1.0))],
             "c",
         ));
-        let screen = draw_app(&mut app, 230, 30, false);
+        let screen = draw_app(&mut app, 250, 30, false);
 
-        let row = list_line(&screen, "NAR-9", layout::list_width(230, true));
+        let row = list_line(&screen, "NAR-9", layout::list_width(250, true));
 
         let created = chrono::Utc.with_ymd_and_hms(2026, 11, 10, 9, 0, 0).unwrap();
         let ended = chrono::Utc
@@ -7502,6 +7503,56 @@ mod task_app_create_render {
                 .unwrap()
         };
         assert_eq!(column("older"), column("none"));
+    }
+
+    /// Covers AE2 of the outcome: each row says how its task ended, and a
+    /// task whose server recorded no outcome (or an older server) says
+    /// "unknown".
+    #[test]
+    fn a_history_row_shows_how_its_task_ended() {
+        use narsor_protocol::controller::{TaskOutcomeKind, TaskOutcomeView, TerminalStatusView};
+        let ended = |id: &str, kind, state: Option<&str>, status| {
+            let mut task = archived_with_run(id, None, Some(1.0));
+            task.archived_run.as_mut().unwrap().outcome = Some(TaskOutcomeView {
+                kind,
+                state: state.map(str::to_string),
+                status,
+            });
+            task
+        };
+        let mut app = app();
+        alt(&mut app, '2');
+        app.open_history(listing(
+            vec![
+                ended(
+                    "one",
+                    TaskOutcomeKind::Terminal,
+                    Some("rejected"),
+                    Some(TerminalStatusView::Failed),
+                ),
+                ended("two", TaskOutcomeKind::Stopped, Some("review"), None),
+                ended(
+                    "three",
+                    TaskOutcomeKind::Unfinished,
+                    Some("implement"),
+                    None,
+                ),
+                archived_with_run("four", None, Some(1.0)),
+            ],
+            "c",
+        ));
+        let screen = draw_app(&mut app, 230, 30, false);
+        let list = layout::list_width(230, true);
+
+        for (id, expected) in [
+            ("one", "failed"),
+            ("two", "stopped"),
+            ("three", "in implement"),
+            ("four", "unknown"),
+        ] {
+            let row = list_line(&screen, &format!("Raport {id}"), list);
+            assert!(row.contains(expected), "{id}: {row}");
+        }
     }
 
     /// Covers AE3: the columns drop in the order of the origin as the list

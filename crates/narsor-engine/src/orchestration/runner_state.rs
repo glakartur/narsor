@@ -19,8 +19,8 @@ use super::model::{
     GateAutomation, GateAutomationPhase, GateChange, GateExit, GateExitAuthor, GateHookAttemptLog,
     GateHookOutcome, GateHookStatus, GateScripts, HeldExitItem, InputOutcome, InputRequest,
     InputStatus, InputUpdate, OperatorCommandStatus, QueuedInput, RunnerObservation,
-    RunnerReportOutcome, RunnerSnapshot, RunnerState, TaskEventKind, TaskProvenance, TaskRecord,
-    WatchedGate, GATE_HOOK_RETRY_DELAYS_SECS,
+    RunnerReportOutcome, RunnerSnapshot, RunnerState, TaskEventKind, TaskOutcome, TaskProvenance,
+    TaskRecord, WatchedGate, GATE_HOOK_RETRY_DELAYS_SECS,
 };
 use super::store::TimelineWrite;
 use crate::automations::HookPhase;
@@ -258,6 +258,13 @@ impl ControlPlane {
                     safe_point_generation,
                     timeline_digest,
                 });
+                // Every end the runner reports replaces the outcome, until
+                // the archive freezes it.
+                if record.archive.is_none() {
+                    if let Some(outcome) = TaskOutcome::terminal_of(record) {
+                        record.outcome = Some(outcome);
+                    }
+                }
                 refresh_slot_release_due(record, now, grace);
                 Ok(Mutation::Changed(kind, (true, gate_change, reopened)))
             })?;

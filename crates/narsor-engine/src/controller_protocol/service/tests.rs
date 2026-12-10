@@ -517,6 +517,31 @@ fn an_archived_task_lists_the_usage_and_the_last_end_of_the_run_it_shows() {
     );
 }
 
+/// The list carries the outcome the record keeps, with its kind, state and
+/// status.
+#[test]
+fn an_archived_task_lists_the_outcome_its_record_keeps() {
+    use super::tasks::archived_run_totals;
+    use crate::domain::TerminalStatus;
+    use narsor_protocol::controller::{TaskOutcomeKind, TaskOutcomeView, TerminalStatusView};
+    let mut record = archived_with(None, None);
+    record.outcome = Some(crate::orchestration::TaskOutcome::Terminal {
+        state: "rejected".into(),
+        status: TerminalStatus::Failed,
+    });
+
+    let totals = archived_run_totals(&record).expect("archived");
+
+    assert_eq!(
+        totals.outcome,
+        Some(TaskOutcomeView {
+            kind: TaskOutcomeKind::Terminal,
+            state: Some("rejected".into()),
+            status: Some(TerminalStatusView::Failed),
+        })
+    );
+}
+
 /// A task with no timeline at all has the field, empty; one that is not
 /// archived has none.
 #[test]
@@ -524,7 +549,10 @@ fn an_archived_task_without_a_timeline_lists_no_totals_and_an_active_one_no_fiel
     use super::tasks::archived_run_totals;
 
     let empty = archived_run_totals(&archived_with(None, None)).expect("archived");
-    assert_eq!((empty.usage, empty.ended_at), (None, None));
+    assert_eq!(
+        (empty.usage, empty.ended_at, empty.outcome),
+        (None, None, None)
+    );
     assert_eq!(
         archived_run_totals(&record_of(None, RunnerState::Running)),
         None

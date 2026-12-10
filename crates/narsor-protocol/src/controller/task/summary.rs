@@ -156,6 +156,50 @@ pub struct ArchivedRunTotals {
     /// the record has to the moment the workflow reached its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<DateTime<Utc>>,
+    /// How the task ended, as the server recorded it; `None` for a task
+    /// archived before the outcome was kept and from a server before the
+    /// field: a client then shows "unknown".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<TaskOutcomeView>,
+}
+
+/// How an archived task ended. `state` is the workflow state the runner
+/// last reported; `status` is set for a `terminal` outcome only.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TaskOutcomeView {
+    pub kind: TaskOutcomeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<TerminalStatusView>,
+}
+
+/// The kind of a [`TaskOutcomeView`]. A client that meets a kind it does
+/// not know reads `Unrecognized` and shows "unknown".
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOutcomeKind {
+    /// The run reached a terminal state of its workflow.
+    Terminal,
+    /// The task was archived while stopped short of a terminal state.
+    Stopped,
+    /// The run failed short of a terminal state, or its workload was lost.
+    Error,
+    /// The task was archived in any other state short of a terminal one.
+    Unfinished,
+    #[serde(other)]
+    Unrecognized,
+}
+
+/// The status a workflow declares for the terminal state a task ended in.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalStatusView {
+    Completed,
+    Failed,
+    Cancelled,
+    #[serde(other)]
+    Unrecognized,
 }
 
 /// `GET /control/v1/tasks/:task_id` query.
@@ -415,5 +459,39 @@ mod tests {
         assert_eq!(usage.cost_usd, Some(0.5));
         assert_eq!((usage.total, usage.conductor_cost_usd), (None, None));
         assert_eq!(totals.ended_at, None);
+        assert_eq!(totals.outcome, None);
+    }
+
+    /// The outcome has the shape the web client reads, and a kind or a
+    /// status from a newer server reads as `Unrecognized` instead of failing
+    /// the whole list.
+    #[test]
+    fn an_outcome_keeps_its_wire_shape_and_tolerates_what_a_newer_server_sends() {
+        let terminal = TaskOutcomeView {
+            kind: TaskOutcomeKind::Terminal,
+            state: Some("rejected".into()),
+            status: Some(TerminalStatusView::Failed),
+        };
+        assert_eq!(
+            serde_json::to_value(&terminal).unwrap(),
+            serde_json::json!({"kind": "terminal", "state": "rejected", "status": "failed"})
+        );
+        assert_eq!(
+            serde_json::to_value(TaskOutcomeView {
+                kind: TaskOutcomeKind::Stopped,
+                state: None,
+                status: None,
+            })
+            .unwrap(),
+            serde_json::json!({"kind": "stopped"})
+        );
+
+        let newer: ArchivedRunTotals = serde_json::from_str(
+            r#"{"outcome":{"kind":"vanished","state":"x","status":"exploded"}}"#,
+        )
+        .unwrap();
+        let outcome = newer.outcome.expect("an outcome");
+        assert_eq!(outcome.kind, TaskOutcomeKind::Unrecognized);
+        assert_eq!(outcome.status, Some(TerminalStatusView::Unrecognized));
     }
 }

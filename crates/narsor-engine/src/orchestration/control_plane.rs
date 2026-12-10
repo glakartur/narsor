@@ -23,7 +23,7 @@ use super::model::{
     BackendLease, CommandActor, CommandOutcome, CommandReceipt, CommandRequest, ControllerReport,
     LeaseToken, MaterialChange, NewTask, Observation, ObservedState, OwnerCommand, OwnerRef,
     ReaderLease, ReportOutcome, ResumeState, RunnerState, SlotReleaseClass, SlotReleaseReason,
-    TaskAssignment, TaskEvent, TaskEventKind, TaskRecord, TaskUsageWait, WorkloadLoss,
+    TaskAssignment, TaskEvent, TaskEventKind, TaskOutcome, TaskRecord, TaskUsageWait, WorkloadLoss,
     BACKEND_LEASE_VERSION, TASK_RECORD_VERSION,
 };
 use super::position::{key_after, key_at};
@@ -243,6 +243,7 @@ impl ControlPlane {
             exiting_gates: Vec::new(),
             provenance: request.provenance,
             archived_run: None,
+            outcome: None,
             history: None,
             last_event: TaskEvent {
                 sequence: 1,
@@ -490,7 +491,13 @@ impl ControlPlane {
                             Some(_) => None,
                             None => self.store.reported_steps(record)?,
                         };
-                        archive(record, steps.as_ref(), &request.idempotency_key, now);
+                        archive(
+                            record,
+                            previous,
+                            steps.as_ref(),
+                            &request.idempotency_key,
+                            now,
+                        );
                     }
                 }
             }
@@ -1454,8 +1461,10 @@ fn reports_loss(observation: Observation) -> bool {
 }
 
 /// Sets the archive tombstone; completes at once when nothing was created.
+/// `previous` is the runner state the task is archived from.
 fn archive(
     record: &mut TaskRecord,
+    previous: RunnerState,
     steps: Option<&Timeline>,
     idempotency_key: &str,
     now: DateTime<Utc>,
@@ -1474,6 +1483,11 @@ fn archive(
             timeline: steps.map(archived_timeline),
             workspaces: runner.snapshot.workspaces.clone(),
         });
+    }
+    // Frozen the same way: a task that ended before the outcome was kept,
+    // or never reached a terminal state, gets one now.
+    if record.outcome.is_none() {
+        record.outcome = Some(TaskOutcome::at_archive(record, previous));
     }
     if never_created {
         record.runner_state = RunnerState::Archived;
