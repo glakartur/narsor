@@ -20,6 +20,10 @@ install it.
 
 - [Linux installation and server operation](operations/installation.md)
 - [Remote execution backends](operations/remote-backends.md)
+- [Administering Narsor on Kubernetes](operations/administration.md) — `narsor-admin`: one instance per user, fleet upgrades.
+- [Quick start: Narsor on a Rancher project](operations/rancher-quickstart.md)
+- [The gateway and sleeping instances](operations/gateway.md)
+- [OIDC login](operations/oidc-login.md) — `narsor-cli auth login` with any OIDC provider.
 - [Updates](operations/updates.md) — update order for changes of the protocol or the stored data.
 
 ## Development (`docs/dev/`)
