@@ -423,7 +423,8 @@ fn the_instance_chart_renders_one_locked_down_instance() {
              "resourceNames": deployments, "verbs": ["get"]},
             {"apiGroups": [""], "resources": ["configmaps"],
              "resourceNames": ["narsor-gateway-state"], "verbs": ["get", "patch", "update"]},
-            {"apiGroups": [""], "resources": ["services", "endpoints"], "verbs": ["get"]},
+            {"apiGroups": [""], "resources": ["secrets"],
+             "resourceNames": ["narsor-gateway-secret"], "verbs": ["get"]},
         ])
     );
     let gateway_binding = named(&documents, "RoleBinding", "narsor-gateway").unwrap();
