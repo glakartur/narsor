@@ -23,6 +23,10 @@ pub enum Op {
         controller: String,
     },
     Rollout(String),
+    GatewayHelm {
+        release: String,
+        image: String,
+    },
     RegistrySet(String),
     RegistryRemove(String),
     Uninstall(String),
@@ -107,6 +111,19 @@ fn image(values: &Value, key: &str) -> String {
 }
 
 impl Cluster for FakeCluster {
+    fn helm_upgrade_gateway(
+        &self,
+        gateway: &crate::config::GatewayRelease,
+        image: &str,
+        _description: &str,
+    ) -> Result<()> {
+        self.record(Op::GatewayHelm {
+            release: gateway.release.clone(),
+            image: image.to_string(),
+        });
+        Ok(())
+    }
+
     fn release(&self, release: &str) -> Result<Option<Release>> {
         Ok(self.releases.borrow().get(release).map(|(r, _)| r.clone()))
     }

@@ -368,6 +368,31 @@ impl Cluster for CliCluster {
         self.helm(&args).map(|_| ())
     }
 
+    fn helm_upgrade_gateway(
+        &self,
+        gateway: &crate::config::GatewayRelease,
+        image: &str,
+        description: &str,
+    ) -> Result<()> {
+        let image = format!("image={image}");
+        let mut args = vec![
+            "upgrade",
+            &gateway.release,
+            &gateway.chart,
+            "--namespace",
+            &self.system_namespace,
+            "--reuse-values",
+            "--set-string",
+            &image,
+            "--description",
+            description,
+        ];
+        if let Some(version) = &gateway.chart_version {
+            args.extend(["--version", version]);
+        }
+        self.helm(&args).map(|_| ())
+    }
+
     fn helm_uninstall(&self, release: &str) -> Result<()> {
         self.helm(&["uninstall", release, "-n", &self.system_namespace, "--wait"])
             .map(|_| ())

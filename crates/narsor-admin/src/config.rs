@@ -47,6 +47,28 @@ pub struct AdminConfig {
     /// Extra chart values for every instance.
     #[serde(default = "empty_object")]
     pub values: serde_json::Value,
+    /// The gateway release `upgrade --all` moves to the release's gateway
+    /// image; `None`: the gateway is upgraded by hand.
+    #[serde(default)]
+    pub gateway: Option<GatewayRelease>,
+}
+
+/// The `narsor-gateway` Helm release in the system namespace.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayRelease {
+    /// The release name.
+    #[serde(default = "default_gateway_release")]
+    pub release: String,
+    /// The gateway chart: an `oci://` reference or a local path.
+    pub chart: String,
+    /// The chart version (`--version`).
+    #[serde(default)]
+    pub chart_version: Option<String>,
+}
+
+fn default_gateway_release() -> String {
+    "narsor-gateway".to_string()
 }
 
 /// The OIDC values of every instance.
@@ -132,6 +154,22 @@ impl AdminConfig {
         if !config.values.is_object() {
             return refuse("values must be a mapping of chart values");
         }
+        if let Some(gateway) = &config.gateway {
+            let release = gateway.release.as_bytes();
+            let label = !release.is_empty()
+                && release.len() <= 53
+                && release[0].is_ascii_lowercase()
+                && release
+                    .iter()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-');
+            if !label {
+                return refuse("gateway.release must be a Helm release name (a-z, 0-9, '-')");
+            }
+            let chart = gateway.chart.trim();
+            if chart.is_empty() || chart.starts_with('-') {
+                return refuse("gateway.chart must name the gateway chart (oci://… or a path)");
+            }
+        }
         Ok(config)
     }
 
@@ -168,5 +206,21 @@ mod tests {
             .expect_err("unknown key")
             .to_string();
         assert!(error.contains("colour"), "{error}");
+    }
+
+    #[test]
+    fn a_gateway_release_is_checked_before_it_reaches_helm() {
+        let gateway = AdminConfig::parse(&format!("{BASE}gateway: {{chart: ./gateway}}\n"))
+            .expect("a valid configuration");
+        assert_eq!(gateway.gateway.unwrap().release, "narsor-gateway");
+        for bad in [
+            "gateway: {chart: --post-renderer=x}",
+            "gateway: {chart: ./g, release: --dry-run}",
+        ] {
+            assert!(
+                AdminConfig::parse(&format!("{BASE}{bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
     }
 }

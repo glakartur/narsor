@@ -59,6 +59,14 @@ pub trait Cluster {
         description: &str,
         install: bool,
     ) -> Result<()>;
+    /// `helm upgrade` of the gateway release with its own values kept and
+    /// only `image` set.
+    fn helm_upgrade_gateway(
+        &self,
+        gateway: &crate::config::GatewayRelease,
+        image: &str,
+        description: &str,
+    ) -> Result<()>;
     /// `helm uninstall`.
     fn helm_uninstall(&self, release: &str) -> Result<()>;
     /// Creates or updates the instance Namespace with `labels` and

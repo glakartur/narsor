@@ -98,6 +98,7 @@ pub fn run(
     out: &mut dyn Write,
 ) -> Result<UpgradeSummary> {
     let registry = cluster.registry()?;
+    let selection_all = selection == Selection::All;
     let users: Vec<String> = match selection {
         Selection::All => registry.keys().cloned().collect(),
         Selection::Users(users) => {
@@ -132,6 +133,10 @@ pub fn run(
         writeln!(out, "{line}").map_err(write)?;
         summary.outcomes.push((user, outcome));
     }
+    let gateway_failed = match (&config.gateway, &selection_all) {
+        (Some(gateway), true) => !upgrade_gateway(cluster, gateway, images, out)?,
+        _ => false,
+    };
     let failed = summary
         .outcomes
         .iter()
@@ -142,7 +147,43 @@ pub fn run(
             "{failed} instance(s) failed to upgrade; rerun the command for them"
         )));
     }
+    if gateway_failed {
+        return Err(AdminError::Failed(
+            "the gateway failed to upgrade; rerun the command".to_string(),
+        ));
+    }
     Ok(summary)
+}
+
+/// Moves the gateway release to the release's gateway image, after every
+/// instance (an older gateway serves newer instances: the wire it uses is
+/// small and stable). `false` when it failed; the line says why.
+fn upgrade_gateway(
+    cluster: &dyn Cluster,
+    gateway: &crate::config::GatewayRelease,
+    images: &ImageSet,
+    out: &mut dyn Write,
+) -> Result<bool> {
+    let write = |error: std::io::Error| AdminError::Failed(error.to_string());
+    let Some(image) = images.extra.get("gateway") else {
+        writeln!(
+            out,
+            "gateway: not upgraded (the release names no gateway image)"
+        )
+        .map_err(write)?;
+        return Ok(true);
+    };
+    let description = format!("narsor {}", images.version);
+    match cluster.helm_upgrade_gateway(gateway, image, &description) {
+        Ok(()) => {
+            writeln!(out, "gateway: upgraded to {}", images.version).map_err(write)?;
+            Ok(true)
+        }
+        Err(error) => {
+            writeln!(out, "gateway: failed: {}", sanitize(&error.to_string())).map_err(write)?;
+            Ok(false)
+        }
+    }
 }
 
 fn upgrade_one(
@@ -381,5 +422,65 @@ mod tests {
         .expect_err("unknown user");
         assert!(error.to_string().contains("nobody"), "{error}");
         assert!(cluster.ops().is_empty());
+    }
+
+    #[test]
+    fn upgrade_all_moves_the_gateway_release_to_the_new_image() {
+        let cluster = FakeCluster::default();
+        let config = config("gateway: {chart: ./gateway-chart}\n");
+        add_ready(&cluster, &config, "alice", "1.4.0");
+        cluster.ops.borrow_mut().clear();
+        let mut target = images("1.5.0");
+        target.extra.insert(
+            "gateway".to_string(),
+            format!(
+                "r.example/narsor/gateway-1.5.0@{}",
+                target.server.rsplit_once('@').unwrap().1
+            ),
+        );
+
+        let mut out = Vec::new();
+        run(&cluster, &config, Selection::All, &target, &mut out).unwrap();
+
+        assert_eq!(
+            cluster.ops().last(),
+            Some(&Op::GatewayHelm {
+                release: "narsor-gateway".to_string(),
+                image: target.extra["gateway"].clone(),
+            })
+        );
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("gateway: upgraded to 1.5.0"), "{out}");
+
+        // One user only, or images without a gateway: the gateway stays.
+        cluster.ops.borrow_mut().clear();
+        let mut out = Vec::new();
+        run(
+            &cluster,
+            &config,
+            Selection::Users(vec!["alice".to_string()]),
+            &target,
+            &mut out,
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        run(
+            &cluster,
+            &config,
+            Selection::All,
+            &images("1.5.0"),
+            &mut out,
+        )
+        .unwrap();
+        assert!(
+            !cluster
+                .ops()
+                .iter()
+                .any(|op| matches!(op, Op::GatewayHelm { .. })),
+            "{:?}",
+            cluster.ops()
+        );
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("gateway: not upgraded"), "{out}");
     }
 }
