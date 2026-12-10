@@ -7,6 +7,8 @@
 //! segment — is refused, so a request can never reach another instance or
 //! the internal routes.
 
+use crate::kube::is_dns_label;
+
 /// The instance of a request and the request target it gets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstancePath {
@@ -54,17 +56,6 @@ pub fn route(raw_path_and_query: &str) -> Result<InstancePath, RouteError> {
         user: user.to_string(),
         upstream,
     })
-}
-
-/// `^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`: the suffix of a namespace name.
-fn is_dns_label(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let alnum = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    !bytes.is_empty()
-        && bytes.len() <= 63
-        && bytes.first().is_some_and(alnum)
-        && bytes.last().is_some_and(alnum)
-        && bytes.iter().all(|b| alnum(b) || *b == b'-')
 }
 
 /// Whether the path (after the user) could be read as another path: a
