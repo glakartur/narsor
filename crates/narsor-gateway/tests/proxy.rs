@@ -69,7 +69,7 @@ async fn public(
                 .into_response()
         }
         "/refuse" => StatusCode::UNAUTHORIZED.into_response(),
-        _ => "ok".into_response(),
+        _ => ([("set-cookie", "session=x; Path=/")], "ok").into_response(),
     }
 }
 
@@ -196,6 +196,7 @@ async fn an_awake_instance_is_proxied_with_its_prefix_stripped() {
         .unwrap();
 
     assert_eq!(response.status(), 200);
+    assert!(response.headers().get("set-cookie").is_none());
     let seen = gateway.upstream.seen();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].target, "/control/v1/tasks?archived=true");

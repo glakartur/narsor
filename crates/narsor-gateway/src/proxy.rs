@@ -282,7 +282,9 @@ async fn forward(
     let connection = connection_tokens(answer.headers());
     let mut response_headers = HeaderMap::new();
     for (name, value) in answer.headers() {
-        if !dropped(name, &connection) {
+        // Every instance shares the gateway's origin and the API sets no
+        // cookie: an instance must not set one for the others.
+        if !dropped(name, &connection) && name != header::SET_COOKIE {
             response_headers.append(name.clone(), value.clone());
         }
     }
