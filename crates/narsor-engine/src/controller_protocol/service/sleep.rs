@@ -72,6 +72,11 @@ fn task_activity(task: &TaskRecord, now: DateTime<Utc>, hooks: bool) -> Activity
     if task.holds_capacity() && task.runner_state != RunnerState::Stopped {
         return Activity::Busy(BusyReason::SlotHeld(task.task_id.clone()));
     }
+    if task.runner_state == RunnerState::Queued {
+        // Waiting for a slot: the next admission pass may start it, so
+        // the instance must not sleep with work waiting.
+        return Activity::Due(Some(now));
+    }
     if task.owner_work_pending() {
         return Activity::Busy(BusyReason::OwnerWork(task.task_id.clone()));
     }
@@ -259,9 +264,9 @@ mod tests {
                 None,
             ),
             (
-                "queued",
+                "queued, waiting for a slot",
                 task(RunnerState::Queued, |_| {}),
-                Some(Activity::Due(None)),
+                Some(Activity::Due(Some(now))),
             ),
             (
                 "queued with a reservation",
