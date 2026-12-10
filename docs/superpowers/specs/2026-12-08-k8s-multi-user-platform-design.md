@@ -1,6 +1,8 @@
 # Multi-user Narsor platform on Kubernetes — design
 
-Date: 2026-12-08. Status: draft for approval.
+Date: 2026-12-08. Status: approved and implemented (plans A–F,
+`docs/superpowers/plans/2026-12-09-k8s-platform-*.md`). Updated 2026-12-10
+to match what was built; see "As built" below.
 
 ## Intent
 
@@ -25,6 +27,56 @@ We want a platform on one shared cluster where:
 
 Cost means both reserved resources (requests) and used CPU and memory: an
 idle Pod still blocks its requests on a node.
+
+## As built (2026-12-10)
+
+The design below holds, with these changes made during implementation and
+review. Each is reflected in the sections it touches.
+
+- **Admission bindings select a namespace label.** Shared bindings without a
+  selector and with `parameterNotFoundAction: Deny` denied every Pod and PVC
+  in every namespace without `narsor-admission`, `kube-system` included (the
+  API server reads parameters before `matchConditions`). The two
+  parameterized bindings select namespaces labelled
+  `narsor.dev/admission: enforce`; the instance chart sets it and a
+  namespace `admin` cannot remove it. `narsor-admission` must exist before
+  the release's PVCs: `narsor-admin` creates it with the Namespace and the
+  Secrets before `helm install`.
+- **Task Pods must carry `app.kubernetes.io/managed-by: narsor` and
+  `narsor.dev/component`**, enforced by `narsor-task-pods`, because task
+  egress isolation selects on them. Task egress always blocks link-local
+  (cloud metadata), loopback, `0.0.0.0/8` and multicast, unless an `extraTo`
+  rule re-opens them.
+- **Host routing is the default:** `https://<user>.<baseDomain>`, one browser
+  origin per user, on a base domain dedicated to Narsor. Path routing
+  (`/u/<user>/`) shares one origin between users and is for a single user or
+  users who trust each other. The gateway refuses service worker scripts and
+  strips `Service-Worker-Allowed` and `Set-Cookie` in both modes.
+- **Gateway state lives in ConfigMap `narsor-gateway-state`** in the instance
+  namespace (`owner-iss`, `owner-sub`, `wake-at`), not in Deployment
+  annotations, so the gateway needs no `patch` on Deployments: it has `get`
+  on the two Deployments, `get`/`patch`/`update` on their `scale`, the state
+  ConfigMap and `get` on `narsor-gateway-secret`, all by name.
+- **The public listener also serves `/controller/v1` and `/runner/v1`**, so a
+  computer as a backend (`remote-backends.md` §14) still reaches a chart
+  instance. Observer and `/internal/v1/*` routes are internal only.
+- **Observer automations run with `insecure_same_user: true`** on Kubernetes
+  (PSA restricted forbids switching users); a documented limitation.
+- **Activity is counted only for requests whose token verifies as the
+  owner's**, so scanners and unsigned tabs do not keep an instance awake. An
+  unadmitted queued task keeps the instance awake. On sleep the gateway waits
+  (up to 30 s) for the controller to stop before stopping the server.
+- **PVCs are kept on `helm uninstall`**; user-owned objects are seeded once
+  with a lookup guard and `helm.sh/resource-policy: keep`; Deployments render
+  no `spec.replicas`.
+- **`narsor-admin` refuses to adopt** a Namespace or Secret it did not create
+  (`--adopt` overrides) and escapes control characters in everything it prints
+  from the cluster.
+- **The harness profile edit asks before starting** when the stored profile
+  can run programs (hooks, MCP servers, …); `--yes` does not answer that, only
+  `--trust-stored-profile` does.
+- **`images.json`** has a fifth key, `gateway`, and accepts registries with a
+  port.
 
 ## Principle: universal and configurable
 
@@ -269,9 +321,11 @@ mesh with mTLS) is a later option.
 - **one shared binding per policy** instead of one per namespace: no
   `paramRef.namespace` (the API server takes the `narsor-admission`
   ConfigMap from the namespace of the request), `parameterNotFoundAction:
-  Deny`, and **no namespace label selector** — the policies already match
-  only requests by `system:serviceaccount:<ns>:narsor-controller`, so a
-  namespace that lacks its ConfigMap is denied, not let through;
+  Deny`, and a namespace selector on the label
+  `narsor.dev/admission: enforce` (see "As built": without it the Deny
+  bindings blocked every namespace). The policies match only requests by
+  `system:serviceaccount:<ns>:narsor-controller`, so a labelled namespace
+  that lacks its ConfigMap is denied, not let through;
 - the StorageClass `narsor-delete` (`reclaimPolicy: Delete`), with the
   provisioner as a value — or none, when the cluster already has a class
   with `reclaimPolicy: Delete` (its name is a value);
@@ -383,7 +437,7 @@ standard OIDC:
 The user's whole setup becomes:
 
 ```bash
-export NARSOR_SERVER=https://narsor.example.com/u/<user>
+export NARSOR_SERVER=https://<user>.narsor.example.com   # host routing (default)
 narsor-cli auth login
 narsor-cli auth claim <code>     # once
 narsor                            # TUI
@@ -395,9 +449,11 @@ variable.)
 ### Part 4 — `narsor-gateway` and sleep/wake
 
 **Routing.** One Deployment in `narsor-system` behind the shared Ingress.
-It maps `/u/<user>/…` to the Service of `narsor-u-<user>` and strips the
-prefix (decision for the builder: path prefix or subdomain per user; a
-subdomain avoids prefix stripping but needs a wildcard certificate). It is
+In host mode (the default) it maps `<user>.<baseDomain>` to the Service of
+`narsor-u-<user>`; in path mode it maps `/u/<user>/…` and strips the prefix.
+Host mode gives every user an origin of their own and needs a wildcard DNS
+record and certificate for a base domain dedicated to Narsor; path mode
+shares one origin and suits only users who trust each other. It is
 the trusted proxy of every instance's server: it sets/forwards
 `X-Forwarded-Proto: https`, passes `Authorization` unchanged, does not
 buffer SSE.
@@ -406,8 +462,8 @@ buffer SSE.
 validates the bearer token (same issuer/audience/JWKS rules as the server)
 and compares `(iss, sub)` with the instance owner, which it reads from a new
 internal endpoint of the server before it puts the instance to sleep and
-keeps in an annotation on the server Deployment (not the namespace: that
-would need cluster-scoped RBAC). Today no endpoint shows the owner's
+keeps in the ConfigMap `narsor-gateway-state` of the instance namespace
+(not the namespace object: that would need cluster-scoped RBAC). Today no endpoint shows the owner's
 `(iss, sub)` to anyone but the owner. Only the owner — or anyone, for an
 instance not yet claimed, so the claim can happen — wakes it. Waking means
 scaling the server Deployment to 1, then the controller Deployment to 1.
@@ -451,8 +507,9 @@ wake time so the admin can see why.
 
 **Gateway state.** The gateway keeps nothing it cannot rebuild: the sleep
 state is the Deployments' replica count, the owner and next wake time are
-annotations it writes at sleep time. After a restart it reads them back.
-One replica is enough for a few users.
+in `narsor-gateway-state`, written at sleep time. After a restart it reads
+them back. The gateway must run as one replica (its connection counts are
+in memory).
 
 **Resources while awake.** Server and controller get small requests
 (values) — they mostly wait on the network. Task Pods keep their per-task
