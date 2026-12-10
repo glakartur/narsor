@@ -1251,6 +1251,10 @@ impl LaunchResolver for CatalogLaunchResolver {
         self.catalogue_workflow(workflow_id)
     }
 
+    fn has_repository(&self, id: &str) -> Result<bool, LaunchError> {
+        Ok(self.registry.get(id)?.is_some())
+    }
+
     fn automation_catalog(&self) -> AutomationCatalogLoad {
         AutomationCatalog::new(&self.catalog_root).load()
     }

@@ -8328,7 +8328,7 @@ mod task_app_actions {
             let mut app = app();
             app.load(listing(vec![titled_as_served(task)], "c"));
             ch(&mut app, '.');
-            assert_eq!(panel_labels(&app), ["Pause", "Stop"]);
+            assert_eq!(panel_labels(&app), ["Pause", "Stop", "Clone"]);
         }
 
         #[test]
@@ -8398,7 +8398,7 @@ mod task_app_actions {
             ch(&mut app, '.');
             assert_eq!(
                 narsor::tui::task_app::actions::panel_height(panel(&app), 100),
-                8
+                9
             );
         }
 
@@ -8435,7 +8435,7 @@ mod task_app_actions {
         fn the_link_is_the_last_entry_of_the_panel() {
             assert_eq!(
                 panel_of(with_pull_request(running("a", 1))),
-                ["Pause", "Stop", "Open the link"]
+                ["Pause", "Stop", "Clone", "Open the link"]
             );
         }
     }
@@ -8451,7 +8451,7 @@ mod task_app_actions {
             // Covers AE1.
             let mut app = loaded(running("a", 1));
             ch(&mut app, '.');
-            assert_eq!(panel_labels(&app), ["Pause", "Stop"]);
+            assert_eq!(panel_labels(&app), ["Pause", "Stop", "Clone"]);
             let chooser = app.overlay().unwrap().chooser().unwrap();
             assert!(
                 chooser
@@ -8575,7 +8575,7 @@ mod task_app_actions {
             ch(&mut app, '.');
             assert_eq!(
                 panel_labels(&app),
-                ["Pause", "Interrupt step", "Stop"],
+                ["Pause", "Interrupt step", "Stop", "Clone"],
                 "in the server's order"
             );
             let request = act(choose(&mut app, "Interrupt step"));
@@ -9400,7 +9400,10 @@ mod task_app_actions {
             assert_eq!(panel_labels(&app), ["[code] PR #42"]);
             press(&mut app, KeyCode::Esc);
             assert_eq!(panel(&app).form().heading(), "Actions");
-            assert_eq!(panel_labels(&app), ["Pause", "Stop", "Open the link"]);
+            assert_eq!(
+                panel_labels(&app),
+                ["Pause", "Stop", "Clone", "Open the link"]
+            );
         }
 
         #[test]

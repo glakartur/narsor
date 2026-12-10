@@ -46,6 +46,9 @@ pub enum TaskActionId {
     /// catalogue. A client that predates it reads it as
     /// [`TaskActionId::Unrecognized`].
     RefreshEnvironment,
+    /// Start a new task filled from this one (`GET …/clone-draft`). A client
+    /// that predates it reads it as [`TaskActionId::Unrecognized`].
+    Clone,
     #[serde(other)]
     Unrecognized,
 }
@@ -284,6 +287,11 @@ pub enum TaskActionSend {
     /// [`super::RefreshEnvironmentRequest`]. A client that predates it reads
     /// it as [`TaskActionSend::Unrecognized`] and cannot send it.
     RefreshEnvironment,
+    /// A new task from this one: the client reads the draft
+    /// (`GET …/clone-draft`, a [`super::CloneDraft`]) into its new-task form
+    /// and creates the task (`POST /control/v1/tasks`). A client that
+    /// predates it reads it as [`TaskActionSend::Unrecognized`].
+    Clone,
     #[serde(other)]
     Unrecognized,
 }
@@ -295,6 +303,7 @@ pub enum ResolvedActionSend {
     Operator(super::OperatorCommand),
     Comment(String),
     RefreshEnvironment,
+    Clone,
 }
 
 /// The placeholder of the field `name` in the command of a [`TaskActionSend`].
@@ -347,6 +356,7 @@ impl TaskActionSend {
                     })
             }
             Self::RefreshEnvironment => Ok(ResolvedActionSend::RefreshEnvironment),
+            Self::Clone => Ok(ResolvedActionSend::Clone),
             Self::Unrecognized => Err(NEWER.to_string()),
         }
     }
@@ -591,6 +601,39 @@ mod tests {
             TaskActionSend::Unrecognized.resolve(&[]),
             Err("this action needs a newer version of the client".to_string())
         );
+    }
+
+    /// The action ids a client from before *Clone* knew, as far as the test
+    /// needs them.
+    #[derive(Debug, Deserialize, PartialEq)]
+    #[serde(rename_all = "snake_case")]
+    enum OlderActionId {
+        RefreshEnvironment,
+        #[serde(other)]
+        Unrecognized,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct OlderCloneOffer {
+        id: OlderActionId,
+        send: Option<OlderSend>,
+    }
+
+    #[test]
+    fn a_clone_offer_is_sent_by_a_current_client_and_read_as_unrecognized_by_an_older_one() {
+        let mut offer = TaskActionOffer::described(TaskActionId::Clone, "Clone", "…");
+        offer.send = Some(TaskActionSend::Clone);
+        let wire = serde_json::to_value(&offer).unwrap();
+        assert_eq!(wire["id"], json!("clone"));
+        assert_eq!(wire["send"], json!({"type": "clone"}));
+        assert_eq!(
+            offer.send.as_ref().unwrap().resolve(&[]),
+            Ok(ResolvedActionSend::Clone)
+        );
+
+        let older: OlderCloneOffer = serde_json::from_value(wire).unwrap();
+        assert_eq!(older.id, OlderActionId::Unrecognized);
+        assert_eq!(older.send, Some(OlderSend::Unrecognized));
     }
 
     #[test]

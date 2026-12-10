@@ -6276,7 +6276,7 @@ mod task_app_actions_render {
             ExecutionStatus::Completed,
             "done",
         );
-        let mut app = opened(finished, ".1");
+        let mut app = opened(finished, ".2");
         press(&mut app, KeyCode::Enter);
         let screen = draw_app(&mut app, 100, 30, false);
         assert!(

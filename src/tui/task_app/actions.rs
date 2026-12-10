@@ -236,6 +236,10 @@ impl From<ResolvedActionSend> for ActionSend {
             ResolvedActionSend::Operator(command) => Self::Operator(command),
             ResolvedActionSend::Comment(text) => Self::Comment(text),
             ResolvedActionSend::RefreshEnvironment => Self::RefreshEnvironment,
+            // TODO(U4): open the new-task form from the clone draft.
+            ResolvedActionSend::Clone => {
+                unreachable!("`send_chosen` turns down a clone before it gets here")
+            }
         }
     }
 }
@@ -1033,6 +1037,14 @@ impl TaskApp {
             .unwrap_or(&TaskActionSend::Unrecognized)
             .resolve(values);
         let send = match send {
+            // TODO(U4): open the new-task form from the clone draft.
+            Ok(ResolvedActionSend::Clone) => {
+                self.notify(
+                    Severity::Warning,
+                    format!("{}: not supported yet", one_line(&label)),
+                );
+                return Request::None;
+            }
             Ok(send) => ActionSend::from(send),
             Err(reason) => {
                 self.notify(Severity::Warning, format!("{}: {reason}", one_line(&label)));

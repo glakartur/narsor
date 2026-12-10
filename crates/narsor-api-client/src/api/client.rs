@@ -67,8 +67,8 @@ use narsor_protocol::api::{
     WhoAmIResponse, BUNDLE_CONTENT_TYPE,
 };
 use narsor_protocol::controller::{
-    ControlEventEnvelope, ConversationResponse as RemoteConversationResponse, MoveTaskRequest,
-    OwnerCommandResponse, RefreshEnvironmentRequest, RefreshEnvironmentResponse,
+    CloneDraft, ControlEventEnvelope, ConversationResponse as RemoteConversationResponse,
+    MoveTaskRequest, OwnerCommandResponse, RefreshEnvironmentRequest, RefreshEnvironmentResponse,
     SubmitCommentRequest, SubmitCommentResponse, SubmitInputResponse,
     SubmitOperatorCommandResponse, TaskEvent, TaskListResponse, TaskSummary, TimelineResponse,
 };
@@ -713,6 +713,13 @@ impl ApiClient {
             self.base_url
         );
         self.post_json(&url, request).await
+    }
+
+    /// The draft of a new task cloned from the remote task `task_id`, read
+    /// against the current catalogue; nothing is created.
+    pub async fn control_clone_draft(&self, task_id: &str) -> Result<CloneDraft, ClientError> {
+        let url = format!("{}/control/v1/tasks/{task_id}/clone-draft", self.base_url);
+        self.get_json(&url).await
     }
 
     /// The default backend of new remote tasks (R10).

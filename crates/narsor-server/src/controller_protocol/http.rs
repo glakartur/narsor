@@ -227,6 +227,10 @@ where
             post(post_refresh_environment),
         )
         .route(
+            "/control/v1/tasks/{task_id}/clone-draft",
+            get(get_clone_draft),
+        )
+        .route(
             "/control/v1/default-backend",
             get(get_default_backend).put(put_default_backend),
         )
@@ -732,6 +736,16 @@ async fn post_refresh_environment(
             s.refresh_environment(&owner, &task_id, request)
         })
         .await?,
+    ))
+}
+
+async fn get_clone_draft(
+    State(service): State<Service>,
+    Extension(owner): Extension<OwnerRef>,
+    Path(task_id): Path<String>,
+) -> ProtocolResult<Json<CloneDraft>> {
+    Ok(Json(
+        blocking(&service, move |s| s.clone_draft(&owner, &task_id)).await?,
     ))
 }
 
