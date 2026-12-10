@@ -12964,6 +12964,180 @@ mod task_app_create {
         }
     }
 
+    // -- a clone ---------------------------------------------------------------
+
+    mod clone {
+        use super::*;
+        use narsor::tui::stepped::Stage;
+        use narsor::tui::task_app::actions::Overlay;
+        use narsor::tui::task_app::new_task::CloneSource;
+        use narsor_protocol::controller::CloneDraft;
+
+        /// `.` on the selected task, then *Clone*, confirmed if the panel asks.
+        fn choose_clone(app: &mut TaskApp) -> Request {
+            ch(app, '.');
+            let labels = app
+                .overlay()
+                .and_then(Overlay::actions)
+                .map(|panel| panel.labels())
+                .unwrap_or_default();
+            let index = labels
+                .iter()
+                .position(|label| label == "Clone")
+                .unwrap_or_else(|| panic!("no Clone in {labels:?}"));
+            ch(app, char::from(b'1' + u8::try_from(index).unwrap()));
+            let request = app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            let confirming = app
+                .overlay()
+                .and_then(Overlay::actions)
+                .is_some_and(|panel| panel.form().stage() == Stage::Confirm);
+            if request == Request::None && confirming {
+                return app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            }
+            request
+        }
+
+        /// A draft of `implement-feature` at `version`, cloned from a task
+        /// that ran `source_version`.
+        fn draft(version: u32, source_version: u32) -> CloneDraft {
+            serde_json::from_value(json!({
+                "source_task_id": "a",
+                "source_workflow_version": source_version,
+                "launch": {
+                    "workflow_id": "implement-feature",
+                    "workflow_version": version,
+                    "inputs": { "ticket_id": "NAR-7", "attempts": 3, "dry_run": true },
+                    "workspaces": { "target_repo": { "repository": "narsor", "branch": "feat/login" } },
+                    "ticket": "NAR-7",
+                    "title": "Retry the login"
+                },
+                "notices": ["input 'old' is no longer declared by the workflow; left out"]
+            }))
+            .unwrap()
+        }
+
+        /// The catalogue of [`workflows`] with `implement-feature` at `version`.
+        fn workflows_at(version: u32) -> WorkflowListResponse {
+            let mut catalogue = workflows();
+            catalogue.workflows[0].version = Some(version);
+            catalogue
+        }
+
+        fn source() -> CloneSource {
+            CloneSource {
+                task_id: "a".to_string(),
+                title: "NAR-1".to_string(),
+            }
+        }
+
+        #[test]
+        fn clone_opens_the_form_filled_from_the_draft_and_sends_it_as_a_new_task() {
+            let mut app = app_with(vec![titled(queued("a", 1), "NAR-1")]);
+            assert_eq!(choose_clone(&mut app), Request::OpenClone(source()));
+            assert!(app.overlay().is_none(), "the panel closes");
+
+            app.open_clone(&source(), workflows(), narsor_registry(), Ok(draft(1, 1)));
+
+            assert_eq!(app.view_kind(), ViewKind::NewTask);
+            let form = app.new_task_form().unwrap();
+            assert_eq!(
+                form.chooser().selected_item().unwrap().label,
+                "implement-feature"
+            );
+            assert_eq!(
+                form.notes(),
+                ["input 'old' is no longer declared by the workflow; left out"],
+                "the same version gives no version note"
+            );
+            let label = "implement-feature";
+            assert_eq!(field_value(&app, label, TICKET_FIELD), "NAR-7");
+            assert_eq!(field_value(&app, label, TITLE_FIELD), "Retry the login");
+            assert_eq!(
+                field_value(&app, label, "target_repo · repository"),
+                "narsor"
+            );
+            assert_eq!(
+                field_value(&app, label, "target_repo · branch"),
+                "feat/login"
+            );
+            assert_eq!(field_value(&app, label, "attempts"), "3");
+            assert_eq!(field_value(&app, label, "dry_run"), "true");
+
+            let mut request = Request::None;
+            for _ in 0..12 {
+                request = press(&mut app, KeyCode::Enter);
+                if request != Request::None {
+                    break;
+                }
+            }
+            assert!(matches!(request, Request::SendTask(_)), "{request:?}");
+            let CreateHow::Catalogue(sent) = &app.outgoing()[0].send else {
+                panic!("a workflow of the catalogue goes through the control plane");
+            };
+            assert_ne!(sent.task_id.as_deref(), Some("a"), "a new task id");
+            let launch = &sent.launch;
+            assert_eq!(launch.workflow_id, "implement-feature");
+            assert_eq!(
+                launch.inputs,
+                json!({ "ticket_id": "NAR-7", "attempts": 3, "dry_run": true })
+            );
+            assert_eq!(
+                launch.workspaces["target_repo"],
+                WorkspaceRequest {
+                    repository: Some("narsor".to_string()),
+                    branch: Some("feat/login".to_string()),
+                    commit: None,
+                }
+            );
+            assert_eq!(launch.ticket.as_deref(), Some("NAR-7"));
+            assert_eq!(launch.title.as_deref(), Some("Retry the login"));
+        }
+
+        #[test]
+        fn the_form_says_the_new_task_uses_the_current_workflow_version() {
+            // Covers AE4.
+            let mut app = app_with(vec![titled(queued("a", 1), "NAR-1")]);
+            app.open_clone(
+                &source(),
+                workflows_at(5),
+                narsor_registry(),
+                Ok(draft(5, 3)),
+            );
+            let text = screen(&mut app, 200, 50);
+            assert!(
+                text.contains("The new task uses implement-feature v5; the source task ran v3."),
+                "{text}"
+            );
+        }
+
+        #[test]
+        fn a_refused_draft_says_why_and_opens_no_form() {
+            // Covers AE5.
+            let mut app = app_with(vec![titled(queued("a", 1), "NAR-1")]);
+            open_form(&mut app);
+            typed(&mut app, "NAR-99");
+            press(&mut app, KeyCode::Esc);
+            let refusal = ClientError::Refused {
+                code: "invalid_request".to_string(),
+                message: "workflow 'implement-feature' is not in the catalogue".to_string(),
+            };
+
+            let request = app.open_clone(&source(), workflows(), narsor_registry(), Err(refusal));
+
+            assert_eq!(request, Request::None);
+            assert_ne!(app.view_kind(), ViewKind::NewTask);
+            assert!(
+                note(&app).contains("workflow 'implement-feature' is not in the catalogue"),
+                "{}",
+                note(&app)
+            );
+            assert!(
+                app.remembered_new_task().is_some(),
+                "a refusal leaves what was typed for N"
+            );
+        }
+    }
+
     // -- over the wire ---------------------------------------------------------
 
     mod over_the_wire {}

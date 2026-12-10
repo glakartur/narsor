@@ -84,12 +84,13 @@ use serde_json::{Map, Value};
 
 use crate::api::{BranchSource, ClientError, StartTaskRequest};
 use crate::controller_protocol::{
-    CreateTaskRequest, LaunchRequest, RepositoryListResponse, RepositoryView, TaskSummary,
-    ValidateWorkflowResponse, WorkflowInputView, WorkflowListResponse, WorkflowSource,
+    CloneDraft, CreateTaskRequest, LaunchRequest, RepositoryListResponse, RepositoryView,
+    TaskSummary, ValidateWorkflowResponse, WorkflowInputView, WorkflowListResponse, WorkflowSource,
     WorkflowView, WorkflowWorkspaceView, WorkspaceRequest,
 };
 use narsor_protocol::controller::WorkflowInputType;
 use narsor_protocol::display::GENERATED_TITLE_MAX_CHARS;
+use narsor_protocol::panel::value_as_text;
 
 use super::super::chooser::{
     self, Chooser, ChooserAction, ChooserField, ChooserItem, FieldKind, ListMouse,
@@ -215,6 +216,19 @@ pub struct NewTaskForm {
     submitted: Option<String>,
     branch_lists: BTreeMap<String, Result<Vec<String>, String>>,
     branch_reads: BTreeSet<String>,
+    /// What the form says above its fields: the version note and the notices
+    /// of a clone draft it was opened from.
+    notes: Vec<String>,
+}
+
+/// The task *Clone* was chosen on: its id, and what its row shows for the
+/// notification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloneSource {
+    /// The task the draft is read from.
+    pub task_id: String,
+    /// What its row shows.
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,6 +256,7 @@ impl NewTaskForm {
             submitted: None,
             branch_lists: BTreeMap::new(),
             branch_reads: BTreeSet::new(),
+            notes: Vec::new(),
         };
         form.entries = workflows
             .workflows
@@ -255,6 +270,57 @@ impl NewTaskForm {
             .confirming_submit()
             .selecting(first);
         form
+    }
+
+    /// A form over the catalogue opened from a clone draft: the draft's
+    /// workflow is highlighted with the ticket, the title, the inputs and the
+    /// repository and branch of each workspace in its fields. The form says
+    /// when the workflow version differs from the one the source task ran,
+    /// and every notice of the draft.
+    pub fn from_draft(
+        workflows: &WorkflowListResponse,
+        repositories: &[RepositoryView],
+        path_access: Result<(), String>,
+        draft: &CloneDraft,
+    ) -> Self {
+        let mut form = Self::new(workflows, repositories, path_access);
+        let launch = &draft.launch;
+        let mut notes = Vec::new();
+        if let Some(old) = draft
+            .source_workflow_version
+            .filter(|old| *old != launch.workflow_version)
+        {
+            notes.push(format!(
+                "The new task uses {} v{}; the source task ran v{old}.",
+                one_line(&launch.workflow_id),
+                launch.workflow_version
+            ));
+        }
+        notes.extend(draft.notices.iter().map(|notice| one_line(notice)));
+        let entry = form.entries.iter().position(
+            |entry| matches!(entry, Entry::Workflow(workflow) if workflow.name == launch.workflow_id),
+        );
+        match entry {
+            Some(index) => {
+                let mut items = form.items();
+                fill_from_launch(&mut items[index], launch, &mut notes);
+                form.chooser = Chooser::new(items)
+                    .with_inputs_layout()
+                    .confirming_submit()
+                    .selecting(index);
+            }
+            None => notes.push(format!(
+                "The workflow {} is not in the catalogue; choose another one.",
+                one_line(&launch.workflow_id)
+            )),
+        }
+        form.notes = notes;
+        form
+    }
+
+    /// What the form says above its fields.
+    pub fn notes(&self) -> &[String] {
+        &self.notes
     }
 
     /// The same form over a newer catalogue: what was typed stays where the
@@ -445,6 +511,63 @@ impl NewTaskForm {
         self.entries
             .iter()
             .position(|entry| matches!(entry, Entry::Path))
+    }
+}
+
+/// Puts the values of `launch` into the fields of `item`, the entry of its
+/// workflow. A choice that is no longer offered is left as the form starts
+/// it, and `notes` says so.
+fn fill_from_launch(item: &mut ChooserItem, launch: &LaunchRequest, notes: &mut Vec<String>) {
+    let mut values: Vec<(String, String)> = Vec::new();
+    values.extend(
+        launch
+            .ticket
+            .clone()
+            .map(|ticket| (TICKET_FIELD.to_string(), ticket)),
+    );
+    values.extend(
+        launch
+            .title
+            .clone()
+            .map(|title| (TITLE_FIELD.to_string(), title)),
+    );
+    if let Value::Object(inputs) = &launch.inputs {
+        values.extend(
+            inputs
+                .iter()
+                .map(|(name, value)| (name.clone(), value_as_text(value))),
+        );
+    }
+    for (workspace, choice) in &launch.workspaces {
+        values.extend(
+            choice
+                .repository
+                .clone()
+                .map(|repository| (repository_field_name(workspace), repository)),
+        );
+        values.extend(
+            choice
+                .branch
+                .clone()
+                .map(|branch| (branch_field_name(workspace), branch)),
+        );
+    }
+    for (name, value) in values {
+        let Some(field) = item.fields.iter_mut().find(|field| field.name == name) else {
+            continue;
+        };
+        *field = match &field.kind {
+            FieldKind::Select(options) if !options.contains(&value) => {
+                notes.push(format!(
+                    "{}: '{}' is not a choice any more; choose again.",
+                    one_line(field.label()),
+                    one_line(&value)
+                ));
+                continue;
+            }
+            FieldKind::Suggest(_) => field.clone().starting_from(value),
+            _ => field.clone().with_value(value),
+        };
     }
 }
 
@@ -822,6 +945,83 @@ impl TaskApp {
         let unasked = form.unasked_repositories(form.selected_branch_slots().iter());
         self.show_new_task(form);
         Self::reading(unasked)
+    }
+
+    /// *Clone*, after the catalogue, the repositories and the clone draft
+    /// were read: opens the form filled from the draft. Opening from a draft
+    /// replaces the remembered new-task form — the owner chose to clone, so
+    /// what was typed for `N` before is given up. A draft the server refused
+    /// opens no form; the bar says why. Returns the read of the branches of
+    /// the repositories the form starts on.
+    pub fn open_clone(
+        &mut self,
+        source: &CloneSource,
+        workflows: WorkflowListResponse,
+        repositories: RepositoryListResponse,
+        draft: Result<CloneDraft, ClientError>,
+    ) -> Request {
+        let draft = match draft {
+            Ok(draft) => draft,
+            Err(error) => {
+                self.note_transport(&error);
+                let (severity, text) =
+                    super::actions::refusal_notice(&one_line(&source.title), "clone", &error);
+                self.notify(severity, text);
+                return Request::None;
+            }
+        };
+        let access = self.path_access();
+        let mut form =
+            NewTaskForm::from_draft(&workflows, &repositories.repositories, access, &draft);
+        self.new_task_memory = None;
+        let unasked = form.unasked_repositories(form.selected_branch_slots().iter());
+        self.show_new_task(form);
+        self.sync_new_task_draft();
+        Self::reading(unasked)
+    }
+
+    /// The read *Clone* started is back: opens the form filled from the
+    /// draft, or the bar says why not.
+    pub(super) fn on_clone_read(
+        &mut self,
+        source: &CloneSource,
+        workflows: Result<WorkflowListResponse, ClientError>,
+        repositories: Result<RepositoryListResponse, ClientError>,
+        draft: Result<CloneDraft, ClientError>,
+    ) {
+        let workflows = match workflows {
+            Ok(workflows) => workflows,
+            Err(error) => {
+                self.note_transport(&error);
+                self.notify(
+                    Severity::Error,
+                    format!(
+                        "{}: clone — could not load the workflow catalogue ({})",
+                        one_line(&source.title),
+                        failure_reason(&error)
+                    ),
+                );
+                return;
+            }
+        };
+        let repositories = repositories.unwrap_or_else(|error| {
+            self.notify(
+                Severity::Warning,
+                format!(
+                    "could not load the repositories ({}) — the repository field becomes text",
+                    failure_reason(&error)
+                ),
+            );
+            RepositoryListResponse {
+                repositories: Vec::new(),
+                unreadable: Vec::new(),
+            }
+        });
+        if let Request::ReadBranches(unasked) =
+            self.open_clone(source, workflows, repositories, draft)
+        {
+            self.start_branch_reads(&unasked);
+        }
     }
 
     /// The request that reads the branches of `repositories`, or none.
@@ -1399,9 +1599,30 @@ pub fn render(
     focused: bool,
 ) {
     let inner = styles.render_panel(frame, area, " New task ", focused);
-    let [header, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(3)]).areas(inner);
+    let width = usize::from(inner.width).max(1);
+    let note_rows: usize = form
+        .notes
+        .iter()
+        .map(|note| note.chars().count().div_ceil(width).max(1))
+        .sum();
+    let note_rows = u16::try_from(note_rows).unwrap_or(u16::MAX);
+    let [header, notes, body] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(note_rows),
+        Constraint::Min(3),
+    ])
+    .areas(inner);
     let line = Line::styled("→ goes to the end of the queue", styles.of(Role::Done));
     frame.render_widget(Paragraph::new(line), header);
+    let lines: Vec<Line> = form
+        .notes
+        .iter()
+        .map(|note| Line::styled(note.clone(), styles.of(Role::Attention)))
+        .collect();
+    frame.render_widget(
+        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
+        notes,
+    );
     render_chooser(frame, body, &mut form.chooser, styles, focused);
 }
 

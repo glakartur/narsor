@@ -69,6 +69,7 @@ use super::super::style::{Role, Styles};
 use super::harness::HarnessList;
 use super::limit::LimitList;
 use super::list::{title_of, CommandResolved};
+use super::new_task::CloneSource;
 use super::notify::Severity;
 use super::panel::AnswerRequest;
 use super::{failure_reason, idempotency_key, is_transport, Request, TaskApp};
@@ -227,21 +228,6 @@ pub enum ActionSend {
     Comment(String),
     /// The environment of a stopped task, read again from the catalogue.
     RefreshEnvironment,
-}
-
-impl From<ResolvedActionSend> for ActionSend {
-    fn from(send: ResolvedActionSend) -> Self {
-        match send {
-            ResolvedActionSend::Owner(command) => Self::Owner(command),
-            ResolvedActionSend::Operator(command) => Self::Operator(command),
-            ResolvedActionSend::Comment(text) => Self::Comment(text),
-            ResolvedActionSend::RefreshEnvironment => Self::RefreshEnvironment,
-            // TODO(U4): open the new-task form from the clone draft.
-            ResolvedActionSend::Clone => {
-                unreachable!("`send_chosen` turns down a clone before it gets here")
-            }
-        }
-    }
 }
 
 /// An action chosen and confirmed, ready to be sent: [`TaskApp::perform`]
@@ -1037,15 +1023,13 @@ impl TaskApp {
             .unwrap_or(&TaskActionSend::Unrecognized)
             .resolve(values);
         let send = match send {
-            // TODO(U4): open the new-task form from the clone draft.
-            Ok(ResolvedActionSend::Clone) => {
-                self.notify(
-                    Severity::Warning,
-                    format!("{}: not supported yet", one_line(&label)),
-                );
-                return Request::None;
-            }
-            Ok(send) => ActionSend::from(send),
+            Ok(ResolvedActionSend::Owner(command)) => ActionSend::Owner(command),
+            Ok(ResolvedActionSend::Operator(command)) => ActionSend::Operator(command),
+            Ok(ResolvedActionSend::Comment(text)) => ActionSend::Comment(text),
+            Ok(ResolvedActionSend::RefreshEnvironment) => ActionSend::RefreshEnvironment,
+            // Nothing is sent: the draft is read and the new-task form opens
+            // filled from it; creating the task is the form's own send.
+            Ok(ResolvedActionSend::Clone) => return self.clone_chosen(task_id),
             Err(reason) => {
                 self.notify(Severity::Warning, format!("{}: {reason}", one_line(&label)));
                 return Request::None;
@@ -1072,6 +1056,24 @@ impl TaskApp {
             summary,
             send,
         )))
+    }
+
+    /// *Clone* on the task `task_id`: the panel closes and the draft is read.
+    fn clone_chosen(&mut self, task_id: &str) -> Request {
+        let Some(task) = self
+            .list
+            .tasks()
+            .iter()
+            .find(|task| task.task_id.as_str() == task_id)
+        else {
+            return Request::None;
+        };
+        let source = CloneSource {
+            task_id: task_id.to_string(),
+            title: title_of(task),
+        };
+        self.overlay = None;
+        Request::OpenClone(source)
     }
 
     /// `+` / `-` inside the panel: moves one place, and closes the
@@ -1561,7 +1563,7 @@ fn rejection_text(name: &str, detail: Option<&str>) -> String {
 }
 
 /// What the bar says about a command the server refused or could not carry.
-fn refusal_notice(title: &str, verb: &str, error: &ClientError) -> (Severity, String) {
+pub(super) fn refusal_notice(title: &str, verb: &str, error: &ClientError) -> (Severity, String) {
     if let ClientError::Refused { code, message } = error {
         if code == "backend_at_capacity" {
             return (

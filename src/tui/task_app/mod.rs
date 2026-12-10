@@ -149,7 +149,7 @@ use background::{read_for_opening, Background, JobKey, OpeningKind, OpeningRead,
 use detail::{requires_explicit_open, StepLevel, TaskDetail};
 use history::History;
 use list::{title_of, MoveRequest, Removal, ResumeNotice, ResumeNoticeKind, TaskList};
-use new_task::{NewTaskForm, Outgoing};
+use new_task::{CloneSource, NewTaskForm, Outgoing};
 use notify::{Notifier, Severity};
 use panel::AnswerRequest;
 use problems::{Problem, ProblemLog};
@@ -510,6 +510,9 @@ pub enum Request {
     None,
     /// `N`: read the catalogue and open the new-task form.
     OpenNewTask,
+    /// *Clone* of the action panel: read the catalogue, the repositories and
+    /// the clone draft of the task, and open the new-task form filled from it.
+    OpenClone(CloneSource),
     /// Show this main view ([`TaskApp::switch_view`]): at once with what it
     /// kept, or, the first time, once its read is back.
     SwitchView(MainView),
@@ -553,6 +556,7 @@ impl Request {
         match self {
             Self::None => "no request".to_string(),
             Self::OpenNewTask => "open New task".to_string(),
+            Self::OpenClone(source) => problems::task_label("clone", &source.task_id),
             Self::SwitchView(view) => format!("open {}", view.title()),
             Self::SendTask(id) => format!("send new task {id}"),
             Self::ValidatePath(_) => "New task — check the workflow path".to_string(),
@@ -1460,6 +1464,9 @@ impl TaskApp {
         match request {
             Request::None => {}
             Request::OpenNewTask => self.start_opening(OpeningKind::NewTask),
+            Request::OpenClone(source) => {
+                self.start_opening_read(OpeningKind::NewTask, Some(source))
+            }
             Request::SwitchView(view) => self.switch_view(view),
             Request::SendTask(id) => self.send_task(&id).await,
             Request::ValidatePath(path) => self.validate_path(&path).await,
@@ -1578,9 +1585,17 @@ impl TaskApp {
     /// key for the same view does nothing; another view that waits is given
     /// up for this one.
     fn start_opening(&mut self, kind: OpeningKind) {
+        self.start_opening_read(kind, None);
+    }
+
+    /// [`Self::start_opening`], and with `clone` the new-task form also reads
+    /// the clone draft of that task. A clone is the owner's new choice: it
+    /// gives up a view that waits, the same one included.
+    fn start_opening_read(&mut self, kind: OpeningKind, clone: Option<CloneSource>) {
+        let cloning = clone.is_some();
         match (&self.view, kind) {
-            (View::Opening(open), _) if *open == kind => return,
-            (View::NewTask(_), OpeningKind::NewTask) => return,
+            (View::Opening(open), _) if *open == kind && !cloning => return,
+            (View::NewTask(_), OpeningKind::NewTask) if !cloning => return,
             (View::Opening(open), _) => {
                 let open = *open;
                 self.cancel_opening(open);
@@ -1597,7 +1612,7 @@ impl TaskApp {
         let client = self.client.clone();
         let want_capabilities = self.capabilities.is_none();
         let started = self.background.start(JobKey::Open(kind), async move {
-            let read = read_for_opening(&client, kind, want_capabilities).await;
+            let read = read_for_opening(&client, kind, want_capabilities, clone).await;
             Outcome::new(move |app: &mut TaskApp| app.on_opened(ticket, kind, read))
         });
         debug_assert!(started, "an opening view has no other read of its own");
@@ -1633,9 +1648,15 @@ impl TaskApp {
                 capabilities,
                 workflows,
                 repositories,
+                clone,
             } => {
                 self.take_capabilities(capabilities);
-                self.on_new_task_read(workflows, repositories);
+                match clone.map(|clone| *clone) {
+                    Some((source, draft)) => {
+                        self.on_clone_read(&source, workflows, repositories, draft)
+                    }
+                    None => self.on_new_task_read(workflows, repositories),
+                }
             }
             OpeningRead::Harness(snapshot) => self.on_harness_read(snapshot),
             OpeningRead::Queues(listing) => self.on_queues_read(listing),
