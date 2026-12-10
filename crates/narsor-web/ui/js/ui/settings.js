@@ -1,15 +1,9 @@
-// History, repositories, the default harness and the task limit.
-// History and repositories are pages (views of the header menu); the
-// harness, the limit and an archived task are dialogs over the shell.
+// Repositories, the default harness and the task limit. Repositories is a
+// page (a view of the header menu); the harness and the limit are dialogs
+// over the shell. History is its own page (`history.js`).
 
 import { html, useEffect, useRef, useState } from '../lib.js';
-import { shortIdentifier, stateIcon, titleOf } from '../model.js';
-import { archivedRun } from '../text.js';
-import { StatusRow, Workspaces } from './details.js';
 import { Field } from './fields.js';
-import { useRead } from './read.js';
-import { Info } from './tabs/info.js';
-import { Progress } from './tabs/progress.js';
 
 export function Dialog({ title, onClose, children, wide = false }) {
   const ref = useRef(null);
@@ -42,42 +36,6 @@ function useLoad(load, deps = []) {
   };
   useEffect(reload, deps);
   return [state, reload];
-}
-
-// ---------------------------------------------------------------------------
-
-/**
- * The archived tasks. The last one opened (`state.historyTaskId`) stays
- * marked and takes the focus, so the page comes back where it was left.
- */
-export function History({ store, state, onOpen }) {
-  const api = store.api;
-  const [archived] = useLoad(() => api.tasks(true));
-  const tasks = archived.data?.tasks ?? [];
-  const chosen = state.historyTaskId;
-  useEffect(() => { if (archived.data) focusHistoryItem(chosen); }, [archived.data]);
-  return html`<${Page} title="History">
-    <section>
-      <h3>Archived tasks</h3>
-      ${archived.loading && html`<p class="muted">loading…</p>`}
-      ${archived.error && html`<p class="role-problem">${archived.error}</p>`}
-      ${!archived.loading && !tasks.length && html`<p class="muted">none</p>`}
-      <ul class="history-list">
-        ${tasks.map((task) => html`<li key=${task.task_id}>
-          <button class=${`action-item${task.task_id === chosen ? ' chosen' : ''}`} data-task-id=${task.task_id} onClick=${() => onOpen(task)}>
-            <span class="action-label"><span class=${`role-${stateIcon(task).role}`}>${stateIcon(task).glyph}</span> ${titleOf(task)}</span>
-            <span class="muted small-text">${shortIdentifier(task)} · ${task.workflow_id} v${task.workflow_version}${task.archive?.completed_at ? ` · ${new Date(task.archive.completed_at).toLocaleString('en-GB')}` : ''}</span>
-          </button></li>`)}
-      </ul>
-    </section>
-  </${Page}>`;
-}
-
-/** Moves the focus to the history row of `taskId`, when it is shown. */
-export function focusHistoryItem(taskId) {
-  if (!taskId) return;
-  const rows = document.querySelectorAll('.history-list [data-task-id]');
-  [...rows].find((row) => row.dataset.taskId === taskId)?.focus();
 }
 
 // ---------------------------------------------------------------------------
@@ -200,28 +158,5 @@ export function Limit({ store, onClose }) {
         <button onClick=${() => change((data.limit ?? data.slots_held) + 1)}>+ 1</button>
       </div>
       <p class="muted small-text">The change lasts until the server restarts. After that, <code>max_concurrent_tasks</code> from the configuration applies.</p>`}
-  </${Dialog}>`;
-}
-
-/**
- * An archived task: its header and the step rows of its run, frozen at
- * archive. The conversation, the events and the conductor went with the
- * storage, so the steps do not open.
- */
-export function ArchivedTask({ store, task, onClose }) {
-  const read = useRead((signal) => store.api.timeline(task.task_id, signal), task.task_id);
-  const run = archivedRun(read);
-  return html`<${Dialog} title=${titleOf(task)} onClose=${onClose} wide>
-    <div class="details-meta">
-      <${Workspaces} task=${task} />
-      <${StatusRow} task=${task} parts=${[{ text: `${task.workflow_id} v${task.workflow_version}`, role: 'done' }]} />
-      ${run.usage && html`<div class="usage-row muted mono">${run.usage}</div>`}
-    </div>
-    <h3>Run</h3>
-    ${run.kind === 'steps'
-      ? html`<${Progress} task=${task} timeline=${run.timeline} now=${new Date(task.as_of ?? Date.now())} readOnly />`
-      : html`<p class=${run.kind === 'error' ? 'role-problem' : 'muted'}>${run.text}</p>`}
-    <p class="muted small-text">The conversation, the events and the conductor were removed with the storage when the task was archived.</p>
-    <${Info} task=${task} />
   </${Dialog}>`;
 }

@@ -11,7 +11,8 @@ import { hasUnsentDraft } from './answer.js';
 import { Details, TABS } from './details.js';
 import { Header } from './header.js';
 import { NewTask } from './newtask.js';
-import { ArchivedTask, Harness, History, Limit, Repositories, focusHistoryItem } from './settings.js';
+import { Harness, Limit, Repositories } from './settings.js';
+import { History, focusHistoryRow } from './history.js';
 import { Help } from './help.js';
 import { useNow, useStore } from './hooks.js';
 import { Queues } from './queues.js';
@@ -22,9 +23,6 @@ import { JUMP_EVENT } from './tabs/conversation.js';
 import { Toast } from './toast.js';
 
 const TAB_KEYS = TABS.map(([key]) => key);
-
-// The key actions every page shares (`keys.js`); the others act on their page.
-const EVERY_PAGE_ACTIONS = new Set(['help', 'refresh']);
 
 function typing(target) {
   return target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
@@ -47,8 +45,13 @@ export function App({ store, onSignOut }) {
   const [detailsOpen, setDetailsOpen] = useState(addressedTask);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
+  // A History address that names a task opens its details (narrow screen), as on Tasks.
+  const [historyDetailsOpen, setHistoryDetailsOpen] = useState(() => store.state.page === 'history' && store.state.historyTaskId !== null);
   const [dialog, setDialog] = useState(null);
   const filterRef = useRef(null);
+  const historySearchRef = useRef(null);
+  // The task ids of the History rows as shown (searched, sorted); the History view fills it.
+  const historyShownRef = useRef([]);
   const rows = store.shown();
   const selected = (state.tasks ?? []).find((task) => task.task_id === state.selectedTaskId) ?? null;
 
@@ -85,16 +88,14 @@ export function App({ store, onSignOut }) {
     // coming back to the tasks view keeps the details as they were.
     const onHashChange = () => {
       const before = store.state.selectedTaskId;
-      if (openAddressed(store) && store.state.selectedTaskId !== before) setDetailsOpen(true);
+      const beforeHistory = store.state.historyTaskId;
+      const addressed = openAddressed(store);
+      if (addressed && store.state.selectedTaskId !== before) setDetailsOpen(true);
+      if (store.state.page === 'history' && store.state.historyTaskId && store.state.historyTaskId !== beforeHistory) setHistoryDetailsOpen(true);
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, [store]);
-  // An archived task is a dialog over the history page only.
-  useEffect(() => {
-    if (state.page !== 'history' && dialog?.kind === 'archived') setDialog(null);
-  }, [state.page]);
-
   const openTask = (taskId) => {
     store.openTasks(taskId);
     setDetailsOpen(true);
@@ -142,6 +143,19 @@ export function App({ store, onSignOut }) {
     help: () => setHelp(true),
     refresh: () => store.refresh(),
   };
+  // The History page's own actions; the keys it does not name do what they do everywhere.
+  const historyKeyActions = {
+    ...keyActions,
+    next: () => store.stepHistory(historyShownRef.current, 1),
+    previous: () => store.stepHistory(historyShownRef.current, -1),
+    filter: () => historySearchRef.current?.focus(),
+    openDetails: () => { if (store.state.historyTaskId) setHistoryDetailsOpen(true); },
+  };
+  const closeHistoryDetails = () => {
+    setHistoryDetailsOpen(false);
+    const taskId = store.state.historyTaskId;
+    requestAnimationFrame(() => focusHistoryRow(taskId));
+  };
 
   useEffect(() => {
     const onKey = (event) => {
@@ -151,22 +165,12 @@ export function App({ store, onSignOut }) {
         return;
       }
       const action = pageKeyAction(event, store.state.page);
-      // The History keys act on the History view, which handles them itself.
-      if (store.state.page === 'history' && !EVERY_PAGE_ACTIONS.has(action)) return;
-      if (action && keyActions[action]() !== false) event.preventDefault();
+      const actions = store.state.page === 'history' ? historyKeyActions : keyActions;
+      if (action && actions[action]() !== false) event.preventDefault();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
-
-  const closeArchived = () => {
-    setDialog(null);
-    focusHistoryItem(store.state.historyTaskId);
-  };
-  const openArchived = (task) => {
-    store.set({ historyTaskId: task.task_id });
-    setDialog({ kind: 'archived', task });
-  };
 
   const pages = {
     tasks: () => html`<main class="panes">
@@ -175,21 +179,20 @@ export function App({ store, onSignOut }) {
       <${Details} store=${store} state=${state} task=${selected} now=${now} onBack=${() => setDetailsOpen(false)}
         onActions=${() => setActionsOpen(true)} onQueue=${(queue) => store.openAutomations(queue)} />
     </main>`,
-    history: () => html`<${History} store=${store} state=${state} onOpen=${openArchived} />`,
+    history: () => html`<${History} store=${store} state=${state} shownRef=${historyShownRef} filterRef=${historySearchRef}
+      onOpen=${() => setHistoryDetailsOpen(true)} onBack=${closeHistoryDetails} />`,
     automations: () => html`<${Queues} store=${store} state=${state} onOpenTask=${openTask} />`,
     repositories: () => html`<${Repositories} store=${store} />`,
   };
 
   return html`
-    <div class=${`shell${detailsOpen ? ' details-open' : ''}`}>
+    <div class=${`shell${(state.page === 'history' ? historyDetailsOpen : detailsOpen) ? ' details-open' : ''}`}>
       <${Header} state=${state} now=${now} onHelp=${() => setHelp(true)} onSignOut=${onSignOut} onDialog=${(kind) => setDialog({ kind })} />
       ${pages[state.page]()}
       <${Toast} notification=${state.notification} />
       ${help && html`<${Help} onClose=${() => setHelp(false)} />`}
       ${newOpen && html`<${NewTask} store=${store} onClose=${() => setNewOpen(false)}
         onCreated=${(id) => { setNewOpen(false); store.select(id); }} />`}
-      ${dialog?.kind === 'archived' && state.page === 'history'
-        && html`<${ArchivedTask} store=${store} task=${dialog.task} onClose=${closeArchived} />`}
       ${dialog?.kind === 'harness' && html`<${Harness} store=${store} onClose=${() => setDialog(null)} />`}
       ${dialog?.kind === 'limit' && html`<${Limit} store=${store} onClose=${() => setDialog(null)} />`}
       ${actionsOpen && selected && html`<${ActionPanel} store=${store} task=${selected} onClose=${() => setActionsOpen(false)}
