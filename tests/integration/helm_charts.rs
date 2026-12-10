@@ -221,6 +221,16 @@ fn both_charts_pass_helm_lint() {
             "-f",
             "tests/fixtures/helm/instance-values.yaml",
         ],
+        vec![
+            "lint",
+            "deploy/helm/narsor-gateway",
+            "--set",
+            GATEWAY_IMAGE_SET,
+            "--set",
+            "oidc.issuer=https://issuer.example",
+            "--set",
+            "oidc.audience=narsor",
+        ],
     ] {
         let output = Command::new("helm")
             .current_dir(root())
@@ -911,4 +921,129 @@ fn the_instance_chart_publishes_the_login_configuration_it_is_given() {
             redirect_uri: Some("http://127.0.0.1:8400/callback".to_string()),
         })
     );
+}
+
+// ---- narsor-gateway --------------------------------------------------
+
+const GATEWAY_IMAGE: &str = "ghcr.io/acme/narsor-gateway@sha256:5555555555555555555555555555555555555555555555555555555555555555";
+const GATEWAY_IMAGE_SET: &str = "image=ghcr.io/acme/narsor-gateway@sha256:5555555555555555555555555555555555555555555555555555555555555555";
+
+fn gateway(sets: &[(&str, &str)]) -> Result<Vec<Value>, String> {
+    let mut all = vec![
+        ("image", GATEWAY_IMAGE),
+        ("oidc.issuer", "https://issuer.example"),
+        ("oidc.audience", "narsor"),
+    ];
+    all.extend_from_slice(sets);
+    helm_template("narsor-gateway", "narsor-system", &all)
+}
+
+fn gateway_args(documents: &[Value]) -> Vec<String> {
+    let deployment = named(documents, "Deployment", "narsor-gateway").expect("the Deployment");
+    container(deployment, "gateway")["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+#[ignore = "needs helm on PATH; CI runs it"]
+fn the_gateway_chart_renders_one_locked_down_gateway() {
+    let documents = gateway(&[("sleep.idlePeriod", "20m")]).expect("the chart renders");
+
+    let kinds: BTreeSet<&str> = documents
+        .iter()
+        .map(|d| d["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        BTreeSet::from(["Deployment", "Role", "RoleBinding", "Service", "ServiceAccount"])
+    );
+    assert_eq!(documents.len(), 5);
+    for document in &documents {
+        assert_eq!(document["metadata"]["namespace"], "narsor-system", "{document}");
+    }
+    let role = named(&documents, "Role", "narsor-gateway").unwrap();
+    assert_eq!(
+        role["rules"],
+        json!([{"apiGroups": [""], "resources": ["configmaps"],
+                "resourceNames": ["narsor-instances"], "verbs": ["get"]}])
+    );
+    let binding = named(&documents, "RoleBinding", "narsor-gateway").unwrap();
+    assert_eq!(
+        binding["subjects"],
+        json!([{"kind": "ServiceAccount", "name": "narsor-gateway", "namespace": "narsor-system"}])
+    );
+
+    let deployment = named(&documents, "Deployment", "narsor-gateway").unwrap();
+    assert_eq!(deployment["spec"]["replicas"], 1);
+    let pod = &deployment["spec"]["template"];
+    assert_eq!(pod["metadata"]["labels"]["app.kubernetes.io/name"], "narsor-gateway");
+    assert_eq!(pod["spec"]["serviceAccountName"], "narsor-gateway");
+    let gateway = container(deployment, "gateway");
+    assert_eq!(gateway["image"], GATEWAY_IMAGE);
+    let security = &gateway["securityContext"];
+    assert_eq!(security["runAsUser"], 65532);
+    assert_eq!(security["runAsNonRoot"], true);
+    assert_eq!(security["readOnlyRootFilesystem"], true);
+    assert_eq!(security["allowPrivilegeEscalation"], false);
+    assert_eq!(security["capabilities"]["drop"], json!(["ALL"]));
+    assert_eq!(security["seccompProfile"]["type"], "RuntimeDefault");
+    assert_eq!(gateway["readinessProbe"]["httpGet"]["path"], "/healthz");
+
+    let args = gateway_args(&documents);
+    for expected in [
+        "--idle-period=20m",
+        "--min-sleep-window=10m",
+        "--start-margin=2m",
+        "--wake-wait=60s",
+        "--retry-after=5s",
+        "--poll-interval=30s",
+        "--sleep=true",
+        "--oidc-issuer=https://issuer.example",
+        "--oidc-audience=narsor",
+        "--instances-configmap=narsor-instances",
+        "--trusted-proxies=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7",
+        "--public-port=8080",
+        "--internal-port=8081",
+    ] {
+        assert!(args.iter().any(|arg| arg == expected), "{expected} not in {args:?}");
+    }
+    let service = named(&documents, "Service", "narsor-gateway").unwrap();
+    assert_eq!(service["spec"]["ports"][0]["port"], 80);
+}
+
+#[test]
+#[ignore = "needs helm on PATH; CI runs it"]
+fn the_gateway_chart_follows_its_switches_and_refuses_missing_values() {
+    let with_ingress = gateway(&[
+        ("ingress.enabled", "true"),
+        ("ingress.className", "nginx"),
+        ("ingress.host", "narsor.example.com"),
+        ("ingress.tls.secretName", "narsor-tls"),
+        ("sleep.enabled", "false"),
+        ("oidc.clientId", "narsor-cli"),
+    ])
+    .expect("the chart renders");
+    let ingress = named(&with_ingress, "Ingress", "narsor-gateway").expect("the Ingress");
+    assert_eq!(ingress["spec"]["ingressClassName"], "nginx");
+    assert_eq!(ingress["spec"]["rules"][0]["host"], "narsor.example.com");
+    assert_eq!(
+        ingress["spec"]["rules"][0]["http"]["paths"][0]["path"],
+        "/u/"
+    );
+    assert_eq!(
+        ingress["spec"]["tls"],
+        json!([{"hosts": ["narsor.example.com"], "secretName": "narsor-tls"}])
+    );
+    let args = gateway_args(&with_ingress);
+    assert!(args.contains(&"--sleep=false".to_string()), "{args:?}");
+    assert!(args.contains(&"--oidc-client-id=narsor-cli".to_string()), "{args:?}");
+
+    for (missing, value) in [("image", "image"), ("oidc.issuer", "oidc.issuer")] {
+        let error = gateway(&[(missing, "")]).expect_err("refused");
+        assert!(error.contains(value), "{missing}: {error}");
+    }
 }

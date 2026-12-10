@@ -1,0 +1,10 @@
+apiVersion: v2
+name: narsor-gateway
+description: >-
+  The one entry of a multi-user Narsor platform: routes /u/<user>/… to the
+  user's instance, puts idle instances to sleep and wakes them for their
+  owner. Installed by a Narsor administrator into narsor-system and
+  upgraded with the fleet by narsor-admin upgrade.
+type: application
+version: 0.1.0
+kubeVersion: ">=1.30.0-0"

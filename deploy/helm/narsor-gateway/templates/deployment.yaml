@@ -1,0 +1,82 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: narsor-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "narsor-gateway.labels" . | nindent 4 }}
+    app.kubernetes.io/name: narsor-gateway
+spec:
+  # One replica: its memory holds only counters, rebuilt after a restart.
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: narsor-gateway
+  template:
+    metadata:
+      labels:
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        # The label every instance's NetworkPolicies let in.
+        app.kubernetes.io/name: narsor-gateway
+    spec:
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: gateway
+          image: {{ .Values.image | quote }}
+          args:
+            - --bind=0.0.0.0:8080
+            - {{ printf "--instances-configmap=%v" (.Values.instancesConfigMap) | quote }}
+            - {{ printf "--oidc-issuer=%v" (.Values.oidc.issuer) | quote }}
+            - {{ printf "--oidc-audience=%v" (.Values.oidc.audience) | quote }}
+            {{- with .Values.oidc.clientId }}
+            - {{ printf "--oidc-client-id=%v" (.) | quote }}
+            {{- end }}
+            {{- with .Values.oidc.clientScopes }}
+            - {{ printf "--oidc-client-scopes=%v" (join "," .) | quote }}
+            {{- end }}
+            {{- with .Values.oidc.clientExtraParams }}
+            {{- $params := list }}
+            {{- range $key, $value := . }}
+            {{- $params = append $params (printf "%s=%s" $key $value) }}
+            {{- end }}
+            - {{ printf "--oidc-client-extra-params=%v" (join "," $params) | quote }}
+            {{- end }}
+            {{- with .Values.oidc.clientRedirectUri }}
+            - {{ printf "--oidc-client-redirect-uri=%v" (.) | quote }}
+            {{- end }}
+            - {{ printf "--trusted-proxies=%v" (join "," .Values.trustedProxies) | quote }}
+            - {{ printf "--sleep=%v" (.Values.sleep.enabled) | quote }}
+            - {{ printf "--idle-period=%v" (.Values.sleep.idlePeriod) | quote }}
+            - {{ printf "--min-sleep-window=%v" (.Values.sleep.minSleepWindow) | quote }}
+            - {{ printf "--start-margin=%v" (.Values.sleep.startMargin) | quote }}
+            - {{ printf "--wake-wait=%v" (.Values.sleep.wakeWait) | quote }}
+            - {{ printf "--retry-after=%v" (.Values.sleep.retryAfter) | quote }}
+            - {{ printf "--poll-interval=%v" (.Values.sleep.pollInterval) | quote }}
+            - {{ printf "--public-port=%v" (.Values.instance.publicPort) | quote }}
+            - {{ printf "--internal-port=%v" (.Values.instance.internalPort) | quote }}
+          ports:
+            - { name: http, containerPort: 8080 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
