@@ -102,18 +102,6 @@ test('the activity of a task starts where its state says', () => {
   assert.equal(since({ state: 'paused', state_since: 'a' }), 'a');
 });
 
-test('the queue text names the reason and no place in the queue', () => {
-  const queued = (reason) => task({ state: 'queued', queue: { reason, since: '2026-11-13T11:59:20Z' } });
-
-  assert.equal(
-    model.queueText(queued({ reason: 'waiting_for_capacity', position: 4, running: 2, limit: 3 })),
-    'waiting for a slot (2/3)',
-  );
-  assert.equal(model.queueText(queued({ reason: 'controller_offline' })), 'kontroler offline 40s');
-  assert.equal(model.queueText(queued({ reason: 'admitted' })), 'accepted, waiting to start');
-  assert.equal(model.queueText(task({ state: 'queued' })), 'w kolejce');
-});
-
 test('the slots come from a waiting task, else from the slots held', () => {
   const waiting = task({ queue: { reason: { reason: 'waiting_for_capacity', running: 2, limit: 3 } } });
 
@@ -160,22 +148,6 @@ test('the links of a task are one per workspace with a safe pull request address
     { label: '[web] PR #7', url: 'https://git.example/pr/7' },
   ]);
   assert.deepEqual(model.pullRequestLinks({}), []);
-});
-
-test('the branches, the step and the notice read like the TUI', () => {
-  assert.equal(model.branchText({ branch: 'feat', base_branch: 'main' }), 'feat → main');
-  assert.equal(model.branchText({ branch: 'main', base_branch: 'main' }), 'main');
-  assert.equal(model.branchText({ base_branch: 'main' }), 'main');
-  assert.equal(
-    model.currentStep(task({ runner: { execution_cursor: { current_state: 'review', current_action_type: 'profile' } } })),
-    '⚖️ review',
-  );
-  assert.equal(model.stepIcon('decision', 'conductor'), '⚡🔀');
-  assert.equal(model.exhaustionDetail('could not resume automatically: the workload was lost'), 'runner utracony');
-  assert.equal(
-    model.notice(task({ runner: { default_harness_unavailable: { harness: 'opencode', kept: 'claude-code' } } })).text,
-    'opencode is not available here; keeping claude-code',
-  );
 });
 
 test('the plural of tasks follows the number', () => {

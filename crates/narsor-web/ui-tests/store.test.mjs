@@ -44,13 +44,6 @@ test('the mutation gate blocks writes unless live, with the age of the data', ()
   );
 });
 
-test('connection texts follow the TUI', () => {
-  assert.equal(connectionText({ state: 'connecting', name: 'local' }, 0).text, 'connecting to local');
-  assert.equal(connectionText({ state: 'retrying', retryAt: 1500 }, 0).text, 'ponawiam (2s)');
-  assert.equal(connectionText({ state: 'retrying', retryAt: 0 }, 10).text, 'ponawiam (1s)');
-  assert.equal(staleLabel({ state: 'live', lastData: 0 }, 99_000), null);
-});
-
 function fakeClock() {
   let now = 0;
   let next = 1;

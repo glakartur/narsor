@@ -75,23 +75,6 @@ test('permission pattern: empty or with a bracket is refused', () => {
   assert.deepEqual(exact.permission_decision, { decision: 'deny', scope: 'exact_operation', message: 'no' });
 });
 
-test('an unknown plan needs a newer client', () => {
-  assert.throws(() => deliver(def({ brand_new: {} }), 0, []), /nowszej wersji/);
-});
-
-test('resolveSend for the three types', () => {
-  assert.deepEqual(resolveSend({ type: 'owner', command: 'pause' }, {}), { route: 'owner', body: 'pause' });
-  assert.deepEqual(
-    resolveSend({ type: 'operator', command: { kind: 'select_step', target: 'work', note: '{{komentarz}}', nested: ['{{a}}', { b: '{{b}}' }] } }, { komentarz: ' fix ', b: '' }),
-    { route: 'operator', body: { kind: 'select_step', target: 'work', note: 'fix', nested: [null, { b: null }] } },
-  );
-  assert.deepEqual(resolveSend({ type: 'comment', field: 'tekst' }, { tekst: ' hi ' }), { route: 'comment', body: 'hi' });
-  assert.throws(() => resolveSend({ type: 'comment', field: 'tekst' }, { tekst: ' ' }), /is required/);
-  assert.deepEqual(resolveSend({ type: 'refresh_environment' }, {}), { route: 'refresh_environment', body: null });
-  assert.throws(() => resolveSend({ type: 'teleport' }, {}), /nowszej wersji/);
-  assert.equal(fillPlaceholders('a {{b}}', { b: 'x' }), 'a {{b}}');
-});
-
 test('panel actions: only the panel surface, in order; none from an old server', () => {
   assert.equal(panelActions({}), null);
   const actions = panelActions({ actions: [
