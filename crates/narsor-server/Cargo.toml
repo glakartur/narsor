@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 narsor-engine = { path = "../narsor-engine" }
 narsor-shared = { path = "../narsor-shared" }
+narsor-auth = { path = "../narsor-auth" }
 narsor-api-client = { path = "../narsor-api-client" }
 narsor-protocol = { path = "../narsor-protocol" }
 narsor-controller-runtime = { path = "../narsor-controller-runtime" }

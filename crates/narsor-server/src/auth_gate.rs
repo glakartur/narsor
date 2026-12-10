@@ -1,6 +1,10 @@
 //! The HTTP side of authentication: the owner gate, the observer run and
-//! observer worker gates, the claim and identity endpoints, the
-//! trusted-proxy policy, CORS and the stream guard.
+//! observer worker gates, the claim, identity and login-configuration
+//! endpoints, the trusted-proxy policy, CORS and the stream guard.
+//!
+//! The trusted-proxy policy and CORS cover the public listener only. The
+//! internal listener (`server.internal.bind`) has neither: it serves only
+//! routes that check their own credential (D91).
 //!
 //! # Refusals
 //!
@@ -45,14 +49,12 @@ use narsor_engine::orchestration::OwnerRef;
 use narsor_engine::auth::oidc::{OidcIdentity, OidcVerifier, VerifiedToken};
 use narsor_engine::auth::owner::{ClaimOutcome, OwnerRecord, OwnerStore};
 use narsor_engine::auth::settings::{CorsPolicy, ProxyPolicy};
+use narsor_protocol::api::OidcClientConfig;
 
 pub use narsor_engine::auth::{ClaimRequest, OwnerBindingSource, OwnerView, WhoAmIResponse};
 
 /// How often an open stream re-checks that its identity is still the owner.
 const STREAM_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
-
-/// The header a TLS-terminating proxy sets to the scheme the client used.
-const FORWARDED_PROTO: &str = "x-forwarded-proto";
 
 /// Marks a request whose caller may administer the installation: enroll,
 /// list and revoke controllers. In v1 that is exactly the owner (R38); the
@@ -341,6 +343,31 @@ where
         .with_state(auth)
 }
 
+/// `GET /auth/v1/client-config`: the public OIDC client settings
+/// `narsor-cli auth login` reads, so a user needs only the instance URL.
+/// Unauthenticated (it holds nothing secret: a public client has no
+/// secret) and never cached; `404` with no body when the server publishes
+/// none (trusted mode, or no `server.oidc.client_id`).
+pub fn client_config_routes<S>(config: Option<OidcClientConfig>) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new()
+        .route("/auth/v1/client-config", get(get_client_config))
+        .with_state(config.map(Arc::new))
+}
+
+async fn get_client_config(State(config): State<Option<Arc<OidcClientConfig>>>) -> Response {
+    match config {
+        Some(config) => (
+            [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+            Json(config.as_ref().clone()),
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn post_claim(
     State(auth): State<OwnerAuth>,
     request: Request,
@@ -426,18 +453,7 @@ pub async fn require_trusted_proxy(
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(peer)| peer.ip());
-    let https = request
-        .headers()
-        .get(FORWARDED_PROTO)
-        .and_then(|value| value.to_str().ok())
-        // A chain of proxies lists one scheme per hop, and a proxy that
-        // appends lets the client forge the leading entries. Only a list in
-        // which every hop is https cannot have been downgraded anywhere.
-        .is_some_and(|value| {
-            value
-                .split(',')
-                .all(|scheme| scheme.trim().eq_ignore_ascii_case("https"))
-        });
+    let https = narsor_auth::proxy::forwarded_https(request.headers());
     match peer {
         Some(peer) if policy.allows(peer) && https => next.run(request).await,
         _ => StatusCode::FORBIDDEN.into_response(),
@@ -471,4 +487,54 @@ pub fn cors_layer(policy: &CorsPolicy) -> Option<CorsLayer> {
                 header::HeaderName::from_static("last-event-id"),
             ]),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use axum::body::{to_bytes, Body};
+    use axum::http::{header, Request, StatusCode};
+    use tower::ServiceExt as _;
+
+    use super::*;
+
+    fn config() -> OidcClientConfig {
+        OidcClientConfig {
+            issuer: "https://issuer.example".to_string(),
+            client_id: "narsor-cli".to_string(),
+            scopes: vec!["openid".to_string()],
+            extra_params: BTreeMap::from([("audience".to_string(), "narsor".to_string())]),
+            redirect_uri: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn client_config_is_public_and_absent_without_a_client_id() {
+        for published in [Some(config()), None] {
+            let router: Router = client_config_routes(published.clone());
+            let request = Request::get("/auth/v1/client-config")
+                .body(Body::empty())
+                .unwrap();
+            assert!(request.headers().get(header::AUTHORIZATION).is_none());
+
+            let response = router.oneshot(request).await.unwrap();
+
+            let status = response.status();
+            let cache = response.headers().get(header::CACHE_CONTROL).cloned();
+            let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+            match published {
+                Some(expected) => {
+                    assert_eq!(status, StatusCode::OK);
+                    assert_eq!(cache.unwrap(), "no-store");
+                    let served: OidcClientConfig = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(served, expected);
+                }
+                None => {
+                    assert_eq!(status, StatusCode::NOT_FOUND);
+                    assert!(body.is_empty());
+                }
+            }
+        }
+    }
 }

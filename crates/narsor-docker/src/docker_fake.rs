@@ -21,7 +21,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use super::docker::{
+use crate::docker::{
     BuildRequest, ContainerEvent, ContainerState, DockerError, DockerResult, DockerTransport,
     ImageInfo, RunRequest,
 };
@@ -35,6 +35,8 @@ pub enum DockerCall {
     CheckAvailable,
     PullImage(String),
     BuildImage(BuildRequest),
+    /// A push of this tag.
+    Push(String),
     InspectImage(String),
     ListImages(Vec<String>),
     RemoveImage(String),
@@ -85,6 +87,8 @@ struct FakeState {
     unreachable: bool,
     /// While set, builds fail with this error.
     build_failure: Option<DockerError>,
+    /// While set, pushes fail with this error.
+    push_failure: Option<DockerError>,
     next_id: u64,
     /// Whether a started container runs its program as a host process.
     run_programs: bool,
@@ -167,6 +171,14 @@ impl FakeDocker {
     /// Builds fail with `error` (`None` lets them succeed again).
     pub fn fail_builds_with(&self, error: Option<DockerError>) {
         self.lock().build_failure = error;
+    }
+
+    /// Pushes fail with `message` (`None` lets them succeed again).
+    pub fn fail_pushes(&self, message: Option<&str>) {
+        self.lock().push_failure = message.map(|message| DockerError::Failed {
+            command: "docker push".into(),
+            message: message.to_string(),
+        });
     }
 
     /// Runs `hook` inside every build, outside the fake's lock, before the
@@ -437,6 +449,24 @@ impl DockerTransport for FakeDocker {
         })
     }
 
+    fn push_image(&self, reference: &str) -> DockerResult<String> {
+        use sha2::{Digest as _, Sha256};
+
+        let state = self.begin(DockerCall::Push(reference.to_string()))?;
+        if let Some(error) = &state.push_failure {
+            return Err(error.clone());
+        }
+        let id = state
+            .resolve_image(reference)
+            .ok_or_else(|| DockerError::Missing(format!("No such image: {reference}")))?;
+        let repository = crate::docker::repository_of(reference);
+        let digest: String = Sha256::digest(id.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        Ok(format!("{repository}@sha256:{digest}"))
+    }
+
     fn inspect_image(&self, reference: &str) -> DockerResult<Option<ImageInfo>> {
         let state = self.begin(DockerCall::InspectImage(reference.to_string()))?;
         Ok(state.image_info(reference))
@@ -591,4 +621,27 @@ fn spawn_program(request: &RunRequest) -> Result<Child, String> {
     command
         .spawn()
         .map_err(|error| format!("cannot start {}: {error}", request.program))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_push_returns_a_digest_of_the_tags_repository_or_the_failure_set() {
+        let docker = FakeDocker::new();
+        let tag = "localhost:5000/team/narsor-task-image:abc";
+        docker.pull_image(tag).unwrap();
+
+        let pushed = docker.push_image(tag).unwrap();
+        let digest = pushed
+            .strip_prefix("localhost:5000/team/narsor-task-image@sha256:")
+            .expect("the tag's repository by digest");
+        assert_eq!(digest.len(), 64, "{pushed}");
+        assert!(docker.calls().contains(&DockerCall::Push(tag.to_string())));
+
+        docker.fail_pushes(Some("denied"));
+        let error = docker.push_image(tag).expect_err("a refused push");
+        assert!(error.to_string().contains("denied"), "{error}");
+    }
 }

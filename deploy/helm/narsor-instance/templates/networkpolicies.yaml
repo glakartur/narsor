@@ -1,0 +1,94 @@
+{{- if .Values.networkPolicies.enabled }}
+{{- $ns := include "narsor-instance.namespace" . }}
+{{- $np := .Values.networkPolicies }}
+# The public port: only the gateway (or publicFrom).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: narsor-server-public
+  namespace: {{ $ns }}
+  labels:
+    {{- include "narsor-instance.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: narsor-server
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- if $np.publicFrom }}
+        {{- toYaml $np.publicFrom | nindent 8 }}
+        {{- else }}
+        {{- include "narsor-instance.gatewayPeer" . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: public
+          protocol: TCP
+---
+# The internal port: Pods of this namespace (controller, runners) and the
+# gateway.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: narsor-server-internal
+  namespace: {{ $ns }}
+  labels:
+    {{- include "narsor-instance.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: narsor-server
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+        {{- include "narsor-instance.gatewayPeer" . | nindent 8 }}
+      ports:
+        - port: internal
+          protocol: TCP
+---
+# Task Pods: the server's internal port, DNS, and the internet without the
+# private ranges. Link-local (cloud metadata), loopback, "this network" and
+# multicast are always blocked unless an extraTo rule allows them
+# (NetworkPolicy rules are a union); blockedCidrs adds to them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: narsor-task-egress
+  namespace: {{ $ns }}
+  labels:
+    {{- include "narsor-instance.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/managed-by: narsor
+    matchExpressions:
+      - key: narsor.dev/component
+        operator: In
+        values: [workload, reader]
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: narsor-server
+      ports:
+        - port: {{ .Values.server.internalPort }}
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.dnsNamespace | quote }}
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- $fixed := list "169.254.0.0/16" "127.0.0.0/8" "0.0.0.0/8" "224.0.0.0/4" }}
+              {{- concat $fixed ($np.taskEgress.blockedCidrs | default list) | uniq | toYaml | nindent 14 }}
+    {{- with $np.taskEgress.extraTo }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

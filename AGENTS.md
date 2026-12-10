@@ -30,7 +30,7 @@ Rust 2021, Cargo workspace.
   `narsor-controller-client`,
   `narsor-controller-runtime`, `narsor-runner`, `narsor-server`,
   `narsor-web`, `narsor-protocol`, `narsor-shared`, `narsor-api-client`,
-  `narsor-observer-worker`.
+  `narsor-observer-worker`, `narsor-admin`.
 - `tests/` — integration tests. `deploy/` — deployment manifests.
   `dist/` — packaging scripts.
 

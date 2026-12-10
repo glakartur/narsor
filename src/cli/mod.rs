@@ -32,6 +32,7 @@ pub mod commands;
 pub mod connection_profile;
 pub mod control_text;
 pub mod daemon;
+pub mod harness_profile;
 pub mod init;
 pub mod observer_effect;
 mod prompt;
@@ -334,7 +335,8 @@ pub enum Command {
         json: bool,
     },
 
-    /// Network-mode identity: claim the installation, see who you are.
+    /// Network-mode identity: sign in or out, claim the installation, see
+    /// who you are.
     Auth {
         /// What to do.
         #[command(subcommand)]
@@ -359,12 +361,21 @@ pub enum Command {
         command: SecretCommand,
     },
 
-    /// Manages the task images the local controller builds for Docker-mode
-    /// tasks.
+    /// Manages task images: those the local controller builds for
+    /// Docker-mode tasks, and the one built here for a backend that runs
+    /// images.
     Image {
         /// What to do with the images.
         #[command(subcommand)]
         command: ImageCommand,
+    },
+
+    /// Manages the harness profile Secret of a Kubernetes backend with your
+    /// own kubectl.
+    HarnessProfile {
+        /// What to do with the profile.
+        #[command(subcommand)]
+        command: harness_profile::HarnessProfileCommand,
     },
 }
 
@@ -375,6 +386,10 @@ pub enum ImageCommand {
     /// use, even inside `controller.local.docker.update_interval`. A
     /// changed version rebuilds its layer and the ones after it.
     Refresh,
+    /// Builds the task image of runtime.yaml for a backend that runs
+    /// images, pushes it to REGISTRY_PREFIX and records its digest in
+    /// runtime.yaml.
+    Build(commands::ImageBuildArgs),
 }
 
 /// What `secret` can do.
@@ -515,6 +530,9 @@ impl Command {
             },
             Command::ConnectionProfile { .. } => true,
             Command::Init(_) | Command::Purge(_) => true,
+            // It reads no Narsor configuration: kubectl and the controller's
+            // ConfigMap say everything it needs.
+            Command::HarnessProfile { .. } => true,
             Command::Validate { .. }
             | Command::Run { .. }
             | Command::List
@@ -681,6 +699,10 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
         Command::Image {
             command: ImageCommand::Refresh,
         } => commands::image_refresh(&state),
+        Command::Image {
+            command: ImageCommand::Build(args),
+        } => commands::image_build(config.catalog_dir(), &args),
+        Command::HarnessProfile { command } => harness_profile::harness_profile(command).await,
         Command::Daemon {
             command: DaemonCommand::Stop,
         } => daemon::stop_daemon(&flags),

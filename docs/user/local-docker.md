@@ -208,6 +208,47 @@ the other calls. A call that does not end in time is stopped and counts as a
 daemon that does not answer, so the controller tries again later. A daemon
 that does not answer when a task starts delays the task; it does not fail it.
 
+### The same image on Kubernetes
+
+A backend that runs images (Kubernetes) builds nothing. Build the task image
+of the same `runtime.yaml` on your computer or in CI, and push it to a
+registry the cluster can pull from:
+
+```console
+$ narsor-cli image build --push registry.example/team
+```
+
+The command runs the `version` scripts, builds the image as the local
+controller does (with a passwd and group entry for `--user`, default
+`1000:1000`, the user Kubernetes task Pods run as), pushes it with your own
+`docker login`, and writes one line into `runtime.yaml`, keeping every
+comment:
+
+```yaml
+task_image:
+  built: { image: "registry.example/team/narsor-task-image@sha256:…", fingerprint: "…" }
+  base: debian:trixie-slim
+  components: …
+```
+
+`built` names the pushed image by digest and the `fingerprint` of the
+definition it was built from: the `base` and each component's name,
+`install` and `version` as written in `runtime.yaml`. Copy `runtime.yaml` to
+the catalogue of the control plane (on Kubernetes, the `runtime.yaml` key of
+the catalogue ConfigMap) and add the registry to `allowed_registries`.
+
+* A later edit of `base` or of a component in `runtime.yaml` makes task
+  creation on Kubernetes refuse with `task_image_stale`: build again.
+* A changed script *file* or a new upstream version does **not** change the
+  fingerprint (the control plane has no scripts); build again when you want
+  them.
+* A component with `home` is refused on Kubernetes
+  (`task_image_home_unsupported`): there is no host to copy from. The local
+  controller still uses it; the build warns.
+* Every secret a component or `task_image.secrets` names must be a secret of
+  the Kubernetes backend (see
+  [Secrets](../operations/remote-backends.md#4-secrets)).
+
 ### Refresh the environment of a task
 
 A task keeps the environment it was created with. A task created before

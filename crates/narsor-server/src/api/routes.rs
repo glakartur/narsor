@@ -38,7 +38,7 @@ use narsor_engine::api::dto::{
     HarnessSelectionSnapshot, RequestErrorResponse, SetHarnessSelectionRequest, StartTaskRequest,
     StartTaskResponse,
 };
-use narsor_engine::controller_protocol::ProtocolError;
+use narsor_engine::controller_protocol::{ProtocolError, ProtocolService};
 use narsor_engine::domain::TaskId;
 use narsor_engine::environment::LaunchIntent;
 use narsor_engine::launch::CatalogLaunchResolver;
@@ -52,6 +52,7 @@ use narsor_engine::tasks::{self, TaskError};
 use narsor_engine::workflows::WorkflowResolver;
 
 mod control;
+pub mod internal;
 
 #[derive(Clone)]
 struct AppState {
@@ -70,7 +71,36 @@ struct AppState {
     branch_lister: Arc<dyn BranchLister>,
 }
 
-/// Builds the router: `POST /tasks` and the default-harness setting behind
+/// Builds the router of a server with one listener: [`public_router`] plus
+/// the observer routes (with a control plane). It serves no `/internal/v1`
+/// route.
+pub fn router(auth: OwnerAuth, catalog_dir: PathBuf, services: ApiServices) -> Router {
+    let control = services.control.clone();
+    let mut router = public_router(auth, catalog_dir, services);
+    if let Some(control) = control {
+        router = router.merge(protocol_http::observer_routes(control));
+    }
+    router
+}
+
+/// The routes of the internal listener (`server.internal.bind`): the
+/// controller, observer and runner routes (with a control plane), and
+/// [`internal::routes`]. No owner or identity route is here, and the
+/// listener has no trusted-proxy check: each of these routes checks its own
+/// credential (a controller's signature, a runner's per-task credential,
+/// the observer worker key or a run token).
+pub fn internal_router(control: Option<Arc<ProtocolService>>) -> Router {
+    let mut router = Router::new().merge(internal::routes());
+    if let Some(control) = control {
+        router = router
+            .merge(protocol_http::controller_routes(Arc::clone(&control)))
+            .merge(protocol_http::observer_routes(Arc::clone(&control)))
+            .merge(protocol_http::runner_routes(control));
+    }
+    router
+}
+
+/// Builds the public router: `POST /tasks` and the default-harness setting behind
 /// the owner gate (`auth`: the process token, or the owner's OIDC token).
 /// Every execution lives on a backend's storage and is driven and read by
 /// its runner; the daemon drives none and reads none.
@@ -82,11 +112,15 @@ struct AppState {
 /// (`/control/v1/…`) join the gated set, while its controller
 /// (`/controller/v1/…`) and runner (`/runner/v1/…`) routes are merged after
 /// the gate: they authenticate with their own credentials
-/// ([`crate::controller_protocol::http`]), never with the owner token.
+/// ([`crate::controller_protocol::http`]), never with the owner token. They
+/// stay on the public listener when there is an internal one too, so that a
+/// controller outside the cluster reaches its control plane through the
+/// public URL (remote-backends.md §14). The observer routes are not here:
+/// see [`router`] and [`internal_router`].
 ///
 /// `catalog_dir` is what workflow-reference resolution ([`WorkflowResolver`])
 /// needs — the daemon's own catalogue (`config::Resolved::catalog_dir`).
-pub fn router(auth: OwnerAuth, catalog_dir: PathBuf, services: ApiServices) -> Router {
+pub fn public_router(auth: OwnerAuth, catalog_dir: PathBuf, services: ApiServices) -> Router {
     let control = services.control.clone();
     let local = matches!(auth, OwnerAuth::Trusted { .. });
     let state = AppState {
@@ -125,11 +159,11 @@ pub fn router(auth: OwnerAuth, catalog_dir: PathBuf, services: ApiServices) -> R
             auth.clone(),
             gate::require_owner,
         ))
-        .merge(gate::auth_routes(auth));
+        .merge(gate::auth_routes(auth))
+        .merge(gate::client_config_routes(services.oidc_client));
     if let Some(control) = control {
         router = router
             .merge(protocol_http::controller_routes(Arc::clone(&control)))
-            .merge(protocol_http::observer_routes(Arc::clone(&control)))
             .merge(protocol_http::runner_routes(control));
     }
     router.with_state(state)

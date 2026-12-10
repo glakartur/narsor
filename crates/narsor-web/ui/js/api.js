@@ -8,15 +8,23 @@
 export const RELAYED_TIMEOUT_MS = 25_000;
 /** How long any other call may take. */
 export const DEFAULT_TIMEOUT_MS = 15_000;
+/** The `Prefer` header of every request. */
+export const PREFER_WAIT = 'wait=5';
 
 /** A failed call. `kind` says what the views should do about it. */
 export class ApiError extends Error {
-  constructor({ status = 0, code = null, message = '', kind }) {
+  constructor({ status = 0, code = null, message = '', kind, retryAfterMs = null }) {
     super(message || code || (status ? `HTTP ${status}` : kind));
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.kind = kind;
+    this.retryAfterMs = retryAfterMs;
+  }
+
+  /** Whether the gateway is waking a sleeping instance (`503 instance_waking`). */
+  get waking() {
+    return this.status === 503 && this.code === 'instance_waking';
   }
 
   /** Whether a retry may help: the network, a timeout or the server failed. */
@@ -36,8 +44,20 @@ export function kindOf(status) {
   return 'server';
 }
 
-/** The error of a response with `status` and the raw `text` of its body. */
-export function errorFrom(status, text) {
+/**
+ * The delay a `Retry-After` value asks for, in milliseconds: whole seconds
+ * only; an HTTP date or anything else gives `null`.
+ */
+export function retryAfterMs(value) {
+  const text = String(value ?? '').trim();
+  return /^\d+$/.test(text) ? Number(text) * 1000 : null;
+}
+
+/**
+ * The error of a response with `status`, the raw `text` of its body and
+ * its `Retry-After` header value.
+ */
+export function errorFrom(status, text, retryAfter = null) {
   let code = null;
   let message = '';
   const body = (text ?? '').trim();
@@ -52,7 +72,7 @@ export function errorFrom(status, text) {
       message = body.slice(0, 500);
     }
   }
-  return new ApiError({ status, code, message, kind: kindOf(status) });
+  return new ApiError({ status, code, message, kind: kindOf(status), retryAfterMs: retryAfterMs(retryAfter) });
 }
 
 /** A new idempotency key. */
@@ -113,7 +133,9 @@ export class Api {
     const timer = setTimeout(() => controller.abort(new DOMException('timeout', 'TimeoutError')), timeoutMs);
     const onAbort = () => controller.abort(signal.reason);
     signal?.addEventListener('abort', onAbort, { once: true });
-    const headers = { Authorization: `Bearer ${this.token}`, Accept: 'application/json' };
+    // A gateway in front of a sleeping instance holds the request this long
+    // while it wakes it, then answers `503 instance_waking`.
+    const headers = { Authorization: `Bearer ${this.token}`, Accept: 'application/json', Prefer: PREFER_WAIT };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     try {
       let response;
@@ -140,7 +162,7 @@ export class Api {
           throw new ApiError({ status: response.status, kind: 'server', message: 'the response is not JSON' });
         }
       }
-      throw errorFrom(response.status, text);
+      throw errorFrom(response.status, text, response.headers?.get?.('retry-after'));
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
@@ -243,7 +265,7 @@ export class Api {
     let response;
     try {
       response = await this.fetch(this.url('/control/v1/events/stream', { cursor: cursor ?? '' }), {
-        headers: { Authorization: `Bearer ${this.token}`, Accept: 'text/event-stream' },
+        headers: { Authorization: `Bearer ${this.token}`, Accept: 'text/event-stream', Prefer: PREFER_WAIT },
         signal,
         cache: 'no-store',
         credentials: 'omit',
@@ -254,7 +276,7 @@ export class Api {
       throw new ApiError({ kind: 'unavailable', message: error?.message ?? 'no network' });
     }
     if (response.status !== 200) {
-      throw errorFrom(response.status, await response.text().catch(() => ''));
+      throw errorFrom(response.status, await response.text().catch(() => ''), response.headers?.get?.('retry-after'));
     }
     const reader = response.body.getReader();
     const decoder = new TextDecoder();

@@ -629,7 +629,11 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
             ],
         ),
 
-        SettingKey::ServerBind | SettingKey::WebBind => {
+        // Empty text is "no internal listener".
+        SettingKey::ServerInternalBind if text.trim().is_empty() => {
+            Ok(SettingValue::Text(String::new()))
+        }
+        SettingKey::ServerBind | SettingKey::WebBind | SettingKey::ServerInternalBind => {
             super::security_validation::parse_bind(text)
                 .map(|_| SettingValue::Text(text.trim().to_string()))
         }
@@ -736,6 +740,48 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
             Ok(SettingValue::Text(items.join(",")))
         }
 
+        SettingKey::OidcClientId => {
+            let written = text.trim();
+            if written
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control())
+            {
+                return Err(format!(
+                    "'{}' is not a client id (no spaces or control characters)",
+                    written.escape_default()
+                ));
+            }
+            Ok(SettingValue::Text(written.to_string()))
+        }
+
+        SettingKey::OidcClientScopes => {
+            let items = split_list(text);
+            let mut scopes = Vec::with_capacity(items.len());
+            for item in &items {
+                scopes.push(super::security_validation::parse_scope(item)?);
+            }
+            Ok(SettingValue::Text(scopes.join(",")))
+        }
+
+        SettingKey::OidcClientExtraParams => {
+            let items = split_list(text);
+            let mut keys = std::collections::BTreeSet::new();
+            for item in &items {
+                let (key, _) = super::security_validation::parse_extra_param(item)?;
+                if !keys.insert(key.clone()) {
+                    return Err(format!("the parameter '{key}' is listed twice"));
+                }
+            }
+            Ok(SettingValue::Text(items.join(",")))
+        }
+
+        SettingKey::OidcClientRedirectUri => {
+            if text.trim().is_empty() {
+                return Ok(SettingValue::Text(String::new()));
+            }
+            super::security_validation::parse_redirect_uri(text).map(SettingValue::Text)
+        }
+
         SettingKey::LocalWorkspaceRoots => {
             let items = split_list(text);
             let mut roots = Vec::with_capacity(items.len());
@@ -797,6 +843,28 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
                 return Err(format!("'{written}' is not a system user name"));
             }
             Ok(SettingValue::Text(written.to_string()))
+        }
+
+        // Empty text is "no bootstrap enrollment".
+        SettingKey::BootstrapEnrollmentBackend if text.trim().is_empty() => {
+            Ok(SettingValue::Text(String::new()))
+        }
+        SettingKey::BootstrapEnrollmentBackend => BackendId::parse(text.trim())
+            .map(|id| SettingValue::Text(id.to_string()))
+            .map_err(|error| error.to_string()),
+
+        SettingKey::BootstrapEnrollmentName => Ok(SettingValue::Text(text.trim().to_string())),
+
+        SettingKey::BootstrapEnrollmentCodeFile | SettingKey::GatewaySecretFile => {
+            let written = text.trim();
+            let file = expand_home(written)?;
+            if !file.is_empty() && !std::path::Path::new(&file).is_absolute() {
+                return Err(format!(
+                    "'{written}' is not an absolute path; name the file absolutely, or leave it \
+                     empty"
+                ));
+            }
+            Ok(SettingValue::Text(file))
         }
 
         SettingKey::LocalCodexHome

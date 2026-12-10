@@ -1664,11 +1664,13 @@ dependencies = [
  "js-sys",
  "p256",
  "p384",
+ "pem",
  "rsa",
  "serde",
  "serde_json",
  "sha2 0.11.2",
  "signature",
+ "simple_asn1",
  "zeroize",
 ]
 
@@ -1863,6 +1865,7 @@ dependencies = [
  "narsor-controller",
  "narsor-controller-client",
  "narsor-controller-runtime",
+ "narsor-docker",
  "narsor-engine",
  "narsor-exec",
  "narsor-model",
@@ -1888,6 +1891,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "narsor-admin"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "narsor-protocol",
+ "narsor-shared",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
 name = "narsor-api-client"
 version = "0.1.0"
 dependencies = [
@@ -1898,6 +1916,7 @@ dependencies = [
  "libc",
  "narsor-protocol",
  "narsor-shared",
+ "rand 0.10.4",
  "reqwest",
  "serde",
  "serde_json",
@@ -1909,15 +1928,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "narsor-auth"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "http",
+ "ipnet",
+ "jsonwebtoken",
+ "narsor-auth",
+ "narsor-protocol",
+ "narsor-shared",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "narsor-controller"
 version = "0.1.0"
 dependencies = [
- "base64 0.23.1",
  "chrono",
  "clap",
  "libc",
  "narsor-controller-client",
  "narsor-controller-runtime",
+ "narsor-docker",
  "narsor-model",
  "narsor-protocol",
  "narsor-shared",
@@ -1972,6 +2011,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "narsor-docker"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "libc",
+ "narsor-model",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "narsor-engine"
 version = "0.1.0"
 dependencies = [
@@ -1982,6 +2035,7 @@ dependencies = [
  "ipnet",
  "jsonwebtoken",
  "libc",
+ "narsor-auth",
  "narsor-controller-client",
  "narsor-controller-runtime",
  "narsor-exec",
@@ -2023,6 +2077,29 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "narsor-gateway"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "clap",
+ "futures",
+ "ipnet",
+ "narsor-auth",
+ "narsor-protocol",
+ "narsor-shared",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2101,6 +2178,7 @@ dependencies = [
  "libc",
  "mime",
  "narsor-api-client",
+ "narsor-auth",
  "narsor-controller-runtime",
  "narsor-engine",
  "narsor-protocol",
@@ -2246,6 +2324,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "num-bigint"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5e44f723f1133c9deac646763579fdb3ac745e418f2a7af9cd0c431da1f20b9"
+dependencies = [
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
 name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2260,6 +2348,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "num-integer"
+version = "0.1.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
+dependencies = [
+ "num-traits",
 ]
 
 [[package]]
@@ -2434,6 +2531,16 @@ dependencies = [
  "redox_syscall",
  "smallvec",
  "windows-link",
+]
+
+[[package]]
+name = "pem"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d354a98a3d1251555de99e8fdd8afda05573c31b82f59063a7b0a29b5527f120"
+dependencies = [
+ "base64 0.23.1",
+ "serde_core",
 ]
 
 [[package]]
@@ -2930,6 +3037,7 @@ checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "http",
@@ -3383,6 +3491,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
+name = "simple_asn1"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d585997b0ac10be3c5ee635f1bab02d512760d14b7c468801ac8a01d9ae5f1d"
+dependencies = [
+ "num-bigint",
+ "num-traits",
+ "thiserror 2.0.21",
+ "time",
+]
+
+[[package]]
 name = "siphasher"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3693,6 +3813,7 @@ dependencies = [
  "powerfmt",
  "serde_core",
  "time-core",
+ "time-macros",
 ]
 
 [[package]]
@@ -3700,6 +3821,16 @@ name = "time-core"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e1c906769ad99c88eaa54e728060edef082f8e358ff32030cb7c7d315e81109"
+
+[[package]]
+name = "time-macros"
+version = "0.2.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
+dependencies = [
+ "num-conv",
+ "time-core",
+]
 
 [[package]]
 name = "tinystr"

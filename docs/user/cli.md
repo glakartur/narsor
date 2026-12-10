@@ -9,7 +9,7 @@ Reference for the `narsor-cli` command line: global options, the most-used comma
 | `--root <DIRECTORY>` | `./.narsor` | Sets `global.root`, the base directory of the installation; a relative `server.state` is resolved against it (see [Configuration](configuration.md#directories-relative-to-the-root)). Used by the TUI and by CLI commands that need local state. |
 | `--config <FILE>` | searched for | The configuration file to read instead of searching. A path that is not there is a usage error, not a fall-through. |
 | `--server <URL>` | `NARSOR_SERVER`, else the local server | The control plane for `narsor` and `narsor-cli`: `https://` (plain `http://` only for loopback). See [Remote tasks](remote.md#remote-tasks-and-backends). |
-| `--token-file <FILE>`, `--token-command <CMD>` | `NARSOR_TOKEN_FILE`, `NARSOR_TOKEN_COMMAND`, `NARSOR_TOKEN` | Where the OIDC token for `--server` comes from; a file or command is read again after a `401`. Never a command-line value. |
+| `--token-file <FILE>`, `--token-command <CMD>` | `NARSOR_TOKEN_FILE`, `NARSOR_TOKEN_COMMAND`, `NARSOR_TOKEN`, else the login of `auth login` | Where the OIDC token for `--server` comes from; a file, command or login is read again after a `401`. Never a command-line value. |
 | `--help`, `--version` | — | Help and version. |
 
 `tracing` logs go to **stderr** and the output of the command to **stdout**, so
@@ -302,6 +302,31 @@ main                                  2026-11-28T17:20:05Z  (main thread)
 $ narsor-cli task conductor history task-1 --thread 3f9a...-77b0
 ```
 
+### `auth login` and `auth logout`
+
+`narsor-cli --server <URL> auth login` signs you in with the identity
+provider of the instance. The instance publishes the login configuration,
+so you need only its URL. The CLI prints a URL and opens your browser
+(`--no-browser`: it only prints the URL). Over SSH without a display, or
+with `--device`, it shows a device code to enter on another device, when
+the provider offers that. The login is stored in
+`~/.cache/narsor/login/` (mode `0600`) and refreshed when it expires;
+`narsor-cli`, `narsor` and `narsor-web` then need no token variable.
+
+| Option | Meaning |
+|---|---|
+| `--issuer <URL>`, `--client-id <ID>` | Required when the instance publishes no login configuration. |
+| `--scope <SCOPE>` (repeatable) | Replaces the published scopes. |
+| `--extra-param KEY=VALUE` (repeatable) | Merged over the published extra authorization parameters. |
+| `--redirect-uri <URI>` | A loopback redirect URI, for example `http://127.0.0.1:8400/callback`. |
+| `--device` | Use the device code flow. |
+| `--no-browser` | Do not open a browser. |
+
+`auth login` ends with `Signed in as <subject> at <issuer>.` A token that
+the server rejects is reported at once. `auth logout` revokes the refresh
+token (when the provider can) and deletes the stored login. See
+[the login configuration](../operations/oidc-login.md).
+
 ### `config show [--format table|json]`
 
 Every setting of every Narsor program installed next to `narsor-cli`, its
@@ -517,6 +542,29 @@ Asks the local controller to check the versions of its Docker-mode task
 images at the next task start, without waiting for
 `controller.local.docker.update_interval`. See
 [Local tasks in Docker](local-docker.md#updates).
+
+### `image build --push <REGISTRY_PREFIX> [--runtime FILE] [--user UID:GID]`
+
+Builds the task image of `runtime.yaml` (default
+`{catalog}/runtime/runtime.yaml`) for a backend that runs images, as the
+local controller builds it, pushes it as
+`REGISTRY_PREFIX/narsor-task-image:<tag>` with your own `docker login`, and
+records its digest in `runtime.yaml` as `task_image.built`. Every comment and
+every other value of the file stays. `--user` is the user the task runs as
+(default `1000:1000`, the Kubernetes backend's default). Needs `docker`. A
+push that fails leaves `runtime.yaml` unchanged. See
+[The same image on Kubernetes](local-docker.md#the-same-image-on-kubernetes).
+
+### `harness-profile edit [--namespace NS] [--context CTX] [--config-map NAME | --backend-config FILE] [--yes] [--trust-stored-profile]`
+
+Edits the Claude profile Secret of a Kubernetes backend in Claude Code on
+this computer and saves the changed files with your own `kubectl`. Reads no
+Narsor configuration. Needs `kubectl` (rights to get, create and update
+Secrets and get ConfigMaps in the namespace) and Claude Code
+(`--claude-command`). A stored profile that makes Claude Code run programs
+starts only after you confirm it (or with `--trust-stored-profile`); a
+change that does so is saved only after you confirm it, never with `--yes`.
+See [Remote execution backends](../operations/remote-backends.md#56-user-owned-objects).
 
 ## Exit codes
 

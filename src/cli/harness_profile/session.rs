@@ -1,7 +1,7 @@
-//! Editing the Claude Code profile Secret in the controller (R15-R17, KTD7).
+//! Editing the Claude Code profile Secret (R15-R17, KTD7) on the user's own
+//! computer.
 //!
-//! The controller is the only writer of the profile Secret. An edit session
-//! is independent of how the user reaches the harness's terminal:
+//! An edit session is independent of how the Secret is read and written:
 //!
 //! 1. [`EditSession::open`] writes the Secret's files into a private
 //!    directory, each at the path its key is mapped to;
@@ -25,6 +25,7 @@ use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use narsor_protocol::harness::{display_name, CLAUDE_CODE};
+use narsor_shared::process_liveness::{process_alive, process_start_ticks};
 
 /// Files at the top of Claude's configuration directory that belong to the
 /// profile.
@@ -49,6 +50,62 @@ const PROFILE_TREES: [&str; 7] = [
     "plugins/config.json",
 ];
 
+/// The name prefix of every session directory.
+const SESSION_PREFIX: &str = "narsor-profile-edit-";
+/// The file of a session naming the process that owns it: `<pid> <start
+/// ticks>`.
+const OWNER_FILE: &str = "owner";
+
+/// Removes the session directories under `parent` that an edit ended
+/// without removing (killed, or the machine stopped): a directory named
+/// like a session, owned by this user, not a symbolic link, whose owning
+/// process is gone — or, without an owner file, last changed before
+/// `started`. A session another edit still uses is kept. Returns how many
+/// were removed; what cannot be read or removed is left alone.
+pub fn remove_leftover_sessions(parent: &Path, started: std::time::SystemTime) -> usize {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let Ok(entries) = fs::read_dir(parent) else {
+        return 0;
+    };
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(SESSION_PREFIX)
+        {
+            continue;
+        }
+        let path = entry.path();
+        // Never follow a link: only a real directory of this user counts.
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !metadata.file_type().is_dir() || metadata.uid() != uid {
+            continue;
+        }
+        let ended = match fs::read_to_string(path.join(OWNER_FILE)) {
+            Ok(owner) => {
+                let mut fields = owner.split_whitespace().map(str::parse::<u64>);
+                match (fields.next(), fields.next()) {
+                    (Some(Ok(pid)), Some(Ok(ticks))) => {
+                        u32::try_from(pid).map_or(true, |pid| !process_alive(pid, Some(ticks)))
+                    }
+                    _ => true,
+                }
+            }
+            Err(_) => metadata.modified().is_ok_and(|changed| changed < started),
+        };
+        if ended && fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// A profile Secret's files laid out as Claude's configuration directory.
 #[derive(Debug)]
 pub struct EditSession {
@@ -66,9 +123,15 @@ impl EditSession {
         mappings: Vec<(String, String)>,
         secret: &BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, String> {
-        let root = parent.join(format!("narsor-profile-edit-{}", uuid::Uuid::new_v4()));
+        let root = parent.join(format!("{SESSION_PREFIX}{}", uuid::Uuid::new_v4()));
         create_private_dir(&root)?;
         let session = Self { root, mappings };
+        let pid = std::process::id();
+        let ticks = process_start_ticks(pid).unwrap_or_default();
+        write_private(
+            &session.root.join(OWNER_FILE),
+            format!("{pid} {ticks}").as_bytes(),
+        )?;
         create_private_dir(&session.config_dir())?;
         create_private_dir(&session.home_dir())?;
         for (key, path) in &session.mappings {
@@ -206,6 +269,20 @@ impl ProfileChanges {
 }
 
 const CREDENTIALS_FILE: &str = ".credentials.json";
+
+/// Why the profile stored in `secret` needs the user's approval before
+/// Claude Code runs on it: the same checks as a change from an empty
+/// profile ([`ProfileChanges::review`]), for every mapped key it holds.
+pub fn stored_profile_warnings(
+    secret: &BTreeMap<String, Vec<u8>>,
+    mappings: &[(String, String)],
+) -> Vec<String> {
+    mappings
+        .iter()
+        .filter_map(|(key, path)| Some((path, secret.get(key)?)))
+        .flat_map(|(path, bytes)| review_warnings(path, None, bytes))
+        .collect()
+}
 
 /// Why a change of `path` from `old` to `new` needs the user's explicit
 /// approval: anything but the login and [`SAFE_SETTINGS`] in a settings

@@ -10,9 +10,12 @@
 //! the state directory, launched when none runs.
 //!
 //! The token is never a command-line value — argv is visible to every user
-//! of the machine. It comes from `NARSOR_TOKEN`, a file (`--token-file`,
-//! `NARSOR_TOKEN_FILE`) or a helper command (`--token-command`,
-//! `NARSOR_TOKEN_COMMAND`); the latter two are re-read after a `401`.
+//! of the machine. It comes, in this order, from a file (`--token-file`,
+//! `NARSOR_TOKEN_FILE`), a helper command (`--token-command`,
+//! `NARSOR_TOKEN_COMMAND`), `NARSOR_TOKEN`, or the login store that
+//! `auth login` writes (one `0600` file per server in
+//! `~/.cache/narsor/login`, refreshed before it expires). Files, commands
+//! and the login store are read again after a `401`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -27,9 +30,10 @@ use super::task_text::{
     record_unreadable_detail, refresh_outcome_lines, safe_json, status_badge, task_state_name,
     waiting_summary, PAGE_BYTE_BUDGET,
 };
+use crate::api::login::{self, FlowEnvironment};
 use crate::api::{
     ApiClient, ClientError, ConversationResponse as PageResponse, HumanInputDeliveryDto,
-    ServerTarget, TokenSource, UsageSource,
+    OidcClientConfig, ServerTarget, TokenSource, UsageSource,
 };
 use crate::chat_entry_text::chat_entry_lines;
 use crate::conductor::{ChatEntry, ConductorView};
@@ -789,6 +793,74 @@ pub enum AuthCommand {
     },
     /// Shows who the control plane takes you for.
     Whoami,
+    /// Signs in with the identity provider of the instance and stores a
+    /// refreshable token for this server (`~/.cache/narsor/login`).
+    Login {
+        /// The OIDC issuer, instead of the one the instance publishes.
+        #[arg(long)]
+        issuer: Option<String>,
+        /// The public OIDC client id, instead of the published one.
+        #[arg(long = "client-id")]
+        client_id: Option<String>,
+        /// A scope to ask for; repeat it. Replaces the published scopes.
+        #[arg(long = "scope", value_name = "SCOPE")]
+        scopes: Vec<String>,
+        /// An extra authorization parameter; repeat it. Merged by key over
+        /// the published ones.
+        #[arg(long = "extra-param", value_name = "KEY=VALUE")]
+        extra_params: Vec<String>,
+        /// The loopback redirect URI (`http://127.0.0.1:8400/callback`).
+        #[arg(long = "redirect-uri")]
+        redirect_uri: Option<String>,
+        /// Sign in with a device code instead of a browser on this computer.
+        #[arg(long)]
+        device: bool,
+        /// Print the sign-in URL only; do not open a browser.
+        #[arg(long = "no-browser")]
+        no_browser: bool,
+    },
+    /// Revokes and deletes the stored login of this server.
+    Logout,
+}
+
+/// What `auth login` was given on the command line; each value replaces
+/// the one the instance publishes.
+#[derive(Debug, Clone)]
+pub struct LoginOptions {
+    pub issuer: Option<String>,
+    pub client_id: Option<String>,
+    pub scopes: Vec<String>,
+    pub extra_params: Vec<String>,
+    pub redirect_uri: Option<String>,
+    pub device: bool,
+    /// Where the CLI runs (SSH, display), for the choice of the flow.
+    pub environment: FlowEnvironment,
+}
+
+impl Default for LoginOptions {
+    fn default() -> Self {
+        Self {
+            issuer: None,
+            client_id: None,
+            scopes: Vec::new(),
+            extra_params: Vec::new(),
+            redirect_uri: None,
+            device: false,
+            environment: FlowEnvironment {
+                ssh_session: false,
+                display: true,
+            },
+        }
+    }
+}
+
+/// Who `auth login` signed in, as the server sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginSummary {
+    pub issuer: Option<String>,
+    pub subject: Option<String>,
+    pub owner: bool,
+    pub claimed: bool,
 }
 
 /// `narsor-cli controller …` for the installation operator.
@@ -846,7 +918,22 @@ pub fn server_target(
 async fn client(target: &ServerTarget, state: &Path, flags: &Flags) -> Result<ApiClient> {
     crate::api::connect(target, state, flags)
         .await
+        .map(with_wake_notice)
         .map_err(CliError::failure)
+}
+
+/// How long a command waits for a sleeping instance to wake.
+const WAKE_BUDGET: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// `client`, waiting for a sleeping instance the gateway wakes; the first
+/// wait prints `Waking the instance…` on stderr.
+pub(crate) fn with_wake_notice(client: ApiClient) -> ApiClient {
+    let told = std::sync::atomic::AtomicBool::new(false);
+    client.with_wake_retry(WAKE_BUDGET, move |_| {
+        if !told.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("{}", narsor_protocol::internal::INSTANCE_WAKING_MESSAGE);
+        }
+    })
 }
 
 /// Runs the top-level repository commands through the configured control-plane API.
@@ -2273,8 +2360,33 @@ pub async fn auth(
     state: &Path,
     flags: &Flags,
 ) -> Result<()> {
+    let command = match command {
+        AuthCommand::Login {
+            issuer,
+            client_id,
+            scopes,
+            extra_params,
+            redirect_uri,
+            device,
+            no_browser,
+        } => {
+            let options = LoginOptions {
+                issuer,
+                client_id,
+                scopes,
+                extra_params,
+                redirect_uri,
+                device,
+                environment: FlowEnvironment::from_process(),
+            };
+            return login_command(target, options, no_browser).await;
+        }
+        AuthCommand::Logout => return logout_command(target).await,
+        other => other,
+    };
     let client = client(target, state, flags).await?;
     match command {
+        AuthCommand::Login { .. } | AuthCommand::Logout => unreachable!("handled above"),
         AuthCommand::Claim { code } => match client.claim(code.trim()).await {
             Ok(owner) => {
                 println!(
@@ -2309,6 +2421,227 @@ pub async fn auth(
             Ok(())
         }
     }
+}
+
+/// How long a login may take before it is given up.
+const LOGIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// The remote server of `auth login` / `auth logout` and the login store.
+fn login_target(target: &ServerTarget, what: &str) -> Result<(String, PathBuf)> {
+    let server = crate::api::resolve_server(target)
+        .map_err(CliError::failure)?
+        .ok_or_else(|| {
+            CliError::usage(format!(
+                "auth {what} needs --server, NARSOR_SERVER or a connection profile"
+            ))
+        })?;
+    let dir = login::default_login_dir().ok_or_else(|| {
+        CliError::failure(
+            "cannot find the cache directory for the login: set HOME or XDG_CACHE_HOME",
+        )
+    })?;
+    Ok((server, dir))
+}
+
+async fn login_command(
+    target: &ServerTarget,
+    options: LoginOptions,
+    no_browser: bool,
+) -> Result<()> {
+    let (server, dir) = login_target(target, "login")?;
+    let open = move |url: &str| {
+        if !no_browser {
+            open_browser(url);
+        }
+    };
+    let summary = login(&server, options, &dir, &open).await?;
+    let subject = summary.subject.as_deref().unwrap_or("an unknown subject");
+    let issuer = summary.issuer.as_deref().unwrap_or("an unknown issuer");
+    println!("Signed in as {subject} at {issuer}.");
+    if !summary.claimed {
+        println!("This instance has no owner yet: run `narsor-cli auth claim <code>`.");
+    }
+    Ok(())
+}
+
+async fn logout_command(target: &ServerTarget) -> Result<()> {
+    let (server, dir) = login_target(target, "logout")?;
+    if logout(&server, &dir).await? {
+        println!("Signed out of {server}.");
+    } else {
+        println!("Not signed in to {server}.");
+    }
+    Ok(())
+}
+
+/// Tries the desktop's browser; failures are ignored (the URL is printed).
+fn open_browser(url: &str) {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(opener)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+/// The login configuration: the instance's, each given option replacing
+/// its field (`--extra-param` merged by key).
+async fn login_client(server: &str, options: &LoginOptions) -> Result<OidcClientConfig> {
+    let published = login::fetch_client_config(server)
+        .await
+        .map_err(|error| CliError::failure(error.to_string()))?;
+    let (issuer, client_id, mut scopes, mut extra, mut redirect_uri) = match published {
+        Some(config) => (
+            Some(config.issuer),
+            Some(config.client_id),
+            config.scopes,
+            config.extra_params,
+            config.redirect_uri,
+        ),
+        None => (None, None, Vec::new(), BTreeMap::new(), None),
+    };
+    let (Some(issuer), Some(client_id)) = (
+        options.issuer.clone().or(issuer),
+        options.client_id.clone().or(client_id),
+    ) else {
+        return Err(CliError::usage(format!(
+            "{server} publishes no login configuration: pass --issuer and --client-id (and \
+             --scope or --extra-param as your identity provider needs), or ask the \
+             administrator to set server.oidc.client_id"
+        )));
+    };
+    if !options.scopes.is_empty() {
+        scopes = options
+            .scopes
+            .iter()
+            .map(|scope| crate::config::parse_scope(scope))
+            .collect::<std::result::Result<_, _>>()
+            .map_err(|error| CliError::usage(format!("--scope: {error}")))?;
+    }
+    for item in &options.extra_params {
+        let (key, value) = crate::config::parse_extra_param(item)
+            .map_err(|error| CliError::usage(format!("--extra-param: {error}")))?;
+        extra.insert(key, value);
+    }
+    if let Some(uri) = &options.redirect_uri {
+        redirect_uri = Some(
+            crate::config::parse_redirect_uri(uri)
+                .map_err(|error| CliError::usage(format!("--redirect-uri: {error}")))?,
+        );
+    }
+    Ok(OidcClientConfig {
+        issuer,
+        client_id,
+        scopes,
+        extra_params: extra,
+        redirect_uri,
+    })
+}
+
+/// `auth login` without the process environment: signs in to `server`,
+/// stores the login in `login_dir`, and checks that the server accepts the
+/// token. `open` gets the sign-in URL (it is also printed on stderr).
+pub async fn login(
+    server: &str,
+    options: LoginOptions,
+    login_dir: &Path,
+    open: &(dyn Fn(&str) + Send + Sync),
+) -> Result<LoginSummary> {
+    let fail = |error: login::LoginError| CliError::failure(error.to_string());
+    let client = login_client(server, &options).await?;
+    let metadata = login::discover(&client.issuer).await.map_err(fail)?;
+    let tokens =
+        match login::choose_flow(options.device, &metadata, &options.environment).map_err(fail)? {
+            login::LoginFlow::AuthorizationCode => {
+                let remote = options.environment.ssh_session && !options.environment.display;
+                let show = |url: &str| {
+                    eprintln!("Open this URL to sign in:\n{url}");
+                    if remote {
+                        eprintln!(
+                            "You are on SSH without a display and the identity provider offers \
+                             no device code: the browser must reach the redirect on this host. \
+                             Set a fixed port with --redirect-uri \
+                             http://127.0.0.1:8400/callback (also registered at the provider) \
+                             and forward it with ssh -L 8400:127.0.0.1:8400, or open the URL in \
+                             a browser on this host."
+                        );
+                    }
+                    open(url);
+                };
+                login::authorization_code_login(&metadata, &client, &show, LOGIN_TIMEOUT).await
+            }
+            login::LoginFlow::DeviceCode => {
+                let show = |prompt: &login::DevicePrompt| match &prompt.verification_uri_complete {
+                    Some(complete) => eprintln!(
+                        "Open {complete} to sign in, or open {} and enter the code {}.",
+                        prompt.verification_uri, prompt.user_code
+                    ),
+                    None => eprintln!(
+                        "Open {} and enter the code {} to sign in.",
+                        prompt.verification_uri, prompt.user_code
+                    ),
+                };
+                login::device_login(&metadata, &client, &show, LOGIN_TIMEOUT).await
+            }
+        }
+        .map_err(fail)?;
+    let path = login::login_path(login_dir, server).map_err(fail)?;
+    let scopes = if client.scopes.is_empty() {
+        login::DEFAULT_SCOPES
+            .iter()
+            .map(|scope| scope.to_string())
+            .collect()
+    } else {
+        client.scopes.clone()
+    };
+    login::save_login(
+        &path,
+        &login::StoredLogin {
+            server_url: server.to_string(),
+            issuer: metadata.issuer.clone(),
+            client_id: client.client_id.clone(),
+            token_endpoint: metadata.token_endpoint.clone(),
+            revocation_endpoint: metadata.revocation_endpoint.clone(),
+            scopes,
+            tokens,
+        },
+    )
+    .map_err(fail)?;
+    let api = ApiClient::remote(server, TokenSource::Login(path))
+        .map_err(|error| failure("Login", error))?;
+    match api.whoami().await {
+        Ok(who) => Ok(LoginSummary {
+            issuer: who.issuer,
+            subject: who.subject,
+            owner: who.owner,
+            claimed: who.claimed,
+        }),
+        Err(ClientError::Unauthorized) => Err(CliError::failure(format!(
+            "Signed in, but {server} rejects the token: check that the access token's \
+             audience is server.oidc.audience (scopes or extra parameters of the login \
+             configuration)."
+        ))),
+        Err(error) => Err(failure("Signed in, but who am I", error)),
+    }
+}
+
+/// `auth logout`: revokes the refresh token when the issuer can (a failure
+/// is only warned about) and deletes the login. `false` when there was none.
+pub async fn logout(server: &str, login_dir: &Path) -> Result<bool> {
+    let fail = |error: login::LoginError| CliError::failure(error.to_string());
+    let path = login::login_path(login_dir, server).map_err(fail)?;
+    let Some(stored) = login::load_login(&path).map_err(fail)? else {
+        return Ok(false);
+    };
+    if let Err(error) = login::revoke_login(&stored).await {
+        eprintln!("Warning: the refresh token was not revoked: {error}");
+    }
+    login::remove_login(&path).map_err(fail)
 }
 
 /// Runs one operator `narsor-cli controller` command.

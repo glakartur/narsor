@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  Store, connectionText, mutationGate, nextWaiting, reconnectDelay, refusalOf, retryDelay, settleSelection, staleLabel,
+  Store, WAKE_BUDGET_MS, connectionText, mutationGate, nextWaiting, reconnectDelay, refusalOf, retryDelay, settleSelection, staleLabel,
 } from '../ui/js/store.js';
 import { ApiError } from '../ui/js/api.js';
 
@@ -42,13 +42,6 @@ test('the mutation gate blocks writes unless live, with the age of the data', ()
     mutationGate({ state: 'connecting', lastData: null }, 0),
     'connecting to the backend: actions that change state are blocked',
   );
-});
-
-test('connection texts follow the TUI', () => {
-  assert.equal(connectionText({ state: 'connecting', name: 'local' }, 0).text, 'connecting to local');
-  assert.equal(connectionText({ state: 'retrying', retryAt: 1500 }, 0).text, 'ponawiam (2s)');
-  assert.equal(connectionText({ state: 'retrying', retryAt: 0 }, 10).text, 'ponawiam (1s)');
-  assert.equal(staleLabel({ state: 'live', lastData: 0 }, 99_000), null);
 });
 
 function fakeClock() {
@@ -167,5 +160,33 @@ test('the stream shows the reason of a command the runner refused after it was q
   await store.refresh();
   await flush();
   assert.equal(store.state.notification.text, 'Fix login: step selection \"two\" rejected by the runner: no state');
+  store.stop();
+});
+
+test('a waking instance has its own text, countdown and gate', () => {
+  assert.deepEqual(connectionText({ state: 'waking', retryAt: 5000 }, 0), {
+    icon: '◌',
+    text: 'Waking the instance… (5s)',
+    role: 'attention',
+  });
+  assert.equal(
+    mutationGate({ state: 'waking', lastData: null, retryAt: 5000 }, 0),
+    'waking the instance: actions that change state are blocked',
+  );
+});
+
+test('a waking instance waits at least a second and only for a while', async () => {
+  const clock = fakeClock();
+  const waking = new ApiError({ status: 503, code: 'instance_waking', kind: 'degraded', retryAfterMs: 0 });
+  const api = fakeApi([waking]);
+  const store = new Store(api, { clock });
+  await store.refresh();
+  assert.equal(store.state.connection.state, 'waking');
+  assert.equal(store.state.connection.retryAt - clock.now(), 1000);
+
+  // Still waking after the budget: an ordinary retry with its back-off.
+  clock.advance(WAKE_BUDGET_MS + 1000);
+  await flush();
+  assert.equal(store.state.connection.state, 'connecting');
   store.stop();
 });

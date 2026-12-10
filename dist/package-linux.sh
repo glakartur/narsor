@@ -6,7 +6,7 @@ target="x86_64-unknown-linux-gnu"
 target_dir="${CARGO_TARGET_DIR:-"$repo_root/target"}/$target/release"
 output_dir="${NARSOR_DIST_DIR:-"$repo_root/dist/release"}"
 archive_name="narsor-linux-x86_64-gnu.tar.gz"
-binaries=(narsor narsor-cli narsor-web narsor-server narsor-controller narsor-runner narsor-observer-worker)
+binaries=(narsor narsor-cli narsor-web narsor-server narsor-controller narsor-runner narsor-observer-worker narsor-admin narsor-gateway)
 
 fail() {
     printf 'package-linux: %s\n' "$*" >&2
@@ -66,3 +66,32 @@ mv "$archive_tmp" "$output_dir/$archive_name"
 mv "$checksum_tmp" "$output_dir/$archive_name.sha256"
 
 printf 'Packaged %s (version %s) and checksum in %s\n' "$archive_name" "$version" "$output_dir"
+
+# The runtime bundle's runner runs inside the task's base image, whatever its
+# libc, so it is built a second time as a statically linked musl executable.
+musl_target="x86_64-unknown-linux-musl"
+musl_dir="${CARGO_TARGET_DIR:-"$repo_root/target"}/$musl_target/release"
+musl_archive="narsor-runner-linux-x86_64-musl.tar.gz"
+# aws-lc-sys and zstd-sys compile C code; musl-gcc is musl-tools' compiler.
+export CC_x86_64_unknown_linux_musl="${CC_x86_64_unknown_linux_musl:-musl-gcc}"
+cargo build -p narsor-runner --release --locked --target "$musl_target"
+musl_runner="$musl_dir/narsor-runner"
+[[ -x "$musl_runner" ]] || fail "required executable is missing: $musl_runner"
+musl_headers="$(readelf -l "$musl_runner")" || fail "cannot inspect ELF program headers: $musl_runner"
+[[ "$musl_headers" != *INTERP* ]] || fail "the musl narsor-runner is not statically linked"
+[[ "$("$musl_runner" --version)" == "narsor-runner $version" ]] \
+    || fail "the musl narsor-runner does not report version $version"
+
+musl_staging="$(mktemp -d)"
+musl_archive_tmp="$output_dir/.$musl_archive.tmp.$$"
+musl_checksum_tmp="$output_dir/.$musl_archive.sha256.tmp.$$"
+trap 'rm -rf "$staging_dir" "$musl_staging"; rm -f "$archive_tmp" "$checksum_tmp" "$musl_archive_tmp" "$musl_checksum_tmp"' EXIT
+install -m 0755 "$musl_runner" "$musl_staging/narsor-runner"
+printf '{\n  "target": "%s",\n  "version": "%s",\n  "binaries": [\n    "narsor-runner"\n  ]\n}\n' \
+    "$musl_target" "$version" > "$musl_staging/manifest.json"
+tar -C "$musl_staging" -czf "$musl_archive_tmp" manifest.json narsor-runner
+sha256sum "$musl_archive_tmp" | sed "s#  .*#  $musl_archive#" > "$musl_checksum_tmp"
+mv "$musl_archive_tmp" "$output_dir/$musl_archive"
+mv "$musl_checksum_tmp" "$output_dir/$musl_archive.sha256"
+
+printf 'Packaged %s (version %s) and checksum in %s\n' "$musl_archive" "$version" "$output_dir"

@@ -155,6 +155,17 @@ pub fn token_matches_digest(token: &str, stored: &str) -> bool {
     matches_digest(token, stored)
 }
 
+/// What [`CredentialStore::register_enrollment_code`] did with a code.
+#[derive(Debug, Clone)]
+pub enum RegisteredCode {
+    /// The code is stored, unredeemed, with a fresh expiry.
+    Registered(EnrollmentRecord),
+    /// The code was already redeemed; nothing changed.
+    AlreadyRedeemed,
+    /// The code is not an enrollment code this store can hold.
+    Malformed,
+}
+
 /// Who a controller credential proves: one identity, one backend (R37).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControllerIdentity {
@@ -433,10 +444,24 @@ impl CredentialStore {
     ) -> Result<(EnrollmentRecord, BearerToken)> {
         let enrollment_id = format!("enr-{}", uuid::Uuid::new_v4().simple());
         let code = BearerToken::issue(ENROLLMENT_PREFIX, &enrollment_id);
+        let record = self.write_enrollment_record(&enrollment_id, backend_id, name, &code, ttl)?;
+        Ok((record, code))
+    }
+
+    /// Writes the unredeemed record of `code`, valid for `ttl` from now;
+    /// the caller holds the enrollment lock.
+    fn write_enrollment_record(
+        &self,
+        enrollment_id: &str,
+        backend_id: &BackendId,
+        name: Option<String>,
+        code: &BearerToken,
+        ttl: Duration,
+    ) -> Result<EnrollmentRecord> {
         let now = self.now();
         let record = EnrollmentRecord {
             record_version: ENROLLMENT_RECORD_VERSION,
-            enrollment_id: enrollment_id.clone(),
+            enrollment_id: enrollment_id.to_string(),
             backend_id: backend_id.clone(),
             name,
             code_digest: code.digest(),
@@ -446,11 +471,47 @@ impl CredentialStore {
             controller_id: None,
         };
         write_json_atomic_with_mode(
-            &self.paths().enrollment_file(&enrollment_id),
+            &self.paths().enrollment_file(enrollment_id),
             &record,
             CREDENTIAL_FILE_MODE,
         )?;
-        Ok((record, code))
+        Ok(record)
+    }
+
+    /// Stores a one-time code the caller chose (a pre-shared bootstrap
+    /// code) for `backend_id`, valid for `ttl` from now.
+    ///
+    /// The enrollment id is the one the code names. An unredeemed record
+    /// with that id is written again with a fresh expiry, so the same code
+    /// works after a restart; a redeemed one is never revived.
+    pub fn register_enrollment_code(
+        &self,
+        backend_id: &BackendId,
+        name: Option<String>,
+        code: &str,
+        ttl: Duration,
+    ) -> Result<RegisteredCode> {
+        let Some(enrollment_id) = token_id(ENROLLMENT_PREFIX, code) else {
+            return Ok(RegisteredCode::Malformed);
+        };
+        let secret = code.rsplit_once('.').map_or("", |(_, secret)| secret);
+        if !is_plain_id(enrollment_id)
+            || secret.len() < 32
+            || !secret.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        {
+            return Ok(RegisteredCode::Malformed);
+        }
+        let _lock = self.control.store().lock_enrollments()?;
+        let path = self.paths().enrollment_file(enrollment_id);
+        if path.exists() {
+            let existing: EnrollmentRecord = read_json(&path)?;
+            if existing.redeemed_at.is_some() {
+                return Ok(RegisteredCode::AlreadyRedeemed);
+            }
+        }
+        let token = BearerToken::from(code.to_string());
+        let record = self.write_enrollment_record(enrollment_id, backend_id, name, &token, ttl)?;
+        Ok(RegisteredCode::Registered(record))
     }
 
     /// Redeems an enrollment code into a new controller identity bound to

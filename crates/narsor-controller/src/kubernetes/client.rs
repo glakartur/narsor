@@ -21,7 +21,6 @@
 
 use std::fmt;
 use std::future::Future;
-use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,9 +29,7 @@ pub use reqwest::{Method, StatusCode};
 use serde_json::Value;
 
 use narsor_controller_runtime::backend::{BackendError, BackendResult};
-
-/// Where the in-cluster service-account files are mounted.
-pub const SERVICE_ACCOUNT_DIR: &str = "/var/run/secrets/kubernetes.io/serviceaccount";
+pub use narsor_shared::kube_access::{ClusterAccess, TokenSource, SERVICE_ACCOUNT_DIR};
 
 /// Longest a single API request may take before it counts as a transient
 /// failure.
@@ -41,99 +38,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest a connection to the API server may take to open; a watch has no
 /// other bound than its own (see [`KubeTransport::watch`]).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Where a bearer token comes from.
-#[derive(Clone, PartialEq, Eq)]
-pub enum TokenSource {
-    /// No `Authorization` header (a test API server, a proxy that adds it).
-    None,
-    /// A fixed token.
-    Static(String),
-    /// A file re-read on every request.
-    File(PathBuf),
-}
-
-impl fmt::Debug for TokenSource {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::None => f.write_str("None"),
-            Self::Static(_) => f.write_str("Static(<redacted>)"),
-            Self::File(path) => f.debug_tuple("File").field(path).finish(),
-        }
-    }
-}
-
-/// How to reach one namespace of one API server.
-#[derive(Debug, Clone)]
-pub struct ClusterAccess {
-    /// Base URL of the API server, e.g. `https://10.0.0.1:443`.
-    pub api_server: String,
-    /// The namespace task resources live in.
-    pub namespace: String,
-    /// The bearer token.
-    pub token: TokenSource,
-    /// PEM CA bundle the API server's certificate must chain to; `None`
-    /// uses the platform's web roots (rarely right for a cluster).
-    pub ca_pem: Option<Vec<u8>>,
-}
-
-impl ClusterAccess {
-    /// Explicit access, for tests and for a controller outside the cluster.
-    pub fn explicit(api_server: impl Into<String>, namespace: impl Into<String>) -> Self {
-        Self {
-            api_server: api_server.into(),
-            namespace: namespace.into(),
-            token: TokenSource::None,
-            ca_pem: None,
-        }
-    }
-
-    /// The access a Pod has to its own cluster: `KUBERNETES_SERVICE_HOST` /
-    /// `_PORT`, the mounted service-account token and CA bundle, and — unless
-    /// `namespace` overrides it — the Pod's own namespace.
-    pub fn in_cluster(namespace: Option<String>) -> Result<Self, String> {
-        Self::in_cluster_from(Path::new(SERVICE_ACCOUNT_DIR), namespace, |name| {
-            std::env::var(name).ok()
-        })
-    }
-
-    /// [`Self::in_cluster`] with the directory and environment supplied.
-    pub fn in_cluster_from(
-        dir: &Path,
-        namespace: Option<String>,
-        env: impl Fn(&str) -> Option<String>,
-    ) -> Result<Self, String> {
-        let host = env("KUBERNETES_SERVICE_HOST")
-            .filter(|host| !host.is_empty())
-            .ok_or("KUBERNETES_SERVICE_HOST is not set: not running inside a cluster")?;
-        let port = env("KUBERNETES_SERVICE_PORT").unwrap_or_else(|| "443".to_string());
-        // An IPv6 service address needs brackets in a URL.
-        let host = if host.contains(':') {
-            format!("[{host}]")
-        } else {
-            host
-        };
-        let ca_path = dir.join("ca.crt");
-        let ca_pem = std::fs::read(&ca_path)
-            .map_err(|error| format!("cannot read {}: {error}", ca_path.display()))?;
-        let namespace = match namespace {
-            Some(namespace) => namespace,
-            None => {
-                let path = dir.join("namespace");
-                std::fs::read_to_string(&path)
-                    .map_err(|error| format!("cannot read {}: {error}", path.display()))?
-                    .trim()
-                    .to_string()
-            }
-        };
-        Ok(Self {
-            api_server: format!("https://{host}:{port}"),
-            namespace,
-            token: TokenSource::File(dir.join("token")),
-            ca_pem: Some(ca_pem),
-        })
-    }
-}
 
 /// The outcome of a create.
 #[derive(Debug)]
@@ -332,18 +236,7 @@ impl HttpTransport {
     }
 
     fn token(&self) -> BackendResult<Option<String>> {
-        match &self.token {
-            TokenSource::None => Ok(None),
-            TokenSource::Static(token) => Ok(Some(token.clone())),
-            TokenSource::File(path) => std::fs::read_to_string(path)
-                .map(|token| Some(token.trim().to_string()))
-                .map_err(|error| {
-                    BackendError::transient(format!(
-                        "cannot read the API token {}: {error}",
-                        path.display()
-                    ))
-                }),
-        }
+        self.token.read().map_err(BackendError::transient)
     }
 }
 
@@ -444,11 +337,9 @@ pub struct KubeClient {
 impl KubeClient {
     /// A client for `access`.
     pub fn new(access: &ClusterAccess) -> Result<Self, String> {
-        let http = http_client(access, reqwest::Client::builder().timeout(REQUEST_TIMEOUT))?;
-        let watch_http = http_client(
-            access,
-            reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT),
-        )?;
+        let http = access.http_client(reqwest::Client::builder().timeout(REQUEST_TIMEOUT))?;
+        let watch_http =
+            access.http_client(reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT))?;
         let transport = HttpTransport {
             http,
             watch_http,
@@ -575,26 +466,6 @@ impl KubeClient {
     }
 }
 
-/// A reqwest client trusting only the cluster's CA bundle, when it has one.
-fn http_client(
-    access: &ClusterAccess,
-    mut builder: reqwest::ClientBuilder,
-) -> Result<reqwest::Client, String> {
-    if let Some(pem) = &access.ca_pem {
-        let certificates = reqwest::Certificate::from_pem_bundle(pem)
-            .map_err(|error| format!("invalid CA bundle: {error}"))?;
-        if certificates.is_empty() {
-            return Err("the CA bundle holds no certificate".to_string());
-        }
-        // Only the cluster's CA: a public CA must not be able to stand in
-        // for the API server.
-        builder = builder.tls_certs_only(certificates);
-    }
-    builder
-        .build()
-        .map_err(|error| format!("cannot build the HTTP client: {error}"))
-}
-
 /// The `reason` of a Kubernetes `Status` answer.
 fn reason(body: &Value) -> Option<&str> {
     body.get("reason").and_then(Value::as_str)
@@ -625,27 +496,6 @@ fn failure(what: &str, path: &str, status: StatusCode, body: &Value) -> BackendE
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn in_cluster_access_reads_the_mounted_service_account() {
-        let dir = std::env::temp_dir().join(format!("narsor-sa-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("ca.crt"), b"pem").unwrap();
-        std::fs::write(dir.join("namespace"), b"narsor-tasks\n").unwrap();
-        let env = |name: &str| match name {
-            "KUBERNETES_SERVICE_HOST" => Some("fd00::1".to_string()),
-            "KUBERNETES_SERVICE_PORT" => Some("6443".to_string()),
-            _ => None,
-        };
-        let access = ClusterAccess::in_cluster_from(&dir, None, env).unwrap();
-        assert_eq!(access.api_server, "https://[fd00::1]:6443");
-        assert_eq!(access.namespace, "narsor-tasks");
-        assert_eq!(access.token, TokenSource::File(dir.join("token")));
-        let overridden = ClusterAccess::in_cluster_from(&dir, Some("other".into()), env).unwrap();
-        assert_eq!(overridden.namespace, "other");
-        assert!(ClusterAccess::in_cluster_from(&dir, None, |_| None).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     /// The watch body is read line by line whatever its chunks: events split
     /// across chunks or sharing one, a last line without its newline; a
@@ -688,10 +538,5 @@ mod tests {
             WatchEvent::read(serde_json::json!({"type":"ERROR","object":{"code":500}})),
             WatchEvent::Failed(_)
         ));
-    }
-
-    #[test]
-    fn a_static_token_never_prints() {
-        assert!(!format!("{:?}", TokenSource::Static("hunter2".into())).contains("hunter2"));
     }
 }

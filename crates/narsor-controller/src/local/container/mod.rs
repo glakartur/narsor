@@ -32,8 +32,7 @@
 //! - [`image`]: the task image build jobs and their garbage collection.
 //! - [`secrets`]: the controller's token store (KTD10).
 
-pub mod docker;
-pub mod docker_fake;
+pub use narsor_docker::{docker, docker_fake};
 pub mod image;
 pub mod secrets;
 

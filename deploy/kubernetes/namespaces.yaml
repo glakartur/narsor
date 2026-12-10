@@ -4,9 +4,12 @@
 # user's namespace; a Rancher Project Owner shared across those namespaces is
 # not an isolation boundary.
 #
-# The per-instance admission bindings in admission-policy.yaml select the
-# API-server-maintained namespace name. They enforce constraints only for
-# requests authenticated as this namespace's controller ServiceAccount.
+# The admission bindings in admission-policy.yaml are shared by every Narsor
+# namespace: they select the label narsor.dev/admission: enforce and take
+# their parameters from this namespace's narsor-admission ConfigMap. They
+# enforce constraints only for requests authenticated as this namespace's
+# controller ServiceAccount. The user must not be able to edit this
+# Namespace object (its labels).
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -16,3 +19,4 @@ metadata:
   labels:
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/enforce-version: latest
+    narsor.dev/admission: enforce

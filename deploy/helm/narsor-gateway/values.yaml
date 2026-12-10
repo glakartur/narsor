@@ -1,0 +1,98 @@
+# Required, by digest (<registry>/<repository>@sha256:<64 hex>): the
+# narsor-gateway image of the release (images.json, key "gateway").
+image: ""
+
+# How a request names its instance.
+#   host: https://<user>.<baseDomain>/… — every user has an origin of their
+#         own. Needs wildcard DNS and a wildcard certificate for
+#         *.<baseDomain>. Use it wherever you can.
+#   path: https://<host>/u/<user>/… — one origin shared by every user. A
+#         user controls what their server answers, so path mode is only
+#         for a single user or users who trust each other.
+routing:
+  mode: host
+  # Required in host mode: the domain every user's host is below.
+  baseDomain: ""
+
+# Required: the OIDC issuer the instances trust and the audience of their
+# tokens (the same values as every narsor-instance release).
+oidc:
+  issuer: ""
+  audience: ""
+  # Optional: what GET /u/<user>/auth/v1/client-config answers while the
+  # instance sleeps; the same values as the instances. Empty clientId
+  # answers 404, as a server without a login configuration does.
+  clientId: ""
+  clientScopes: []
+  clientExtraParams: {}
+  clientRedirectUri: ""
+
+# The peers allowed to connect: the ingress controller's Pods. Narrow these
+# to its Pod CIDR; anything that can reach the gateway from these ranges can
+# claim to have arrived over HTTPS.
+trustedProxies:
+  - 10.0.0.0/8
+  - 172.16.0.0/12
+  - 192.168.0.0/16
+  - fc00::/7
+
+sleep:
+  # false: only proxy; never scale an instance.
+  enabled: true
+  # No client request for this long before an instance may sleep.
+  idlePeriod: 15m
+  # An instance sleeps only when its next timer is further away.
+  minSleepWindow: 10m
+  # A sleeping instance wakes this long before its next timer.
+  startMargin: 2m
+  # How long a request waits for a waking instance before 503.
+  wakeWait: 60s
+  # Retry-After of that 503 (at least 1s).
+  retryAfter: 5s
+  # How often the instances are checked.
+  pollInterval: 30s
+
+# The registry narsor-admin keeps in the release namespace (user →
+# namespace). This chart never renders it.
+instancesConfigMap: narsor-instances
+
+serviceAccount:
+  name: narsor-gateway
+
+# The ports of every instance's narsor-server Service.
+instance:
+  publicPort: 8080
+  internalPort: 8081
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+service:
+  port: 80
+
+# The shared Ingress in front of the gateway. An organisation may instead
+# route its own Ingress, Gateway API route or load balancer to the Service.
+# In host mode the rule is *.<routing.baseDomain>, path /, and the TLS
+# Secret must hold a wildcard certificate; in path mode the rule is
+# `host` and `path`.
+ingress:
+  enabled: false
+  className: ""
+  # Path mode only.
+  host: ""
+  path: /u/
+  tls:
+    # A TLS Secret in the release namespace; empty serves no TLS block
+    # (cert-manager can fill it through an annotation).
+    secretName: ""
+  # For example cert-manager.io/cluster-issuer, or
+  # nginx.ingress.kubernetes.io/proxy-buffering: "off" and longer read
+  # timeouts for event streams.
+  annotations: {}
+
+# Extra labels of the gateway Pod.
+podLabels: {}

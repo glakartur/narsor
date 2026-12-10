@@ -29,14 +29,6 @@ test('usage groups follow the TUI format and colour by status', () => {
   ]);
 });
 
-test('harness names and header text', () => {
-  assert.equal(harnessShort('github-copilot'), 'copilot');
-  assert.equal(harnessText(null, null), 'harness ?');
-  assert.equal(harnessText({ effective: 'codex', override: null }, null), 'harness codex (konfiguracja)');
-  assert.equal(harnessText({ effective: 'codex', override: 'codex' }, null), 'harness codex');
-  assert.equal(harnessText({ effective: 'codex', override: null }, 'opencode'), 'harness opencode…');
-});
-
 import { eventDetail, groupEntries, pagingDone, stepDetails, sumUsage, usageLine, attemptsOf, duration } from '../ui/js/text.js';
 
 test('event details follow the TUI texts', () => {

@@ -10,6 +10,7 @@ path = "src/lib.rs"
 [dependencies]
 narsor-protocol = { path = "../narsor-protocol" }
 narsor-shared = { path = "../narsor-shared" }
+narsor-auth = { path = "../narsor-auth" }
 narsor-model = { path = "../narsor-model" }
 narsor-store = { path = "../narsor-store" }
 narsor-exec = { path = "../narsor-exec" }

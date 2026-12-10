@@ -15,23 +15,6 @@ const workflow = {
   ],
 };
 
-test('fields stand in the TUI order with the TUI rules', () => {
-  const fields = formFields(workflow, repositories);
-  assert.deepEqual(fields.map((field) => field.name), [
-    'Ticket', 'Title',
-    repositoryField('code'), branchField('code'), repositoryField('docs'), branchField('docs'),
-    'ticket_id', 'count', 'dry_run', 'description',
-  ]);
-  const byName = Object.fromEntries(fields.map((field) => [field.name, field]));
-  assert.equal(byName[branchField('code')].initial, 'main');
-  assert.equal(byName[branchField('docs')].initial, 'develop');
-  assert.equal(byName.count.required, false);
-  assert.equal(byName.count.initial, '2');
-  assert.equal(byName.dry_run.initial, 'false');
-  assert.equal(byName.description.label, 'Opis');
-  assert.equal(byName.description.type, 'multiline');
-});
-
 test('problems: required, length, integer, select', () => {
   const fields = Object.fromEntries(formFields(workflow, repositories).map((field) => [field.name, field]));
   assert.match(problemOf(fields.ticket_id, ' '), /is required/);

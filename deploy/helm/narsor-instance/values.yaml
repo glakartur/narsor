@@ -1,0 +1,140 @@
+# Required: the user's name, the suffix of the namespace narsor-u-<user>
+# (lowercase letters, digits and '-', at most 54 characters).
+user: ""
+# The instance namespace; empty is narsor-u-<user>. It must not be the
+# release namespace: the chart owns the Namespace object and keeps it on
+# uninstall.
+namespace: ""
+# Added to the Namespace. The Pod Security labels and
+# narsor.dev/admission cannot be overridden.
+namespaceLabels: {}
+namespaceAnnotations: {}
+
+# Required, each by digest (<name>@sha256:<64 hex>): the images of the
+# release (dist/images/build.sh prints them).
+images:
+  server: ""
+  controller: ""
+  runtime: ""
+  taskBase: ""
+
+# Required: the OIDC issuer the server trusts and the audience of its tokens.
+oidc:
+  issuer: ""
+  audience: ""
+  # Optional: the login configuration `narsor-cli auth login` reads from
+  # GET /auth/v1/client-config (docs/operations/oidc-login.md). Empty
+  # clientId publishes none; the other three need a clientId.
+  clientId: ""
+  # The scopes; empty means openid offline_access.
+  clientScopes: []
+  # Extra authorization parameters, for example {audience: https://narsor.example.com}.
+  # A value cannot contain a comma.
+  clientExtraParams: {}
+  # A loopback http:// redirect URI; empty means http://127.0.0.1/callback.
+  clientRedirectUri: ""
+
+server:
+  # Required: the addresses or CIDR ranges of the TLS-terminating proxies
+  # (the pod CIDR of the gateway, or of the ingress controller).
+  trustedProxies: []
+  # The OIDC subject of the owner; empty means the first user who presents
+  # the one-time claim code becomes the owner.
+  ownerSubject: ""
+  publicPort: 8080
+  internalPort: 8081
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 1Gi}
+  # Appended to the server Pod (for example a development OIDC issuer).
+  extraContainers: []
+  extraVolumes: []
+
+controller:
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+persistence:
+  # Empty is the cluster's default class.
+  storageClassName: ""
+  serverSize: 1Gi
+  controllerSize: 16Mi
+
+# The StorageClass of task storage (reclaimPolicy: Delete), from the
+# narsor-platform chart.
+storageClass: narsor-delete
+
+# The Kubernetes backend of the seeded configuration.
+backend:
+  id: k8s
+  maxConcurrentTasks: 2
+  defaultResources: {cpuMillicores: 1000, memoryMib: 2048}
+  maxResources: {cpuMillicores: 2000, memoryMib: 4096}
+  storageMib: 10240
+  harnesses: [claude-code]
+  startTimeoutSecs: 900
+  # Added to the registry prefixes of images.runtime and images.taskBase.
+  allowedRegistries: []
+  # `secret-name/key` pairs a task may mount.
+  allowedSecrets: []
+  # Optional name of the read-only Claude profile Secret.
+  profileSecret: ""
+
+# Extra keys of the seeded catalogue ConfigMap (key scheme in
+# files/catalog-init.sh).
+catalog:
+  files: {}
+
+# Render the objects the user owns (narsor-catalog, narsor-admission,
+# narsor-controller-config) when they do not exist yet. They are never
+# overwritten and are kept on uninstall.
+seed: true
+
+owner:
+  # Kubernetes subjects bound to the ClusterRole admin in the namespace.
+  kubeSubjects: []
+
+# The pre-shared one-time enrollment code (key `code` of the Secret, made
+# by narsor-admin before the install): the server registers it for
+# `backend` at every start until that backend has a controller, and the
+# controller enrolls with it. The Secret may be deleted after enrollment.
+bootstrapEnrollment:
+  secretName: narsor-bootstrap-enrollment
+  # The backend the code enrolls a controller for; empty is backend.id.
+  backend: ""
+  # The name of the enrolled controller identity.
+  name: narsor-controller
+
+gateway:
+  namespace: narsor-system
+  serviceAccount: narsor-gateway
+  podLabels:
+    app.kubernetes.io/name: narsor-gateway
+
+quota:
+  enabled: true
+  hard:
+    requests.cpu: "4"
+    requests.memory: 8Gi
+    requests.storage: 200Gi
+    persistentvolumeclaims: "20"
+    pods: "20"
+
+limitRange:
+  enabled: true
+  defaultRequest: {cpu: 100m, memory: 128Mi}
+  default: {cpu: "1", memory: 1Gi}
+
+networkPolicies:
+  # Effective only when the cluster's network plugin enforces them.
+  enabled: true
+  # NetworkPolicyPeers allowed to the public port; empty is the gateway.
+  publicFrom: []
+  taskEgress:
+    blockedCidrs: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10]
+    # Extra egress rules for tasks (internal Git hosts, for example). Rules
+    # are a union: an ipBlock here re-opens what the blocked lists close,
+    # cloud metadata (169.254.0.0/16) included.
+    extraTo: []
+  dnsNamespace: kube-system

@@ -6,7 +6,10 @@ them for local, frontend, or server use. It requires `curl` or `wget`,
 
 The release target is `x86_64-unknown-linux-gnu`, built on Ubuntu 22.04. It
 requires a compatible glibc. A musl-only system such as Alpine is not supported
-by this artifact.
+by this artifact. Kubernetes installations use the release's
+[container images](#container-images) instead, installed with the Helm charts
+in `deploy/helm` (see
+[Installing the Kubernetes backend](remote-backends.md#5-installing-the-kubernetes-backend)).
 
 ## Install a role
 
@@ -247,7 +250,8 @@ the imported profile. If none is set, local-daemon discovery remains in use.
 ## Start the server and workstation controller
 
 Server installation configures `server.mode: network`, the `server.oidc`
-group, proxy TLS termination and the trusted proxy list (`server.tls`), and a separate `kind: local`,
+group (to let users sign in with `narsor-cli auth login`, add the client
+settings of [the login configuration](oidc-login.md)), proxy TLS termination and the trusted proxy list (`server.tls`), and a separate `kind: local`,
 `trust_scope: workstation` backend in the catalogue. It prints commands to
 start the server with the selected config file and the controller separately.
 No systemd unit or Kubernetes resources are installed; the VM's existing
@@ -433,3 +437,87 @@ are kept. Before the result leaves the worker, control characters are
 removed and every occurrence of a secret value or of the run's token is
 replaced by `[masked]`, error messages included. Masking is a second line of
 defence: scripts should not print secrets in the first place.
+
+## Container images
+
+The Helm charts `deploy/helm/narsor-platform` and
+`deploy/helm/narsor-instance` install Narsor on Kubernetes with these images;
+see [Installing the Kubernetes backend](remote-backends.md#5-installing-the-kubernetes-backend).
+On a multi-user platform, `narsor-admin` installs and upgrades the
+instances from these images; see [Administering Narsor on Kubernetes](administration.md).
+Install the gateway (`deploy/helm/narsor-gateway`) after the platform chart;
+see [The gateway and sleeping instances](gateway.md).
+
+Every release publishes the images a Kubernetes installation needs to GitHub
+Container Registry, as `ghcr.io/OWNER/narsor-<component>` (`OWNER` is the
+GitHub owner of the Narsor repository, in lower case), tagged with the
+version and attested with build provenance. Narsor on Kubernetes refers to
+images by digest only, so the release also has an asset `images.json`:
+
+```json
+{
+  "schema": 1,
+  "version": "1.4.0",
+  "images": {
+    "server":     "ghcr.io/OWNER/narsor-server@sha256:…",
+    "controller": "ghcr.io/OWNER/narsor-controller@sha256:…",
+    "runtime":    "ghcr.io/OWNER/narsor-runtime@sha256:…",
+    "task-base":  "ghcr.io/OWNER/narsor-task-base@sha256:…",
+    "gateway":    "ghcr.io/OWNER/narsor-gateway@sha256:…"
+  }
+}
+```
+
+| Image | Holds | Runs as |
+| --- | --- | --- |
+| `narsor-server` | `narsor-server`, `narsor-observer-worker`, `narsor-cli` on `PATH`, and `curl`, `jq`, `git` for automation scripts | 65532 |
+| `narsor-controller` | `narsor-controller` and a CA bundle, nothing else | 65532 |
+| `narsor-runtime` | the runtime bundle: a statically linked `narsor-runner` at `/narsor/bin/` (see [Image contracts](remote-backends.md#8-image-contracts)) | the task Pod's user |
+| `narsor-task-base` | a minimal task base image: `/bin/sh`, `git`, a CA bundle, user 1000 with a home | 1000 |
+| `narsor-gateway` | `narsor-gateway` and a CA bundle, nothing else | 65532 |
+
+**Visibility.** GHCR makes a new package private. The owner of the
+repository makes the five `narsor-*` packages public once; otherwise every
+cluster needs an `imagePullSecret` with read access to them (a mirror, below,
+avoids that).
+
+**No image contains a harness.** Narsor does not depend on Claude Code,
+Codex or any other harness. Put the harness your tasks use in your own task
+base image (the workflow's `globals.image`) or deliver it as a tool image of
+your own.
+
+**Check the provenance** of an image before you use it:
+
+```bash
+gh attestation verify oci://ghcr.io/OWNER/narsor-server@sha256:… --repo OWNER/narsor
+```
+
+**Mirror to your own registry.** A mirror must keep the digests, because
+`images.json`, the catalogue and the admission policy name images by digest:
+
+```bash
+skopeo copy --all --preserve-digests \
+  docker://ghcr.io/OWNER/narsor-server@sha256:… \
+  docker://registry.example.com/narsor/narsor-server:1.4.0
+# or: crane copy ghcr.io/OWNER/narsor-server@sha256:… registry.example.com/narsor/narsor-server:1.4.0
+```
+
+Then write your own `images.json` with the mirror's names and the same
+digests, and list the mirror in the backend's `allowed_registries` and the
+admission ConfigMap's `allowedRegistries`.
+
+**Build your own.** The images copy release binaries; nothing is compiled.
+From a checkout of the release's tag, with the two release archives
+(`narsor-linux-x86_64-gnu.tar.gz`, `narsor-runner-linux-x86_64-musl.tar.gz`)
+and their `.sha256` files in one directory:
+
+```bash
+dist/images/build.sh <release-dir> registry.example.com/narsor 1.4.0 --push \
+  | dist/images/images-json.sh 1.4.0 > images.json
+dist/images/build.sh <release-dir> narsor-test dev | dist/images/test-images.sh   # local check, no push
+```
+
+`build.sh` verifies the archives' checksums and prints one
+`<component> <reference>` line per image. The base images are pinned by
+digest in `dist/images/Dockerfile`; change them there if your organisation
+requires its own.

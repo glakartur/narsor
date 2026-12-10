@@ -1,0 +1,31 @@
+[package]
+name = "narsor-auth"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "narsor_auth"
+path = "src/lib.rs"
+
+[features]
+# An in-process OIDC issuer for other crates' tests.
+test-support = ["dep:axum", "dep:serde_json", "jsonwebtoken/use_pem"]
+
+[dependencies]
+narsor-protocol = { path = "../narsor-protocol" }
+narsor-shared = { path = "../narsor-shared" }
+chrono = { version = "0.4", features = ["serde"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["sync", "net", "rt"] }
+thiserror = "2"
+tracing = "0.1"
+ipnet = "2"
+http = "1"
+axum = { version = "0.8", optional = true }
+serde_json = { version = "1", optional = true }
+
+[dev-dependencies]
+narsor-auth = { path = ".", features = ["test-support"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

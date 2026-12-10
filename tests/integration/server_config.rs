@@ -115,6 +115,17 @@ fn an_observer_worker_that_could_not_run_is_refused_before_anything_starts() {
 }
 
 #[test]
+fn an_observer_worker_needs_no_url_when_the_internal_listener_serves_it() {
+    let file = ConfigFile::new(
+        "server:\n  mode: network\n  oidc:\n    issuer: https://issuer.example\n    \
+         audience: narsor\n  tls:\n    termination: proxy\n    trusted_proxies: \
+         [10.0.0.0/8]\n  internal:\n    bind: 127.0.0.1:8081\n  observer:\n    \
+         enabled: true\n    insecure_same_user: true\n",
+    );
+    assert_eq!(file.server_problems(&[]), Vec::<String>::new());
+}
+
+#[test]
 fn a_broken_section_stops_its_own_binary_and_the_server_that_starts_its_controller() {
     // AE3: the CLI and the runner do not read either section; the server
     // reads its own and checks the controller's before it binds (R21).
@@ -219,5 +230,118 @@ fn old_flat_names_are_ignored_and_named_in_one_warning() {
     assert_eq!(
         legacy::warning(&migrated.resolve(Scope::SERVER, &env), &env),
         None
+    );
+}
+
+#[test]
+fn bootstrap_settings_are_checked_together() {
+    const NETWORK: &str =
+        "server:\n  mode: network\n  oidc:\n    issuer: https://issuer.example\n    \
+         audience: narsor\n  tls:\n    termination: proxy\n    trusted_proxies: [10.0.0.0/8]\n";
+    const TRUSTED: &str = "server:\n  mode: trusted\n";
+    let backend = "server.bootstrap_enrollment.backend";
+    let code_file = "server.bootstrap_enrollment.code_file";
+    for (base, settings, expected) in [
+        (NETWORK, "backend: k8s\n    code_file: /x", None),
+        (NETWORK, "backend: k8s", Some(code_file)),
+        (NETWORK, "code_file: /x", Some(backend)),
+        (NETWORK, "name: n", Some(backend)),
+        (NETWORK, "backend: local\n    code_file: /x", Some(backend)),
+        (TRUSTED, "backend: k8s\n    code_file: /x", Some(backend)),
+    ] {
+        let file = ConfigFile::new(&format!("{base}  bootstrap_enrollment:\n    {settings}\n"));
+        let problems = file.server_problems(&[]);
+        match expected {
+            None => assert_eq!(problems, Vec::<String>::new(), "{settings}"),
+            Some(path) => {
+                assert_eq!(problems.len(), 1, "{settings}: {problems:?}");
+                assert_names(&problems, &[path]);
+            }
+        }
+    }
+}
+
+/// A network configuration that starts, with `extra` added under `oidc:`.
+fn network_with_oidc(extra: &str) -> String {
+    format!(
+        "server:\n  mode: network\n  oidc:\n    issuer: https://issuer.example\n    \
+         audience: narsor\n{extra}  tls:\n    termination: proxy\n    trusted_proxies: \
+         [10.0.0.0/8]\n"
+    )
+}
+
+#[test]
+fn client_settings_are_refused_where_they_cannot_work() {
+    let cases = [
+        (
+            "server:\n  mode: trusted\n  oidc:\n    client_id: narsor-cli\n".to_string(),
+            "server.oidc.client_id",
+        ),
+        (
+            network_with_oidc("    client_scopes: [openid]\n"),
+            "server.oidc.client_scopes",
+        ),
+        (
+            network_with_oidc("    client_id: narsor-cli\n    client_extra_params: [state=x]\n"),
+            "server.oidc.client_extra_params",
+        ),
+        (
+            network_with_oidc("    client_id: narsor-cli\n    client_extra_params: [audience]\n"),
+            "server.oidc.client_extra_params",
+        ),
+        (
+            network_with_oidc(
+                "    client_id: narsor-cli\n    client_redirect_uri: https://example.com/cb\n",
+            ),
+            "server.oidc.client_redirect_uri",
+        ),
+        (
+            network_with_oidc("    client_id: narsor-cli\n    client_scopes: [\"open id\"]\n"),
+            "server.oidc.client_scopes",
+        ),
+    ];
+    for (contents, path) in cases {
+        let file = ConfigFile::new(&contents);
+        let problems = file.server_problems(&[]);
+        assert!(!problems.is_empty(), "accepted:\n{contents}");
+        assert_names(&problems, &[path]);
+    }
+}
+
+#[test]
+fn a_complete_network_client_config_is_accepted() {
+    use std::collections::BTreeMap;
+
+    use narsor_engine::auth::SecurityPlan;
+    use narsor_protocol::api::OidcClientConfig;
+
+    let file = ConfigFile::new(&network_with_oidc(
+        "    client_id: narsor-cli\n    client_scopes: [openid, offline_access, \
+         \"api://narsor/.default\"]\n    client_extra_params: \
+         [\"audience=https://narsor.example.com\"]\n    client_redirect_uri: \
+         \"http://127.0.0.1:8400/callback\"\n",
+    ));
+    let env = Environment::new();
+    let settings = configure(&file.resolve(Scope::SERVER, &env), &env)
+        .unwrap_or_else(|problems| panic!("refused: {problems:?}"));
+    let SecurityPlan::Network(plan) = settings.security else {
+        panic!("not network mode");
+    };
+    assert_eq!(
+        plan.client,
+        Some(OidcClientConfig {
+            issuer: "https://issuer.example".to_string(),
+            client_id: "narsor-cli".to_string(),
+            scopes: vec![
+                "openid".to_string(),
+                "offline_access".to_string(),
+                "api://narsor/.default".to_string(),
+            ],
+            extra_params: BTreeMap::from([(
+                "audience".to_string(),
+                "https://narsor.example.com".to_string(),
+            )]),
+            redirect_uri: Some("http://127.0.0.1:8400/callback".to_string()),
+        })
     );
 }

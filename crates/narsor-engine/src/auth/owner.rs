@@ -159,6 +159,9 @@ pub enum OwnerStoreError {
 struct OwnerState {
     owner: Option<OwnerRecord>,
     claim_digest: Option<String>,
+    /// The code of `claim_digest`, kept in memory only, for the internal
+    /// status route of the platform admin.
+    claim_code: Option<ClaimCode>,
 }
 
 /// The installation owner, in memory and on disk.
@@ -198,6 +201,7 @@ impl OwnerStore {
             state: Mutex::new(OwnerState {
                 owner: None,
                 claim_digest: None,
+                claim_code: None,
             }),
         };
         let recorded = store.read_owner()?;
@@ -252,6 +256,16 @@ impl OwnerStore {
         self.lock().owner.is_some()
     }
 
+    /// The claim code of this start, only while nobody owns the
+    /// installation.
+    pub fn pending_claim_code(&self) -> Option<ClaimCode> {
+        let state = self.lock();
+        if state.owner.is_some() {
+            return None;
+        }
+        state.claim_code.clone()
+    }
+
     /// Lets `identity` claim the unowned installation with `code`.
     ///
     /// Serialized by the store's lock: the first valid claim writes the
@@ -280,6 +294,7 @@ impl OwnerStore {
         let record = self.write_owner(identity, OwnerBindingSource::Claim, None)?;
         state.owner = Some(record.clone());
         state.claim_digest = None;
+        state.claim_code = None;
         drop(state);
         self.remove_claim()?;
         Ok(ClaimOutcome::Claimed(record))
@@ -307,6 +322,7 @@ impl OwnerStore {
         let mut state = self.lock();
         state.owner = Some(record.clone());
         state.claim_digest = None;
+        state.claim_code = None;
         Ok(record)
     }
 
@@ -353,7 +369,9 @@ impl OwnerStore {
             format!("{}\n", code.expose()).as_bytes(),
             AUTH_FILE_MODE,
         )?;
-        self.lock().claim_digest = Some(record.code_digest);
+        let mut state = self.lock();
+        state.claim_digest = Some(record.code_digest);
+        state.claim_code = Some(code.clone());
         Ok(code)
     }
 

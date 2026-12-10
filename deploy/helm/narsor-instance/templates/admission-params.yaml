@@ -1,0 +1,23 @@
+{{- if include "narsor-instance.seeded" (dict "root" . "name" "narsor-admission") }}
+# The admission parameters of this namespace (narsor-platform policies).
+# Seeded once, then owned by the user: keep them in step with backend.yaml
+# in narsor-controller-config. Without this ConfigMap every Pod and PVC
+# creation in the namespace is denied.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: narsor-admission
+  namespace: {{ include "narsor-instance.namespace" . }}
+  labels:
+    {{- include "narsor-instance.labels" . | nindent 4 }}
+  annotations:
+    {{- include "narsor-instance.kept" . | nindent 4 }}
+data:
+  workloadServiceAccount: narsor-task
+  storageClass: {{ .Values.storageClass | quote }}
+  # Comma-separated registry prefixes, each ending in '/'.
+  allowedRegistries: {{ include "narsor-instance.allowedRegistries" . | fromJsonArray | join "," | quote }}
+  # Comma-separated `secret-name/key` pairs a task may mount.
+  allowedSecrets: {{ .Values.backend.allowedSecrets | join "," | quote }}
+  profileSecret: {{ .Values.backend.profileSecret | quote }}
+{{- end }}

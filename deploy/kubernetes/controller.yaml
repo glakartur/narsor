@@ -3,7 +3,9 @@
 # Before applying:
 #   * set the image digest of the Narsor release below;
 #   * set NARSOR_CONTROL_PLANE (and NARSOR_RUNNER_CONTROL_PLANE when task
-#     Pods reach the control plane under another URL);
+#     Pods reach the control plane under another URL). In a cluster with the
+#     narsor-instance chart the URL is the server's internal Service,
+#     http://narsor-server.<ns>.svc:8081;
 #   * keep backend.yaml in step with the admission parameters
 #     (admission-policy.yaml, ConfigMap narsor-admission);
 #   * create the one-time enrollment code Secret (first start only). The code
@@ -14,12 +16,10 @@
 #     On its first start the controller enrolls, writes its `nsk.` credential
 #     (0600) to its state volume and from then on ignores the code; delete
 #     the Secret afterwards;
-#   * to edit the Claude profile Secret (claude_profile_secret below), use an
-#     image that also has Claude Code (`claude`) on its PATH, then run
-#       kubectl -n narsor-user exec -it deploy/narsor-controller -- \
-#         /opt/narsor/bin/narsor-controller kubernetes edit-claude-profile
-#     The session runs in the controller's container, in /tmp (an emptyDir),
-#     and is removed when it ends.
+#   * to edit the Claude profile Secret (claude_profile_secret below), run
+#     `narsor-cli harness-profile edit` on your own computer, with Claude Code
+#     and kubectl (rights to get, create and update Secrets and to get
+#     ConfigMaps in this namespace). The controller has no right to it.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -37,7 +37,7 @@ data:
     fs_group: 1000
     allowed_registries:
       - registry.example/
-      - ghcr.io/narsor/
+      - ghcr.io/OWNER/
     allowed_secrets:
       - narsor-github/token
     start_timeout_secs: 900
@@ -102,7 +102,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: controller
-          image: ghcr.io/narsor/narsor@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          # The "controller" image of the release's images.json (by digest).
+          image: ghcr.io/OWNER/narsor-controller@sha256:0000000000000000000000000000000000000000000000000000000000000000
           command: ["/opt/narsor/bin/narsor-controller", "kubernetes"]
           env:
             - name: NARSOR_CONTROL_PLANE
@@ -119,9 +120,6 @@ spec:
                   optional: true
             - name: RUST_LOG
               value: narsor=info
-            # Profile edit sessions (edit-claude-profile) live here.
-            - name: NARSOR_PROFILE_EDIT_DIR
-              value: /tmp
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -133,9 +131,7 @@ spec:
               memory: 64Mi
             limits:
               cpu: 500m
-              # Room for a Claude Code profile edit session, which runs in
-              # this container next to the controller.
-              memory: 1Gi
+              memory: 256Mi
           volumeMounts:
             - name: config
               mountPath: /etc/narsor

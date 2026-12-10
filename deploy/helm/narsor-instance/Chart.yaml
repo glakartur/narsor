@@ -1,0 +1,10 @@
+apiVersion: v2
+name: narsor-instance
+description: >-
+  One user's Narsor instance in a namespace of its own: the server, the
+  Kubernetes controller, their storage, RBAC, NetworkPolicies and the seeded
+  objects the user owns. Installed by a Narsor administrator, with the
+  release in another namespace (for example narsor-system).
+type: application
+version: 0.1.0
+kubeVersion: ">=1.30.0-0"

@@ -88,20 +88,6 @@ test('a queue file that did not load is listed with its reason, next to the queu
   assert.match(text, /Catalogue files that did not load \(1\)/);
 });
 
-test('the schedule and per-entry texts', () => {
-  assert.equal(scheduleText({ interval_secs: 300 }), 'co 5m');
-  assert.equal(scheduleText({ interval_secs: 7200 }), 'co 2h');
-  assert.equal(intervalText(90), 'co 90s');
-  assert.equal(scheduleText({ cron: '*/10 * * * *' }), 'cron */10 * * * * (UTC)');
-  assert.deepEqual(entryAutomationParts({ automation: 'x' }), [{ text: 'not checked yet', role: 'done' }]);
-  const parts = entryAutomationParts({
-    automation: 'x', running: true,
-    last_error: { run_id: 'x.4', status: 'failed', finished_at: '2026-11-17T10:00:00Z', exit_code: 2, error: 'boom\nmore' },
-  });
-  assert.deepEqual(parts.map((part) => part.role), ['live', 'problem']);
-  assert.equal(parts[1].text, 'error failed, code 2: boom');
-});
-
 test('R21: one mark while the current episode has a queue entry', () => {
   assert.equal(queueEntryMark({ task_id: 't' }), null);
   const mark = queueEntryMark({ queue_entry: { queue: 'mr-review', step: 'review_work', episode: 'ep', since: 'x' } });

@@ -36,6 +36,13 @@ variables). The default `cargo test` and CI do not run them; run `cargo test
 -p narsor --test integration backend_contract -- --include-ignored` after a
 change to the local backend.
 
+`tests/kind/narsor-admin.sh <images.json>` is a manual smoke test of
+`narsor-admin` on a kind cluster that already runs the platform chart
+(`deploy/kind/smoke-charts.sh --keep` sets one up). It adds, lists, upgrades
+(asleep and awake) and removes an instance; it is not part of `cargo test`.
+Make its `images.json` from the images in the cluster's registry:
+`dist/images/build.sh <release dir> localhost:5001/narsor smoke --push | dist/images/images-json.sh 0.1.0 > images.json`.
+
 The Docker work mode of the local backend has its contract target in
 `tests/integration/backend_contract_support/local_docker.rs`. It needs **no
 Docker daemon**: the adapter talks to `FakeDocker`

@@ -33,6 +33,7 @@ Every request: `Authorization: Bearer <token>`.
 - Refusals have **no body**: `401` = not authenticated (missing, wrong, expired token). `403` = authenticated but not the owner (network mode), or not reached through the trusted proxy.
 - The Rust client, after a `401`, reads the token again and sends the request one more time (`client.rs:1203`). This is safe for all methods because the gate refuses before a handler runs.
 - `/auth/v1/whoami` and `/auth/v1/claim` are outside the owner gate. They authenticate on their own.
+- `/auth/v1/client-config` is outside the owner gate and reads no token at all (it is public). The trusted-proxy check still applies.
 
 ### 1.3 CORS (important for a browser)
 
@@ -91,6 +92,7 @@ Task id and backend id: 1–128 characters of `[A-Za-z0-9._-]`, first character 
 |---|---|---|---|---|
 | A1 | GET | `/auth/v1/whoami` | 200 `WhoAmIResponse` | CLI |
 | A2 | POST | `/auth/v1/claim` | 200 `OwnerView` | CLI |
+| A3 | GET | `/auth/v1/client-config` | 200 `OidcClientConfig` | CLI |
 | T1 | GET | `/control/v1/tasks[?archived=true\|false]` | 200 `TaskListResponse` | yes (always with `archived`) |
 | T2 | POST | `/control/v1/tasks` | **201** `TaskSummary` | yes |
 | T3 | GET | `/control/v1/tasks/{task_id}` | 200 `TaskSummary` | CLI |
@@ -170,6 +172,21 @@ Response 200 `OwnerView`:
 `bound_by`: `"configuration"` \| `"claim"`. A second claim by the owner answers 200 with the same record.
 
 Errors (all bare): `404` trusted mode (nothing to claim), `401` bad token, `400` unreadable body, `403` wrong or spent code or owned by somebody else, `500`.
+
+### A3 `GET /auth/v1/client-config`
+
+No `Authorization` header: the route is public. `narsor-cli auth login` reads it to find the OIDC client settings (`crates/narsor-server/src/auth_gate.rs`, `client_config_routes`).
+
+Response 200 `OidcClientConfig`, with `Cache-Control: no-store`:
+
+```json
+{ "issuer": "https://idp", "client_id": "narsor-cli", "scopes": ["openid", "offline_access"],
+  "extra_params": { "audience": "https://narsor.example.com" }, "redirect_uri": "http://127.0.0.1:8400/callback" }
+```
+
+`redirect_uri` is absent when not configured. `scopes` and `extra_params` can be empty. The values come from `server.oidc.issuer` and `server.oidc.client_*`.
+
+Errors (bare): `404` when the server publishes no login configuration (trusted mode, or no `server.oidc.client_id`); `403` when not reached through the trusted proxy.
 
 ---
 

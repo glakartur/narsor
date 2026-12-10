@@ -162,7 +162,10 @@ terminal_states: { completed: completed }
 
 /// A record of a task whose launch spec carries `yaml` as its workflow,
 /// stored by a real control plane, in `runner_state`.
-fn record_of(yaml: Option<&str>, runner_state: RunnerState) -> TaskRecord {
+pub(in crate::controller_protocol::service) fn record_of(
+    yaml: Option<&str>,
+    runner_state: RunnerState,
+) -> TaskRecord {
     use crate::domain::{
         GitIdentity, ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec, TaskRepository,
         TaskRepositorySource, TaskWorkspace,

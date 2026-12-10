@@ -19,5 +19,6 @@ pub mod display;
 pub mod event;
 pub mod harness;
 pub mod identifier;
+pub mod internal;
 pub mod launch;
 pub mod panel;

@@ -14,6 +14,7 @@ pub mod observer_name;
 pub mod profile;
 pub mod prompt_text;
 pub mod runner_snapshot;
+pub mod runtime_catalog;
 pub mod state;
 pub mod task;
 pub mod workflow_definition;

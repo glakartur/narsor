@@ -28,7 +28,7 @@
 //! * [`pop`] — controller proof-of-possession (it lives in
 //!   `crate::controller_client`, shared with the clients that sign).
 
-pub mod oidc;
+pub use narsor_auth::oidc;
 pub mod owner;
 pub use crate::controller_client::pop;
 pub mod settings;

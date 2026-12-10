@@ -265,7 +265,9 @@ impl ConfigCascade {
     }
 }
 
-fn user_config_dir() -> Option<PathBuf> {
+/// The user's Narsor configuration directory: `$XDG_CONFIG_HOME/narsor`,
+/// else `~/.config/narsor`; `None` when neither variable is usable.
+pub fn user_config_dir() -> Option<PathBuf> {
     if let Some(config_home) = env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(config_home).join("narsor"));
     }

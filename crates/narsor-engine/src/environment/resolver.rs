@@ -150,19 +150,47 @@ pub enum LaunchError {
         /// Workflow.
         workflow: String,
     },
-    /// The only image is the global task image, and it has components,
-    /// which only the local Docker mode builds (KTD9).
+    /// The only image is the global task image, and it has components but
+    /// no built image for backends that run images (KTD9).
     #[error(
         "backend '{backend}' runs container images, but the only image for workflow \
-         '{workflow}' is the global task image in runtime.yaml, and its components are built \
-         only by the local Docker mode; build an image with them, push it to a registry and \
-         name it in 'globals.image' of workflow '{workflow}'"
+         '{workflow}' is the global task image in runtime.yaml, which has components and no \
+         built image: run `narsor-cli image build --push <registry-prefix>` and update the \
+         catalogue, or name an image in 'globals.image' of workflow '{workflow}'"
     )]
     TaskImageNeedsBuild {
         /// Backend.
         backend: String,
         /// Workflow.
         workflow: String,
+    },
+    /// The built task image was built from another definition: its base or
+    /// a component changed after the build.
+    #[error(
+        "backend '{backend}' cannot run workflow '{workflow}': the built task image '{image}' \
+         in runtime.yaml was built from another task_image (its base or components changed): \
+         run `narsor-cli image build --push <registry-prefix>` again and update the catalogue"
+    )]
+    TaskImageStale {
+        /// Backend.
+        backend: String,
+        /// Workflow.
+        workflow: String,
+        /// The recorded image.
+        image: String,
+    },
+    /// A component of the global task image copies host files into HOME,
+    /// which a backend that runs images cannot do.
+    #[error(
+        "component '{component}' copies host files into HOME ('home'), which backend \
+         '{backend}' cannot do: it has no host to copy from. Install the files in the image or \
+         deliver them as a secret file"
+    )]
+    TaskImageHomeUnsupported {
+        /// Backend.
+        backend: String,
+        /// Component.
+        component: String,
     },
     /// An image reference is malformed or breaks its digest policy.
     #[error("{field}: {error}")]
@@ -258,6 +286,8 @@ impl LaunchError {
             LaunchError::InvalidCommit(_) => "invalid_commit",
             LaunchError::MissingBaseImage { .. } => "missing_base_image",
             LaunchError::TaskImageNeedsBuild { .. } => "task_image_needs_build",
+            LaunchError::TaskImageStale { .. } => "task_image_stale",
+            LaunchError::TaskImageHomeUnsupported { .. } => "task_image_home_unsupported",
             LaunchError::InvalidImage { .. } => "invalid_image",
             LaunchError::UnresolvedImage { .. } => "unresolved_image",
             LaunchError::MissingRuntimeBundle(_) => "missing_runtime_bundle",

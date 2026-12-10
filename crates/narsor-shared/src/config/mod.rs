@@ -36,7 +36,7 @@ pub mod scope;
 pub(crate) mod security_validation;
 pub mod settings;
 
-pub use cascade::{CascadeError, ConfigCascade, Resolution};
+pub use cascade::{user_config_dir, CascadeError, ConfigCascade, Resolution};
 pub use check::{CheckReport, Problem, CHECK_CONFIG_FLAG};
 pub use file::{FileError, FileValues, ParsedFile};
 pub use harness_home::{
@@ -44,7 +44,10 @@ pub use harness_home::{
 };
 pub use resolve::{resolve, ConfigError, Environment, Flags, ObserverWorkerConfig, Resolved};
 pub use scope::Scope;
-pub use security_validation::is_loopback_host;
+pub use security_validation::{
+    is_loopback_host, parse_extra_param, parse_issuer, parse_proxy, parse_redirect_uri,
+    parse_scope, RESERVED_LOGIN_PARAMS,
+};
 pub use settings::{
     agent_args_for, agent_args_key, render_value, AgentArgs, Section, SettingKey, SettingValue,
     Source, AGENT_ARGS_ENV, DEFAULT_BACKEND, DEFAULT_TUI_REFRESH_SECS, EFFORT_SCALE, ENV_PREFIX,

@@ -4,7 +4,7 @@
 //! through a Docker API crate — the way the repository calls `git`. The
 //! production implementation, [`DockerCli`], runs `docker` with explicit
 //! arguments and no shell; tests use the in-memory
-//! [`FakeDocker`](super::docker_fake::FakeDocker) instead.
+//! [`FakeDocker`](crate::docker_fake::FakeDocker) instead.
 //!
 //! The trait is synchronous: a call can last as long as an image build, so
 //! callers run it off the async thread (`spawn_blocking` or a job thread).
@@ -194,6 +194,11 @@ pub trait DockerTransport: fmt::Debug + Send + Sync {
     /// Builds and tags an image; returns what the tag now points at.
     fn build_image(&self, request: &BuildRequest) -> DockerResult<ImageInfo>;
 
+    /// Pushes the tag `reference` to its registry with the user's own
+    /// `docker login`; returns the pushed image by digest,
+    /// `<repository>@sha256:<64 hex>`.
+    fn push_image(&self, reference: &str) -> DockerResult<String>;
+
     /// The image `reference` (a tag or an id) points at; `None` when there
     /// is none.
     fn inspect_image(&self, reference: &str) -> DockerResult<Option<ImageInfo>>;
@@ -306,6 +311,28 @@ impl DockerTransport for DockerCli {
                 "the image {} is gone right after its build",
                 request.tag
             ))
+        })
+    }
+
+    fn push_image(&self, reference: &str) -> DockerResult<String> {
+        check_reference(reference)?;
+        let pushed = self.docker_long(&["push", reference])?;
+        let repo_digests = if push_output_digest(&pushed).is_some() {
+            String::new()
+        } else {
+            self.docker(&[
+                "image",
+                "inspect",
+                "--format",
+                "{{json .RepoDigests}}",
+                reference,
+            ])?
+        };
+        pushed_digest(reference, &pushed, &repo_digests).ok_or_else(|| {
+            unexpected(
+                "image inspect",
+                format!("no digest of the repository of {reference} after the push"),
+            )
         })
     }
 
@@ -640,6 +667,74 @@ fn csv_field(field: &str) -> String {
     }
 }
 
+/// The pushed image of `tag` by digest, `<repository>@sha256:<64 hex>`,
+/// with the repository as `tag` writes it: the digest `docker push` printed
+/// (`… digest: sha256:<hex> size: …`), else the one entry of
+/// `repo_digests_json` (the `RepoDigests` of `docker image inspect`) of the
+/// tag's repository, Docker Hub names normalised. Two entries of the
+/// repository (an older push among them) give no answer rather than a guess.
+pub(crate) fn pushed_digest(
+    tag: &str,
+    push_output: &str,
+    repo_digests_json: &str,
+) -> Option<String> {
+    let repository = repository_of(tag);
+    if let Some(digest) = push_output_digest(push_output) {
+        return Some(format!("{repository}@{digest}"));
+    }
+    let wanted = normalised_repository(repository);
+    let digests: Vec<String> = serde_json::from_str(repo_digests_json.trim())
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let mut matching = digests.iter().filter_map(|entry| {
+        let (name, digest) = entry.split_once('@')?;
+        (normalised_repository(name) == wanted && is_sha256(digest)).then_some(digest)
+    });
+    match (matching.next(), matching.next()) {
+        (Some(digest), None) => Some(format!("{repository}@{digest}")),
+        _ => None,
+    }
+}
+
+/// The last `digest: sha256:<64 hex>` of a `docker push` output.
+fn push_output_digest(output: &str) -> Option<&str> {
+    output.lines().rev().find_map(|line| {
+        let start = line.find("digest: ")? + "digest: ".len();
+        let digest = line[start..].split_whitespace().next()?;
+        is_sha256(digest).then_some(digest)
+    })
+}
+
+fn is_sha256(digest: &str) -> bool {
+    digest.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+/// `repository` as Docker shows a Docker Hub name: without `docker.io/`,
+/// `index.docker.io/` or `library/`.
+fn normalised_repository(repository: &str) -> &str {
+    let name = repository
+        .strip_prefix("docker.io/")
+        .or_else(|| repository.strip_prefix("index.docker.io/"))
+        .unwrap_or(repository);
+    name.strip_prefix("library/").unwrap_or(name)
+}
+
+/// The repository of `tag` (`<repository>:<tag>`): a colon before the
+/// last `/` is a registry port, not a tag.
+pub(crate) fn repository_of(tag: &str) -> &str {
+    let last_slash = tag.rfind('/').map_or(0, |index| index + 1);
+    match tag[last_slash..].rfind(':') {
+        Some(colon) => &tag[..last_slash + colon],
+        None => tag,
+    }
+}
+
 /// A reference that starts with `-` would be read as an option.
 fn check_reference(reference: &str) -> DockerResult<()> {
     if reference.is_empty() || reference.starts_with('-') {
@@ -892,6 +987,85 @@ fn tail_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pushed_digest_is_the_one_of_this_push_of_the_tags_repository() {
+        let a = format!("sha256:{}", "a".repeat(64));
+        let b = format!("sha256:{}", "b".repeat(64));
+        let pushed_a = format!("t: digest: {a} size: 1573\n");
+        let image = "registry.example/team/narsor-task-image";
+        let hub = "docker.io/team/narsor-task-image";
+        // (tag, `docker push` output, RepoDigests, expected)
+        let cases = [
+            // The push names its digest: an older RepoDigest does not matter.
+            (
+                format!("{image}:t"),
+                format!("The push refers to repository [{image}]\n{pushed_a}"),
+                format!(r#"["{image}@{b}"]"#),
+                Some(format!("{image}@{a}")),
+            ),
+            // Docker Hub: inspect shortens the name; the push output decides.
+            (
+                format!("{hub}:t"),
+                pushed_a.clone(),
+                format!(r#"["team/narsor-task-image@{b}"]"#),
+                Some(format!("{hub}@{a}")),
+            ),
+            // No digest in the output: the one RepoDigest of the repository,
+            // Docker Hub names normalised.
+            (
+                format!("{hub}:t"),
+                String::new(),
+                format!(r#"["team/narsor-task-image@{a}"]"#),
+                Some(format!("{hub}@{a}")),
+            ),
+            (
+                "docker.io/library/narsor-task-image:t".to_string(),
+                String::new(),
+                format!(r#"["narsor-task-image@{a}"]"#),
+                Some(format!("docker.io/library/narsor-task-image@{a}")),
+            ),
+            (
+                format!("{image}:t"),
+                String::new(),
+                format!(r#"["other.example/x/narsor-task-image@{b}","{image}@{a}"]"#),
+                Some(format!("{image}@{a}")),
+            ),
+            // Two digests of the repository, one of them stale: no guess.
+            (
+                format!("{image}:t"),
+                String::new(),
+                format!(r#"["{image}@{b}","{image}@{a}"]"#),
+                None,
+            ),
+            (format!("{image}:t"), String::new(), "[]".to_string(), None),
+            (
+                format!("{image}:t"),
+                String::new(),
+                "null".to_string(),
+                None,
+            ),
+            (
+                "localhost:5000/x/narsor-task-image:t".to_string(),
+                String::new(),
+                format!(r#"["localhost:5000/x/narsor-task-image@{a}"]"#),
+                Some(format!("localhost:5000/x/narsor-task-image@{a}")),
+            ),
+            (
+                "localhost:5000/x/narsor-task-image:t".to_string(),
+                String::new(),
+                format!(r#"["localhost/x/narsor-task-image@{b}"]"#),
+                None,
+            ),
+        ];
+        for (tag, output, json, expected) in cases {
+            assert_eq!(
+                pushed_digest(&tag, &output, &json),
+                expected,
+                "{tag} {output:?} {json}"
+            );
+        }
+    }
 
     fn strings(args: Vec<OsString>) -> Vec<String> {
         args.into_iter()

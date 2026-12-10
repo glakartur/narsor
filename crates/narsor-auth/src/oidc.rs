@@ -43,7 +43,7 @@ use tokio::sync::Mutex;
 
 use narsor_protocol::controller::OwnerRef;
 
-use super::settings::{is_loopback_host, parse_issuer};
+use narsor_shared::config::{is_loopback_host, parse_issuer};
 
 /// The only algorithms a token may be signed with: asymmetric ones.
 pub const ALLOWED_ALGORITHMS: [Algorithm; 9] = [

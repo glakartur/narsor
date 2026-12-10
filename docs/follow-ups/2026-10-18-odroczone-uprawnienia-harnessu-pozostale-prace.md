@@ -1,3 +1,5 @@
+> Superseded by plan E (2026-12-09, `docs/superpowers/plans/2026-12-09-k8s-platform-e-image-build-profile.md`): the controller no longer runs a harness; the harness profile is edited with `narsor-cli harness-profile edit` on the user's computer. The Polish text below is history.
+
 # Odroczone uprawnienia harnessu — pozostałe prace
 
 Plan: `docs/plans/2026-10-17-1520-feat-deferred-harness-permissions-plan.md`

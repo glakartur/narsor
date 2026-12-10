@@ -15,12 +15,15 @@ use chrono::Duration;
 use tokio::sync::{broadcast, watch};
 
 mod enrollment;
+pub use enrollment::BootstrapOutcome;
 mod lease;
 mod observers;
 mod operator;
 mod reads;
 mod runner_channel;
 mod scheduling;
+mod sleep;
+pub use sleep::{BusyReason, SleepVerdict};
 mod tasks;
 #[cfg(test)]
 mod tests;

@@ -18,13 +18,14 @@ pub mod api {
     mod discovery;
     pub mod dto;
     pub mod launch;
+    pub mod login;
     pub mod token;
 
     pub use client::{
         error_kind, reconnect_delay, ApiClient, BranchRead, BranchSource, CallFailure,
         FailureObserver, ForwardAuth, UsageRead, UsageSource,
     };
-    pub use connect::{connect, ServerTarget};
+    pub use connect::{connect, resolve_server, ServerTarget};
     pub use discovery::{ensure_daemon_running, DiscoveryError};
     pub use narsor_protocol::api::*;
     pub use narsor_shared::api_error::ClientError;

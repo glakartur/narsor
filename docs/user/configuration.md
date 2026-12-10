@@ -52,7 +52,7 @@ section belongs to one program:
 | Section | Read by |
 |---|---|
 | `global` | every program |
-| `server` | `narsor-server` (the daemon); `server.state` also by `narsor-cli`, `narsor` and `narsor-web` |
+| `server` | `narsor-server` (the daemon); `server.state` also by `narsor-cli`, `narsor` and `narsor-web`; `server.catalog` also by `narsor-cli` (`image build`) |
 | `controller` | `narsor-controller local` |
 | `runner` | `narsor-runner` |
 | `tui` | `narsor` and `narsor-cli` (which hosts the `tui` command) |
@@ -61,8 +61,8 @@ section belongs to one program:
 
 **Section ownership.** A program reads `global` and its own sections, and
 nothing else, with two named exceptions: the clients (`narsor-cli`, `narsor`,
-`narsor-web`) read `server.state` to find the local daemon in `state/run/`, and `narsor-cli`
-reads the whole `tui` section. A program checks only what it reads, so an
+`narsor-web`) read `server.state` to find the local daemon in `state/run/`, `narsor-cli`
+reads `server.catalog` (for `image build`), and `narsor-cli` reads the whole `tui` section. A program checks only what it reads, so an
 error in the `web` section does not stop the server or a runner, and an error
 in `global` stops every program. Each setting has exactly one place in the
 tree: there is no inheritance between sections. A group of settings that
@@ -157,12 +157,21 @@ its new one; the program still starts on the values it found.
 | `server.local_workspace_roots` | `NARSOR_SERVER__LOCAL_WORKSPACE_ROOTS` | empty |
 | `server.mode` | `NARSOR_SERVER__MODE` | `trusted` |
 | `server.bind` | `NARSOR_SERVER__BIND` | `127.0.0.1:0` |
+| `server.internal.bind` | `NARSOR_SERVER__INTERNAL__BIND` | empty (no internal listener; network mode only) |
 | `server.owner_subject` | `NARSOR_SERVER__OWNER_SUBJECT` | empty |
 | `server.cors_allowed_origins` | `NARSOR_SERVER__CORS_ALLOWED_ORIGINS` | empty |
 | `server.oidc.issuer` | `NARSOR_SERVER__OIDC__ISSUER` | empty |
 | `server.oidc.audience` | `NARSOR_SERVER__OIDC__AUDIENCE` | empty |
+| `server.oidc.client_id` | `NARSOR_SERVER__OIDC__CLIENT_ID` | empty (no login configuration is published; network mode only). The public OIDC client id `narsor-cli auth login` uses. |
+| `server.oidc.client_scopes` | `NARSOR_SERVER__OIDC__CLIENT_SCOPES` | empty (the login asks for `openid offline_access`). A list of scopes. |
+| `server.oidc.client_extra_params` | `NARSOR_SERVER__OIDC__CLIENT_EXTRA_PARAMS` | empty. A list of `key=value` authorization parameters (for example `audience=https://narsor.example.com`); a value cannot hold a comma. |
+| `server.oidc.client_redirect_uri` | `NARSOR_SERVER__OIDC__CLIENT_REDIRECT_URI` | empty (`http://127.0.0.1/callback` on an ephemeral port). A loopback `http://` URI with a path. |
 | `server.tls.termination` | `NARSOR_SERVER__TLS__TERMINATION` | `none` |
 | `server.tls.trusted_proxies` | `NARSOR_SERVER__TLS__TRUSTED_PROXIES` | empty |
+| `server.bootstrap_enrollment.backend` | `NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__BACKEND` | empty (no bootstrap enrollment; network mode only). The backend whose first controller enrolls with a pre-shared code. |
+| `server.bootstrap_enrollment.name` | `NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__NAME` | empty. The name the bootstrap-enrolled controller identity gets. |
+| `server.bootstrap_enrollment.code_file` | `NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__CODE_FILE` | empty. The file with the code; read at start only while the backend has no controller. |
+| `server.gateway_secret_file` | `NARSOR_SERVER__GATEWAY_SECRET_FILE` | empty (no internal status routes). The file with the secret the platform gateway and `narsor-admin` send to `/internal/v1/bootstrap-status` and `/internal/v1/sleep-status`; read on every request. |
 | `server.observer.enabled` | `NARSOR_SERVER__OBSERVER__ENABLED` (`false` or `true`) | `false` |
 | `server.observer.server_url` | `NARSOR_SERVER__OBSERVER__SERVER_URL` | empty (the server's own address) |
 | `server.observer.secrets_dir` | `NARSOR_SERVER__OBSERVER__SECRETS_DIR` | empty |
@@ -302,7 +311,7 @@ for the upgrade steps.
 |---|---|---|
 | `global.root` | (new; `--root`) | all |
 | `global.log_level` | `log_level` | all (used by `narsor-cli`, `narsor`, `narsor-server`) |
-| `server.catalog` | `catalog_dir` | server |
+| `server.catalog` | `catalog_dir` | server; cli |
 | `server.state` | `state_dir` | server; cli, tui, web |
 | `server.work` | `work_dir` | server |
 | `server.agent_harness` | `agent_harness` | server |
@@ -312,12 +321,17 @@ for the upgrade steps.
 | `server.local_workspace_roots` | `local_workspace_roots` | server |
 | `server.mode` | `server_mode` | server |
 | `server.bind` | `server_bind` | server |
+| `server.internal.bind` | (new) | server |
 | `server.oidc.issuer` | `oidc_issuer` | server |
 | `server.oidc.audience` | `oidc_audience` | server |
 | `server.owner_subject` | `owner_subject` | server |
 | `server.tls.termination` | `tls_termination` | server |
 | `server.tls.trusted_proxies` | `trusted_proxies` | server |
 | `server.cors_allowed_origins` | `cors_allowed_origins` | server |
+| `server.bootstrap_enrollment.backend` | (new) | server |
+| `server.bootstrap_enrollment.name` | (new) | server |
+| `server.bootstrap_enrollment.code_file` | (new) | server |
+| `server.gateway_secret_file` | (new) | server |
 | `server.observer.enabled` | `observer_worker` (`on`/`off`, now `true`/`false`) | server |
 | `server.observer.server_url` | `observer_worker_server` | server |
 | `server.observer.secrets_dir` | `observer_secrets_dir` | server |
@@ -366,7 +380,7 @@ SETTING                       VALUE                    SOURCE    READ BY
 global.root                   /srv/narsor              file      narsor-cli, narsor-server, narsor-web, narsor, narsor-runner, narsor-controller
 global.log_level              info                     file      narsor-cli, narsor-server, narsor-web, narsor, narsor-runner, narsor-controller
 [server]
-server.catalog                /srv/narsor              built-in  narsor-server
+server.catalog                /srv/narsor              built-in  narsor-cli, narsor-server
 server.state                  /srv/narsor/state        file      narsor-cli, narsor-server, narsor-web, narsor
 …
 server.mode                   network                  file      narsor-server
