@@ -10,8 +10,13 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
-use narsor_engine::controller_protocol::{BootstrapOutcome, ProtocolService};
-use narsor_protocol::internal::{BootstrapControllerStatus, BootstrapState, BootstrapStatus};
+use narsor_engine::controller_protocol::{
+    BootstrapOutcome, BusyReason, ProtocolService, SleepVerdict,
+};
+use narsor_protocol::internal::{
+    BootstrapControllerStatus, BootstrapState, BootstrapStatus, OwnerIdentity, SleepStatus,
+    SLEEP_STATUS_PATH,
+};
 
 use crate::auth_gate::NetworkAuth;
 use crate::bootstrap::BootstrapReport;
@@ -105,5 +110,64 @@ fn controller_status(
                     .unwrap_or_else(|| "no bootstrap code is registered".to_string()),
             ),
         ),
+    })
+}
+
+/// What the sleep status route reads.
+struct SleepStatusState {
+    control: Arc<ProtocolService>,
+    auth: Arc<NetworkAuth>,
+    observers_enabled: bool,
+}
+
+/// `GET /internal/v1/sleep-status` for the gateway, behind the gateway
+/// secret. `observers_enabled`: whether this server runs its observer
+/// worker; without it the automations' schedule cannot keep the instance
+/// awake.
+pub fn sleep_status_routes(
+    control: Arc<ProtocolService>,
+    auth: Arc<NetworkAuth>,
+    secret: Arc<GatewaySecret>,
+    observers_enabled: bool,
+) -> Router {
+    Router::new()
+        .route(SLEEP_STATUS_PATH, get(sleep_status))
+        .with_state(Arc::new(SleepStatusState {
+            control,
+            auth,
+            observers_enabled,
+        }))
+        .layer(axum::middleware::from_fn_with_state(
+            secret,
+            require_gateway_secret,
+        ))
+}
+
+async fn sleep_status(State(state): State<Arc<SleepStatusState>>) -> Json<SleepStatus> {
+    let control = Arc::clone(&state.control);
+    let observers_enabled = state.observers_enabled;
+    // File reads under advisory locks: keep them off the async workers.
+    let verdict = tokio::task::spawn_blocking(move || control.sleep_verdict(observers_enabled))
+        .await
+        .unwrap_or_else(|error| SleepVerdict::Busy(BusyReason::Unreadable(error.to_string())));
+    Json(match verdict {
+        SleepVerdict::Busy(reason) => {
+            tracing::debug!(%reason, "sleep status: busy");
+            SleepStatus::Busy
+        }
+        SleepVerdict::Idle { until } => {
+            let owners = state.auth.owners();
+            SleepStatus::Idle {
+                until,
+                owner: owners.owner().map(|owner| {
+                    let identity = owner.identity();
+                    OwnerIdentity {
+                        iss: identity.issuer,
+                        sub: identity.subject,
+                    }
+                }),
+                claimed: owners.is_claimed(),
+            }
+        }
     })
 }

@@ -13,11 +13,11 @@ use narsor_engine::controller_protocol::wire::AcquireLeaseRequest;
 use narsor_engine::controller_protocol::{ControllerIdentity, ProtocolService};
 use narsor_engine::orchestration::ControlPlane;
 use narsor_engine::persistence::ServerStatePaths;
-use narsor_protocol::internal::{BootstrapState, BootstrapStatus};
+use narsor_protocol::internal::{BootstrapState, BootstrapStatus, OwnerIdentity, SleepStatus};
 use narsor_server::auth_gate::NetworkAuth;
 use narsor_server::bootstrap::{register, BootstrapPlan};
 use narsor_server::gateway_secret::GatewaySecret;
-use narsor_server::internal_status::{routes, InternalStatusState};
+use narsor_server::internal_status::{routes, sleep_status_routes, InternalStatusState};
 
 const ISSUER: &str = "https://issuer.example";
 const CODE: &str = "nse.enr-0123456789abcdef0123456789abcdef.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -73,14 +73,21 @@ async fn instance(secret_file: Option<&str>) -> Instance {
         fs::write(&path, contents).expect("write the secret");
         path
     });
+    let secret = Arc::new(GatewaySecret::new(secret_path));
     let router = routes(
         InternalStatusState {
             control: Arc::clone(&control),
             auth: Arc::clone(&auth),
             bootstrap: Some(report),
         },
-        Arc::new(GatewaySecret::new(secret_path)),
-    );
+        Arc::clone(&secret),
+    )
+    .merge(sleep_status_routes(
+        Arc::clone(&control),
+        Arc::clone(&auth),
+        secret,
+        true,
+    ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
@@ -96,7 +103,11 @@ async fn instance(secret_file: Option<&str>) -> Instance {
 }
 
 async fn get(instance: &Instance, bearer: Option<&str>) -> reqwest::Response {
-    let mut request = reqwest::Client::new().get(format!("{}{PATH}", instance.url));
+    get_at(instance, PATH, bearer).await
+}
+
+async fn get_at(instance: &Instance, path: &str, bearer: Option<&str>) -> reqwest::Response {
+    let mut request = reqwest::Client::new().get(format!("{}{path}", instance.url));
     if let Some(bearer) = bearer {
         request = request.header("Authorization", bearer);
     }
@@ -169,4 +180,52 @@ async fn the_bootstrap_status_follows_claim_and_enrollment() {
     let after = status(&instance).await;
     assert!(after.claimed);
     assert_eq!(after.claim_code, None);
+}
+
+#[tokio::test]
+async fn sleep_status_needs_the_gateway_secret() {
+    const SLEEP: &str = narsor_protocol::internal::SLEEP_STATUS_PATH;
+    let instance = instance(Some("s3cret")).await;
+    for header in [None, Some("Bearer wrong")] {
+        let response = get_at(&instance, SLEEP, header).await;
+        assert_eq!(response.status(), 401, "{header:?}");
+    }
+    let sleep_status = || async {
+        let response = get_at(&instance, SLEEP, Some("Bearer s3cret")).await;
+        assert_eq!(response.status(), 200);
+        response
+            .json::<SleepStatus>()
+            .await
+            .expect("a sleep status")
+    };
+    assert_eq!(
+        sleep_status().await,
+        SleepStatus::Idle {
+            until: None,
+            owner: None,
+            claimed: false
+        }
+    );
+
+    instance
+        .auth
+        .owners()
+        .claim(&OidcIdentity::new(ISSUER, "alice"), &instance.claim_code)
+        .expect("claim");
+    assert_eq!(
+        sleep_status().await,
+        SleepStatus::Idle {
+            until: None,
+            owner: Some(OwnerIdentity {
+                iss: ISSUER.to_string(),
+                sub: "alice".to_string()
+            }),
+            claimed: true
+        }
+    );
+
+    let owner = narsor_engine::orchestration::OwnerRef::new("oidc:https://issuer.example#alice");
+    let task = crate::gate_support::queued_task(&instance.control, "task-1", &owner);
+    crate::gate_support::running(&instance.control, &task);
+    assert_eq!(sleep_status().await, SleepStatus::Busy);
 }

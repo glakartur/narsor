@@ -192,18 +192,29 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         .as_ref()
         .map(|plan| crate::bootstrap::register(&control, plan));
     let _scheduler = spawn_periodic_admission(Arc::clone(&control));
-    // The platform admin's status route, on the internal listener only.
+    // The platform admin's status route and the gateway's sleep status, on
+    // the internal listener only.
+    let gateway_secret = Arc::new(crate::gateway_secret::GatewaySecret::new(
+        gateway_secret_file,
+    ));
+    let observers_enabled = observer.is_some();
     let internal_routes = match &security {
-        ServerSecurity::Network { auth, .. } => Some(crate::internal_status::routes(
-            crate::internal_status::InternalStatusState {
-                control: Arc::clone(&control),
-                auth: Arc::clone(auth),
-                bootstrap: bootstrap_report,
-            },
-            Arc::new(crate::gateway_secret::GatewaySecret::new(
-                gateway_secret_file,
+        ServerSecurity::Network { auth, .. } => Some(
+            crate::internal_status::routes(
+                crate::internal_status::InternalStatusState {
+                    control: Arc::clone(&control),
+                    auth: Arc::clone(auth),
+                    bootstrap: bootstrap_report,
+                },
+                Arc::clone(&gateway_secret),
+            )
+            .merge(crate::internal_status::sleep_status_routes(
+                Arc::clone(&control),
+                Arc::clone(auth),
+                gateway_secret,
+                observers_enabled,
             )),
-        )),
+        ),
         ServerSecurity::Trusted { .. } => None,
     };
 
