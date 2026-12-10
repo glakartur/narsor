@@ -119,3 +119,101 @@ async fn nothing_told_carries_the_token() {
         assert!(!format!("{failure:?}").contains(TOKEN), "{failure:?}");
     }
 }
+
+/// A gateway that answers `503 instance_waking` with `Retry-After: 1` for
+/// the first `waking` requests, then the task list; it records the `Prefer`
+/// header of every request.
+async fn waking_gateway(waking: usize) -> (SocketAddr, Arc<Mutex<Vec<Option<String>>>>) {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    let prefers: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let seen = Arc::clone(&prefers);
+    let answer = move |headers: HeaderMap| {
+        let seen = Arc::clone(&seen);
+        async move {
+            let prefer = headers
+                .get("prefer")
+                .map(|value| value.to_str().unwrap().to_string());
+            let count = {
+                let mut seen = seen.lock().unwrap();
+                seen.push(prefer);
+                seen.len()
+            };
+            if count <= waking {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [("retry-after", "1"), ("content-type", "application/json")],
+                    r#"{"code":"instance_waking","message":"Waking the instance…"}"#,
+                )
+                    .into_response()
+            } else {
+                axum::Json(serde_json::json!({"tasks": [], "cursor": "c1"})).into_response()
+            }
+        }
+    };
+    let app = axum::Router::new()
+        .route("/control/v1/tasks", axum::routing::get(answer.clone()))
+        .route("/control/v1/events/stream", axum::routing::get(answer));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (address, prefers)
+}
+
+fn remote_client(address: SocketAddr) -> ApiClient {
+    ApiClient::remote(
+        &format!("http://{address}"),
+        TokenSource::Static("token".to_string()),
+    )
+    .expect("a loopback client")
+}
+
+#[tokio::test]
+async fn a_waking_instance_is_retried_within_the_budget() {
+    let (address, prefers) = waking_gateway(2).await;
+    let told = Arc::new(Mutex::new(0));
+    let counter = Arc::clone(&told);
+    let client = remote_client(address).with_wake_retry(Duration::from_secs(30), move |_| {
+        *counter.lock().unwrap() += 1;
+    });
+
+    client
+        .control_tasks()
+        .await
+        .expect("the list after the wake");
+
+    assert_eq!(*told.lock().unwrap(), 2);
+    let prefers = prefers.lock().unwrap().clone();
+    assert_eq!(prefers.len(), 3);
+    assert!(
+        prefers
+            .iter()
+            .all(|prefer| prefer.as_deref() == Some("wait=5")),
+        "{prefers:?}"
+    );
+
+    let (address, _) = waking_gateway(usize::MAX).await;
+    let short = remote_client(address).with_wake_retry(Duration::from_secs(1), |_| {});
+    let error = short.control_tasks().await.unwrap_err();
+    assert!(
+        matches!(&error, ClientError::Degraded { code, .. } if code == "instance_waking"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn the_event_stream_reports_a_waking_instance() {
+    use futures::StreamExt as _;
+    let (address, _) = waking_gateway(usize::MAX).await;
+
+    let mut stream = Box::pin(remote_client(address).stream_control_events(None, None));
+    let first = stream.next().await.expect("one item").unwrap_err();
+
+    assert_eq!(
+        first.waking(),
+        Some(Some(Duration::from_secs(1))),
+        "{first}"
+    );
+}

@@ -918,7 +918,22 @@ pub fn server_target(
 async fn client(target: &ServerTarget, state: &Path, flags: &Flags) -> Result<ApiClient> {
     crate::api::connect(target, state, flags)
         .await
+        .map(with_wake_notice)
         .map_err(CliError::failure)
+}
+
+/// How long a command waits for a sleeping instance to wake.
+const WAKE_BUDGET: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// `client`, waiting for a sleeping instance the gateway wakes; the first
+/// wait prints `Waking the instance…` on stderr.
+pub(crate) fn with_wake_notice(client: ApiClient) -> ApiClient {
+    let told = std::sync::atomic::AtomicBool::new(false);
+    client.with_wake_retry(WAKE_BUDGET, move |_| {
+        if !told.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("{}", narsor_protocol::internal::INSTANCE_WAKING_MESSAGE);
+        }
+    })
 }
 
 /// Runs the top-level repository commands through the configured control-plane API.

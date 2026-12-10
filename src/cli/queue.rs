@@ -58,6 +58,7 @@ pub async fn queue(
 ) -> Result<()> {
     let client = crate::api::connect(target, state, flags)
         .await
+        .map(crate::cli::remote::with_wake_notice)
         .map_err(CliError::failure)?;
     let output = operate(&client, command, Utc::now).await?;
     print!("{output}");

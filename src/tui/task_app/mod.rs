@@ -1974,7 +1974,9 @@ impl TaskApp {
     }
 
     fn mark_failure(&mut self, error: &ClientError, now: Instant, delay: Duration) {
-        if !is_transport(error) {
+        if let Some(retry_after) = error.waking() {
+            self.connection.on_waking(now, retry_after.unwrap_or(delay));
+        } else if !is_transport(error) {
             self.connection.on_failure(now, None);
         } else if self.connection.data_age(now).is_some() {
             self.connection.on_failure(now, Some(delay));

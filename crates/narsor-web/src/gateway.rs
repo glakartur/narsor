@@ -46,14 +46,20 @@ use crate::settings::TokenMode;
 const BODY_LIMIT: usize = 16 * 1024 * 1024;
 
 /// Request headers passed on to the server, besides `Authorization`.
-const REQUEST_HEADERS: [HeaderName; 3] = [
+const REQUEST_HEADERS: [HeaderName; 4] = [
     header::CONTENT_TYPE,
     header::ACCEPT,
     HeaderName::from_static("last-event-id"),
+    // How long a gateway may hold the request while it wakes the instance.
+    HeaderName::from_static("prefer"),
 ];
 
 /// Answer headers passed back to the browser.
-const RESPONSE_HEADERS: [HeaderName; 2] = [header::CONTENT_TYPE, header::CACHE_CONTROL];
+const RESPONSE_HEADERS: [HeaderName; 3] = [
+    header::CONTENT_TYPE,
+    header::CACHE_CONTROL,
+    header::RETRY_AFTER,
+];
 
 const FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 

@@ -61,6 +61,10 @@ export function connectionText(connection, now) {
       const seconds = Math.max(1, Math.ceil((connection.retryAt - now) / 1000));
       return { icon: '◌', text: `retrying (${seconds}s)`, role: 'attention' };
     }
+    case 'waking': {
+      const seconds = Math.max(1, Math.ceil((connection.retryAt - now) / 1000));
+      return { icon: '◌', text: `Waking the instance… (${seconds}s)`, role: 'attention' };
+    }
     case 'disconnected':
       return { icon: '✖', text: 'no connection', role: 'problem' };
     default:
@@ -79,6 +83,7 @@ export function mutationGate(connection, now) {
   if (connection.state === 'live') return null;
   const state = {
     retrying: 'retrying the connection',
+    waking: 'waking the instance',
     disconnected: 'no connection',
   }[connection.state] ?? 'connecting to the backend';
   const age = staleLabel(connection, now);
@@ -321,9 +326,12 @@ export class Store {
       return;
     }
     this.failures += 1;
-    const delay = retryDelay(this.failures);
+    let delay = retryDelay(this.failures);
     const connection = this.state.connection;
-    if (!error?.transient) {
+    if (error?.waking) {
+      delay = error.retryAfterMs ?? delay;
+      this.set({ connection: { ...connection, state: 'waking', retryAt: this.clock.now() + delay } });
+    } else if (!error?.transient) {
       this.set({ connection: { ...connection, state: 'disconnected', retryAt: null } });
     } else if (connection.lastData !== null) {
       this.set({ connection: { ...connection, state: 'retrying', retryAt: this.clock.now() + delay } });
@@ -365,8 +373,9 @@ export class Store {
       if (controller.signal.aborted) return;
       if (error?.transient) {
         this.streamFailures += 1;
-        const delay = reconnectDelay(this.streamFailures);
-        this.set({ connection: { ...this.state.connection, state: 'retrying', retryAt: this.clock.now() + delay } });
+        const delay = error.waking ? (error.retryAfterMs ?? reconnectDelay(this.streamFailures)) : reconnectDelay(this.streamFailures);
+        const state = error.waking ? 'waking' : 'retrying';
+        this.set({ connection: { ...this.state.connection, state, retryAt: this.clock.now() + delay } });
         this.schedule('stream', delay, () => this.ensureStream());
       } else if (error?.kind === 'unauthorized' || error?.kind === 'forbidden') {
         this.onFailure(error);

@@ -54,6 +54,20 @@ impl std::fmt::Display for ClientError {
 
 impl std::error::Error for ClientError {}
 
+impl ClientError {
+    /// `Some(retry_after)` when the gateway answered that it is waking the
+    /// instance (`503 instance_waking`): the request was not forwarded, so
+    /// any method may be sent again after the delay.
+    pub fn waking(&self) -> Option<Option<Duration>> {
+        match self {
+            Self::Degraded {
+                code, retry_after, ..
+            } if code == narsor_protocol::internal::INSTANCE_WAKING_CODE => Some(*retry_after),
+            _ => None,
+        }
+    }
+}
+
 /// The delay of a `Retry-After` header in whole seconds. A missing header,
 /// an HTTP date or any other value gives `None`: the caller then backs off
 /// as it does for an older server that sends no header.
@@ -66,6 +80,20 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
         .parse::<u64>()
         .ok()?;
     Some(Duration::from_secs(seconds))
+}
+
+/// The error of a `503` answer: `Degraded` with its code, message and
+/// `Retry-After`, or `Server` when the body is no error document.
+pub async fn service_unavailable(response: reqwest::Response) -> ClientError {
+    let retry_after = retry_after(response.headers());
+    match response.json::<RequestErrorResponse>().await {
+        Ok(error) => ClientError::Degraded {
+            code: error.code,
+            message: error.message,
+            retry_after,
+        },
+        Err(_) => ClientError::Server("unexpected status 503".into()),
+    }
 }
 
 pub async fn handle_json_response<T: DeserializeOwned>(
@@ -88,17 +116,7 @@ pub async fn handle_json_response<T: DeserializeOwned>(
             }),
             Err(_) => Err(ClientError::Conflict),
         },
-        StatusCode::SERVICE_UNAVAILABLE => {
-            let retry_after = retry_after(response.headers());
-            match response.json::<RequestErrorResponse>().await {
-                Ok(error) => Err(ClientError::Degraded {
-                    code: error.code,
-                    message: error.message,
-                    retry_after,
-                }),
-                Err(_) => Err(ClientError::Server("unexpected status 503".into())),
-            }
-        }
+        StatusCode::SERVICE_UNAVAILABLE => Err(service_unavailable(response).await),
         StatusCode::BAD_REQUEST => {
             let error = response
                 .json::<RequestErrorResponse>()

@@ -123,3 +123,18 @@ test('conductor reads the chat of the thread it names, and of the main thread wi
   assert.equal(seen[0].url, 'http://h/control/v1/tasks/task-1/conductor?after=0&thread=t-7');
   assert.equal(seen[1].url, 'http://h/control/v1/tasks/task-1/conductor?after=0');
 });
+
+test('a 503 instance_waking is a waking error with its Retry-After', () => {
+  const error = errorFrom(503, '{"code":"instance_waking","message":"Waking the instance…"}', '5');
+  assert.equal(error.waking, true);
+  assert.equal(error.retryAfterMs, 5000);
+  assert.equal(errorFrom(503, '{"code":"store_unavailable"}', null).waking, false);
+  assert.equal(errorFrom(503, '', 'Wed, 21 Oct 2026 07:28:00 GMT').retryAfterMs, null);
+});
+
+test('every request asks a sleeping instance to wait a little', async () => {
+  const seen = [];
+  const api = new Api('http://h/', 't', fakeFetch(200, '{"tasks":[],"cursor":""}', seen));
+  await api.tasks(false);
+  assert.equal(seen[0].init.headers.Prefer, 'wait=5');
+});

@@ -53,8 +53,8 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use futures::future::FutureExt as _;
 use futures::stream::{self, Stream, StreamExt as _};
-use narsor_shared::api_error::handle_json_response;
 pub use narsor_shared::api_error::ClientError;
+use narsor_shared::api_error::{handle_json_response, service_unavailable};
 use reqwest::StatusCode;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -264,7 +264,28 @@ pub struct ApiClient {
     stream_http: reqwest::Client,
     request_timeout: Duration,
     observer: Option<FailureObserver>,
+    /// Whether every request carries `Prefer: wait=5`: a gateway in front of
+    /// a sleeping instance then holds the request a little while it wakes
+    /// it. Set on clients of a remote control plane.
+    prefer_wait: bool,
+    /// How long [`Self::call_json`] retries a `503 instance_waking`, and
+    /// whom it tells before each wait.
+    wake_retry: Option<WakeRetry>,
 }
+
+/// The waking-instance retry of a client ([`ApiClient::with_wake_retry`]).
+#[derive(Clone)]
+struct WakeRetry {
+    budget: Duration,
+    on_waking: Arc<dyn Fn(Duration) + Send + Sync>,
+}
+
+/// The `Prefer` header a remote client sends: wait up to 5 s for a waking
+/// instance before the gateway answers `503 instance_waking`.
+const PREFER_WAIT: &str = "wait=5";
+
+/// The wait after a `503 instance_waking` without `Retry-After`.
+const DEFAULT_WAKE_DELAY: Duration = Duration::from_secs(5);
 
 impl std::fmt::Debug for ApiClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -309,7 +330,9 @@ impl ApiClient {
             code: "invalid_server_url".to_string(),
             message,
         })?;
-        Ok(Self::build(base_url, source, REMOTE_REQUEST_TIMEOUT))
+        let mut client = Self::build(base_url, source, REMOTE_REQUEST_TIMEOUT);
+        client.prefer_wait = true;
+        Ok(client)
     }
 
     fn build(base_url: String, source: TokenSource, timeout: Duration) -> Self {
@@ -327,7 +350,26 @@ impl ApiClient {
             stream_http,
             request_timeout: timeout,
             observer: None,
+            prefer_wait: false,
+            wake_retry: None,
         }
+    }
+
+    /// This client, retrying an ordinary call the gateway answered with
+    /// `503 instance_waking` after the answer's `Retry-After` (5 s without
+    /// one) until `budget` is spent; `on_waking` is told the delay before
+    /// each wait. Safe for every method: the gateway never forwarded the
+    /// request. Event streams are not retried here.
+    pub fn with_wake_retry(
+        mut self,
+        budget: Duration,
+        on_waking: impl Fn(Duration) + Send + Sync + 'static,
+    ) -> Self {
+        self.wake_retry = Some(WakeRetry {
+            budget,
+            on_waking: Arc::new(on_waking),
+        });
+        self
     }
 
     /// This client, telling `observer` of every call that fails: once per
@@ -1216,6 +1258,7 @@ impl ApiClient {
                                 Err(error) => ClientError::Server(error.to_string()),
                             }
                         }
+                        StatusCode::SERVICE_UNAVAILABLE => service_unavailable(response).await,
                         status => ClientError::Server(format!("unexpected status {status}")),
                     };
                     Err(Failed::from(refusal))
@@ -1254,16 +1297,21 @@ impl ApiClient {
         http: &reqwest::Client,
         build: impl Fn(&reqwest::Client, &str) -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, Failed> {
+        let request = |token: &str| {
+            let request = build(http, token);
+            if self.prefer_wait {
+                request.header("Prefer", PREFER_WAIT)
+            } else {
+                request
+            }
+        };
         let token = self.token.current().await?;
-        let response = build(http, &token)
-            .send()
-            .await
-            .map_err(Failed::transport)?;
+        let response = request(&token).send().await.map_err(Failed::transport)?;
         if response.status() != StatusCode::UNAUTHORIZED || !self.token.refresh(&token).await? {
             return Ok(response);
         }
         let token = self.token.current().await?;
-        build(http, &token).send().await.map_err(Failed::transport)
+        request(&token).send().await.map_err(Failed::transport)
     }
 
     /// One request on [`Self::http`] whose answer is decoded as `T`; a
@@ -1274,11 +1322,27 @@ impl ApiClient {
         url: &str,
         build: impl Fn(&reqwest::Client, &str) -> reqwest::RequestBuilder,
     ) -> Result<T, ClientError> {
-        self.observed(method, url, async {
-            let response = self.send(&self.http, build).await?;
-            Ok(handle_json_response(response).await?)
-        })
-        .await
+        let started = Instant::now();
+        loop {
+            let result = self
+                .observed(method, url, async {
+                    let response = self.send(&self.http, &build).await?;
+                    Ok(handle_json_response(response).await?)
+                })
+                .await;
+            let (Err(error), Some(retry)) = (&result, &self.wake_retry) else {
+                return result;
+            };
+            let Some(delay) = error.waking() else {
+                return result;
+            };
+            let delay = delay.unwrap_or(DEFAULT_WAKE_DELAY);
+            if started.elapsed() + delay > retry.budget {
+                return result;
+            }
+            (retry.on_waking)(delay);
+            tokio::time::sleep(delay).await;
+        }
     }
 
     async fn get_json<T: DeserializeOwned>(&self, url: &str) -> Result<T, ClientError> {

@@ -7,6 +7,8 @@
 //! * `● live` — events are arriving;
 //! * `◌ retrying (12s)` — the stream dropped and the next attempt is on its
 //!   way; the countdown is real;
+//! * `◌ Waking the instance… (5s)` — the gateway wakes a sleeping
+//!   instance; the next attempt comes with the countdown;
 //! * `✖ no connection` — no attempt is scheduled (the stream ended for good
 //!   or was never up).
 //!
@@ -40,6 +42,12 @@ pub enum LinkState {
     },
     /// No attempt is scheduled.
     Disconnected,
+    /// The gateway is waking the instance; the next attempt is at
+    /// `next_attempt`.
+    Waking {
+        /// When the next attempt is made.
+        next_attempt: Instant,
+    },
 }
 
 /// The connection indicator: an icon, a text and the role they are drawn in.
@@ -125,6 +133,14 @@ impl Connection {
         };
     }
 
+    /// The gateway answered that it is waking the instance; the next
+    /// attempt is in `retry_in`.
+    pub fn on_waking(&mut self, now: Instant, retry_in: Duration) {
+        self.state = LinkState::Waking {
+            next_attempt: now + retry_in,
+        };
+    }
+
     /// How old the data is. `None` when nothing ever arrived.
     pub fn data_age(&self, now: Instant) -> Option<Duration> {
         self.last_data
@@ -169,6 +185,14 @@ impl Connection {
                 text: format!("retrying ({}s)", seconds_left(next_attempt, now)),
                 role: Role::Attention,
             },
+            LinkState::Waking { next_attempt } => StatusText {
+                icon: "◌",
+                text: format!(
+                    "Waking the instance… ({}s)",
+                    seconds_left(next_attempt, now)
+                ),
+                role: Role::Attention,
+            },
             LinkState::Disconnected => StatusText {
                 icon: "✖",
                 text: "no connection".to_string(),
@@ -186,6 +210,7 @@ impl Connection {
         let state = match self.state {
             LinkState::Connecting => "connecting to the backend",
             LinkState::Retrying { .. } => "retrying the connection",
+            LinkState::Waking { .. } => "waking the instance",
             LinkState::Disconnected | LinkState::Live => "no connection",
         };
         let reason = match self.age_label(now) {
@@ -201,4 +226,29 @@ impl Connection {
 fn seconds_left(at: Instant, now: Instant) -> u64 {
     let left = at.saturating_duration_since(now);
     left.as_secs() + u64::from(left.subsec_nanos() > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waking_shows_its_own_status_and_countdown() {
+        let now = Instant::now();
+        let mut connection = Connection::new("alice");
+        connection.on_data(now);
+
+        connection.on_waking(now, Duration::from_secs(5));
+
+        let status = connection.status(now);
+        assert_eq!(status.icon, "◌");
+        assert_eq!(status.text, "Waking the instance… (5s)");
+        assert_eq!(status.role, Role::Attention);
+        let blocked = connection.mutation_gate(now).unwrap_err();
+        assert!(
+            blocked.reason.starts_with("waking the instance"),
+            "{}",
+            blocked.reason
+        );
+    }
 }

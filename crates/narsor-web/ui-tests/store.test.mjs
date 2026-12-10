@@ -169,3 +169,15 @@ test('the stream shows the reason of a command the runner refused after it was q
   assert.equal(store.state.notification.text, 'Fix login: step selection \"two\" rejected by the runner: no state');
   store.stop();
 });
+
+test('a waking instance has its own text, countdown and gate', () => {
+  assert.deepEqual(connectionText({ state: 'waking', retryAt: 5000 }, 0), {
+    icon: '◌',
+    text: 'Waking the instance… (5s)',
+    role: 'attention',
+  });
+  assert.equal(
+    mutationGate({ state: 'waking', lastData: null, retryAt: 5000 }, 0),
+    'waking the instance: actions that change state are blocked',
+  );
+});
