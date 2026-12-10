@@ -2080,6 +2080,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "narsor-gateway"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "clap",
+ "futures",
+ "ipnet",
+ "narsor-auth",
+ "narsor-protocol",
+ "narsor-shared",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "narsor-model"
 version = "0.1.0"
 dependencies = [

@@ -28,6 +28,7 @@ members = [
     "crates/narsor-controller-runtime",
     "crates/narsor-docker",
     "crates/narsor-engine",
+    "crates/narsor-gateway",
     "crates/narsor-exec",
     "crates/narsor-model",
     "crates/narsor-store",
