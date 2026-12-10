@@ -23,6 +23,14 @@ pub const PRIVATE_RANGES: &str = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::
 #[derive(Debug, Clone, Parser)]
 #[command(name = "narsor-gateway", version = narsor_protocol::VERSION, about = "Routes /u/<user>/… to the user's Narsor instance and lets idle instances sleep")]
 pub struct Args {
+    /// How a request names its instance: `host` (`<user>.<base-domain>`,
+    /// one origin per user) or `path` (`/u/<user>/…`, one origin shared by
+    /// every user: only for a single user or users who trust each other).
+    #[arg(long, env = "NARSOR_GATEWAY_ROUTE_MODE", default_value = "host", value_parser = ["host", "path"])]
+    pub route_mode: String,
+    /// The domain below which every user has a host (`--route-mode host`).
+    #[arg(long, env = "NARSOR_GATEWAY_BASE_DOMAIN")]
+    pub base_domain: Option<String>,
     /// Address to listen on.
     #[arg(long, env = "NARSOR_GATEWAY_BIND", default_value = "0.0.0.0:8080")]
     pub bind: String,
@@ -99,9 +107,19 @@ pub struct Args {
     pub upstream_template: String,
 }
 
+/// How a request names its instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Routing {
+    /// `<user>.<base_domain>`: one origin per user.
+    Host { base_domain: String },
+    /// `/u/<user>/…`: one origin for every user.
+    Path,
+}
+
 /// The checked settings.
 #[derive(Debug, Clone)]
 pub struct GatewaySettings {
+    pub routing: Routing,
     pub bind: SocketAddr,
     pub namespace: Option<String>,
     pub instances_configmap: String,
@@ -176,6 +194,35 @@ impl GatewaySettings {
                 Err("must be an http(s) URL with {port}".to_string()),
             );
         }
+        if retry_after < Duration::from_secs(1) {
+            check("--retry-after", Err("must be at least 1s".to_string()));
+        }
+        let routing = match args.route_mode.as_str() {
+            "path" => Some(Routing::Path),
+            _ => match args
+                .base_domain
+                .as_deref()
+                .map(|domain| domain.trim().trim_end_matches('.').to_ascii_lowercase())
+            {
+                Some(domain)
+                    if !domain.is_empty() && domain.split('.').all(crate::kube::is_dns_label) =>
+                {
+                    Some(Routing::Host {
+                        base_domain: domain,
+                    })
+                }
+                _ => {
+                    check(
+                        "--base-domain",
+                        Err(
+                            "--route-mode host needs a DNS name (for example narsor.example.com)"
+                                .to_string(),
+                        ),
+                    );
+                    None
+                }
+            },
+        };
         let client_config = client_config(&args, &mut problems);
         if !problems.is_empty() {
             return Err(problems);
@@ -184,6 +231,7 @@ impl GatewaySettings {
             chrono::Duration::from_std(duration).unwrap_or(chrono::Duration::MAX)
         };
         Ok(Self {
+            routing: routing.expect("checked"),
             bind: bind.expect("checked"),
             namespace: args
                 .namespace
@@ -276,6 +324,8 @@ mod tests {
             "https://issuer.example",
             "--oidc-audience",
             "narsor",
+            "--base-domain",
+            "narsor.example",
         ];
         argv.extend_from_slice(extra);
         Args::try_parse_from(argv).expect("the arguments parse")
@@ -331,5 +381,33 @@ mod tests {
             problems.iter().any(|p| p.contains("client")),
             "{problems:?}"
         );
+    }
+
+    #[test]
+    fn routing_defaults_to_one_host_per_user() {
+        let settings = GatewaySettings::from_args(args(&[])).expect("valid");
+        assert_eq!(
+            settings.routing,
+            Routing::Host {
+                base_domain: "narsor.example".to_string()
+            }
+        );
+        let path = GatewaySettings::from_args(args(&["--route-mode", "path"])).expect("valid");
+        assert_eq!(path.routing, Routing::Path);
+        let no_domain = Args::try_parse_from([
+            "narsor-gateway",
+            "--oidc-issuer",
+            "https://issuer.example",
+            "--oidc-audience",
+            "narsor",
+        ])
+        .unwrap();
+        let problems = GatewaySettings::from_args(no_domain).expect_err("host mode needs a domain");
+        assert!(
+            problems.iter().any(|p| p.contains("--base-domain")),
+            "{problems:?}"
+        );
+        let zero = GatewaySettings::from_args(args(&["--retry-after", "0s"])).expect_err("0s");
+        assert!(zero.iter().any(|p| p.contains("--retry-after")), "{zero:?}");
     }
 }

@@ -191,3 +191,44 @@ async fn a_rejected_secret_is_read_again() {
 
     assert_eq!(kube.secret_reads(NS), 2);
 }
+
+#[tokio::test]
+async fn a_failed_wake_keeps_the_wake_time() {
+    let now = Utc::now();
+    let kube = cluster(0);
+    let wake_at = (now - Duration::minutes(1)).to_rfc3339();
+    kube.set_state(NS, "wake-at", &wake_at);
+    kube.fail_scale(true);
+    let api = FakeInstance::answering(Ok(idle_until(None)));
+    let supervisor = supervisor(&kube, &api);
+
+    supervisor.tick(now).await;
+    supervisor.settled("alice").await;
+
+    assert_eq!(kube.state_of(NS).get("wake-at"), Some(&wake_at));
+    assert_eq!(kube.replicas(NS, "narsor-server"), Some(0));
+}
+
+#[tokio::test]
+async fn the_server_stops_only_after_the_controller_is_gone() {
+    let now = Utc::now();
+    let kube = cluster(1);
+    // The controller's Pod needs two more looks to go away.
+    kube.set_stop_lag(NS, "narsor-controller", 2);
+    let api = FakeInstance::answering(Ok(idle_until(None)));
+    let supervisor = supervisor(&kube, &api).with_stop_poll(std::time::Duration::from_millis(10));
+    supervisor.tick(now - Duration::minutes(20)).await;
+    kube.clear_calls();
+
+    supervisor.tick(now).await;
+
+    assert_eq!(
+        kube.calls(),
+        [
+            format!("write_state {NS}"),
+            format!("scale {NS} narsor-controller 0"),
+            format!("gone {NS} narsor-controller"),
+            format!("scale {NS} narsor-server 0"),
+        ]
+    );
+}

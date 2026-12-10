@@ -57,6 +57,9 @@ pub type KubeFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, KubeError>> +
 pub struct DeploymentView {
     /// `spec.replicas`; absent counts as 1 (the Kubernetes default).
     pub replicas: u32,
+    /// Pods still up: the larger of `status.readyReplicas` and
+    /// `status.availableReplicas` (absent counts as 0).
+    pub running: u32,
 }
 
 /// The Kubernetes calls the gateway makes.
@@ -238,11 +241,17 @@ impl KubeApi for HttpKube {
             Self::require_namespace(namespace)?;
             let path = format!("/apis/apps/v1/namespaces/{namespace}/deployments/{name}");
             Ok(self.call(Method::GET, &path, None).await?.map(|object| {
-                let replicas = object
-                    .pointer("/spec/replicas")
-                    .and_then(Value::as_u64)
-                    .map_or(1, |replicas| u32::try_from(replicas).unwrap_or(u32::MAX));
-                DeploymentView { replicas }
+                let count = |pointer: &str, absent: u32| {
+                    object
+                        .pointer(pointer)
+                        .and_then(Value::as_u64)
+                        .map_or(absent, |n| u32::try_from(n).unwrap_or(u32::MAX))
+                };
+                DeploymentView {
+                    replicas: count("/spec/replicas", 1),
+                    running: count("/status/readyReplicas", 0)
+                        .max(count("/status/availableReplicas", 0)),
+                }
             }))
         })
     }
@@ -322,6 +331,9 @@ struct MemoryState {
     secret_reads: BTreeMap<String, usize>,
     calls: Vec<String>,
     fail_scale: bool,
+    /// `(namespace, name)` → reads left before a scaled-down Deployment's
+    /// Pods are gone, and the lag to apply at the next scale-down.
+    stop_lag: BTreeMap<(String, String), (u32, u32)>,
 }
 
 impl MemoryKube {
@@ -355,6 +367,15 @@ impl MemoryKube {
     /// Sets the gateway secret of `namespace`.
     pub fn set_secret(&self, namespace: &str, secret: &str) {
         self.with(|s| s.secrets.insert(namespace.into(), secret.into()));
+    }
+
+    /// After a scale to 0, the Deployment `name` still reports one running
+    /// Pod for `reads` reads (its Pod shutting down).
+    pub fn set_stop_lag(&self, namespace: &str, name: &str, reads: u32) {
+        self.with(|s| {
+            s.stop_lag
+                .insert((namespace.into(), name.into()), (0, reads))
+        });
     }
 
     /// Every scale call fails from now on (`true`) or works again.
@@ -399,8 +420,22 @@ impl KubeApi for MemoryKube {
         namespace: &'a str,
         name: &'a str,
     ) -> KubeFuture<'a, Option<DeploymentView>> {
-        let replicas = self.replicas(namespace, name);
-        Box::pin(async move { Ok(replicas.map(|replicas| DeploymentView { replicas })) })
+        let view = self.with(|s| {
+            let key = (namespace.to_string(), name.to_string());
+            let replicas = *s.deployments.get(&key)?;
+            let mut running = replicas;
+            if let Some((left, _)) = s.stop_lag.get_mut(&key) {
+                if *left > 0 {
+                    *left -= 1;
+                    running = 1;
+                    if *left == 0 {
+                        s.calls.push(format!("gone {namespace} {name}"));
+                    }
+                }
+            }
+            Some(DeploymentView { replicas, running })
+        });
+        Box::pin(async move { Ok(view) })
     }
 
     fn scale<'a>(&'a self, namespace: &'a str, name: &'a str, replicas: u32) -> KubeFuture<'a, ()> {
@@ -411,6 +446,11 @@ impl KubeApi for MemoryKube {
             let key = (namespace.to_string(), name.to_string());
             if !s.deployments.contains_key(&key) {
                 return Err(KubeError(format!("{namespace}/{name}: not found")));
+            }
+            if replicas == 0 {
+                if let Some((left, lag)) = s.stop_lag.get_mut(&key) {
+                    *left = *lag;
+                }
             }
             s.deployments.insert(key, replicas);
             s.calls.push(format!("scale {namespace} {name} {replicas}"));

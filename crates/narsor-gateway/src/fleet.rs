@@ -43,6 +43,8 @@ struct EntryState {
     open: usize,
     last_request_at: DateTime<Utc>,
     secret: Option<String>,
+    /// The owner the server last named, kept while it says busy.
+    owner: Option<OwnerIdentity>,
     wake: Option<watch::Receiver<Option<WakeResult>>>,
 }
 
@@ -78,6 +80,7 @@ pub struct Fleet {
 pub struct RequestGuard {
     entry: Arc<Entry>,
     status: Option<StatusCode>,
+    activity: bool,
 }
 
 impl RequestGuard {
@@ -86,11 +89,19 @@ impl RequestGuard {
         self.entry.state().phase.clone()
     }
 
-    /// The instance answered `status`: unless it refused the caller, the
-    /// request counts as activity now and again when the answer ends.
+    /// Whether the request is the owner's (a verified token): only then
+    /// does its answer count as activity.
+    pub fn count_as_activity(&mut self, activity: bool) {
+        self.activity = activity;
+    }
+
+    /// The instance answered `status`: an owner's request the instance did
+    /// not refuse counts as activity now and again when the answer ends.
     pub fn answered(&mut self, status: StatusCode, at: DateTime<Utc>) {
-        self.status = Some(status);
-        note(&self.entry, status, at);
+        if self.activity {
+            self.status = Some(status);
+            note(&self.entry, status, at);
+        }
     }
 }
 
@@ -152,14 +163,8 @@ impl Fleet {
         Some(RequestGuard {
             entry,
             status: None,
+            activity: false,
         })
-    }
-
-    /// The instance answered a client request with `status` at `at`.
-    pub fn note_answer(&self, user: &str, status: StatusCode, at: DateTime<Utc>) {
-        if let Some(entry) = self.entry(user) {
-            note(&entry, status, at);
-        }
     }
 
     /// Requests and event streams open to `user`'s instance.
@@ -210,6 +215,7 @@ impl Fleet {
                     open: 0,
                     last_request_at: now,
                     secret: None,
+                    owner: None,
                     wake: None,
                 }),
                 changed: watch::channel(0).0,
@@ -265,6 +271,24 @@ impl Fleet {
                 }
             }
             entry.set_phase(phase);
+        }
+    }
+
+    /// The owner of `user`'s instance as last known: from the server's
+    /// sleep status, or the state written at sleep time.
+    pub fn owner(&self, user: &str) -> Option<OwnerIdentity> {
+        let entry = self.entry(user)?;
+        let state = entry.state();
+        match &state.phase {
+            Phase::Asleep { owner, .. } => owner.clone(),
+            _ => state.owner.clone(),
+        }
+    }
+
+    /// Records the owner the server named.
+    pub(crate) fn set_owner(&self, user: &str, owner: Option<OwnerIdentity>) {
+        if let Some(entry) = self.entry(user) {
+            entry.state().owner = owner;
         }
     }
 

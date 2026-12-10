@@ -28,8 +28,8 @@ use serde_json::json;
 
 use crate::fleet::{Phase, RequestGuard, WakeResult};
 use crate::instance_api::instance_url;
-use crate::route::{route, RouteError};
-use crate::settings::GatewaySettings;
+use crate::route::{route, route_host, RouteError};
+use crate::settings::{GatewaySettings, Routing};
 use crate::supervisor::Supervisor;
 use crate::wake_gate::{may_wake, WakeRefusal};
 
@@ -111,18 +111,45 @@ async fn proxy(
         || request.uri().path().to_string(),
         |pq| pq.as_str().to_string(),
     );
-    let path = match route(&target) {
+    // A service worker registered by one instance could take over the
+    // requests of everything below its scope: its script is never fetched.
+    if request.headers().contains_key("service-worker") {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let routed = match &state.settings.routing {
+        Routing::Path => route(&target),
+        Routing::Host { base_domain } => {
+            let host = request
+                .headers()
+                .get(header::HOST)
+                .and_then(|value| value.to_str().ok())
+                .or_else(|| request.uri().authority().map(|a| a.as_str()))
+                .unwrap_or_default();
+            route_host(host, base_domain, &target)
+        }
+    };
+    let path = match routed {
         Ok(path) => path,
         Err(RouteError::NotInstance) => return StatusCode::NOT_FOUND.into_response(),
         Err(RouteError::Malformed) => return StatusCode::BAD_REQUEST.into_response(),
     };
     let fleet = state.supervisor.fleet();
-    let (Some(namespace), Some(guard)) = (
+    let (Some(namespace), Some(mut guard)) = (
         fleet.namespace_of(&path.user),
         fleet.open_request(&path.user),
     ) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // Only the owner's verified requests are activity: a scanner's
+    // tokenless 200 or 404 must not keep the instance awake.
+    let owner_request = may_wake(
+        &state.verifier,
+        request.headers().get(header::AUTHORIZATION),
+        fleet.owner(&path.user).as_ref(),
+    )
+    .await
+    .is_ok();
+    guard.count_as_activity(owner_request);
     let wait = wait_of(request.headers(), state.settings.wake_wait);
     let deadline = tokio::time::Instant::now() + wait;
     loop {
@@ -137,9 +164,13 @@ async fn proxy(
                     };
                 }
                 let Phase::Asleep { owner, .. } = &phase else {
-                    // A sleep or a wake in progress: wait for its end, then
-                    // look again (a stranger must not ride a sleep's end
-                    // into a wake).
+                    // A sleep or a wake in progress: only a verified token
+                    // waits for its end (then looks again: a stranger must
+                    // not ride a sleep's end into a wake); others are told
+                    // to come back.
+                    if !owner_request {
+                        return waking(state.settings.retry_after);
+                    }
                     let settled = tokio::time::timeout_at(deadline, fleet.settled(&path.user));
                     if settled.await.is_err() {
                         return waking(state.settings.retry_after);
@@ -225,6 +256,8 @@ fn dropped(name: &HeaderName, connection: &[String]) -> bool {
         || name == "host"
         || name.starts_with("x-forwarded-")
         || name.starts_with("proxy-")
+        || name == "forwarded"
+        || name == "x-real-ip"
         || connection.iter().any(|listed| listed == name)
 }
 
@@ -284,7 +317,10 @@ async fn forward(
     for (name, value) in answer.headers() {
         // Every instance shares the gateway's origin and the API sets no
         // cookie: an instance must not set one for the others.
-        if !dropped(name, &connection) && name != header::SET_COOKIE {
+        if !dropped(name, &connection)
+            && name != header::SET_COOKIE
+            && name.as_str() != "service-worker-allowed"
+        {
             response_headers.append(name.clone(), value.clone());
         }
     }
@@ -294,6 +330,13 @@ async fn forward(
         .is_some_and(|value| value.starts_with("text/event-stream"));
     if event_stream {
         response_headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
+    }
+    if state.settings.routing == Routing::Path {
+        // Every user shares this origin: no worker of one may run in it.
+        response_headers.append(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("worker-src 'none'"),
+        );
     }
     // The guard lives as long as the body: an open event stream counts.
     let body = answer.bytes_stream().map(move |chunk| {

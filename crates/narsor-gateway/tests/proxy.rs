@@ -69,7 +69,15 @@ async fn public(
                 .into_response()
         }
         "/refuse" => StatusCode::UNAUTHORIZED.into_response(),
-        _ => ([("set-cookie", "session=x; Path=/")], "ok").into_response(),
+        "/missing" => StatusCode::NOT_FOUND.into_response(),
+        _ => (
+            [
+                ("set-cookie", "session=x; Path=/"),
+                ("service-worker-allowed", "/"),
+            ],
+            "ok",
+        )
+            .into_response(),
     }
 }
 
@@ -136,6 +144,9 @@ impl Gateway {
             "--upstream-template",
             "http://127.0.0.1:{port}",
         ];
+        if !extra.contains(&"--route-mode") {
+            argv.extend_from_slice(&["--route-mode", "path"]);
+        }
         if !extra.contains(&"--trusted-proxies") {
             argv.extend_from_slice(&["--trusted-proxies", "127.0.0.0/8"]);
         }
@@ -190,6 +201,8 @@ async fn an_awake_instance_is_proxied_with_its_prefix_stripped() {
         .get("/u/alice/control/v1/tasks?archived=true")
         .header("X-Forwarded-Proto", "HTTPS, https")
         .header("X-Forwarded-For", "6.6.6.6")
+        .header("Forwarded", "for=6.6.6.6;proto=https")
+        .header("X-Real-IP", "6.6.6.6")
         .bearer_auth(&token)
         .send()
         .await
@@ -197,6 +210,11 @@ async fn an_awake_instance_is_proxied_with_its_prefix_stripped() {
 
     assert_eq!(response.status(), 200);
     assert!(response.headers().get("set-cookie").is_none());
+    assert!(response.headers().get("service-worker-allowed").is_none());
+    assert_eq!(
+        response.headers()["content-security-policy"],
+        "worker-src 'none'"
+    );
     let seen = gateway.upstream.seen();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].target, "/control/v1/tasks?archived=true");
@@ -210,7 +228,9 @@ async fn an_awake_instance_is_proxied_with_its_prefix_stripped() {
         .iter()
         .collect();
     assert_eq!(protos, ["https"]);
-    assert!(seen[0].headers.get("x-forwarded-for").is_none());
+    for header in ["x-forwarded-for", "forwarded", "x-real-ip"] {
+        assert!(seen[0].headers.get(header).is_none(), "{header}");
+    }
 }
 
 #[tokio::test]
@@ -319,12 +339,109 @@ async fn refused_answers_do_not_keep_an_instance_awake() {
     let fleet = gateway.state.supervisor().fleet().clone();
     let before = fleet.last_request_at("alice").unwrap();
 
-    let response = gateway.get("/u/alice/refuse").send().await.unwrap();
-
-    assert_eq!(response.status(), 401);
-    drop(response);
+    // A refusal, a tokenless answer and a 404 are no activity of the owner.
+    for (path, expected) in [
+        ("/u/alice/refuse", 401),
+        ("/u/alice/control/v1/tasks", 200),
+        ("/u/alice/missing", 404),
+    ] {
+        let response = gateway.get(path).send().await.unwrap();
+        assert_eq!(response.status(), expected, "{path}");
+        drop(response.bytes().await);
+    }
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(fleet.last_request_at("alice"), Some(before));
+
+    let response = gateway
+        .get("/u/alice/control/v1/tasks")
+        .bearer_auth(gateway.token("alice"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(fleet.last_request_at("alice").unwrap() > before);
+}
+
+#[tokio::test]
+async fn a_service_worker_script_is_never_fetched_through_the_gateway() {
+    let gateway = Gateway::start(1, &[]).await;
+
+    let response = gateway
+        .get("/u/alice/sw.js")
+        .header("Service-Worker", "script")
+        .bearer_auth(gateway.token("alice"))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), 403);
+    assert!(gateway.upstream.seen().is_empty());
+}
+
+#[tokio::test]
+async fn host_mode_routes_by_the_users_own_host() {
+    let gateway = Gateway::start(
+        1,
+        &["--route-mode", "host", "--base-domain", "narsor.example"],
+    )
+    .await;
+
+    let response = gateway
+        .get("/control/v1/tasks?archived=true")
+        .header("Host", "Alice.narsor.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(response.headers().get("content-security-policy").is_none());
+    assert!(response.headers().get("service-worker-allowed").is_none());
+    assert_eq!(
+        gateway.upstream.seen()[0].target,
+        "/control/v1/tasks?archived=true"
+    );
+
+    for host in [
+        "bob.narsor.example",
+        "alice.evil.example",
+        "x.alice.narsor.example",
+    ] {
+        let response = gateway
+            .get("/control/v1/tasks")
+            .header("Host", host)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 404, "{host}");
+    }
+}
+
+#[tokio::test]
+async fn a_tokenless_request_does_not_wait_for_a_wake() {
+    let gateway = Gateway::start(0, &[]).await;
+    // The owner starts a wake that does not finish.
+    let response = gateway
+        .get("/u/alice/control/v1/tasks")
+        .bearer_auth(gateway.token("alice"))
+        .header("Prefer", "wait=1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 503);
+
+    let started = Instant::now();
+    let response = gateway
+        .get("/u/alice/control/v1/tasks")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), 503);
+    assert!(response.headers().get("retry-after").is_some());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[tokio::test]

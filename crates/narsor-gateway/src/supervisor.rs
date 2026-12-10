@@ -26,6 +26,13 @@ use crate::kube::{
 /// How often a waking server is asked whether it is ready.
 const READY_POLL: Duration = Duration::from_secs(1);
 
+/// How often a sleep looks whether the controller's Pod is gone.
+const STOP_POLL: Duration = Duration::from_secs(1);
+
+/// Longest a sleep waits for the controller's Pod before it stops the
+/// server anyway.
+const STOP_LIMIT: Duration = Duration::from_secs(30);
+
 /// Longest a wake waits for readiness; after that the instance counts as
 /// awake (its Deployments are at 1) and requests reach it — or fail with
 /// `502` — as for any awake instance.
@@ -39,6 +46,7 @@ pub struct Supervisor {
     api: Arc<dyn InstanceApi>,
     timing: Timing,
     sleep: bool,
+    stop_poll: Duration,
 }
 
 impl Supervisor {
@@ -57,7 +65,14 @@ impl Supervisor {
             api,
             timing,
             sleep,
+            stop_poll: STOP_POLL,
         }
+    }
+
+    /// How often a sleep looks whether the controller's Pod is gone.
+    pub fn with_stop_poll(mut self, poll: Duration) -> Self {
+        self.stop_poll = poll;
+        self
     }
 
     /// The fleet.
@@ -200,7 +215,12 @@ impl Supervisor {
             },
         };
         match self.api.sleep_status(namespace, &secret).await {
-            Ok(status) => Some(status),
+            Ok(status) => {
+                if let narsor_protocol::internal::SleepStatus::Idle { owner, .. } = &status {
+                    self.fleet.set_owner(user, owner.clone());
+                }
+                Some(status)
+            }
             Err(InstanceError::Unauthorized) => {
                 tracing::warn!(user = ?user, "gateway: the instance refused the gateway secret; reading it again");
                 self.fleet.set_secret(user, None);
@@ -235,6 +255,7 @@ impl Supervisor {
         let steps = async {
             self.kube.write_state(namespace, &entries).await?;
             self.kube.scale(namespace, CONTROLLER_DEPLOYMENT, 0).await?;
+            self.wait_controller_gone(user, namespace).await;
             self.kube.scale(namespace, SERVER_DEPLOYMENT, 0).await
         };
         match steps.await {
@@ -249,6 +270,27 @@ impl Supervisor {
                 self.fleet.set_phase(user, Phase::Awake, now);
                 Err(error)
             }
+        }
+    }
+
+    /// Waits (bounded) until the controller's Pod is gone, so it can release
+    /// its lease through the server before the server stops.
+    async fn wait_controller_gone(&self, user: &str, namespace: &str) {
+        let started = tokio::time::Instant::now();
+        loop {
+            match self.kube.deployment(namespace, CONTROLLER_DEPLOYMENT).await {
+                Ok(Some(view)) if view.running > 0 => {}
+                Ok(_) => return,
+                Err(error) => {
+                    tracing::warn!(user = ?user, %error, "gateway: cannot see the controller stop");
+                    return;
+                }
+            }
+            if started.elapsed() >= STOP_LIMIT {
+                tracing::warn!(user = ?user, "gateway: the controller did not stop in time; stopping the server");
+                return;
+            }
+            tokio::time::sleep(self.stop_poll).await;
         }
     }
 
@@ -299,11 +341,15 @@ impl Supervisor {
         let Some(namespace) = self.fleet.namespace_of(user) else {
             return WakeResult::Failed("unknown instance".to_string());
         };
+        // The wake time is forgotten only once both Deployments are up: a
+        // failed scale keeps it, so the next pass tries again.
         let steps = async {
-            let forget = BTreeMap::from([(WAKE_AT.to_string(), None)]);
-            self.kube.write_state(&namespace, &forget).await?;
             self.kube.scale(&namespace, SERVER_DEPLOYMENT, 1).await?;
-            self.kube.scale(&namespace, CONTROLLER_DEPLOYMENT, 1).await
+            self.kube
+                .scale(&namespace, CONTROLLER_DEPLOYMENT, 1)
+                .await?;
+            let forget = BTreeMap::from([(WAKE_AT.to_string(), None)]);
+            self.kube.write_state(&namespace, &forget).await
         };
         if let Err(error) = steps.await {
             tracing::warn!(user = ?user, %error, "gateway: cannot wake the instance");
