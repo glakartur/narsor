@@ -15,6 +15,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use base64::Engine as _;
+use narsor_shared::dns_name::is_dns_label;
 use narsor_shared::kube_access::{ClusterAccess, TokenSource};
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
@@ -85,17 +86,6 @@ pub trait KubeApi: Send + Sync {
     ) -> KubeFuture<'a, ()>;
     /// The instance's gateway secret, `None` when it has none.
     fn gateway_secret<'a>(&'a self, namespace: &'a str) -> KubeFuture<'a, Option<String>>;
-}
-
-/// Whether `text` is a DNS label (a namespace or a user name).
-pub fn is_dns_label(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let alnum = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    !bytes.is_empty()
-        && bytes.len() <= 63
-        && bytes.first().is_some_and(alnum)
-        && bytes.last().is_some_and(alnum)
-        && bytes.iter().all(|b| alnum(b) || *b == b'-')
 }
 
 /// The usable entries of the registry's `data`: user and namespace both

@@ -20,9 +20,10 @@ use clap::{Args, Subcommand};
 use narsor_protocol::harness::{display_name, CLAUDE_CODE};
 use narsor_shared::claude_profile::{profile_mappings, ProfileSecretSettings};
 use narsor_shared::config::CLAUDE_CONFIG_DIR_ENV;
+use narsor_shared::dns_name::{is_dns_label, is_dns_subdomain};
 use serde_json::{json, Value};
 
-use self::kubectl::{is_dns_label, is_dns_subdomain, Kubectl};
+use self::kubectl::Kubectl;
 use self::session::{printable, stored_profile_warnings, EditSession, ProfileChanges};
 use crate::cli::commands::CliError;
 

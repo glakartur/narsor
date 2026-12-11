@@ -86,32 +86,8 @@ pub fn launch_secret(workload: &str, incarnation: &str) -> String {
     format!("{workload}{LAUNCH_INFIX}{}", &sha256_hex(incarnation)[..12])
 }
 
-/// Whether `name` is a DNS-1123 label.
-pub fn is_dns_label(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 63
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        && !name.starts_with('-')
-        && !name.ends_with('-')
-}
-
-/// Whether `name` is a DNS-1123 subdomain (the form of a Secret's name).
-pub fn is_dns_subdomain(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 253
-        && name.split('.').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-                && !part.starts_with('-')
-                && !part.ends_with('-')
-        })
-}
-
 pub use narsor_shared::claude_profile::is_secret_key;
+pub use narsor_shared::dns_name::{is_dns_label, is_dns_subdomain};
 
 #[cfg(test)]
 mod tests {
