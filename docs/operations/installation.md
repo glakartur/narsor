@@ -16,7 +16,7 @@ in `deploy/helm` (see
 Run the installer of the newest release and follow its prompts:
 
 ```bash
-curl -fsSL https://github.com/glakartur/narsor/releases/download/v0.33.0/install.sh | bash
+curl -fsSL https://github.com/glakartur/narsor/releases/latest/download/install.sh | bash
 ```
 
 The URL pins a release tag because every release is currently published as a
@@ -29,7 +29,7 @@ defaults to `latest`.
 To select a different version, pass its tag to the script:
 
 ```bash
-curl -fsSL https://github.com/glakartur/narsor/releases/download/v0.33.0/install.sh |
+curl -fsSL https://github.com/glakartur/narsor/releases/latest/download/install.sh |
   bash -s -- v1.2.3
 ```
 
