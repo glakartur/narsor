@@ -107,6 +107,10 @@ impl crate::environment::LaunchResolver for NoLaunches {
         }
     }
 
+    fn has_repository(&self, _id: &str) -> Result<bool, crate::environment::LaunchError> {
+        Ok(false)
+    }
+
     fn automation_catalog(&self) -> AutomationCatalogLoad {
         AutomationCatalog::new(&self.catalog).load()
     }

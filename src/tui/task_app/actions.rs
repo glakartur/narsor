@@ -63,12 +63,13 @@ use super::super::chooser::{
     self, Chooser, ChooserAction, ChooserField, ChooserItem, ListMouse, Submission,
 };
 use super::super::keymap::{self, Action, Context};
-use super::super::scroll::one_line;
+use super::super::scroll::{one_line, wrapped_rows};
 use super::super::stepped::{self, Stage, StepEntry, SteppedForm, SteppedOutcome};
 use super::super::style::{Role, Styles};
 use super::harness::HarnessList;
 use super::limit::LimitList;
 use super::list::{title_of, CommandResolved};
+use super::new_task::CloneSource;
 use super::notify::Severity;
 use super::panel::AnswerRequest;
 use super::{failure_reason, idempotency_key, is_transport, Request, TaskApp};
@@ -227,17 +228,6 @@ pub enum ActionSend {
     Comment(String),
     /// The environment of a stopped task, read again from the catalogue.
     RefreshEnvironment,
-}
-
-impl From<ResolvedActionSend> for ActionSend {
-    fn from(send: ResolvedActionSend) -> Self {
-        match send {
-            ResolvedActionSend::Owner(command) => Self::Owner(command),
-            ResolvedActionSend::Operator(command) => Self::Operator(command),
-            ResolvedActionSend::Comment(text) => Self::Comment(text),
-            ResolvedActionSend::RefreshEnvironment => Self::RefreshEnvironment,
-        }
-    }
 }
 
 /// An action chosen and confirmed, ready to be sent: [`TaskApp::perform`]
@@ -1033,7 +1023,13 @@ impl TaskApp {
             .unwrap_or(&TaskActionSend::Unrecognized)
             .resolve(values);
         let send = match send {
-            Ok(send) => ActionSend::from(send),
+            Ok(ResolvedActionSend::Owner(command)) => ActionSend::Owner(command),
+            Ok(ResolvedActionSend::Operator(command)) => ActionSend::Operator(command),
+            Ok(ResolvedActionSend::Comment(text)) => ActionSend::Comment(text),
+            Ok(ResolvedActionSend::RefreshEnvironment) => ActionSend::RefreshEnvironment,
+            // Nothing is sent: the draft is read and the new-task form opens
+            // filled from it; creating the task is the form's own send.
+            Ok(ResolvedActionSend::Clone) => return self.clone_chosen(task_id),
             Err(reason) => {
                 self.notify(Severity::Warning, format!("{}: {reason}", one_line(&label)));
                 return Request::None;
@@ -1060,6 +1056,24 @@ impl TaskApp {
             summary,
             send,
         )))
+    }
+
+    /// *Clone* on the task `task_id`: the panel closes and the draft is read.
+    fn clone_chosen(&mut self, task_id: &str) -> Request {
+        let Some(task) = self
+            .list
+            .tasks()
+            .iter()
+            .find(|task| task.task_id.as_str() == task_id)
+        else {
+            return Request::None;
+        };
+        let source = CloneSource {
+            task_id: task_id.to_string(),
+            title: title_of(task),
+        };
+        self.overlay = None;
+        Request::OpenClone(source)
     }
 
     /// `+` / `-` inside the panel: moves one place, and closes the
@@ -1549,7 +1563,7 @@ fn rejection_text(name: &str, detail: Option<&str>) -> String {
 }
 
 /// What the bar says about a command the server refused or could not carry.
-fn refusal_notice(title: &str, verb: &str, error: &ClientError) -> (Severity, String) {
+pub(super) fn refusal_notice(title: &str, verb: &str, error: &ClientError) -> (Severity, String) {
     if let ClientError::Refused { code, message } = error {
         if code == "backend_at_capacity" {
             return (
@@ -1806,11 +1820,10 @@ fn render_confirmation(
 ) -> Rect {
     let width = area.width.saturating_sub(4).min(72);
     let text_width = usize::from(width.saturating_sub(4)).max(1);
-    let rows: usize = confirmation
-        .lines
-        .iter()
-        .map(|line| one_line(line).chars().count().div_ceil(text_width).max(1))
-        .sum();
+    let rows = wrapped_rows(
+        confirmation.lines.iter().map(|line| one_line(line)),
+        text_width,
+    );
     let height = u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(5);
     let place = popup(area, width, height.min(area.height.saturating_sub(2)));
     let inner = framed(frame, place, Role::Problem, &confirmation.heading, styles);

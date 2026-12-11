@@ -365,6 +365,10 @@ pub trait LaunchResolver: Send + Sync {
         None
     }
 
+    /// Whether the repository registry holds an entry `id`. A resolver
+    /// without a registry holds none.
+    fn has_repository(&self, id: &str) -> Result<bool, LaunchError>;
+
     /// The catalogue's valid definition of workflow `workflow_id`, as a
     /// task create request would run it: an automation's task create
     /// without a version takes its version. A resolver without a catalogue

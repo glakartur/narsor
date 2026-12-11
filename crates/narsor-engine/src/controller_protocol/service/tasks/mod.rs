@@ -2,6 +2,7 @@
 //! their actions, panels and materials.
 
 mod actions;
+mod clone;
 mod commands;
 mod create;
 mod executions;

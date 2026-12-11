@@ -232,14 +232,17 @@ entry again to read it again.
 
 **The history's list** is wider than the list of tasks (half of the screen, and
 the details keep at least 48 columns) and shows one archived task per line, newest first,
-in columns: ticket (empty when the task has none), name, workflow, start date,
-end date and cost. Dates are in local time, as `2026-11-10 09:00`. The start
+in columns: ticket (empty when the task has none), name, workflow, outcome, start date,
+end date and cost. The outcome is the status the workflow gives the terminal state the
+task reached (`completed`, `failed`, `cancelled`), or `stopped`, `error` or `in <state>`
+for a task archived without reaching one; tasks archived before the server recorded
+outcomes show `unknown`. Dates are in local time, as `2026-11-10 09:00`. The start
 date is the time the task was created. The end date is the end of the last step
 of the run; when the archive kept no steps, the time of the archive. The cost
 is the same one the header of the details shows, added up by the server; `—`
 means that nothing reported a cost, which is not `$0.00`. When the list is too
 narrow for the row, the columns drop in this order: the split of the cost
-(agents, conductor, subagents), the tokens, the start date, the workflow. The
+(agents, conductor, subagents), the tokens, the start date, the workflow, the outcome. The
 ticket, the name and the end date stay; the name is cut with `…` as the last
 resort. The header of the details always shows the whole split of the cost, on
 more lines when it does not fit on one.
@@ -452,6 +455,7 @@ itself. It goes on by a comment (agent), *Start again* (script step),
 | the panel: *Change step* | force the task to any step of the workflow, a finished workflow too; only for a stopped task; for an agent step you may add a comment | — |
 | the panel: *Start again* | start again the script step of a stopped task, an interrupted task or a failed provisioning | `narsor-cli task start` |
 | the panel: *Archive* (`! nieodwracalne`) | archive; only when the run reached a terminal state of its workflow (move a stuck task there with *Choose exit* or *Change step* first) | `narsor-cli task archive` |
+| the panel: *Clone* | open the new-task form filled from the task (ticket, title, inputs, the repositories you choose), for any task, archived too; the new task uses the current catalogue version of the workflow, and the form says when it differs and what it did not copy; refused with the reason when the workflow is no longer in the catalogue | — |
 | `o` (task details, task context menu) | open a pull request link of a workspace in the browser; the list has no `o` | — |
 | the answer panel: *Write to the agent* | write to the agent, in one step; the list has no `c`: the server picks what it does by the way the task is stopped — a question: a message in the same session; an approval or a permission: a refusal with your note, never an approval; a stop: the note goes to the agent and the task resumes. A text that was not sent stays as a draft of the task | — |
 | `Tab` (*Conductor*) | write to the conductor | `narsor-cli task conductor chat` |

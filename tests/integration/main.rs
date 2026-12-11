@@ -89,6 +89,7 @@ mod server_listeners;
 mod state_ownership;
 mod step_profile_flow;
 mod task_archive;
+mod task_clone;
 mod task_edits;
 mod task_history;
 mod task_labels;

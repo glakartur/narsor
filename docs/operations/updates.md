@@ -6,6 +6,38 @@ listed here need no special order. The update notes of the remote backends
 (automatic resume, the read-only runner) are in
 [Remote execution backends](remote-backends.md).
 
+## Update to the task outcome and *Clone*
+
+This update records how each task ended (its outcome) and adds the action
+*Clone*, which fills a new-task form from any task, archived too. The stored
+data needs no migration: a task record without an outcome loads as before,
+and tasks archived before the update show the outcome *unknown*.
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| Task record | No outcome. | `outcome`: set when the run reaches a terminal state of its workflow (the latest end wins), frozen at archive; a task archived without one gets *stopped*, *error* or *unfinished* there. |
+| Archived task list | Usage and end of the run. | Also the outcome (`archived_run.outcome`). |
+| Actions | — | *Clone* on every task (send kind `clone`). |
+| Control API | — | `GET /control/v1/tasks/{task_id}/clone-draft`: the filled new task, or a refusal (`400`, `unknown_workflow` or `invalid_workflow`). |
+| Web *History* | A list; an archived task opens in a dialog. | A table with search and sorting, and a details panel (`#/history/<id>`). |
+
+### Update order
+
+1. Update the control plane (`narsor-server`).
+2. Update the clients (`narsor`, `narsor-web`). An older client shows no
+   outcome and reads *Clone* as an action it does not know; it cannot send
+   it. `narsor-cli` lists *Clone* among the actions and has no command for
+   it.
+
+Controllers and runners do not change.
+
+### Rollback
+
+An older server ignores the `outcome` of a task record; the records load and
+work as before.
+
 ## Update that removes the version migrations
 
 This update removes the one-time conversions of older installations. The

@@ -30,7 +30,7 @@ use crate::controller_protocol::service::ProtocolService;
 use crate::orchestration::{environment_refresh_refusal, lifecycle, OwnerCommand, TaskRecord};
 
 /// Every action of the offer, in the order a client lists them.
-const OFFERED: [TaskActionId; 14] = [
+const OFFERED: [TaskActionId; 15] = [
     TaskActionId::Comment,
     TaskActionId::Answer,
     TaskActionId::Approve,
@@ -44,6 +44,7 @@ const OFFERED: [TaskActionId; 14] = [
     TaskActionId::SelectStep,
     TaskActionId::Restart,
     TaskActionId::RefreshEnvironment,
+    TaskActionId::Clone,
     TaskActionId::Archive,
 ];
 
@@ -151,6 +152,14 @@ fn describe(task: &TaskSummary, id: TaskActionId) -> TaskActionOffer {
              nothing changed, the task stays as it is."
                 .to_string(),
             TaskActionSend::RefreshEnvironment,
+        ),
+        TaskActionId::Clone => leaf(
+            "Clone",
+            "Opens the new-task form filled from this task: ticket, title, workflow, inputs and \
+             repositories, read against the current catalogue. The new task is separate from \
+             this one."
+                .to_string(),
+            TaskActionSend::Clone,
         ),
         TaskActionId::Archive => {
             let mut offer = leaf(
@@ -411,6 +420,9 @@ pub(super) fn unavailable_reason(task: &TaskSummary, id: TaskActionId) -> Option
         TaskActionId::RefreshEnvironment => {
             environment_refresh_refusal(task.runner_state, task.state, task.holds_slot)
         }
+        // Any task, active or archived, can be the start of a new one. A
+        // workflow gone from the catalogue is refused when the draft is read.
+        TaskActionId::Clone => None,
         TaskActionId::Unrecognized => Some("the server does not know this action".to_string()),
     }
 }
@@ -1213,7 +1225,7 @@ mod tests {
     }
 
     #[test]
-    fn the_summary_of_a_running_task_offers_pause_stop_and_archive_in_the_panel() {
+    fn the_summary_of_a_running_task_offers_pause_stop_clone_and_archive_in_the_panel() {
         // Covers AE1. Archive then passes the record's check of a terminal
         // state (`archive_reason`, D80), which a running task fails.
         let mut task = summary("running", "running", true);
@@ -1223,6 +1235,7 @@ mod tests {
             [
                 TaskActionId::Pause,
                 TaskActionId::Stop,
+                TaskActionId::Clone,
                 TaskActionId::Archive
             ]
         );
@@ -1678,15 +1691,12 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_offer_is_a_list_not_nothing() {
+    fn an_archived_task_offers_only_clone_in_the_panel() {
         let task = summary("archived", "archived", false);
-        let offers = offer(&task);
-        assert!(
-            offers
-                .iter()
-                .all(|offer| offer.surface != TaskActionSurface::Panel),
-            "{offers:?}"
-        );
+        assert_eq!(ids(&task, TaskActionSurface::Panel), [TaskActionId::Clone]);
+        let clone = offered(&task, TaskActionId::Clone).expect("offered");
+        assert_eq!(clone.send, Some(TaskActionSend::Clone));
+        assert!(!clone.irreversible && clone.fields.is_empty());
     }
 
     #[test]
@@ -1750,6 +1760,10 @@ mod tests {
         ) -> Result<Option<crate::environment::BackendRecord>, crate::environment::LaunchError>
         {
             Ok(None)
+        }
+
+        fn has_repository(&self, _id: &str) -> Result<bool, crate::environment::LaunchError> {
+            Ok(false)
         }
     }
 

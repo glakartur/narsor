@@ -7,7 +7,7 @@ use crate::controller_protocol::wire::*;
 use crate::domain::TaskId;
 use crate::engine::Timeline;
 use crate::orchestration::{
-    archived_timeline, OrchestrationStore, OwnerRef, TaskEvent, TaskRecord,
+    archived_timeline, OrchestrationStore, OwnerRef, TaskEvent, TaskOutcome, TaskRecord,
 };
 
 /// The timeline a task serves: the last one its runner reported, read from
@@ -65,7 +65,27 @@ pub(crate) fn archived_run_totals(record: &TaskRecord) -> Option<ArchivedRunTota
                 .filter_map(|position| position.ended_at)
                 .max()
         }),
+        outcome: record.outcome.as_ref().map(outcome_view),
     })
+}
+
+/// The wire form of a recorded outcome.
+fn outcome_view(outcome: &TaskOutcome) -> TaskOutcomeView {
+    let (kind, state, status) = match outcome {
+        TaskOutcome::Terminal { state, status } => (
+            TaskOutcomeKind::Terminal,
+            Some(state.clone()),
+            Some(TerminalStatusView::from(*status)),
+        ),
+        TaskOutcome::Stopped { state } => (TaskOutcomeKind::Stopped, state.clone(), None),
+        TaskOutcome::Error { state } => (TaskOutcomeKind::Error, state.clone(), None),
+        TaskOutcome::Unfinished { state } => (TaskOutcomeKind::Unfinished, state.clone(), None),
+    };
+    TaskOutcomeView {
+        kind,
+        state,
+        status,
+    }
 }
 
 impl ProtocolService {

@@ -229,9 +229,14 @@ export function fillPlaceholders(command, texts) {
   return command;
 }
 
+/** Whether a send is *Clone*: the client reads the clone draft and opens its new-task form. */
+export function isCloneSend(send) {
+  return send?.type === 'clone';
+}
+
 /**
  * The request an action sends:
- * `{route: 'owner'|'operator'|'comment'|'refresh_environment', body}`.
+ * `{route: 'owner'|'operator'|'comment'|'refresh_environment'|'clone', body}`.
  * Throws `Error` when it cannot be sent.
  */
 export function resolveSend(send, texts) {
@@ -249,6 +254,8 @@ export function resolveSend(send, texts) {
     }
     case 'refresh_environment':
       return { route: 'refresh_environment', body: null };
+    case 'clone':
+      return { route: 'clone', body: null };
     default:
       throw new Error('This action needs a newer version of the client.');
   }

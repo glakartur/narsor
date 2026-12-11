@@ -871,8 +871,8 @@ mod choosers {
     use super::*;
     use crate::task_app_support::{catalogue, catalogue_workflow, registry, with_transitions};
 
-    /// A running task whose action menu offers `Pause`, `Stop` and
-    /// `Choose exit`, with the menu open.
+    /// A running task whose action menu offers `Pause`, `Stop`,
+    /// `Choose exit` and `Clone`, with the menu open.
     fn menu_app() -> TaskApp {
         let running = with_transitions(
             with_controller(with_runner(
@@ -925,9 +925,10 @@ mod choosers {
         assert_eq!(menu_selected(&app), 1);
 
         draw(&mut app, 120, 30);
-        wheel_down(&mut app, column, y);
-        wheel_down(&mut app, column, y);
-        assert_eq!(menu_selected(&app), 2, "the wheel stops at the last action");
+        for _ in 0..3 {
+            wheel_down(&mut app, column, y);
+        }
+        assert_eq!(menu_selected(&app), 3, "the wheel stops at the last action");
     }
 
     #[test]

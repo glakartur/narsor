@@ -192,6 +192,16 @@ pub fn one_line(text: &str) -> String {
     sanitize(text).replace('\n', " ")
 }
 
+/// The rows `lines` take wrapped at `width` columns (at least one): a line
+/// takes a row per started `width` characters, an empty one a row.
+pub fn wrapped_rows<S: AsRef<str>>(lines: impl IntoIterator<Item = S>, width: usize) -> usize {
+    let width = width.max(1);
+    lines
+        .into_iter()
+        .map(|line| line.as_ref().chars().count().div_ceil(width).max(1))
+        .sum()
+}
+
 /// The visible stand-in for a control character — the Unicode "control
 /// pictures" block for C0 controls and DEL, and the replacement character
 /// for anything else `char::is_control` flags that this block does not name.

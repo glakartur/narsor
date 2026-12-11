@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  Store, WAKE_BUDGET_MS, connectionText, mutationGate, nextWaiting, reconnectDelay, refusalOf, retryDelay, settleSelection, staleLabel,
+  Store, WAKE_BUDGET_MS, connectionText, historyStep, missingHistoryTask, mutationGate, nextWaiting, reconnectDelay, refusalOf, retryDelay,
+  settleSelection, staleLabel,
 } from '../ui/js/store.js';
 import { ApiError } from '../ui/js/api.js';
 
@@ -189,4 +190,33 @@ test('a waking instance waits at least a second and only for a while', async () 
   await flush();
   assert.equal(store.state.connection.state, 'connecting');
   store.stop();
+});
+
+test('History steps over the shown rows; with no shown selection it starts at the first row', () => {
+  const cases = [
+    [null, 1, 'b'],
+    [null, -1, 'b'],
+    ['hidden', 1, 'b', 'a selection the search hides goes to the first shown row'],
+    ['b', 1, 'c'],
+    ['c', 1, 'c', 'the last row stays'],
+    ['c', -1, 'b'],
+  ];
+  for (const [selected, delta, expected, why] of cases) {
+    assert.equal(historyStep(['b', 'c'], selected, delta), expected, why ?? `${selected} ${delta}`);
+  }
+  assert.equal(historyStep([], 'b', 1), 'b', 'no shown rows keep the selection');
+});
+
+test('an addressed task not in the archive leaves History without a selection and says so', () => {
+  const archive = [{ task_id: 'T1' }];
+  assert.equal(missingHistoryTask('T1', archive), null);
+  assert.equal(missingHistoryTask(null, archive), null);
+  const store = new Store({}, { clock: fakeClock() });
+  store.openRoute({ page: 'history', taskId: 'gone' });
+  store.settleHistorySelection(archive);
+  assert.equal(store.state.historyTaskId, null);
+  assert.match(store.state.notification.text, /gone.*not in the archive/);
+  store.openRoute({ page: 'history', taskId: 'T1' });
+  store.settleHistorySelection(archive);
+  assert.equal(store.state.historyTaskId, 'T1');
 });

@@ -3,10 +3,12 @@
 // (a submenu opens in place), fill the fields (skipped when there are none),
 // confirm. The client has no list of its own and no switch on action ids;
 // only its own link submenu, set apart after the server's actions.
+// *Clone* (send route `clone`) reads a clone draft at once and hands it to
+// `onClone`, which opens the new-task dialog; a refusal stays in the panel.
 
 import { html, useEffect, useRef, useState } from '../lib.js';
 import { pullRequestLinks } from '../model.js';
-import { fieldLabel, panelActions, refreshOutcomeText, resolveSend } from '../panel.js';
+import { fieldLabel, panelActions, refreshOutcomeText, isCloneSend, resolveSend } from '../panel.js';
 import { Field } from './fields.js';
 
 function kindOfField(field) {
@@ -14,6 +16,7 @@ function kindOfField(field) {
   return { type: field.kind === 'multiline' ? 'multiline' : 'text', options: [] };
 }
 
+/** Sends the action's request on its route and reports the outcome. */
 function send(store, task, action, texts) {
   const request = resolveSend(action.send, texts);
   const gen = task.generation;
@@ -29,7 +32,11 @@ function send(store, task, action, texts) {
   return store.mutate(run, { success, failure: `${action.label}: rejected` });
 }
 
-export function ActionPanel({ store, task, onClose, onAnswer }) {
+/**
+ * `onClone(draft)` opens the new-task dialog from a clone draft and returns
+ * whether it did (the owner may keep the text they typed there instead).
+ */
+export function ActionPanel({ store, task, onClose, onAnswer, onClone }) {
   const top = panelActions(task);
   const [path, setPath] = useState([]);
   const [action, setAction] = useState(null);
@@ -48,10 +55,23 @@ export function ActionPanel({ store, task, onClose, onAnswer }) {
   const list = path.length ? path[path.length - 1].children ?? [] : top ?? [];
   const sorted = [...list].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 
+  const clone = async () => {
+    setSending(true);
+    try {
+      const draft = await store.api.cloneDraft(task.task_id);
+      if (onClone?.(draft)) onClose();
+    } catch (problem) {
+      setError(problem?.message ?? String(problem));
+    } finally {
+      setSending(false);
+    }
+  };
+
   const choose = (item) => {
     setError(null);
-    if (item.available === false) return;
+    if (item.available === false || sending) return;
     if (item.kind === 'submenu') { setPath([...path, item]); return; }
+    if (isCloneSend(item.send)) { clone(); return; }
     if (!item.send) {
       // An action the client answers itself (the answer panel).
       onClose();
@@ -106,6 +126,8 @@ export function ActionPanel({ store, task, onClose, onAnswer }) {
   } else if (top === null && !links.length) body = html`<p class="muted">No data from the server.</p>`;
   else if (step === 'choose') {
     body = sorted.length === 0 && !links.length ? html`<p class="muted">no actions available</p>` : html`
+      ${error && html`<p class="role-problem" role="alert">${error}</p>`}
+      ${sending && html`<p class="muted">reading the copy of the task…</p>`}
       <ul class="action-list">
         ${sorted.map((item, i) => html`<li key=${`${item.id}-${item.label}-${i}`}>
           <button class="action-item" disabled=${item.available === false} onClick=${() => choose(item)}>

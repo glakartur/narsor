@@ -25,11 +25,12 @@ use std::future::Future;
 
 use tokio::task::{AbortHandle, JoinSet};
 
+use super::new_task::CloneSource;
 use super::{problems, TaskApp};
 use crate::api::{ApiClient, ClientError, HarnessSelectionSnapshot};
 use crate::controller_protocol::{
-    CapabilitiesView, ObserverQueueListResponse, RepositoryListResponse, TaskListResponse,
-    WorkflowListResponse,
+    CapabilitiesView, CloneDraft, ObserverQueueListResponse, RepositoryListResponse,
+    TaskListResponse, WorkflowListResponse,
 };
 use crate::tui::spinner::Spinner;
 
@@ -103,6 +104,9 @@ pub(super) enum OpeningRead {
         capabilities: Option<Result<CapabilitiesView, ClientError>>,
         workflows: Result<WorkflowListResponse, ClientError>,
         repositories: Result<RepositoryListResponse, ClientError>,
+        /// The task *Clone* was chosen on and the draft read from it; `None`
+        /// for `N`.
+        clone: Option<Box<(CloneSource, Result<CloneDraft, ClientError>)>>,
     },
     Harness(Result<HarnessSelectionSnapshot, ClientError>),
     Queues(Result<ObserverQueueListResponse, ClientError>),
@@ -110,11 +114,13 @@ pub(super) enum OpeningRead {
 
 /// Reads what the view `kind` opens over. The capabilities are read along
 /// when `want_capabilities`: the views need them and the first read of the
-/// list may not have brought them.
+/// list may not have brought them. With `clone`, the new-task form also reads
+/// the clone draft of that task.
 pub(super) async fn read_for_opening(
     client: &ApiClient,
     kind: OpeningKind,
     want_capabilities: bool,
+    clone: Option<CloneSource>,
 ) -> OpeningRead {
     let capabilities = async {
         if want_capabilities {
@@ -135,15 +141,23 @@ pub(super) async fn read_for_opening(
             }
         }
         OpeningKind::NewTask => {
-            let (capabilities, workflows, repositories) = tokio::join!(
+            let draft = async {
+                match &clone {
+                    Some(source) => Some(client.control_clone_draft(&source.task_id).await),
+                    None => None,
+                }
+            };
+            let (capabilities, workflows, repositories, draft) = tokio::join!(
                 capabilities,
                 client.control_workflows(),
-                client.control_repositories()
+                client.control_repositories(),
+                draft
             );
             OpeningRead::NewTask {
                 capabilities,
                 workflows,
                 repositories,
+                clone: clone.zip(draft).map(Box::new),
             }
         }
         OpeningKind::Harness => OpeningRead::Harness(client.harness_selection().await),

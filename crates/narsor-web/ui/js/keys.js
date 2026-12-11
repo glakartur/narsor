@@ -21,6 +21,16 @@ const TASKS_KEYS = {
   End: 'jumpEnd',
 };
 
+// History: the same movement keys over the shown (searched, sorted) rows.
+const HISTORY_KEYS = {
+  ArrowDown: 'next',
+  ArrowUp: 'previous',
+  Enter: 'openDetails',
+  '/': 'filter',
+};
+
+const PAGE_KEYS = { tasks: TASKS_KEYS, history: HISTORY_KEYS };
+
 const EVERY_PAGE_KEYS = {
   '?': 'help',
   u: 'refresh',
@@ -47,6 +57,6 @@ export function activatesControl(event) {
 export function pageKeyAction(event, page) {
   if (event.ctrlKey || event.metaKey || event.altKey) return null;
   if (activatesControl(event)) return null;
-  const own = page === 'tasks' ? TASKS_KEYS : {};
+  const own = PAGE_KEYS[page] ?? {};
   return own[event.key] ?? EVERY_PAGE_KEYS[event.key] ?? null;
 }

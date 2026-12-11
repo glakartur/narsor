@@ -261,7 +261,6 @@ button.link { border: none; background: none; padding: 0 4px; color: var(--accen
 /* Progress */
 .progress { display: grid; grid-template-columns: minmax(240px, 340px) 1fr; height: 100%; min-height: 0; }
 .axis { list-style: none; margin: 0; padding: 8px; overflow-y: auto; border-right: 1px solid var(--border); }
-.axis.read-only { border-right: none; border-bottom: none; padding: 0; max-height: none; overflow: visible; }
 .step-button { display: flex; gap: 10px; width: 100%; text-align: left; border: 1px solid transparent; background: transparent; padding: 6px 8px; }
 .step.selected .step-button { background: var(--accent-soft); border-color: var(--accent); }
 .step-glyph { font-family: var(--mono); width: 14px; flex: none; }
@@ -393,9 +392,57 @@ pre.script-text { max-height: 50vh; background: var(--surface-2); padding: 8px 1
 .queue-mark { cursor: default; }
 button.queue-mark { cursor: pointer; text-decoration: none; padding: 0 2px; }
 
+/* History: the archived tasks as a table beside the details of one. */
+.panes.history-panes { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.history-scroll { flex: 1; min-height: 0; overflow: auto; }
+.history-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.history-table th { position: sticky; top: 0; z-index: 1; background: var(--surface); text-align: left; padding: 0; border-bottom: 1px solid var(--border); }
+.history-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.history-table .col-name, .history-table .col-workflow { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.history-table .num { text-align: right; font-family: var(--mono); }
+.sort-button { width: 100%; border: none; border-radius: 0; background: transparent; padding: 6px 8px; text-align: left; color: var(--muted); font-weight: 500; white-space: nowrap; }
+.sort-button:hover:not(:disabled) { color: var(--text); }
+th[aria-sort='ascending'] .sort-button, th[aria-sort='descending'] .sort-button { color: var(--text); font-weight: 600; }
+.history-row { cursor: pointer; }
+.history-row:hover { background: var(--surface-2); }
+.history-row.selected { background: var(--accent-soft); }
+.history-row:focus-visible { outline-offset: -2px; }
+.history-body { padding: 10px 14px 24px; display: grid; gap: 10px; align-content: start; }
+.history-body h3 { font-size: 13px; margin: 6px 0 0; }
+.history-body .info { padding: 0; }
+.history-summary { margin: 0; gap: 4px; }
+.history-cost { overflow-wrap: anywhere; }
+.history-actions { flex: 0 1 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; max-width: 55%; }
+.copy-link-field { width: 24ch; font-size: 12px; }
+.clone-reason { overflow-wrap: anywhere; }
+.clone-note { padding: 8px 12px; border-radius: 8px; background: var(--surface-2); }
+.clone-note p { margin: 0; }
+.history-timeline { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 12.5px; }
+.timeline-row {
+  display: grid;
+  grid-template-columns: minmax(80px, 1.2fr) minmax(60px, 2fr) max-content max-content 4ch;
+  gap: 8px;
+  align-items: center;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--border);
+}
+.timeline-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.timeline-track { height: 10px; background: var(--surface-2); border-radius: 2px; }
+.timeline-bar { display: block; width: 100%; height: 100%; }
+.timeline-bar rect { fill: var(--done); }
+.timeline-bar .bar-done { fill: var(--accent); }
+.timeline-bar .bar-problem { fill: var(--problem); }
+.timeline-bar .bar-live { fill: var(--live); }
+.timeline-bar .bar-attention { fill: var(--attention); }
+.timeline-duration, .timeline-share { font-family: var(--mono); text-align: right; }
+.timeline-status { white-space: nowrap; font-weight: normal; }
+
 /* Narrow screens: one pane at a time. */
 @media (max-width: 900px) {
   .panes { grid-template-columns: 1fr; padding: 8px; }
+  .panes.history-panes { grid-template-columns: 1fr; }
+  .timeline-row { grid-template-columns: minmax(80px, 1fr) max-content max-content 4ch; }
+  .timeline-track { order: 1; grid-column: 1 / -1; height: 6px; }
   .details-pane { display: none; }
   .details-open .list-pane { display: none; }
   .details-open .details-pane { display: flex; }

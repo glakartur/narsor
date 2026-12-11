@@ -5,14 +5,14 @@
 //! serialization, recovery after partial writes — live in file operations.
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use narsor_engine::domain::{BackendId, ExecutionStatus, TaskId, TaskLaunchSpec};
+use narsor_engine::domain::{BackendId, ExecutionStatus, TaskId, TaskLaunchSpec, TerminalStatus};
 use narsor_engine::orchestration::scheduler::{BackendLoad, LimitStopDecision};
 use narsor_engine::orchestration::{
     exhaustion_loss, loss_state, work_resume_key, BackendAvailability, BackendLease, Clock,
     CommandActor, CommandRequest, ControlPlane, ControllerReport, LossState, MoveTarget, NewTask,
     Observation, ObservedSummary, OrchestrationError, OwnerCommand, OwnerRef, QueueReason,
     ResourceIdentity, ResumeExhaustion, ResumePolicy, ResumeState, RunnerSnapshot, RunnerState,
-    SchedulingPolicy, TaskEventKind, TaskRecord, WorkloadLoss, TASK_RECORD_VERSION,
+    SchedulingPolicy, TaskEventKind, TaskOutcome, TaskRecord, WorkloadLoss, TASK_RECORD_VERSION,
 };
 use narsor_engine::persistence::paths::{temp_path_for, ServerStatePaths};
 use narsor_engine::persistence::ExecutionStore;
@@ -911,6 +911,176 @@ fn report_finished_run(
             snapshot,
         )
         .expect("runner snapshot");
+}
+
+/// A workflow that ends in `completed` or, by choice, in `cancelled`.
+const TWO_ENDS: &str = r#"
+schema: v2
+name: two-ends
+version: 1
+states:
+  work:
+    action: { type: script, command: "true" }
+    exit: { next: check }
+  check:
+    action: { type: script, command: "true" }
+    choices:
+      passed: { next: completed }
+      dropped: { next: cancelled }
+  completed: {}
+  cancelled: {}
+terminal_states: { completed: completed, cancelled: cancelled }
+"#;
+
+/// A workflow whose terminal state is given in the list form: no status.
+const LIST_END: &str = r#"
+name: list-end
+version: 1
+states:
+  work:
+    action:
+      type: script
+      command: "true"
+    choices: [success]
+    transitions:
+      success: done
+  done:
+    description: finished
+terminal_states: [done]
+"#;
+
+/// Creates task `id` sealed with the workflow `yaml` and drives it to
+/// `Running` through the controller holding `lease`.
+fn running_with_workflow(fx: &Fixture, id: &str, yaml: &str, lease: &BackendLease) {
+    let definition = narsor_engine::workflow::load_from_str(yaml).unwrap();
+    let spec = TaskLaunchSpec::new(
+        definition.id.clone(),
+        definition.version,
+        serde_json::json!({}),
+        git_workspace(),
+        narsor_engine::domain::ResolvedEnvironment::harness_only("claude-code"),
+        narsor_engine::domain::ResourceProfile::new(1000, 2048),
+    )
+    .with_definition(&definition)
+    .unwrap();
+    fx.control
+        .create_task(NewTask::new(
+            task(id),
+            OwnerRef::new("oidc:https://issuer|artur"),
+            backend_id("k8s"),
+            spec,
+        ))
+        .unwrap();
+    fx.observe(id, lease, Observation::StartAccepted).unwrap();
+    fx.observe(id, lease, Observation::RunnerReady).unwrap();
+}
+
+/// The task's runner reports `status` in the workflow state `state`.
+fn report_at(fx: &Fixture, id: &str, status: ExecutionStatus, state: &str) {
+    let record = fx.control.task(&task(id)).unwrap();
+    let launch_generation = launch_generation_of(&record);
+    let mut snapshot = safe_point_snapshot(
+        record
+            .runner
+            .as_ref()
+            .map_or(1, |runner| runner.snapshot.snapshot_sequence + 1),
+    );
+    snapshot.execution_status = status;
+    snapshot.execution_cursor.execution_id = Some("exec-1".into());
+    snapshot.execution_cursor.current_state = Some(state.into());
+    fx.control
+        .record_runner_snapshot(
+            &task(id),
+            &format!("pod-g{launch_generation}"),
+            launch_generation,
+            snapshot,
+        )
+        .expect("runner snapshot");
+}
+
+fn outcome_of(fx: &Fixture, id: &str) -> Option<TaskOutcome> {
+    fx.control.task(&task(id)).unwrap().outcome
+}
+
+fn terminal(state: &str, status: TerminalStatus) -> Option<TaskOutcome> {
+    Some(TaskOutcome::Terminal {
+        state: state.into(),
+        status,
+    })
+}
+
+#[test]
+fn the_outcome_follows_the_latest_end_and_the_archive_freezes_it() {
+    let fx = Fixture::new();
+    let lease = fx.lease("k8s", "controller-a");
+    running_with_workflow(&fx, "task-1", TWO_ENDS, &lease);
+
+    report_at(&fx, "task-1", ExecutionStatus::Running, "work");
+    assert_eq!(outcome_of(&fx, "task-1"), None, "no end yet");
+    report_at(&fx, "task-1", ExecutionStatus::Cancelled, "cancelled");
+    assert_eq!(
+        outcome_of(&fx, "task-1"),
+        terminal("cancelled", TerminalStatus::Cancelled)
+    );
+
+    // Sent back to a step, the task ends again: the latest end wins.
+    report_at(&fx, "task-1", ExecutionStatus::Running, "check");
+    report_at(&fx, "task-1", ExecutionStatus::Completed, "completed");
+    fx.command("task-1", OwnerCommand::Archive, "archive-1");
+    // A report accepted while the task is archiving changes nothing.
+    report_at(&fx, "task-1", ExecutionStatus::Cancelled, "cancelled");
+
+    assert_eq!(
+        outcome_of(&fx, "task-1"),
+        terminal("completed", TerminalStatus::Completed)
+    );
+}
+
+#[test]
+fn a_task_archived_without_an_outcome_gets_one_from_where_its_run_stood() {
+    let fx = Fixture::new();
+    let lease = fx.lease("k8s", "controller-a");
+    // Ended before the outcome was kept: its record has none.
+    running_with_workflow(&fx, "ended", LIST_END, &lease);
+    report_at(&fx, "ended", ExecutionStatus::Completed, "done");
+    rewrite_stored(&fx, "ended", |record| {
+        record.remove("outcome");
+    });
+    // Paused by its owner short of the end.
+    running_with_workflow(&fx, "paused", LIST_END, &lease);
+    report_at(&fx, "paused", ExecutionStatus::Running, "work");
+    fx.command("paused", OwnerCommand::Pause, "pause-1");
+    report_at(&fx, "paused", ExecutionStatus::Running, "work");
+    let generation = fx.control.task(&task("paused")).unwrap().generation;
+    fx.control
+        .report(report(
+            "paused",
+            &lease,
+            generation,
+            Observation::PausedAtSafePoint,
+            None,
+        ))
+        .unwrap();
+    assert_eq!(outcome_of(&fx, "ended"), None);
+    assert_eq!(
+        fx.control.task(&task("paused")).unwrap().runner_state,
+        RunnerState::Stopped
+    );
+
+    fx.command("ended", OwnerCommand::Archive, "archive-1");
+    fx.command("paused", OwnerCommand::Archive, "archive-1");
+
+    assert_eq!(
+        outcome_of(&fx, "ended"),
+        terminal("done", TerminalStatus::Completed),
+        "the terminal state first, with `completed` for the list form"
+    );
+    assert_eq!(
+        outcome_of(&fx, "paused"),
+        Some(TaskOutcome::Stopped {
+            state: Some("work".into())
+        })
+    );
 }
 
 /// The workflow of [`archive_freezes_the_step_headers_and_no_later_report_changes_them`]:

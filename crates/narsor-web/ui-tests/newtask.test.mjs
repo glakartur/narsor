@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { branchField, buildLaunch, formFields, inputValues, problemOf, repositoryField } from '../ui/js/newtask.js';
+import {
+  branchField, buildLaunch, cloneDraftFor, cloneNotices, cloneVersionNote, formFields, inputValues, problemOf, repositoryField,
+} from '../ui/js/newtask.js';
 
 const repositories = [{ id: 'narsor', default_branch: 'main' }, { id: 'docs', default_branch: 'master' }];
 const workflow = {
@@ -51,4 +53,51 @@ test('a workflow without repositories registered takes a free repository line', 
   const [, , repo] = formFields({ name: 'w', version: 1, workspaces: [{ name: 'code' }] }, []);
   assert.equal(repo.type, 'text');
   assert.equal(repo.required, true);
+});
+
+const cloneDraft = (overrides = {}) => ({
+  source_task_id: 'task-1',
+  source_workflow_version: 3,
+  launch: {
+    workflow_id: 'feature',
+    workflow_version: 3,
+    inputs: { ticket_id: 'ABC-1', count: 5, dry_run: true },
+    workspaces: { code: { repository: 'docs', branch: 'fix/x' }, docs: { repository: 'narsor' } },
+    ticket: 'ABC-1',
+    title: 'Fix the bug',
+  },
+  notices: ["input 'old' is no longer declared by the workflow; left out"],
+  ...overrides,
+});
+
+test('a clone draft fills ticket, title, inputs and workspaces; the launch round-trips', () => {
+  const fields = formFields(workflow, repositories, cloneDraft());
+  const initial = Object.fromEntries(fields.map((field) => [field.name, field.initial]));
+  assert.equal(initial.Ticket, 'ABC-1');
+  assert.equal(initial.Title, 'Fix the bug');
+  assert.equal(initial[repositoryField('code')], 'docs');
+  assert.equal(initial[branchField('code')], 'fix/x');
+  // No branch in the draft: the workspace's base branch, as a new form.
+  assert.equal(initial[repositoryField('docs')], 'narsor');
+  assert.equal(initial[branchField('docs')], 'develop');
+  assert.equal(initial.ticket_id, 'ABC-1');
+  assert.equal(initial.count, '5');
+  assert.equal(initial.dry_run, 'true');
+  assert.equal(initial.description, '');
+  const { launch } = buildLaunch(workflow, fields, {});
+  assert.deepEqual(launch.inputs, { ticket_id: 'ABC-1', count: 5, dry_run: true });
+  assert.equal(launch.workspaces.code.repository, 'docs');
+  // A draft is for its own workflow only.
+  const draft = cloneDraft();
+  assert.equal(cloneDraftFor('feature', draft), draft);
+  assert.equal(cloneDraftFor('bugfix', draft), null);
+  assert.equal(cloneDraftFor(null, draft), null);
+});
+
+test('the version note names both versions only when they differ', () => {
+  const newer = cloneDraft({ launch: { ...cloneDraft().launch, workflow_id: 'fix-bug', workflow_version: 5 } });
+  assert.equal(cloneVersionNote(newer), 'The new task uses fix-bug v5; the source task ran v3.');
+  assert.equal(cloneVersionNote(cloneDraft()), null);
+  assert.equal(cloneVersionNote(cloneDraft({ source_workflow_version: null })), null);
+  assert.deepEqual(cloneNotices(cloneDraft()), ["input 'old' is no longer declared by the workflow; left out"]);
 });
