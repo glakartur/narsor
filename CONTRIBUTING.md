@@ -43,8 +43,7 @@ are not translated. New documents and edits are in English.
 
 1. Tag and publish the release (the `release.yml` workflow builds the assets,
    including `install.sh`).
-2. Bump the pinned tag in the install one-liners in `README.md` (all
-   occurrences) and in `docs/operations/installation.md` to the new `vX.Y.Z`.
-   All occurrences must name the same tag.
-3. Confirm the new URL answers with HTTP 200:
-   `curl -fsSL -o /dev/null -w '%{http_code}' https://github.com/glakartur/narsor/releases/download/vX.Y.Z/install.sh`.
+2. Confirm that the release is marked as the latest release (not a
+   pre-release), so that the install one-liners in `README.md` and
+   `docs/operations/installation.md` reach it. The URL must answer with HTTP 200:
+   `curl -fsSL -o /dev/null -w '%{http_code}' https://github.com/glakartur/narsor/releases/latest/download/install.sh`.

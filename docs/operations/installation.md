@@ -19,12 +19,9 @@ Run the installer of the newest release and follow its prompts:
 curl -fsSL https://github.com/glakartur/narsor/releases/latest/download/install.sh | bash
 ```
 
-The URL pins a release tag because every release is currently published as a
-pre-release, and GitHub's `/releases/latest/download/` URL ignores
-pre-releases (it returns 404). The tag is bumped with each release (see
-`CONTRIBUTING.md`). The `install.sh` attached to a release installs that
-release when it runs without a version; only the copy in the repository
-defaults to `latest`.
+The `/releases/latest/download/` URL always points to the newest published
+release. The `install.sh` attached to a release installs that release when it
+runs without a version; only the copy in the repository defaults to `latest`.
 
 To select a different version, pass its tag to the script:
 
@@ -118,7 +115,7 @@ configuration file is used, or the user's default config path if none exists.
 Use `--config-file` to choose another file explicitly:
 
 ```bash
-curl -fsSL https://github.com/glakartur/narsor/releases/download/v0.33.0/install.sh |
+curl -fsSL https://github.com/glakartur/narsor/releases/latest/download/install.sh |
   bash -s -- --role frontend --non-interactive \
     --bin-dir /usr/local/bin \
     --data-dir /var/lib/narsor \
@@ -138,7 +135,7 @@ non-interactive mode; `--data-dir` defaults to `~/.narsor`. For `local`, add
 For example, on a dedicated VM behind an existing corporate proxy:
 
 ```bash
-curl -fsSL https://github.com/glakartur/narsor/releases/download/v0.33.0/install.sh |
+curl -fsSL https://github.com/glakartur/narsor/releases/latest/download/install.sh |
   sudo bash -s -- --role server --non-interactive \
     --bin-dir /usr/local/bin \
     --data-dir /var/lib/narsor \
@@ -195,7 +192,7 @@ instead. The GitHub Copilot SDK in `narsor-runner` targets Copilot CLI
 The same script removes what it installed:
 
 ```bash
-curl -fsSL https://github.com/glakartur/narsor/releases/download/v0.33.0/install.sh |
+curl -fsSL https://github.com/glakartur/narsor/releases/latest/download/install.sh |
   bash -s -- --uninstall
 ```
 
