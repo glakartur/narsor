@@ -130,9 +130,10 @@ pub fn without_slot(task: &TaskSummary) -> bool {
 pub fn queue_badge(queue: &QueueView) -> ToneLine {
     match &queue.reason {
         QueueReason::Admitted => ToneLine::new("starting…", Tone::Good),
-        QueueReason::WaitingForCapacity { running, limit, .. } => {
-            ToneLine::new(format!("waiting for slot · {running}/{limit}"), Tone::Normal)
-        }
+        QueueReason::WaitingForCapacity { running, limit, .. } => ToneLine::new(
+            format!("waiting for slot · {running}/{limit}"),
+            Tone::Normal,
+        ),
         QueueReason::ControllerOffline => ToneLine::new("controller offline", Tone::Warning),
         QueueReason::BackendUnknown { detail } => {
             ToneLine::new(format!("backend unknown: {detail}"), Tone::Error)
@@ -767,10 +768,7 @@ pub fn detail_lines(
             task_state_tone(task.state),
         ),
         ToneLine::new(
-            format!(
-                "Workflow   {} v{}",
-                task.workflow_id, task.workflow_version
-            ),
+            format!("Workflow   {} v{}", task.workflow_id, task.workflow_version),
             Tone::Normal,
         ),
     ];

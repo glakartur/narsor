@@ -27,3 +27,6 @@
 *.swo
 .DS_Store
 Thumbs.db
+
+# Compound Engineering local config
+/.compound-engineering/config.local.yaml
