@@ -1,7 +1,7 @@
 ---
 title: "feat: Web History master-detail, recorded task outcome and Clone"
 type: feat
-status: active
+status: completed
 date: 2026-12-11
 origin: docs/brainstorms/2026-12-10-web-history-master-detail-requirements.md
 ---
