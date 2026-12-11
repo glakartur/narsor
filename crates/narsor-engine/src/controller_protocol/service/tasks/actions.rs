@@ -1761,6 +1761,10 @@ mod tests {
         {
             Ok(None)
         }
+
+        fn has_repository(&self, _id: &str) -> Result<bool, crate::environment::LaunchError> {
+            Ok(false)
+        }
     }
 
     /// A service over a real control plane in `root`, and a task of it in

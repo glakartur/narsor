@@ -1,7 +1,6 @@
 // *Progress*: the axis of the timeline positions. Choosing a step shows its
 // conversation. The current step is followed until the operator chooses
-// another one. In the history (`readOnly`) only the step rows are shown:
-// the conversation is gone with the storage.
+// another one.
 
 import { html, useEffect, useState } from '../../lib.js';
 import { stepIcon } from '../../model.js';
@@ -21,7 +20,6 @@ function Step({ position, selected, now, onSelect }) {
       <span class="step-line muted small-text">${stepDetails(position)}</span>
       ${position.error && html`<span class="step-line role-problem small-text">${position.error}</span>`}
     </span>`;
-  if (!onSelect) return html`<li class="step"><div class="step-button">${body}</div></li>`;
   return html`
     <li class=${`step${selected ? ' selected' : ''}`}>
       <button class="step-button" aria-pressed=${selected} onClick=${() => onSelect(position.label)}>${body}</button>
@@ -35,7 +33,7 @@ export function GateScripts({ gate }) {
   </ul>`;
 }
 
-export function Progress({ api, task, timeline, now, readOnly = false }) {
+export function Progress({ api, task, timeline, now }) {
   const gate = task.gate_automation ?? null;
   const positions = gateOverlay(timeline?.positions, gate);
   const current = timeline?.default_position ?? positions[positions.length - 1]?.label ?? null;
@@ -44,11 +42,6 @@ export function Progress({ api, task, timeline, now, readOnly = false }) {
   const selected = chosen ?? current;
   const position = positions.find((p) => p.label === selected) ?? null;
   if (!positions.length) return html`<p class="empty">no steps</p>`;
-  if (readOnly) {
-    return html`<ol class="axis read-only" aria-label="Steps">
-      ${positions.map((p) => html`<${Step} key=${p.label} position=${p} now=${now} />`)}
-    </ol>`;
-  }
   return html`
     <div class="progress">
       <ol class="axis" aria-label="Steps">

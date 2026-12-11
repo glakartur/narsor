@@ -382,6 +382,16 @@ impl From<TerminalStatus> for ExecutionStatus {
     }
 }
 
+impl From<TerminalStatus> for narsor_protocol::controller::TerminalStatusView {
+    fn from(status: TerminalStatus) -> Self {
+        match status {
+            TerminalStatus::Completed => Self::Completed,
+            TerminalStatus::Failed => Self::Failed,
+            TerminalStatus::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
 /// A state in the workflow graph
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct State {

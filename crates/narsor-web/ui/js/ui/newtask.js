@@ -9,7 +9,7 @@
 import { html, useEffect, useRef, useState } from '../lib.js';
 import { newTaskId } from '../api.js';
 import {
-  buildLaunch, cloneNotices, cloneVersionNote, formFields, repositoryField,
+  buildLaunch, cloneDraftFor, cloneNotices, cloneVersionNote, formFields, repositoryField,
 } from '../newtask.js';
 import { Field } from './fields.js';
 
@@ -91,9 +91,9 @@ export function NewTask({ store, clone = null, onClose, onCreated }) {
   const pathsAllowed = catalogue.capabilities?.workflow_paths;
   const current = chosen ?? workflows.find((workflow) => workflow.valid)?.name ?? null;
   const workflow = current === PATH ? checked : workflows.find((item) => item.name === current) ?? null;
-  const fields = workflow?.valid ? formFields(workflow, repositories, start.clone) : [];
-  // The clone's note and notices show with the form of its own workflow.
-  const cloneShown = current !== PATH && start.clone?.launch?.workflow_id === current ? start.clone : null;
+  // The clone fills, and its note and notices show with, the form of its own workflow.
+  const cloneShown = cloneDraftFor(current === PATH ? null : current, start.clone);
+  const fields = workflow?.valid ? formFields(workflow, repositories, cloneShown) : [];
   const versionNote = cloneVersionNote(cloneShown);
   const notices = cloneNotices(cloneShown);
 

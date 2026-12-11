@@ -5,7 +5,7 @@
 // No data is not zero: a figure the server does not know shows "—".
 
 import { shortIdentifier, titleOf } from './model.js';
-import { duration, money, positionGlyph, usageLine } from './text.js';
+import { dateTime, duration, money, positionGlyph, usageLine } from './text.js';
 
 const NONE = '—';
 const DAY_MS = 86_400_000;
@@ -80,7 +80,9 @@ export function historyRow(task) {
     outcomeText: outcome.text,
     outcomeDetail: outcome.detail,
     start,
+    startText: dateTime(start) || NONE,
     end,
+    endText: dateTime(end) || NONE,
     durationMs,
     durationText: spanText(durationMs),
     cost,
@@ -109,9 +111,6 @@ const SORT_VALUES = {
   cost: (row) => row.cost,
 };
 
-/** The sortable columns. */
-export const SORT_KEYS = Object.keys(SORT_VALUES);
-
 /** The order the page opens with: the run that ended last first. */
 export const DEFAULT_SORT = Object.freeze({ key: 'end', direction: 'desc' });
 
@@ -127,9 +126,11 @@ export function toggleSort(sort, key) {
   return { key, direction: TEXT_KEYS.has(key) ? 'asc' : 'desc' };
 }
 
+const collator = new Intl.Collator('en', { sensitivity: 'base', numeric: true });
+
 function compareValues(a, b) {
   if (typeof a === 'number' && typeof b === 'number') return a - b;
-  return String(a).localeCompare(String(b), 'en', { sensitivity: 'base', numeric: true });
+  return collator.compare(String(a), String(b));
 }
 
 /**
@@ -149,9 +150,9 @@ export function sortRows(rows, sort = DEFAULT_SORT) {
   });
 }
 
-/** The rows the table shows: the archived tasks that match the search, sorted. */
-export function shownHistoryRows(tasks, query, sort = DEFAULT_SORT) {
-  return sortRows((tasks ?? []).map(historyRow).filter((row) => matchesHistory(row, query)), sort);
+/** The rows the table shows: the rows (`historyRow`) that match the search, sorted. */
+export function shownHistoryRows(rows, query, sort = DEFAULT_SORT) {
+  return sortRows((rows ?? []).filter((row) => matchesHistory(row, query)), sort);
 }
 
 // ---------------------------------------------------------------------------
@@ -240,7 +241,6 @@ export function timelineLayout(timeline, { minWidth = 1 } = {}) {
     return {
       key: `${position.state_id}:${position.visit}:${index}`,
       label: position.label,
-      stateId: position.state_id,
       visit: position.visit,
       status: position.status,
       glyph: positionGlyph(position.status),

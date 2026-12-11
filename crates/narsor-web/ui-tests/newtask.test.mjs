@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  branchField, buildLaunch, cloneNotices, cloneVersionNote, formFields, inputValues, problemOf, repositoryField,
+  branchField, buildLaunch, cloneDraftFor, cloneNotices, cloneVersionNote, formFields, inputValues, problemOf, repositoryField,
 } from '../ui/js/newtask.js';
 
 const repositories = [{ id: 'narsor', default_branch: 'main' }, { id: 'docs', default_branch: 'master' }];
@@ -87,9 +87,11 @@ test('a clone draft fills ticket, title, inputs and workspaces; the launch round
   const { launch } = buildLaunch(workflow, fields, {});
   assert.deepEqual(launch.inputs, { ticket_id: 'ABC-1', count: 5, dry_run: true });
   assert.equal(launch.workspaces.code.repository, 'docs');
-  // A draft of another workflow fills nothing.
-  const other = formFields(workflow, repositories, cloneDraft({ launch: { ...cloneDraft().launch, workflow_id: 'bugfix' } }));
-  assert.equal(other.find((field) => field.name === 'Ticket').initial, '');
+  // A draft is for its own workflow only.
+  const draft = cloneDraft();
+  assert.equal(cloneDraftFor('feature', draft), draft);
+  assert.equal(cloneDraftFor('bugfix', draft), null);
+  assert.equal(cloneDraftFor(null, draft), null);
 });
 
 test('the version note names both versions only when they differ', () => {

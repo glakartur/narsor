@@ -63,7 +63,7 @@ use super::super::chooser::{
     self, Chooser, ChooserAction, ChooserField, ChooserItem, ListMouse, Submission,
 };
 use super::super::keymap::{self, Action, Context};
-use super::super::scroll::one_line;
+use super::super::scroll::{one_line, wrapped_rows};
 use super::super::stepped::{self, Stage, StepEntry, SteppedForm, SteppedOutcome};
 use super::super::style::{Role, Styles};
 use super::harness::HarnessList;
@@ -1820,11 +1820,10 @@ fn render_confirmation(
 ) -> Rect {
     let width = area.width.saturating_sub(4).min(72);
     let text_width = usize::from(width.saturating_sub(4)).max(1);
-    let rows: usize = confirmation
-        .lines
-        .iter()
-        .map(|line| one_line(line).chars().count().div_ceil(text_width).max(1))
-        .sum();
+    let rows = wrapped_rows(
+        confirmation.lines.iter().map(|line| one_line(line)),
+        text_width,
+    );
     let height = u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(5);
     let place = popup(area, width, height.min(area.height.saturating_sub(2)));
     let inner = framed(frame, place, Role::Problem, &confirmation.heading, styles);

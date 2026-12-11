@@ -100,8 +100,8 @@ use super::super::input_form::{
     workflow_input_values, workspace_choices, workspace_fields,
 };
 use super::super::keymap::{self, Action, Context};
-use super::super::scroll::one_line;
 use super::super::scroll::sanitize;
+use super::super::scroll::{one_line, wrapped_rows};
 use super::super::style::{Role, Styles};
 use super::actions::chooser_context;
 use super::background::{JobKey, Outcome};
@@ -1004,7 +1004,21 @@ impl TaskApp {
                 return;
             }
         };
-        let repositories = repositories.unwrap_or_else(|error| {
+        let repositories = self.repositories_or_none(repositories);
+        if let Request::ReadBranches(unasked) =
+            self.open_clone(source, workflows, repositories, draft)
+        {
+            self.start_branch_reads(&unasked);
+        }
+    }
+
+    /// The repositories read for a new-task form; a failed read warns and
+    /// gives none, so the repository field becomes text.
+    fn repositories_or_none(
+        &mut self,
+        repositories: Result<RepositoryListResponse, ClientError>,
+    ) -> RepositoryListResponse {
+        repositories.unwrap_or_else(|error| {
             self.notify(
                 Severity::Warning,
                 format!(
@@ -1016,12 +1030,7 @@ impl TaskApp {
                 repositories: Vec::new(),
                 unreadable: Vec::new(),
             }
-        });
-        if let Request::ReadBranches(unasked) =
-            self.open_clone(source, workflows, repositories, draft)
-        {
-            self.start_branch_reads(&unasked);
-        }
+        })
     }
 
     /// The request that reads the branches of `repositories`, or none.
@@ -1047,19 +1056,7 @@ impl TaskApp {
     ) {
         match workflows {
             Ok(workflows) => {
-                let repositories = repositories.unwrap_or_else(|error| {
-                    self.notify(
-                        Severity::Warning,
-                        format!(
-                            "could not load the repositories ({}) — the repository field becomes text",
-                            failure_reason(&error)
-                        ),
-                    );
-                    RepositoryListResponse {
-                        repositories: Vec::new(),
-                        unreadable: Vec::new(),
-                    }
-                });
+                let repositories = self.repositories_or_none(repositories);
                 if let Request::ReadBranches(unasked) = self.open_new_task(workflows, repositories)
                 {
                     self.start_branch_reads(&unasked);
@@ -1600,11 +1597,7 @@ pub fn render(
 ) {
     let inner = styles.render_panel(frame, area, " New task ", focused);
     let width = usize::from(inner.width).max(1);
-    let note_rows: usize = form
-        .notes
-        .iter()
-        .map(|note| note.chars().count().div_ceil(width).max(1))
-        .sum();
+    let note_rows = wrapped_rows(&form.notes, width);
     let note_rows = u16::try_from(note_rows).unwrap_or(u16::MAX);
     let [header, notes, body] = Layout::vertical([
         Constraint::Length(1),

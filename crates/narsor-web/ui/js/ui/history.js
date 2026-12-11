@@ -11,9 +11,10 @@ import { html, useEffect, useMemo, useRef, useState } from '../lib.js';
 import {
   DEFAULT_SORT, historyRow, runSummary, shownHistoryRows, spanText, summaryText, timelineLayout, toggleSort,
 } from '../history.js';
+import { hashOf } from '../store.js';
 import { archivedRun, positionRole } from '../text.js';
 import { StatusRow, Workspaces } from './details.js';
-import { useRead } from './read.js';
+import { useLoad, useRead } from './read.js';
 import { Info } from './tabs/info.js';
 
 const NARROW = '(max-width: 900px)';
@@ -29,26 +30,16 @@ const COLUMNS = [
   ['cost', 'Cost'],
 ];
 
-const dateText = (ms) => (ms === null ? '—' : new Date(ms).toLocaleString('en-GB'));
+/** The table row element of `taskId`; `null` when it is not shown. */
+function historyRowEl(taskId) {
+  if (!taskId) return null;
+  const rows = document.querySelectorAll('.history-table [data-task-id]');
+  return [...rows].find((row) => row.dataset.taskId === taskId) ?? null;
+}
 
 /** Moves the focus to the table row of `taskId`, when it is shown. */
 export function focusHistoryRow(taskId) {
-  if (!taskId) return;
-  const rows = document.querySelectorAll('.history-table [data-task-id]');
-  [...rows].find((row) => row.dataset.taskId === taskId)?.focus();
-}
-
-function useArchive(api) {
-  const [state, setState] = useState({ loading: true, data: null, error: null });
-  const load = () => {
-    setState((old) => ({ ...old, loading: true, error: null }));
-    api.tasks(true).then(
-      (data) => setState({ loading: false, data, error: null }),
-      (error) => setState({ loading: false, data: null, error: error.message || String(error) }),
-    );
-  };
-  useEffect(load, []);
-  return [state, load];
+  historyRowEl(taskId)?.focus();
 }
 
 function SortHeader({ column, label, sort, onSort }) {
@@ -68,8 +59,8 @@ function Row({ row, selected, focusable, onSelect }) {
     <td class="col-name" title=${row.name}>${row.name}</td>
     <td class="col-workflow" title=${row.workflowText}>${row.workflowText}</td>
     <td class="col-outcome" title=${row.outcomeDetail ?? undefined}>${row.outcomeText}</td>
-    <td class="col-start">${dateText(row.start)}</td>
-    <td class="col-end">${dateText(row.end)}</td>
+    <td class="col-start">${row.startText}</td>
+    <td class="col-end">${row.endText}</td>
     <td class="col-duration num">${row.durationText}</td>
     <td class="col-cost num" title=${row.costSplit ?? undefined}>${row.costText}</td>
   </tr>`;
@@ -113,7 +104,7 @@ function HistoryTable({ archive, onRetry, rows, total, query, onQuery, sort, onS
 const statusWord = (status) => String(status ?? 'unknown').replaceAll('_', ' ');
 
 function Timeline({ timeline }) {
-  const rows = timelineLayout(timeline);
+  const rows = useMemo(() => timelineLayout(timeline), [timeline]);
   return html`<ol class="history-timeline" aria-label="Steps">
     ${rows.map((row) => html`<li key=${row.key} class="timeline-row">
       <span class="timeline-name" title=${row.label}>${row.label}${row.visit > 1 ? html` <span class="muted">#${row.visit}</span>` : ''}</span>
@@ -141,7 +132,7 @@ function SummaryCard({ row, summary }) {
 
 /** The address of a History selection: this page's address and the task, never the token. */
 function historyLink(taskId) {
-  return `${window.location.origin}${window.location.pathname}#/history/${encodeURIComponent(taskId)}`;
+  return `${window.location.origin}${window.location.pathname}${hashOf({ page: 'history', historyTaskId: taskId })}`;
 }
 
 function CopyLink({ store, taskId }) {
@@ -179,7 +170,8 @@ function HistoryDetailsBody({ store, row, onClone, onBack }) {
   const task = row.task;
   const read = useRead((signal) => store.api.timeline(task.task_id, signal), task.task_id);
   const run = archivedRun(read);
-  const summary = run.kind === 'steps' ? runSummary(run.timeline) : null;
+  const timeline = run.kind === 'steps' ? run.timeline : null;
+  const summary = useMemo(() => (timeline ? runSummary(timeline) : null), [timeline]);
   return html`<section class="pane details-pane history-details" aria-label="Archived task details">
     <div class="details-head">
       <div class="pane-head">
@@ -223,11 +215,12 @@ function HistoryDetails({ store, archive, row, onClone, onBack }) {
  * the table. `onClone(draft)` opens the new-task dialog from a clone draft.
  */
 export function History({ store, state, shownRef, filterRef, onOpen, onBack, onClone }) {
-  const [archive, reload] = useArchive(store.api);
+  const [archive, reload] = useLoad(() => store.api.tasks(true));
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState(DEFAULT_SORT);
   const tasks = archive.data?.tasks ?? [];
-  const rows = useMemo(() => shownHistoryRows(tasks, query, sort), [archive.data, query, sort]);
+  const allRows = useMemo(() => tasks.map(historyRow), [archive.data]);
+  const rows = useMemo(() => shownHistoryRows(allRows, query, sort), [allRows, query, sort]);
   const selectedId = state.historyTaskId;
   shownRef.current = rows.map((row) => row.taskId);
 
@@ -236,17 +229,15 @@ export function History({ store, state, shownRef, filterRef, onOpen, onBack, onC
 
   // The selected row stays in view; the focus follows it when it was in the table.
   useEffect(() => {
-    if (!selectedId) return;
-    const row = document.querySelector(`.history-table [data-task-id="${CSS.escape(selectedId)}"]`);
+    const row = historyRowEl(selectedId);
     if (!row) return;
     row.scrollIntoView({ block: 'nearest' });
     const active = document.activeElement;
     if (active === document.body || active?.closest?.('.history-table')) row.focus({ preventScroll: true });
   }, [selectedId, rows]);
 
-  // The selected task is found in the whole archive: one the search hides stays shown.
-  const selectedTask = tasks.find((task) => task.task_id === selectedId) ?? null;
-  const selectedRow = useMemo(() => (selectedTask ? historyRow(selectedTask) : null), [selectedTask]);
+  // The selected row is found in the whole archive: one the search hides stays shown.
+  const selectedRow = allRows.find((row) => row.taskId === selectedId) ?? null;
   const select = (taskId) => {
     store.set({ historyTaskId: taskId });
     if (window.matchMedia(NARROW).matches) onOpen();

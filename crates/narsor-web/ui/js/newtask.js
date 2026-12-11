@@ -28,22 +28,22 @@ export function suggestedBranch(workspace, repositories, repositoryId) {
 }
 
 /**
- * The launch of a clone draft (`GET …/clone-draft`) when it is for
- * `workflow`, else `null`: a draft fills only the form of its own workflow.
+ * The clone draft (`GET …/clone-draft`) when it is for the workflow named
+ * `workflowName`, else `null`: a draft fills only the form of its own workflow.
  */
-function draftLaunch(workflow, draft) {
-  const launch = draft?.launch;
-  return launch && launch.workflow_id === workflow.name ? launch : null;
+export function cloneDraftFor(workflowName, draft) {
+  return workflowName && draft?.launch?.workflow_id === workflowName ? draft : null;
 }
 
 /**
  * The fields of a workflow's form, in screen order. Each field:
  * `{name, label, type, options, required, description, initial, max, workspace?, role?}`.
- * With a clone `draft` for this workflow, the initial values come from the
- * draft (ticket, title, inputs, workspace repository and branch).
+ * With a clone `draft` (one `cloneDraftFor` gave for this workflow), the
+ * initial values come from the draft (ticket, title, inputs, workspace
+ * repository and branch).
  */
 export function formFields(workflow, repositories, draft = null) {
-  const launch = draftLaunch(workflow, draft);
+  const launch = draft?.launch ?? null;
   const fields = [
     { name: TICKET_FIELD, label: TICKET_FIELD, type: 'text', max: TICKET_MAX, description: 'Jira issue number, optional', initial: launch?.ticket ?? '' },
     { name: TITLE_FIELD, label: TITLE_FIELD, type: 'text', max: TITLE_MAX, description: 'short title, optional; without it the conductor sets one', initial: launch?.title ?? '' },

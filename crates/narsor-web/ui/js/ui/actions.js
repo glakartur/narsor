@@ -8,7 +8,7 @@
 
 import { html, useEffect, useRef, useState } from '../lib.js';
 import { pullRequestLinks } from '../model.js';
-import { fieldLabel, panelActions, refreshOutcomeText, resolveSend } from '../panel.js';
+import { fieldLabel, panelActions, refreshOutcomeText, isCloneSend, resolveSend } from '../panel.js';
 import { Field } from './fields.js';
 
 function kindOfField(field) {
@@ -16,6 +16,7 @@ function kindOfField(field) {
   return { type: field.kind === 'multiline' ? 'multiline' : 'text', options: [] };
 }
 
+/** Whether an action's send is the clone route (`resolveSend` knows the kinds). */
 function send(store, task, action, texts) {
   const request = resolveSend(action.send, texts);
   const gen = task.generation;
@@ -70,7 +71,7 @@ export function ActionPanel({ store, task, onClose, onAnswer, onClone }) {
     setError(null);
     if (item.available === false || sending) return;
     if (item.kind === 'submenu') { setPath([...path, item]); return; }
-    if (item.send?.type === 'clone') { clone(); return; }
+    if (isCloneSend(item.send)) { clone(); return; }
     if (!item.send) {
       // An action the client answers itself (the answer panel).
       onClose();

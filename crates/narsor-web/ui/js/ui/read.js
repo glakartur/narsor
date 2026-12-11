@@ -57,3 +57,17 @@ export function useRead(load, key) {
 export function useTaskKey(task, extra = '') {
   return `${task.task_id}:${task.revision}:${extra}`;
 }
+
+/**
+ * Runs `load()` when `deps` change. Returns `[{loading, data, error}, reload]`;
+ * the last data stays while a reload runs.
+ */
+export function useLoad(load, deps = []) {
+  const [state, setState] = useState({ loading: true });
+  const reload = () => {
+    setState((old) => ({ ...old, loading: true }));
+    load().then((data) => setState({ data }), (error) => setState({ error: error?.message || String(error) }));
+  };
+  useEffect(reload, deps);
+  return [state, reload];
+}

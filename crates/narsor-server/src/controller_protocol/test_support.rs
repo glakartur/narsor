@@ -46,6 +46,10 @@ impl LaunchResolver for NoLaunches {
         Ok(None)
     }
 
+    fn has_repository(&self, _id: &str) -> Result<bool, LaunchError> {
+        Ok(false)
+    }
+
     fn workflow_definition(&self, workflow_id: &str) -> Result<WorkflowDefinition, LaunchError> {
         if workflow_id == "triage" {
             Ok(triage())

@@ -4,7 +4,7 @@ use super::view::current_position;
 use crate::controller_protocol::error::ProtocolResult;
 use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::*;
-use crate::domain::{TaskId, TerminalStatus};
+use crate::domain::TaskId;
 use crate::engine::Timeline;
 use crate::orchestration::{
     archived_timeline, OrchestrationStore, OwnerRef, TaskEvent, TaskOutcome, TaskRecord,
@@ -75,11 +75,7 @@ fn outcome_view(outcome: &TaskOutcome) -> TaskOutcomeView {
         TaskOutcome::Terminal { state, status } => (
             TaskOutcomeKind::Terminal,
             Some(state.clone()),
-            Some(match status {
-                TerminalStatus::Completed => TerminalStatusView::Completed,
-                TerminalStatus::Failed => TerminalStatusView::Failed,
-                TerminalStatus::Cancelled => TerminalStatusView::Cancelled,
-            }),
+            Some(TerminalStatusView::from(*status)),
         ),
         TaskOutcome::Stopped { state } => (TaskOutcomeKind::Stopped, state.clone(), None),
         TaskOutcome::Error { state } => (TaskOutcomeKind::Error, state.clone(), None),

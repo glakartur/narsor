@@ -17,6 +17,7 @@ use crate::domain::{
 };
 use crate::environment::LaunchError;
 use crate::orchestration::OwnerRef;
+use narsor_protocol::display::without_unsafe_chars;
 
 /// What the draft never copies, said once in every draft.
 const NOT_COPIED: &str = "profile, harness, resources and backend are not copied; the new task \
@@ -89,7 +90,8 @@ fn inputs(
             kept.insert(name.clone(), value.clone());
         } else {
             notices.push(format!(
-                "input '{name}' is no longer declared by the workflow; left out"
+                "input '{}' is no longer declared by the workflow; left out",
+                without_unsafe_chars(name)
             ));
         }
     }
@@ -111,7 +113,8 @@ fn workspaces(
         let name = &source.name;
         let Some(declared) = definition.repositories.iter().find(|r| &r.name == name) else {
             notices.push(format!(
-                "workspace '{name}' is no longer declared by the workflow; left out"
+                "workspace '{}' is no longer declared by the workflow; left out",
+                without_unsafe_chars(name)
             ));
             continue;
         };
@@ -123,7 +126,8 @@ fn workspaces(
                 choices.insert(name.clone(), choice);
             }
             None => notices.push(format!(
-                "the repository of workspace '{name}' is not in the registry; choose one"
+                "the repository of workspace '{}' is not in the registry; choose one",
+                without_unsafe_chars(name)
             )),
         }
     }
@@ -136,7 +140,7 @@ fn workspaces(
         {
             notices.push(format!(
                 "workspace '{}' is new in the workflow; choose a repository",
-                declared.name
+                without_unsafe_chars(&declared.name)
             ));
         }
     }

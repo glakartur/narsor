@@ -259,8 +259,10 @@ impl ControlPlane {
                     timeline_digest,
                 });
                 // Every end the runner reports replaces the outcome, until
-                // the archive freezes it.
-                if record.archive.is_none() {
+                // the archive freezes it. A report of the state the outcome
+                // already holds keeps it: the same state has the same
+                // declared status, so the sealed workflow is not parsed.
+                if record.archive.is_none() && !outcome_holds_reported_state(record) {
                     if let Some(outcome) = TaskOutcome::terminal_of(record) {
                         record.outcome = Some(outcome);
                     }
@@ -1132,6 +1134,21 @@ fn obsolete_undelivered(
         }
     }
     updates
+}
+
+/// Whether the recorded outcome is already the terminal end of the state
+/// the last runner snapshot of `record` reports. The same state has the
+/// same declared status, so [`TaskOutcome::terminal_of`] would change
+/// nothing.
+fn outcome_holds_reported_state(record: &TaskRecord) -> bool {
+    let reported = record
+        .runner
+        .as_ref()
+        .and_then(|runner| runner.snapshot.execution_cursor.current_state.as_deref());
+    matches!(
+        (&record.outcome, reported),
+        (Some(TaskOutcome::Terminal { state, .. }), Some(reported)) if state == reported
+    )
 }
 
 fn stale_snapshot(

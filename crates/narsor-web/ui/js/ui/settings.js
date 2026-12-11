@@ -4,6 +4,7 @@
 
 import { html, useEffect, useRef, useState } from '../lib.js';
 import { Field } from './fields.js';
+import { useLoad } from './read.js';
 
 export function Dialog({ title, onClose, children, wide = false }) {
   const ref = useRef(null);
@@ -26,16 +27,6 @@ export function Page({ title, children }) {
       <div class="view-body">${children}</div>
     </section>
   </main>`;
-}
-
-function useLoad(load, deps = []) {
-  const [state, setState] = useState({ loading: true });
-  const reload = () => {
-    setState((old) => ({ ...old, loading: true }));
-    load().then((data) => setState({ data }), (error) => setState({ error: error.message }));
-  };
-  useEffect(reload, deps);
-  return [state, reload];
 }
 
 // ---------------------------------------------------------------------------

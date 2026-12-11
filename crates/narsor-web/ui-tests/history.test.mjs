@@ -29,7 +29,7 @@ const archived = (id, { created, ended, completed, ...rest } = {}) => ({
 test('AE1: the run that ended last is first by default, whatever its start', () => {
   const a = archived('A', { created: '2026-12-01T09:00:00Z', ended: '2026-12-03T09:00:00Z' });
   const b = archived('B', { created: '2026-12-02T09:00:00Z', ended: '2026-12-02T18:00:00Z' });
-  const ids = shownHistoryRows([b, a], '', DEFAULT_SORT).map((row) => row.taskId);
+  const ids = shownHistoryRows([b, a].map(historyRow), '', DEFAULT_SORT).map((row) => row.taskId);
   assert.deepEqual(ids, ['A', 'B']);
 });
 
@@ -79,7 +79,7 @@ test('search matches ticket, name or workflow, ignoring case', () => {
     archived('3', { ticket: 'ABC-3', title: 'Menu', workflow_id: 'bugfix' }),
     archived('4', { ticket: 'ABC-4', title: 'Docs' }),
   ];
-  const ids = shownHistoryRows(tasks, '  Fix ', DEFAULT_SORT).map((row) => row.taskId).sort();
+  const ids = shownHistoryRows(tasks.map(historyRow), '  Fix ', DEFAULT_SORT).map((row) => row.taskId).sort();
   assert.deepEqual(ids, ['1', '2', '3']);
   assert.equal(matchesHistory(historyRow(tasks[3]), ''), true, 'an empty search shows every row');
 });
