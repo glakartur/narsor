@@ -16,7 +16,7 @@ function kindOfField(field) {
   return { type: field.kind === 'multiline' ? 'multiline' : 'text', options: [] };
 }
 
-/** Whether an action's send is the clone route (`resolveSend` knows the kinds). */
+/** Sends the action's request on its route and reports the outcome. */
 function send(store, task, action, texts) {
   const request = resolveSend(action.send, texts);
   const gen = task.generation;

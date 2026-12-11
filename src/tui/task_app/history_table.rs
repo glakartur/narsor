@@ -120,9 +120,10 @@ impl HistoryRow {
 }
 
 /// The outcome cell: the status of the terminal state the task ended in,
-/// `stopped`, `error`, `in <state>` for a task archived before it ended, and
-/// `unknown` when the server recorded none or sent one this client does not
-/// know.
+/// `ended` for a terminal state without a declared status, `stopped`,
+/// `error`, `in <state>` (`unfinished` without a state) for a task archived
+/// before it ended, and `unknown` when the server recorded none or sent one
+/// this client does not know.
 pub fn outcome_label(outcome: Option<&TaskOutcomeView>) -> String {
     let Some(outcome) = outcome else {
         return "unknown".to_string();
@@ -133,7 +134,9 @@ pub fn outcome_label(outcome: Option<&TaskOutcomeView>) -> String {
         (TaskOutcomeKind::Terminal, Some(TerminalStatusView::Cancelled), _) => "cancelled",
         (TaskOutcomeKind::Stopped, _, _) => "stopped",
         (TaskOutcomeKind::Error, _, _) => "error",
+        (TaskOutcomeKind::Terminal, None, _) => "ended",
         (TaskOutcomeKind::Unfinished, _, Some(state)) => return format!("in {state}"),
+        (TaskOutcomeKind::Unfinished, _, None) => "unfinished",
         _ => "unknown",
     };
     text.to_string()
