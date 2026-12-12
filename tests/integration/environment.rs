@@ -23,8 +23,7 @@ use narsor_engine::domain::{
 };
 use narsor_engine::environment::{
     BackendRecord, BackendSecret, EnvironmentCatalog, LaunchError, LaunchIntent, LaunchResolver,
-    ProfileRecord, RecordKind, ResolvedLaunch, RuntimeCatalog, ServerController, TrustScope,
-    WorkspaceRequest,
+    ProfileRecord, RecordKind, ResolvedLaunch, RuntimeCatalog, ServerController, WorkspaceRequest,
 };
 use narsor_engine::registry::{RepositoryEntry, RepositoryRegistry};
 
@@ -588,12 +587,7 @@ fn a_local_workspace_is_sealed_only_for_the_local_backend() {
 
 /// A workflow on a local backend whose workspace is `path`.
 fn local_folder_task(root: &TempRoot, path: &str) {
-    let local = BackendRecord::new(
-        "local",
-        RecordKind::Local,
-        TrustScope::Workstation,
-        backend("x").limits,
-    );
+    let local = BackendRecord::new("local", RecordKind::Local, backend("x").limits);
     root.catalog().save_backend(&local).unwrap();
     root.write_workflow(
         "local-folder",
@@ -1702,39 +1696,6 @@ fn slot_release_timings_are_read_fresh_from_the_backend_file() {
 }
 
 // ---------------------------------------------------------------------------
-// A workstation as a backend of a network server (U5: R13, R14)
-// ---------------------------------------------------------------------------
-
-/// Covers AE11.
-#[test]
-fn a_local_backend_under_another_id_must_be_a_workstation() {
-    let root = TempRoot::new();
-    let mut record = BackendRecord::new(
-        "workstation",
-        RecordKind::Local,
-        TrustScope::Dedicated,
-        backend("x").limits,
-    );
-    record.secrets = Vec::new();
-    record.secret_delivery = Default::default();
-    let problems = record.problems();
-    assert!(
-        problems
-            .iter()
-            .any(|problem| problem.contains("trust_scope")),
-        "{problems:?}"
-    );
-    let error = root.catalog().save_backend(&record).expect_err("refused");
-    assert!(error.to_string().contains("trust_scope"), "{error}");
-
-    record.trust_scope = TrustScope::Workstation;
-    assert!(record.problems().is_empty(), "{:?}", record.problems());
-    // The daemon's own `local` keeps its scope rules as before.
-    let builtin = BackendRecord::builtin_local();
-    assert!(builtin.problems().is_empty());
-}
-
-// ---------------------------------------------------------------------------
 // The server's one backend record (Phase A of one server, one backend)
 // ---------------------------------------------------------------------------
 
@@ -1773,12 +1734,7 @@ fn the_server_backend_follows_the_controller_and_needs_one_file_for_an_external_
 #[test]
 fn a_declared_local_backend_replaces_the_built_in_one_and_must_be_local() {
     let root = TempRoot::new();
-    let mut declared = BackendRecord::new(
-        "local",
-        RecordKind::Local,
-        TrustScope::Workstation,
-        backend("x").limits,
-    );
+    let mut declared = BackendRecord::new("local", RecordKind::Local, backend("x").limits);
     declared.harnesses = vec!["claude-code".to_string()];
     root.catalog().save_backend(&declared).unwrap();
     assert_eq!(

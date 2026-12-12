@@ -35,8 +35,7 @@ pub mod profile;
 pub mod resolver;
 
 pub use backend::{
-    BackendLimits, BackendRecord, BackendSecret, RecordKind, SecretDeliveryMode,
-    SlotReleaseTimings, TrustScope,
+    BackendLimits, BackendRecord, BackendSecret, RecordKind, SecretDeliveryMode, SlotReleaseTimings,
 };
 pub use catalog::{CatalogError, EnvironmentCatalog, LocatedRuntime, ServerController};
 pub use profile::{ProfileRecord, RuntimeCatalog, DEFAULT_PROFILE};

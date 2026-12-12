@@ -1587,7 +1587,7 @@ fn print_server_commands(backend: &WorkstationBackend, config_path: &Path) -> Re
         shell_quote(&config_path.to_string_lossy())
     );
     println!(
-        "Create the workstation enrollment code (explicit risk consent required):\n  NARSOR_SERVER='https://<corporate-server>' narsor-cli controller enroll-code --accept-workstation-risk"
+        "Create the workstation enrollment code:\n  NARSOR_SERVER='https://<corporate-server>' narsor-cli controller enroll-code"
     );
     println!(
         "Start its separate outbound controller process (replace the placeholders):\n  NARSOR_ENROLLMENT_CODE='<code>' narsor-controller local --control-plane 'https://<corporate-server>' --work-root {}",

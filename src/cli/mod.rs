@@ -740,6 +740,13 @@ mod tests {
             vec!["narsor-cli", "task", "create", "hello", "--backend", "k8s"],
             vec!["narsor-cli", "backend", "default"],
             vec!["narsor-cli", "controller", "enroll-code", "k8s"],
+            // No consent to give: the trust scope it was for is gone.
+            vec![
+                "narsor-cli",
+                "controller",
+                "enroll-code",
+                "--accept-workstation-risk",
+            ],
         ] {
             let error = Cli::try_parse_from(&removed).unwrap_err();
             assert_eq!(error.exit_code(), 2, "{removed:?}: {error}");

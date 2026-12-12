@@ -67,6 +67,7 @@ pub use narsor_protocol::controller::{
 };
 
 use narsor_model::domain::TaskId;
+pub use narsor_protocol::controller::TaskDefaultHarness;
 pub use narsor_protocol::controller::{
     usage_window_length, HarnessUsageReport, HarnessUsageResponse, HarnessUsageView, UsageLimit,
     UsageStatus, MAX_USAGE_LIMITS, USAGE_STATE_LIFETIME,
@@ -77,9 +78,6 @@ pub use narsor_protocol::controller::{
     ObserverRunOutcome, ObserverRunReport, ObserverRunResultResponse, ObserverSecretRef,
     ObserverWorkerRun, QueueAutomationView, QueueEntryAutomationView, QueueEntryErrorView,
     QueueEntryView, OBSERVER_WORKER_KEY_ENV,
-};
-pub use narsor_protocol::controller::{
-    TaskDefaultHarness, WORKSTATION_RISK, WORKSTATION_RISK_NOT_ACCEPTED,
 };
 
 /// Version of this protocol; part of every path (`…/v1/…`).

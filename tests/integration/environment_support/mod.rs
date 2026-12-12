@@ -15,7 +15,7 @@ use std::sync::Arc;
 use narsor_engine::domain::{ImageSpec, ResourceProfile, SecretDelivery};
 use narsor_engine::environment::{
     BackendLimits, BackendRecord, BackendSecret, EnvironmentCatalog, LaunchResolver, RecordKind,
-    RuntimeCatalog, SecretDeliveryMode, ServerController, TrustScope,
+    RuntimeCatalog, SecretDeliveryMode, ServerController,
 };
 use narsor_engine::launch::{
     CatalogLaunchResolver, HarnessDefaults, OwnerDefaults, StaticHarnessDefaults,
@@ -43,7 +43,6 @@ pub fn backend(id: &str) -> BackendRecord {
     let mut record = BackendRecord::new(
         id,
         RecordKind::Kubernetes,
-        TrustScope::Dedicated,
         BackendLimits::new(
             ResourceProfile::new(1000, 2048),
             Some(ResourceProfile::new(4000, 8192)),
@@ -70,12 +69,7 @@ pub fn local_backend(root: &Path, id: &str) {
                 std::fs::remove_file(root.join("backends").join(format!("{other}.{extension}")));
         }
     }
-    let mut local = BackendRecord::new(
-        id,
-        RecordKind::Local,
-        TrustScope::Workstation,
-        backend("x").limits,
-    );
+    let mut local = BackendRecord::new(id, RecordKind::Local, backend("x").limits);
     local.harnesses = Vec::new();
     catalog.save_backend(&local).unwrap();
 }

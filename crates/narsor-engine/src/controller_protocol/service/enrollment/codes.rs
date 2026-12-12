@@ -7,7 +7,6 @@ use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::lease::bounded_ttl;
 use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::*;
-use crate::environment::RecordKind;
 
 impl ProtocolService {
     /// Creates a one-time code enrolling one controller of the server.
@@ -15,21 +14,16 @@ impl ProtocolService {
         &self,
         request: CreateEnrollmentRequest,
     ) -> ProtocolResult<EnrollmentResponse> {
-        let record = self
-            .launch
-            .backend_record()
-            .map_err(|error| ProtocolError::bad_request(error.code(), error.to_string()))?;
-        // Judged by what the server's backend is: the daemon's own `local`
-        // asked for over HTTP is one more such backend (R15). Its trust
-        // scope does not count either: a `local` backend declared with
-        // another one runs tasks the same way.
-        if record.kind == RecordKind::Local && !request.accept_workstation_risk {
-            return Err(ProtocolError::bad_request(
-                WORKSTATION_RISK_NOT_ACCEPTED,
-                WORKSTATION_RISK,
-            ));
-        }
-        self.issue_enrollment(request)
+        let ttl = bounded_ttl(
+            request.ttl_secs,
+            self.config.default_enrollment_ttl,
+            self.config.max_enrollment_ttl,
+        );
+        let (record, code) = self.credentials.create_enrollment(request.name, ttl)?;
+        Ok(EnrollmentResponse {
+            enrollment_code: code.expose().to_string(),
+            expires_at: record.expires_at,
+        })
     }
 
     /// A one-time code, valid for `ttl`, for the local controller a trusted
@@ -90,22 +84,6 @@ impl ProtocolService {
                 "the bootstrap code is not an enrollment code (nse.<id>.<secret>)",
             )),
         }
-    }
-
-    fn issue_enrollment(
-        &self,
-        request: CreateEnrollmentRequest,
-    ) -> ProtocolResult<EnrollmentResponse> {
-        let ttl = bounded_ttl(
-            request.ttl_secs,
-            self.config.default_enrollment_ttl,
-            self.config.max_enrollment_ttl,
-        );
-        let (record, code) = self.credentials.create_enrollment(request.name, ttl)?;
-        Ok(EnrollmentResponse {
-            enrollment_code: code.expose().to_string(),
-            expires_at: record.expires_at,
-        })
     }
 
     /// Redeems an enrollment code into a controller identity bound to the

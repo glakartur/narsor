@@ -59,7 +59,6 @@ flowchart LR
 ```yaml
 # {catalog}/backends/k8s.yaml
 kind: kubernetes            # kubernetes | local | fake
-trust_scope: dedicated      # workstation | dedicated | shared
 capabilities:
   pause_resume: true
   persistent_storage: true

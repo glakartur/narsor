@@ -9,7 +9,6 @@
 //! ```yaml
 //! kind: kubernetes
 //! description: Team cluster, namespace narsor-tasks
-//! trust_scope: dedicated
 //! limits:
 //!   default_resources: { cpu_millicores: 2000, memory_mib: 4096 }
 //!   max_resources: { cpu_millicores: 4000, memory_mib: 8192 }
@@ -75,34 +74,6 @@ impl RecordKind {
     /// Whether a task on this platform runs in a container image.
     pub fn runs_container_images(self) -> bool {
         !matches!(self, Self::Local)
-    }
-}
-
-/// How far the operator trusts the place a backend runs (R3, KTD6).
-///
-/// A backend of kind `local` other than the daemon's own must be a
-/// `workstation`, and its enrollment needs the owner's explicit consent
-/// (R14, R15); otherwise U5's admission policy and U7's controller
-/// identities decide what a scope permits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TrustScope {
-    /// The owner's own machine.
-    Workstation,
-    /// Infrastructure reserved for this owner, e.g. a dedicated namespace.
-    Dedicated,
-    /// Infrastructure other workloads share.
-    Shared,
-}
-
-impl TrustScope {
-    /// The word in a backend file.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Workstation => "workstation",
-            Self::Dedicated => "dedicated",
-            Self::Shared => "shared",
-        }
     }
 }
 
@@ -243,6 +214,16 @@ pub struct BackendSecret {
     pub delivery: SecretDelivery,
 }
 
+/// The `trust_scope` of an older backend file: read and ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+enum RetiredTrustScope {
+    Workstation,
+    Dedicated,
+    Shared,
+}
+
 /// The `capabilities` block of an older backend file: read and ignored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -269,8 +250,11 @@ pub struct BackendRecord {
     /// Free-form note.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Trust scope.
-    pub trust_scope: TrustScope,
+    /// The trust scope an older backend file named. The server has one
+    /// backend and no consent depends on it any more, so the key is read,
+    /// so the file still loads, and ignored.
+    #[serde(default, rename = "trust_scope", skip_serializing)]
+    retired_trust_scope: Option<RetiredTrustScope>,
     /// The lifecycle operations an older backend file listed. Every
     /// controller supports them all, so the key is read, so the file still
     /// loads, and ignored.
@@ -301,23 +285,17 @@ impl BackendRecord {
         Self::new(
             Self::LOCAL_ID,
             RecordKind::Local,
-            TrustScope::Workstation,
             BackendLimits::new(ResourceProfile::new(1000, 2048), None),
         )
     }
 
     /// A record with the given limits and nothing else configured.
-    pub fn new(
-        id: impl Into<String>,
-        kind: RecordKind,
-        trust_scope: TrustScope,
-        limits: BackendLimits,
-    ) -> Self {
+    pub fn new(id: impl Into<String>, kind: RecordKind, limits: BackendLimits) -> Self {
         Self {
             id: id.into(),
             kind,
             description: None,
-            trust_scope,
+            retired_trust_scope: None,
             retired_capabilities: None,
             limits,
             harnesses: Vec::new(),
@@ -334,18 +312,6 @@ impl BackendRecord {
         let mut problems = Vec::new();
         if let Err(error) = BackendId::parse(self.id.clone()) {
             problems.push(error.to_string());
-        }
-
-        // A local backend other than the daemon's own runs tasks on somebody's
-        // computer, as its user and without a container (R14).
-        if self.kind == RecordKind::Local
-            && self.id != Self::LOCAL_ID
-            && self.trust_scope != TrustScope::Workstation
-        {
-            problems.push(format!(
-                "trust_scope must be 'workstation' for a backend of kind 'local', not '{}'",
-                self.trust_scope.as_str()
-            ));
         }
 
         let limits = &self.limits;
@@ -467,7 +433,7 @@ impl BackendRecord {
 mod tests {
     use super::*;
 
-    const BASE: &str = "kind: kubernetes\ntrust_scope: dedicated\nlimits:\n  default_resources: { cpu_millicores: 1000, memory_mib: 2048 }\n";
+    const BASE: &str = "kind: kubernetes\nlimits:\n  default_resources: { cpu_millicores: 1000, memory_mib: 2048 }\n";
 
     fn parse(extra: &str) -> Result<BackendRecord, serde_yaml::Error> {
         let mut record: BackendRecord = serde_yaml::from_str(&format!("{BASE}{extra}"))?;
@@ -483,6 +449,16 @@ mod tests {
         assert_eq!(timings.grace, Duration::from_secs(300));
         assert_eq!(timings.read_extension, Duration::from_secs(180));
         assert_eq!(timings.reader_idle, Duration::from_secs(120));
+    }
+
+    #[test]
+    fn an_older_file_with_a_trust_scope_still_loads_and_does_not_write_it_back() {
+        for scope in ["workstation", "dedicated", "shared"] {
+            let record = parse(&format!("trust_scope: {scope}\n")).unwrap();
+            assert!(record.problems().is_empty(), "{scope}");
+            let written = serde_yaml::to_string(&record).unwrap();
+            assert!(!written.contains("trust_scope"), "{written}");
+        }
     }
 
     #[test]

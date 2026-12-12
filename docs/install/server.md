@@ -82,7 +82,7 @@ in [Install on Linux](linux.md#unattended-installation). Without
 
 The installer configures `server.mode: network`, the `server.oidc` group,
 proxy TLS termination and the trusted proxy list (`server.tls`), and a
-`kind: local`, `trust_scope: workstation` backend in the catalogue. To let
+`kind: local` backend in the catalogue. To let
 users sign in with `narsor-cli auth login`, add the client settings of
 [the login configuration](../operations/oidc-login.md#2-the-settings).
 All network-mode settings are described in
@@ -118,12 +118,11 @@ token source instead (see [Tokens](../user/connecting.md#tokens)).
 
 ## 4. Connect a workstation controller
 
-Create the enrollment code as the owner. The server refuses it without the
-explicit risk acknowledgement (`400 workstation_risk_not_accepted`):
+Create the enrollment code as the owner:
 
 ```bash
 NARSOR_SERVER='https://narsor.example.com' \
-  narsor-cli controller enroll-code --accept-workstation-risk
+  narsor-cli controller enroll-code
 ```
 
 On the VM, with `narsor-controller` and `narsor-runner` in one directory,
@@ -150,13 +149,11 @@ narsor-cli controller list
 ```
 
 The same steps connect any other computer (a laptop, another workstation)
-as a backend. Register it under its own id first, with
-`trust_scope: workstation`:
+as a backend. Register it under its own id first:
 
 ```yaml
 # {catalog}/backends/laptop.yaml
 kind: local
-trust_scope: workstation
 limits:
   max_concurrent_tasks: 1
   default_resources: { cpu_millicores: 1000, memory_mib: 2048 }
