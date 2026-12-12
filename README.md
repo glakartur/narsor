@@ -78,41 +78,20 @@ audited).
 
 ## Install
 
-Requirements: x86_64 Linux with a compatible glibc (musl-only systems such as
-Alpine are not supported), `git` on `PATH`, and — for workflows with agent
-steps — an agent harness (for example `claude`, `codex` or `opencode`) on
-`PATH`. Rust is not needed.
+On x86_64 Linux (glibc), with `git` on `PATH`:
 
 ```bash
 curl -fsSL https://github.com/glakartur/narsor/releases/latest/download/install.sh | bash
 ```
 
-Add `--progress` (`... | bash -s -- --progress`) to show a progress bar while
-the archive downloads.
+The installer asks for a role: **local** (everything on your computer),
+**frontend** (the TUI, CLI and browser interface for a remote server),
+**server** or **admin**. For workflows with agent steps, install an agent
+harness (for example `claude`, `codex` or `opencode`) as well.
 
-The installer offers three roles: **local** (everything on one machine),
-**frontend** (TUI and CLI only) and **server** (server, controller and runner).
-It asks where to put the binaries and the data (default `~/.narsor`) and never
-overwrites an existing configuration file.
-
-Unattended install, for example in a container build:
-
-```bash
-curl -fsSL https://github.com/glakartur/narsor/releases/latest/download/install.sh |
-  bash -s -- --role frontend --non-interactive \
-    --bin-dir /usr/local/bin --data-dir /var/lib/narsor
-```
-
-Uninstall (add `--purge` to delete configuration and data as well):
-
-```bash
-curl -fsSL https://github.com/glakartur/narsor/releases/latest/download/install.sh |
-  bash -s -- --uninstall
-```
-
-Server setup, flags and the download checksum are described in
-[Linux installation and server operation](docs/operations/installation.md).
-To build from source, see [CONTRIBUTING.md](CONTRIBUTING.md).
+To choose between a local setup, a network server and a multi-user
+Kubernetes platform, see [Install Narsor](docs/install/README.md). To build
+from source, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Quick start
 
@@ -135,20 +114,22 @@ see [automations and queues](docs/user/observers.md).
 
 The full index is in [`docs/README.md`](docs/README.md).
 
-- **Using Narsor** — [CLI](docs/user/cli.md), [TUI](docs/user/tui.md),
-  [browser interface](docs/user/web.md),
-  [workflows](docs/user/workflows.md), [AI agents](docs/user/agents.md),
-  [conductor](docs/user/conductor.md), [remote tasks](docs/user/remote.md),
-  [automations and queues](docs/user/observers.md), [configuration](docs/user/configuration.md).
-- **Operating** — [installation and server](docs/operations/installation.md),
-  [remote backends](docs/operations/remote-backends.md),
-  [multi-user Kubernetes](docs/operations/administration.md)
-  ([quick start on Rancher](docs/operations/rancher-quickstart.md),
+- **Install** — [choose a setup](docs/install/README.md),
+  [Linux](docs/install/linux.md), [network server](docs/install/server.md),
+  [Kubernetes](docs/install/kubernetes.md).
+- **Use** — [connect to a server](docs/user/connecting.md),
+  [CLI](docs/user/cli.md), [TUI](docs/user/tui.md),
+  [browser interface](docs/user/web.md), [workflows](docs/user/workflows.md),
+  [AI agents](docs/user/agents.md), [conductor](docs/user/conductor.md),
+  [tasks](docs/user/tasks.md), [automations and queues](docs/user/observers.md),
+  [configuration](docs/user/configuration.md), [catalogue](docs/user/catalogue.md).
+- **Operate** — [control plane](docs/operations/server.md),
+  [`narsor-admin`](docs/operations/narsor-admin.md),
   [cluster contract](docs/operations/cluster-contract.md),
   [gateway and sleep](docs/operations/gateway.md),
-  [OIDC login](docs/operations/oidc-login.md)),
+  [OIDC login](docs/operations/oidc-login.md),
   [updates](docs/operations/updates.md).
-- **Developing** — [CONTRIBUTING.md](CONTRIBUTING.md),
+- **Develop** — [CONTRIBUTING.md](CONTRIBUTING.md),
   [building and testing](docs/dev/building-and-testing.md),
   [architecture decisions](docs/dev/architecture.md),
   [domain model](docs/dev/domain-model.md),

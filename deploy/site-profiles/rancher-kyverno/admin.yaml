@@ -16,22 +16,21 @@ images: v1.4.0
 # changes the Namespace object. Rancher refuses Pod Security labels from a
 # project owner, so none are set.
 #
-# Kyverno on the cluster refuses a Namespace without these annotations.
-# In `existing` mode narsor-admin does not write them; they record what the
-# namespace must carry when you create it. With `mode: create` (when you
-# may create namespaces) narsor-admin writes them.
+# Your platform may refuse a Namespace without certain annotations (for
+# example a contact or a cost centre). List them here. In `existing` mode
+# narsor-admin does not write them; they record what the namespace must
+# carry when you create it. With `mode: create` (when you may create
+# namespaces) narsor-admin writes them.
 namespace:
   mode: existing
   annotations:
-    contact: CHANGE-ME@example.com
-    project-jira: CHANGE-ME
-    ABS-product: CHANGE-ME
+    example.com/contact: CHANGE-ME@example.com
     # field.cattle.io/projectId: c-xxxxx:p-yyyyy   # with mode: create
 
-# One of the cluster's ceph04-* StorageClasses (`kubectl get storageclass`);
-# they use reclaimPolicy: Delete. Use the same name in
+# A StorageClass of the cluster with reclaimPolicy: Delete
+# (`kubectl get storageclass`). Use the same name in
 # manifests/kyverno-policy.yaml.
-task_storage_class: ceph04-CHANGE-ME
+task_storage_class: CHANGE-ME
 
 # Applied with `kubectl apply -n <instance namespace>` to every instance.
 # No ResourceQuota or LimitRange: Rancher sets them from the project, and

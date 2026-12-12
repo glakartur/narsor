@@ -1,0 +1,298 @@
+# The `narsor-instance` chart
+
+The Helm chart `deploy/helm/narsor-instance` installs one Narsor instance
+(server and controller) per user, in a namespace of its own,
+`narsor-u-<user>` by default. Narsor ships only its own namespaced objects.
+Everything a cluster adds around an instance namespace (admission rules,
+task storage, quotas, egress control) is the cluster's: the
+[cluster contract](cluster-contract.md) lists each requirement.
+
+On a platform with many users, `narsor-admin` installs, checks and upgrades
+the chart for you (see [Install on Kubernetes](../install/kubernetes.md)).
+One release per user needs no cluster-scoped object per user. This page is
+the reference of the chart: its values, the objects it makes, and how to
+install, upgrade and enroll one instance by hand.
+
+## Requirements
+
+* Kubernetes **1.30 or newer**;
+* Helm **3.8 or newer**;
+* a task StorageClass with `reclaimPolicy: Delete`;
+* the outcomes of the [cluster contract](cluster-contract.md) the cluster
+  must deliver: admission rules for task Pods and for the controller's
+  deletes, and optionally a quota and a task egress NetworkPolicy;
+* a network plugin that enforces NetworkPolicies. Without one, only the
+  authorization of each route protects the server's internal port (see
+  [Two listeners](#two-listeners));
+* the Narsor images by digest (see
+  [Container images](container-images.md)).
+
+## Install one instance by hand
+
+The chart does not create the instance namespace. Create it (with the
+labels your admission rules select, for example `narsor.dev/policy:
+enforce` for the example policies) or use a namespace the platform owns,
+and apply the manifests of your site profile (quota, task egress
+NetworkPolicy, namespaced policies) to it:
+
+```bash
+kubectl create namespace narsor-u-alice
+kubectl label namespace narsor-u-alice narsor.dev/policy=enforce
+kubectl apply -n narsor-u-alice -f <your site profile>/manifests/
+```
+
+Then install the release:
+
+```bash
+helm install narsor-alice deploy/helm/narsor-instance -n narsor-system \
+  --set user=alice \
+  --set images.server=ghcr.io/OWNER/narsor-server@sha256:… \
+  --set images.controller=ghcr.io/OWNER/narsor-controller@sha256:… \
+  --set images.runtime=ghcr.io/OWNER/narsor-runtime@sha256:… \
+  --set images.taskBase=ghcr.io/OWNER/narsor-task-base@sha256:… \
+  --set storageClass=narsor-delete \
+  --set oidc.issuer=https://issuer.example \
+  --set oidc.audience=narsor-api \
+  --set 'server.trustedProxies={10.42.0.0/16}' \
+  --set 'owner.kubeSubjects[0].kind=User' \
+  --set 'owner.kubeSubjects[0].name=alice@example.com' \
+  --set 'owner.kubeSubjects[0].apiGroup=rbac.authorization.k8s.io'
+```
+
+The release lives **outside** the user namespace (here in `narsor-system`).
+The user-owned objects are kept on uninstall
+(`helm.sh/resource-policy: keep`), and the chart never deletes the
+namespace. A `helm uninstall` therefore removes no data; delete the
+namespace explicitly to remove the instance and its volumes. The chart
+refuses a release in the instance namespace.
+
+## Values
+
+| Value | Default | Use |
+| --- | --- | --- |
+| `user` | required; lowercase letters, digits and `-` (not first or last), at most 54 characters | namespace suffix |
+| `namespace` | `narsor-u-<user>` | every object; must exist (the chart does not create it) and must not be the release namespace |
+| `images.server`, `.controller`, `.runtime`, `.taskBase` | required, by digest | Deployments; `runtime.yaml` |
+| `oidc.issuer`, `oidc.audience` | required | `server.oidc.*` |
+| `oidc.clientId`, `oidc.clientScopes`, `oidc.clientExtraParams` (a map), `oidc.clientRedirectUri` | empty (no login configuration) | `server.oidc.client_*`; see [the login configuration](oidc-login.md) |
+| `server.trustedProxies` | required, non-empty list | `server.tls.trusted_proxies` |
+| `server.ownerSubject` | `""` | `server.owner_subject` when set |
+| `server.publicPort`, `server.internalPort` | `8080`, `8081` | binds, container ports, Service |
+| `server.resources`, `controller.resources` | requests `50m/128Mi`, limit `1Gi`; requests `50m/64Mi`, limit `256Mi` | containers |
+| `server.extraContainers`, `server.extraVolumes` | `[]` | appended to the server Pod |
+| `persistence.storageClassName` | `""` (cluster default) | server and controller state PVCs |
+| `persistence.serverSize`, `persistence.controllerSize` | `1Gi`, `16Mi` | PVCs |
+| `storageClass` | `narsor-delete` | task PVCs: `storage_class` of the seeded `backend.yaml`; must have `reclaimPolicy: Delete` |
+| `backend.id` | `k8s` | catalogue `backend-<id>.yaml`, `server.defaults.backend` |
+| `backend.maxConcurrentTasks`, `.defaultResources`, `.maxResources`, `.storageMib`, `.harnesses`, `.startTimeoutSecs` | `2`, `{cpuMillicores: 1000, memoryMib: 2048}`, `{2000, 4096}`, `10240`, `[claude-code]`, `900` | seeded `backend.yaml` and catalogue backend |
+| `backend.profileSecret` | `""` | `claude_profile_secret` of the seeded `backend.yaml` |
+| `catalog.files` | `{}` | extra keys of the seeded catalogue (key scheme in [The catalogue in a ConfigMap](../user/catalogue.md#the-catalogue-in-a-configmap)) |
+| `seed` | `true` | render the user-owned objects that do not exist yet (below) |
+| `owner.kubeSubjects` | `[]` | RoleBinding `narsor-owner` to the ClusterRole `admin`; none when empty |
+| `bootstrapEnrollment.secretName` | `narsor-bootstrap-enrollment` | the controller's `NARSOR_ENROLLMENT_CODE` and the server's `server.bootstrap_enrollment.code_file` (key `code`, optional) |
+| `bootstrapEnrollment.backend`, `bootstrapEnrollment.name` | `""` (= `backend.id`), `narsor-controller` | `server.bootstrap_enrollment.backend` and `.name` |
+| `gateway.namespace`, `gateway.serviceAccount`, `gateway.podLabels` | `narsor-system`, `narsor-gateway`, `{app.kubernetes.io/name: narsor-gateway}` | the gateway's scale RoleBinding and NetworkPolicy peer |
+| `networkPolicies.enabled` | `true` | the two NetworkPolicies below |
+| `networkPolicies.publicFrom` | `[]` = the gateway | peers allowed to the public port (until the gateway exists: the ingress controller) |
+
+## What the chart creates
+
+The namespace gets the controller's
+ServiceAccount, Role and RoleBinding, the task ServiceAccount `narsor-task`
+(no token, no RBAC), the server and the controller with their PVCs, the
+Service `narsor-server`, the Role `narsor-gateway` (scale the two
+Deployments through `deployments/scale`, write its own state ConfigMap
+`narsor-gateway-state`, read the Secret `narsor-gateway-secret`; it cannot
+change a Pod template),
+and the NetworkPolicies of the server's listeners. The server and controller
+Pods meet Pod Security `restricted`; the chart does not label the
+namespace. The
+Deployments render no `replicas`, so an upgrade never wakes a sleeping
+instance.
+
+`narsor-server-public` lets only the gateway (or
+`publicFrom`) reach the public port; `narsor-server-internal` lets Pods of
+the namespace and the gateway reach the internal port. Task egress is not
+part of the chart: the example site profiles carry a `narsor-site-task-egress`
+NetworkPolicy that lets task Pods reach the server's internal port, DNS,
+and addresses outside the private, link-local, loopback and multicast
+ranges, with a commented block to open your Git hosts. The `admin` role may
+edit NetworkPolicies, so these bind the user only by default: an
+organisation that must keep agents away from other services enforces that
+at cluster level (AdminNetworkPolicy, Calico or Cilium cluster-wide
+policies).
+
+## Two listeners
+
+The server listens on two ports (`server.bind` and `server.internal.bind`):
+
+```mermaid
+flowchart LR
+    gw["narsor-gateway<br/>(or the ingress controller)"]
+    ext["controller outside<br/>the cluster"]
+    subgraph ns["instance namespace"]
+        subgraph srv["narsor-server"]
+            pub["public :8080<br/>owner, /auth/v1"]
+            int["internal :8081<br/>/controller/v1, /runner/v1,<br/>/observer/v1, ready"]
+        end
+        ctl["narsor-controller"]
+        pods["task Pods"]
+        obs["observer worker<br/>(in the server Pod)"]
+    end
+    gw -- "trusted proxy,<br/>X-Forwarded-Proto: https" --> pub
+    ext -. "/controller/v1, /runner/v1" .-> pub
+    ctl --> int
+    pods --> int
+    obs -- "127.0.0.1" --> int
+    class pub,int focal
+    class ctl,pods,obs narsor
+    class gw,ext ext
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
+
+| Port | Serves | Checks |
+| --- | --- | --- |
+| `public` (8080) | owner routes, `/auth/v1`, and `/controller/v1`, `/runner/v1` for controllers outside the cluster ([a computer as a backend](server.md#a-computer-as-a-backend)) | the trusted-proxy check (`X-Forwarded-Proto: https` from `server.tls.trusted_proxies`), then each route's own credential |
+| `internal` (8081) | `/controller/v1`, `/runner/v1`, `/observer/v1`, `GET /internal/v1/ready` | no proxy check; each route checks its own credential (signed controller requests, per-task runner credentials, the observer worker key and run tokens) |
+
+The Service `narsor-server` has both ports. The controller and the task Pods
+use `http://narsor-server.<namespace>.svc:8081`; the readiness probe is
+`GET /internal/v1/ready`. The observer worker uses
+`http://127.0.0.1:8081` (no `server.observer.server_url`). Set
+`server.trustedProxies` to the pod CIDR of the gateway or, until the gateway
+exists, of the ingress controller. On a multi-user platform owner traffic
+reaches the server only through the gateway
+([The gateway and sleeping instances](gateway.md)), by default at
+`https://<user>.<base-domain>` — one browser origin per user; the
+`/u/<user>` path mode shares one origin between users and suits only a
+single user or users who trust each other. The Ingress needs no
+settings for event streams beyond its own read timeouts and buffering. An owner route on the internal port, and
+an observer or `/internal/v1` route on the public port, answer `404`.
+
+## User-owned objects
+
+The ConfigMaps `narsor-catalog` ([The catalogue in a ConfigMap](../user/catalogue.md#the-catalogue-in-a-configmap)) and `narsor-controller-config`
+(`backend.yaml`) are **seeded once and then owned by the user** (the
+gateway's `narsor-gateway-state` is seeded and kept the same way): the
+chart renders each only when `seed` is true and no object of that name
+exists yet, and always with `helm.sh/resource-policy: keep`. An upgrade
+never replaces or deletes them. The user edits them with `kubectl`,
+together with their Secrets (Git tokens, the Claude profile, observer
+secrets in `narsor-observer-secrets`), and restarts the Deployment that
+reads them (`kubectl rollout restart deploy/narsor-server` for the
+catalogue, `deploy/narsor-controller` for `backend.yaml`).
+
+**The task StorageClass.** `storage_class` in `backend.yaml` names the
+class of every task PVC. It must have `reclaimPolicy: Delete`, because
+archive must destroy the task storage. The choice is made at install and
+trusted at runtime: the controller does not read StorageClasses.
+`narsor-admin doctor` checks the reclaim policy (outcome
+`task-storage-deletes` of the [cluster contract](cluster-contract.md)).
+
+**`backend.yaml` keys:**
+
+| Key | Default | Use |
+| --- | --- | --- |
+| `storage_class` | required | the task StorageClass (above) |
+| `namespace` | the controller's own | namespace of the task objects |
+| `storage_mib` | `10240` | size of a task PVC, in MiB |
+| `workload_service_account` | `narsor-task` | the zero-RBAC service account of every task Pod |
+| `run_as_user`, `run_as_group`, `fs_group` | `1000` | the non-root runner's user and groups |
+| `claude_profile_secret` | none | the dedicated Claude Code profile Secret (see [The Claude Code profile](../user/kubernetes.md#the-claude-code-profile)) |
+| `start_timeout_secs` | `900` | how long a Pod may take to report ready before it counts as lost |
+
+The controller refuses to start when `backend.yaml` has any other key and
+names that key. The settings `allowed_registries`, `allowed_secrets`,
+`harness_home` and `claude_profile_files` no longer exist: delete them
+(see [Updates](updates.md#update-to-the-kubernetes-cluster-contract)). The controller only parses the file; the
+configuration rules (valid names, non-root ids) run in `narsor-admin
+doctor`. A bad value that bypasses `doctor` fails at the Kubernetes API or
+the kubelet.
+
+The Claude Code profile Secret (`claude_profile_secret`) and how the user
+edits it are described in
+[Your instance on Kubernetes](../user/kubernetes.md#the-claude-code-profile).
+
+## Enroll the controller by hand
+
+`narsor-admin` enrolls the controller for you (see
+[Bootstrap enrollment](narsor-admin.md#bootstrap-enrollment)). For an
+instance you installed by hand:
+
+1. Register the backend in the catalogue (`{catalog}/backends/k8s.yaml`).
+2. As the owner, create a one-time code (shown once, expires, default 15 min):
+
+   ```bash
+   narsor-cli controller enroll-code k8s --name prod-cluster
+   ```
+
+3. Hand it to the controller (first start only). The instance chart's
+   controller reads it from the Secret `narsor-bootstrap-enrollment`, key
+   `code`. The instance chart's server also reads this Secret
+   (`server.bootstrap_enrollment`), so a code you put there is registered
+   again at each server start, for up to 24 hours, until a controller of
+   the backend exists:
+
+   ```bash
+   kubectl -n narsor-u-alice create secret generic narsor-bootstrap-enrollment \
+     --from-literal=code=<code>
+   kubectl -n narsor-u-alice rollout restart deploy/narsor-controller
+   ```
+
+   The controller reaches its control plane at the internal Service URL
+   `http://narsor-server.<namespace>.svc:8081` ([Two listeners](#two-listeners)). With the plain
+   manifests, the Secret is `narsor-controller-enrollment` (see
+   `deploy/kubernetes/controller.yaml`).
+
+4. On its first start the controller redeems the code and writes its
+   credential to its state volume (see
+   [Controller identities](server.md#controller-identities)).
+5. Delete the enrollment Secret, then check:
+
+   ```bash
+   kubectl -n narsor-u-alice delete secret narsor-bootstrap-enrollment
+   narsor-cli controller list        # the identity holds the backend's lease
+   ```
+
+## Upgrade by hand
+
+Upgrade the control plane before the controllers, and never re-seed:
+
+```bash
+helm upgrade narsor-alice deploy/helm/narsor-instance -n narsor-system \
+  --reuse-values --set seed=false --set images.server=…@sha256:…
+kubectl -n narsor-u-alice rollout status deploy/narsor-server
+helm upgrade narsor-alice deploy/helm/narsor-instance -n narsor-system \
+  --reuse-values --set seed=false \
+  --set images.controller=…@sha256:… \
+  --set images.runtime=…@sha256:… --set images.taskBase=…@sha256:…
+```
+
+`images.runtime` and `images.taskBase` reach the seeded `runtime.yaml`
+only at the first seed; after that, edit `narsor-catalog`.
+
+The controller runs `narsor-controller kubernetes`; every argument comes
+from the environment (`narsor-controller kubernetes --help` lists the
+variables). `narsor-controller` without a subcommand is a usage error. The
+controller's Role grants `list` and `watch` on pods: the controller watches
+its own Pods so that a Pod change wakes it at once.
+
+## Plain manifests
+
+`deploy/kubernetes/` holds one instance's controller side without Helm, in
+the namespace `narsor-user`: only namespaced objects. Deliver the
+[cluster contract](cluster-contract.md) first, then replace `narsor-user`
+with the instance namespace and apply:
+
+```bash
+kubectl apply -f deploy/kubernetes/workload-serviceaccount.yaml # narsor-task: no token, no RBAC
+kubectl apply -f deploy/kubernetes/controller-rbac.yaml        # the controller's ServiceAccount, Role and RoleBinding
+kubectl apply -f deploy/kubernetes/controller.yaml             # backend config, state PVC and Deployment
+```
+
+In `controller.yaml`, set the Narsor release image **by digest**,
+`NARSOR_CONTROL_PLANE` (the URL the controller uses) and, when task Pods
+reach the control plane under another URL, `NARSOR_RUNNER_CONTROL_PLANE`.
+Task Pods need network egress to that URL.

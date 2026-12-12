@@ -1,115 +1,16 @@
-# Administering Narsor on Kubernetes with `narsor-admin`
+# `narsor-admin` reference
 
-`narsor-admin` is the Narsor administrator's tool. It adds a user's
-instance with one command that ends with a URL and a claim code, checks the
-instance namespace against the [cluster contract](cluster-contract.md),
-lists and removes instances, and upgrades the whole fleet to a new release.
-It needs no `kubectl exec`, no owner token and no cluster-scoped write in
-the `existing` namespace mode. It runs the `helm` and `kubectl`
-command-line tools with your kubeconfig.
+`narsor-admin` is the Narsor administrator's tool for a multi-user
+Kubernetes platform. It adds a user's instance with one command that ends
+with a URL and a claim code, checks the instance namespace against the
+[cluster contract](cluster-contract.md), lists and removes instances, and
+upgrades the whole fleet to a new release. It needs no `kubectl exec`, no
+owner token and no cluster-scoped write in the `existing` namespace mode.
+It runs the `helm` and `kubectl` command-line tools with your kubeconfig.
 
-For what the charts install, see
-[Installing the Kubernetes backend](remote-backends.md#5-installing-the-kubernetes-backend).
-
-## Roles
-
-The Narsor **administrator** installs and keeps the instances; the **user**
-(a developer) configures and uses their own instance.
-
-| The user, with the built-in `admin` role bound in their namespace | The administrator (protects the cluster and shared cost) |
-| --- | --- |
-| Secrets: Git tokens, harness profile, any secret their images need | the instance namespace and its labels and annotations (or the platform, in the `existing` namespace mode) |
-| the catalogue: `runtime.yaml`, profiles, workflows, automations, queues, repositories | `ResourceQuota` and `LimitRange`, the cost ceiling (or the platform's quotas) |
-| backend limits and task resources, within the quota | the site profile: its admission rules, its task egress NetworkPolicy, its quota objects |
-| images, `imagePullSecret`s, restarts, logs | the gateway, the Ingress, the Narsor version and fleet updates |
-
-A **cluster administrator** delivers the cluster-scoped part of the
-[cluster contract](cluster-contract.md) (the task StorageClass and, on
-clusters without a namespaced policy engine, the admission policies). The
-**Narsor administrator** runs `narsor-admin` with namespace-level rights;
-adding a user needs no cluster administrator.
-
-## Prerequisites
-
-- The cluster delivers the [cluster contract](cluster-contract.md).
-  `narsor-admin doctor` reports which outcomes it delivers.
-- A site profile: your `admin.yaml` and its `manifests/` directory, copied
-  from one of the [example site profiles](../../deploy/site-profiles/README.md).
-- `helm` 3.8 or newer and `kubectl` are on `PATH`. `narsor-admin` checks
-  both at start.
-- The release's images, by digest: a release tag (`v1.4.0`, whose
-  `images.json` is downloaded) or an `images.json` file (see
-  [Container images](installation.md#container-images)).
-
-### The rights the Narsor administrator needs
-
-In the system namespace (`narsor-system`) and in every instance namespace,
-you need the built-in `admin` role, or the same rights. `narsor-admin`
-uses these namespaced rights:
-
-- Secrets, ConfigMaps, Deployments, Services, PVCs, Roles, RoleBindings,
-  NetworkPolicies, Pods and `pods/portforward`. The chart binds each
-  `--subject` to the ClusterRole `admin` in the instance namespace; you can
-  make that binding when you hold the `admin` role there.
-- `impersonate` on `serviceaccounts`. `doctor` runs its dry-runs as the
-  namespace's `narsor-controller` service account. The built-in `admin`
-  and `edit` roles grant it in their namespace.
-- The kinds in your site profile's `manifests/` directory. A Kyverno
-  `Policy` needs a role that Kyverno grants; check it with
-  `kubectl auth can-i create policies.kyverno.io -n NAMESPACE`.
-
-Outside the namespaces, `narsor-admin` only reads:
-
-- `get` on StorageClasses, for the outcome `task-storage-deletes`;
-- `get` on the instance Namespace, to find it and its labels.
-
-`narsor-admin` writes nothing cluster-scoped, with one exception: in the
-`create` namespace mode it creates the instance Namespace and deletes it
-with the instance, so it needs `create` and `delete` on Namespaces. In the
-`existing` mode it never writes or deletes a Namespace.
-
-A plain-Kubernetes example for the `create` mode (bind it to your
-administrator group):
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: narsor-administrator
-rules:
-  - apiGroups: [""]
-    resources: [namespaces]
-    verbs: [get, create, delete]   # only get in the existing mode
-  - apiGroups: [storage.k8s.io]
-    resources: [storageclasses]
-    verbs: [get]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: narsor-administrators
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: narsor-administrator}
-subjects:
-  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: narsor-admins}
----
-# In narsor-system and in every instance namespace. In the create mode
-# narsor-admin creates the namespaces, so grant this through your namespace
-# automation.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: narsor-administrators
-  namespace: narsor-system
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: admin}
-subjects:
-  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: narsor-admins}
-```
-
-On **Rancher**, make the Narsor administrator the Project Owner of one
-project that holds `narsor-system` and every Narsor namespace, and use the
-`existing` namespace mode: the project creates each instance namespace.
-Users are not members of the project; each is bound only in their own
-namespace. See [Quick start: Narsor on a Rancher project](rancher-quickstart.md).
+To set up a platform for the first time, follow
+[Install on Kubernetes](../install/kubernetes.md). This page is the
+reference for the configuration file and the commands.
 
 ## `admin.yaml`
 
@@ -184,7 +85,7 @@ NetworkPolicy and `doctor` replace it.
 ### Chart values
 
 `values` are chart values of `deploy/helm/narsor-instance` (see the table
-in [An instance](remote-backends.md#54-an-instance-narsor-administrator-per-user)).
+in [The instance chart](instance-chart.md#values)).
 `narsor-admin` owns these keys and overwrites them: `user`, `namespace`,
 `images.*`, `oidc.*`, `seed`, `held`, `owner.kubeSubjects`,
 `bootstrapEnrollment.secretName`, `gateway.namespace` (=
@@ -285,6 +186,24 @@ and the controller start. In order, `add`:
    writes the registry entry (namespace, namespace mode, accepted outcomes
    with the time of first acceptance), waits for the server, then until
    the controller holds its lease, and prints the URL and the claim code.
+
+```mermaid
+flowchart TD
+    start(["narsor-admin instance add alice"]) --> pre["1. Checks before the install:<br/>render the chart, configuration rules,<br/>task-storage-deletes"]
+    pre -- "not delivered" --> stop0["stop: nothing written"]
+    pre -- ok --> inst["2. Install, held:<br/>namespace (create mode), manifests/,<br/>Secrets, helm upgrade --install<br/>at 0 replicas"]
+    inst --> post["3. Checks after the install:<br/>quota-fits-task, no-privileged-pods,<br/>no-host-path, controller-protected,<br/>task-egress-limited"]
+    post --> dec{"4. every outcome delivered<br/>or accepted?"}
+    dec -- no --> stop1["stop: instance stays at 0 replicas;<br/>fix or --accept, then run again"]
+    dec -- yes --> up["5. Start: scale up, write the registry,<br/>wait for the controller's lease"]
+    up --> done(["URL + claim code"])
+    class start,done focal
+    class pre,inst,post,up narsor
+    class stop0,stop1 ext
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
 
 To go on after a stop, fix the cluster or accept the hardening outcome,
 then run the same command again; add `--accept <outcome>` to accept. A
@@ -419,12 +338,6 @@ false`, and takes only `user`, `namespace` and `owner` back from the release.
 For high-assurance installs, download `images.json`, check it with
 `gh attestation verify`, and pass the file instead of a tag.
 
-## What the user receives
-
-The URL and the claim code. The user logs in and claims the instance with
-the commands `add` prints; the first identity that presents the code
-becomes the owner. An unclaimed instance never sleeps.
-
 ## Bootstrap enrollment
 
 The admin cannot create a controller enrollment code before the user owns
@@ -465,6 +378,6 @@ restart is needed (the kubelet updates the mounted file within a minute).
   [Cluster contract](cluster-contract.md)), or accept a hardening outcome
   with `--accept <outcome>`, then rerun `add`. For an unverified outcome,
   check your rights first (see
-  [The rights the Narsor administrator needs](#the-rights-the-narsor-administrator-needs)).
+  [The rights the Narsor administrator needs](../install/kubernetes.md#4-the-rights-of-the-narsor-administrator)).
 - **`narsor-admin` refuses `admin.yaml` because of `network_policies_enforced`.**
   The setting was removed; delete it.

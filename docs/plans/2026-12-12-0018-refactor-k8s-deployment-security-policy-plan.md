@@ -18,7 +18,7 @@ execution: code
 - **Open blockers:** none. The questions deferred to planning are resolved in the Planning Contract (KTD7–KTD9) or recorded as assumptions.
 - **Execution profile:** one pull request containing U1–U15. Rust workspace; `cargo test --workspace` plus the Helm chart tests CI runs with `--ignored`.
 - **Stop conditions:** stop and report if a stored task's launch spec would stop loading or verifying after U6/U7 (KTD3), or if a runner route not covered by U10's table turns out to write launch-definition state.
-- **Who finishes:** the implementing agent ships the PR; Artur merges. Verifying the Rancher example profile and `doctor` against `kubsandbox-abs-01` is an operator step after merge.
+- **Who finishes:** the implementing agent ships the PR; Artur merges. Verifying the Rancher example profile and `doctor` against the reference Rancher cluster is an operator step after merge.
 
 ---
 
@@ -30,7 +30,7 @@ Narsor stops shipping cluster-wide Kubernetes objects and stops verifying cluste
 
 ### Problem Frame
 
-The current charts (`narsor-platform`, `narsor-instance`) install a StorageClass, ClusterRole/ClusterRoleBinding, three ValidatingAdmissionPolicies, Pod Security labels, ResourceQuota and LimitRange. On a real shared cluster (Rancher project `narsor` on `kubsandbox-abs-01`) a project owner can do none of this: no cluster-scoped writes, PSA labels refused by Rancher, ResourceQuota and LimitRange read-only, Kyverno demanding ABS namespace annotations. The same cluster already delivers the functions through other components (Ceph StorageClasses with `reclaimPolicy: Delete`, Kyverno, Rancher quotas).
+The current charts (`narsor-platform`, `narsor-instance`) install a StorageClass, ClusterRole/ClusterRoleBinding, three ValidatingAdmissionPolicies, Pod Security labels, ResourceQuota and LimitRange. On a real shared cluster (a Rancher project on the reference Rancher cluster) a project owner can do none of this: no cluster-scoped writes, PSA labels refused by Rancher, ResourceQuota and LimitRange read-only, Kyverno demanding ABS namespace annotations. The same cluster already delivers the functions through other components (Ceph StorageClasses with `reclaimPolicy: Delete`, Kyverno, Rancher quotas).
 
 The controller also checks things that installation decides: it reads the StorageClass at start, at provision and at every archive, so a missing cluster-scoped read right stops the controller. It re-checks its own generated Pod against a mirror of the admission policy, and it enforces registry and secret allowlists that an administrator cannot fill in sensibly, because images and secrets are chosen per workflow and repository.
 
@@ -55,7 +55,7 @@ A security review found the launch-definition invariant holds for the launch spe
 
 - R1. The repository ships Kubernetes definitions only for Narsor's own namespaced objects (server, controller, gateway, their service accounts, Roles, RoleBindings, ConfigMaps, Services, state PVCs); it ships no StorageClass, ClusterRole, ClusterRoleBinding, admission policy, Namespace labels for Pod Security, ResourceQuota or LimitRange.
 - R2. A cluster contract document lists every requirement Narsor places on a namespace (task storage deletes data with its claim, task Pods cannot gain host access, egress control, resource limits, protection of the controller's own Pod and PVC), each marked as needed to function or hardening, each with the outcome `doctor` checks.
-- R3. The repository ships example site profiles that operators copy, not install as-is: at least one for a vanilla cluster using ValidatingAdmissionPolicy and one for a Rancher cluster with Kyverno and Rancher quotas, the latter matching `kubsandbox-abs-01`.
+- R3. The repository ships example site profiles that operators copy, not install as-is: at least one for a vanilla cluster using ValidatingAdmissionPolicy and one for a Rancher cluster with Kyverno and Rancher quotas, the latter matching the reference Rancher cluster.
 - R4. A site profile is operator-owned and holds the values (StorageClass, resources, URLs) and the per-namespace manifests (Namespace with annotations, policies, NetworkPolicy, quota) that `narsor-admin` applies to each instance.
 
 **Installation and doctor**
@@ -97,7 +97,7 @@ A security review found the launch-definition invariant holds for the launch spe
 - AE2. **Covers R19.** **Given** the same task, **when** the runner reports a pending input at step `implement`, which has no `watch` block, **then** the server starts no episode and runs no queue script.
 - AE3. **Covers R7, R8.** **Given** a namespace where a privileged Pod dry-run as the controller's service account is accepted, **when** the operator runs `doctor`, **then** it reports the missing task-isolation outcome and `instance add` proceeds only after the operator gives consent naming that outcome.
 - AE4. **Covers R7, R8.** **Given** a task StorageClass with `reclaimPolicy: Retain`, **when** the operator runs `doctor`, **then** the install is blocked, because archive could not destroy task data.
-- AE5. **Covers R10.** **Given** a Rancher project namespace created by the platform with ABS annotations, **when** the operator adds an instance into it, **then** `narsor-admin` installs Narsor's objects there without creating or relabelling the Namespace.
+- AE5. **Covers R10.** **Given** a Rancher project namespace created by the platform with platform-required namespace annotations, **when** the operator adds an instance into it, **then** `narsor-admin` installs Narsor's objects there without creating or relabelling the Namespace.
 - AE6. **Covers R12.** **Given** a configuration edited by hand to `run_as_user: 0` after `doctor` passed, **when** the controller starts a task, **then** the kubelet refuses the container because the Pod requires non-root, and no task runs as root.
 
 ### Scope Boundaries
@@ -112,7 +112,7 @@ A security review found the launch-definition invariant holds for the launch spe
 
 - The pinned workflow definition is stored in the task's launch spec on the server (decision D48) and is unchanged by environment refresh (D83).
 - Narsor binaries (server, controller, runner, CLI, admin, gateway) are released and upgraded together.
-- Cluster facts observed on `kubsandbox-abs-01`: project owners have namespace-level rights only; Kyverno requires `contact`, `project-jira` and an allowed `ABS-product` annotation on Namespaces; Rancher refuses Pod Security labels without `updatepsa`; ingress class `internal` is ingress-nginx; all `ceph04-*` StorageClasses use `reclaimPolicy: Delete`; project quota is 8 CPU / 8000Mi, namespace default 2 CPU / 2048Mi; no container default limits are set.
+- Cluster facts observed on the reference Rancher cluster: project owners have namespace-level rights only; Kyverno requires site-specific annotations on Namespaces; Rancher refuses Pod Security labels without `updatepsa`; all the cluster's Ceph StorageClasses use `reclaimPolicy: Delete`; project quota is 8 CPU / 8000Mi, namespace default 2 CPU / 2048Mi; no container default limits are set.
 
 ### Outstanding Questions
 
@@ -120,11 +120,11 @@ A security review found the launch-definition invariant holds for the launch spe
 
 **Deferred to implementation (verify on the cluster)**
 
-- Whether the Rancher project-owner identity on `kubsandbox-abs-01` can `get` StorageClasses, `impersonate` the controller service account and create namespaced Kyverno `Policy` objects. Without them `doctor` reports the affected outcomes as unverified, so the gap is visible, not silent.
+- Whether the Rancher project-owner identity on the reference Rancher cluster can `get` StorageClasses, `impersonate` the controller service account and create namespaced Kyverno `Policy` objects. Without them `doctor` reports the affected outcomes as unverified, so the gap is visible, not silent.
 
 **Operator action, not code**
 
-- On `kubsandbox-abs-01`, quota and container default limits must be raised or task resources lowered, because a task may request 4096Mi against a 2048Mi namespace default. `doctor` reports this (R7) until the cluster's administrators change it.
+- On the reference Rancher cluster, quota and container default limits must be raised or task resources lowered, because a task may request 4096Mi against a 2048Mi namespace default. `doctor` reports this (R7) until the cluster's administrators change it.
 
 ### Sources / Research
 
@@ -217,7 +217,7 @@ Dry-run rows follow KTD7's control rule. `controller-protected` covers R2's cont
 
 ### Assumptions
 
-- The installer can read StorageClass objects and impersonate the controller service account. Not yet confirmed for the Rancher project-owner role on `kubsandbox-abs-01` (see Open Questions); without them the outcomes are unverified and the install blocks or needs consent, so the failure is visible.
+- The installer can read StorageClass objects and impersonate the controller service account. Not yet confirmed for the Rancher project-owner role on the reference Rancher cluster (see Open Questions); without them the outcomes are unverified and the install blocks or needs consent, so the failure is visible.
 - Pipeline run: the scoping synthesis was not confirmed in chat; the inferred choices are KTD6–KTD11.
 
 ### Sequencing
@@ -418,7 +418,7 @@ U1 and U2 come first because later controller and admin units use the shared DNS
 - **Approach:**
   1. The contract lists each requirement with class (function or hardening) and the `doctor` outcome ID from the High-Level Technical Design table. Separate instance and task namespaces appear as optional damage limitation.
   2. Vanilla: `manifests/` holds the task-egress NetworkPolicy, ResourceQuota and LimitRange. The contract document shows the ValidatingAdmissionPolicies as example text, rewritten from the deleted `deploy/kubernetes/admission-policy.yaml` without `paramKind`/`paramRef` and without the registry and secret rules (R14). They keep the Pod-shape, task-storage and delete-guard rules, carry the task StorageClass name in the example, and bind through a namespace label that the vanilla `admin.yaml` sets.
-  3. Rancher: namespace mode `existing`, ABS annotations (`contact`, `project-jira`, `ABS-product`), a namespaced Kyverno `Policy` for task-Pod and controller-PVC outcomes, NetworkPolicy, `ceph04-*` StorageClass, no quota objects. Whether the Kyverno DELETE rule with `oldObject` matches is proven by `doctor`'s `controller-protected` outcome on the cluster.
+  3. Rancher: namespace mode `existing`, platform-required namespace annotations, a namespaced Kyverno `Policy` for task-Pod and controller-PVC outcomes, NetworkPolicy, the cluster's Ceph StorageClass, no quota objects. Whether the Kyverno DELETE rule with `oldObject` matches is proven by `doctor`'s `controller-protected` outcome on the cluster.
   4. Kind: the same parameter-free policies live as test fixtures in `tests/kind/policies/`; `deploy/kind/setup.sh` applies them and uses the vanilla profile. The two adapter tests that read `admission-policy.yaml` read the fixture instead, or are deleted if they only exercised the mirror.
 - **Test scenarios:**
   - Every manifest in both `manifests/` folders is a namespaced kind.

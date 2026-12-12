@@ -8,9 +8,11 @@ The full-screen terminal interface: a `lazygit`-shaped console over the
 control plane (`/control/v1`). There is one mode. The backend is the one the
 configuration names: the local server of `--root` (started when none runs),
 or a remote control plane with `--server` /
-`NARSOR_SERVER` and a token (see [Remote tasks](remote.md#remote-tasks-and-backends)).
+`NARSOR_SERVER` and a token (see [Connect to a server](connecting.md)).
 Run `narsor --server https://control.example` to open the TUI against a remote
-server. Use `narsor-cli --server https://control.example ...` for CLI commands.
+server. The TUI opens even when the server cannot be reached and keeps
+trying; without a connection the data is greyed with its age, and actions
+that change state are blocked with the reason. Use `narsor-cli --server https://control.example ...` for CLI commands.
 
 ```text
 narsor · local ● live ▾ Tasks     harness claude-code (config) · slots 2/3 · ? 1 · ! 1

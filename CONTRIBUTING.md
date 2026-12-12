@@ -45,5 +45,5 @@ are not translated. New documents and edits are in English.
    including `install.sh`).
 2. Confirm that the release is marked as the latest release (not a
    pre-release), so that the install one-liners in `README.md` and
-   `docs/operations/installation.md` reach it. The URL must answer with HTTP 200:
+   `docs/install/linux.md` reach it. The URL must answer with HTTP 200:
    `curl -fsSL -o /dev/null -w '%{http_code}' https://github.com/glakartur/narsor/releases/latest/download/install.sh`.

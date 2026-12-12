@@ -1,0 +1,359 @@
+# Tasks: lifecycle, queue and materials
+
+The control plane (`narsor-server`) runs each task isolated on a
+registered backend (the `local` backend, or Kubernetes), with its own
+storage. You create, pause, resume and archive a task through one owner
+API; clients never talk to a backend or a runner directly. This is the same
+whether the server runs on your machine or on a cluster.
+
+This page tells you what happens to a task and why. The commands are in
+[the CLI reference](cli.md#task-commands), and every action
+is also in the [TUI](tui.md) and the [browser interface](web.md). To
+connect to a remote server, see [Connect to a server](connecting.md).
+
+## Lifecycle
+
+The diagram shows the runner state of a task (`runner_state`). The state
+you see is computed from it and from the execution (see
+[What you see](#what-you-see)). States with a slot hold one of the
+backend's slots (see [Slots and the queue](#slots-and-the-queue)).
+
+```mermaid
+stateDiagram-v2
+    [*] --> Queued: task create
+    Queued --> Provisioning: admitted (slot)
+    Provisioning --> Running: runner ready
+    Running --> PauseRequested: pause, or slot released
+    PauseRequested --> Stopped: runner at a safe point
+    Stopped --> Provisioning: resume (needs a slot)
+    Running --> Interrupted: workload lost
+    Running --> Unknown: workload state unknown
+    Unknown --> Interrupted: loss confirmed
+    Interrupted --> Provisioning: automatic resume or resume / start
+    Unknown --> Provisioning: resume / start
+    Stopped --> Archiving: archive
+    Interrupted --> Archiving: archive
+    Running --> Archiving: archive
+    Archiving --> Archived
+    Archived --> [*]
+    note right of Stopped
+        no slot; task storage kept,
+        a read-only runner can read it
+    end note
+```
+
+Archive is possible from every state once the workflow reached a terminal
+state, and it wins over every other transition.
+
+* **Pause** (the owner's, or the slot-release policy's, see [Slots](#slots-and-the-queue)) asks the runner for a safe point; only after it acknowledges does
+  the controller delete the Pod. The PVC — workspace, engine state, private
+  `$HOME`, the harness the runner last switched to — stays.
+* **Resume** creates a new Pod on the same PVC; nothing is cloned again.
+* **Interrupted / Unknown**: the workload disappeared (a Pod that failed or
+  was deleted, or Pod phase `Unknown`). Neither Kubernetes nor the controller
+  restarts the Pod; the control plane **resumes an `Interrupted` task on its
+  own** (D58): a new Pod on the same PVC, up to 5 consecutive attempts after
+  0 s, 30 s, 2 min, 10 min and 30 min. A loss counts as consecutive when the
+  runner was ready for less than 10 minutes (or never, e.g. a refused
+  launch); a loss found after the controller restarted (a newer lease epoch)
+  uses up no attempt — at most 5 of those in a row, after which a controller
+  that keeps restarting has its losses counted like any other. Each resume leaves an `AutoResumed` event; when the
+  attempts run out the task stays `Interrupted` with "could not resume
+  automatically: …" and an `AutoResumeExhausted` event. Still waiting for the
+  owner (`resume`, `start` or `archive`): a task lost while pausing, a task
+  whose attempts are exhausted (an owner `resume`/`start` resets the count),
+  and an `Unknown` task — it turns `Interrupted` only once the controller
+  confirms the Pod is gone or terminated while the PVC is present; a Pod in
+  phase `Unknown`, one still being deleted or a missing PVC keep it
+  `Unknown`. Resumes need the backend's controller online.
+  On the `local` backend a runner is marked with `NARSOR_LOCAL_WORKLOAD_UID`;
+  before a resume the backend kills what is left of a dead runner's process
+  group, but only while a live member of the group still carries that mark.
+* **Archive** is offered only when the run reached a state that its
+  workflow marks terminal (D80); elsewhere the server refuses it with
+  `action_unavailable`. It stops everything and deletes the Pod **and the
+  PVC**, and cannot be undone. The archive keeps the step rows and the
+  workspace headers for the history. There is no automatic retention
+  cleanup.
+* **Reading a stopped task (D63).** While a task is stopped (paused by the
+  owner or freed by the slot policy) or interrupted, its conversation,
+  events and conductor are read by a **read-only runner** (`narsor-runner
+  --read-only`), on every backend. The control plane does not read the task's
+  storage itself. Opening the task's details leases a reader on the task's
+  record (`reader_lease`). The controller sees `reader_needed` in the
+  desired state of the task and starts the reader as a workload of its own:
+  on Kubernetes a second Pod `narsor-<key>-<hash>-reader` with the task's
+  PVC mounted `readOnly`; on `local` a second process. The reader takes the
+  storage lock like a working runner, writes nothing to the storage, and
+  has its own credential (role `reader`, token prefix `nsrr.`, file
+  `reader-session.json`) that the control plane refuses for every write. It
+  takes no slot. Each read moves the lease later. After
+  `slot_reader_idle_secs` without a read the control plane ends the lease and
+  the controller removes the reader. Until the reader connects, a read
+  answers `reader_starting` (a conversation page: `409
+  conversation_reader_starting`). The TUI then shows "wczytywanie…" and asks
+  again every 2 seconds. Any other reason (for example an archived task, or
+  `Unknown`, whose runner may still hold the storage) is shown with the last
+  snapshot and is not asked again in a loop.
+* **Reader and work never run together.** Before the controller starts,
+  provisions or archives a task, it removes the reader and waits for
+  the confirmation. The command that resumes or archives the task ends the
+  lease in the same record update. The storage lock is the second guard: a
+  reader that finds the storage busy stops and reports it. If a reader cannot
+  start (for example the admission policy refuses the Pod), the reason is in
+  the **controller's log** only. The control plane answers `reader_starting`
+  for as long as the lease lasts.
+* Observations that are no longer current are shown as stale with their age,
+  never turned into another state.
+
+## What you see
+
+The control plane computes one `state` for each task: `Queued`, `Running`,
+`HumanNeeded`, `Paused`, `Finished`, `Error` or `Archived`. A task stopped
+to free its slot keeps the state of its work (for example `Finished`);
+`Paused` means the owner's own pause or a wait for a harness usage limit
+(D88), and `pause_reason` tells them apart. The runner and its resources
+are a separate field, `runner_state` (older versions called it
+`lifecycle`, and `Stopped` was `Paused`; both old names are still read).
+
+An archived task keeps the run it had at archive; `narsor-cli task show`
+prints it (see [Task commands](cli.md#task-commands)).
+
+## Slots and the queue
+
+* `server.max_concurrent_tasks` in the daemon configuration is one global task
+  budget shared by every backend (default `1`; `none` is unlimited). A slot
+  is held by work, not by a live process alone. Slots are held by tasks in
+  `Provisioning`, `Running`, `PauseRequested`, `Interrupted`, `Unknown`,
+  `Archiving`, and by an admitted `Queued` task. `Stopped` and `Archived` hold
+  none. An interrupted task still blocks a slot until it is resumed
+  (automatically or by the owner) or archived. The task list shows whether a
+  task holds a slot (`holds_slot`), and the `slots N/M` counter counts only
+  those that do.
+* **Who frees a slot.** Only the control plane decides, from the execution
+  state in the runner's last snapshot. A task that **completed or was
+  cancelled** frees its slot at once. A task that waits for its owner (**input
+  needed**) or **failed** frees it after the wait `slot_release_grace_secs`;
+  opening the task's details moves that deadline later by
+  `slot_release_read_extension_secs`. The control plane does not free a slot
+  while an answer or an operator command of the owner waits for the runner.
+  Freeing a slot is a pause issued by the policy (idempotency key
+  `slot-release:<generation>`): the runner stops at a safe point, the
+  controller removes the Pod or process and keeps the storage, and the freed
+  slot goes to the next task in the queue. It is not a lost workload, so it
+  never starts an automatic resume (D58). The deadline is kept in the task's
+  record, so a restart of the daemon neither loses nor shortens it. The
+  history shows `SlotReleaseScheduled` and `SlotReleased` (`terminal` or
+  `grace_elapsed`).
+
+* Every task that is not archived has a position (`rank`) in its backend's
+  queue. The server computes it from the task's position key and sets the
+  order of the list by it. The clients (CLI, TUI, Web UI) show tasks in that
+  order and do not show the number. An archived task has `rank` 0. A new
+  task joins the end; waiting tasks are admitted in that order.
+  A queued task is reordered with `narsor-cli task move <task>
+  --before <other> | --after <other> | --top | --bottom`, only while it is
+  queued and conditional on its generation. Only a move changes the order: a
+  resume, an answer, a comment, an operator command or a limit stop leaves
+  the task where it was. Admitted and finished tasks keep their place in the
+  list. Nothing running is ever preempted. Tasks stored by an older version
+  get position keys in their current order the first time the control plane
+  reads them (see [Updates](../operations/updates.md#update-to-the-fixed-queue-order-d84)).
+
+* A queued task shows why it waits: `waiting for capacity` (position,
+  slots in use / limit), `controller offline` (no controller holds the lease),
+  `backend unknown`, or `admitted` (starting).
+* Resuming a stopped task needs a free slot; on a full backend the task goes
+  back to the queue at its own place (state `queued`, no reservation) and
+  starts when its turn comes. The command response says `queued_for_slot`. The
+  error `backend_at_capacity` no longer applies to a resume.
+* A command that needs the runner to work (an answer to an input, an operator
+  command, a message to the conductor) sent to a stopped task is stored and
+  resumes the task (idempotency key `work-resume:<key of the command>`), so
+  the owner does not resume it first. It runs through the queue like any
+  resume, and never without a slot. The keys `slot-release:` and
+  `work-resume:` (like `auto-resume:`) are reserved: an owner key that starts
+  with one is refused with `400 reserved_idempotency_key`.
+* Reading the details of a stopped task does not need a slot: a read-only
+  runner reads it (see [Lifecycle](#lifecycle), D63) on every backend. Freed slots do not
+  change that.
+
+* The default backend applies to tasks created afterwards only; existing
+  tasks never move.
+
+### Slot-release periods
+
+The slot-release periods (`slot_release_grace_secs`,
+`slot_release_read_extension_secs`, `slot_reader_idle_secs`) are settings of
+`limits`. Omit them to get 300 s, 180 s and 120 s. The third one,
+`slot_reader_idle_secs`, is how long the read-only runner of a stopped task
+(see [Lifecycle](#lifecycle)) may idle before the control plane ends its lease and the
+controller removes it. Each must be a whole number
+from 1 to 86400; a negative or non-numeric value makes the backend file
+unreadable, and 0 or more than 86400 makes the backend unusable with a clear
+message. The control plane reads them again at every decision, so a change
+applies without a restart.
+
+## A wait for a harness usage limit
+
+When an agent step stops
+because the harness subscription has no tokens left (v1: `claude-code`),
+the step is not failed. The runner parks the execution and reports the
+wait; the control plane frees the slot at once (`SlotReleased` with the
+reason `usage_limit`), shows the task as `Paused` with the reason "usage
+limit of <harness> — resumes at HH:MM", and plans the resume: the reported
+reset time plus `usage_wait_margin_secs`, or the report time plus
+`usage_wait_retry_secs` when the harness gave no reset time
+(`UsageWaitScheduled`). At that time it resumes the task as a policy
+command (idempotency key `usage-resume:<generation>`, `UsageWaitResumed`);
+on a full backend the task waits in the queue at its own position. The
+step goes on in the same agent session. If it stops on the limit again,
+it waits again. The plan is kept in the task's record, so a restart of the
+daemon does not lose it. Automatic resume after a lost runner skips a
+waiting task. `narsor-cli task resume` resumes at once; `narsor-cli task
+pause` removes the planned resume, and the task then waits for its owner.
+The two settings are read again at every decision; each must be a whole
+number from 1 to 86400.
+
+## Operator commands
+
+`interrupt`, `transition` and `restart-step` are operator commands for the
+runner of a `Running` task (`POST /control/v1/tasks/:id/operator-commands`).
+They are queued as events (`OperatorCommandQueued`), handed to the runner by
+its poll until it acknowledges, carried out by the runner under the Engine's
+own claim on the execution, and settled with `OperatorCommandResolved`
+(applied, or rejected with the reason). A command for a task that is not
+`Running`, whose runner is silent, or whose generation moved on is refused
+at once. A `transition` names a state a declared transition leads to; an
+override (any state) needs the current state's `allow_manual_override` and a
+`--reason`, which is recorded with the owner in the task's events. The CLI
+waits for the verdict and, past `--wait-secs`, reports the command as
+queued.
+
+## The agent harness and the conductor
+
+The runner follows the installation's **default agent harness**
+(`narsor-cli harness default`, *Harness* in the TUI view menu), not only the one the task was
+created with: every poll and snapshot answer of the control plane carries
+the default as it applies to the task (`default_harness`), and setting or
+resetting it wakes open long-polls. The harness in the task's
+`ResolvedEnvironment` (`--harness`, else the profile's) is only the
+fallback until the runner has heard a default; the runner keeps the
+harness it last switched to in `narsor/harness.json` on the task storage,
+so a resumed task starts on it. A switch takes effect at a clean boundary:
+an agent action in progress keeps its harness through its retries,
+reprompts and a resumed session, and the next agent action and the next
+conductor invocation take the new one. A `harness:` the workflow names
+itself always wins. When the task's backend does not run the default
+(the catalogue's `harnesses` allow list) or its binary is not on the
+runner's `PATH`, the runner stays on its current harness and reports
+`default_harness_unavailable` (harness, kept, reason) in its snapshot —
+information for the owner, shown in the TUI's details, not a problem and
+not a failure of a step.
+The runner hosts the task's **conductor** when the task's harness can run
+in its environment: the harness binary (`claude`, `codex`, `opencode`) must
+be on the runner's `PATH`, which on Kubernetes means the base image or a
+tool package brings it — the adapter configures nothing for it. The
+conductor runs on the runner's current harness — the installation's
+default as above, from its next invocation on; there is no per-task
+choice. A `SetConductorHarness` operator command is refused by the
+control plane with `400 unsupported_command`, and one queued by an older
+version is settled as rejected by the runner, changing nothing. It
+summarizes `human` gates, rescues a step's missing output label,
+diagnoses a failed step and answers the chat, always read-only. Without a
+usable harness there is no conductor: the runner reports
+`conductor_available = false` with the reason (`narsor-cli task conductor
+history`), a
+failed step waits for the owner as it is, without a diagnosis or
+proposals, and the conductor commands are refused with that reason. The
+conductor's state — chat, proposals, decisions, the diagnosis — is read
+through the control plane from the live runner
+(`GET /control/v1/tasks/:id/conductor`), or, for a stopped task, from its
+read-only runner (D63). A runner restarted on its storage
+answers the chat messages it left unanswered and diagnoses again a failed
+step it had not concluded about.
+
+## Task materials
+
+A *material* is a one-off, bounded set of regular files attached to a task:
+input you hand the agent (a few files, a snapshot of a local folder) and
+small documents the task leaves for you. It is a copy, never a live mount of
+your machine, and it never becomes a commit in the product repository.
+
+```mermaid
+flowchart LR
+    you["your computer"]
+    cp[("control plane<br/>{state}/narsor-server/materials/")]
+    subgraph ts["task storage"]
+        mat["materials/&lt;material&gt;/<br/>$NARSOR_MATERIALS_DIR"]
+        out["outbox/&lt;name&gt;/<br/>$NARSOR_OUTBOX_DIR"]
+        agent["agent"]
+    end
+    you -- "materials upload" --> cp
+    cp -- "runner downloads,<br/>verifies SHA-256" --> mat
+    mat --> agent --> out
+    out -- "published when<br/>no step runs" --> cp
+    cp -- "materials download" --> you
+    class cp focal
+    class mat,out,agent narsor
+    class you ext
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
+
+* **Upload.** `narsor-cli task materials upload <task> <path>...` snapshots the
+  given files and folders once: each file under its own name, each folder's
+  content under the folder's name. Symbolic links are never followed; links,
+  sockets, FIFOs, devices and `.git` directories inside a folder are skipped
+  and listed on stderr; a link or special file named explicitly is refused.
+  Repeat an upload safely with `--id`: the same id with the same files
+  answers with the existing material, with other files it is refused.
+* **Delivery.** The task's runner learns about the material on its next
+  long-poll, downloads manifest and blobs with its own incarnation-bound
+  credential, verifies every SHA-256, and writes the files atomically to
+  `{task storage}/materials/<material>/` — beside the workspace, never in
+  it. The agent finds that directory in `$NARSOR_MATERIALS_DIR`. A material
+  uploaded to a queued or paused task waits for the next runner.
+* **Documents back.** Every folder the task writes into `$NARSOR_OUTBOX_DIR`
+  (`{task storage}/outbox/<name>/`) is published as a material labelled
+  `<name>` once no engine step runs, then removed from the outbox. A folder
+  the control plane refuses is renamed `<name>.rejected`. Download it with
+  `narsor-cli task materials download <task> <material> <dest-dir>`: it writes
+  only inside `<dest-dir>`, never through a symbolic link, and refuses to
+  overwrite an existing file unless `--force` (which still never replaces a
+  link or a directory).
+* **Expiry.** A material lives 7 days unless `--ttl-secs` says otherwise
+  (at most 30 days), or until you delete it. Deleting or expiring removes
+  the control plane's copy; a copy already delivered to task storage stays
+  there until the task is archived. Archive removes all of the task's
+  materials, and an archived task takes no new ones.
+
+Limits (per material unless stated): 1000 files, 16 MiB per file, 64 MiB in
+total (8 MiB for a document the task publishes), 32 materials and 256 MiB per
+task. Paths must be normalized relative paths: no absolute paths, `..`, `.`,
+empty components, backslashes, colons, control characters or `.git`
+components, at most 1024 bytes and 32 levels, and no two paths that differ
+only in letter case.
+
+Where the bytes live: at the control plane under `{state}/narsor-server/materials/` (one
+directory per task and material, blobs named by their SHA-256), outside task
+records, event logs and the SSE stream — events say only
+`material <id> uploaded|delivered|published|deleted|expired` with a file
+count and a byte total. An upload is staged and renamed into place only when
+complete and verified; anything a crash leaves half-done is removed at the
+next daemon start.
+
+API (owner, behind the owner gate; another owner's task is a `404`):
+
+| method | path | |
+| --- | --- | --- |
+| `POST` | `/control/v1/tasks/:task/materials` | upload (`application/vnd.narsor.material-bundle`) |
+| `GET` | `/control/v1/tasks/:task/materials` | list |
+| `GET` | `/control/v1/tasks/:task/materials/:material` | manifest |
+| `GET` | `/control/v1/tasks/:task/materials/:material/blobs/:sha256` | one blob |
+| `DELETE` | `/control/v1/tasks/:task/materials/:material` | delete |
+
+Runner (behind the runner credential, its own task only):
+`GET /runner/v1/materials/:material`, `GET …/blobs/:sha256`,
+`POST …/ack`, and `POST /runner/v1/materials` to publish.

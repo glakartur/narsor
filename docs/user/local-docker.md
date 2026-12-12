@@ -33,26 +33,14 @@ for workflows, the TUI, the CLI or the web interface.
 
 ## Setup
 
-The installer can do steps 1 and 3 for you: for the `local` role,
-`narsor-cli init` asks for the **work mode for local tasks** (`process` or
-`docker`), or takes `--local-mode docker`
-(`install.sh --role local --local-mode docker`, or
-`narsor-cli init --role local --local-mode docker`). It checks Docker, writes
-`controller.local.mode: docker` and, when the catalogue has no runtime
-catalogue yet, creates `{catalog}/runtime/runtime.yaml` with the example
-task image (`base-tools` and `claude-code`) and copies the component scripts
-into `{catalog}/runtime/components/`. An existing
-`{catalog}/runtime/runtime.yaml` is left unchanged. When `init` keeps an existing configuration (an update), the work
-mode that configuration sets is the default answer, and
-`--non-interactive` uses it unless `--local-mode` is given. Then store the
-Claude Code token (step 2):
+If you chose the `docker` work mode when you installed Narsor (see
+[Local tasks: process or Docker](../install/linux.md#local-tasks-process-or-docker),
+or `narsor-cli init --role local --local-mode docker`), steps 1 and 3 are
+done: the configuration has `controller.local.mode: docker` and the
+catalogue has the example task image. Store the Claude Code token (step 2)
+and go on with step 4.
 
-```console
-$ claude setup-token                              # prints a long-lived token
-$ narsor-cli secret set claude-token < token-file
-```
-
-By hand:
+The steps:
 
 1. Define the task image in the catalogue, `{catalog}/runtime/runtime.yaml`
    (see [The task image](#the-task-image)). The example catalogue has one:
@@ -249,7 +237,7 @@ Narsor itself has no registry allowlist.
   controller still uses it; the build warns.
 * Every secret a component or `task_image.secrets` names must be a secret of
   the Kubernetes backend (see
-  [Secrets](../operations/remote-backends.md#4-secrets)).
+  [Secrets](catalogue.md#secrets)).
 
 ### Refresh the environment of a task
 

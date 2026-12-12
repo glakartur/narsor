@@ -8,12 +8,39 @@ instance namespace. The cluster delivers each requirement with its own
 components (an admission engine, a CSI driver, a network plugin, platform
 quotas); Narsor does not care which.
 
+```mermaid
+flowchart TB
+    subgraph narsor["Narsor ships: namespaced objects of the instance"]
+        direction LR
+        n1["narsor-server<br/>+ state PVC"]
+        n2["narsor-controller<br/>+ ServiceAccount, Role"]
+        n3["NetworkPolicies of<br/>the server's listeners"]
+    end
+    subgraph cluster["The cluster delivers: the contract"]
+        direction LR
+        c1["task StorageClass<br/>reclaimPolicy: Delete"]
+        c2["quota that admits<br/>the largest task"]
+        c3["admission rules: no privileged<br/>Pods, no hostPath, controller<br/>cannot delete itself"]
+        c4["task egress<br/>NetworkPolicy"]
+    end
+    doctor["narsor-admin doctor<br/>tries the forbidden thing,<br/>expects a refusal"]
+    narsor -- "relies on" --> cluster
+    doctor -. "checks outcomes" .-> cluster
+    profile["site profile<br/>admin.yaml + manifests/"] -- "delivers the<br/>namespaced part" --> cluster
+    class n1,n2,n3 narsor
+    class c1,c2,c3,c4 ext
+    class doctor focal
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
+
 `narsor-admin doctor` checks every requirement as an outcome, not as a
 mechanism: it does not look for a policy object, it tries the forbidden
 thing and expects a refusal. The [example site profiles](../../deploy/site-profiles/README.md)
 show two ways to deliver the contract. For the commands (`instance add`,
 `--accept`, `doctor <user>`), see
-[Administering Narsor on Kubernetes](administration.md#narsor-admin-doctor-user).
+[`narsor-admin` reference](narsor-admin.md#narsor-admin-doctor-user).
 
 ## Requirements and outcomes
 
@@ -141,7 +168,7 @@ A NetworkPolicy without `Egress` in its `policyTypes` limits only
 ingress. Whether the
 network plugin enforces it cannot be seen from the namespace: confirm that
 with the cluster administrators, or test it as
-[the Rancher quick start](rancher-quickstart.md#do-networkpolicies-work) shows.
+[Install on Kubernetes](../install/kubernetes.md#do-networkpolicies-work) shows.
 
 ## Optional: separate instance and task namespaces
 
@@ -153,7 +180,7 @@ listeners). Narsor does not require it.
 ## The rights `doctor` needs
 
 `doctor` runs with the installer's own rights (see
-[The rights the Narsor administrator needs](administration.md#the-rights-the-narsor-administrator-needs)):
+[The rights of the Narsor administrator](../install/kubernetes.md#4-the-rights-of-the-narsor-administrator)):
 
 - `get` on StorageClasses, for `task-storage-deletes`;
 - `impersonate` on the namespace's `narsor-controller` service account,

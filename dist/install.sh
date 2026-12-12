@@ -403,8 +403,8 @@ install() {
     # Konfiguracja najpierw: błąd walidacji nie zostawia po sobie binariów.
     step "Configuration"
     if [[ "$role" == admin ]]; then
-        # narsor-admin reads its own admin.yaml (docs/operations/administration.md).
-        printf 'narsor-admin reads ~/.config/narsor/admin.yaml; see the administration guide.\n'
+        # narsor-admin reads its own admin.yaml (docs/operations/narsor-admin.md).
+        printf 'narsor-admin reads ~/.config/narsor/admin.yaml; see docs/install/kubernetes.md.\n'
     else
         local init_args=(init --role "$role")
         ((non_interactive)) && init_args+=(--non-interactive)

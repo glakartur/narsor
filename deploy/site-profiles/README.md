@@ -19,7 +19,7 @@ as they are.
 ## `admin.yaml` keys of a site profile
 
 Next to the keys described in
-[Administering Narsor on Kubernetes](../../docs/operations/administration.md#adminyaml),
+[`narsor-admin` reference](../../docs/operations/narsor-admin.md#adminyaml),
 a profile sets:
 
 | Key | Meaning |

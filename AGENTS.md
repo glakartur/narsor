@@ -68,7 +68,8 @@ change needs them. Binaries must sit next to each other; see
 - `docs/brainstorms/`, `docs/plans/` — requirements and implementation
   plans. `docs/code-reviews/`, `docs/residual-review-findings/`,
   `docs/follow-ups/` — review output and deferred work.
-- `docs/operations/`, `docs/user/` — operator and user documentation.
+- `docs/install/`, `docs/operations/`, `docs/user/` — installation guides,
+  operator reference and user documentation; `docs/README.md` is the index.
 
 ## Testing Guidelines & Philosophy
 

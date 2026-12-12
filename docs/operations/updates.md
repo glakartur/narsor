@@ -2,9 +2,7 @@
 
 This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
-listed here need no special order. The update notes of the remote backends
-(automatic resume, the read-only runner) are in
-[Remote execution backends](remote-backends.md).
+listed here need no special order.
 
 ## Update to the Kubernetes cluster contract
 
@@ -81,7 +79,7 @@ contract. For the instances you already run:
 1. **Write the site profile into `admin.yaml`.** Delete
    `network_policies_enforced`: `narsor-admin` refuses a file that names
    it. Add the keys of a site profile (see
-   [Site profile keys](administration.md#site-profile-keys)):
+   [Site profile keys](narsor-admin.md#site-profile-keys)):
    - `namespace.mode: create` for the namespaces `narsor-admin` created. A
      registry entry without a namespace mode is read as `create`.
      `namespace.labels`: the label your new admission bindings select.
@@ -100,7 +98,7 @@ contract. For the instances you already run:
    different name, so applying it first leaves no window in which running
    tasks have no egress policy.
 3. **Upgrade the instances**, as
-   [Administering Narsor on Kubernetes](administration.md#narsor-admin-upgrade---all--user---images-filetag)
+   [Administering Narsor on Kubernetes](narsor-admin.md#narsor-admin-upgrade---all--user---images-filetag)
    describes.
 4. **Run `narsor-admin doctor <user>`** for each instance. It checks the
    backend configuration and every outcome of the
@@ -536,7 +534,7 @@ runs.
 
 The `runtime.yaml` key of a catalogue ConfigMap now maps to
 `runtime/runtime.yaml` (see
-[The catalogue in a ConfigMap](remote-backends.md#the-catalogue-in-a-configmap)).
+[The catalogue in a ConfigMap](../user/catalogue.md#the-catalogue-in-a-configmap)).
 If you keep your own copy of the init script, change that mapping. Also make
 the script delete `{catalog}/runtime.yaml` before the copy, as it already
 empties `automations/` and `queues/`. Otherwise, on a catalogue that
@@ -681,7 +679,7 @@ values the old files are in `global.root` and move below
 
 For the `local` and `server` roles the installer runs `narsor-migrate`
 after it installed the binaries and stopped the running Narsor processes
-(see [Installation](installation.md#install-a-role)):
+(see [Install on Linux](../install/linux.md)):
 
 - **Interactive:** `narsor-migrate` prints its plan, runs its checks and
   asks `Back up and migrate now? [y/N]`.
@@ -852,7 +850,7 @@ same roots.
    migration.
 2. Kubernetes: apply the new `controller-rbac.yaml` before you deploy the
    new controller image (see
-   [Remote execution backends](remote-backends.md)).
+   [Plain manifests](instance-chart.md#plain-manifests)).
 3. Start the server.
 4. Then migrate and start the controllers on other machines (see
    "Controllers started by hand").
@@ -1242,7 +1240,7 @@ the chat:
   result is "not pushed", and the commit stays in the conductor's clone.
 - A **merge or pull request** needs a secret with env delivery named
   `GH_TOKEN` (GitHub) or `GITLAB_TOKEN` (GitLab) in the task's profile (see
-  [Remote backends](remote-backends.md)). `GH_HOST` and `GITLAB_HOST`, if
+  [Secrets](../user/catalogue.md#secrets)). `GH_HOST` and `GITLAB_HOST`, if
   you declare them the same way, name an enterprise or self-managed host.
   Without them, only `github.com` and `gitlab.com` are forges. Without the
   token, the result is "not opened". The branch stays pushed.
@@ -1360,3 +1358,34 @@ Update all parts in the same maintenance window:
    was not changed fails on its first run (the example scripts stop when
    `contract_version` is not `2`). `narsor-cli observer show OBSERVER` shows
    the error.
+
+## Update to the read-only runner (D63)
+
+A stopped task is read by a read-only runner (see
+[Lifecycle](../user/tasks.md#lifecycle)).
+
+Upgrade in this order. First the control plane (the daemon), then the
+controllers, then the clients (CLI, TUI) together with their server. The
+cluster's admission policy must let a Pod named `...-reader` mount its own
+task PVC `readOnly` (the example rules of the [cluster
+contract](cluster-contract.md) do). When the policy refuses the reader Pod,
+the reads of stopped tasks stay at `reader_starting`. An older controller
+does not start readers. An older client does not know `reader_starting` and
+shows an ordinary "unavailable". Two points are not tested on a real
+cluster: `flock` on a read-only PVC (NFS and other real volumes), and the
+CEL expressions of the example policy.
+
+## Update to automatic resume (D58)
+
+The control plane resumes an interrupted task on its own (see
+[Lifecycle](../user/tasks.md#lifecycle)).
+
+Upgrade the control plane (the daemon) first, then the controllers. An older
+control plane refuses a newer controller's `LossConfirmed`; the controller
+says so once per task in its log and the task stays `Unknown` until its
+owner acts. An older controller never sends it, so its `Unknown` tasks wait
+for the owner as before. Clients (CLI, TUI) built before this version cannot
+decode the new events (`AutoResumed`, `AutoResumeExhausted`) and
+observations (`LossConfirmed`) in the history and the event stream, so
+upgrade them together with the server; clients of this version and later
+read anything newer as "unrecognised" and keep going.

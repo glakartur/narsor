@@ -73,7 +73,7 @@ spec:
         pattern:
           spec:
             # The task_storage_class of admin.yaml.
-            storageClassName: ceph04-CHANGE-ME
+            storageClassName: CHANGE-ME
             X(dataSource): "null"
             X(dataSourceRef): "null"
             X(volumeName): "null"

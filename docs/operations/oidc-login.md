@@ -12,9 +12,28 @@ narsor                            # the TUI
 ```
 
 The server settings are in [the configuration reference](../user/configuration.md)
-and the network-mode setup is in [remote backends, §2](remote-backends.md#network-mode).
+and the network-mode setup is in [The control plane](server.md#network-mode).
 
 ## 1. What the CLI does
+
+```mermaid
+sequenceDiagram
+    participant U as narsor-cli auth login
+    participant S as Narsor server
+    participant I as identity provider
+    participant B as browser
+    U->>S: GET /auth/v1/client-config (public)
+    S-->>U: issuer, client id, scopes, redirect URI
+    U->>I: GET /.well-known/openid-configuration
+    U->>B: open the authorization URL (PKCE)
+    B->>I: the user signs in
+    I-->>U: redirect to http://127.0.0.1/callback with a code
+    U->>I: exchange the code for tokens
+    U->>U: store the tokens in ~/.cache/narsor/login/ (0600)
+    U->>S: auth whoami with the access token
+    S->>I: verify the token (JWKS)
+    S-->>U: Signed in as <subject>
+```
 
 1. It reads `GET <server>/auth/v1/client-config`. This route is public (no
    token). It gives the issuer, the client id, the scopes, the extra
