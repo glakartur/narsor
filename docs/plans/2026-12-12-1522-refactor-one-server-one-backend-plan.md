@@ -1,7 +1,7 @@
 ---
 title: "refactor: One server, one backend; the controller owns the execution environment"
 type: refactor
-status: active
+status: completed
 date: 2026-12-12
 origin: docs/brainstorms/2026-12-12-one-server-one-backend-requirements.md
 ---
