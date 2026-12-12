@@ -517,12 +517,22 @@ impl ExecutionBackend for LocalBackend {
     /// With a control plane beyond this machine, only the environment this
     /// controller last pinned for the task: neither one it never assembled
     /// nor an earlier one it superseded.
+    ///
+    /// A spec the server assembled before Phase B keeps its stored
+    /// environment as planned: like before Phase B, only the untrusted-server
+    /// checks of every launch ([`LaunchCheck`]) apply to it.
     fn check_pinned_environment(
         &self,
         task_id: &TaskId,
         spec: &TaskLaunchSpec,
     ) -> Result<(), String> {
         if !self.config.own_environments_only {
+            return Ok(());
+        }
+        // R25: old-spec compatibility — remove when every task created before
+        // Phase B is archived or refreshed; see
+        // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+        if !spec.is_controller_environment() {
             return Ok(());
         }
         let Some(environment) = spec.pinned_environment() else {
@@ -715,7 +725,8 @@ mod tests {
     /// With a control plane beyond this machine a pinned environment is
     /// used only when it is the one this controller last pinned for that
     /// task — also after a restart — never one the server made up, took
-    /// from another task, or rolled back to after a newer pin.
+    /// from another task, or rolled back to after a newer pin. A task
+    /// created before Phase B keeps its stored environment (R25).
     #[tokio::test]
     async fn only_the_environment_this_controller_last_pinned_for_the_task_is_used() {
         use narsor_controller_runtime::environment::{
@@ -784,6 +795,21 @@ mod tests {
                 "{case}: {problem}"
             );
         }
+
+        // R25: a task created before Phase B keeps its stored environment;
+        // only the untrusted-server checks of every launch apply to it.
+        let old_task = TaskLaunchSpec::new(
+            "wf",
+            1,
+            serde_json::json!({}),
+            TaskWorkspace::none(),
+            ResolvedEnvironment::harness_only("codex"),
+            narsor_model::domain::ResourceProfile::new(1000, 2048),
+        );
+        assert_eq!(
+            restarted.check_pinned_environment(&task_2, &old_task),
+            Ok(())
+        );
     }
 
     #[tokio::test]
