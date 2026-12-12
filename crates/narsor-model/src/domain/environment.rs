@@ -903,6 +903,11 @@ pub struct ResolvedEnvironment {
     pub task_image: Option<TaskImage>,
     /// `sha256:` hash of every field above (R21).
     pub identity: String,
+    /// The per-step images, now removed, of a task created before: kept as
+    /// stored and written back unchanged, so its identity and launch-spec
+    /// digest still verify. Never read; empty for a new environment.
+    #[serde(default, rename = "step_images")]
+    stored_step_images: BTreeMap<String, serde_json::Value>,
 }
 
 impl ResolvedEnvironment {
@@ -910,24 +915,48 @@ impl ResolvedEnvironment {
     /// no tools, no profile, no secrets. What a task on the local adapter
     /// minimally needs, and a compact fixture for orchestration tests.
     pub fn harness_only(harness: impl Into<String>) -> Self {
-        Self {
-            base_image: None,
-            runtime_bundle: None,
-            tools: BTreeMap::new(),
-            profile: ResolvedProfile {
-                id: "none".to_string(),
-                version: 0,
-                digest: canonical_sha256(&serde_json::Value::Null),
-                settings: BTreeMap::new(),
-                skills: Vec::new(),
-                tools: Vec::new(),
-            },
-            harness: harness.into(),
-            secrets: Vec::new(),
-            task_image: None,
-            identity: String::new(),
-        }
+        let profile = ResolvedProfile {
+            id: "none".to_string(),
+            version: 0,
+            digest: canonical_sha256(&serde_json::Value::Null),
+            settings: BTreeMap::new(),
+            skills: Vec::new(),
+            tools: Vec::new(),
+        };
+        Self::unsealed(
+            None,
+            None,
+            BTreeMap::new(),
+            profile,
+            harness.into(),
+            Vec::new(),
+            None,
+        )
         .sealed()
+    }
+
+    /// An environment of these parts, its identity not yet computed: see
+    /// [`Self::sealed`].
+    pub fn unsealed(
+        base_image: Option<ResolvedImage>,
+        runtime_bundle: Option<ResolvedImage>,
+        tools: BTreeMap<String, ResolvedImage>,
+        profile: ResolvedProfile,
+        harness: String,
+        secrets: Vec<SecretReference>,
+        task_image: Option<TaskImage>,
+    ) -> Self {
+        Self {
+            base_image,
+            runtime_bundle,
+            tools,
+            profile,
+            harness,
+            secrets,
+            task_image,
+            identity: String::new(),
+            stored_step_images: BTreeMap::new(),
+        }
     }
 
     /// Computes and stores [`Self::identity`].
@@ -987,16 +1016,17 @@ impl ResolvedEnvironment {
     }
 }
 
-/// The serialized form keeps the empty `step_images` map that per-step
-/// images, now removed, left in every stored environment. The environment
-/// identity and the launch-spec digest hash these bytes, so writing the
-/// constant keeps every stored task verifying. Reading ignores the key.
+/// The serialized form keeps the `step_images` map that per-step images,
+/// now removed, left in every stored environment: as stored, empty for a
+/// new environment. The environment identity and the launch-spec digest
+/// hash these bytes, so writing them back keeps every stored task
+/// verifying.
 impl Serialize for ResolvedEnvironment {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         struct Wire<'a> {
             base_image: &'a Option<ResolvedImage>,
-            step_images: BTreeMap<String, ResolvedImage>,
+            step_images: &'a BTreeMap<String, serde_json::Value>,
             runtime_bundle: &'a Option<ResolvedImage>,
             tools: &'a BTreeMap<String, ResolvedImage>,
             profile: &'a ResolvedProfile,
@@ -1016,10 +1046,11 @@ impl Serialize for ResolvedEnvironment {
             secrets,
             task_image,
             identity,
+            stored_step_images,
         } = self;
         Wire {
             base_image,
-            step_images: BTreeMap::new(),
+            step_images: stored_step_images,
             runtime_bundle,
             tools,
             profile,

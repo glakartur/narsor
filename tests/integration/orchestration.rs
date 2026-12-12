@@ -6667,6 +6667,44 @@ fn an_episode_stored_with_another_queue_takes_the_definitions_at_recovery() {
     assert_eq!(gate.watch, declared_review_watch());
 }
 
+#[test]
+fn gates_outlive_an_unreadable_pinned_definition_at_recovery() {
+    let fx = Fixture::new();
+    let lease = long_lease(&fx, "controller-a");
+    running_with_workflow(&fx, "task-1", WATCHED_REVIEW, &lease);
+    wait_at_gate(&fx, "task-1", "ask-1", review_watch());
+    rewrite_stored(&fx, "task-1", |record| {
+        let mut exiting = record["watched_gate"].clone();
+        exiting["episode"] = "ask-0".into();
+        record.insert("exiting_gates".into(), serde_json::json!([exiting]));
+        record["launch_spec"]["definition"] = "not a workflow".into();
+    });
+    let before = fx.control.task(&task("task-1")).unwrap();
+
+    fx.reopen().recover().unwrap();
+
+    let after = fx.control.task(&task("task-1")).unwrap();
+    assert_eq!(episode_of(&after.watched_gate), Some("ask-1"));
+    assert_eq!(after.watched_gate, before.watched_gate);
+    assert_eq!(after.exiting_gates, before.exiting_gates);
+    assert_eq!(after.exiting_gates.len(), 1);
+}
+
+#[test]
+fn a_gate_the_readable_definition_no_longer_watches_is_dropped_at_recovery() {
+    let fx = Fixture::new();
+    let lease = long_lease(&fx, "controller-a");
+    running_with_workflow(&fx, "task-1", WATCHED_REVIEW, &lease);
+    wait_at_gate(&fx, "task-1", "ask-1", review_watch());
+    rewrite_stored(&fx, "task-1", |record| {
+        record["watched_gate"]["watch"]["step"] = "implement".into();
+    });
+
+    fx.reopen().recover().unwrap();
+
+    assert_eq!(fx.control.task(&task("task-1")).unwrap().watched_gate, None);
+}
+
 // ---------------------------------------------------------------------------
 // Refreshing the environment of a task (U3 of the environment refresh)
 // ---------------------------------------------------------------------------

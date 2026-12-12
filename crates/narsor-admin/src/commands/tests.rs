@@ -596,6 +596,32 @@ fn add_never_adopts_foreign_objects_unless_asked() {
 }
 
 #[test]
+fn add_refuses_to_adopt_a_namespace_other_than_the_default_one() {
+    let cluster = FakeCluster::default();
+    cluster.foreign_namespace("team-ns");
+    cluster.ops.borrow_mut().clear();
+
+    let error = add_user(
+        &cluster,
+        &config(""),
+        "alice",
+        Some("team-ns"),
+        "1.4.0",
+        true,
+        &mut Vec::new(),
+    )
+    .expect_err("adopting team-ns would let `instance remove` delete it")
+    .to_string();
+
+    assert!(
+        error.contains("--adopt") && error.contains("team-ns") && error.contains("narsor-u-alice"),
+        "{error}"
+    );
+    assert!(cluster.ops().is_empty(), "{:?}", cluster.ops());
+    assert!(cluster.registry().unwrap().is_empty());
+}
+
+#[test]
 fn list_goes_on_past_an_instance_it_cannot_read() {
     let cluster = FakeCluster::default();
     let config = config("");

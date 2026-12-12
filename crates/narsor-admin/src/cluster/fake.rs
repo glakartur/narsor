@@ -73,7 +73,7 @@ impl Default for FakeContract {
             state_pvc_delete_allowed: false,
             quota_refuses_pods: false,
             network_policies: vec![json!({
-                "metadata": {"name": "narsor-task-egress"},
+                "metadata": {"name": "narsor-site-task-egress"},
                 "spec": {
                     "podSelector": {
                         "matchLabels": {"app.kubernetes.io/managed-by": "narsor"},

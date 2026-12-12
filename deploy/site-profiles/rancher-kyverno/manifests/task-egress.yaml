@@ -8,7 +8,7 @@
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: narsor-task-egress
+  name: narsor-site-task-egress
 spec:
   podSelector:
     matchLabels:

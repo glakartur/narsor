@@ -64,6 +64,7 @@ pub fn run(
 ) -> Result<()> {
     let user = request.user;
     let name = instance_name(cluster, config, request)?;
+    check_adoption(config.namespace.mode, &name, request.adopt)?;
     let earlier_acceptance = cluster
         .registry()?
         .remove(user)
@@ -214,6 +215,21 @@ fn instance_name(
         )));
     }
     Ok(name)
+}
+
+/// Refuses, before any change, `--adopt` in `create` mode for a namespace
+/// other than the default `narsor-u-<user>`: the adopted Namespace would
+/// be marked as narsor-admin's own and `instance remove` would delete it.
+fn check_adoption(mode: NamespaceMode, name: &InstanceName, adopt: bool) -> Result<()> {
+    let default = InstanceName::new(&name.user)?.namespace;
+    if adopt && mode == NamespaceMode::Create && name.namespace != default {
+        return Err(AdminError::Invalid(format!(
+            "--adopt takes over only the default namespace {default}, not {}: in the create \
+             mode `instance remove` deletes the namespace it installed into",
+            name.namespace
+        )));
+    }
+    Ok(())
 }
 
 /// Prepares the instance's Namespace, applies the site profile's

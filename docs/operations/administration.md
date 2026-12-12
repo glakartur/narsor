@@ -241,7 +241,9 @@ is `narsor-u-<user>`. The options are:
 - `--images`: an `images.json` file or a release tag. Default: `images` in
   `admin.yaml`.
 - `--adopt`: install into a Namespace (in the `create` mode) and keep Secrets that
-  `narsor-admin` did not create.
+  `narsor-admin` did not create. In the `create` mode, `add` refuses `--adopt`
+  with a namespace other than `narsor-u-<user>`: `instance remove` deletes the
+  namespace.
 - `--accept`: a hardening outcome of the cluster contract that the cluster does not
   deliver and that you accept (repeatable), for example
   `--accept task-egress-limited`. `add` refuses a name that is not an

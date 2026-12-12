@@ -564,7 +564,7 @@ instance.
 **NetworkPolicies.** `narsor-server-public` lets only the gateway (or
 `publicFrom`) reach the public port; `narsor-server-internal` lets Pods of
 the namespace and the gateway reach the internal port. Task egress is not
-part of the chart: the example site profiles carry a `narsor-task-egress`
+part of the chart: the example site profiles carry a `narsor-site-task-egress`
 NetworkPolicy that lets task Pods reach the server's internal port, DNS,
 and addresses outside the private, link-local, loopback and multicast
 ranges, with a commented block to open your Git hosts. The `admin` role may

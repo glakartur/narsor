@@ -90,15 +90,18 @@ contract. For the instances you already run:
    - `manifests`: a directory with the quota, the LimitRange and the task
      egress NetworkPolicy you want in each namespace. Copy them from the
      [example site profiles](../../deploy/site-profiles/README.md).
-2. **Upgrade the instances**, as
-   [Administering Narsor on Kubernetes](administration.md#narsor-admin-upgrade---all--user---images-filetag)
-   describes.
-3. **Apply the profile to each instance namespace.** Run
-   `kubectl apply -n NAMESPACE -f MANIFESTS_DIR`, and
+2. **Apply the profile to each instance namespace before you upgrade it.**
+   Run `kubectl apply -n NAMESPACE -f MANIFESTS_DIR`, and
    `kubectl label namespace NAMESPACE KEY=VALUE` for each label of
    `namespace.labels`. Replace `NAMESPACE` with the instance namespace
    (`narsor-admin instance list` shows it) and `MANIFESTS_DIR` with your
-   `manifests` directory.
+   `manifests` directory. The upgrade deletes the chart's old
+   `narsor-task-egress`; the profile's `narsor-site-task-egress` has a
+   different name, so applying it first leaves no window in which running
+   tasks have no egress policy.
+3. **Upgrade the instances**, as
+   [Administering Narsor on Kubernetes](administration.md#narsor-admin-upgrade---all--user---images-filetag)
+   describes.
 4. **Run `narsor-admin doctor <user>`** for each instance. It checks the
    backend configuration and every outcome of the
    [cluster contract](cluster-contract.md). The registry of an existing

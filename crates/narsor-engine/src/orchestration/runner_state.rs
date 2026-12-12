@@ -25,8 +25,10 @@ use super::model::{
 use super::store::TimelineWrite;
 use crate::automations::HookPhase;
 use crate::domain::display::bounded_detail;
-use crate::domain::{gate_watch, GateWatchConfig, WorkflowDefinition};
-use crate::domain::{one_line_label, without_unsafe_chars, TaskId, GENERATED_TITLE_MAX_CHARS};
+use crate::domain::{
+    gate_watch, one_line_label, without_unsafe_chars, GateWatchConfig, TaskId, WorkflowDefinition,
+    GENERATED_TITLE_MAX_CHARS,
+};
 use crate::environment::backend::DEFAULT_SLOT_RELEASE_GRACE_SECS;
 use crate::observers::secs_duration;
 use chrono::{DateTime, Duration, Utc};
@@ -1100,16 +1102,19 @@ fn declared_gate(
 
 /// The gates of `record` (the one it waits at, and those whose exit
 /// scripts still run) as its pinned workflow declares them, `true` when
-/// one changed. A gate the definition no longer declares with `watch` is
-/// dropped. Gates stored before the control plane derived them hold what
-/// the runner named.
+/// one changed. A gate a readable definition no longer declares with
+/// `watch` is dropped; an unreadable definition keeps every gate as
+/// stored, so pending exit scripts still run. Gates stored before the
+/// control plane derived them hold what the runner named.
 pub(super) fn redeclare_gates(record: &mut TaskRecord) -> bool {
     if record.watched_gate.is_none() && record.exiting_gates.is_empty() {
         return false;
     }
-    let definition = pinned_definition(record);
+    let Some(definition) = pinned_definition(record) else {
+        return false;
+    };
     let redeclared = |gate: &WatchedGate| {
-        let watch = declared_gate(definition.as_ref()?, &gate.watch.step, &gate.watch.params)?;
+        let watch = declared_gate(&definition, &gate.watch.step, &gate.watch.params)?;
         Some(WatchedGate {
             watch,
             ..gate.clone()

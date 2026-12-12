@@ -911,16 +911,15 @@ impl CatalogLaunchResolver {
             )?;
         }
 
-        let environment = ResolvedEnvironment {
+        let environment = ResolvedEnvironment::unsealed(
             base_image,
             runtime_bundle,
             tools,
-            profile: profile.resolve(),
-            harness: String::new(),
-            secrets: secrets.0.into_values().collect(),
-            task_image: sealed_task_image,
-            identity: String::new(),
-        };
+            profile.resolve(),
+            String::new(),
+            secrets.0.into_values().collect(),
+            sealed_task_image,
+        );
         Ok((environment, profile))
     }
 }
