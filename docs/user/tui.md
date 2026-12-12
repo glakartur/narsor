@@ -117,14 +117,15 @@ and conductor proposals.
 - For an agent question with options, choose an option and, if you want, add
   a note. To write freely, use *Chat*.
 
-**Write to the agent** is the first choice of each panel. What it does depends
-on the task:
+**Write to the agent** is the first choice of each panel. The server decides
+what it does, and the description next to it tells you:
 
 | The task | Your message |
 |---|---|
 | Asks a question | A message in the same agent session. |
 | Asks for an approval or a permission | A refusal with your note (never an approval). |
-| Is stopped, or its step failed | A note to the agent. The task starts again and the agent continues the step, in the same session when possible. |
+| Is paused | The task resumes, and the agent gets your text. |
+| Lost its workload, or its step failed | The task starts again and the agent continues the step with your text. *Resumes the step in the same agent session* means the agent keeps its session. *Note: the agent session cannot be resumed* means the step starts again in a new session, with your text as a note. |
 
 ## Actions
 
@@ -162,7 +163,8 @@ list as `↻ sending…` until the server lists it.
 
 - **Harness** (view menu): choose the default agent harness of the
   installation, or go back to the one in the configuration. New tasks use it
-  at once; running tasks from their next agent step.
+  at once. Running tasks use it from their next agent action and the next
+  call of the conductor.
 - **Limit** (view menu): raise or lower the number of tasks that run at the
   same time. The change stays until the server restarts.
 
