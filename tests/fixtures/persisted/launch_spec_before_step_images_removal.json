@@ -1,0 +1,70 @@
+{
+  "version": 4,
+  "workflow_id": "wf",
+  "workflow_version": 2,
+  "inputs": {
+    "ticket": "A-1"
+  },
+  "workspace": {
+    "repositories": []
+  },
+  "environment": {
+    "base_image": {
+      "reference": "registry.example/base:1",
+      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "pinned": "registry.example/base@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tag_resolved": false,
+      "source": {
+        "kind": "workflow",
+        "workflow": "wf"
+      }
+    },
+    "step_images": {},
+    "runtime_bundle": {
+      "reference": "registry.example/bundle:1",
+      "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "pinned": "registry.example/bundle@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "tag_resolved": false,
+      "source": {
+        "kind": "runtime_bundle"
+      }
+    },
+    "tools": {
+      "gh": {
+        "reference": "registry.example/gh:2",
+        "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "pinned": "registry.example/gh@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "tag_resolved": false,
+        "source": {
+          "kind": "tool",
+          "tool": "gh"
+        }
+      }
+    },
+    "profile": {
+      "id": "dev",
+      "version": 3,
+      "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "settings": {
+        "model": "opus"
+      },
+      "skills": [
+        "review"
+      ],
+      "tools": [
+        "gh"
+      ]
+    },
+    "harness": "claude",
+    "secrets": [],
+    "identity": "sha256:293e5f21e97a04e7c78c0a8a29f770c1876dda792a453da655386eec6ea5cebc"
+  },
+  "resources": {
+    "cpu_millicores": 1000,
+    "memory_mib": 1024
+  },
+  "definition": null,
+  "ticket": "A-1",
+  "title": "Fixture",
+  "digest": "sha256:1fd773e0de1295d4d3e31fa2e1fe340ba62389fe437473bcc4efd8be7e848d19"
+}

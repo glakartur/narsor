@@ -32,19 +32,6 @@
 {{- end -}}
 {{- end -}}
 
-{{/* An image reference's registry prefix: up to and including the last '/'
-     before '@'. */}}
-{{- define "narsor-instance.registryPrefix" -}}
-{{- regexReplaceAll "[^/]*@sha256:.*$" . "" -}}
-{{- end -}}
-
-{{/* The registries a task image may come from. */}}
-{{- define "narsor-instance.allowedRegistries" -}}
-{{- $list := list (include "narsor-instance.registryPrefix" .Values.images.runtime) (include "narsor-instance.registryPrefix" .Values.images.taskBase) -}}
-{{- $list = concat $list (.Values.backend.allowedRegistries | default list) | compact | uniq -}}
-{{- toJson $list -}}
-{{- end -}}
-
 {{/* "true" when the user-owned object `name` is to be rendered: seeding is
      on and no object of that name exists yet. */}}
 {{- define "narsor-instance.seeded" -}}

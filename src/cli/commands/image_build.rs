@@ -198,8 +198,8 @@ pub fn image_build_reporting(
     println!("Pushed {}", built.image);
     println!(
         "Recorded it in {} as task_image.built. Next: copy runtime.yaml to the catalogue of the \
-         control plane (on Kubernetes the `runtime.yaml` key of the catalogue ConfigMap) and add \
-         the registry to `allowed_registries`.",
+         control plane (on Kubernetes the `runtime.yaml` key of the catalogue ConfigMap) and make \
+         sure the cluster's admission policy admits images from its registry.",
         file.display()
     );
     Ok(built)

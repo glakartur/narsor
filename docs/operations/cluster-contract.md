@@ -1,0 +1,379 @@
+# Cluster contract
+
+Narsor ships only its own namespaced objects: the server, the controller,
+their service accounts, Roles, RoleBindings, ConfigMaps, Services, state
+PVCs and the NetworkPolicies of the server's listeners. Everything a
+cluster must add around them is listed here as a requirement on the
+instance namespace. The cluster delivers each requirement with its own
+components (an admission engine, a CSI driver, a network plugin, platform
+quotas); Narsor does not care which.
+
+`narsor-admin doctor` checks every requirement as an outcome, not as a
+mechanism: it does not look for a policy object, it tries the forbidden
+thing and expects a refusal. The [example site profiles](../../deploy/site-profiles/README.md)
+show two ways to deliver the contract. For the commands (`instance add`,
+`--accept`, `doctor <user>`), see
+[Administering Narsor on Kubernetes](administration.md#narsor-admin-doctor-user).
+
+## Requirements and outcomes
+
+| Requirement | Class | `doctor` outcome | Delivered when |
+| --- | --- | --- | --- |
+| Task storage deletes its data with its claim | function | `task-storage-deletes` | the task StorageClass exists and has `reclaimPolicy: Delete` (or no `reclaimPolicy`, which defaults to `Delete`) |
+| Resource limits admit a task | function | `quota-fits-task` | the namespace has no quota, or its ResourceQuotas admit the server, the controller and the largest task together, and its LimitRanges admit the largest task |
+| Task Pods cannot run privileged | hardening | `no-privileged-pods` | a server-side dry-run, as the controller's service account, of the unchanged task Pod is accepted and of a privileged task Pod is denied by admission |
+| Task Pods cannot mount the host's file system | hardening | `no-host-path` | a dry-run, as the controller, of the unchanged task Pod is accepted and of a task Pod with a `hostPath` volume is denied by admission |
+| The controller cannot delete its own Pod or state PVC | hardening | `controller-protected` | a dry-run delete, as the controller, of the existing state PVC `narsor-controller-state` is denied by admission |
+| Task egress is limited | hardening | `task-egress-limited` | a NetworkPolicy with `Egress` in its `policyTypes` selects task Pods by their labels |
+
+**Function** outcomes are needed for Narsor to work correctly. When one is
+not delivered, `narsor-admin instance add` stops and exits non-zero, and
+the operator cannot accept it. `task-storage-deletes` stops the install
+before anything is written; every other outcome is checked after the
+chart is installed with the server and the controller at 0 replicas, and
+the instance stays at 0 replicas.
+
+**Hardening** outcomes limit what a compromised task or controller can do.
+When one is not delivered, `instance add` holds the instance at 0 replicas
+and continues only after the operator accepts that outcome by name
+(`--accept <outcome>`). The
+acceptance is recorded in the instance registry and shown by
+`doctor` and `instance list`.
+
+An outcome `doctor` cannot verify is reported as unverified with the
+reason, and counts as not delivered. That happens when `doctor` cannot read
+an object it needs, cannot impersonate the controller, the controller's
+Role does not allow the request, the unchanged control Pod is refused too,
+the state PVC does not exist, or a forbidden request is refused by
+something other than admission.
+
+## The requirements in detail
+
+### Task storage deletes its data (`task-storage-deletes`)
+
+Archiving a task deletes its PVC; the data must go with it. The task
+StorageClass (`task_storage_class` in `admin.yaml`) must therefore have
+`reclaimPolicy: Delete`. Narsor does not check this at runtime. `doctor`
+reads the StorageClass that `backend.yaml` names (`storage_class`), which
+needs the `get` right on StorageClasses. A StorageClass that does not exist
+is not delivered. `doctor` checks this outcome before `instance add`
+writes anything.
+
+Recommended, not checked by `doctor`: an admission rule that the controller
+creates task PVCs only in the task StorageClass, only under Narsor's names
+(`narsor-…-storage`), and without `dataSource`, `dataSourceRef` or
+`volumeName`, so a compromised controller cannot copy or bind another
+volume.
+
+### Resource limits admit a task (`quota-fits-task`)
+
+A namespace quota is optional. When one exists, it must admit the server,
+the controller and the largest task together; otherwise tasks fail at
+start with a quota error. The largest task is the largest
+`limits.max_resources` of the catalogue's Kubernetes backends
+(`backend.maxResources` of the instance chart); a task requests and is
+limited to that size.
+
+`doctor` adds the requests and the limits of the `narsor-server` and
+`narsor-controller` Deployments to the largest task, and compares the sums
+with every ResourceQuota's `cpu`, `requests.cpu`, `limits.cpu`, `memory`,
+`requests.memory` and `limits.memory`. A LimitRange whose `max` for a
+`Container` or a `Pod` is below the largest task is not delivered too.
+Other quota keys, and what other Pods in the namespace already use, are
+not checked.
+
+### Task Pods cannot gain host access (`no-privileged-pods`, `no-host-path`)
+
+The controller may create Pods, and creating a Pod is a way to reach the
+node. An admission rule that acts on requests from the namespace's
+`narsor-controller` service account must refuse privileged containers and
+`hostPath` volumes.
+
+`doctor` first asks whether the controller's Role allows creating Pods
+(`kubectl auth can-i --as`). It then dry-runs, as the controller, the task
+Pod the controller generates (its labels, service account, security
+contexts and the largest task's resources) as the control. Only when the
+control is accepted does it dry-run each forbidden variant, changed only
+in the forbidden field. A variant counts as denied only when admission
+refuses it: a webhook (`denied the request`), a ValidatingAdmissionPolicy
+(`denied request`) or Pod Security (`violates PodSecurity`). A refusal by
+RBAC, a quota, a missing object or schema validation leaves the outcome
+unverified. An accepted variant is not delivered.
+
+Recommended, not checked by `doctor`: refuse the rest of the shape the
+controller never generates (host namespaces, host ports, privilege
+escalation, added capabilities, a service account other than
+`narsor-task`, a mounted service-account token, images not pinned by
+digest, `envFrom` and `valueFrom` other than the runner's agent arguments,
+volumes other than `emptyDir`, the task's own PVC, Secrets and projected
+Secrets). The example below has these rules.
+
+### The controller cannot delete itself (`controller-protected`)
+
+The controller deletes task Pods and task PVCs when it archives a task. An
+admission rule must keep that right away from every other Pod and PVC, in
+particular the controller's own Pod and state PVC. The rule checks the
+old object's `narsor.dev/component` label: `workload` or `reader` for Pods,
+`storage` for PVCs. The controller has no `update` or `patch` right, so it
+cannot relabel an object before deleting it.
+
+`doctor` proves the rule through the state PVC `narsor-controller-state`:
+during the install the controller Pod does not exist yet (0 replicas). One
+rule over both kinds, as in the example, covers the Pod too. The dry-run
+delete runs only against the existing state PVC, and only when the
+controller's Role allows deleting PVCs; otherwise the outcome is
+unverified. A delete denied by admission is delivered; an accepted delete
+is not delivered.
+
+### Task egress is limited (`task-egress-limited`)
+
+Task Pods should reach only the server's internal port, DNS and the
+internet without private ranges, link-local (cloud metadata), loopback,
+"this network" and multicast. Open the Git hosts and other internal
+services tasks need with extra allow rules. The example profiles carry
+this NetworkPolicy.
+
+`doctor` checks only that such a NetworkPolicy exists: one with `Egress`
+in its `policyTypes` (or, without `policyTypes`, with an `egress` section)
+whose `podSelector` selects task Pods by their labels
+(`app.kubernetes.io/managed-by: narsor`, `narsor.dev/component: workload`).
+A NetworkPolicy without `Egress` in its `policyTypes` limits only
+ingress. Whether the
+network plugin enforces it cannot be seen from the namespace: confirm that
+with the cluster administrators, or test it as
+[the Rancher quick start](rancher-quickstart.md#do-networkpolicies-work) shows.
+
+## Optional: separate instance and task namespaces
+
+Narsor runs the server, the controller and the task Pods in one namespace.
+Splitting task Pods into a namespace of their own limits what a broken
+admission rule exposes (the controller's ConfigMaps and the server's
+listeners). Narsor does not require it.
+
+## The rights `doctor` needs
+
+`doctor` runs with the installer's own rights (see
+[The rights the Narsor administrator needs](administration.md#the-rights-the-narsor-administrator-needs)):
+
+- `get` on StorageClasses, for `task-storage-deletes`;
+- `impersonate` on the namespace's `narsor-controller` service account,
+  for the dry-runs. The built-in `admin` and `edit` roles grant it in their
+  namespace.
+
+Without them the affected outcomes are unverified.
+
+## Example: ValidatingAdmissionPolicies
+
+A cluster administrator installs these policies once per cluster
+(Kubernetes 1.30+). They take no parameters. Replace `narsor-delete` with
+your task StorageClass. The bindings select the namespaces labelled
+`narsor.dev/policy: enforce`; the [vanilla site profile](../../deploy/site-profiles/vanilla/admin.yaml)
+makes `narsor-admin` set that label on each instance namespace it creates.
+Each policy acts only on requests from that namespace's
+`narsor-controller` service account, so the Deployment controller and the
+namespace owner still create the controller Pod and its state PVC.
+
+```yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: narsor-task-pods
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers"]
+  matchConditions:
+    - name: controller-created-pods
+      expression: >-
+        request.userInfo.username ==
+        'system:serviceaccount:' + request.namespace + ':narsor-controller'
+  variables:
+    - name: containers
+      expression: >-
+        object.spec.containers +
+        (has(object.spec.initContainers) ? object.spec.initContainers : [])
+    - name: volumes
+      expression: "has(object.spec.volumes) ? object.spec.volumes : []"
+  validations:
+    - expression: "object.spec.serviceAccountName == 'narsor-task'"
+      message: "task Pods must run as the zero-RBAC workload service account"
+    - expression: >-
+        has(object.spec.automountServiceAccountToken) &&
+        object.spec.automountServiceAccountToken == false
+      message: "task Pods must not mount a service-account token"
+    - expression: >-
+        !(has(object.spec.hostNetwork) && object.spec.hostNetwork) &&
+        !(has(object.spec.hostPID) && object.spec.hostPID) &&
+        !(has(object.spec.hostIPC) && object.spec.hostIPC)
+      message: "host namespaces are not allowed"
+    - expression: "object.spec.restartPolicy == 'Never'"
+      message: "task Pods never restart on their own"
+    - expression: "!has(object.spec.ephemeralContainers)"
+      message: "ephemeral containers are not allowed"
+    - expression: >-
+        has(object.metadata.labels) &&
+        'app.kubernetes.io/managed-by' in object.metadata.labels &&
+        object.metadata.labels['app.kubernetes.io/managed-by'] == 'narsor' &&
+        'narsor.dev/component' in object.metadata.labels &&
+        object.metadata.labels['narsor.dev/component'] in ['workload', 'reader']
+      message: "task Pods carry app.kubernetes.io/managed-by: narsor and narsor.dev/component workload or reader (the egress NetworkPolicy selects them by these labels)"
+    - expression: >-
+        has(object.spec.securityContext) &&
+        has(object.spec.securityContext.runAsNonRoot) &&
+        object.spec.securityContext.runAsNonRoot == true
+      message: "task Pods run as non-root"
+    - expression: "variables.containers.all(c, c.image.matches('@sha256:[0-9a-f]{64}$'))"
+      message: "every image must be pinned by digest"
+    - expression: >-
+        variables.containers.all(c, !has(c.securityContext) ||
+        !has(c.securityContext.privileged) || c.securityContext.privileged == false)
+      message: "privileged containers are not allowed"
+    - expression: >-
+        variables.containers.all(c, has(c.securityContext) &&
+        has(c.securityContext.allowPrivilegeEscalation) &&
+        c.securityContext.allowPrivilegeEscalation == false)
+      message: "allowPrivilegeEscalation must be false"
+    - expression: >-
+        variables.containers.all(c, has(c.securityContext) &&
+        has(c.securityContext.capabilities) &&
+        has(c.securityContext.capabilities.drop) &&
+        'ALL' in c.securityContext.capabilities.drop &&
+        (!has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0))
+      message: "containers must drop ALL capabilities and add none"
+    - expression: >-
+        variables.containers.all(c, !has(c.ports) || c.ports.all(p, !has(p.hostPort)))
+      message: "host ports are not allowed"
+    - expression: >-
+        variables.containers.all(c, !has(c.envFrom) &&
+        (!has(c.env) || c.env.all(e, !has(e.valueFrom) ||
+        (e.name == 'NARSOR_RUNNER__AGENT_ARGS' &&
+        has(e.valueFrom.configMapKeyRef) &&
+        e.valueFrom.configMapKeyRef.name == 'narsor-controller-config' &&
+        e.valueFrom.configMapKeyRef.key == 'NARSOR_RUNNER__AGENT_ARGS' &&
+        has(e.valueFrom.configMapKeyRef.optional) &&
+        e.valueFrom.configMapKeyRef.optional))))
+      message: "only NARSOR_RUNNER__AGENT_ARGS from the controller ConfigMap may reach a task via env"
+    - expression: >-
+        variables.volumes.all(v, !has(v.hostPath) &&
+        (has(v.emptyDir) || has(v.persistentVolumeClaim) || has(v.secret) || has(v.projected)))
+      message: "only emptyDir, the task's PVC, Secret and projected volumes"
+    - expression: >-
+        variables.volumes.all(v, !has(v.persistentVolumeClaim) ||
+        (object.metadata.name.endsWith('-reader') ?
+        (v.persistentVolumeClaim.claimName ==
+        object.metadata.name.substring(0, size(object.metadata.name) - 7) + '-storage' &&
+        has(v.persistentVolumeClaim.readOnly) && v.persistentVolumeClaim.readOnly == true) :
+        v.persistentVolumeClaim.claimName == object.metadata.name + '-storage'))
+      message: "a task Pod mounts only its own task storage; a reader Pod (-reader) mounts it read-only"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: narsor-task-pods
+spec:
+  policyName: narsor-task-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        narsor.dev/policy: enforce
+---
+# Task storage: only the task StorageClass (its reclaimPolicy: Delete makes
+# archive destroy the data), only Narsor's names, and never a copy of, or a
+# binding to, another volume. CREATE only: the volume binder later updates
+# spec.volumeName.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: narsor-task-storage
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["persistentvolumeclaims"]
+  matchConditions:
+    - name: controller-created-pvcs
+      expression: >-
+        request.userInfo.username ==
+        'system:serviceaccount:' + request.namespace + ':narsor-controller'
+  validations:
+    - expression: >-
+        has(object.spec.storageClassName) &&
+        object.spec.storageClassName == 'narsor-delete'
+      message: "task storage uses the task StorageClass"
+    - expression: >-
+        object.metadata.name.startsWith('narsor-') && object.metadata.name.endsWith('-storage')
+      message: "task storage carries a Narsor name"
+    - expression: >-
+        !has(object.spec.dataSource) && !has(object.spec.dataSourceRef) &&
+        !has(object.spec.volumeName)
+      message: "task storage starts empty and binds no pre-existing volume"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: narsor-task-storage
+spec:
+  policyName: narsor-task-storage
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        narsor.dev/policy: enforce
+---
+# The controller needs delete to archive task Pods and PVCs. This guard
+# keeps that right away from the controller's own state PVC and Pod. The
+# old object is checked, and the controller has no update or patch right,
+# so it cannot relabel a control-plane object before it deletes it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: narsor-controller-delete-guard
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["DELETE"]
+        resources: ["pods", "persistentvolumeclaims"]
+  matchConditions:
+    - name: controller-initiated-delete
+      expression: >-
+        request.userInfo.username ==
+        'system:serviceaccount:' + request.namespace + ':narsor-controller'
+  validations:
+    - expression: >-
+        (request.resource.resource == 'pods' &&
+        has(oldObject.metadata.labels) &&
+        'narsor.dev/component' in oldObject.metadata.labels &&
+        oldObject.metadata.labels['narsor.dev/component'] in ['workload', 'reader']) ||
+        (request.resource.resource == 'persistentvolumeclaims' &&
+        has(oldObject.metadata.labels) &&
+        'narsor.dev/component' in oldObject.metadata.labels &&
+        oldObject.metadata.labels['narsor.dev/component'] == 'storage')
+      message: "the controller may delete only Narsor task Pods and task PVCs"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: narsor-controller-delete-guard
+spec:
+  policyName: narsor-controller-delete-guard
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        narsor.dev/policy: enforce
+```
+
+On a Rancher cluster with Kyverno, a project owner can apply the same
+rules as a namespaced Kyverno `Policy`; see the
+[rancher-kyverno site profile](../../deploy/site-profiles/rancher-kyverno/manifests/kyverno-policy.yaml).

@@ -8,6 +8,7 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+use narsor_shared::dns_name::{is_dns_label, is_dns_subdomain};
 use serde_json::Value;
 
 use crate::cli::commands::CliError;
@@ -103,23 +104,4 @@ impl Kubectl {
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
-}
-
-/// Whether `name` is a DNS label (RFC 1123), as a namespace name is: at most
-/// 63 lower-case letters, digits and `-`, starting and ending with a letter
-/// or digit.
-pub fn is_dns_label(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 63
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        && !name.starts_with('-')
-        && !name.ends_with('-')
-}
-
-/// Whether `name` is a DNS subdomain (RFC 1123), as most object names are:
-/// at most 253 characters, DNS labels joined by `.`.
-pub fn is_dns_subdomain(name: &str) -> bool {
-    name.len() <= 253 && name.split('.').all(is_dns_label)
 }

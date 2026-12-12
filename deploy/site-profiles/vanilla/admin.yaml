@@ -1,0 +1,33 @@
+# Example site profile for a plain Kubernetes cluster (1.30+) whose
+# administrator installs the ValidatingAdmissionPolicies of
+# docs/operations/cluster-contract.md. Copy this directory, replace the
+# example values and point `narsor-admin --config` at your copy.
+kube_context: prod
+system_namespace: narsor-system
+chart: oci://registry.example.com/charts/narsor-instance
+instance_url: https://{user}.narsor.example.com
+oidc:
+  issuer: https://issuer.example.com
+  audience: narsor-api
+images: v1.4.0
+
+# narsor-admin creates each instance namespace and writes these labels and
+# annotations on it. The label selects the namespace for the cluster's
+# admission policy bindings.
+namespace:
+  mode: create
+  labels:
+    narsor.dev/policy: enforce
+  annotations: {}
+
+# The StorageClass of task storage. It must have reclaimPolicy: Delete:
+# archive destroys the task storage.
+task_storage_class: narsor-delete
+
+# Applied with `kubectl apply -n <instance namespace>` to every instance.
+# A relative path is relative to this file.
+manifests: manifests
+
+values:
+  server:
+    trustedProxies: [10.42.0.0/16]

@@ -205,7 +205,8 @@ impl GatewaySettings {
                 .map(|domain| domain.trim().trim_end_matches('.').to_ascii_lowercase())
             {
                 Some(domain)
-                    if !domain.is_empty() && domain.split('.').all(crate::kube::is_dns_label) =>
+                    if !domain.is_empty()
+                        && domain.split('.').all(narsor_shared::dns_name::is_dns_label) =>
                 {
                     Some(Routing::Host {
                         base_domain: domain,

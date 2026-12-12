@@ -5,10 +5,13 @@
 #
 #   tests/kind/narsor-admin.sh <images.json>
 #
-# The cluster must already run plan B's narsor-platform chart and pull from
-# the registry the images of <images.json> live in; deploy/kind/smoke-charts.sh
-# --keep sets one up; make <images.json> with dist/images/build.sh ... --push
-# | dist/images/images-json.sh. The test pushes a second image set (the same images
+# The cluster must already deliver the cluster contract (the task
+# StorageClass narsor-delete and the test admission policies of
+# tests/kind/policies) and pull from the registry the images of
+# <images.json> live in; deploy/kind/smoke-charts.sh --keep sets one up. The
+# instance uses the vanilla site profile's namespace label and manifests.
+# Make <images.json> with dist/images/build.sh ... --push |
+# dist/images/images-json.sh. The test pushes a second image set (the same images
 # with one more label) to that registry for the two-step upgrade.
 #
 # Variables:
@@ -50,7 +53,9 @@ image_of() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["im
 
 for tool in docker kubectl helm python3; do command -v "$tool" >/dev/null || fail "$tool is not on PATH"; done
 [[ -x "$ADMIN" ]] || fail "$ADMIN is missing; run cargo build -p narsor-admin"
-kube get ns "$SYSTEM_NS" >/dev/null || fail "no $SYSTEM_NS on $CONTEXT: install narsor-platform first"
+kube get ns "$SYSTEM_NS" >/dev/null || fail "no $SYSTEM_NS on $CONTEXT: run deploy/kind/smoke-charts.sh --keep first"
+kube get storageclass narsor-delete >/dev/null || fail "no StorageClass narsor-delete on $CONTEXT"
+kube apply -f tests/kind/policies >/dev/null
 
 cat > "$WORK/admin.yaml" <<YAML
 kube_context: $CONTEXT
@@ -62,6 +67,12 @@ oidc:
   issuer: https://issuer.example.invalid
   audience: narsor-api
 ready_timeout_secs: 300
+namespace:
+  mode: create
+  labels:
+    narsor.dev/policy: enforce
+task_storage_class: narsor-delete
+manifests: $REPO/deploy/site-profiles/vanilla/manifests
 values:
   server:
     trustedProxies: [127.0.0.1/32]

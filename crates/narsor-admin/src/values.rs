@@ -82,6 +82,9 @@ pub fn instance_values(
         ("bootstrapEnrollment.secretName", json!(BOOTSTRAP_SECRET)),
         ("gateway.namespace", json!(config.system_namespace)),
     ];
+    if let Some(class) = &config.task_storage_class {
+        owned.push(("storageClass", json!(class)));
+    }
     // Plan D's client values, only when the admin set them.
     let oidc = &config.oidc;
     for (path, value) in [
@@ -172,6 +175,16 @@ mod tests {
             BOOTSTRAP_SECRET
         );
         assert_eq!(values["gateway"]["namespace"], "narsor-system");
+        assert!(values.get("storageClass").is_none());
+
+        let with_class = AdminConfig::parse(
+            "chart: ./chart\ninstance_url: https://n.example/u/{user}\n\
+             oidc: {issuer: https://issuer.example, audience: narsor}\n\
+             task_storage_class: ceph-delete\nvalues: {storageClass: other}\n",
+        )
+        .unwrap();
+        let values = instance_values(&with_class, &name, &subjects, &image_set(), true);
+        assert_eq!(values["storageClass"], "ceph-delete");
     }
 
     #[test]

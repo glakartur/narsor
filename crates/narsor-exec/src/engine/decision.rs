@@ -228,7 +228,7 @@ mod tests {
             terminal_status: None,
             allow_manual_override: false,
             workspace: None,
-            image: None,
+            declares_image: false,
         }
     }
 

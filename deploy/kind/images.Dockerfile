@@ -52,22 +52,3 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY bin/narsor-server bin/narsor-observer-worker bin/narsor-cli /opt/narsor/bin/
 COPY dev-oidc.py /opt/narsor/bin/dev-oidc.py
-
-# Base image with a personal Claude Code profile (login, plugins, skills),
-# for a test with harness_home mode `host`. The home directory must have the
-# same path as on the workstation, so absolute paths in the profile (plugin
-# install paths, .claude.json) still resolve: build with
-# --build-arg HOME_DIR="$HOME". The context must hold claude-home/ (a
-# filtered copy of ~/.claude and ~/.claude.json).
-#
-# WARNING: this image carries your Claude Code login. Never push it to a
-# shared registry; keep it in the local registry only and delete it after
-# the test.
-FROM base AS personal
-ARG HOME_DIR
-RUN test -n "$HOME_DIR" || { echo 'set --build-arg HOME_DIR="$HOME"' >&2; exit 1; }
-USER root
-RUN usermod --home "$HOME_DIR" --move-home narsor
-COPY --chown=1000:1000 claude-home/ ${HOME_DIR}/
-ENV HOME=${HOME_DIR}
-USER 1000

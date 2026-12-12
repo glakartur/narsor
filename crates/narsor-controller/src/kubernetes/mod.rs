@@ -99,7 +99,7 @@ use serde_json::Value;
 use self::client::{ClusterAccess, Created, KubeClient, KubeTransport};
 pub use self::manifest::KubernetesBackendConfig;
 use self::manifest::{EPOCH_KEY, GENERATION_KEY, INCARNATION_ANNOTATION, RESOURCE_KEY_ANNOTATION};
-use self::objects::{PersistentVolumeClaim, Pod, StorageClass};
+use self::objects::{PersistentVolumeClaim, Pod};
 use narsor_controller_runtime::backend::{
     ArchiveProgress, BackendCapabilities, BackendError, BackendKind, BackendResult,
     ExecutionBackend, Provisioned, ReaderStart, Removal, StorageState, TaskObservation,
@@ -155,13 +155,9 @@ impl KubernetesBackend {
         config: KubernetesBackendConfig,
         client: impl FnOnce() -> Result<KubeClient, String>,
     ) -> Result<Self, String> {
-        let problems = config.problems();
-        if !problems.is_empty() {
-            return Err(format!(
-                "invalid Kubernetes backend configuration: {}",
-                problems.join("; ")
-            ));
-        }
+        // The configuration's rules are not checked here: the
+        // cluster's admission policy enforces them. The namespace is, as it
+        // becomes part of every API path.
         if !names::is_dns_label(&namespace) {
             return Err(format!("namespace '{namespace}' is not a DNS-1123 label"));
         }
@@ -183,37 +179,6 @@ impl KubernetesBackend {
     /// The namespace task objects live in.
     pub fn namespace(&self) -> &str {
         self.client.namespace()
-    }
-
-    /// Checks, at controller start, what would otherwise fail a task later:
-    /// the API server answers and the storage class destroys data with its
-    /// claim (KTD2's archive-as-destruction).
-    pub async fn preflight(&self) -> BackendResult<()> {
-        self.check_storage_class(&self.config.storage_class).await
-    }
-
-    /// Refuses a storage class that keeps the backing volume after its
-    /// claim is deleted: archive would then claim a removal it did not do.
-    async fn check_storage_class(&self, name: &str) -> BackendResult<()> {
-        let path = format!("/apis/storage.k8s.io/v1/storageclasses/{name}");
-        let class: StorageClass = match self.client.get(&path).await? {
-            Some(value) => parse("storage class", value)?,
-            None => {
-                return Err(BackendError::rejected(format!(
-                    "storage class '{name}' does not exist"
-                )))
-            }
-        };
-        if class.deletes_volumes() {
-            Ok(())
-        } else {
-            Err(BackendError::rejected(format!(
-                "storage class '{name}' has reclaimPolicy {}: deleting a task's claim would \
-                 keep its data, so archive could not destroy it; use a class with \
-                 reclaimPolicy Delete",
-                class.reclaim_policy.as_deref().unwrap_or("?")
-            )))
-        }
     }
 
     async fn get_pod(&self, task: &TaskResources) -> BackendResult<Option<Pod>> {
@@ -321,15 +286,9 @@ impl KubernetesBackend {
         create_storage: bool,
     ) -> BackendResult<Provisioned> {
         // Everything that can be refused is refused before the first call.
-        let plan = manifest::plan(&self.config, launch)?;
+        let plan = manifest::plan(launch)?;
         let namespace = self.client.namespace();
         let pod = manifest::pod(&self.config, namespace, task, launch, &plan);
-        if let Err(problems) = manifest::check_pod_shape(&pod, &self.config.shape_policy()) {
-            return Err(BackendError::rejected(format!(
-                "the generated Pod violates the admission rules: {}",
-                problems.join("; ")
-            )));
-        }
 
         let created_storage = match self.get_pvc(task).await? {
             Some(pvc) if pvc.metadata.deletion_timestamp.is_some() => {
@@ -346,7 +305,6 @@ impl KubernetesBackend {
                 )))
             }
             None => {
-                self.check_storage_class(&self.config.storage_class).await?;
                 let claim = manifest::pvc(&self.config, namespace, task);
                 let path = self.client.core_path("persistentvolumeclaims", None);
                 matches!(
@@ -429,15 +387,9 @@ impl KubernetesBackend {
         task: &TaskResources,
         launch: &WorkloadLaunch,
     ) -> BackendResult<ReaderStart> {
-        let plan = manifest::plan(&self.config, launch)?;
+        let plan = manifest::plan(launch)?;
         let namespace = self.client.namespace();
         let pod = manifest::reader_pod(&self.config, namespace, task, launch, &plan);
-        if let Err(problems) = manifest::check_pod_shape(&pod, &self.config.shape_policy()) {
-            return Err(BackendError::rejected(format!(
-                "the generated reader Pod violates the admission rules: {}",
-                problems.join("; ")
-            )));
-        }
         // A reader reads what a runner left: no claim, nothing to read — and
         // never a claim being deleted.
         match self.get_pvc(task).await? {
@@ -510,14 +462,6 @@ impl KubernetesBackend {
         if pvc.metadata.deletion_timestamp.is_some() {
             return Ok(Removal::InProgress);
         }
-        let class = pvc.spec.storage_class_name.as_deref().ok_or_else(|| {
-            BackendError::rejected(format!(
-                "task storage '{}' names no storage class; whether deleting it destroys its \
-                 data cannot be verified",
-                task.storage
-            ))
-        })?;
-        self.check_storage_class(class).await?;
         let path = self
             .client
             .core_path("persistentvolumeclaims", Some(&task.storage));

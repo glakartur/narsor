@@ -1,7 +1,7 @@
 //! The Kubernetes manifests carry the runner contract variable by its exact
-//! name: the controller forwards only it to runner Pods, and the admission
-//! policy lets only it through (U5). A rename that misses one of them stops
-//! runners from receiving `runner.agent_args` without any error.
+//! name: the controller forwards only it to runner Pods. A rename that misses
+//! the manifest stops runners from receiving `runner.agent_args` without any
+//! error.
 
 use narsor_engine::config::AGENT_ARGS_ENV;
 
@@ -26,67 +26,24 @@ fn narsor_words(text: &str) -> Vec<&str> {
 }
 
 #[test]
-fn the_manifests_name_the_runner_variable_exactly_and_never_a_prefix() {
-    for name in ["admission-policy.yaml", "controller.yaml"] {
-        let text = manifest(name);
-        let words = narsor_words(&text);
-        assert!(
-            words.contains(&AGENT_ARGS_ENV),
-            "{name} does not name {AGENT_ARGS_ENV}"
-        );
-        for word in words {
-            assert!(
-                !word.ends_with('_'),
-                "{name}: '{word}' reads like a prefix match"
-            );
-            assert!(
-                word == AGENT_ARGS_ENV || !word.contains("AGENT_ARGS"),
-                "{name}: '{word}' is not the runner variable's current name"
-            );
-        }
-    }
-
-    // The policy's allowlist holds that one variable and nothing else.
-    let policy = manifest("admission-policy.yaml");
+fn the_controller_manifest_names_the_runner_variable_exactly_and_never_a_prefix() {
+    let name = "controller.yaml";
+    let text = manifest(name);
+    let words = narsor_words(&text);
     assert!(
-        narsor_words(&policy)
-            .iter()
-            .all(|word| *word == AGENT_ARGS_ENV),
-        "{:?}",
-        narsor_words(&policy)
+        words.contains(&AGENT_ARGS_ENV),
+        "{name} does not name {AGENT_ARGS_ENV}"
     );
-    assert!(!policy.contains("NARSOR_*") && !policy.contains("startsWith('NARSOR"));
-}
-
-/// The `ValidatingAdmissionPolicy` and `ValidatingAdmissionPolicyBinding`
-/// documents of a YAML file, in their order.
-fn admission_documents(path: &std::path::Path) -> Vec<serde_json::Value> {
-    let text =
-        std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    serde_yaml::Deserializer::from_str(&text)
-        .map(|document| {
-            let value: serde_yaml::Value = serde::Deserialize::deserialize(document)
-                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-            serde_json::to_value(value).unwrap()
-        })
-        .filter(|document| {
-            document["kind"] == "ValidatingAdmissionPolicy"
-                || document["kind"] == "ValidatingAdmissionPolicyBinding"
-        })
-        .collect()
-}
-
-/// The platform chart installs exactly the reference policies and shared
-/// bindings that the Kubernetes adapter tests check, so the two cannot
-/// drift; the chart file is plain YAML that Helm passes through unchanged.
-#[test]
-fn the_platform_chart_carries_the_reference_admission_policies() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let chart = root.join("deploy/helm/narsor-platform/templates/admission-policies.yaml");
-    let reference = admission_documents(&root.join("deploy/kubernetes/admission-policy.yaml"));
-    assert_eq!(reference.len(), 6, "three policies and three bindings");
-    assert_eq!(admission_documents(&chart), reference);
-    assert!(!std::fs::read_to_string(&chart).unwrap().contains("{{"));
+    for word in words {
+        assert!(
+            !word.ends_with('_'),
+            "{name}: '{word}' reads like a prefix match"
+        );
+        assert!(
+            word == AGENT_ARGS_ENV || !word.contains("AGENT_ARGS"),
+            "{name}: '{word}' is not the runner variable's current name"
+        );
+    }
 }
 
 /// The documents of a manifest or a chart template, with every Helm
@@ -158,6 +115,99 @@ fn the_controller_can_neither_read_nor_update_a_secret() {
         let text = std::fs::read_to_string(root.join(file)).unwrap();
         for removed in ["edit-claude-profile", "NARSOR_PROFILE_EDIT_DIR"] {
             assert!(!text.contains(removed), "{file} still names {removed}");
+        }
+    }
+}
+
+/// Every `.yaml`/`.yml` file under `dir`, recursively, sorted.
+fn yaml_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in
+            std::fs::read_dir(&dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
+        {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "yaml" || extension == "yml")
+            {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Kinds that exist once per cluster. Narsor ships none of them: a cluster
+/// administrator owns them, and the operator installing Narsor may have
+/// namespace-level rights only.
+const CLUSTER_SCOPED_KINDS: &[&str] = &[
+    "Namespace",
+    "ClusterRole",
+    "ClusterRoleBinding",
+    "StorageClass",
+    "PersistentVolume",
+    "PriorityClass",
+    "RuntimeClass",
+    "IngressClass",
+    "CustomResourceDefinition",
+    "ValidatingAdmissionPolicy",
+    "ValidatingAdmissionPolicyBinding",
+    "MutatingAdmissionPolicy",
+    "MutatingAdmissionPolicyBinding",
+    "ValidatingWebhookConfiguration",
+    "MutatingWebhookConfiguration",
+    "ClusterPolicy",
+];
+
+#[test]
+fn nothing_under_deploy_is_a_cluster_scoped_kind() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for file in yaml_files(&root.join("deploy")) {
+        for document in yaml_documents(&file) {
+            let kind = document["kind"].as_str().unwrap_or_default();
+            assert!(
+                !CLUSTER_SCOPED_KINDS.contains(&kind),
+                "{} ships the cluster-scoped kind {kind}",
+                file.display()
+            );
+        }
+    }
+}
+
+/// `narsor-admin` applies a site profile's manifests with
+/// `kubectl apply -n <instance namespace>`: each object must be a
+/// namespaced kind and must not name a namespace of its own.
+#[test]
+fn every_site_profile_manifest_is_a_namespaced_object_for_any_namespace() {
+    const NAMESPACED_KINDS: &[&str] = &["NetworkPolicy", "ResourceQuota", "LimitRange", "Policy"];
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for profile in ["vanilla", "rancher-kyverno"] {
+        let files = yaml_files(
+            &root
+                .join("deploy/site-profiles")
+                .join(profile)
+                .join("manifests"),
+        );
+        assert!(!files.is_empty(), "{profile} has no manifests");
+        for file in files {
+            for document in yaml_documents(&file) {
+                let kind = document["kind"].as_str().unwrap_or_default();
+                assert!(
+                    NAMESPACED_KINDS.contains(&kind),
+                    "{}: {kind} is not a namespaced kind a profile applies",
+                    file.display()
+                );
+                assert!(
+                    document["metadata"]["namespace"].is_null(),
+                    "{}: {kind} names its own namespace",
+                    file.display()
+                );
+            }
         }
     }
 }

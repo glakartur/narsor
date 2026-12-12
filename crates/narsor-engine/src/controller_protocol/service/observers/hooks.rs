@@ -202,7 +202,10 @@ impl ProtocolService {
             .iter()
             .filter(|script| script.hook == hook && script.status == GateHookStatus::Pending)
         {
-            let Ok(key) = AutomationKey::new(entry.queue.clone(), script.automation.clone()) else {
+            // The gate's queue, not the entry's: an entry written when the
+            // runner named the queue may be on another one.
+            let Ok(key) = AutomationKey::new(gate.watch.queue.clone(), script.automation.clone())
+            else {
                 continue;
             };
             // A file of the pair cannot be used now (an editor may save it

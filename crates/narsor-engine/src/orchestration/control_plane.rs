@@ -31,6 +31,7 @@ use super::resume::{
     auto_resume_key, count_loss, loss_from_history, owner_slot_release_key, slot_release_key,
     ResumePolicy,
 };
+use super::runner_state::redeclare_gates;
 use super::store::{OrchestrationStore, TimelineWrite};
 use crate::domain::{BackendId, ResolvedEnvironment, TaskId};
 use crate::engine::Timeline;
@@ -85,6 +86,9 @@ pub struct OrchestrationRecovery {
     /// Records of an earlier version whose conversion failed: they stay
     /// readable as they are, and the next start tries again.
     pub unconverted_records: Vec<TaskId>,
+    /// Tasks whose stored gates now hold what their pinned workflow
+    /// declares: gates stored when the runner named the queue.
+    pub redeclared_gates: Vec<TaskId>,
 }
 
 /// Whether a mutation changed the record.
@@ -1168,6 +1172,7 @@ impl ControlPlane {
         let mut pruned_event_logs = Vec::new();
         let mut converted_records = Vec::new();
         let mut unconverted_records = Vec::new();
+        let mut redeclared_gates = Vec::new();
         // Nothing will run an archived record this build cannot read: it
         // goes into the archive as it is, so no scan opens it again.
         let mut archived_moves = self.store.move_unreadable_archives()?;
@@ -1207,6 +1212,19 @@ impl ControlPlane {
             // One task's unreadable history must not cost every other task
             // its material cleanup: it is skipped, and
             // adopted at a later start once readable.
+            // A gate stored before the control plane derived it from the
+            // pinned workflow takes the declared queue now, before any of
+            // its scripts runs again.
+            if redeclare_gates(&mut record) {
+                match self.store.save_task(&mut record, TimelineWrite::Keep) {
+                    Ok(()) => redeclared_gates.push(task_id.clone()),
+                    Err(error) => tracing::warn!(
+                        task_id = %task_id,
+                        %error,
+                        "recovery: cannot store the gates the workflow declares; skipped"
+                    ),
+                }
+            }
             match self.adopt_loss(&mut record) {
                 Ok(true) => adopted_losses.push(task_id),
                 Ok(false) => {}
@@ -1243,6 +1261,7 @@ impl ControlPlane {
             archived_moves,
             converted_records,
             unconverted_records,
+            redeclared_gates,
         })
     }
 

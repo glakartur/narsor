@@ -448,6 +448,42 @@ fn corrupt_entry(fx: &Fixture, task: &TaskId, episode: &str) {
 }
 
 #[test]
+fn an_episode_stored_on_the_runners_queue_is_checked_on_the_declared_one() {
+    // Before the server derived the gate, the runner named its queue: the
+    // record and the entry of the episode say `other-queue`.
+    let fx = Fixture::new();
+    fx.active("gitlab-mr", QUEUE, ObserverMode::OnEpisodes);
+    fx.active("rogue", "other-queue", ObserverMode::OnEpisodes);
+    let task = fx.task("task-1");
+    wait_at(&fx.service, &task, "input-1", &review_gate(QUEUE));
+    let paths = ServerStatePaths::new(&fx.root);
+    let rewrite = |path: PathBuf, change: &dyn Fn(&mut serde_json::Value)| {
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        change(&mut value);
+        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    };
+    rewrite(paths.orchestration_task_file(task.as_str()), &|record| {
+        record["watched_gate"]["watch"]["queue"] = "other-queue".into();
+    });
+    rewrite(
+        paths.queue_entry_file(&queue_entry_id(&task, "input-1")),
+        &|entry| {
+            entry["queue"] = "other-queue".into();
+        },
+    );
+
+    fx.service.control_plane().recover().unwrap();
+    fx.service.observer_pass();
+
+    let claimed = fx.service.claim_observer_run().unwrap().expect("a run");
+    assert_eq!(claimed.run_id.key.queue, QUEUE);
+    assert_eq!(claimed.input.entry.unwrap().task_id, task);
+    assert!(fx.entries("other-queue").is_empty());
+    assert!(fx.service.claim_observer_run().unwrap().is_none());
+}
+
+#[test]
 fn an_unreadable_entry_file_stops_no_queue_and_no_view() {
     // All owners share the entries directory: one bad file is skipped and
     // logged, and every other queue still runs and still shows.

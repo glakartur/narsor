@@ -2,15 +2,19 @@
 
 use std::io::{BufRead, Write};
 
+use super::registered_instance;
 use crate::cluster::Cluster;
-use crate::names::InstanceName;
+use crate::config::NamespaceMode;
 use crate::output::sanitize;
 use crate::{AdminError, Result};
 
 /// Removes `user`'s instance after the administrator typed the user name
-/// (or passed `--yes`). Without a terminal, `--yes` is required. Each step
-/// is skipped when its object is already gone, so a rerun finishes a half
-/// removal.
+/// (or passed `--yes`). Without a terminal, `--yes` is required. A
+/// namespace narsor-admin created is deleted with everything in it; in a
+/// namespace the platform owns, only the release, Narsor's task Pods and
+/// task Secrets, the Secrets narsor-admin created and Narsor's PVCs are
+/// deleted. Each step is skipped when its object is already gone, and the
+/// registry entry goes last, so a rerun finishes a half removal.
 pub fn run(
     cluster: &dyn Cluster,
     user: &str,
@@ -19,9 +23,19 @@ pub fn run(
     confirm: &mut dyn BufRead,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let name = InstanceName::new(user)?;
+    let (name, mode) = registered_instance(cluster, user)?;
     let write = |error: std::io::Error| AdminError::Failed(error.to_string());
-    let data = cluster.data_summary(&name.namespace)?;
+    let (data, pvcs) = match mode {
+        NamespaceMode::Create => (cluster.data_summary(&name.namespace)?, Vec::new()),
+        NamespaceMode::Existing => {
+            let pvcs = cluster.narsor_pvcs(&name.namespace)?;
+            let data = pvcs
+                .iter()
+                .map(|pvc| format!("PVC {} ({})", pvc.name, pvc.size))
+                .collect();
+            (data, pvcs.into_iter().map(|pvc| pvc.name).collect())
+        }
+    };
     writeln!(out, "Removing {} deletes its data:", name.namespace).map_err(write)?;
     for item in &data {
         writeln!(out, "  {}", sanitize(item)).map_err(write)?;
@@ -42,14 +56,29 @@ pub fn run(
             ));
         }
     }
-    // First, so the gateway stops routing to the instance.
-    if cluster.registry()?.contains_key(user) {
-        cluster.registry_remove(user)?;
-    }
     if cluster.release(&name.release)?.is_some() {
         cluster.helm_uninstall(&name.release)?;
     }
-    cluster.delete_namespace(&name.namespace)?;
-    writeln!(out, "Removed {}.", name.namespace).map_err(write)?;
+    match mode {
+        NamespaceMode::Create => cluster.delete_namespace(&name.namespace)?,
+        NamespaceMode::Existing => {
+            // The Pods go first: a PVC in use is not deleted until they do.
+            cluster.delete_task_objects(&name.namespace)?;
+            cluster.delete_created_secrets(&name.namespace)?;
+            cluster.delete_pvcs(&name.namespace, &pvcs)?;
+        }
+    }
+    if cluster.registry()?.contains_key(user) {
+        cluster.registry_remove(user)?;
+    }
+    match mode {
+        NamespaceMode::Create => writeln!(out, "Removed {}.", name.namespace),
+        NamespaceMode::Existing => writeln!(
+            out,
+            "Removed {} from {}; the namespace stays.",
+            name.release, name.namespace
+        ),
+    }
+    .map_err(write)?;
     Ok(())
 }

@@ -409,48 +409,19 @@ async fn at_the_watched_gate(
 }
 
 #[tokio::test]
-async fn entering_a_watched_gate_renders_its_params_and_keeps_them_with_the_request() {
+async fn entering_a_watched_gate_keeps_its_step_and_rendered_params_with_the_request() {
     let harness = Harness::new();
     let definition = watched_review(r#"{ mr_url: "{{ inputs.mr_url }}", label: "w CR" }"#);
 
     let (_, pending) = at_the_watched_gate(&harness, &definition).await;
 
-    let watch = pending.request.gate_watch.expect("the gate has a watch");
-    assert_eq!(watch.step, "review_work");
-    assert_eq!(watch.queue, "mr-review");
-    assert_eq!(watch.params["mr_url"], MR_URL);
-    assert_eq!(watch.params["label"], "w CR");
-    let choices: Vec<(&str, &[String])> = watch
-        .choices
-        .iter()
-        .map(|choice| (choice.name.as_str(), choice.requires_variables.as_slice()))
-        .collect();
+    // Only what the runner knows: the queue, the choices and the variables
+    // are the server's to take from the pinned workflow.
+    let stored = serde_json::to_value(&pending).unwrap();
     assert_eq!(
-        choices,
-        [
-            ("check_feedback", &[][..]),
-            ("revise_plan", &["comment".to_string()][..]),
-            (
-                "abandon",
-                &["comment".to_string(), "severity".to_string()][..]
-            ),
-        ]
+        stored["gate_watch"],
+        json!({ "step": "review_work", "params": { "mr_url": MR_URL, "label": "w CR" } })
     );
-    assert_eq!(
-        watch.choices[0].description.as_deref(),
-        Some("Read the review.")
-    );
-    // The variables an answer may give: not the one the workflow sets.
-    let variables: Vec<(&str, Option<&str>)> = watch
-        .variables
-        .iter()
-        .map(|variable| (variable.name.as_str(), variable.variable_type.as_deref()))
-        .collect();
-    assert_eq!(
-        variables,
-        [("comment", Some("text")), ("severity", Some("select"))]
-    );
-    assert_eq!(watch.variables[1].options, ["low", "high"]);
     // R4: the gate's own form is unchanged.
     let labels: Vec<&str> = pending
         .outputs
@@ -458,6 +429,21 @@ async fn entering_a_watched_gate_renders_its_params_and_keeps_them_with_the_requ
         .map(|output| output.label.as_str())
         .collect();
     assert_eq!(labels, ["check_feedback", "revise_plan", "abandon"]);
+}
+
+#[tokio::test]
+async fn a_request_stored_with_the_gates_queue_choices_and_variables_still_loads() {
+    let harness = Harness::new();
+    let definition = watched_review(r#"{ mr_url: "{{ inputs.mr_url }}" }"#);
+    let (_, pending) = at_the_watched_gate(&harness, &definition).await;
+    let mut stored = serde_json::to_value(&pending).unwrap();
+    stored["gate_watch"]["queue"] = "mr-review".into();
+    stored["gate_watch"]["choices"] = json!([{ "name": "check_feedback" }]);
+    stored["gate_watch"]["variables"] = json!([{ "name": "comment", "type": "text" }]);
+
+    let loaded: PendingHumanInput = serde_json::from_value(stored).expect("the old record loads");
+
+    assert_eq!(loaded, pending);
 }
 
 #[tokio::test]

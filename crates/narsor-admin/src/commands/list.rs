@@ -3,7 +3,7 @@
 use std::io::Write;
 
 use super::status::{fetch_bootstrap_status, fetch_sleep_status};
-use crate::cluster::Cluster;
+use crate::cluster::{Cluster, RegistryEntry};
 use crate::names::InstanceName;
 use crate::output::sanitize;
 use crate::{AdminError, Result};
@@ -17,11 +17,12 @@ pub fn run(cluster: &dyn Cluster, out: &mut dyn Write) -> Result<()> {
         "STATE",
         "CLAIMED",
         "NEXT-WAKE",
+        "ACCEPTED",
     ]
     .map(str::to_string)];
     let mut errors = Vec::new();
-    for (user, namespace) in cluster.registry()? {
-        let (cells, row_errors) = row(cluster, &user, &namespace);
+    for (user, entry) in cluster.registry()? {
+        let (cells, row_errors) = row(cluster, &user, &entry);
         // Every cell may come from the instance's user.
         rows.push(cells.map(|cell| sanitize(&cell)));
         errors.extend(
@@ -30,7 +31,7 @@ pub fn run(cluster: &dyn Cluster, out: &mut dyn Write) -> Result<()> {
                 .map(|error| format!("{user}: {error}")),
         );
     }
-    let mut widths = [0usize; 6];
+    let mut widths = [0usize; 7];
     for row in &rows {
         for (width, cell) in widths.iter_mut().zip(row) {
             *width = (*width).max(cell.len());
@@ -59,7 +60,8 @@ pub fn run(cluster: &dyn Cluster, out: &mut dyn Write) -> Result<()> {
 }
 
 /// One instance's row, and the errors of the cells shown as `?`.
-fn row(cluster: &dyn Cluster, user: &str, namespace: &str) -> ([String; 6], Vec<String>) {
+fn row(cluster: &dyn Cluster, user: &str, entry: &RegistryEntry) -> ([String; 7], Vec<String>) {
+    let namespace = entry.namespace.as_str();
     let unknown = || "?".to_string();
     let mut errors = Vec::new();
     let name = InstanceName {
@@ -134,7 +136,17 @@ fn row(cluster: &dyn Cluster, user: &str, namespace: &str) -> ([String; 6], Vec<
             state,
             claimed,
             next_wake,
+            accepted_cell(entry),
         ],
         errors,
     )
+}
+
+/// The hardening outcomes the operator accepted, `-` for none.
+fn accepted_cell(entry: &RegistryEntry) -> String {
+    if entry.accepted.is_empty() {
+        return "-".to_string();
+    }
+    let names: Vec<&str> = entry.accepted.keys().map(String::as_str).collect();
+    names.join(",")
 }

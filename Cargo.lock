@@ -1894,6 +1894,7 @@ dependencies = [
 name = "narsor-admin"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "clap",
  "narsor-protocol",
  "narsor-shared",

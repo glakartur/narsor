@@ -320,11 +320,15 @@ create`, as the owner does; the tasks belong to the installation owner.
   request). One episode has at most one entry.
 - `queue`, `step`, the rendered `params` of the gate's `watch` block, the
   gate's choices and variables, and `created_at` (the start of the episode as
-  the control plane saw it).
+  the control plane saw it). The runner reports only `step` and `params`;
+  the control plane takes `queue`, choices and variables from the gate in
+  the task's pinned definition (D96).
 
 **Lifecycle of an entry:**
 - The control plane adds the entry when a runner snapshot shows a new wait
-  episode at a `decision` gate with `watch` (workflow schema §3.3.D).
+  episode at a step that the task's pinned definition declares as a
+  `decision` gate with `watch` (workflow schema §3.3.D). A task without a
+  readable pinned definition starts no episode.
 - When the episode begins, `in` of each automation of the queue that has one
   runs; `check` runs for the entry only when every `in` succeeded. The task
   record holds where the episode stands (`entering`, `ready`,
@@ -533,7 +537,7 @@ When the operator does not provide a title, the conductor assigns one once from 
 
 ## Task launch spec and the environment refresh
 
-`TaskLaunchSpec` is sealed when the task is created: the workflow id and version, the validated definition, the inputs, the workspace (repositories, branch, commit, git credentials), the resources, the ticket and the title, and the `ResolvedEnvironment` (task image, base and step images, runtime bundle, tools, profile, harness fallback and secret references) with its `environment_identity`. The spec digest covers all of it, and every command and runner start pins it (D82).
+`TaskLaunchSpec` is sealed when the task is created: the workflow id and version, the validated definition, the inputs, the workspace (repositories, branch, commit, git credentials), the resources, the ticket and the title, and the `ResolvedEnvironment` (task image, base image, runtime bundle, tools, profile, harness fallback and secret references) with its `environment_identity`. The spec digest covers all of it, and every command and runner start pins it (D82).
 
 The spec is immutable, with one exception: the **environment refresh** (D83). The owner refreshes a stopped task (runner state `Stopped`, `Interrupted`, or `Queued` without a reserved slot; not a finished or archival task). The control plane resolves the catalogue-derived part of the environment again from the current catalogue, with the rules of task creation (the harness fallback is kept), writes the spec with the new environment and a re-sealed identity and digest, increases the task's `generation` (the runner state does not change) and records an `EnvironmentRefreshed` event with the owner, the old and new identity and the difference. When the identity does not change, nothing is written. All other parts of the spec never change after creation.
 

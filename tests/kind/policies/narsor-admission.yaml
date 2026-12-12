@@ -1,21 +1,20 @@
-# The three Narsor admission policies and their shared bindings, installed
-# once per cluster. Plain YAML with no template directive: a test keeps it
-# identical to deploy/kubernetes/admission-policy.yaml, which explains the
-# rules. Each user namespace holds its parameters (ConfigMap
-# narsor-admission, seeded by the narsor-instance chart) and the label
-# narsor.dev/admission: enforce.
----
+# Test fixture: the cluster contract's admission rules as parameter-free
+# ValidatingAdmissionPolicies (Kubernetes 1.30+). deploy/kind/setup.sh and
+# deploy/kind/smoke-charts.sh apply them to the kind test cluster; they are
+# not shipped for installation. docs/operations/cluster-contract.md shows
+# the same policies as an example for a cluster administrator.
+#
+# Each policy acts only on requests authenticated as the requesting
+# namespace's `narsor-controller` ServiceAccount, so the Deployment
+# controller and the namespace owner still create the controller Pod and
+# its state PVC. The bindings select the namespaces labelled
+# `narsor.dev/policy: enforce`; the vanilla site profile sets that label.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  # Install this policy once per cluster. One shared binding; the policy
-  # matches only the requesting namespace's narsor-controller.
   name: narsor-task-pods
 spec:
   failurePolicy: Fail
-  paramKind:
-    apiVersion: v1
-    kind: ConfigMap
   matchConstraints:
     resourceRules:
       - apiGroups: [""]
@@ -34,15 +33,8 @@ spec:
         (has(object.spec.initContainers) ? object.spec.initContainers : [])
     - name: volumes
       expression: "has(object.spec.volumes) ? object.spec.volumes : []"
-    - name: registries
-      expression: "params.data.allowedRegistries.split(',').map(r, r.trim()).filter(r, r != '')"
-    - name: secrets
-      expression: >-
-        has(params.data.allowedSecrets)
-        ? params.data.allowedSecrets.split(',').map(s, s.trim()).filter(s, s != '')
-        : []
   validations:
-    - expression: "object.spec.serviceAccountName == params.data.workloadServiceAccount"
+    - expression: "object.spec.serviceAccountName == 'narsor-task'"
       message: "task Pods must run as the zero-RBAC workload service account"
     - expression: >-
         has(object.spec.automountServiceAccountToken) &&
@@ -54,7 +46,7 @@ spec:
         !(has(object.spec.hostIPC) && object.spec.hostIPC)
       message: "host namespaces are not allowed"
     - expression: "object.spec.restartPolicy == 'Never'"
-      message: "task Pods never restart on their own (R13)"
+      message: "task Pods never restart on their own"
     - expression: "!has(object.spec.ephemeralContainers)"
       message: "ephemeral containers are not allowed"
     - expression: >-
@@ -71,9 +63,6 @@ spec:
       message: "task Pods run as non-root"
     - expression: "variables.containers.all(c, c.image.matches('@sha256:[0-9a-f]{64}$'))"
       message: "every image must be pinned by digest"
-    - expression: >-
-        variables.containers.all(c, variables.registries.exists(r, c.image.startsWith(r)))
-      messageExpression: "'images must come from: ' + params.data.allowedRegistries"
     - expression: >-
         variables.containers.all(c, !has(c.securityContext) ||
         !has(c.securityContext.privileged) || c.securityContext.privileged == false)
@@ -106,7 +95,7 @@ spec:
     - expression: >-
         variables.volumes.all(v, !has(v.hostPath) &&
         (has(v.emptyDir) || has(v.persistentVolumeClaim) || has(v.secret) || has(v.projected)))
-      message: "only emptyDir, the task's PVC, its launch Secret and projected approved secrets"
+      message: "only emptyDir, the task's PVC, Secret and projected volumes"
     - expression: >-
         variables.volumes.all(v, !has(v.persistentVolumeClaim) ||
         (object.metadata.name.endsWith('-reader') ?
@@ -115,54 +104,29 @@ spec:
         has(v.persistentVolumeClaim.readOnly) && v.persistentVolumeClaim.readOnly == true) :
         v.persistentVolumeClaim.claimName == object.metadata.name + '-storage'))
       message: "a task Pod mounts only its own task storage; a reader Pod (-reader) mounts it read-only"
-    - expression: >-
-        variables.volumes.all(v, !has(v.secret) ||
-        (v.secret.secretName.startsWith(object.metadata.name + '-launch-') ||
-        (has(params.data.profileSecret) && v.secret.secretName == params.data.profileSecret)))
-      message: "a task Pod mounts only its own launch Secret or the dedicated Claude profile Secret"
-    - expression: >-
-        variables.volumes.all(v, !has(v.projected) ||
-        v.projected.sources.all(s, has(s.secret) && has(s.secret.items) &&
-        size(s.secret.items) > 0 &&
-        s.secret.items.all(i, (s.secret.name + '/' + i.key) in variables.secrets)))
-      message: "projected volumes may map only approved secret/key pairs (allowedSecrets)"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  # One binding for every Narsor namespace. The parameters come from the
-  # requesting namespace (no paramRef.namespace), and a namespace without
-  # them is denied. The selector keeps the binding to the Narsor
-  # namespaces: the API server looks up the parameters before it evaluates
-  # matchConditions, so an unscoped binding would deny every Pod and PVC in
-  # every namespace without a narsor-admission ConfigMap.
   name: narsor-task-pods
 spec:
   policyName: narsor-task-pods
   validationActions: [Deny]
-  paramRef:
-    name: narsor-admission
-    parameterNotFoundAction: Deny
   matchResources:
     namespaceSelector:
       matchLabels:
-        narsor.dev/admission: enforce
+        narsor.dev/policy: enforce
 ---
-# Task storage: only the configured storage class (whose reclaim policy makes
-# archive destroy the data), only Narsor's names, and never a copy of — or a
-# binding to — someone else's volume. CREATE only: the volume binder later
-# updates spec.volumeName.
+# Task storage: only the task StorageClass (its reclaimPolicy: Delete makes
+# archive destroy the data), only Narsor's names, and never a copy of, or a
+# binding to, another volume. CREATE only: the volume binder later updates
+# spec.volumeName.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  # Install this policy once per cluster. One shared binding; the policy
-  # matches only the requesting namespace's narsor-controller.
   name: narsor-task-storage
 spec:
   failurePolicy: Fail
-  paramKind:
-    apiVersion: v1
-    kind: ConfigMap
   matchConstraints:
     resourceRules:
       - apiGroups: [""]
@@ -177,8 +141,8 @@ spec:
   validations:
     - expression: >-
         has(object.spec.storageClassName) &&
-        object.spec.storageClassName == params.data.storageClass
-      message: "task storage uses the configured storage class"
+        object.spec.storageClassName == 'narsor-delete'
+      message: "task storage uses the task StorageClass"
     - expression: >-
         object.metadata.name.startsWith('narsor-') && object.metadata.name.endsWith('-storage')
       message: "task storage carries a Narsor name"
@@ -190,34 +154,22 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  # One binding for every Narsor namespace. The parameters come from the
-  # requesting namespace (no paramRef.namespace), and a namespace without
-  # them is denied. The selector keeps the binding to the Narsor
-  # namespaces: the API server looks up the parameters before it evaluates
-  # matchConditions, so an unscoped binding would deny every Pod and PVC in
-  # every namespace without a narsor-admission ConfigMap.
   name: narsor-task-storage
 spec:
   policyName: narsor-task-storage
   validationActions: [Deny]
-  paramRef:
-    name: narsor-admission
-    parameterNotFoundAction: Deny
   matchResources:
     namespaceSelector:
       matchLabels:
-        narsor.dev/admission: enforce
+        narsor.dev/policy: enforce
 ---
-# The controller needs delete to archive task Pods/PVCs. In the shared
-# namespace, prevent that grant from deleting the controller's own state PVC
-# (or controller Pod). The old object is checked, so the controller cannot
-# change a control-plane object into a task object just before deletion: it
-# has no update/patch permission.
+# The controller needs delete to archive task Pods and PVCs. This guard
+# keeps that right away from the controller's own state PVC and Pod. The
+# old object is checked, and the controller has no update or patch right,
+# so it cannot relabel a control-plane object before it deletes it.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  # Install this policy once per cluster. One shared binding; the policy
-  # matches only the requesting namespace's narsor-controller.
   name: narsor-controller-delete-guard
 spec:
   failurePolicy: Fail
@@ -235,10 +187,11 @@ spec:
   validations:
     - expression: >-
         (request.resource.resource == 'pods' &&
+        has(oldObject.metadata.labels) &&
         'narsor.dev/component' in oldObject.metadata.labels &&
-        (oldObject.metadata.labels['narsor.dev/component'] == 'workload' ||
-        oldObject.metadata.labels['narsor.dev/component'] == 'reader')) ||
+        oldObject.metadata.labels['narsor.dev/component'] in ['workload', 'reader']) ||
         (request.resource.resource == 'persistentvolumeclaims' &&
+        has(oldObject.metadata.labels) &&
         'narsor.dev/component' in oldObject.metadata.labels &&
         oldObject.metadata.labels['narsor.dev/component'] == 'storage')
       message: "the controller may delete only Narsor task Pods and task PVCs"
@@ -246,9 +199,11 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  # One binding for every namespace; the policy matches only a namespace's
-  # own narsor-controller.
   name: narsor-controller-delete-guard
 spec:
   policyName: narsor-controller-delete-guard
   validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        narsor.dev/policy: enforce

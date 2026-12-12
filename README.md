@@ -144,6 +144,7 @@ The full index is in [`docs/README.md`](docs/README.md).
   [remote backends](docs/operations/remote-backends.md),
   [multi-user Kubernetes](docs/operations/administration.md)
   ([quick start on Rancher](docs/operations/rancher-quickstart.md),
+  [cluster contract](docs/operations/cluster-contract.md),
   [gateway and sleep](docs/operations/gateway.md),
   [OIDC login](docs/operations/oidc-login.md)),
   [updates](docs/operations/updates.md).

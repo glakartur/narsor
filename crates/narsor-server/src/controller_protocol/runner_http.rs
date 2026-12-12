@@ -37,6 +37,8 @@ use super::http::{controller_routes, owner_routes, runner_routes};
 use super::test_support::NoLaunches;
 use crate::auth_gate::{require_owner, OwnerAuth};
 
+mod route_invariant;
+
 const OWNER_TOKEN: &str = "owner-token";
 
 /// The async workers of the runtime of each test.

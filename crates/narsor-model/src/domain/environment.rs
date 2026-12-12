@@ -30,7 +30,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -126,11 +126,8 @@ pub enum ImageError {
         "image digest '{0}' is invalid: expected 'sha256:' followed by 64 lowercase hex characters"
     )]
     InvalidDigest(String),
-    /// The policy requires a digest and the reference carries only a tag.
-    #[error(
-        "image reference '{0}' has no digest; pin it as 'name@sha256:…' or set \
-         'digest_policy: resolve' to resolve its tag before task creation"
-    )]
+    /// The reference carries only a tag; every image must be pinned.
+    #[error("image reference '{0}' has no digest; pin it as 'name@sha256:…'")]
     Unpinned(String),
 }
 
@@ -327,118 +324,46 @@ fn validate_tag(tag: &str) -> Result<(), String> {
     }
 }
 
-/// How a configured image reference becomes a digest (R15, R18).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DigestPolicy {
-    /// The reference must already carry `@sha256:…`; a tag alone is a
-    /// validation error. The default, because it needs no registry access
-    /// and cannot change underneath a task.
-    #[default]
-    Pinned,
-    /// A tag is resolved to a digest once, at task creation, through the
-    /// control plane's image resolver; the task then keeps that digest.
-    Resolve,
-}
-
-/// An image as configuration writes it: a reference and its digest policy.
-///
-/// Written either as a bare string (policy [`DigestPolicy::Pinned`]) or as a
-/// mapping:
+/// An image as configuration writes it: a reference pinned to a digest.
 ///
 /// ```yaml
-/// base_image: ghcr.io/acme/api-dev@sha256:…        # pinned
-/// base_image:
-///   reference: ghcr.io/acme/api-dev:2026.09
-///   digest_policy: resolve
+/// base_image: ghcr.io/acme/api-dev@sha256:…
 /// ```
 ///
 /// The reference stays text here; [`ImageSpec::check`] parses it, so a
-/// workflow validator can report a bad reference as a validation error
-/// rather than as a file that does not load.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// workflow validator can report a bad or unpinned reference as a
+/// validation error rather than as a file that does not load.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct ImageSpec {
     /// The reference as written.
     pub reference: String,
-    /// How it becomes a digest.
-    pub digest_policy: DigestPolicy,
 }
 
 impl ImageSpec {
-    /// A spec that must already be pinned.
+    /// A spec for `reference`, which must carry a digest to pass
+    /// [`Self::check`].
     pub fn pinned(reference: impl Into<String>) -> Self {
         Self {
             reference: reference.into(),
-            digest_policy: DigestPolicy::Pinned,
         }
     }
 
-    /// A spec whose tag is resolved at task creation.
-    pub fn resolve(reference: impl Into<String>) -> Self {
-        Self {
-            reference: reference.into(),
-            digest_policy: DigestPolicy::Resolve,
-        }
-    }
-
-    /// Parses the reference and checks it against the policy.
-    pub fn check(&self) -> Result<ImageReference, ImageError> {
+    /// Parses the reference; refused unless it carries a digest. Returns the
+    /// parsed reference and that digest.
+    pub fn check(&self) -> Result<(ImageReference, ImageDigest), ImageError> {
         let parsed = ImageReference::parse(&self.reference)?;
-        if self.digest_policy == DigestPolicy::Pinned && parsed.digest.is_none() {
-            return Err(ImageError::Unpinned(self.reference.clone()));
-        }
-        Ok(parsed)
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ImageSpecMapping {
-    reference: String,
-    #[serde(default)]
-    digest_policy: DigestPolicy,
-}
-
-impl Serialize for ImageSpec {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self.digest_policy {
-            DigestPolicy::Pinned => serializer.serialize_str(&self.reference),
-            DigestPolicy::Resolve => ImageSpecMapping {
-                reference: self.reference.clone(),
-                digest_policy: self.digest_policy,
-            }
-            .serialize(serializer),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for ImageSpec {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Either {
-            Reference(String),
-            Mapping(ImageSpecMapping),
-        }
-        match Either::deserialize(deserializer).map_err(|_| {
-            serde::de::Error::custom(
-                "an image is a reference string, or a mapping with 'reference' and an \
-                 optional 'digest_policy' (pinned | resolve)",
-            )
-        })? {
-            Either::Reference(reference) => Ok(Self::pinned(reference)),
-            Either::Mapping(mapping) => Ok(Self {
-                reference: mapping.reference,
-                digest_policy: mapping.digest_policy,
-            }),
+        match parsed.digest.clone() {
+            Some(digest) => Ok((parsed, digest)),
+            None => Err(ImageError::Unpinned(self.reference.clone())),
         }
     }
 }
 
 /// Where a resolved image was chosen from (R18).
 ///
-/// For the base image this is the precedence outcome — a step override wins
-/// over a workflow override, which wins over the repository (R15).
+/// For the base image this is the precedence outcome: a workflow override
+/// wins over the repository.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ImageSource {
@@ -451,13 +376,6 @@ pub enum ImageSource {
     Workflow {
         /// Workflow id.
         workflow: String,
-    },
-    /// One state's `image`.
-    Step {
-        /// Workflow id.
-        workflow: String,
-        /// State id.
-        state: String,
     },
     /// The Narsor runtime bundle (R20).
     RuntimeBundle,
@@ -473,7 +391,7 @@ pub enum ImageSource {
 }
 
 /// An image pinned to a digest, with where it came from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ResolvedImage {
     /// The reference exactly as configured (tag kept for humans).
     pub reference: String,
@@ -481,10 +399,40 @@ pub struct ResolvedImage {
     pub digest: ImageDigest,
     /// `repository@digest`: what a backend pulls.
     pub pinned: String,
-    /// True when the digest came from resolving a tag at creation.
-    pub tag_resolved: bool,
     /// Where it was chosen from.
     pub source: ImageSource,
+}
+
+/// The serialized form keeps the `tag_resolved: false` that tag-to-digest
+/// resolution, now removed, left in every stored image. The environment
+/// identity and the launch-spec digest hash these bytes, so writing the
+/// constant keeps every stored task verifying. Reading ignores the key.
+impl Serialize for ResolvedImage {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            reference: &'a str,
+            digest: &'a ImageDigest,
+            pinned: &'a str,
+            tag_resolved: bool,
+            source: &'a ImageSource,
+        }
+        // Destructured, so a new field cannot be left out of the wire form.
+        let Self {
+            reference,
+            digest,
+            pinned,
+            source,
+        } = self;
+        Wire {
+            reference,
+            digest,
+            pinned,
+            tag_resolved: false,
+            source,
+        }
+        .serialize(serializer)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -927,14 +875,13 @@ pub struct HomeSource {
 /// configuration change affects only tasks created after it (R18). The
 /// harness is the exception: it is only the fallback, a running task follows
 /// the live default harness (D56).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Serialized by hand: see the `Serialize` impl.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ResolvedEnvironment {
     /// The base image the main container runs, `None` only on a backend that
     /// runs no images (the local adapter).
     pub base_image: Option<ResolvedImage>,
-    /// Per-state overrides of the base image, by state id.
-    #[serde(default)]
-    pub step_images: BTreeMap<String, ResolvedImage>,
     /// The Narsor runtime bundle the init container materializes (R20).
     pub runtime_bundle: Option<ResolvedImage>,
     /// Tool packages, by tool name.
@@ -956,6 +903,11 @@ pub struct ResolvedEnvironment {
     pub task_image: Option<TaskImage>,
     /// `sha256:` hash of every field above (R21).
     pub identity: String,
+    /// The per-step images, now removed, of a task created before: kept as
+    /// stored and written back unchanged, so its identity and launch-spec
+    /// digest still verify. Never read; empty for a new environment.
+    #[serde(default, rename = "step_images")]
+    stored_step_images: BTreeMap<String, serde_json::Value>,
 }
 
 impl ResolvedEnvironment {
@@ -963,25 +915,48 @@ impl ResolvedEnvironment {
     /// no tools, no profile, no secrets. What a task on the local adapter
     /// minimally needs, and a compact fixture for orchestration tests.
     pub fn harness_only(harness: impl Into<String>) -> Self {
-        Self {
-            base_image: None,
-            step_images: BTreeMap::new(),
-            runtime_bundle: None,
-            tools: BTreeMap::new(),
-            profile: ResolvedProfile {
-                id: "none".to_string(),
-                version: 0,
-                digest: canonical_sha256(&serde_json::Value::Null),
-                settings: BTreeMap::new(),
-                skills: Vec::new(),
-                tools: Vec::new(),
-            },
-            harness: harness.into(),
-            secrets: Vec::new(),
-            task_image: None,
-            identity: String::new(),
-        }
+        let profile = ResolvedProfile {
+            id: "none".to_string(),
+            version: 0,
+            digest: canonical_sha256(&serde_json::Value::Null),
+            settings: BTreeMap::new(),
+            skills: Vec::new(),
+            tools: Vec::new(),
+        };
+        Self::unsealed(
+            None,
+            None,
+            BTreeMap::new(),
+            profile,
+            harness.into(),
+            Vec::new(),
+            None,
+        )
         .sealed()
+    }
+
+    /// An environment of these parts, its identity not yet computed: see
+    /// [`Self::sealed`].
+    pub fn unsealed(
+        base_image: Option<ResolvedImage>,
+        runtime_bundle: Option<ResolvedImage>,
+        tools: BTreeMap<String, ResolvedImage>,
+        profile: ResolvedProfile,
+        harness: String,
+        secrets: Vec<SecretReference>,
+        task_image: Option<TaskImage>,
+    ) -> Self {
+        Self {
+            base_image,
+            runtime_bundle,
+            tools,
+            profile,
+            harness,
+            secrets,
+            task_image,
+            identity: String::new(),
+            stored_step_images: BTreeMap::new(),
+        }
     }
 
     /// Computes and stores [`Self::identity`].
@@ -1005,16 +980,11 @@ impl ResolvedEnvironment {
         self.identity == self.compute_identity()
     }
 
-    /// The image `state` runs in: its override, else the base image.
-    pub fn image_for_state(&self, state: &str) -> Option<&ResolvedImage> {
-        self.step_images.get(state).or(self.base_image.as_ref())
-    }
-
     /// What changed from this environment to `newer`, part by part (R9).
     ///
     /// Covers what a refresh re-resolves from the catalogue: the task image
     /// (base, components, image-level secrets), the secret references, the
-    /// base and step images, the runtime bundle, the tools and the profile.
+    /// base image, the runtime bundle, the tools and the profile.
     /// The harness is kept by a refresh and is not compared.
     pub fn diff(&self, newer: &Self) -> EnvironmentDiff {
         let (old_components, old_image_secrets) = task_image_parts(&self.task_image);
@@ -1036,10 +1006,6 @@ impl ResolvedEnvironment {
                 by_name(&newer.secrets, |secret| &secret.name),
             ),
             base_image: value_change(pinned(&self.base_image), pinned(&newer.base_image)),
-            step_images: named_changes(
-                self.step_images.iter().collect(),
-                newer.step_images.iter().collect(),
-            ),
             runtime_bundle: value_change(
                 pinned(&self.runtime_bundle),
                 pinned(&newer.runtime_bundle),
@@ -1047,6 +1013,53 @@ impl ResolvedEnvironment {
             tools: named_changes(self.tools.iter().collect(), newer.tools.iter().collect()),
             profile: profile_change(&self.profile, &newer.profile),
         }
+    }
+}
+
+/// The serialized form keeps the `step_images` map that per-step images,
+/// now removed, left in every stored environment: as stored, empty for a
+/// new environment. The environment identity and the launch-spec digest
+/// hash these bytes, so writing them back keeps every stored task
+/// verifying.
+impl Serialize for ResolvedEnvironment {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            base_image: &'a Option<ResolvedImage>,
+            step_images: &'a BTreeMap<String, serde_json::Value>,
+            runtime_bundle: &'a Option<ResolvedImage>,
+            tools: &'a BTreeMap<String, ResolvedImage>,
+            profile: &'a ResolvedProfile,
+            harness: &'a str,
+            secrets: &'a [SecretReference],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            task_image: &'a Option<TaskImage>,
+            identity: &'a str,
+        }
+        // Destructured, so a new field cannot be left out of the wire form.
+        let Self {
+            base_image,
+            runtime_bundle,
+            tools,
+            profile,
+            harness,
+            secrets,
+            task_image,
+            identity,
+            stored_step_images,
+        } = self;
+        Wire {
+            base_image,
+            step_images: stored_step_images,
+            runtime_bundle,
+            tools,
+            profile,
+            harness,
+            secrets,
+            task_image,
+            identity,
+        }
+        .serialize(serializer)
     }
 }
 
@@ -1158,29 +1171,18 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_policy_requires_a_digest() {
+    fn an_image_spec_is_a_pinned_reference_string() {
+        let spec: ImageSpec = serde_yaml::from_str(&format!("ubuntu@{DIGEST}")).unwrap();
+        assert_eq!(spec, ImageSpec::pinned(format!("ubuntu@{DIGEST}")));
+        assert!(spec.check().is_ok());
+        assert_eq!(
+            serde_yaml::from_str::<ImageSpec>(&serde_yaml::to_string(&spec).unwrap()).unwrap(),
+            spec
+        );
         assert!(matches!(
             ImageSpec::pinned("ubuntu:24.04").check(),
             Err(ImageError::Unpinned(_))
         ));
-        assert!(ImageSpec::resolve("ubuntu:24.04").check().is_ok());
-        assert!(ImageSpec::pinned(format!("ubuntu@{DIGEST}"))
-            .check()
-            .is_ok());
-    }
-
-    #[test]
-    fn image_specs_read_both_spellings_and_round_trip() {
-        let short: ImageSpec = serde_yaml::from_str(&format!("ubuntu@{DIGEST}")).unwrap();
-        assert_eq!(short, ImageSpec::pinned(format!("ubuntu@{DIGEST}")));
-        let long: ImageSpec =
-            serde_yaml::from_str("reference: ubuntu:24.04\ndigest_policy: resolve\n").unwrap();
-        assert_eq!(long, ImageSpec::resolve("ubuntu:24.04"));
-        for spec in [short, long] {
-            let text = serde_yaml::to_string(&spec).unwrap();
-            assert_eq!(serde_yaml::from_str::<ImageSpec>(&text).unwrap(), spec);
-        }
-        assert!(serde_yaml::from_str::<ImageSpec>("reference: x:1\nbogus: 1\n").is_err());
     }
 
     #[test]
@@ -1261,7 +1263,6 @@ mod tests {
             reference: reference.to_string(),
             pinned: format!("{}@{digest}", reference.split(':').next().unwrap()),
             digest,
-            tag_resolved: false,
             source,
         }
     }
@@ -1340,7 +1341,6 @@ mod tests {
                     before: old.base_image.as_ref().map(|image| image.pinned.clone()),
                     after: new.base_image.as_ref().map(|image| image.pinned.clone()),
                 }),
-                step_images: NamedChanges::default(),
                 runtime_bundle: None,
                 tools: names(&[], &["gh"], &[]),
                 profile: Some(ValueChange {

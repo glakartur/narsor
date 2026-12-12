@@ -128,9 +128,8 @@ mod containers {
     use crate::local::container::docker_fake::{DockerCall, FakeDocker};
     use crate::local::container::image::{BuildSettings, TaskImageBuilds};
     use narsor_model::domain::{
-        ComponentSecret, HomeSource, ImageDigest, ImageSource, ImageSpec, ResolvedEnvironment,
-        ResolvedImage, ResourceProfile, SecretDelivery, TaskImageComponent, TaskRepository,
-        TaskWorkspace,
+        ComponentSecret, HomeSource, ImageSpec, ResolvedEnvironment, ResourceProfile,
+        SecretDelivery, TaskImageComponent, TaskRepository, TaskWorkspace,
     };
 
     const USER: UserIds = UserIds {
@@ -545,7 +544,7 @@ mod containers {
         assert_paths_mounted(run);
     }
 
-    /// AE2 and the refusals of KTD8, KTD10 and per-step images: each a
+    /// AE2 and the refusals of KTD8 and KTD10: each a
     /// readable problem, with nothing created and no host runner. A
     /// daemon that does not answer is the one transient refusal.
     #[tokio::test]
@@ -553,19 +552,6 @@ mod containers {
         use narsor_controller_runtime::backend::BackendErrorKind::{Rejected, Transient};
         type Setup = fn(&Fixture);
         let healthy: Setup = |fixture| fixture.store().set("claude-token", "t").unwrap();
-        let step_image = {
-            let digest = ImageDigest::parse(format!("sha256:{}", "a".repeat(64))).unwrap();
-            ResolvedImage {
-                reference: "node:22".into(),
-                pinned: format!("node@{digest}"),
-                digest,
-                tag_resolved: false,
-                source: ImageSource::Step {
-                    workflow: "wf".into(),
-                    state: "review".into(),
-                },
-            }
-        };
         type Launch = Box<dyn Fn(&Fixture) -> WorkloadLaunch>;
         let home_source = |from: fn(&Fixture) -> PathBuf| -> Launch {
             Box::new(move |fixture| {
@@ -617,19 +603,6 @@ mod containers {
                     fixture.launch("task-1", ResolvedEnvironment::harness_only("claude-code"))
                 }),
                 "then run `narsor-cli task refresh-env task-1`",
-                Rejected,
-            ),
-            (
-                "a step image",
-                healthy,
-                Box::new(move |fixture| {
-                    let mut environment = fixture.environment();
-                    environment
-                        .step_images
-                        .insert("review".into(), step_image.clone());
-                    fixture.launch("task-1", environment)
-                }),
-                "step 'review'",
                 Rejected,
             ),
             (

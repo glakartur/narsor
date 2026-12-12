@@ -809,7 +809,7 @@ const PINNED: &str =
     "ghcr.io/acme/api-dev@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 #[test]
-fn a_base_image_and_git_credential_round_trip_in_both_policies() {
+fn a_base_image_and_git_credential_round_trip() {
     let root = TempRoot::new();
     let registry = root.registry();
     let pinned = full_entry()
@@ -823,12 +823,6 @@ fn a_base_image_and_git_credential_round_trip_in_both_policies() {
         text.contains(&format!("base_image: {PINNED}")),
         "a pinned image is written as a plain reference: {text}"
     );
-
-    let resolving = full_entry().with_base_image(narsor_engine::domain::ImageSpec::resolve(
-        "ghcr.io/acme/api-dev:2026.10",
-    ));
-    registry.update(resolving.clone()).expect("update");
-    assert_eq!(registry.get("acme-api").unwrap(), Some(resolving));
 }
 
 #[test]
@@ -837,7 +831,6 @@ fn an_unusable_base_image_is_refused_when_registered() {
     let registry = root.registry();
     for image in [
         narsor_engine::domain::ImageSpec::pinned("ghcr.io/acme/api-dev:2026.10"),
-        narsor_engine::domain::ImageSpec::resolve("ghcr.io/acme/api-dev"),
         narsor_engine::domain::ImageSpec::pinned("--privileged@sha256:00"),
     ] {
         let error = registry

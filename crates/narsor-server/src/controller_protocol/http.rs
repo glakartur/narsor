@@ -33,11 +33,12 @@ use axum::body::Body;
 use axum::body::Bytes;
 use axum::extract::rejection::{JsonRejection, MissingJsonContentType};
 use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::handler::Handler;
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, on, post, MethodFilter, MethodRouter};
 use axum::{Extension, Json, Router};
 use futures::stream::{self, Stream};
 use tokio::sync::broadcast;
@@ -473,84 +474,135 @@ where
         .with_state(service)
 }
 
-/// Runner-facing routes, behind the runner credential gate.
+/// Runner-facing routes: every route of [`gated_runner_routes`] behind the
+/// runner credential gate, and [`renewal_route`] behind its own.
 pub fn runner_routes<S>(service: Service) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
-    Router::new()
-        .route(
-            "/runner/v1/snapshots",
-            post(post_snapshot).layer(DefaultBodyLimit::max(MAX_SNAPSHOT_BODY)),
-        )
-        .route("/runner/v1/poll", get(get_poll))
-        .route("/runner/v1/launch-spec", get(get_runner_launch_spec))
-        .route(
-            "/runner/v1/usage",
-            post(post_usage).layer(usage_body_limit()),
-        )
-        .route("/runner/v1/inputs/{input_id}/ack", post(post_input_ack))
-        .route(
-            "/runner/v1/commands/{command_id}/ack",
-            post(post_command_ack),
-        )
-        .route(
-            "/runner/v1/conversation-pages/{request_id}",
-            post(post_conversation_page),
-        )
-        .route(
-            "/runner/v1/execution-events/{request_id}",
-            post(post_execution_events),
-        )
-        .route(
-            "/runner/v1/conductor-reads/{request_id}",
-            post(post_conductor_read),
-        )
-        .route(
-            "/runner/v1/execution-details/{request_id}",
-            post(post_execution_details),
-        )
-        .route(
-            "/runner/v1/execution-states/{request_id}",
-            post(post_execution_state).layer(DefaultBodyLimit::max(
-                narsor_protocol::controller::MAX_EXECUTION_STATE_BODY,
-            )),
-        )
-        .route(
-            "/runner/v1/relay-failures/{request_id}",
-            post(post_relay_failure),
-        )
-        .route("/runner/v1/materials", post(post_runner_material))
-        .route(
-            "/runner/v1/materials/{material_id}",
-            get(get_runner_material),
-        )
-        .route(
-            "/runner/v1/materials/{material_id}/blobs/{sha256}",
-            get(get_runner_material_blob),
-        )
-        .route(
-            "/runner/v1/materials/{material_id}/ack",
-            post(post_runner_material_ack),
-        )
+    let gated = gated_runner_routes()
+        .into_iter()
+        .fold(Router::new(), RunnerRoute::add_to)
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&service),
             require_runner,
-        ))
-        .merge(
-            // Its own gate: a credential that ran out may still renew.
-            Router::new()
-                .route("/runner/v1/renew", post(post_renew))
-                .route_layer(middleware::from_fn_with_state(
-                    Arc::clone(&service),
-                    require_runner_renewal,
-                )),
-        )
+        ));
+    // Its own gate: a credential that ran out may still renew.
+    let renewal = RunnerRoute::add_to(Router::new(), renewal_route()).route_layer(
+        middleware::from_fn_with_state(Arc::clone(&service), require_runner_renewal),
+    );
+    gated
+        .merge(renewal)
         .layer(middleware::from_fn_with_state(
             Arc::clone(&service),
             runner_store_failures,
         ))
         .with_state(service)
+}
+
+/// The method and path of every runner-facing route: exactly what
+/// [`runner_routes`] serves, since it is built from the same routes.
+#[cfg(test)]
+pub(crate) fn runner_route_list() -> Vec<(Method, &'static str)> {
+    gated_runner_routes()
+        .into_iter()
+        .chain([renewal_route()])
+        .map(|route| (route.method, route.path))
+        .collect()
+}
+
+/// One runner-facing route: its method, its path and what serves it.
+struct RunnerRoute {
+    /// Read only by [`runner_route_list`], which tests use.
+    #[cfg_attr(not(test), allow(dead_code))]
+    method: Method,
+    path: &'static str,
+    endpoint: MethodRouter<Service>,
+}
+
+impl RunnerRoute {
+    fn new<H, T>(method: Method, path: &'static str, handler: H) -> Self
+    where
+        H: Handler<T, Service>,
+        T: 'static,
+    {
+        let filter =
+            MethodFilter::try_from(method.clone()).expect("a runner route uses a standard method");
+        Self {
+            method,
+            path,
+            endpoint: on(filter, handler),
+        }
+    }
+
+    fn get<H: Handler<T, Service>, T: 'static>(path: &'static str, handler: H) -> Self {
+        Self::new(Method::GET, path, handler)
+    }
+
+    fn post<H: Handler<T, Service>, T: 'static>(path: &'static str, handler: H) -> Self {
+        Self::new(Method::POST, path, handler)
+    }
+
+    fn with_body_limit(mut self, limit: DefaultBodyLimit) -> Self {
+        self.endpoint = self.endpoint.layer(limit);
+        self
+    }
+
+    fn add_to(router: Router<Service>, route: Self) -> Router<Service> {
+        router.route(route.path, route.endpoint)
+    }
+}
+
+/// Every runner-facing route that needs a valid runner credential.
+fn gated_runner_routes() -> Vec<RunnerRoute> {
+    vec![
+        RunnerRoute::post("/runner/v1/snapshots", post_snapshot)
+            .with_body_limit(DefaultBodyLimit::max(MAX_SNAPSHOT_BODY)),
+        RunnerRoute::get("/runner/v1/poll", get_poll),
+        RunnerRoute::get("/runner/v1/launch-spec", get_runner_launch_spec),
+        RunnerRoute::post("/runner/v1/usage", post_usage).with_body_limit(usage_body_limit()),
+        RunnerRoute::post("/runner/v1/inputs/{input_id}/ack", post_input_ack),
+        RunnerRoute::post("/runner/v1/commands/{command_id}/ack", post_command_ack),
+        RunnerRoute::post(
+            "/runner/v1/conversation-pages/{request_id}",
+            post_conversation_page,
+        ),
+        RunnerRoute::post(
+            "/runner/v1/execution-events/{request_id}",
+            post_execution_events,
+        ),
+        RunnerRoute::post(
+            "/runner/v1/conductor-reads/{request_id}",
+            post_conductor_read,
+        ),
+        RunnerRoute::post(
+            "/runner/v1/execution-details/{request_id}",
+            post_execution_details,
+        ),
+        RunnerRoute::post(
+            "/runner/v1/execution-states/{request_id}",
+            post_execution_state,
+        )
+        .with_body_limit(DefaultBodyLimit::max(
+            narsor_protocol::controller::MAX_EXECUTION_STATE_BODY,
+        )),
+        RunnerRoute::post("/runner/v1/relay-failures/{request_id}", post_relay_failure),
+        RunnerRoute::post("/runner/v1/materials", post_runner_material),
+        RunnerRoute::get("/runner/v1/materials/{material_id}", get_runner_material),
+        RunnerRoute::get(
+            "/runner/v1/materials/{material_id}/blobs/{sha256}",
+            get_runner_material_blob,
+        ),
+        RunnerRoute::post(
+            "/runner/v1/materials/{material_id}/ack",
+            post_runner_material_ack,
+        ),
+    ]
+}
+
+/// Credential renewal, which a credential that ran out may still call.
+fn renewal_route() -> RunnerRoute {
+    RunnerRoute::post("/runner/v1/renew", post_renew)
 }
 
 fn bearer(request: &Request) -> Option<&str> {

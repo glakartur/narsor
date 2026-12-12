@@ -1,5 +1,8 @@
-//! The names of one user's instance: namespace `narsor-u-<user>`, Helm
-//! release `narsor-u-<user>`.
+//! The names of one user's instance: Helm release `narsor-u-<user>` and
+//! the instance namespace, `narsor-u-<user>` unless the administrator
+//! names another.
+
+use narsor_shared::dns_name::is_dns_label;
 
 use crate::{AdminError, Result};
 
@@ -18,16 +21,11 @@ pub struct InstanceName {
 }
 
 impl InstanceName {
-    /// The names of `user`'s instance; `user` matches
-    /// `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$` and has at most 44 characters.
+    /// The names of `user`'s instance in the default namespace; `user`
+    /// matches `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$` and has at most 44
+    /// characters.
     pub fn new(user: &str) -> Result<Self> {
-        let valid = !user.is_empty()
-            && user.len() <= MAX_USER_LEN
-            && user
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            && !user.starts_with('-')
-            && !user.ends_with('-');
+        let valid = user.len() <= MAX_USER_LEN && is_dns_label(user);
         if !valid {
             return Err(AdminError::Invalid(format!(
                 "'{user}' is not a valid user name: use 1 to {MAX_USER_LEN} lower-case letters, \
@@ -39,6 +37,20 @@ impl InstanceName {
             user: user.to_string(),
             namespace: name.clone(),
             release: name,
+        })
+    }
+
+    /// The names of `user`'s instance in `namespace`.
+    pub fn in_namespace(user: &str, namespace: &str) -> Result<Self> {
+        if !is_dns_label(namespace) {
+            return Err(AdminError::Invalid(format!(
+                "'{namespace}' is not a valid namespace name: use 1 to 63 lower-case letters, \
+                 digits and '-', starting and ending with a letter or digit"
+            )));
+        }
+        Ok(Self {
+            namespace: namespace.to_string(),
+            ..Self::new(user)?
         })
     }
 }
@@ -56,5 +68,10 @@ mod tests {
         for refused in ["Alice", "-a", "a-", "a_b", "", &"a".repeat(45)] {
             assert!(InstanceName::new(refused).is_err(), "{refused:?}");
         }
+
+        let team = InstanceName::in_namespace("alice", "team-ns").unwrap();
+        assert_eq!(team.namespace, "team-ns");
+        assert_eq!(team.release, "narsor-u-alice");
+        assert!(InstanceName::in_namespace("alice", "Team_NS").is_err());
     }
 }

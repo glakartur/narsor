@@ -138,3 +138,42 @@ fn only_a_unified_definition_raises_the_spec_version() {
         );
     }
 }
+
+/// A spec written by the code from before per-step images were removed,
+/// with the digest it was sealed with. Stored tasks keep verifying: the
+/// environment still serializes the empty `step_images` map, so neither the
+/// environment identity nor the content digest changes.
+#[test]
+fn a_spec_stored_before_step_images_were_removed_still_verifies() {
+    let stored = include_str!("../fixtures/persisted/launch_spec_before_step_images_removal.json");
+    let pinned = serde_json::from_str::<serde_json::Value>(stored).unwrap()["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let spec: TaskLaunchSpec = serde_json::from_str(stored).expect("the stored spec loads");
+
+    assert!(spec.digest_is_valid());
+    assert_eq!(spec.check_pinned_digest(&pinned), Ok(()));
+    accepted(&spec);
+}
+
+/// A spec written by the code from before per-step images were removed, for
+/// a workflow whose step named its own image (source kind `step`). Its
+/// `step_images` entry is kept as stored, so the environment identity and
+/// the pinned digest still match.
+#[test]
+fn a_spec_stored_with_a_step_image_before_the_removal_still_verifies() {
+    let stored =
+        include_str!("../fixtures/persisted/launch_spec_with_step_images_before_removal.json");
+    let pinned = serde_json::from_str::<serde_json::Value>(stored).unwrap()["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let spec: TaskLaunchSpec = serde_json::from_str(stored).expect("the stored spec loads");
+
+    assert!(spec.digest_is_valid());
+    assert_eq!(spec.check_pinned_digest(&pinned), Ok(()));
+    accepted(&spec);
+}
