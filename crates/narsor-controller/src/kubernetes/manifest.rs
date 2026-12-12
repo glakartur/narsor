@@ -77,7 +77,9 @@ pub const TOOLS_MOUNT: &str = "/opt/narsor-tools";
 pub const LAUNCH_MOUNT: &str = "/var/run/narsor/launch";
 /// The read-only tool secrets, one file per reference name.
 pub const SECRETS_MOUNT: &str = "/var/run/narsor/secrets";
-/// Where the Claude profile Secret is mounted, read-only.
+/// Where the Claude profile Secret is mounted, read-only, as one directory:
+/// every key a file named like the key. The runner brings Claude's
+/// configuration directory in the private HOME up to date with it.
 pub const CLAUDE_PROFILE_MOUNT: &str = "/var/run/narsor/claude-profile";
 /// Where a bundle image carries its payload.
 pub const BUNDLE_PAYLOAD: &str = "/narsor";
@@ -123,14 +125,6 @@ pub const SPEC_DIGEST_ANNOTATION: &str = "narsor.dev/launch-spec-digest";
 
 /// Longest tool name; it becomes part of a volume and container name.
 const MAX_TOOL_NAME: usize = 40;
-
-fn claude_profile_items(config: &KubernetesBackendConfig) -> Vec<Value> {
-    config
-        .claude_profile_mappings()
-        .into_iter()
-        .map(|(key, path)| json!({"key": key, "path": path}))
-        .collect()
-}
 
 /// One tool package to materialize.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -486,22 +480,21 @@ pub fn pod(
         volumes.push(json!({"name": "claude-profile", "secret": {
             "secretName": secret,
             "defaultMode": 0o440,
-            "items": claude_profile_items(config),
         }}));
         mounts.push(
             json!({"name": "claude-profile", "mountPath": CLAUDE_PROFILE_MOUNT, "readOnly": true}),
         );
     }
-    let harness_home = HarnessHome {
+    // Always the private HOME on the task storage.
+    let home = HarnessHome {
         claude_profile_source: config
             .claude_profile_secret
             .as_ref()
             .map(|_| CLAUDE_PROFILE_MOUNT.into()),
-        ..config.harness_home.clone()
+        ..HarnessHome::default()
     };
     args.extend(
-        harness_home
-            .runner_args()
+        home.runner_args()
             .into_iter()
             .map(|arg| arg.to_string_lossy().into_owned()),
     );

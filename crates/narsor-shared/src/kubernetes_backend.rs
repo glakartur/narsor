@@ -7,8 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::claude_profile::{self, is_secret_key};
-use crate::config::{HarnessHome, HomeMode};
+use crate::claude_profile::is_secret_key;
 use crate::dns_name::{is_dns_label, is_dns_subdomain};
 
 /// What the operator configures for a Kubernetes backend.
@@ -46,24 +45,14 @@ pub struct KubernetesBackendConfig {
     #[serde(default = "default_id")]
     pub fs_group: u32,
     /// Optional dedicated Claude Code profile Secret, mounted read-only into
-    /// every Claude Code runner.
+    /// every Claude Code runner as one directory: each key is a file of
+    /// Claude's configuration directory, named like the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_profile_secret: Option<String>,
-    /// Optional `secret-key=relative/path` mappings for profile files.
-    /// Empty maps the one key `settings.json` to `settings.json`.
-    #[serde(default)]
-    pub claude_profile_files: Vec<String>,
     /// How long a Pod may stay Pending (an image that never pulls, a
     /// launch Secret that never arrived) before it counts as dead.
     #[serde(default = "default_start_timeout")]
     pub start_timeout_secs: u64,
-    /// Which HOME and harness configuration the runner gives every action,
-    /// on every Pod start. The default keeps the private HOME on the task
-    /// storage. `host` is the image's HOME — not on the task volume, so a
-    /// new Pod starts without the harness sessions of the last one — and a
-    /// harness directory must be a path the image or a mount provides.
-    #[serde(default)]
-    pub harness_home: HarnessHome,
 }
 
 fn default_storage_mib() -> u64 {
@@ -94,9 +83,7 @@ impl KubernetesBackendConfig {
             run_as_group: default_id(),
             fs_group: default_id(),
             claude_profile_secret: None,
-            claude_profile_files: Vec::new(),
             start_timeout_secs: default_start_timeout(),
-            harness_home: HarnessHome::default(),
         }
     }
 
@@ -133,39 +120,11 @@ impl KubernetesBackendConfig {
                     "claude_profile_secret '{secret}' is not a valid Secret name"
                 ));
             }
-            for mapping in &self.claude_profile_files {
-                if claude_profile::parse_mapping(mapping).is_none() {
-                    problems.push(format!(
-                        "Claude profile file '{mapping}' must be 'secret-key=relative/path'"
-                    ));
-                }
-            }
-            if self.harness_home.mode != HomeMode::Private
-                || self.harness_home.claude_config_dir.is_some()
-            {
-                problems.push(
-                    "claude_profile_secret requires private HOME and no custom claude_config_dir"
-                        .into(),
-                );
-            }
-        }
-        if self.harness_home.claude_profile_source.is_some() {
-            problems.push(
-                "harness_home.claude_profile_source is not set by hand; \
-                 configure claude_profile_secret"
-                    .into(),
-            );
         }
         if self.start_timeout_secs == 0 {
             problems.push("start_timeout_secs must be at least 1".to_string());
         }
         problems
-    }
-
-    /// The profile Secret's keys and the paths in Claude's configuration
-    /// directory they are files at, in the order configured.
-    pub fn claude_profile_mappings(&self) -> Vec<(String, String)> {
-        claude_profile::profile_mappings(&self.claude_profile_files)
     }
 }
 
@@ -226,10 +185,7 @@ mod tests {
             ("run_as_user: 0\n", "must not be 0 (root)"),
             ("namespace: Narsor\n", "namespace 'Narsor'"),
             ("storage_mib: 0\n", "storage_mib"),
-            (
-                "harness_home:\n  claude_profile_source: /mnt/profile\n",
-                "claude_profile_source",
-            ),
+            ("claude_profile_secret: Profile\n", "claude_profile_secret"),
         ];
         for (extra, named) in cases {
             let problems = problems_of(extra);
@@ -242,11 +198,23 @@ mod tests {
 
     #[test]
     fn a_removed_setting_is_named_and_another_parse_failure_is_not() {
-        let problems = config_problems(&format!("{VALID}allowed_registries: [ghcr.io/]\n"));
-        assert_eq!(
-            problems,
-            vec!["removed setting 'allowed_registries': delete it from the backend configuration"]
-        );
+        // (removed setting as an operator wrote it, its name)
+        let cases = [
+            ("allowed_registries: [ghcr.io/]\n", "allowed_registries"),
+            ("harness_home:\n  mode: host\n", "harness_home"),
+            (
+                "claude_profile_files:\n  - settings=settings.json\n",
+                "claude_profile_files",
+            ),
+        ];
+        for (extra, key) in cases {
+            assert_eq!(
+                config_problems(&format!("{VALID}{extra}")),
+                vec![format!(
+                    "removed setting '{key}': delete it from the backend configuration"
+                )]
+            );
+        }
 
         let problems = config_problems(&format!("{VALID}typo_setting: x\n"));
         assert_eq!(problems.len(), 1);

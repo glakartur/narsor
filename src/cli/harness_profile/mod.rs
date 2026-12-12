@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use clap::{Args, Subcommand};
 use narsor_protocol::harness::{display_name, CLAUDE_CODE};
-use narsor_shared::claude_profile::{profile_mappings, ProfileSecretSettings};
 use narsor_shared::config::CLAUDE_CONFIG_DIR_ENV;
 use narsor_shared::dns_name::{is_dns_label, is_dns_subdomain};
 use serde_json::{json, Value};
@@ -26,9 +25,6 @@ use serde_json::{json, Value};
 use self::kubectl::Kubectl;
 use self::session::{printable, stored_profile_warnings, EditSession, ProfileChanges};
 use crate::cli::commands::CliError;
-
-/// The key of the controller's backend configuration in its ConfigMap.
-const BACKEND_CONFIG_KEY: &str = "backend.yaml";
 
 /// The variables of this process's environment the harness inherits: what
 /// a terminal program needs, and how this computer reaches the network (a
@@ -64,17 +60,11 @@ pub enum HarnessProfileCommand {
 /// Arguments of `narsor-cli harness-profile edit`.
 #[derive(Debug, Clone, Args)]
 pub struct HarnessProfileEditArgs {
-    /// Read the backend configuration (claude_profile_secret,
-    /// claude_profile_files, namespace) from this file instead of the
-    /// controller's ConfigMap.
-    #[arg(long, value_name = "FILE")]
-    pub backend_config: Option<PathBuf>,
-    /// The controller's ConfigMap, holding its configuration under
-    /// `backend.yaml`.
-    #[arg(long, default_value = "narsor-controller-config", value_name = "NAME")]
-    pub config_map: String,
-    /// The namespace of the Secret (default: the configuration's
-    /// `namespace`, else the kubectl context's).
+    /// The profile Secret: the backend's `claude_profile_secret`. Its keys
+    /// are the file names of Claude's configuration directory.
+    #[arg(long, value_name = "NAME")]
+    pub secret: String,
+    /// The namespace of the Secret (default: the kubectl context's).
     #[arg(long, value_name = "NAMESPACE")]
     pub namespace: Option<String>,
     /// The kubeconfig context to use (default: the current one).
@@ -136,10 +126,10 @@ pub async fn edit_with_environment(
     if let Some(namespace) = &args.namespace {
         check_namespace(namespace, "--namespace")?;
     }
-    if args.backend_config.is_none() && !is_dns_subdomain(&args.config_map) {
+    let secret_name = args.secret.clone();
+    if !is_dns_subdomain(&secret_name) {
         return Err(CliError::usage(format!(
-            "--config-map {:?} is not a ConfigMap name",
-            args.config_map
+            "--secret {secret_name:?} is not a Secret name"
         )));
     }
     let kubectl = Kubectl {
@@ -147,36 +137,15 @@ pub async fn edit_with_environment(
         context: args.context.clone(),
         namespace: args.namespace.clone(),
     };
-    let (settings, source) = read_settings(&args, &kubectl)?;
-    let Some(secret_name) = settings.claude_profile_secret.clone() else {
-        return Err(CliError::usage(format!(
-            "{source} configures no claude_profile_secret: this backend has no harness profile \
-             Secret"
-        )));
-    };
-    if !is_dns_subdomain(&secret_name) {
-        return Err(CliError::usage(format!(
-            "{source}: claude_profile_secret {secret_name:?} is not a Secret name"
-        )));
-    }
-    let namespace = args.namespace.clone().or(settings.namespace.clone());
-    if let Some(namespace) = &namespace {
-        check_namespace(namespace, &format!("{source}: namespace"))?;
-    }
-    let kubectl = Kubectl {
-        namespace,
-        ..kubectl
-    };
     let stored = kubectl.get("secret", &secret_name)?;
     let current = match &stored {
         Some(secret) => secret_data(secret, &secret_name)?,
         None => BTreeMap::new(),
     };
-    let mappings = profile_mappings(&settings.claude_profile_files);
     // Claude Code runs this computer's programs as the stored profile says:
     // a profile that makes it run anything starts only once the user has
     // seen that and agreed. `--yes` is about saving, not about this.
-    let stored_warnings = stored_profile_warnings(&current, &mappings);
+    let stored_warnings = stored_profile_warnings(&current);
     if !stored_warnings.is_empty() {
         for warning in &stored_warnings {
             eprintln!("WARNING: {warning}");
@@ -204,8 +173,7 @@ pub async fn edit_with_environment(
     if removed > 0 {
         eprintln!("Removed {removed} session(s) an earlier edit left behind.");
     }
-    let session =
-        EditSession::open(&parent, mappings.clone(), &current).map_err(CliError::failure)?;
+    let session = EditSession::open(&parent, &current).map_err(CliError::failure)?;
 
     let claude_code = display_name(CLAUDE_CODE);
     eprintln!(
@@ -216,7 +184,7 @@ pub async fn edit_with_environment(
         eprintln!("{claude_code} exited with {status}; its changes can still be saved.");
     }
     let changes = session.changes(&current).map_err(CliError::failure)?;
-    let executing = report_changes(&changes, &current, &mappings);
+    let executing = report_changes(&changes, &current);
     if changes.is_empty() {
         eprintln!("Nothing to save.");
         return Ok(());
@@ -251,40 +219,6 @@ fn check_namespace(namespace: &str, field: &str) -> Result<(), CliError> {
             "{field} {namespace:?} is not a Kubernetes namespace name"
         )))
     }
-}
-
-/// The profile settings and a name for where they came from.
-fn read_settings(
-    args: &HarnessProfileEditArgs,
-    kubectl: &Kubectl,
-) -> Result<(ProfileSecretSettings, String), CliError> {
-    let (text, source) = match &args.backend_config {
-        Some(path) => {
-            let text = std::fs::read_to_string(path).map_err(|error| {
-                CliError::usage(format!("cannot read {}: {error}", path.display()))
-            })?;
-            (text, path.display().to_string())
-        }
-        None => {
-            let source = format!("ConfigMap '{}' ({BACKEND_CONFIG_KEY})", args.config_map);
-            let config_map = kubectl.get("configmap", &args.config_map)?.ok_or_else(|| {
-                CliError::usage(format!(
-                    "ConfigMap '{}' does not exist; name the controller's ConfigMap with \
-                     --config-map, or its configuration with --backend-config",
-                    args.config_map
-                ))
-            })?;
-            let text = config_map["data"][BACKEND_CONFIG_KEY]
-                .as_str()
-                .ok_or_else(|| CliError::usage(format!("{source} has no {BACKEND_CONFIG_KEY}")))?
-                .to_string();
-            (text, source)
-        }
-    };
-    let settings = serde_yaml::from_str(&text).map_err(|error| {
-        CliError::usage(format!("{source} is not a valid configuration: {error}"))
-    })?;
-    Ok((settings, source))
 }
 
 /// The Secret's data, key by key. Errors never carry its values.
@@ -401,27 +335,22 @@ async fn run_claude(
 /// login's content hidden), warnings for changes that make Claude Code run
 /// programs, and what cannot be saved. Returns whether there was such a
 /// warning.
-fn report_changes(
-    changes: &ProfileChanges,
-    current: &BTreeMap<String, Vec<u8>>,
-    mappings: &[(String, String)],
-) -> bool {
-    let reviews = changes.review(current, mappings);
+fn report_changes(changes: &ProfileChanges, current: &BTreeMap<String, Vec<u8>>) -> bool {
+    let reviews = changes.review(current);
     for review in &reviews {
-        eprintln!(
-            "changed: {} (key {})",
-            printable(&review.path),
-            printable(&review.key)
-        );
+        eprintln!("changed: {}", printable(&review.key));
         eprint!("{}", review.diff);
     }
-    for path in &changes.missing {
-        let path = printable(path);
-        eprintln!("removed: {path} — kept in the Secret, task Pods mount every mapped key");
+    for file in &changes.missing {
+        let file = printable(file);
+        eprintln!("removed: {file} — kept in the Secret; delete its key with kubectl");
     }
-    for path in &changes.unmapped {
+    for path in &changes.unstorable {
         let path = printable(path);
-        eprintln!("not saved: {path} — add a 'key={path}' entry to claude_profile_files");
+        eprintln!(
+            "not saved: {path} — the Secret holds only files at the top of the configuration \
+             directory"
+        );
     }
     // Warnings last, so that nothing printed after them pushes them away.
     for review in &reviews {

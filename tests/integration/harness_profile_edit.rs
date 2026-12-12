@@ -22,21 +22,9 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// A ConfigMap whose `backend.yaml` holds `profile` (YAML lines) beside
-    /// settings the edit does not read.
-    fn new(profile: &str) -> Self {
+    fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("narsor-hp-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(dir.join("sessions")).unwrap();
-        let backend = format!(
-            "namespace: team-a\nstorage_class: narsor-delete\nstorage_mib: 10240\n{profile}"
-        );
-        let config_map = json!({
-            "apiVersion": "v1",
-            "kind": "ConfigMap",
-            "metadata": { "name": "narsor-controller-config" },
-            "data": { "backend.yaml": backend },
-        });
-        fs::write(dir.join("configmap.json"), config_map.to_string()).unwrap();
         let kubectl = format!(
             r#"#!/bin/sh
 dir='{dir}'
@@ -48,7 +36,6 @@ for verb in create replace; do
   esac
 done
 case " $* " in
-  *" get configmap/"*) cat "$dir/configmap.json";;
   *" get secret/"*) if [ -e "$dir/secret.json" ]; then cat "$dir/secret.json"; fi;;
   *) echo "unexpected: $*" >&2; exit 3;;
 esac
@@ -78,9 +65,8 @@ esac
         let script = self.dir.join("claude.sh");
         executable(&script, &format!("#!/bin/sh\nset -e\n{harness}\n"));
         HarnessProfileEditArgs {
-            backend_config: None,
-            config_map: "narsor-controller-config".to_string(),
-            namespace: None,
+            secret: SECRET.to_string(),
+            namespace: Some("team-a".to_string()),
             context: None,
             kubectl: self.dir.join("kubectl"),
             claude_command: script,
@@ -130,15 +116,13 @@ fn decoded(secret: &Value) -> BTreeMap<String, String> {
         .collect()
 }
 
-const PROFILE: &str = "claude_profile_secret: narsor-claude-profile\nclaude_profile_files:\n  - settings=settings.json\n  - auth=.credentials.json\n";
-
 #[tokio::test]
 async fn an_edit_session_saves_changed_profile_files_to_the_secret() {
-    let fixture = Fixture::new(PROFILE);
+    let fixture = Fixture::new();
     fixture.seed_secret(&[
-        ("settings", r#"{"model":"opus"}"#),
-        ("auth", r#"{"token":"a"}"#),
-        ("unmapped", "kept"),
+        ("settings.json", r#"{"model":"opus"}"#),
+        (".credentials.json", r#"{"token":"a"}"#),
+        ("settings.local.json", r#"{"theme":"dark"}"#),
     ]);
     let seen = fixture.dir.join("seen");
     let harness = format!(
@@ -162,12 +146,22 @@ printf 'history' > "$CLAUDE_CONFIG_DIR/history.jsonl""#,
     assert_eq!(
         decoded(&replaced),
         BTreeMap::from([
-            ("auth".to_string(), r#"{"token":"b"}"#.to_string()),
-            ("settings".to_string(), r#"{"model":"fable"}"#.to_string()),
-            ("unmapped".to_string(), "kept".to_string()),
+            (
+                ".credentials.json".to_string(),
+                r#"{"token":"b"}"#.to_string()
+            ),
+            (
+                "settings.json".to_string(),
+                r#"{"model":"fable"}"#.to_string()
+            ),
+            (
+                "settings.local.json".to_string(),
+                r#"{"theme":"dark"}"#.to_string()
+            ),
         ]),
         "history and sessions never reach the Secret"
     );
+    // The Secret is named on the command line: no ConfigMap is read.
     assert!(replaced["metadata"].get("resourceVersion").is_none());
     assert_eq!(fs::read_to_string(seen).unwrap().trim(), "unset");
     // Every user value reaches kubectl validated and joined to its option
@@ -175,7 +169,6 @@ printf 'history' > "$CLAUDE_CONFIG_DIR/history.jsonl""#,
     assert_eq!(
         fixture.kubectl_log().lines().collect::<Vec<_>>(),
         [
-            "get configmap/narsor-controller-config -o json --ignore-not-found",
             "--namespace=team-a get secret/narsor-claude-profile -o json --ignore-not-found",
             "--namespace=team-a replace -f -",
         ]
@@ -185,8 +178,8 @@ printf 'history' > "$CLAUDE_CONFIG_DIR/history.jsonl""#,
 
 #[tokio::test]
 async fn a_change_that_runs_programs_is_never_saved_unseen() {
-    let fixture = Fixture::new(PROFILE);
-    fixture.seed_secret(&[("settings", r#"{"model":"opus"}"#)]);
+    let fixture = Fixture::new();
+    fixture.seed_secret(&[("settings.json", r#"{"model":"opus"}"#)]);
     let harness =
         r#"printf '{"model":"opus","hooks":{"Stop":[]}}' > "$CLAUDE_CONFIG_DIR/settings.json""#;
 
@@ -201,8 +194,8 @@ async fn a_change_that_runs_programs_is_never_saved_unseen() {
 
 #[tokio::test]
 async fn an_unchanged_profile_is_not_written() {
-    let fixture = Fixture::new(PROFILE);
-    fixture.seed_secret(&[("settings", r#"{"model":"opus"}"#)]);
+    let fixture = Fixture::new();
+    fixture.seed_secret(&[("settings.json", r#"{"model":"opus"}"#)]);
 
     edit(fixture.args("true")).await.unwrap();
 
@@ -212,7 +205,7 @@ async fn an_unchanged_profile_is_not_written() {
 
 #[tokio::test]
 async fn a_missing_profile_secret_is_created() {
-    let fixture = Fixture::new(PROFILE);
+    let fixture = Fixture::new();
     let harness = r#"printf '{"model":"fable"}' > "$CLAUDE_CONFIG_DIR/settings.json""#;
 
     edit(fixture.args(harness)).await.expect("created");
@@ -222,15 +215,18 @@ async fn a_missing_profile_secret_is_created() {
     assert_eq!(created["metadata"]["name"], SECRET);
     assert_eq!(
         decoded(&created),
-        BTreeMap::from([("settings".to_string(), r#"{"model":"fable"}"#.to_string())])
+        BTreeMap::from([(
+            "settings.json".to_string(),
+            r#"{"model":"fable"}"#.to_string()
+        )])
     );
     assert!(fixture.written("replace").is_none());
 }
 
 #[tokio::test]
 async fn a_failing_kubectl_is_reported_and_the_session_is_removed() {
-    let fixture = Fixture::new(PROFILE);
-    fixture.seed_secret(&[("settings", r#"{"model":"opus"}"#)]);
+    let fixture = Fixture::new();
+    fixture.seed_secret(&[("settings.json", r#"{"model":"opus"}"#)]);
     fs::write(
         fixture.dir.join("replace.fail"),
         "Error from server (Forbidden): secrets \"narsor-claude-profile\" is forbidden\n",
@@ -257,70 +253,33 @@ async fn a_failing_kubectl_is_reported_and_the_session_is_removed() {
 }
 
 #[tokio::test]
-async fn a_backend_without_a_profile_secret_is_refused() {
-    let fixture = Fixture::new("");
-
-    let error = edit(fixture.args("true"))
-        .await
-        .expect_err("no Secret configured");
-
-    assert_eq!(error.exit_code, 2);
-    assert!(
-        error.message.contains("claude_profile_secret"),
-        "{}",
-        error.message
-    );
-    assert!(
-        error.message.contains("narsor-controller-config"),
-        "{}",
-        error.message
-    );
-}
-
-#[tokio::test]
-async fn names_kubectl_could_read_as_options_are_refused_before_any_secret_call() {
+async fn names_kubectl_could_read_as_options_are_refused_before_any_kubectl_call() {
+    // (secret, namespace, option the refusal names)
     let cases = [
-        (
-            "claude_profile_secret: \"-o=yaml\"\n",
-            "claude_profile_secret",
-        ),
-        ("claude_profile_secret: Profile\n", "claude_profile_secret"),
-        ("claude_profile_secret: a/b\n", "claude_profile_secret"),
-        ("claude_profile_secret: \"a b\"\n", "claude_profile_secret"),
-        (
-            "claude_profile_secret: narsor-claude-profile\nnamespace: \"--all-namespaces\"\n",
-            "namespace",
-        ),
-        (
-            "claude_profile_secret: narsor-claude-profile\nnamespace: Team\n",
-            "namespace",
-        ),
-        (
-            "claude_profile_secret: narsor-claude-profile\nnamespace: a.b\n",
-            "namespace",
-        ),
+        ("-o=yaml", "team-a", "--secret"),
+        ("Profile", "team-a", "--secret"),
+        ("a/b", "team-a", "--secret"),
+        ("a b", "team-a", "--secret"),
+        (SECRET, "--all-namespaces", "--namespace"),
+        (SECRET, "Team", "--namespace"),
+        (SECRET, "a.b", "--namespace"),
     ];
-    for (profile, field) in cases {
-        // The test's own `namespace: team-a` comes first; a later one wins.
-        let fixture = Fixture::new(profile);
+    for (secret, namespace, option) in cases {
+        let fixture = Fixture::new();
+        let mut args = fixture.args("true");
+        args.secret = secret.to_string();
+        args.namespace = Some(namespace.to_string());
 
-        let error = edit(fixture.args("true")).await.expect_err(profile);
+        let error = edit(args).await.expect_err(secret);
 
-        assert_eq!(error.exit_code, 2, "{profile}");
+        assert_eq!(error.exit_code, 2, "{secret} {namespace}");
         assert!(
-            error.message.contains(field),
-            "{profile}: {}",
+            error.message.contains(option),
+            "{secret} {namespace}: {}",
             error.message
         );
-        assert!(!fixture.kubectl_log().contains("secret"), "{profile}");
+        assert_eq!(fixture.kubectl_log(), "", "{secret} {namespace}");
     }
-
-    let fixture = Fixture::new(PROFILE);
-    let mut args = fixture.args("true");
-    args.config_map = "-o=yaml".to_string();
-    let error = edit(args).await.expect_err("an option as ConfigMap name");
-    assert_eq!(error.exit_code, 2);
-    assert_eq!(fixture.kubectl_log(), "");
 }
 
 /// A stored profile that makes Claude Code run a program.
@@ -332,8 +291,8 @@ async fn a_stored_profile_that_runs_programs_starts_only_after_a_confirmation() 
     let harness = |fixture: &Fixture| format!("touch '{}'", fixture.dir.join("started").display());
 
     // Refused: the user says no, and --yes does not answer this question.
-    let fixture = Fixture::new(PROFILE);
-    fixture.seed_secret(&[("settings", HOOKED)]);
+    let fixture = Fixture::new();
+    fixture.seed_secret(&[("settings.json", HOOKED)]);
     let mut questions = Vec::new();
     let error = edit_with(fixture.args(&harness(&fixture)), |question: &str| {
         questions.push(question.to_string());
@@ -351,8 +310,8 @@ async fn a_stored_profile_that_runs_programs_starts_only_after_a_confirmation() 
     assert_eq!(questions.len(), 1);
 
     // Confirmed: the session runs.
-    let fixture = Fixture::new(PROFILE);
-    fixture.seed_secret(&[("settings", HOOKED)]);
+    let fixture = Fixture::new();
+    fixture.seed_secret(&[("settings.json", HOOKED)]);
     edit_with(fixture.args(&harness(&fixture)), |_: &str| {
         Ok::<_, CliError>(true)
     })
@@ -361,8 +320,8 @@ async fn a_stored_profile_that_runs_programs_starts_only_after_a_confirmation() 
     assert!(started(&fixture));
 
     // Trusted without a question, for non-interactive use.
-    let fixture = Fixture::new(PROFILE);
-    fixture.seed_secret(&[("settings", HOOKED)]);
+    let fixture = Fixture::new();
+    fixture.seed_secret(&[("settings.json", HOOKED)]);
     let mut args = fixture.args(&harness(&fixture));
     args.trust_stored_profile = true;
     edit_with(args, |_: &str| -> Result<bool, CliError> {
@@ -373,8 +332,11 @@ async fn a_stored_profile_that_runs_programs_starts_only_after_a_confirmation() 
     assert!(started(&fixture));
 
     // A plain profile asks nothing.
-    let fixture = Fixture::new(PROFILE);
-    fixture.seed_secret(&[("settings", r#"{"model":"opus"}"#), ("auth", "{}")]);
+    let fixture = Fixture::new();
+    fixture.seed_secret(&[
+        ("settings.json", r#"{"model":"opus"}"#),
+        (".credentials.json", "{}"),
+    ]);
     edit_with(
         fixture.args(&harness(&fixture)),
         |_: &str| -> Result<bool, CliError> { panic!("no question") },
@@ -386,8 +348,8 @@ async fn a_stored_profile_that_runs_programs_starts_only_after_a_confirmation() 
 
 #[tokio::test]
 async fn the_harness_gets_the_proxy_and_certificate_settings_and_nothing_else() {
-    let fixture = Fixture::new(PROFILE);
-    fixture.seed_secret(&[("settings", r#"{"model":"opus"}"#)]);
+    let fixture = Fixture::new();
+    fixture.seed_secret(&[("settings.json", r#"{"model":"opus"}"#)]);
     let seen = fixture.dir.join("env");
     let environment: BTreeMap<String, String> = [
         ("PATH", "/usr/bin:/bin"),
@@ -443,8 +405,8 @@ async fn the_harness_gets_the_proxy_and_certificate_settings_and_nothing_else() 
 
 #[tokio::test]
 async fn sessions_left_by_an_ended_edit_are_removed_and_nothing_else() {
-    let fixture = Fixture::new(PROFILE);
-    fixture.seed_secret(&[("settings", r#"{"model":"opus"}"#)]);
+    let fixture = Fixture::new();
+    fixture.seed_secret(&[("settings.json", r#"{"model":"opus"}"#)]);
     let sessions = fixture.dir.join("sessions");
     let leftover = |name: &str, owner: Option<String>| {
         let dir = sessions.join(name);

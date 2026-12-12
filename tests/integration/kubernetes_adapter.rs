@@ -36,7 +36,7 @@ use narsor_engine::domain::{
     TaskRepositorySource, TaskWorkspace,
 };
 use narsor_engine::orchestration::{Observation, OwnerCommand, RunnerState};
-use narsor_engine::runner::{HarnessHome, HomeMode};
+use narsor_engine::runner::HomeMode;
 use serde_json::Value;
 
 // ---------------------------------------------------------------------------
@@ -257,26 +257,20 @@ fn runner_args(pod: &Value) -> Vec<String> {
         .collect()
 }
 
-/// A Pod keeps the private HOME unless the backend says otherwise, and the
-/// runner is told so on every start.
+/// Every Pod's runner gets the private HOME, with or without a Claude
+/// profile, and no harness directory of its own.
 #[test]
-fn the_runner_is_told_the_backends_home_mode() {
-    let (pod, _, _) = generated_pod(spec());
-    let args = runner_args(&pod);
-    let at = args.iter().position(|a| a == "--home").expect("--home");
-    assert_eq!(args[at + 1], "private");
-    assert!(!args.iter().any(|a| a == "--codex-home"));
-
-    let mut config = config();
-    config.harness_home = HarnessHome {
-        mode: HomeMode::Host,
-        codex_home: Some("/mnt/codex".into()),
-        claude_config_dir: None,
-        claude_profile_source: None,
-    };
-    let args = runner_args(&generated_pod_with(&config, spec()).0);
-    let tail: Vec<&str> = args[args.len() - 4..].iter().map(String::as_str).collect();
-    assert_eq!(tail, ["--home", "host", "--codex-home", "/mnt/codex"]);
+fn every_pod_runner_is_told_to_use_the_private_home() {
+    let mut profiled = config();
+    profiled.claude_profile_secret = Some("narsor-claude-profile".into());
+    for configured in [config(), profiled] {
+        let args = runner_args(&generated_pod_with(&configured, spec()).0);
+        let at = args.iter().position(|a| a == "--home").expect("--home");
+        assert_eq!(args[at + 1], "private");
+        for directory in ["--codex-home", "--claude-config-dir"] {
+            assert!(!args.iter().any(|a| a == directory), "{directory}");
+        }
+    }
 }
 
 /// R17: a Pod's runner keeps its private HOME on the task's claim. The
@@ -469,14 +463,9 @@ fn the_pod_has_one_runner_one_init_container_and_separate_volumes() {
 }
 
 #[test]
-fn configured_claude_profile_mounts_read_only_for_every_runner() {
+fn the_claude_profile_secret_mounts_as_one_read_only_directory() {
     let mut configured = config();
     configured.claude_profile_secret = Some("narsor-claude-profile".into());
-    configured.claude_profile_files = vec![
-        "approved-settings=settings.json".into(),
-        "auth=.credentials.json".into(),
-        "skill=skills/review/SKILL.md".into(),
-    ];
     let task = TaskResources {
         task_id: TaskId::parse("Task_1").unwrap(),
         resource_key: "Task_1".into(),
@@ -494,20 +483,26 @@ fn configured_claude_profile_mounts_read_only_for_every_runner() {
         .find(|volume| volume["name"] == "claude-profile")
         .unwrap();
     assert_eq!(profile["secret"]["secretName"], "narsor-claude-profile");
-    assert_eq!(
-        profile["secret"]["items"],
-        serde_json::json!([
-            {"key":"approved-settings","path":"settings.json"},
-            {"key":"auth","path":".credentials.json"},
-            {"key":"skill","path":"skills/review/SKILL.md"}
-        ])
+    assert!(
+        profile["secret"].get("items").is_none(),
+        "every key is a file of the directory: {profile}"
     );
     let runner = &pod["spec"]["containers"][0];
-    assert!(runner["volumeMounts"]
+    let mounts: Vec<&Value> = runner["volumeMounts"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|mount| mount["name"] == "claude-profile" && mount["readOnly"] == true));
+        .filter(|mount| mount["name"] == "claude-profile")
+        .collect();
+    assert_eq!(
+        mounts,
+        [&serde_json::json!({
+            "name": "claude-profile",
+            "mountPath": manifest::CLAUDE_PROFILE_MOUNT,
+            "readOnly": true,
+        })],
+        "one read-only directory, no subPath"
+    );
     let args = runner["args"].as_array().unwrap();
     assert!(args
         .windows(2)
