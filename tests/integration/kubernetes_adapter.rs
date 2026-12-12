@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use backend_contract_support::{stub_runner, ContractTarget, Harness};
-use kubernetes_support::{MockCluster, DELETE_CLASS, NAMESPACE, RETAIN_CLASS};
+use kubernetes_support::{MockCluster, DELETE_CLASS, NAMESPACE};
 use narsor_controller::kubernetes::manifest::{self, KubernetesBackendConfig};
 use narsor_controller::kubernetes::{launched_under_epoch, names, KubernetesBackend};
 use narsor_controller_runtime::backend::{
@@ -1238,61 +1238,38 @@ async fn relaunch_never_recreates_or_races_deleted_storage() {
     assert_eq!(progress.storage, Removal::AlreadyAbsent);
 }
 
-/// A storage class that keeps data after its claim is deleted is refused
-/// up front for new storage, and an archive over it fails visibly instead
-/// of claiming a destruction it did not do (KTD2).
+/// Provisioning and archiving never read a StorageClass: the controller
+/// holds no permission for it, and the claim is deleted whatever its class.
 #[tokio::test]
-async fn a_retaining_storage_class_is_refused() {
-    let retaining = Quiet::with(KubernetesBackendConfig {
-        storage_class: RETAIN_CLASS.into(),
-        ..config()
-    });
-    let error = retaining
-        .backend
-        .preflight()
-        .await
-        .expect_err("Retain refused");
-    assert_eq!(error.kind, BackendErrorKind::Rejected);
-    let task = task_resources(&retaining.backend, "task-1");
-    let error = retaining
-        .backend
-        .provision(&task, &launch_of("task-1", 1, spec()))
-        .await
-        .expect_err("Retain refused");
-    assert_eq!(error.kind, BackendErrorKind::Rejected);
-    assert!(error.message.contains("Retain"), "{error}");
-    assert!(retaining.cluster.mutations().is_empty(), "nothing created");
-
-    // A class switched to Retain after the claim was made.
+async fn archive_deletes_the_task_storage_without_reading_storage_classes() {
     let quiet = Quiet::new();
-    quiet.backend.preflight().await.expect("Delete is fine");
     let task = task_resources(&quiet.backend, "task-1");
     quiet
         .backend
         .provision(&task, &launch_of("task-1", 1, spec()))
         .await
         .unwrap();
-    quiet.cluster.set_reclaim_policy(DELETE_CLASS, "Retain");
     let backend = quiet.backend.clone();
     let probe = task.clone();
-    wait_until("the Pod to go", async || {
-        match backend.archive(&probe).await {
-            Ok(progress) => {
-                assert!(!progress.is_complete());
-                false
-            }
-            Err(error) => {
-                assert_eq!(error.kind, BackendErrorKind::Rejected);
-                true
-            }
-        }
+    wait_until("the archive to complete", async || {
+        backend.archive(&probe).await.unwrap().is_complete()
     })
     .await;
+
+    assert!(quiet.cluster.pvc(&task.storage).is_none());
+    let requests = quiet.cluster.requests();
     assert!(
-        quiet.cluster.pvc(&task.storage).is_some(),
-        "the claim is left for the operator"
+        requests
+            .iter()
+            .any(|request| request.method == "DELETE" && request.path.contains(&task.storage)),
+        "the claim was deleted"
     );
-    assert!(quiet.cluster.pvc(&task.storage).unwrap()["metadata"]["deletionTimestamp"].is_null());
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.path.contains("storageclasses")),
+        "{requests:?}"
+    );
 }
 
 /// Observation maps Pod phases, exit codes and deletion onto the neutral
@@ -2142,7 +2119,6 @@ async fn live_cluster_smoke() {
         KubernetesBackendConfig::new(var("NARSOR_K8S_SMOKE_STORAGE_CLASS")),
     )
     .unwrap();
-    backend.preflight().await.expect("a usable cluster");
     let task = task_resources(&backend, "narsor-smoke");
     let observed = backend.observe(&task).await.expect("observe");
     assert!(observed.workload.is_none());

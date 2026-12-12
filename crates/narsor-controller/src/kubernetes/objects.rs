@@ -77,30 +77,4 @@ pub struct Terminated {
 pub struct PersistentVolumeClaim {
     /// Metadata.
     pub metadata: ObjectMeta,
-    /// Spec.
-    pub spec: PvcSpec,
-}
-
-/// `spec` of a PVC.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct PvcSpec {
-    /// The storage class it was provisioned from.
-    pub storage_class_name: Option<String>,
-}
-
-/// A StorageClass, as far as the adapter reads it.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct StorageClass {
-    /// `Delete` (the default) or `Retain`.
-    pub reclaim_policy: Option<String>,
-}
-
-impl StorageClass {
-    /// Whether deleting a claim deletes its backing volume, which archive
-    /// promises (R34).
-    pub fn deletes_volumes(&self) -> bool {
-        self.reclaim_policy.as_deref().unwrap_or("Delete") == "Delete"
-    }
 }

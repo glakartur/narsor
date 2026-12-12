@@ -281,9 +281,6 @@ async fn run_kubernetes(args: KubernetesArgs) -> Result<(), ControllerError> {
     }
     let access = cluster_access(&args.cluster, config.namespace.clone())?;
     let backend = KubernetesBackend::new(&access, config).map_err(ControllerError::usage)?;
-    backend.preflight().await.map_err(|error| {
-        ControllerError::failure(format!("the Kubernetes backend is not usable: {error}"))
-    })?;
 
     let client = load_or_enroll(
         &connection.control_plane,
