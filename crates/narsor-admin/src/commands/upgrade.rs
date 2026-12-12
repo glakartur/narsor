@@ -121,7 +121,8 @@ pub fn run(
         outcomes: Vec::new(),
     };
     for user in users {
-        let outcome = match upgrade_one(cluster, config, &user, images) {
+        let outcome = match upgrade_one(cluster, config, &user, &registry[&user].namespace, images)
+        {
             Ok(outcome) => outcome,
             Err(error) => Outcome::Failed(error.to_string()),
         };
@@ -190,9 +191,10 @@ fn upgrade_one(
     cluster: &dyn Cluster,
     config: &AdminConfig,
     user: &str,
+    namespace: &str,
     images: &ImageSet,
 ) -> Result<Outcome> {
-    let name = InstanceName::new(user)?;
+    let name = InstanceName::in_namespace(user, namespace)?;
     let server = cluster
         .deployment(&name.namespace, "narsor-server")?
         .ok_or_else(|| AdminError::Failed(format!("{} has no narsor-server", name.namespace)))?;

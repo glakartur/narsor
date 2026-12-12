@@ -11,17 +11,22 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::{
-    Cluster, Deployment, Release, ADMISSION_CONFIGMAP, CREATED_BY, CREATED_BY_LABEL,
-    GATEWAY_STATE_CONFIGMAP, REGISTRY_CONFIGMAP,
+    Cluster, Deployment, Pvc, RegistryEntry, Release, CREATED_BY, CREATED_BY_LABEL,
+    GATEWAY_STATE_CONFIGMAP, REGISTRY_CONFIGMAP, REGISTRY_MODE_ANNOTATION_PREFIX,
 };
-use crate::config::AdminConfig;
-use crate::names::InstanceName;
+use crate::config::{AdminConfig, NamespaceMode};
 use crate::{AdminError, Result};
 
 /// The oldest Helm this tool works with (OCI charts without a flag).
 const MIN_HELM: (u64, u64) = (3, 8);
 /// The internal port of the server Service when the values name none.
 const DEFAULT_INTERNAL_PORT: u64 = 8081;
+/// The label selectors of the PVCs Narsor makes: the chart's and the
+/// controller's task storage.
+const NARSOR_PVC_SELECTORS: [&str; 2] = [
+    "app.kubernetes.io/part-of=narsor",
+    "app.kubernetes.io/managed-by=narsor",
+];
 
 /// The arguments of `helm upgrade` for one instance. Never
 /// `--reuse-values`: the admin configuration is the source of truth.
@@ -177,13 +182,6 @@ impl CliCluster {
         }
     }
 
-    fn adoption_annotations(&self, release: &str) -> Value {
-        json!({
-            "meta.helm.sh/release-name": release,
-            "meta.helm.sh/release-namespace": self.system_namespace,
-        })
-    }
-
     fn ensure_registry(&self) -> Result<()> {
         if self.exists(&self.system_namespace, "configmap", REGISTRY_CONFIGMAP)? {
             return Ok(());
@@ -201,7 +199,7 @@ impl CliCluster {
         .map(|_| ())
     }
 
-    fn patch_registry(&self, data: Value) -> Result<()> {
+    fn patch_registry(&self, patch: Value) -> Result<()> {
         self.ensure_registry()?;
         self.kubectl(&[
             "patch",
@@ -212,7 +210,7 @@ impl CliCluster {
             "--type",
             "merge",
             "-p",
-            &json!({ "data": data }).to_string(),
+            &patch.to_string(),
         ])
         .map(|_| ())
     }
@@ -290,6 +288,30 @@ impl Drop for ValuesFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
+}
+
+fn registry_mode_annotation(user: &str) -> String {
+    format!("{REGISTRY_MODE_ANNOTATION_PREFIX}{user}")
+}
+
+/// The entries of the registry ConfigMap; a user without a mode
+/// annotation (written before namespace modes existed) is in `create`
+/// mode.
+pub fn registry_entries(configmap: &Value) -> BTreeMap<String, RegistryEntry> {
+    let modes = string_map(&configmap["metadata"]["annotations"]);
+    string_map(&configmap["data"])
+        .into_iter()
+        .map(|(user, namespace)| {
+            let mode = match modes
+                .get(&registry_mode_annotation(&user))
+                .map(String::as_str)
+            {
+                Some("existing") => NamespaceMode::Existing,
+                _ => NamespaceMode::Create,
+            };
+            (user, RegistryEntry { namespace, mode })
+        })
+        .collect()
 }
 
 fn string_map(value: &Value) -> BTreeMap<String, String> {
@@ -400,27 +422,26 @@ impl Cluster for CliCluster {
 
     fn ensure_namespace(
         &self,
-        name: &InstanceName,
+        namespace: &str,
         labels: &BTreeMap<String, String>,
         annotations: &BTreeMap<String, String>,
     ) -> Result<()> {
-        let mut labels = labels.clone();
-        labels.insert(
-            "app.kubernetes.io/managed-by".to_string(),
-            "Helm".to_string(),
-        );
-        let mut all_annotations = string_map(&self.adoption_annotations(&name.release));
-        all_annotations.extend(annotations.clone());
         let namespace = json!({
             "apiVersion": "v1",
             "kind": "Namespace",
             "metadata": {
-                "name": name.namespace,
+                "name": namespace,
                 "labels": labels,
-                "annotations": all_annotations,
+                "annotations": annotations,
             },
         });
         self.kubectl_stdin(&["apply", "-f", "-"], &namespace.to_string())
+            .map(|_| ())
+    }
+
+    fn apply_manifests(&self, namespace: &str, dir: &Path) -> Result<()> {
+        let dir = dir.display().to_string();
+        self.kubectl(&["apply", "-n", namespace, "-f", &dir])
             .map(|_| ())
     }
 
@@ -466,46 +487,6 @@ impl Cluster for CliCluster {
                 .map_err(|error| AdminError::Cluster(format!("kubectl get secret: {error}")))?
         };
         Ok(Some(string_map(&labels)))
-    }
-
-    fn ensure_admission_params(&self, name: &InstanceName, values: &Value) -> Result<bool> {
-        if self.exists(&name.namespace, "configmap", ADMISSION_CONFIGMAP)? {
-            return Ok(false);
-        }
-        // Rendered by the chart itself, so the data is exactly what it
-        // would seed; `helm template` sees no cluster, so it renders it.
-        let file = ValuesFile::write(values)?;
-        let mut args = vec![
-            "template".to_string(),
-            name.release.clone(),
-            self.chart.clone(),
-            "--namespace".to_string(),
-            self.system_namespace.clone(),
-            "-f".to_string(),
-            file.0.display().to_string(),
-            "--show-only".to_string(),
-            "templates/admission-params.yaml".to_string(),
-        ];
-        if let Some(version) = &self.chart_version {
-            args.extend(["--version".to_string(), version.clone()]);
-        }
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let rendered = run_tool(Command::new("helm").args(&args), None)?;
-        let mut manifest: Value = serde_yaml::from_str(&rendered)
-            .map_err(|error| AdminError::Cluster(format!("helm template: {error}")))?;
-        let annotations = &mut manifest["metadata"]["annotations"];
-        if !annotations.is_object() {
-            *annotations = json!({});
-        }
-        for (key, value) in string_map(&self.adoption_annotations(&name.release)) {
-            annotations[key] = Value::String(value);
-        }
-        let labels = &mut manifest["metadata"]["labels"];
-        if !labels.is_object() {
-            *labels = json!({});
-        }
-        labels[CREATED_BY_LABEL] = json!(CREATED_BY);
-        self.create(&manifest)
     }
 
     fn create_secret_if_absent(
@@ -612,19 +593,61 @@ impl Cluster for CliCluster {
         .map(|_| ())
     }
 
-    fn registry(&self) -> Result<BTreeMap<String, String>> {
+    fn narsor_pvcs(&self, namespace: &str) -> Result<Vec<Pvc>> {
+        let mut pvcs: Vec<Pvc> = Vec::new();
+        for selector in NARSOR_PVC_SELECTORS {
+            let text =
+                self.kubectl(&["get", "pvc", "-n", namespace, "-l", selector, "-o", "json"])?;
+            let list: Value = serde_json::from_str(&text)
+                .map_err(|error| AdminError::Cluster(format!("kubectl get pvc: {error}")))?;
+            for item in list["items"].as_array().into_iter().flatten() {
+                let name = item["metadata"]["name"].as_str().unwrap_or_default();
+                if pvcs.iter().all(|pvc| pvc.name != name) {
+                    pvcs.push(Pvc {
+                        name: name.to_string(),
+                        size: item["spec"]["resources"]["requests"]["storage"]
+                            .as_str()
+                            .unwrap_or("?")
+                            .to_string(),
+                    });
+                }
+            }
+        }
+        Ok(pvcs)
+    }
+
+    fn delete_pvcs(&self, namespace: &str, pvcs: &[String]) -> Result<()> {
+        if pvcs.is_empty() {
+            return Ok(());
+        }
+        let mut args = vec!["delete", "pvc", "-n", namespace, "--ignore-not-found"];
+        args.extend(pvcs.iter().map(String::as_str));
+        self.kubectl(&args).map(|_| ())
+    }
+
+    fn registry(&self) -> Result<BTreeMap<String, RegistryEntry>> {
         Ok(self
             .get_json(&self.system_namespace, "configmap", REGISTRY_CONFIGMAP)?
-            .map(|map| string_map(&map["data"]))
+            .map(|map| registry_entries(&map))
             .unwrap_or_default())
     }
 
-    fn registry_set(&self, user: &str, namespace: &str) -> Result<()> {
-        self.patch_registry(json!({ user: namespace }))
+    fn registry_set(&self, user: &str, entry: &RegistryEntry) -> Result<()> {
+        let mode = match entry.mode {
+            NamespaceMode::Create => "create",
+            NamespaceMode::Existing => "existing",
+        };
+        self.patch_registry(json!({
+            "metadata": {"annotations": {registry_mode_annotation(user): mode}},
+            "data": {user: entry.namespace},
+        }))
     }
 
     fn registry_remove(&self, user: &str) -> Result<()> {
-        self.patch_registry(json!({ user: null }))
+        self.patch_registry(json!({
+            "metadata": {"annotations": {registry_mode_annotation(user): null}},
+            "data": {user: null},
+        }))
     }
 
     fn internal_get(
@@ -747,6 +770,29 @@ mod tests {
         for args in [&add, &upgrade] {
             assert!(!joined(args).contains("--reuse-values"));
         }
+    }
+
+    #[test]
+    fn registry_entries_without_a_mode_are_in_create_mode() {
+        let configmap = json!({
+            "metadata": {"annotations": {"narsor.dev/namespace-mode.bob": "existing"}},
+            "data": {"alice": "narsor-u-alice", "bob": "team-ns"},
+        });
+        let entries = registry_entries(&configmap);
+        assert_eq!(
+            entries["alice"],
+            RegistryEntry {
+                namespace: "narsor-u-alice".to_string(),
+                mode: NamespaceMode::Create,
+            }
+        );
+        assert_eq!(
+            entries["bob"],
+            RegistryEntry {
+                namespace: "team-ns".to_string(),
+                mode: NamespaceMode::Existing,
+            }
+        );
     }
 
     #[test]

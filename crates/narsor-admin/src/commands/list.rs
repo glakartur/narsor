@@ -20,8 +20,8 @@ pub fn run(cluster: &dyn Cluster, out: &mut dyn Write) -> Result<()> {
     ]
     .map(str::to_string)];
     let mut errors = Vec::new();
-    for (user, namespace) in cluster.registry()? {
-        let (cells, row_errors) = row(cluster, &user, &namespace);
+    for (user, entry) in cluster.registry()? {
+        let (cells, row_errors) = row(cluster, &user, &entry.namespace);
         // Every cell may come from the instance's user.
         rows.push(cells.map(|cell| sanitize(&cell)));
         errors.extend(

@@ -40,8 +40,13 @@ enum Command {
 enum InstanceCommand {
     /// Install a user's instance and print its URL and claim code.
     Add {
-        /// The user name (namespace narsor-u-<user>).
+        /// The user name (Helm release narsor-u-<user>).
         user: String,
+        /// The instance namespace (default: narsor-u-<user>). With the
+        /// site profile's namespace mode `existing`, the platform must
+        /// have created it.
+        #[arg(long)]
+        namespace: Option<String>,
         /// Who may administer the namespace: User:<name>, Group:<name> or
         /// ServiceAccount:<namespace>/<name>; repeatable.
         #[arg(long = "subject", required = true)]
@@ -50,8 +55,8 @@ enum InstanceCommand {
         /// configuration).
         #[arg(long)]
         images: Option<String>,
-        /// Install into a Namespace, and keep Secrets, that narsor-admin
-        /// did not create.
+        /// Install into a Namespace (in namespace mode create), and keep
+        /// Secrets, that narsor-admin did not create.
         #[arg(long)]
         adopt: bool,
     },
@@ -105,6 +110,7 @@ fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Instance(InstanceCommand::Add {
             user,
+            namespace,
             subjects,
             images,
             adopt,
@@ -114,9 +120,14 @@ fn run(cli: Cli) -> Result<()> {
                 .map(|subject| Subject::parse(subject))
                 .collect::<Result<Vec<_>>>()?;
             let images = load_images(&config, images.as_deref())?;
-            add::run(
-                &cluster, &config, &user, &subjects, &images, adopt, &mut out,
-            )
+            let request = add::AddRequest {
+                user: &user,
+                namespace: namespace.as_deref(),
+                subjects: &subjects,
+                images: &images,
+                adopt,
+            };
+            add::run(&cluster, &config, &request, &mut out)
         }
         Command::Instance(InstanceCommand::List) => list::run(&cluster, &mut out),
         Command::Instance(InstanceCommand::Remove { user, yes }) => {

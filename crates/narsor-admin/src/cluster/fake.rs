@@ -2,21 +2,25 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::Duration;
 
 use narsor_protocol::internal::BootstrapStatus;
 use serde_json::Value;
 
-use super::{Cluster, Deployment, Release, CREATED_BY, CREATED_BY_LABEL};
-use crate::names::InstanceName;
+use super::{Cluster, Deployment, Pvc, RegistryEntry, Release, CREATED_BY, CREATED_BY_LABEL};
 use crate::{AdminError, Result};
 
 /// One change, in the order it was made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
-    Namespace(String),
+    Namespace {
+        name: String,
+        labels: BTreeMap<String, String>,
+        annotations: BTreeMap<String, String>,
+    },
+    ApplyManifests(String),
     Secret(String),
-    AdmissionParams,
     Helm {
         install: bool,
         server: String,
@@ -31,6 +35,7 @@ pub enum Op {
     RegistryRemove(String),
     Uninstall(String),
     DeleteNamespace(String),
+    DeletePvcs(Vec<String>),
 }
 
 /// One key, its value, and the Secret's labels.
@@ -44,7 +49,9 @@ pub struct FakeCluster {
     /// `(namespace, name)` → `(key, value, labels)`.
     pub secrets: RefCell<BTreeMap<(String, String), FakeSecret>>,
     pub deployments: RefCell<BTreeMap<(String, String), Deployment>>,
-    pub registry: RefCell<BTreeMap<String, String>>,
+    pub registry: RefCell<BTreeMap<String, RegistryEntry>>,
+    /// `namespace` → the PVCs Narsor made in it.
+    pub pvcs: RefCell<BTreeMap<String, Vec<Pvc>>>,
     pub gateway: RefCell<BTreeMap<String, BTreeMap<String, String>>>,
     /// The bootstrap status each namespace answers.
     pub statuses: RefCell<BTreeMap<String, BootstrapStatus>>,
@@ -171,6 +178,17 @@ impl Cluster for FakeCluster {
             ),
         );
         let namespace = values["namespace"].as_str().unwrap_or_default().to_string();
+        self.pvcs
+            .borrow_mut()
+            .entry(namespace.clone())
+            .or_insert_with(|| {
+                ["narsor-server-data", "narsor-controller-state"]
+                    .map(|name| Pvc {
+                        name: name.to_string(),
+                        size: "10Gi".to_string(),
+                    })
+                    .to_vec()
+            });
         let mut deployments = self.deployments.borrow_mut();
         for (name, image) in [("narsor-server", server), ("narsor-controller", controller)] {
             let deployment = deployments
@@ -194,16 +212,25 @@ impl Cluster for FakeCluster {
 
     fn ensure_namespace(
         &self,
-        name: &InstanceName,
+        namespace: &str,
         labels: &BTreeMap<String, String>,
-        _annotations: &BTreeMap<String, String>,
+        annotations: &BTreeMap<String, String>,
     ) -> Result<()> {
         self.namespaces
             .borrow_mut()
-            .entry(name.namespace.clone())
+            .entry(namespace.to_string())
             .or_default()
             .extend(labels.clone());
-        self.record(Op::Namespace(name.namespace.clone()));
+        self.record(Op::Namespace {
+            name: namespace.to_string(),
+            labels: labels.clone(),
+            annotations: annotations.clone(),
+        });
+        Ok(())
+    }
+
+    fn apply_manifests(&self, namespace: &str, _dir: &Path) -> Result<()> {
+        self.record(Op::ApplyManifests(namespace.to_string()));
         Ok(())
     }
 
@@ -221,11 +248,6 @@ impl Cluster for FakeCluster {
             .borrow()
             .get(&(namespace.to_string(), secret.to_string()))
             .map(|(_, _, labels)| labels.clone()))
-    }
-
-    fn ensure_admission_params(&self, _name: &InstanceName, _values: &Value) -> Result<bool> {
-        self.record(Op::AdmissionParams);
-        Ok(true)
     }
 
     fn create_secret_if_absent(
@@ -287,15 +309,32 @@ impl Cluster for FakeCluster {
         Ok(())
     }
 
-    fn registry(&self) -> Result<BTreeMap<String, String>> {
+    fn narsor_pvcs(&self, namespace: &str) -> Result<Vec<Pvc>> {
+        Ok(self
+            .pvcs
+            .borrow()
+            .get(namespace)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn delete_pvcs(&self, namespace: &str, pvcs: &[String]) -> Result<()> {
+        if let Some(existing) = self.pvcs.borrow_mut().get_mut(namespace) {
+            existing.retain(|pvc| !pvcs.contains(&pvc.name));
+        }
+        self.record(Op::DeletePvcs(pvcs.to_vec()));
+        Ok(())
+    }
+
+    fn registry(&self) -> Result<BTreeMap<String, RegistryEntry>> {
         Ok(self.registry.borrow().clone())
     }
 
-    fn registry_set(&self, user: &str, namespace: &str) -> Result<()> {
+    fn registry_set(&self, user: &str, entry: &RegistryEntry) -> Result<()> {
         self.fail("registry_set")?;
         self.registry
             .borrow_mut()
-            .insert(user.to_string(), namespace.to_string());
+            .insert(user.to_string(), entry.clone());
         self.record(Op::RegistrySet(user.to_string()));
         Ok(())
     }
