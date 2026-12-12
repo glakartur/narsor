@@ -31,7 +31,6 @@ use narsor_protocol::controller::{
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 
 const TASK: &str = "task-sweep";
-const BACKEND: &str = "local";
 
 /// The wire keys that keep their Polish value on purpose.
 const FIXED_KEYS: [&str; 5] = [
@@ -105,7 +104,6 @@ impl Fixture {
         fs::create_dir_all(&state).unwrap();
         fs::create_dir_all(&catalog).unwrap();
         let resolver = crate::environment_support::seeded_resolver(&state);
-        crate::environment_support::local_backend(&state, BACKEND);
         let service = Arc::new(ProtocolService::new(
             ControlPlane::new(ServerStatePaths::new(&state)),
             resolver,

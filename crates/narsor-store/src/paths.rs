@@ -53,8 +53,8 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_ROOT: &str = "./.narsor";
 
 pub use narsor_shared::catalog_paths::{
-    CatalogPaths, AUTOMATIONS_DIR, BACKENDS_DIR, COMPONENTS_DIR, PROFILES_DIR, QUEUES_DIR,
-    REPOSITORIES_DIR, RUNTIME_DIR, RUNTIME_FILE, WORKFLOWS_DIR,
+    CatalogPaths, AUTOMATIONS_DIR, COMPONENTS_DIR, PROFILES_DIR, QUEUES_DIR, REPOSITORIES_DIR,
+    RUNTIME_DIR, RUNTIME_FILE, WORKFLOWS_DIR,
 };
 
 /// Directory holding every execution workspace, under the work root.

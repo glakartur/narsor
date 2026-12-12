@@ -572,6 +572,9 @@ pub struct SecretReference {
     /// kept as stored and written back unchanged, so the identity and
     /// launch-spec digest of a stored task still verify. Never read; `None`,
     /// and absent from the stored form, for a new reference.
+    // R25: old-spec compatibility — remove when every task created before
+    // Phase B is archived or refreshed; see
+    // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
     #[serde(rename = "backend", default, skip_serializing_if = "Option::is_none")]
     stored_backend: Option<BackendId>,
     /// Reference name profiles and repositories use.
@@ -599,17 +602,6 @@ impl SecretReference {
             key: key.into(),
             delivery,
         }
-    }
-
-    /// The reference with `backend` written into its stored bytes, as the
-    /// server writes a reference it resolves from its backend record. Nothing
-    /// reads it.
-    // R25: old-spec compatibility — remove when every task created before
-    // Phase B is archived or refreshed; see
-    // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
-    pub fn with_stored_backend(mut self, backend: BackendId) -> Self {
-        self.stored_backend = Some(backend);
-        self
     }
 }
 

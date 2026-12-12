@@ -62,8 +62,6 @@ use crate::workflows::WorkflowResolver;
 use crate::workspace::provisioner::check_ref;
 use narsor_protocol::display::without_unsafe_chars;
 
-use crate::environment::backend::{BackendRecord, SlotReleaseTimings};
-use crate::environment::catalog::{EnvironmentCatalog, ServerController};
 use crate::environment::profile::DEFAULT_PROFILE;
 use crate::environment::resolver::{LaunchError, LaunchIntent, LaunchResolver};
 use narsor_controller_runtime::environment as controller_environment;
@@ -161,12 +159,10 @@ impl OwnerDefaults {
 /// The resolver over the on-disk catalogue.
 pub struct CatalogLaunchResolver {
     catalog_root: PathBuf,
-    catalog: EnvironmentCatalog,
     registry: RepositoryRegistry,
     workflows: WorkflowResolver,
     owner: OwnerDefaults,
     harness: Arc<dyn HarnessDefaults>,
-    controller: ServerController,
 }
 
 impl fmt::Debug for CatalogLaunchResolver {
@@ -174,15 +170,13 @@ impl fmt::Debug for CatalogLaunchResolver {
         f.debug_struct("CatalogLaunchResolver")
             .field("catalog_root", &self.catalog_root)
             .field("owner", &self.owner)
-            .field("controller", &self.controller)
             .finish_non_exhaustive()
     }
 }
 
 impl CatalogLaunchResolver {
     /// A resolver over `catalog_root`, finding workflows through
-    /// `workflows`, for a server that starts its own local controller (see
-    /// [`Self::with_controller`]).
+    /// `workflows`.
     pub fn new(
         catalog_root: impl Into<PathBuf>,
         workflows: WorkflowResolver,
@@ -191,35 +185,12 @@ impl CatalogLaunchResolver {
     ) -> Self {
         let catalog_root = catalog_root.into();
         Self {
-            catalog: EnvironmentCatalog::new(catalog_root.clone()),
             registry: RepositoryRegistry::new(&catalog_root),
             catalog_root,
             workflows,
             owner,
             harness,
-            controller: ServerController::Local,
         }
-    }
-
-    /// The same resolver for a server whose tasks `controller` runs, which
-    /// decides the server's backend record.
-    pub fn with_controller(mut self, controller: ServerController) -> Self {
-        self.controller = controller;
-        self
-    }
-
-    /// The server's backend record, read now, refused when it is unusable.
-    /// Only its slot-release periods are read.
-    fn usable_backend(&self) -> Result<BackendRecord, LaunchError> {
-        let record = self.catalog.server_backend(self.controller)?;
-        let problems = record.problems();
-        if !problems.is_empty() {
-            return Err(LaunchError::InvalidBackend {
-                id: record.id,
-                problems,
-            });
-        }
-        Ok(record)
     }
 
     /// A host directory a local task names, as given: it must be absolute.
@@ -681,23 +652,9 @@ fn without_blanks(choice: &WorkspaceRequest) -> WorkspaceRequest {
 }
 
 impl LaunchResolver for CatalogLaunchResolver {
-    fn slot_release_timings(&self) -> Result<SlotReleaseTimings, LaunchError> {
-        Ok(self.usable_backend()?.limits.slot_release_timings())
-    }
-
     fn default_harness(&self) -> Option<TaskDefaultHarness> {
         let harness = self.harness.live_default()?;
-        let record = match self.catalog.server_backend(self.controller) {
-            Ok(record) => record,
-            Err(error) => {
-                tracing::warn!(%error, "cannot read the backend to check the default harness");
-                return None;
-            }
-        };
-        Some(match record.harness_refusal(&harness) {
-            None => TaskDefaultHarness::Available { harness },
-            Some(reason) => TaskDefaultHarness::Unavailable { reason, harness },
-        })
+        Some(TaskDefaultHarness::Available { harness })
     }
 
     fn default_harness_changes(&self) -> Option<watch::Receiver<u64>> {

@@ -6,7 +6,7 @@ use crate::automations::{
     AutomationCatalog, AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
 };
 use crate::domain::{TaskLaunchSpec, WorkflowDefinition};
-use crate::environment::{LaunchError, LaunchIntent, LaunchResolver, SlotReleaseTimings};
+use crate::environment::{LaunchError, LaunchIntent, LaunchResolver};
 
 /// Resolves no launch. Serves the automation catalogue under `catalog`, if
 /// any, and knows only `workflows`.
@@ -16,21 +16,14 @@ pub(crate) struct NoLaunches {
     pub(crate) workflows: Vec<WorkflowDefinition>,
 }
 
-/// The refusal of a resolver without a backend record.
-fn no_backend() -> LaunchError {
-    LaunchError::InvalidBackend {
-        id: "k8s".to_string(),
-        problems: vec!["this test has no backend".to_string()],
-    }
+/// The refusal of a resolver that launches nothing.
+fn no_launch() -> LaunchError {
+    LaunchError::UnsupportedWorkspace("this test launches no task".to_string())
 }
 
 impl LaunchResolver for NoLaunches {
     fn resolve(&self, _intent: &LaunchIntent) -> Result<TaskLaunchSpec, LaunchError> {
-        Err(no_backend())
-    }
-
-    fn slot_release_timings(&self) -> Result<SlotReleaseTimings, LaunchError> {
-        Err(no_backend())
+        Err(no_launch())
     }
 
     fn has_repository(&self, _id: &str) -> Result<bool, LaunchError> {

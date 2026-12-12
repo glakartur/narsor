@@ -36,7 +36,7 @@ When `count` is 0 on every installation, the paths can go.
 | `crates/narsor-model/src/domain/task.rs` | `impl Deserialize for TaskLaunchSpec` | Requires `environment` and `resources` in a server-assembled spec. |
 | `crates/narsor-model/src/domain/task.rs` | `TaskLaunchSpec::new` | Builds a spec whose environment the server assembled (tests and fixtures). |
 | `crates/narsor-model/src/domain/task.rs` | `TaskLaunchSpec::into_controller_spec` | Turns an old spec into a controller spec at a refresh. |
-| `crates/narsor-model/src/domain/environment.rs` | `SecretReference::with_stored_backend` | Writes the backend id an old reference was stored with. |
+| `crates/narsor-model/src/domain/environment.rs` | `SecretReference::stored_backend` | Keeps the backend id an old reference was stored with, so its digest still verifies. |
 | `crates/narsor-engine/src/orchestration/control_plane.rs` | `ControlPlane::request_environment_refresh` | Converts an old spec and keeps its environment pinned until the controller reports a new one. |
 | `crates/narsor-server/src/runtime.rs` | `log_server_assembled_tasks` | The start-up count above (the trigger itself). |
 | `crates/narsor-controller-runtime/src/controller.rs` | `Controller::assemble_if_missing` | Uses an old spec as it is, without assembling. |

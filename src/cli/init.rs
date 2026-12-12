@@ -705,6 +705,31 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         "Tasks processed at once across all backends (replaces backend limits), or none.",
     ),
     (
+        SettingKey::SlotReleaseGrace,
+        "300",
+        "Seconds a task waiting for input or failed keeps its slot (1 to 86400).",
+    ),
+    (
+        SettingKey::SlotReleaseReadExtension,
+        "180",
+        "Seconds a read of the task's details adds to that wait.",
+    ),
+    (
+        SettingKey::SlotReaderIdle,
+        "120",
+        "Seconds without a read after which a reader no longer extends the wait.",
+    ),
+    (
+        SettingKey::UsageWaitRetry,
+        "900",
+        "Seconds before a task stopped on a usage limit without a reset time is tried again.",
+    ),
+    (
+        SettingKey::UsageWaitMargin,
+        "60",
+        "Seconds after a reported usage-limit reset before the task resumes.",
+    ),
+    (
         SettingKey::ConductorModel,
         "\"\"",
         "Model tier of the conductor (small, medium, large, max); empty is the harness's default.",

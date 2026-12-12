@@ -139,7 +139,6 @@ pub struct Resolved {
     values: BTreeMap<SettingKey, (SettingValue, Source)>,
     scope: Scope,
     file: Resolution,
-    removed_keys: Vec<&'static str>,
     errors: Vec<ConfigError>,
 }
 
@@ -177,11 +176,6 @@ impl Resolved {
     /// What the cascade found, for a listing that names the shadowed files.
     pub fn file(&self) -> &Resolution {
         &self.file
-    }
-
-    /// The removed keys the winning file sets, which were ignored.
-    pub fn removed_keys(&self) -> &[&'static str] {
-        &self.removed_keys
     }
 
     /// Everything that went wrong, in a deterministic order.
@@ -333,6 +327,16 @@ impl Resolved {
             .map(str::to_string)
     }
 
+    /// The seconds of a slot-release or usage-wait period
+    /// ([`SettingKey::is_slot_period`]); always 1 to one day.
+    pub fn slot_period_secs(&self, setting: SettingKey) -> u64 {
+        assert!(setting.is_slot_period(), "{setting} is not a slot period");
+        self.value(setting)
+            .as_duration()
+            .flatten()
+            .expect("a slot period is a number of seconds")
+    }
+
     /// The limit of tasks processed at once across all backends, if any.
     pub fn max_concurrent_tasks(&self) -> Option<u32> {
         self.text(SettingKey::MaxConcurrentTasks)
@@ -388,7 +392,6 @@ pub fn resolve_with(
 ) -> Resolved {
     let mut errors = Vec::new();
 
-    let mut removed_keys = Vec::new();
     let (file_resolution, file_values) = match cascade.resolve() {
         Ok(resolution) => match resolution.path() {
             Some(path) => {
@@ -397,7 +400,6 @@ pub fn resolve_with(
                 // not: `config show` prints the good rows beside the bad ones,
                 // and dropping them would make the table lie (D-D).
                 errors.extend(parsed.errors.into_iter().map(ConfigError::File));
-                removed_keys = parsed.removed;
                 (resolution.clone(), parsed.values)
             }
             // No file anywhere is a normal, silent state (R4).
@@ -430,7 +432,6 @@ pub fn resolve_with(
         values,
         scope,
         file: file_resolution,
-        removed_keys,
         errors,
     }
 }

@@ -13,9 +13,6 @@ pub const WORKFLOWS_DIR: &str = "workflows";
 /// Directory holding registry entries, under the catalogue root.
 pub const REPOSITORIES_DIR: &str = "repositories";
 
-/// Directory holding execution backend records, under the catalogue root.
-pub const BACKENDS_DIR: &str = "backends";
-
 /// Directory holding user profiles, under the catalogue root.
 pub const PROFILES_DIR: &str = "profiles";
 
@@ -68,11 +65,6 @@ impl CatalogPaths {
     /// `{root}/repositories`
     pub fn repositories_dir(&self) -> PathBuf {
         self.root.join(REPOSITORIES_DIR)
-    }
-
-    /// `{root}/backends`
-    pub fn backends_dir(&self) -> PathBuf {
-        self.root.join(BACKENDS_DIR)
     }
 
     /// `{root}/profiles`

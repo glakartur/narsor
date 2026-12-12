@@ -1,7 +1,6 @@
-//! The environment catalogue on disk: backends, profiles, the runtime.
+//! The environment catalogue on disk: profiles and the runtime.
 //!
 //! ```text
-//! {catalog}/backends/{id}.yaml   -- one execution backend per file
 //! {catalog}/profiles/{id}.yaml   -- one user profile per file
 //! {catalog}/runtime/runtime.yaml -- runtime bundle, tool packages, task image
 //! {catalog}/runtime/components/  -- the scripts the task image names
@@ -17,21 +16,18 @@
 //!
 //! The reads of `profiles/` and `runtime/` are the controller's
 //! ([`narsor_controller_runtime::environment::CatalogReader`]); this type
-//! adds the writes and the backend records the server still keeps.
+//! adds the writes. An older catalogue's `backends/` directory is not read.
 
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use serde::de::DeserializeOwned;
 use serde::Serialize;
 use thiserror::Error;
 
-use narsor_controller_runtime::environment::catalog::{self as reader, CatalogReadError};
+use narsor_controller_runtime::environment::catalog::CatalogReadError;
 use narsor_controller_runtime::environment::CatalogReader;
 
 use crate::persistence::{write_atomic, CatalogPaths, PersistenceError};
 
-use super::backend::BackendRecord;
 use super::profile::{ProfileRecord, RuntimeCatalog};
 
 /// File extensions an entry (and a queue file of the automation catalogue)
@@ -68,38 +64,6 @@ pub enum CatalogError {
         /// Every problem found.
         problems: Vec<String>,
     },
-    /// The server's one backend record cannot be chosen: an external
-    /// controller needs exactly one file in `backends/`.
-    #[error(
-        "a server whose tasks run on an external controller needs exactly one backend file in \
-         '{}', {}",
-        dir.display(),
-        match found.as_slice() {
-            [] => "and it holds none".to_string(),
-            found => format!(
-                "and it holds {}: {}; keep one of them",
-                found.len(),
-                found.join(", ")
-            ),
-        }
-    )]
-    NoServerBackend {
-        /// The `backends/` directory.
-        dir: PathBuf,
-        /// The ids of the backend files it holds, sorted.
-        found: Vec<String>,
-    },
-}
-
-/// Which controller runs the server's tasks (the setting
-/// `server.controller`); it decides which record is the server's backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ServerController {
-    /// The server starts its own local controller: the built-in `local`
-    /// record, or `backends/local.yaml` when the catalogue declares it.
-    Local,
-    /// An enrolled controller runs the tasks: the one file in `backends/`.
-    External,
 }
 
 impl From<CatalogReadError> for CatalogError {
@@ -129,101 +93,6 @@ impl EnvironmentCatalog {
             reader: CatalogReader::new(root.clone()),
             paths: CatalogPaths::new(root),
         }
-    }
-
-    /// The backend record `id` the catalogue declares, or `None`.
-    pub fn backend(&self, id: &str) -> Result<Option<BackendRecord>, CatalogError> {
-        Ok(
-            read_entry::<BackendRecord>(&self.paths.backends_dir(), id)?.map(|mut record| {
-                record.id = id.to_string();
-                record
-            }),
-        )
-    }
-
-    /// The ids of the backend files in `backends/`, sorted. A file whose
-    /// name is no usable id is left out: no lookup could ever read it.
-    pub fn backend_ids(&self) -> Result<Vec<String>, CatalogError> {
-        let dir = self.paths.backends_dir();
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(source) if source.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(source) => {
-                return Err(CatalogError::Storage {
-                    source: PersistenceError::io(&dir, source),
-                    path: dir,
-                })
-            }
-        };
-        let mut ids = std::collections::BTreeSet::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let extension = path.extension().and_then(|extension| extension.to_str());
-            let stem = path.file_stem().and_then(|stem| stem.to_str());
-            if let (Some(extension), Some(stem)) = (extension, stem) {
-                if EXTENSIONS.contains(&extension)
-                    && super::backend::is_reference_name(stem)
-                    && path.is_file()
-                {
-                    ids.insert(stem.to_string());
-                }
-            }
-        }
-        Ok(ids.into_iter().collect())
-    }
-
-    /// The server's one backend record, read now and not checked for
-    /// problems: for [`ServerController::Local`] `backends/local.yaml` (kind
-    /// `local`) or the built-in record, for [`ServerController::External`]
-    /// the only file in `backends/`.
-    pub fn server_backend(
-        &self,
-        controller: ServerController,
-    ) -> Result<BackendRecord, CatalogError> {
-        match controller {
-            ServerController::Local => {
-                let record = self
-                    .backend(BackendRecord::LOCAL_ID)?
-                    .unwrap_or_else(BackendRecord::builtin_local);
-                if record.kind != super::backend::RecordKind::Local {
-                    return Err(CatalogError::Invalid {
-                        id: record.id,
-                        problems: vec![
-                            "a server that starts its own local controller needs this backend \
-                             to be of kind 'local'"
-                                .to_string(),
-                        ],
-                    });
-                }
-                Ok(record)
-            }
-            ServerController::External => {
-                let found = self.backend_ids()?;
-                let [id] = found.as_slice() else {
-                    return Err(CatalogError::NoServerBackend {
-                        dir: self.paths.backends_dir(),
-                        found,
-                    });
-                };
-                self.backend(id)?
-                    .ok_or_else(|| CatalogError::NoServerBackend {
-                        dir: self.paths.backends_dir(),
-                        found: Vec::new(),
-                    })
-            }
-        }
-    }
-
-    /// Stores a backend record after validating it.
-    pub fn save_backend(&self, record: &BackendRecord) -> Result<(), CatalogError> {
-        refuse_problems(&record.id, record.problems())?;
-        write_entry(
-            &self
-                .paths
-                .backends_dir()
-                .join(format!("{}.yaml", record.id)),
-            record,
-        )
     }
 
     /// The profile `id`, or `None` when none is defined.
@@ -272,11 +141,6 @@ fn refuse_problems(id: &str, problems: Vec<String>) -> Result<(), CatalogError> 
             problems,
         })
     }
-}
-
-/// Reads `{dir}/{id}.yaml` (then `.yml`); see [`reader::read_entry`].
-fn read_entry<T: DeserializeOwned>(dir: &Path, id: &str) -> Result<Option<T>, CatalogError> {
-    Ok(reader::read_entry(dir, id)?)
 }
 
 fn write_entry<T: Serialize>(path: &Path, entry: &T) -> Result<(), CatalogError> {

@@ -14,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use environment_support::{
-    backend, digest, kubernetes_environment, local_environment, pinned as pinned_spec, resolver,
+    digest, kubernetes_environment, local_environment, pinned as pinned_spec, resolver,
     seed_catalog, workflow_image, workflow_yaml, TASK_SECRET,
 };
 use narsor_controller_runtime::environment::{assemble, task_resources, EnvironmentProblem};
@@ -25,8 +25,8 @@ use narsor_engine::domain::{
     TASK_LAUNCH_SPEC_VERSION,
 };
 use narsor_engine::environment::{
-    BackendRecord, EnvironmentCatalog, LaunchError, LaunchIntent, LaunchResolver, ProfileRecord,
-    ProfileSecret, RecordKind, RuntimeCatalog, ServerController, WorkspaceRequest,
+    EnvironmentCatalog, LaunchError, LaunchIntent, LaunchResolver, ProfileRecord, ProfileSecret,
+    RuntimeCatalog, WorkspaceRequest,
 };
 use narsor_engine::registry::{RepositoryEntry, RepositoryRegistry};
 
@@ -695,36 +695,28 @@ fn a_local_workspace_must_lie_inside_an_allowed_directory_of_the_controller() {
 }
 
 // ---------------------------------------------------------------------------
-// Backend selection and limits (R3, R10)
+// An older catalogue's backend file (AE6, R18, R20)
 // ---------------------------------------------------------------------------
 
 #[test]
-fn invalid_backend_limits_refuse_the_slot_release_periods_with_every_problem() {
+fn an_old_backend_file_is_ignored_and_its_harness_list_refuses_nothing() {
     let root = TempRoot::new();
+    fs::create_dir_all(root.path().join("backends")).unwrap();
     fs::write(
         root.path().join("backends/k8s.yaml"),
-        "kind: kubernetes\ntrust_scope: shared\nlimits:\n  \
+        "kind: kubernetes\nharnesses: [claude-code]\nlimits:\n  \
          default_resources: { cpu_millicores: 0, memory_mib: 512 }\n  \
-         max_resources: { cpu_millicores: 100, memory_mib: 256 }\n",
+         slot_release_grace_secs: 0\n",
     )
     .unwrap();
 
-    let error = resolver(root.path())
-        .slot_release_timings()
-        .expect_err("refused");
-    let LaunchError::InvalidBackend { problems, .. } = &error else {
-        panic!("expected invalid backend, got {error}");
-    };
-    assert_eq!(error.code(), "invalid_backend");
-    assert!(
-        problems.iter().any(|p| p.contains("cpu_millicores")),
-        "{problems:?}"
-    );
-
-    // The catalogue refuses to store such a record in the first place.
-    let mut bad = backend("k8s");
-    bad.limits.slot_release_grace_secs = 0;
-    assert!(root.catalog().save_backend(&bad).is_err());
+    let pinned = root
+        .resolve(&LaunchIntent {
+            harness: Some("codex".to_string()),
+            ..intent("wf")
+        })
+        .expect("the backend file is not read");
+    assert_eq!(pinned.pinned_environment().unwrap().harness, "codex");
 }
 
 #[test]
@@ -1724,107 +1716,6 @@ fn a_version_one_launch_spec_fails_clearly() {
     let message = error.to_string();
     assert!(message.contains("version 1"), "{message}");
     assert!(message.contains("create it again"), "{message}");
-}
-
-#[test]
-fn a_backend_record_round_trips_through_its_file() {
-    let root = TempRoot::new();
-    let mut record = backend("k8s");
-    record.description = Some("team cluster".to_string());
-    record.limits.slot_release_grace_secs = 5;
-    root.catalog().save_backend(&record).unwrap();
-    assert_eq!(root.catalog().backend("k8s").unwrap(), Some(record));
-    assert_eq!(root.catalog().backend("../k8s").unwrap(), None);
-}
-
-#[test]
-fn slot_release_timings_are_read_fresh_from_the_backend_file() {
-    use std::time::Duration;
-    let root = TempRoot::new();
-    let resolver = resolver(&root.path);
-
-    let mut record = backend("k8s");
-    root.catalog().save_backend(&record).unwrap();
-    let defaults = resolver.slot_release_timings().expect("defaults");
-    assert_eq!(defaults.grace, Duration::from_secs(300));
-    assert_eq!(defaults.read_extension, Duration::from_secs(180));
-    assert_eq!(defaults.reader_idle, Duration::from_secs(120));
-
-    record.limits.slot_release_grace_secs = 42;
-    root.catalog().save_backend(&record).unwrap();
-    let changed = resolver.slot_release_timings().expect("changed");
-    assert_eq!(changed.grace, Duration::from_secs(42));
-
-    let yaml = std::fs::read_to_string(root.path().join("backends/k8s.yaml")).unwrap();
-    std::fs::write(
-        root.path().join("backends/k8s.yaml"),
-        yaml.replace("slot_reader_idle_secs: 120", "slot_reader_idle_secs: 0"),
-    )
-    .unwrap();
-    let error = resolver.slot_release_timings().expect_err("refused");
-    assert_eq!(error.code(), "invalid_backend");
-}
-
-// ---------------------------------------------------------------------------
-// The server's one backend record (Phase A of one server, one backend)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn the_server_backend_follows_the_controller_and_needs_one_file_for_an_external_one() {
-    let root = TempRoot::new();
-    let catalog = root.catalog();
-
-    // A server with its own local controller takes the built-in record,
-    // whatever else `backends/` holds.
-    let local = catalog.server_backend(ServerController::Local).unwrap();
-    assert_eq!(local, BackendRecord::builtin_local());
-    // An external controller takes the one file there is.
-    let external = catalog.server_backend(ServerController::External).unwrap();
-    assert_eq!(external.id, "k8s");
-
-    // Two files: refused, naming both, so the server does not start.
-    catalog.save_backend(&backend("other")).unwrap();
-    let error = catalog
-        .server_backend(ServerController::External)
-        .expect_err("two backend files");
-    let message = error.to_string();
-    assert!(
-        message.contains("k8s, other") && message.contains("keep one"),
-        "{message}"
-    );
-
-    // None: refused too.
-    fs::remove_dir_all(root.path().join("backends")).unwrap();
-    let error = catalog
-        .server_backend(ServerController::External)
-        .expect_err("no backend file");
-    assert!(error.to_string().contains("holds none"), "{error}");
-}
-
-#[test]
-fn a_declared_local_backend_replaces_the_built_in_one_and_must_be_local() {
-    let root = TempRoot::new();
-    let mut declared = BackendRecord::new("local", RecordKind::Local, backend("x").limits);
-    declared.harnesses = vec!["claude-code".to_string()];
-    root.catalog().save_backend(&declared).unwrap();
-    assert_eq!(
-        root.catalog()
-            .server_backend(ServerController::Local)
-            .unwrap(),
-        declared
-    );
-
-    fs::write(
-        root.path().join("backends/local.yaml"),
-        "kind: kubernetes\ntrust_scope: dedicated\nlimits:\n  \
-         default_resources: { cpu_millicores: 1000, memory_mib: 2048 }\n",
-    )
-    .unwrap();
-    let error = root
-        .catalog()
-        .server_backend(ServerController::Local)
-        .expect_err("a local controller needs a local backend");
-    assert!(error.to_string().contains("kind 'local'"), "{error}");
 }
 
 // ---------------------------------------------------------------------------

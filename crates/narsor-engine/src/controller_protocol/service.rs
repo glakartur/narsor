@@ -56,7 +56,7 @@ pub use observers::{
     RUN_DEADLINE_MARGIN_SECS, SCRIPT_TIMEOUT_SECS,
 };
 pub use reads::ReaderLeasePass;
-pub use scheduling::{AutoResumePass, SlotReleasePass, UsageResumePass};
+pub use scheduling::{AutoResumePass, SlotReleasePass, SlotReleaseTimings, UsageResumePass};
 pub use tasks::{task_actions, task_panel, task_workspaces};
 
 /// The owner every request authenticated by the local daemon token acts
@@ -155,6 +155,9 @@ pub struct ProtocolConfig {
     /// Most runner requests in flight for one task. Keeps one stuck task
     /// from using the limit of the process.
     pub runner_max_in_flight_per_task: usize,
+    /// When a slot is freed and when a task that waits for a usage limit is
+    /// resumed: the server settings, read once at start.
+    pub slot_release_timings: SlotReleaseTimings,
 }
 
 impl Default for ProtocolConfig {
@@ -178,6 +181,7 @@ impl Default for ProtocolConfig {
             runner_request_limit: std::time::Duration::from_secs(5),
             runner_max_in_flight: 128,
             runner_max_in_flight_per_task: 4,
+            slot_release_timings: SlotReleaseTimings::default(),
         }
     }
 }

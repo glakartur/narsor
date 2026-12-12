@@ -21,12 +21,10 @@ use crate::automations::{
     AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
 };
 use crate::domain::{
-    GitIdentityError, ImageError, InvalidIdentifier, ResourceProfile, TaskLaunchSpec,
-    WorkflowDefinition,
+    GitIdentityError, ImageError, ResourceProfile, TaskLaunchSpec, WorkflowDefinition,
 };
 use crate::registry::RegistryError;
 
-use super::backend::SlotReleaseTimings;
 use super::catalog::CatalogError;
 
 /// What the owner asked for, before anything is resolved.
@@ -58,17 +56,6 @@ pub struct LaunchIntent {
 /// there are none to leak: only references are ever read.
 #[derive(Debug, Error)]
 pub enum LaunchError {
-    /// A malformed identifier.
-    #[error(transparent)]
-    InvalidBackendId(#[from] InvalidIdentifier),
-    /// The backend record is unusable (limits, secrets, harnesses…).
-    #[error("backend '{id}' is misconfigured: {}", problems.join("; "))]
-    InvalidBackend {
-        /// Backend id.
-        id: String,
-        /// Every problem.
-        problems: Vec<String>,
-    },
     /// The workflow cannot be found or loaded.
     #[error("workflow '{workflow}' cannot be loaded: {message}")]
     UnknownWorkflow {
@@ -141,8 +128,6 @@ impl LaunchError {
     /// Stable machine-readable reason code for the API.
     pub fn code(&self) -> &'static str {
         match self {
-            LaunchError::InvalidBackendId(_) => "invalid_identifier",
-            LaunchError::InvalidBackend { .. } => "invalid_backend",
             LaunchError::UnknownWorkflow { .. } => "unknown_workflow",
             LaunchError::InvalidWorkflow { .. } => "invalid_workflow",
             LaunchError::WorkflowVersionMismatch { .. } => "workflow_version_mismatch",
@@ -169,22 +154,16 @@ impl LaunchError {
     }
 }
 
-/// Turns a create-task request into a launch spec, against the server's one
-/// backend record (see [`super::ServerController`]).
+/// Turns a create-task request into a launch spec.
 pub trait LaunchResolver: Send + Sync {
     /// Resolves and validates `intent` into the sealed launch spec, reading
     /// but never writing.
     fn resolve(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, LaunchError>;
 
-    /// The slot-release periods of the server's backend record, read fresh
-    /// from configuration on every call.
-    fn slot_release_timings(&self) -> Result<SlotReleaseTimings, LaunchError>;
-
     /// The installation's live default harness as it applies to the
-    /// server's tasks (U7): the name when the backend runs it, why not when
-    /// it does not. `None` when there is no live default to follow (no
-    /// selector) or the backend's record cannot be read — never an error,
-    /// so a runner's poll is never refused for it.
+    /// server's tasks (U7): always available from the server's side; the
+    /// runner says when its environment cannot run it. `None` when there is
+    /// no live default to follow (no selector).
     fn default_harness(&self) -> Option<TaskDefaultHarness> {
         None
     }

@@ -38,7 +38,8 @@ use narsor_protocol::identifier::BackendId;
 
 use super::scope::Scope;
 use super::settings::{
-    self, Section, SettingKey, SettingValue, EFFORT_SCALE, LOG_LEVELS, MODEL_TIERS, NO_LIMIT,
+    self, Section, SettingKey, SettingValue, EFFORT_SCALE, LOG_LEVELS, MAX_SLOT_PERIOD_SECS,
+    MODEL_TIERS, NO_LIMIT,
 };
 
 /// The largest configuration file that will be parsed.
@@ -202,8 +203,6 @@ pub struct ParsedFile {
     pub values: FileValues,
     /// Every complaint, sorted by key.
     pub errors: Vec<FileError>,
-    /// The removed keys the file sets, skipped ([`settings::REMOVED_KEYS`]).
-    pub removed: Vec<&'static str>,
 }
 
 impl ParsedFile {
@@ -327,7 +326,6 @@ pub fn parse(path: &Path, contents: &str, scope: &Scope) -> ParsedFile {
         path,
         values: BTreeMap::new(),
         errors: Vec::new(),
-        removed: Vec::new(),
     };
 
     for (raw_key, raw_value) in &mapping {
@@ -350,10 +348,7 @@ pub fn parse(path: &Path, contents: &str, scope: &Scope) -> ParsedFile {
     }
 
     let Walk {
-        values,
-        mut errors,
-        removed,
-        ..
+        values, mut errors, ..
     } = walk;
 
     // Sorted by path so that the same file always produces the same report,
@@ -367,7 +362,6 @@ pub fn parse(path: &Path, contents: &str, scope: &Scope) -> ParsedFile {
     ParsedFile {
         values: FileValues { values },
         errors,
-        removed,
     }
 }
 
@@ -376,7 +370,6 @@ struct Walk<'a> {
     path: &'a Path,
     values: BTreeMap<SettingKey, SettingValue>,
     errors: Vec<FileError>,
-    removed: Vec<&'static str>,
 }
 
 impl Walk<'_> {
@@ -402,10 +395,8 @@ impl Walk<'_> {
                     };
                     if SettingKey::from_key(&child).is_some() || SettingKey::is_group(&child) {
                         self.node(child, raw_value);
-                    } else if let Some(&(removed, _)) =
-                        settings::REMOVED_KEYS.iter().find(|(key, _)| *key == child)
-                    {
-                        self.removed.push(removed);
+                    } else if settings::REMOVED_KEYS.contains(&child.as_str()) {
+                        // A removed key is ignored silently.
                     } else {
                         self.errors.push(FileError::UnknownKey {
                             path: self.path.to_path_buf(),
@@ -476,7 +467,7 @@ fn value_of(setting: SettingKey, raw: &serde_yaml::Value) -> Result<SettingValue
     // integer, both of which a duration accepts.
     if setting.is_duration() {
         if raw.is_null() {
-            return Ok(SettingValue::Duration(None));
+            return no_limit_value(setting);
         }
         if let Some(seconds) = raw.as_u64() {
             return duration_value(setting, seconds);
@@ -610,10 +601,23 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
             // value inherited from /etc/narsor/ can be revoked and not only
             // replaced.
             if text.trim().eq_ignore_ascii_case(NO_LIMIT) {
-                return Ok(SettingValue::Duration(None));
+                return no_limit_value(setting);
             }
             let seconds = super::duration::parse_duration(text)
                 .map_err(|error| format!("{error}; or '{NO_LIMIT}' for no limit at all"))?;
+            duration_value(setting, seconds)
+        }
+
+        SettingKey::SlotReleaseGrace
+        | SettingKey::SlotReleaseReadExtension
+        | SettingKey::SlotReaderIdle
+        | SettingKey::UsageWaitRetry
+        | SettingKey::UsageWaitMargin => {
+            if text.trim().eq_ignore_ascii_case(NO_LIMIT) {
+                return no_limit_value(setting);
+            }
+            let seconds =
+                super::duration::parse_duration(text).map_err(|error| error.to_string())?;
             duration_value(setting, seconds)
         }
 
@@ -971,6 +975,9 @@ fn one_of(text: &str, what: &str, allowed: &[&str]) -> Result<SettingValue, Stri
 /// A refresh interval of zero would have the interface re-read the daemon on
 /// every redraw; `none` is the way to turn the periodic read off.
 fn duration_value(setting: SettingKey, seconds: u64) -> Result<SettingValue, String> {
+    if setting.is_slot_period() && !(1..=MAX_SLOT_PERIOD_SECS).contains(&seconds) {
+        return Err(slot_period_problem(setting, &format!("{seconds}s")));
+    }
     if setting == SettingKey::TuiRefreshInterval && seconds == 0 {
         return Err(format!(
             "the refresh interval must be at least one second; or '{NO_LIMIT}' to turn \
@@ -978,6 +985,19 @@ fn duration_value(setting: SettingKey, seconds: u64) -> Result<SettingValue, Str
         ));
     }
     Ok(SettingValue::Duration(Some(seconds)))
+}
+
+/// "No limit" (`none`, or an explicit null in the file): a slot-release or
+/// usage-wait period has to have one.
+fn no_limit_value(setting: SettingKey) -> Result<SettingValue, String> {
+    if setting.is_slot_period() {
+        return Err(slot_period_problem(setting, NO_LIMIT));
+    }
+    Ok(SettingValue::Duration(None))
+}
+
+fn slot_period_problem(setting: SettingKey, found: &str) -> String {
+    format!("{setting} must be between 1 and {MAX_SLOT_PERIOD_SECS} seconds, not {found}")
 }
 
 /// The value as text, or a complaint naming what was found instead.

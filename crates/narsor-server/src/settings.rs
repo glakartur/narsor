@@ -12,13 +12,22 @@ use narsor_engine::auth::{SecurityPlan, SecuritySettings, ServerMode};
 use narsor_engine::config::local_controller::{self, LocalMode};
 use narsor_engine::config::settings::{SERVER_CONTROLLER_EXTERNAL, SERVER_CONTROLLER_LOCAL};
 use narsor_engine::config::{Environment, Problem, Resolved, SettingKey};
-use narsor_engine::environment::ServerController;
 use narsor_engine::launch::OwnerDefaults;
 
 use std::path::PathBuf;
 
 use crate::bootstrap::{bootstrap_plan, BootstrapPlan};
 use crate::observer_worker::{observer_plan, ObserverPlan};
+
+/// Which controller runs the server's tasks (the setting
+/// `server.controller`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerController {
+    /// The server starts its own local controller.
+    Local,
+    /// An enrolled controller runs the tasks.
+    External,
+}
 
 /// What the daemon starts with, every rule between the settings checked.
 #[derive(Debug)]

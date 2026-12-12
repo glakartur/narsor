@@ -26,7 +26,6 @@ use narsor_protocol::controller::{CreateTaskRequest, LaunchRequest, TaskActionId
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 
 const TASK: &str = "task-refresh";
-const BACKEND: &str = "local";
 const CONTROLLER: &str = "controller-local";
 
 /// A seeded catalogue with a local backend, a service over it and the
@@ -56,7 +55,6 @@ impl Fixture {
         fs::create_dir_all(&state).unwrap();
         fs::create_dir_all(&catalog).unwrap();
         let resolver = crate::environment_support::seeded_resolver(&state);
-        crate::environment_support::local_backend(&state, BACKEND);
         let service = Arc::new(ProtocolService::new(
             ControlPlane::new(ServerStatePaths::new(&state)),
             resolver,

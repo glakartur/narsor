@@ -15,7 +15,7 @@ use std::path::Path;
 
 use super::file::MAX_FILE_BYTES;
 use super::resolve::{Environment, Resolved};
-use super::settings::{env_var_of, SettingKey, ENV_PREFIX, REMOVED_FLAT_KEYS, REMOVED_KEYS};
+use super::settings::{SettingKey, ENV_PREFIX, REMOVED_FLAT_KEYS};
 
 /// Where an old name was found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,35 +102,6 @@ pub fn top_level_keys(path: &Path) -> Vec<String> {
         .keys()
         .filter_map(|key| key.as_str().map(str::to_string))
         .collect()
-}
-
-/// The startup warning about removed keys ([`REMOVED_KEYS`]) the winning
-/// file or `environment` still sets, each named with what replaces it;
-/// `None` when none is.
-pub fn removed_keys_warning(resolved: &Resolved, environment: &Environment) -> Option<String> {
-    let found: Vec<String> = REMOVED_KEYS
-        .iter()
-        .filter_map(|(key, replacement)| {
-            let variable = env_var_of(key);
-            let name = match (
-                resolved.removed_keys().contains(key),
-                environment.contains_key(&variable),
-            ) {
-                (true, true) => format!("{key} and {variable}"),
-                (true, false) => (*key).to_string(),
-                (false, true) => variable,
-                (false, false) => return None,
-            };
-            Some(format!("{name} ({replacement})"))
-        })
-        .collect();
-    if found.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "the configuration sets removed settings, which are ignored: {}",
-        found.join("; ")
-    ))
 }
 
 /// The startup warning about old names in the winning file and in
