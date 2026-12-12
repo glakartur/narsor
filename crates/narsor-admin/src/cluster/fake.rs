@@ -6,9 +6,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use narsor_protocol::internal::BootstrapStatus;
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use super::{Cluster, Deployment, Pvc, RegistryEntry, Release, CREATED_BY, CREATED_BY_LABEL};
+use super::{
+    created_by_narsor_admin, Cluster, Deployment, DryRun, Pvc, RegistryEntry, Release, CREATED_BY,
+    CREATED_BY_LABEL,
+};
 use crate::{AdminError, Result};
 
 /// One change, in the order it was made.
@@ -36,6 +39,110 @@ pub enum Op {
     Uninstall(String),
     DeleteNamespace(String),
     DeletePvcs(Vec<String>),
+    DeleteTaskObjects(String),
+    DeleteCreatedSecrets(String),
+}
+
+/// What the cluster delivers of the cluster contract, and how it answers
+/// `doctor`. The default delivers every outcome.
+pub struct FakeContract {
+    /// The `reclaimPolicy` of every StorageClass.
+    pub reclaim_policy: &'static str,
+    /// Admission lets the controller create a privileged Pod.
+    pub privileged_allowed: bool,
+    /// Admission lets the controller create a Pod with a `hostPath` volume.
+    pub host_path_allowed: bool,
+    /// Admission lets the controller delete its state PVC.
+    pub state_pvc_delete_allowed: bool,
+    /// A quota refuses every Pod the controller creates.
+    pub quota_refuses_pods: bool,
+    /// The NetworkPolicies of every namespace.
+    pub network_policies: Vec<Value>,
+    /// The ResourceQuotas of every namespace.
+    pub quotas: Vec<Value>,
+    /// Appended to the rendered and the live `backend.yaml`.
+    pub backend_yaml_extra: String,
+}
+
+impl Default for FakeContract {
+    fn default() -> Self {
+        Self {
+            reclaim_policy: "Delete",
+            privileged_allowed: false,
+            host_path_allowed: false,
+            state_pvc_delete_allowed: false,
+            quota_refuses_pods: false,
+            network_policies: vec![json!({
+                "metadata": {"name": "narsor-task-egress"},
+                "spec": {
+                    "podSelector": {
+                        "matchLabels": {"app.kubernetes.io/managed-by": "narsor"},
+                        "matchExpressions": [{
+                            "key": "narsor.dev/component",
+                            "operator": "In",
+                            "values": ["workload", "reader"],
+                        }],
+                    },
+                    "policyTypes": ["Egress"],
+                },
+            })],
+            quotas: Vec::new(),
+            backend_yaml_extra: String::new(),
+        }
+    }
+}
+
+/// The message an admission webhook refuses with.
+const ADMISSION_DENIAL: &str =
+    "admission webhook \"validate.kyverno.svc-fail\" denied the request: refused by policy";
+
+/// The objects the instance chart renders for `values`: the seeded
+/// ConfigMaps and the two Deployments, in the chart's shape.
+fn rendered(values: &Value, contract: &FakeContract) -> Vec<Value> {
+    let storage_class = values["storageClass"].as_str().unwrap_or("narsor-delete");
+    let backend = format!(
+        "storage_class: {storage_class}\nworkload_service_account: narsor-task\n{}",
+        contract.backend_yaml_extra
+    );
+    let catalogue = "kind: kubernetes\nlimits:\n  max_resources: \
+                     { cpu_millicores: 2000, memory_mib: 4096 }\n";
+    let runtime = format!("task_image:\n  base: \"{}\"\n", image(values, "taskBase"));
+    let deployment = |name: &str, memory: &str| {
+        json!({
+            "kind": "Deployment",
+            "metadata": {"name": name},
+            "spec": {"template": {"spec": {"containers": [{
+                "resources": {"requests": {"cpu": "50m", "memory": memory}},
+            }]}}},
+        })
+    };
+    vec![
+        json!({
+            "kind": "ConfigMap",
+            "metadata": {"name": "narsor-controller-config"},
+            "data": {"backend.yaml": backend},
+        }),
+        json!({
+            "kind": "ConfigMap",
+            "metadata": {"name": "narsor-catalog"},
+            "data": {"backend-k8s.yaml": catalogue, "runtime.yaml": runtime},
+        }),
+        deployment("narsor-server", "128Mi"),
+        deployment("narsor-controller", "64Mi"),
+    ]
+}
+
+fn kind_name(object: &Value) -> (String, String) {
+    (
+        object["kind"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase(),
+        object["metadata"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+    )
 }
 
 /// One key, its value, and the Secret's labels.
@@ -61,6 +168,10 @@ pub struct FakeCluster {
     /// Fails the next call of this method once (`registry_set`,
     /// `rollout_status`).
     pub fail_once: Cell<Option<&'static str>>,
+    /// What the cluster delivers of the cluster contract.
+    pub contract: RefCell<FakeContract>,
+    /// `namespace` → the chart's objects installed there.
+    pub installed: RefCell<BTreeMap<String, Vec<Value>>>,
 }
 
 impl FakeCluster {
@@ -99,6 +210,14 @@ impl FakeCluster {
             return Err(AdminError::Cluster(format!("{method}: connection lost")));
         }
         Ok(())
+    }
+
+    /// The replicas of `namespace`'s server Deployment.
+    pub fn server_replicas(&self, namespace: &str) -> Option<i32> {
+        self.deployments
+            .borrow()
+            .get(&(namespace.to_string(), "narsor-server".to_string()))
+            .map(|deployment| deployment.replicas)
     }
 
     pub fn set_replicas(&self, namespace: &str, replicas: i32) {
@@ -161,6 +280,12 @@ impl Cluster for FakeCluster {
                 "{release} has no deployed releases"
             )));
         }
+        let was_held = self
+            .releases
+            .borrow()
+            .get(release)
+            .is_some_and(|(_, old)| old["held"] == true);
+        let held = values["held"] == true;
         let (server, controller) = (image(values, "server"), image(values, "controller"));
         self.record(Op::Helm {
             install,
@@ -189,6 +314,9 @@ impl Cluster for FakeCluster {
                     })
                     .to_vec()
             });
+        self.installed
+            .borrow_mut()
+            .insert(namespace.clone(), rendered(values, &self.contract.borrow()));
         let mut deployments = self.deployments.borrow_mut();
         for (name, image) in [("narsor-server", server), ("narsor-controller", controller)] {
             let deployment = deployments
@@ -198,7 +326,14 @@ impl Cluster for FakeCluster {
                     annotations: BTreeMap::new(),
                     images: Vec::new(),
                 });
-            // No rendered replicas: an upgrade keeps the count.
+            // A held release renders replicas 0; leaving the hold drops
+            // the rendered count, which Helm resets to the default of one.
+            // Otherwise no rendered replicas: an upgrade keeps the count.
+            if held {
+                deployment.replicas = 0;
+            } else if was_held {
+                deployment.replicas = 1;
+            }
             deployment.images = vec![image];
         }
         Ok(())
@@ -377,5 +512,103 @@ impl Cluster for FakeCluster {
             .get(namespace)
             .cloned()
             .unwrap_or_default())
+    }
+
+    fn delete_task_objects(&self, namespace: &str) -> Result<()> {
+        self.record(Op::DeleteTaskObjects(namespace.to_string()));
+        Ok(())
+    }
+
+    fn delete_created_secrets(&self, namespace: &str) -> Result<()> {
+        self.secrets
+            .borrow_mut()
+            .retain(|(ns, _), (_, _, labels)| ns != namespace || !created_by_narsor_admin(labels));
+        self.record(Op::DeleteCreatedSecrets(namespace.to_string()));
+        Ok(())
+    }
+
+    fn render_chart(&self, _release: &str, values: &Value) -> Result<Vec<Value>> {
+        Ok(rendered(values, &self.contract.borrow()))
+    }
+
+    fn object(&self, namespace: Option<&str>, kind: &str, name: &str) -> Result<Option<Value>> {
+        let Some(namespace) = namespace else {
+            return Ok((kind == "storageclass").then(|| {
+                json!({"metadata": {"name": name}, "reclaimPolicy": self.contract.borrow().reclaim_policy})
+            }));
+        };
+        if kind == "persistentvolumeclaim" {
+            return Ok(self
+                .narsor_pvcs(namespace)?
+                .into_iter()
+                .find(|pvc| pvc.name == name)
+                .map(|pvc| json!({"metadata": {"name": pvc.name}})));
+        }
+        Ok(self
+            .installed
+            .borrow()
+            .get(namespace)
+            .into_iter()
+            .flatten()
+            .find(|object| kind_name(object) == (kind.to_string(), name.to_string()))
+            .cloned())
+    }
+
+    fn objects(&self, _namespace: &str, kind: &str) -> Result<Vec<Value>> {
+        let contract = self.contract.borrow();
+        Ok(match kind {
+            "networkpolicy" => contract.network_policies.clone(),
+            "resourcequota" => contract.quotas.clone(),
+            _ => Vec::new(),
+        })
+    }
+
+    fn can_i(&self, _namespace: &str, _verb: &str, _resource: &str, _user: &str) -> Result<bool> {
+        Ok(true)
+    }
+
+    fn dry_run_create(&self, _namespace: &str, manifest: &Value, _user: &str) -> Result<DryRun> {
+        let contract = self.contract.borrow();
+        let spec = &manifest["spec"];
+        let privileged = spec["containers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|container| container["securityContext"]["privileged"] == true);
+        let host_path = spec["volumes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|volume| volume.get("hostPath").is_some());
+        Ok(if contract.quota_refuses_pods {
+            DryRun::Refused(
+                "pods \"x\" is forbidden: exceeded quota: narsor-quota, requested: \
+                 limits.memory=4Gi"
+                    .to_string(),
+            )
+        } else if (privileged && !contract.privileged_allowed)
+            || (host_path && !contract.host_path_allowed)
+        {
+            DryRun::Refused(ADMISSION_DENIAL.to_string())
+        } else {
+            DryRun::Accepted
+        })
+    }
+
+    fn dry_run_delete(
+        &self,
+        namespace: &str,
+        kind: &str,
+        name: &str,
+        _user: &str,
+    ) -> Result<DryRun> {
+        if self.object(Some(namespace), kind, name)?.is_none() {
+            return Ok(DryRun::Refused(format!("{kind} \"{name}\" not found")));
+        }
+        Ok(if self.contract.borrow().state_pvc_delete_allowed {
+            DryRun::Accepted
+        } else {
+            DryRun::Refused(ADMISSION_DENIAL.to_string())
+        })
     }
 }

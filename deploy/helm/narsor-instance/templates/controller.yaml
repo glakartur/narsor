@@ -58,9 +58,12 @@ metadata:
     {{- include "narsor-instance.labels" . | nindent 4 }}
     app.kubernetes.io/name: narsor-controller
 spec:
-  # No replicas: the default is one, and the gateway scales the Deployment
-  # to zero while the instance sleeps; a rendered count would wake it at
-  # every upgrade. Recreate: the old Pod releases the lease and the state
+  {{- if .Values.held }}
+  replicas: 0
+  {{- end }}
+  # No replicas otherwise: the default is one, and the gateway scales the
+  # Deployment to zero while the instance sleeps; a rendered count would
+  # wake it at every upgrade. Recreate: the old Pod releases the lease and the state
   # volume before the new one starts.
   strategy:
     type: Recreate

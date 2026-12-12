@@ -77,6 +77,11 @@ backend:
 catalog:
   files: {}
 
+# Render the server and the controller with 0 replicas. narsor-admin
+# installs a new instance held and releases the hold only after
+# `narsor-admin doctor`'s verdict.
+held: false
+
 # Render the objects the user owns (narsor-catalog,
 # narsor-controller-config) when they do not exist yet. They are never
 # overwritten and are kept on uninstall.

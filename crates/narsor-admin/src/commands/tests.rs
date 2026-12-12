@@ -64,8 +64,28 @@ pub(crate) fn add_user(
         subjects: &subjects,
         images: &images(version),
         adopt,
+        accept: &[],
     };
     add::run(cluster, config, &request, out)
+}
+
+/// `instance add` of alice in the default namespace, accepting `accept`;
+/// its output.
+fn add_accepting(cluster: &FakeCluster, accept: &[&str]) -> (crate::Result<()>, String) {
+    cluster.set_status("narsor-u-alice", status(false, BootstrapState::Ready));
+    let subjects = [Subject::parse("User:alice").unwrap()];
+    let accept: Vec<String> = accept.iter().map(|outcome| outcome.to_string()).collect();
+    let request = add::AddRequest {
+        user: "alice",
+        namespace: None,
+        subjects: &subjects,
+        images: &images("1.4.0"),
+        adopt: false,
+        accept: &accept,
+    };
+    let mut out = Vec::new();
+    let result = add::run(cluster, &config(""), &request, &mut out);
+    (result, String::from_utf8(out).unwrap())
 }
 
 /// Adds `user`'s instance on `cluster`, ready and unclaimed.
@@ -127,10 +147,15 @@ fn add_applies_the_profile_before_the_chart_and_registers_after_it() {
                 server: images("1.4.0").server,
                 controller: images("1.4.0").controller,
             },
+            Op::Helm {
+                install: false,
+                server: images("1.4.0").server,
+                controller: images("1.4.0").controller,
+            },
             Op::RegistrySet("alice".to_string()),
-            Op::Rollout("narsor-server".to_string()),
         ]
     );
+    assert_eq!(cluster.server_replicas("narsor-u-alice"), Some(1));
     let out = String::from_utf8(out).unwrap();
     assert!(
         out.contains("URL:        https://narsor.example.com/u/alice"),
@@ -167,6 +192,7 @@ fn add_into_a_platform_namespace_never_writes_the_namespace() {
         RegistryEntry {
             namespace: "team-ns".to_string(),
             mode: NamespaceMode::Existing,
+            accepted: BTreeMap::new(),
         }
     );
     assert_eq!(
@@ -220,6 +246,8 @@ fn remove_from_a_platform_namespace_keeps_the_namespace() {
         cluster.ops(),
         [
             Op::Uninstall("narsor-u-alice".to_string()),
+            Op::DeleteTaskObjects("team-ns".to_string()),
+            Op::DeleteCreatedSecrets("team-ns".to_string()),
             Op::DeletePvcs(vec![
                 "narsor-server-data".to_string(),
                 "narsor-controller-state".to_string(),
@@ -229,6 +257,13 @@ fn remove_from_a_platform_namespace_keeps_the_namespace() {
     );
     let out = String::from_utf8(out).unwrap();
     assert!(out.contains("PVC narsor-server-data"), "{out}");
+    assert!(
+        cluster
+            .read_secret("team-ns", BOOTSTRAP_SECRET, "code")
+            .unwrap()
+            .is_none(),
+        "the Secrets narsor-admin created are gone"
+    );
 }
 
 #[test]
@@ -422,7 +457,8 @@ fn list_shows_sleep_and_claim() {
             "VERSION",
             "STATE",
             "CLAIMED",
-            "NEXT-WAKE"
+            "NEXT-WAKE",
+            "ACCEPTED"
         ]
     );
     assert_eq!(
@@ -433,12 +469,13 @@ fn list_shows_sleep_and_claim() {
             "1.4.0",
             "asleep",
             "yes",
-            "2026-12-10T08:00:00Z"
+            "2026-12-10T08:00:00Z",
+            "-"
         ]
     );
     assert_eq!(
         rows[2],
-        ["bob", "narsor-u-bob", "1.3.0", "awake", "no", "-"]
+        ["bob", "narsor-u-bob", "1.3.0", "awake", "no", "-", "-"]
     );
 }
 
@@ -575,13 +612,129 @@ fn list_goes_on_past_an_instance_it_cannot_read() {
         .collect();
     assert_eq!(
         rows[1],
-        ["alice", "narsor-u-alice", "1.4.0", "?", "?", "?"],
+        ["alice", "narsor-u-alice", "1.4.0", "?", "?", "?", "-"],
         "{out}"
     );
     assert_eq!(
         rows[2],
-        ["bob", "narsor-u-bob", "1.4.0", "awake", "no", "-"],
+        ["bob", "narsor-u-bob", "1.4.0", "awake", "no", "-", "-"],
         "{out}"
     );
     assert!(out.contains("alice: deployment: connection lost"), "{out}");
+}
+
+/// The report line of `outcome` in `doctor`'s output.
+fn report_line<'a>(out: &'a str, outcome: &str) -> &'a str {
+    out.lines()
+        .find(|line| line.trim_start().starts_with(outcome))
+        .unwrap_or_else(|| panic!("no {outcome} line in {out}"))
+}
+
+#[test]
+fn a_hardening_outcome_the_cluster_misses_holds_the_install_until_accepted() {
+    let cluster = FakeCluster::default();
+    cluster.contract.borrow_mut().privileged_allowed = true;
+
+    let (result, out) = add_accepting(&cluster, &[]);
+    let error = result.expect_err("held").to_string();
+    assert!(
+        error.contains("no-privileged-pods") && error.contains("0 replicas"),
+        "{error}"
+    );
+    assert!(
+        report_line(&out, "no-privileged-pods").contains("not delivered"),
+        "{out}"
+    );
+    assert_eq!(cluster.server_replicas("narsor-u-alice"), Some(0));
+    assert!(cluster.registry().unwrap().is_empty());
+
+    let (result, _) = add_accepting(&cluster, &["no-privileged-pods"]);
+    result.expect("accepted");
+    assert_eq!(cluster.server_replicas("narsor-u-alice"), Some(1));
+    let accepted = cluster.registry().unwrap()["alice"].accepted.clone();
+    assert_eq!(accepted.keys().collect::<Vec<_>>(), ["no-privileged-pods"]);
+
+    let mut out = Vec::new();
+    doctor::run(&cluster, "alice", &mut out).expect("accepted outcomes pass");
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        report_line(&out, "no-privileged-pods").contains("(accepted 20"),
+        "{out}"
+    );
+}
+
+#[test]
+fn storage_that_keeps_task_data_blocks_before_any_write_even_when_accepted() {
+    let cluster = FakeCluster::default();
+    cluster.contract.borrow_mut().reclaim_policy = "Retain";
+    let (result, out) = add_accepting(&cluster, &["task-storage-deletes"]);
+    let error = result.expect_err("blocked").to_string();
+    assert!(
+        error.contains("task-storage-deletes") && error.contains("nothing was written"),
+        "{error}"
+    );
+    assert!(
+        report_line(&out, "task-storage-deletes").contains("reclaimPolicy Retain"),
+        "{out}"
+    );
+    assert!(cluster.ops().is_empty(), "{:?}", cluster.ops());
+}
+
+#[test]
+fn a_backend_configuration_that_breaks_the_rules_fails_before_any_outcome_check() {
+    let cluster = FakeCluster::default();
+    cluster.contract.borrow_mut().backend_yaml_extra = "run_as_user: 0\n".to_string();
+    let (result, out) = add_accepting(&cluster, &[]);
+    let error = result.expect_err("refused").to_string();
+    assert!(error.contains("must not be 0 (root)"), "{error}");
+    assert!(!out.contains("task-storage-deletes"), "{out}");
+    assert!(cluster.ops().is_empty(), "{:?}", cluster.ops());
+}
+
+#[test]
+fn doctor_reports_each_missing_outcome_with_its_reason() {
+    let ingress_only = serde_json::json!({
+        "metadata": {"name": "narsor-task-ingress"},
+        "spec": {
+            "podSelector": {"matchLabels": {"app.kubernetes.io/managed-by": "narsor"}},
+            "policyTypes": ["Ingress"],
+        },
+    });
+    let small_quota = serde_json::json!({
+        "metadata": {"name": "narsor-quota"},
+        "spec": {"hard": {"requests.memory": "2048Mi"}},
+    });
+    type Change = Box<dyn Fn(&mut crate::cluster::fake::FakeContract)>;
+    let cases: [(Change, &[(&str, &str)]); 3] = [
+        (
+            Box::new(|contract| contract.quota_refuses_pods = true),
+            &[
+                ("no-privileged-pods", "unverified: the unchanged task Pod was refused too: pods \"x\" is forbidden: exceeded quota"),
+                ("no-host-path", "unverified: the unchanged task Pod was refused too"),
+            ],
+        ),
+        (
+            Box::new(move |contract| contract.network_policies = vec![ingress_only.clone()]),
+            &[("task-egress-limited", "not delivered")],
+        ),
+        (
+            Box::new(move |contract| contract.quotas = vec![small_quota.clone()]),
+            &[("quota-fits-task", "not delivered: ResourceQuota narsor-quota allows requests.memory 2048Mi")],
+        ),
+    ];
+    for (change, expected) in cases {
+        let cluster = FakeCluster::default();
+        add_ready(&cluster, &config(""), "alice", "1.4.0");
+        change(&mut cluster.contract.borrow_mut());
+
+        let mut out = Vec::new();
+        let error = doctor::run(&cluster, "alice", &mut out)
+            .expect_err("an outcome is missing")
+            .to_string();
+        let out = String::from_utf8(out).unwrap();
+        for (outcome, reported) in expected {
+            assert!(error.contains(outcome), "{error}");
+            assert!(report_line(&out, outcome).contains(reported), "{out}");
+        }
+    }
 }

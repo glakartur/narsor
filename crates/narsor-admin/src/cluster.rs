@@ -20,6 +20,10 @@ pub const REGISTRY_CONFIGMAP: &str = "narsor-instances";
 /// The prefix of the registry annotation that holds a user's namespace
 /// mode; an entry without it is in `create` mode.
 pub const REGISTRY_MODE_ANNOTATION_PREFIX: &str = "narsor.dev/namespace-mode.";
+/// The prefix of the registry annotation that holds the hardening
+/// outcomes the operator accepted for a user's instance; an entry without
+/// it accepts nothing.
+pub const REGISTRY_ACCEPTED_ANNOTATION_PREFIX: &str = "narsor.dev/accepted-outcomes.";
 /// The label `narsor-admin` sets on every object it creates; an existing
 /// object without it was made by somebody else.
 pub const CREATED_BY_LABEL: &str = "app.kubernetes.io/created-by";
@@ -50,6 +54,18 @@ pub struct RegistryEntry {
     pub namespace: String,
     /// Whether `narsor-admin` created the namespace.
     pub mode: NamespaceMode,
+    /// The hardening outcomes the operator accepted as not delivered:
+    /// outcome id → when (RFC 3339).
+    pub accepted: BTreeMap<String, String>,
+}
+
+/// The cluster's answer to a server-side dry-run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DryRun {
+    /// The request would have been carried out.
+    Accepted,
+    /// The request was refused; the API server's message.
+    Refused(String),
 }
 
 /// A PersistentVolumeClaim an instance's removal deletes.
@@ -156,4 +172,39 @@ pub trait Cluster {
     ) -> Result<Option<(u16, String)>>;
     /// The `data` of ConfigMap `narsor-gateway-state` (empty when missing).
     fn gateway_state(&self, namespace: &str) -> Result<BTreeMap<String, String>>;
+    /// Deletes Narsor's task Pods and task Secrets of the namespace and
+    /// waits until the Pods are gone, so their PVCs are free.
+    fn delete_task_objects(&self, namespace: &str) -> Result<()>;
+    /// Deletes the Secrets of the namespace that narsor-admin created.
+    fn delete_created_secrets(&self, namespace: &str) -> Result<()>;
+    /// The objects of the instance chart rendered with exactly `values`
+    /// (`helm template`), as the cluster would get them.
+    fn render_chart(
+        &self,
+        release: &str,
+        values: &serde_json::Value,
+    ) -> Result<Vec<serde_json::Value>>;
+    /// One object, `None` when it does not exist; `namespace` is `None`
+    /// for a cluster-scoped kind.
+    fn object(
+        &self,
+        namespace: Option<&str>,
+        kind: &str,
+        name: &str,
+    ) -> Result<Option<serde_json::Value>>;
+    /// Every object of `kind` in the namespace.
+    fn objects(&self, namespace: &str, kind: &str) -> Result<Vec<serde_json::Value>>;
+    /// Whether `user` may `verb` `resource` in the namespace
+    /// (`kubectl auth can-i --as`).
+    fn can_i(&self, namespace: &str, verb: &str, resource: &str, user: &str) -> Result<bool>;
+    /// A server-side dry-run create of `manifest` as `user`.
+    fn dry_run_create(
+        &self,
+        namespace: &str,
+        manifest: &serde_json::Value,
+        user: &str,
+    ) -> Result<DryRun>;
+    /// A server-side dry-run delete of one object as `user`.
+    fn dry_run_delete(&self, namespace: &str, kind: &str, name: &str, user: &str)
+        -> Result<DryRun>;
 }

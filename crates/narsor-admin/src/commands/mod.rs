@@ -7,6 +7,7 @@ use crate::Result;
 
 pub mod add;
 pub mod claim_code;
+pub mod doctor;
 pub mod list;
 pub mod remove;
 pub mod status;

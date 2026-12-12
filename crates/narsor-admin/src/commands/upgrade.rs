@@ -350,8 +350,9 @@ mod tests {
             add_ready(&cluster, &config, user, "1.4.0");
         }
         cluster.ops.borrow_mut().clear();
-        // Three adds made calls 1–3; alice's upgrade makes 4 and 5.
-        cluster.fail_helm_call.set(Some(6));
+        // Three adds made calls 1–6 (install held, then release the hold);
+        // alice's upgrade makes 7 and 8.
+        cluster.fail_helm_call.set(Some(9));
 
         let mut out = Vec::new();
         let error = run(

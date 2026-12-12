@@ -1,10 +1,13 @@
 //! `instance add`: install a user's instance and hand out its claim code.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
 use narsor_protocol::internal::{BootstrapState, BootstrapStatus};
+use serde_json::{json, Value};
 
+use super::doctor::{self, InstanceConfig, OutcomeId};
 use super::status::{fetch_bootstrap_status, GATEWAY_SECRET};
 use crate::cluster::{
     created_by_narsor_admin, Cluster, RegistryEntry, CREATED_BY, CREATED_BY_LABEL,
@@ -14,11 +17,14 @@ use crate::images::ImageSet;
 use crate::names::InstanceName;
 use crate::output::sanitize;
 use crate::secrets::{bootstrap_code, gateway_secret};
-use crate::values::{instance_values, Subject, BOOTSTRAP_SECRET};
+use crate::values::{instance_values, set_path, Subject, BOOTSTRAP_SECRET};
 use crate::{AdminError, Result};
 
 /// How often the controller's state is read while waiting.
 const POLL: Duration = Duration::from_secs(2);
+/// The chart value that renders the server and the controller with
+/// 0 replicas until `doctor`'s verdict.
+const HELD: &str = "held";
 
 /// What the administrator asked `instance add` for.
 pub struct AddRequest<'a> {
@@ -34,9 +40,18 @@ pub struct AddRequest<'a> {
     /// Install into a Namespace, and keep Secrets, narsor-admin did not
     /// create.
     pub adopt: bool,
+    /// The hardening outcomes the operator accepts as not delivered
+    /// (`--accept`).
+    pub accept: &'a [String],
 }
 
 /// Installs the user's instance and prints its URL and claim code.
+///
+/// `doctor` checks the configuration and the storage before anything is
+/// written, then the rest of the cluster contract against the chart
+/// installed with its workloads held at 0 replicas. Only when every
+/// outcome is delivered or accepted do the workloads start and the
+/// instance enter the registry.
 ///
 /// A rerun after a failure continues: the Namespace and the Secrets it
 /// already made are kept, so the bootstrap code stays the one the server
@@ -49,15 +64,41 @@ pub fn run(
 ) -> Result<()> {
     let user = request.user;
     let name = instance_name(cluster, config, request)?;
+    let earlier_acceptance = cluster
+        .registry()?
+        .remove(user)
+        .map(|entry| entry.accepted)
+        .unwrap_or_default();
+    let mut accepting = doctor::accepted_outcomes(&earlier_acceptance);
+    for outcome in request.accept {
+        accepting.insert(OutcomeId::parse(outcome)?);
+    }
     let installed = cluster
         .release(&name.release)?
         .is_some_and(|release| release.status == "deployed");
+    let mut values = instance_values(config, &name, request.subjects, request.images, true);
+    set_path(&mut values, HELD, json!(true));
+
+    let checked = doctor::check_configuration(&InstanceConfig::rendered(
+        &cluster.render_chart(&name.release, &values)?,
+    )?)?;
+    let mut outcomes = doctor::pre_install(cluster, &checked);
+    let verdict = doctor::verdict(&outcomes, &accepting);
+    if !verdict.blocking.is_empty() {
+        doctor::print_report(out, &name.namespace, &outcomes, &earlier_acceptance)?;
+        return Err(AdminError::Failed(format!(
+            "{} is not installed, nothing was written: {}",
+            name.namespace,
+            doctor::blocking_reason(&verdict.blocking)
+        )));
+    }
 
     let write = |error: std::io::Error| AdminError::Failed(error.to_string());
     if installed {
-        // A rerun after the chart was installed (the registry, the rollout
-        // or the wait failed), or an add of a finished instance: the chart
-        // is not touched again; only `upgrade` changes it.
+        // A rerun after the chart was installed (the verdict, the
+        // registry, the rollout or the wait failed), or an add of a
+        // finished instance: the chart is not changed again; only
+        // `upgrade` changes it.
         writeln!(
             out,
             "{} is already installed; its images and subjects stay as they are \
@@ -66,11 +107,33 @@ pub fn run(
         )
         .map_err(write)?;
     } else {
-        install(cluster, config, &name, request)?;
+        install(cluster, config, &name, request, &values)?;
+    }
+
+    outcomes.extend(doctor::post_install(cluster, &name.namespace, &checked));
+    let verdict = doctor::verdict(&outcomes, &accepting);
+    let acceptance = acceptance_times(&verdict.accepted, &earlier_acceptance);
+    doctor::print_report(out, &name.namespace, &outcomes, &acceptance)?;
+    let held = cluster.release_values(&name.release)?[HELD] == true;
+    if !verdict.blocking.is_empty() {
+        let state = if held {
+            "stays at 0 replicas"
+        } else {
+            "is not changed"
+        };
+        return Err(AdminError::Failed(format!(
+            "{} {state}: {}; rerun the same command to go on",
+            name.namespace,
+            doctor::blocking_reason(&verdict.blocking)
+        )));
+    }
+    if held {
+        release_hold(cluster, &name)?;
     }
     let entry = RegistryEntry {
         namespace: name.namespace.clone(),
         mode: config.namespace.mode,
+        accepted: acceptance,
     };
     cluster.registry_set(user, &entry)?;
 
@@ -89,6 +152,36 @@ pub fn run(
     )
     .map_err(write)?;
     Ok(())
+}
+
+/// The time of each accepted outcome: when it was first accepted, else
+/// now.
+fn acceptance_times(
+    accepted: &[OutcomeId],
+    earlier: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    accepted
+        .iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|outcome| {
+            let name = outcome.name().to_string();
+            let at = earlier.get(&name).cloned().unwrap_or_else(|| now.clone());
+            (name, at)
+        })
+        .collect()
+}
+
+/// Starts the held workloads: the release's own values without the hold.
+fn release_hold(cluster: &dyn Cluster, name: &InstanceName) -> Result<()> {
+    let mut values: Value = cluster.release_values(&name.release)?;
+    set_path(&mut values, HELD, json!(false));
+    let description = cluster
+        .release(&name.release)?
+        .map(|release| release.description)
+        .unwrap_or_default();
+    cluster.helm_upgrade(&name.release, &values, &description, false)
 }
 
 /// The names of the instance: in `--namespace`, else in the registered
@@ -124,12 +217,14 @@ fn instance_name(
 }
 
 /// Prepares the instance's Namespace, applies the site profile's
-/// manifests, makes the Secrets, then installs the chart.
+/// manifests, makes the Secrets, then installs the chart with `values`
+/// (its workloads held).
 fn install(
     cluster: &dyn Cluster,
     config: &AdminConfig,
     name: &InstanceName,
     request: &AddRequest,
+    values: &Value,
 ) -> Result<()> {
     check_namespace(cluster, config.namespace.mode, name, request.adopt)?;
     check_secrets(cluster, name, request.adopt)?;
@@ -153,10 +248,9 @@ fn install(
         "secret",
         &gateway_secret(),
     )?;
-    let values = instance_values(config, name, request.subjects, request.images, true);
     cluster.helm_upgrade(
         &name.release,
-        &values,
+        values,
         &format!("narsor {}", request.images.version),
         true,
     )?;

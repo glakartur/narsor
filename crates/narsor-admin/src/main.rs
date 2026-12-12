@@ -1,5 +1,6 @@
 //! `narsor-admin`: add, list and remove Narsor instances on a Kubernetes
-//! cluster, and upgrade the fleet.
+//! cluster, check them against the cluster contract, and upgrade the
+//! fleet.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -9,7 +10,7 @@ use std::io::IsTerminal;
 use clap::{Args, Parser, Subcommand};
 use narsor_admin::cluster::cli::CliCluster;
 use narsor_admin::commands::upgrade::{self, Selection};
-use narsor_admin::commands::{add, claim_code, list, remove};
+use narsor_admin::commands::{add, claim_code, doctor, list, remove};
 use narsor_admin::config::AdminConfig;
 use narsor_admin::images::{ImageSet, ImagesSource};
 use narsor_admin::values::Subject;
@@ -34,6 +35,12 @@ enum Command {
     /// Upgrade instances to a release: servers before controllers,
     /// sleeping instances without waking them.
     Upgrade(UpgradeArgs),
+    /// Check an installed instance: its backend configuration and the
+    /// cluster contract's outcomes, with the outcomes accepted at install.
+    Doctor {
+        /// The user name.
+        user: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -59,6 +66,11 @@ enum InstanceCommand {
         /// Secrets, that narsor-admin did not create.
         #[arg(long)]
         adopt: bool,
+        /// A hardening outcome of the cluster contract the cluster does
+        /// not deliver and you accept (for example no-privileged-pods);
+        /// recorded in the registry; repeatable.
+        #[arg(long = "accept", value_name = "OUTCOME")]
+        accept: Vec<String>,
     },
     /// List the instances.
     List,
@@ -114,6 +126,7 @@ fn run(cli: Cli) -> Result<()> {
             subjects,
             images,
             adopt,
+            accept,
         }) => {
             let subjects = subjects
                 .iter()
@@ -126,6 +139,7 @@ fn run(cli: Cli) -> Result<()> {
                 subjects: &subjects,
                 images: &images,
                 adopt,
+                accept: &accept,
             };
             add::run(&cluster, &config, &request, &mut out)
         }
@@ -145,6 +159,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Instance(InstanceCommand::ClaimCode { user }) => {
             claim_code::run(&cluster, &user, &mut out)
         }
+        Command::Doctor { user } => doctor::run(&cluster, &user, &mut out),
         Command::Upgrade(args) => {
             // Refused before anything changes: a wrong version or a tag
             // instead of a digest.
