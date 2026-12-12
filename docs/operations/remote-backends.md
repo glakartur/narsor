@@ -319,10 +319,8 @@ task_image:
 ```
 
 **A tag needs a digest on Kubernetes.** Every image of an image-running
-backend goes through the digest policy: the default `pinned` policy refuses
-a reference without `@sha256:…`, and `digest_policy: resolve` needs a tag
-resolver, which the shipped control plane does not have (it refuses every
-tag with "pin the image as 'name@sha256:…'"). Write images by digest. The
+backend must be pinned: a reference without `@sha256:…` is refused with
+"pin it as 'name@sha256:…'". Write images by digest. The
 local Docker mode is different: it lets `docker` pull a tag of
 `task_image.base` itself.
 

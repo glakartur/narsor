@@ -63,9 +63,6 @@ use narsor_protocol::display::without_unsafe_chars;
 
 use crate::environment::backend::{BackendRecord, SlotReleaseTimings};
 use crate::environment::catalog::{EnvironmentCatalog, LocatedRuntime};
-use crate::environment::image::NoTagResolution;
-
-use crate::environment::image::ImageResolver;
 use crate::environment::profile::{ProfileRecord, TaskImageConfig, DEFAULT_PROFILE};
 use crate::environment::resolver::{LaunchError, LaunchIntent, LaunchResolver, ResolvedLaunch};
 
@@ -178,7 +175,6 @@ pub struct CatalogLaunchResolver {
     workflows: WorkflowResolver,
     owner: OwnerDefaults,
     harness: Arc<dyn HarnessDefaults>,
-    images: Arc<dyn ImageResolver>,
 }
 
 impl fmt::Debug for CatalogLaunchResolver {
@@ -186,15 +182,13 @@ impl fmt::Debug for CatalogLaunchResolver {
         f.debug_struct("CatalogLaunchResolver")
             .field("catalog_root", &self.catalog_root)
             .field("owner", &self.owner)
-            .field("images", &self.images)
             .finish_non_exhaustive()
     }
 }
 
 impl CatalogLaunchResolver {
     /// A resolver over `catalog_root`, finding workflows through
-    /// `workflows`. Image tags are not resolved until
-    /// [`Self::with_image_resolver`] says how.
+    /// `workflows`.
     pub fn new(
         catalog_root: impl Into<PathBuf>,
         workflows: WorkflowResolver,
@@ -209,7 +203,6 @@ impl CatalogLaunchResolver {
             workflows,
             owner,
             harness,
-            images: Arc::new(NoTagResolution),
         }
     }
 
@@ -217,12 +210,6 @@ impl CatalogLaunchResolver {
     /// task on `local` is refused at creation (R13).
     pub fn without_builtin_local(mut self) -> Self {
         self.catalog = self.catalog.without_builtin_local();
-        self
-    }
-
-    /// Resolves `resolve`-policy tags through `images`.
-    pub fn with_image_resolver(mut self, images: Arc<dyn ImageResolver>) -> Self {
-        self.images = images;
         self
     }
 
@@ -371,28 +358,14 @@ impl CatalogLaunchResolver {
         spec: &ImageSpec,
         source: ImageSource,
     ) -> Result<ResolvedImage, LaunchError> {
-        let reference = spec.check().map_err(|error| LaunchError::InvalidImage {
+        let (reference, digest) = spec.check().map_err(|error| LaunchError::InvalidImage {
             field: field.to_string(),
             error,
         })?;
-        let (digest, tag_resolved) = match &reference.digest {
-            Some(digest) => (digest.clone(), false),
-            None => {
-                let digest = self.images.resolve_tag(&reference).map_err(|reason| {
-                    LaunchError::UnresolvedImage {
-                        field: field.to_string(),
-                        reference: spec.reference.clone(),
-                        reason,
-                    }
-                })?;
-                (digest, true)
-            }
-        };
         Ok(ResolvedImage {
             reference: spec.reference.clone(),
             pinned: reference.pinned(&digest),
             digest,
-            tag_resolved,
             source,
         })
     }

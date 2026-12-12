@@ -8,7 +8,7 @@
 //! ```yaml
 //! bundle: ghcr.io/narsor/runtime@sha256:…   # needed by backends that run images
 //! tools:
-//!   gh: { reference: ghcr.io/narsor/tools/gh:2.60, digest_policy: resolve }
+//!   gh: ghcr.io/narsor/tools/gh@sha256:…
 //! task_image:
 //!   base: debian:trixie-slim
 //!   secrets: [{ name: db-password, env: DATABASE_PASSWORD }] # every task

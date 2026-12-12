@@ -1423,7 +1423,7 @@ fn an_output_object_without_a_label_is_rejected_with_the_state() {
 const PINNED: &str =
     "ghcr.io/acme/dev@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-/// The file still loads with a step `image`, in either spelling, so that
+/// The file still loads with a step `image` of any shape, so that
 /// validation can name the step: per-step images are not supported.
 #[test]
 fn a_step_image_loads_but_fails_validation_naming_the_step() {
@@ -1466,14 +1466,14 @@ terminal_states: [done]
 }
 
 #[test]
-fn a_misspelled_image_policy_key_does_not_load() {
+fn an_image_mapping_with_a_digest_policy_does_not_load() {
     let yaml = r#"
 name: images
 version: 1
 globals:
   image:
     reference: ubuntu:24.04
-    digest_polcy: resolve
+    digest_policy: resolve
 states:
   done:
     description: finished

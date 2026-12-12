@@ -508,8 +508,8 @@ pub struct GlobalsSchema {
     pub workspaces: Option<Vec<RepositorySchema>>,
 
     /// Base image for every step of a remote task, overriding the
-    /// repository's own (R15). A reference string, or a mapping with
-    /// `reference` and `digest_policy` — see [`crate::domain::ImageSpec`].
+    /// repository's own (R15). A reference pinned to a digest — see
+    /// [`crate::domain::ImageSpec`].
     #[serde(default)]
     pub image: Option<crate::domain::ImageSpec>,
 

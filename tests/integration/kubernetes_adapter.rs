@@ -54,7 +54,6 @@ fn image(repository: &str, ch: char, source: ImageSource) -> ResolvedImage {
         reference: format!("{repository}:1"),
         pinned: format!("{repository}@{digest}"),
         digest,
-        tag_resolved: false,
         source,
     }
 }

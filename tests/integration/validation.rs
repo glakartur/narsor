@@ -1001,7 +1001,7 @@ fn image_problems_and_step_images_are_reported_at_once() {
             ValidationError::InvalidImage { field, reason }
                 if field == "globals.image" && reason.contains("no digest")
         )),
-        "a tag under the default pinned policy is refused: {report}"
+        "a tag without a digest is refused: {report}"
     );
     for step in ["build", "done"] {
         assert!(
@@ -1011,17 +1011,6 @@ fn image_problems_and_step_images_are_reported_at_once() {
             "a step image is refused, naming the step: {report}"
         );
     }
-}
-
-#[test]
-fn a_tag_under_the_resolve_policy_is_valid_until_task_creation() {
-    let yaml = image_workflow(
-        "  image:\n    reference: ubuntu:24.04\n    digest_policy: resolve",
-        "    description: builds",
-        "",
-    );
-    let errors = narsor_engine::workflow::validate_source(&yaml).expect("the file loads");
-    assert!(errors.is_empty(), "{}", describe(&errors));
 }
 
 fn workspace_set_errors(set: &str) -> Vec<ValidationError> {

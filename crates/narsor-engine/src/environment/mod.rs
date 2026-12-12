@@ -32,7 +32,6 @@
 
 pub mod backend;
 pub mod catalog;
-pub mod image;
 pub mod profile;
 pub mod resolver;
 
@@ -41,7 +40,6 @@ pub use backend::{
     SecretDeliveryMode, SlotReleaseTimings, TrustScope,
 };
 pub use catalog::{CatalogError, EnvironmentCatalog, LocatedRuntime};
-pub use image::{ImageResolver, NoTagResolution, StaticImageResolver};
 pub use profile::{ProfileRecord, RuntimeCatalog, DEFAULT_PROFILE};
 pub use resolver::{
     LaunchError, LaunchIntent, LaunchResolver, ResolvedLaunch, TaskDefaultHarness, WorkspaceRequest,

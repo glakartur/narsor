@@ -154,10 +154,8 @@ An optional section defining default behavior for the whole workflow.
     local backend's Docker mode builds images). The local backend ignores `image` in process mode;
     in Docker mode every task runs in the image built from
     `task_image` (see `docs/user/local-docker.md`). Written as a reference with a digest
-    (`ghcr.io/acme/dev@sha256:…`) or as a map
-    `{ reference: ghcr.io/acme/dev:2026.10, digest_policy: resolve }` — in which case the tag is
-    converted into a digest once, when the task is created. The default `pinned` policy requires a
-    digest; a bare tag (or an implicit `latest`) is a validation error. The chosen image, its
+    (`ghcr.io/acme/dev@sha256:…`); a bare tag (or an implicit `latest`) is a validation error.
+    The chosen image, its
     digest and its source go into the task's `ResolvedEnvironment` and do not change after a later
     change to the definition.
 *   `default_model`, `default_effort`: The model tier and the effort of an agent step that names none.

@@ -24,8 +24,7 @@ use narsor_engine::domain::{
 };
 use narsor_engine::environment::{
     BackendKind, BackendRecord, BackendSecret, EnvironmentCatalog, LaunchError, LaunchIntent,
-    LaunchResolver, ProfileRecord, ResolvedLaunch, RuntimeCatalog, StaticImageResolver, TrustScope,
-    WorkspaceRequest,
+    LaunchResolver, ProfileRecord, ResolvedLaunch, RuntimeCatalog, TrustScope, WorkspaceRequest,
 };
 use narsor_engine::registry::{RepositoryEntry, RepositoryRegistry};
 
@@ -158,7 +157,6 @@ fn a_repository_without_a_base_image_is_refused_before_anything_exists() {
             repository: "app".to_string()
         }
     );
-    assert!(!base.tag_resolved);
     // A converted `v1` workflow is one primary repository named after the
     // registry id.
     let [repository] = launch.spec.workspace.repositories.as_slice() else {
@@ -199,55 +197,19 @@ fn a_workflow_image_wins_over_the_repository_image() {
 }
 
 #[test]
-fn a_tag_without_a_digest_is_refused_unless_the_resolver_pins_it() {
+fn a_tag_without_a_digest_is_refused_at_workflow_load_as_an_invalid_image() {
     let root = TempRoot::new();
-    let tagged = "ghcr.io/acme/dev:2026.10";
     root.write_workflow(
         "tagged",
-        &workflow_yaml("tagged", None).replacen(
-            "states:",
-            &format!(
-                "globals:\n  image:\n    reference: {tagged}\n    digest_policy: resolve\nstates:"
-            ),
-            1,
-        ),
+        &workflow_yaml("tagged", Some("ghcr.io/acme/dev:2026.10")),
     );
 
     let error = root
         .resolve(&intent("tagged"))
-        .expect_err("no tag resolution");
-    assert_eq!(error.code(), "unresolved_image", "{error}");
+        .expect_err("a tag is never resolved to a digest");
 
-    let images =
-        Arc::new(StaticImageResolver::new().with(tagged, ImageDigest::parse(digest('9')).unwrap()));
-    let resolve = |images: Arc<StaticImageResolver>| {
-        resolver(root.path())
-            .with_image_resolver(images)
-            .resolve(&intent("tagged"))
-    };
-    let launch = resolve(Arc::clone(&images)).expect("the tag resolves");
-    let base = launch.spec.environment.base_image.clone().unwrap();
-    assert!(base.tag_resolved);
-    assert_eq!(base.reference, tagged);
-    assert_eq!(base.pinned, format!("ghcr.io/acme/dev@{}", digest('9')));
-
-    // Moving the tag later changes new tasks only: the spec already built
-    // keeps its digest.
-    images.set(tagged, ImageDigest::parse(digest('8')).unwrap());
-    let later = resolve(images).unwrap();
-    assert_ne!(
-        later.spec.environment.identity,
-        launch.spec.environment.identity
-    );
-    assert_eq!(
-        launch.spec.environment.base_image.unwrap().digest.as_str(),
-        digest('9')
-    );
-
-    // Under the default pinned policy a tag is never resolved at all.
-    root.write_workflow("tagged", &workflow_yaml("tagged", Some(tagged)));
-    let error = root.resolve(&intent("tagged")).expect_err("pinned policy");
     assert_eq!(error.code(), "invalid_workflow", "{error}");
+    assert!(error.to_string().contains("no digest"), "{error}");
 }
 
 #[test]
