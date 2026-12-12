@@ -8,8 +8,8 @@
 use chrono::{DateTime, Utc};
 use narsor_protocol::api::Timeline;
 use narsor_protocol::controller::{
-    AttentionItem, ConversationAvailability, ExecutionCursor, GateWatch, HarnessUnavailable,
-    PendingInputRefView, RunnerProblem, RunnerSnapshotRequest, UsageLimitWait,
+    AttentionItem, ConversationAvailability, ExecutionCursor, HarnessUnavailable,
+    PendingInputRefView, ReportedGate, RunnerProblem, RunnerSnapshotRequest, UsageLimitWait,
 };
 use serde::{Deserialize, Serialize};
 
@@ -51,11 +51,11 @@ pub struct RunnerSnapshot {
     /// The input request it waits on.
     #[serde(default)]
     pub pending_input: Option<PendingInputRef>,
-    /// The rendered `watch` block of the `decision` gate the pending input
-    /// belongs to, when the gate has one. Its episode is the id of the
-    /// pending input ([`PendingInputRef::id`]).
+    /// The step and the rendered `watch` params of the `decision` gate the
+    /// pending input belongs to, when the gate has one. Its episode is the
+    /// id of the pending input ([`PendingInputRef::id`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gate_watch: Option<GateWatch>,
+    pub gate_watch: Option<ReportedGate>,
     /// Its conversation's availability and summary.
     #[serde(default)]
     pub conversation: ConversationAvailability,

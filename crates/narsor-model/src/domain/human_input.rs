@@ -17,7 +17,7 @@ use super::{
     HumanInputField, OutputLabel, StateId,
 };
 use narsor_protocol::api::RequiredValue;
-use narsor_protocol::controller::{GateWatch, TaskProvenance};
+use narsor_protocol::controller::{ReportedGate, TaskProvenance};
 
 pub use narsor_protocol::api::HumanInputActionDto as HumanInputAction;
 pub use narsor_protocol::api::LocalValue;
@@ -75,12 +75,12 @@ pub struct HumanInputRequest {
     #[serde(default)]
     pub permission: Option<PermissionRequestDetails>,
 
-    /// The `watch` block of a `decision` gate (`by: human`), its `params`
-    /// rendered when the gate started. Set by the engine, never by an
-    /// executor; kept with the request, so a restarted runner reports the
-    /// same values for the same episode.
+    /// The step of a `decision` gate (`by: human`) with a `watch` block, and
+    /// its `params` rendered when the gate started. Set by the engine, never
+    /// by an executor; kept with the request, so a restarted runner reports
+    /// the same values for the same episode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gate_watch: Option<GateWatch>,
+    pub gate_watch: Option<ReportedGate>,
 }
 
 /// Details attached to a permission wait. The tool input is untrusted data;

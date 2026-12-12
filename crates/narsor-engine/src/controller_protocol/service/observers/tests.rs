@@ -29,7 +29,7 @@ use crate::orchestration::{
     Clock, ControlPlane, ExecutionCursor, NewTask, OwnerRef, PendingInputRef, RunnerSnapshot,
 };
 use crate::persistence::ServerStatePaths;
-use narsor_protocol::controller::GateWatch;
+use narsor_protocol::controller::ReportedGate;
 
 /// A clock the test moves by hand.
 #[derive(Debug)]
@@ -300,7 +300,7 @@ impl Fixture {
     pub(in crate::controller_protocol::service) fn report_gate(
         &self,
         task_id: &TaskId,
-        gate: Option<(&str, GateWatch)>,
+        gate: Option<(&str, ReportedGate)>,
     ) {
         let identity = RunnerIdentity {
             role: RunnerRole::Worker,
@@ -391,15 +391,11 @@ terminal_states:
   done: completed
 "#;
 
-/// The `watch` of the gate `review_work` of `task_id`, as its runner
-/// reports it.
-pub(in crate::controller_protocol::service) fn review_gate(task_id: &TaskId) -> GateWatch {
-    GateWatch {
+/// The gate `review_work` of `task_id`, as its runner reports it.
+fn review_gate(task_id: &TaskId) -> ReportedGate {
+    ReportedGate {
         step: "review_work".into(),
-        queue: "mr-review".into(),
         params: [("mr_url".to_string(), format!("https://x/{task_id}"))].into(),
-        choices: Vec::new(),
-        variables: Vec::new(),
     }
 }
 

@@ -1,6 +1,7 @@
-//! What a `decision` gate with a `watch` block waits with: one projection
-//! of the gate's declarations, shared by the runner that renders the gate
-//! and the server that puts its wait episode on an observer queue.
+//! What a `decision` gate with a `watch` block waits with: the projection
+//! of the gate's declarations the server puts its wait episode on an
+//! observer queue with. The runner reports only the step and the rendered
+//! params.
 
 use narsor_protocol::controller::{GateWatch, GateWatchChoice, GateWatchVariable};
 

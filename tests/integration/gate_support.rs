@@ -18,7 +18,9 @@ use narsor_engine::orchestration::{
     SchedulingPolicy, TaskRecord,
 };
 use narsor_engine::workflow::load_from_str;
-use narsor_protocol::controller::{GateWatch, GateWatchChoice, GateWatchVariable, RunnerProblem};
+use narsor_protocol::controller::{
+    GateWatch, GateWatchChoice, GateWatchVariable, ReportedGate, RunnerProblem,
+};
 use serde_json::json;
 
 /// The incarnation of a task's first runner.
@@ -177,8 +179,9 @@ pub fn observe(
 }
 
 /// The `watch` of the gate of [`gate_workflow`] on `queue` (`review_work`
-/// on `mr-review`), as a runner renders it: two params, two choices (one
-/// needs a variable) and that variable.
+/// on `mr-review`), as the control plane derives it from the workflow and
+/// the params a runner rendered: two params, two choices (one needs a
+/// variable) and that variable.
 pub fn review_gate(queue: &str) -> GateWatch {
     GateWatch {
         step: gate_step(queue),
@@ -289,7 +292,7 @@ pub fn snapshot(
         .as_ref()
         .map_or(1, |runner| runner.snapshot.event_cursor + 1);
     let (pending_input, gate_watch) = match waiting {
-        Some((episode, gate)) => (Some(pending_input(episode, gate)), gate.cloned()),
+        Some((episode, gate)) => (Some(pending_input(episode, gate)), gate.map(reported)),
         None => (None, None),
     };
     RunnerSnapshot {
@@ -319,6 +322,14 @@ pub fn snapshot(
         generated_title: None,
         usage_wait: None,
         observed_at: Utc::now(),
+    }
+}
+
+/// What a runner reports of `gate`: its step and its rendered params.
+fn reported(gate: &GateWatch) -> ReportedGate {
+    ReportedGate {
+        step: gate.step.clone(),
+        params: gate.params.clone(),
     }
 }
 

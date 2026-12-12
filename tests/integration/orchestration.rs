@@ -6205,15 +6205,12 @@ terminal_states:
   done: completed
 "#;
 
-/// The `watch` of the gate `review_work` as its runner reports it: the
-/// rendered params, and nothing the server reads besides the step.
-fn review_watch() -> narsor_protocol::controller::GateWatch {
-    narsor_protocol::controller::GateWatch {
+/// The gate `review_work` as its runner reports it: the step and the
+/// rendered params.
+fn review_watch() -> narsor_protocol::controller::ReportedGate {
+    narsor_protocol::controller::ReportedGate {
         step: "review_work".into(),
-        queue: "mr-review".into(),
         params: [("mr".to_string(), "42".to_string())].into(),
-        choices: Vec::new(),
-        variables: Vec::new(),
     }
 }
 
@@ -6524,7 +6521,7 @@ fn wait_at_gate(
     fx: &Fixture,
     id: &str,
     episode: &str,
-    watch: narsor_protocol::controller::GateWatch,
+    watch: narsor_protocol::controller::ReportedGate,
 ) -> narsor_engine::orchestration::RunnerReportOutcome {
     let record = fx.control.task(&task(id)).unwrap();
     let mut snapshot = safe_point_snapshot(
@@ -6576,15 +6573,49 @@ fn a_watched_episode_takes_queue_choices_and_variables_from_the_pinned_definitio
     let fx = Fixture::new();
     let lease = long_lease(&fx, "controller-a");
     running_with_workflow(&fx, "task-1", WATCHED_REVIEW, &lease);
-    let mut reported = review_watch();
-    reported.queue = "other-queue".into();
-    reported.choices = declared_review_watch().choices[..1].to_vec();
 
-    let entered = wait_at_gate(&fx, "task-1", "ask-1", reported);
+    let entered = wait_at_gate(&fx, "task-1", "ask-1", review_watch());
 
     let began = entered.gate_change.began.expect("an episode began");
     assert_eq!(began.watch, declared_review_watch());
     assert_eq!(entered.task.watched_gate, Some(began));
+}
+
+#[test]
+fn a_snapshot_from_an_older_runner_with_queue_choices_and_variables_is_accepted_and_ignored() {
+    let fx = Fixture::new();
+    let lease = long_lease(&fx, "controller-a");
+    running_with_workflow(&fx, "task-1", WATCHED_REVIEW, &lease);
+    let mut snapshot = safe_point_snapshot(1);
+    snapshot.safe_point = false;
+    snapshot.execution_status = ExecutionStatus::InputNeeded;
+    snapshot.execution_cursor.execution_id = Some("exec-1".into());
+    snapshot.pending_input = Some(pending_input("ask-1"));
+    snapshot.gate_watch = Some(review_watch());
+    let mut wire = serde_json::to_value(snapshot.to_request().unwrap()).unwrap();
+    let old_runner_fields = serde_json::json!({
+        "queue": "other-queue",
+        "choices": [{ "name": "approve" }],
+        "variables": [{ "name": "unknown" }],
+    });
+    for (name, value) in old_runner_fields.as_object().unwrap() {
+        wire["gate_watch"][name] = value.clone();
+        wire["pending_input"]["form"]["gate_watch"][name] = value.clone();
+    }
+    wire["pending_input"]["form"]["gate_watch"]["step"] = "review_work".into();
+
+    let request = serde_json::from_value(wire).expect("the old snapshot decodes");
+    let decoded = RunnerSnapshot::from_request(request).expect("the old snapshot converts");
+    let entered = send_snapshot(&fx, "task-1", decoded).expect("runner snapshot");
+
+    let began = entered.gate_change.began.expect("an episode began");
+    assert_eq!(began.watch, declared_review_watch());
+    let stored = stored_json(&fx, "task-1");
+    let reported = &stored["runner"]["snapshot"]["gate_watch"];
+    assert_eq!(
+        reported,
+        &serde_json::json!({ "step": "review_work", "params": { "mr": "42" } })
+    );
 }
 
 #[test]

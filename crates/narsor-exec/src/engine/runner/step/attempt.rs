@@ -90,17 +90,19 @@ impl Engine {
             .render_action(action, &location)
             .map_err(|error| AttemptFailure::permanent(error.to_string()))?;
         // A decision for the operator is asked as a form: the step's
-        // variables are its fields, and its `watch` block (rendered above)
-        // goes with the request. One for the conductor is no action to run:
+        // variables are its fields, and the step with the `watch` params
+        // (rendered above) goes with the request. One for the conductor is no action to run:
         // the caller asks the conductor.
         let mut watched_gate = None;
         if let ActionConfig::Decision(decision) = &rendered {
             match decision.by {
                 DecisionMaker::Human => {
-                    watched_gate = decision
-                        .watch
-                        .as_ref()
-                        .map(|watch| crate::domain::gate_watch(state, watch));
+                    watched_gate = decision.watch.as_ref().map(|watch| {
+                        narsor_protocol::controller::ReportedGate {
+                            step: state.id.clone(),
+                            params: watch.params.clone(),
+                        }
+                    });
                     rendered = ActionConfig::Human(HumanActionConfig {
                         instruction: decision.message.to_string(),
                         inputs: decision_fields(state),
