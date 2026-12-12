@@ -47,9 +47,6 @@ fn fixture() -> Fixture {
     let root = std::env::temp_dir().join(format!("narsor-bootstrap-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).expect("state root");
     let launch = crate::environment_support::seeded_resolver(&root);
-    narsor_engine::environment::EnvironmentCatalog::new(&root)
-        .save_backend(&crate::environment_support::backend("k8s"))
-        .expect("register the backend");
     let clock = Arc::new(ShiftedClock::default());
     let service = ProtocolService::new(
         ControlPlane::with_clock(
@@ -66,7 +63,7 @@ fn fixture() -> Fixture {
 }
 
 fn register(service: &ProtocolService, code: &str) -> Result<BootstrapOutcome, ProtocolError> {
-    service.register_bootstrap_enrollment("k8s", Some("narsor-controller".to_string()), code)
+    service.register_bootstrap_enrollment(Some("narsor-controller".to_string()), code)
 }
 
 fn enroll(service: &ProtocolService, code: &str) -> Result<String, ProtocolError> {
@@ -86,7 +83,7 @@ fn refusal_code(error: ProtocolError) -> String {
 }
 
 #[test]
-fn a_bootstrap_code_enrolls_one_controller_of_its_backend() {
+fn a_bootstrap_code_enrolls_one_controller_of_the_server() {
     let fixture = fixture();
     let outcome = register(&fixture.service, CODE).expect("register");
     assert!(
@@ -101,7 +98,6 @@ fn a_bootstrap_code_enrolls_one_controller_of_its_backend() {
         .controller(&controller_id)
         .expect("read")
         .expect("the identity exists");
-    assert_eq!(record.backend_id.as_str(), "k8s");
     assert_eq!(record.name.as_deref(), Some("narsor-controller"));
 
     let again = enroll(&fixture.service, CODE).expect_err("a code enrolls once");
@@ -109,7 +105,7 @@ fn a_bootstrap_code_enrolls_one_controller_of_its_backend() {
 }
 
 #[test]
-fn bootstrap_is_ignored_once_the_backend_has_a_controller() {
+fn bootstrap_is_ignored_once_the_server_has_a_controller() {
     for row in ["bootstrap-redeemed", "owner-enrolled", "revoked"] {
         let fixture = fixture();
         match row {
@@ -120,7 +116,7 @@ fn bootstrap_is_ignored_once_the_backend_has_a_controller() {
             _ => {
                 let code = fixture
                     .service
-                    .create_enrollment("k8s", CreateEnrollmentRequest::default())
+                    .create_enrollment(CreateEnrollmentRequest::default())
                     .expect("owner code");
                 let id = enroll(&fixture.service, &code.enrollment_code).expect("enroll");
                 if row == "revoked" {
@@ -159,23 +155,8 @@ fn a_restart_before_enrollment_rearms_the_same_code() {
 }
 
 #[test]
-fn bootstrap_inputs_are_refused() {
+fn malformed_bootstrap_codes_are_refused() {
     let fixture = fixture();
-    let local = fixture
-        .service
-        .register_bootstrap_enrollment("local", None, CODE)
-        .expect_err("local is refused");
-    assert_eq!(refusal_code(local), "invalid_bootstrap_backend");
-
-    let missing = fixture
-        .service
-        .register_bootstrap_enrollment("missing", None, CODE)
-        .expect("an unknown backend is an outcome");
-    assert!(
-        matches!(missing, BootstrapOutcome::BackendMissing),
-        "{missing:?}"
-    );
-
     let bad_codes = [
         String::new(),
         "abc".to_string(),

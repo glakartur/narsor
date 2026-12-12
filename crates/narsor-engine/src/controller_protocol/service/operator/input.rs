@@ -113,13 +113,13 @@ impl ProtocolService {
                 expected_generation: None,
                 actor: CommandActor::Owner,
             },
-            || self.scheduling_policy(&current.assignment.backend_id),
+            || self.scheduling_policy(),
         );
         match outcome {
             Ok(outcome) => {
                 if !outcome.replayed {
                     self.notify(&current.task_id);
-                    self.reschedule(&current.assignment.backend_id);
+                    self.reschedule();
                 }
                 Ok(())
             }

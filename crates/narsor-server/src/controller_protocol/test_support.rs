@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use narsor_engine::automations::{
     AutomationCatalog, AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
 };
-use narsor_engine::domain::{BackendId, WorkflowDefinition};
+use narsor_engine::domain::WorkflowDefinition;
 use narsor_engine::environment::{
     BackendRecord, LaunchError, LaunchIntent, LaunchResolver, ResolvedLaunch, SlotReleaseTimings,
 };
@@ -17,33 +17,32 @@ pub(super) struct NoLaunches {
     pub(super) catalog: PathBuf,
 }
 
+/// The refusal of a resolver without a backend record.
+fn no_backend() -> LaunchError {
+    LaunchError::InvalidBackend {
+        id: "k8s".to_string(),
+        problems: vec!["this test has no backend".to_string()],
+    }
+}
+
 impl LaunchResolver for NoLaunches {
     fn resolve(&self, _intent: &LaunchIntent) -> Result<ResolvedLaunch, LaunchError> {
-        Err(LaunchError::UnknownBackend("k8s".to_string()))
+        Err(no_backend())
     }
 
     fn resolve_environment(
         &self,
-        backend: &BackendId,
         _spec: &narsor_engine::domain::TaskLaunchSpec,
     ) -> Result<narsor_engine::domain::ResolvedEnvironment, LaunchError> {
-        Err(LaunchError::UnknownBackend(backend.to_string()))
+        Err(no_backend())
     }
 
-    fn check_backend(&self, backend: &BackendId) -> Result<(), LaunchError> {
-        Err(LaunchError::UnknownBackend(backend.to_string()))
+    fn slot_release_timings(&self) -> Result<SlotReleaseTimings, LaunchError> {
+        Err(no_backend())
     }
 
-    fn slot_release_timings(&self, backend: &BackendId) -> Result<SlotReleaseTimings, LaunchError> {
-        Err(LaunchError::UnknownBackend(backend.to_string()))
-    }
-
-    fn configured_default_backend(&self) -> String {
-        "k8s".to_string()
-    }
-
-    fn backend_record(&self, _backend: &BackendId) -> Result<Option<BackendRecord>, LaunchError> {
-        Ok(None)
+    fn backend_record(&self) -> Result<BackendRecord, LaunchError> {
+        Err(no_backend())
     }
 
     fn has_repository(&self, _id: &str) -> Result<bool, LaunchError> {

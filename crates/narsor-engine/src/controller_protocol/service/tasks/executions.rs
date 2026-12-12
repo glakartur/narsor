@@ -77,8 +77,6 @@ impl ProtocolService {
         let store = self.control.store();
         let all = self.control.list_tasks()?;
         let index = store.archive_index()?;
-        // Backends keep the order of their oldest task, whoever owns it.
-        let order = crate::orchestration::store::BackendOrder::of(&all, &index);
         let listed: std::collections::HashSet<_> =
             all.iter().map(|record| record.task_id.clone()).collect();
         let mut records: Vec<_> = all
@@ -92,7 +90,7 @@ impl ProtocolService {
                     .filter(|row| row.owner == *owner && !listed.contains(&row.task_id)),
             )?,
         );
-        crate::orchestration::store::sort_for_listing(&mut records, &order);
+        crate::orchestration::store::sort_for_listing(&mut records);
         Ok(records)
     }
 }

@@ -18,8 +18,8 @@ use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::ObserverDecideRequest;
 use crate::domain::ExecutionStatus;
 use crate::domain::{
-    BackendId, GitIdentity, ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec,
-    TaskRepository, TaskRepositorySource, TaskWorkspace, WorkflowDefinition,
+    GitIdentity, ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec, TaskRepository,
+    TaskRepositorySource, TaskWorkspace, WorkflowDefinition,
 };
 use crate::observers::{
     queue_entry_id, AutomationKey, AutomationRecord, AutomationState, LastRun, ObserverMode,
@@ -41,6 +41,14 @@ impl Clock for ManualClock {
     }
 }
 
+/// The refusal of a resolver without a backend record.
+fn no_backend() -> crate::environment::LaunchError {
+    crate::environment::LaunchError::InvalidBackend {
+        id: "k8s".to_string(),
+        problems: vec!["this test has no backend".to_string()],
+    }
+}
+
 /// Resolves no launch: the schedule never launches anything. Serves the
 /// automation catalogue under `catalog`.
 struct NoLaunches {
@@ -52,45 +60,26 @@ impl crate::environment::LaunchResolver for NoLaunches {
         &self,
         _intent: &crate::environment::LaunchIntent,
     ) -> Result<crate::environment::ResolvedLaunch, crate::environment::LaunchError> {
-        Err(crate::environment::LaunchError::UnknownBackend(
-            "k8s".to_string(),
-        ))
+        Err(no_backend())
     }
 
     fn resolve_environment(
         &self,
-        backend: &crate::domain::BackendId,
         _spec: &crate::domain::TaskLaunchSpec,
     ) -> Result<crate::domain::ResolvedEnvironment, crate::environment::LaunchError> {
-        Err(crate::environment::LaunchError::UnknownBackend(
-            backend.to_string(),
-        ))
-    }
-
-    fn check_backend(&self, backend: &BackendId) -> Result<(), crate::environment::LaunchError> {
-        Err(crate::environment::LaunchError::UnknownBackend(
-            backend.to_string(),
-        ))
+        Err(no_backend())
     }
 
     fn slot_release_timings(
         &self,
-        backend: &BackendId,
     ) -> Result<crate::environment::SlotReleaseTimings, crate::environment::LaunchError> {
-        Err(crate::environment::LaunchError::UnknownBackend(
-            backend.to_string(),
-        ))
-    }
-
-    fn configured_default_backend(&self) -> String {
-        "k8s".to_string()
+        Err(no_backend())
     }
 
     fn backend_record(
         &self,
-        _backend: &BackendId,
-    ) -> Result<Option<crate::environment::BackendRecord>, crate::environment::LaunchError> {
-        Ok(None)
+    ) -> Result<crate::environment::BackendRecord, crate::environment::LaunchError> {
+        Err(no_backend())
     }
 
     fn workflow_definition(
@@ -270,12 +259,7 @@ impl Fixture {
         let task_id = TaskId::parse(id).unwrap();
         self.service
             .control_plane()
-            .create_task(NewTask::new(
-                task_id.clone(),
-                owner(),
-                BackendId::parse("k8s").unwrap(),
-                spec,
-            ))
+            .create_task(NewTask::new(task_id.clone(), owner(), spec))
             .unwrap();
         task_id
     }

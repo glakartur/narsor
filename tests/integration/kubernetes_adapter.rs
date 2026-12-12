@@ -112,13 +112,13 @@ fn launch_of(task: &str, generation: u64, spec: TaskLaunchSpec) -> WorkloadLaunc
 }
 
 fn github_secret() -> SecretReference {
-    SecretReference {
-        backend: BackendId::parse("k8s").unwrap(),
-        name: "github-token".into(),
-        tool: "gh".into(),
-        key: "narsor-github/token".into(),
-        delivery: SecretDelivery::Env("GH_TOKEN".into()),
-    }
+    SecretReference::new(
+        BackendId::parse("k8s").unwrap(),
+        "github-token",
+        "gh",
+        "narsor-github/token",
+        SecretDelivery::Env("GH_TOKEN".into()),
+    )
 }
 
 fn task_resources(backend: &KubernetesBackend, task: &str) -> TaskResources {
@@ -585,13 +585,13 @@ fn tool_secrets_are_projected_files_never_values() {
                 commit: "a".repeat(40),
                 git_ref: None,
                 ref_origin: None,
-                credential: Some(SecretReference {
-                    name: credential.into(),
-                    tool: "git".into(),
-                    key: "narsor-git/credential".into(),
-                    delivery: SecretDelivery::File(".git-credential".into()),
-                    ..github_secret()
-                }),
+                credential: Some(SecretReference::new(
+                    BackendId::parse("k8s").unwrap(),
+                    credential,
+                    "git",
+                    "narsor-git/credential",
+                    SecretDelivery::File(".git-credential".into()),
+                )),
             })),
         )
     };
@@ -1723,10 +1723,7 @@ async fn the_controller_command_enrolls_once_and_then_loads_its_credential() {
 
     let code = h
         .service
-        .create_enrollment(
-            backend_contract_support::BACKEND,
-            CreateEnrollmentRequest::default(),
-        )
+        .create_enrollment(CreateEnrollmentRequest::default())
         .unwrap()
         .enrollment_code;
     let client = load_or_enroll(&h.url, &file, Some(&code))

@@ -10,9 +10,7 @@ use crate::domain::human_input::HumanInputDelivery;
 pub use crate::domain::runner_snapshot::{
     PendingInputRef, RunnerSnapshot, RETIRED_CONDUCTOR_HARNESS,
 };
-use crate::domain::{
-    BackendId, ExecutionStatus, TaskId, TaskLaunchSpec, TerminalStatus, WorkspaceHeader,
-};
+use crate::domain::{ExecutionStatus, TaskId, TaskLaunchSpec, TerminalStatus, WorkspaceHeader};
 use chrono::{DateTime, Utc};
 use narsor_protocol::api::{ConversationState, Timeline};
 use narsor_protocol::controller::{MoveTaskTarget, STORAGE_DELETED_AT_ARCHIVE};
@@ -215,14 +213,12 @@ pub fn environment_refresh_refusal(
 /// Current schema version of [`BackendLease`].
 pub const BACKEND_LEASE_VERSION: u32 = 1;
 
-/// Current schema version of [`DefaultBackendSelection`].
-pub const DEFAULT_BACKEND_SELECTION_VERSION: u32 = 1;
-
-/// Where a task runs, resolved once at creation (R10: never migrates).
+/// How the controller names a task's resources, fixed at creation.
+///
+/// A record written before the server had one backend also holds a
+/// `backend_id`: it is read, ignored, and gone with the next save.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TaskAssignment {
-    /// The backend the task is pinned to.
-    pub backend_id: BackendId,
     /// Deterministic key the adapter derives its resource names from (R7),
     /// so a retried create reconciles an existing resource instead of
     /// duplicating it.
@@ -252,29 +248,27 @@ pub struct ObservedState {
     pub received_at: DateTime<Utc>,
 }
 
-/// Proof that the controller reporting holds its backend's lease.
+/// Proof that the controller reporting holds the server's lease.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LeaseToken {
-    /// Backend the lease is for.
-    pub backend_id: BackendId,
     /// Controller holding it.
     pub controller_id: String,
     /// Fencing epoch handed out at acquisition.
     pub epoch: u64,
 }
 
-/// The one fenced lease of a backend (KTD3).
+/// The server's one fenced controller lease (KTD3).
 ///
-/// Held per backend, not per task: one controller reconciles all of a
-/// backend's tasks, and a takeover by a new controller incarnation must fence
-/// every task at once. `epoch` only ever grows — each acquisition increments
-/// it, a renewal keeps it — so a report carrying an older epoch is stale.
+/// Held per server, not per task: one controller reconciles all of the
+/// server's tasks, and a takeover by a new controller incarnation must fence
+/// every task at once. `epoch` only ever grows — each acquisition
+/// increments it, a renewal keeps it — so a report carrying an older epoch
+/// is stale. A lease written by an older server also holds a `backend_id`;
+/// it is read and ignored.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BackendLease {
     /// Schema version of this record.
     pub record_version: u32,
-    /// Backend the lease is for.
-    pub backend_id: BackendId,
     /// Controller holding it.
     pub controller_id: String,
     /// Fencing epoch.
@@ -289,7 +283,6 @@ impl BackendLease {
     /// The token a controller presents with every report.
     pub fn token(&self) -> LeaseToken {
         LeaseToken {
-            backend_id: self.backend_id.clone(),
             controller_id: self.controller_id.clone(),
             epoch: self.epoch,
         }
@@ -308,11 +301,11 @@ pub struct TaskRecord {
     pub task_id: TaskId,
     /// Current owner; mutable in principle (R32).
     pub owner: OwnerRef,
-    /// Resolved backend assignment.
+    /// The names of its resources.
     pub assignment: TaskAssignment,
     /// The immutable launch input (R18).
     pub launch_spec: TaskLaunchSpec,
-    /// The task's place in its backend's queue: the scheduler admits
+    /// The task's place in the server's queue: the scheduler admits
     /// waiting tasks by it, lowest first. Sparse, and written only when the
     /// task is created and when the owner moves it or a move makes room
     /// next to it; every other change of the task keeps it. Archived tasks
@@ -340,7 +333,7 @@ pub struct TaskRecord {
     /// Record revision: grows with every accepted mutation, equal to the
     /// sequence of the last event.
     pub revision: u64,
-    /// Whether a controller ever accepted the task, so backend resources may
+    /// Whether a controller ever accepted the task, so its resources may
     /// exist. False means archive needs no deletion acknowledgement.
     pub resources_may_exist: bool,
     /// Highest lease epoch whose report was accepted.
@@ -388,7 +381,7 @@ pub struct TaskRecord {
     pub queue: Option<QueueStatus>,
     /// Digest of the owner's create request, so a retry of the identical
     /// request returns this task without resolving the configuration again
-    /// — which may have changed meanwhile (a new default backend).
+    /// — which may have changed meanwhile.
     #[serde(default)]
     pub request_digest: Option<String>,
     /// When the runner of the current launch last reported ready; `None`
@@ -397,7 +390,7 @@ pub struct TaskRecord {
     #[serde(default)]
     pub running_since: Option<DateTime<Utc>>,
     /// The newest controller lease epoch known to have the current workload
-    /// in hand: the backend's epoch when a command ordered the launch,
+    /// in hand: the lease epoch when a command ordered the launch,
     /// raised by every report about the live workload. A loss reported
     /// under a newer epoch was found by a controller that took over (or
     /// restarted) since, and does not count against the resume limit.
@@ -432,7 +425,7 @@ pub struct TaskRecord {
     pub slot_hold_until: Option<DateTime<Utc>>,
     /// The control plane accepted the safe point of this task's pause for a
     /// lowered limit: the task goes back to the queue once its compute is
-    /// gone. Set under the backend's schedule lock, so the accepted stops
+    /// gone. Set under the schedule lock, so the accepted stops
     /// never exceed the overshoot.
     #[serde(default)]
     pub limit_stop_accepted: bool,
@@ -1049,42 +1042,11 @@ pub struct QueueStatus {
 }
 
 /// Scheduler inputs, read fresh for each admission decision.
-///
-/// Backend availability determines whether a task can start on that backend;
-/// `server.max_concurrent_tasks` is one shared budget across all backends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchedulingPolicy {
-    /// Whether this task's backend can currently accept work.
-    pub backend: BackendAvailability,
-    /// Maximum tasks holding capacity across all backends; `None` is unlimited.
+    /// Maximum tasks holding capacity (`server.max_concurrent_tasks`);
+    /// `None` is unlimited.
     pub max_concurrent_tasks: Option<u32>,
-}
-
-/// Whether a backend can accept new work, independently of the global limit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BackendAvailability {
-    /// The backend is configured and usable.
-    Available,
-    /// The backend cannot be used; why.
-    Unavailable(String),
-}
-
-/// The durable owner choice of the default backend (R10).
-///
-/// Only an *override* of the configured `server.defaults.backend`; absent or
-/// `backend: None` means the configured value applies. It is read when a
-/// task is created and never again for that task, so changing it moves
-/// nothing that already exists.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DefaultBackendSelection {
-    /// Schema version.
-    pub record_version: u32,
-    /// Grows with every change.
-    pub revision: u64,
-    /// The chosen backend, `None` after a reset.
-    pub backend: Option<BackendId>,
-    /// When it last changed.
-    pub updated_at: Option<DateTime<Utc>>,
 }
 
 /// The last accepted runner snapshot with its provenance.
@@ -1806,8 +1768,6 @@ pub struct NewTask {
     pub task_id: TaskId,
     /// Its owner.
     pub owner: OwnerRef,
-    /// Backend it is assigned to.
-    pub backend_id: BackendId,
     /// Immutable launch input.
     pub launch_spec: TaskLaunchSpec,
     /// Digest of the owner request it came from, if any (see
@@ -1818,17 +1778,11 @@ pub struct NewTask {
 }
 
 impl NewTask {
-    /// A task request; the task joins the end of its backend's queue.
-    pub fn new(
-        task_id: TaskId,
-        owner: OwnerRef,
-        backend_id: BackendId,
-        launch_spec: TaskLaunchSpec,
-    ) -> Self {
+    /// A task request; the task joins the end of the queue.
+    pub fn new(task_id: TaskId, owner: OwnerRef, launch_spec: TaskLaunchSpec) -> Self {
         Self {
             task_id,
             owner,
-            backend_id,
             launch_spec,
             request_digest: None,
             provenance: None,
@@ -1912,7 +1866,7 @@ pub struct ControllerReport {
     pub resource: Option<ResourceIdentity>,
     /// Normalized summary.
     pub summary: ObservedSummary,
-    /// When the backend observed it.
+    /// When the controller observed it.
     pub observed_at: DateTime<Utc>,
 }
 
@@ -1933,9 +1887,9 @@ pub enum MoveTarget {
     Before(TaskId),
     /// Directly after the named task.
     After(TaskId),
-    /// First of the backend's tasks.
+    /// First of the queue.
     Top,
-    /// Last of the backend's tasks.
+    /// Last of the queue.
     Bottom,
 }
 

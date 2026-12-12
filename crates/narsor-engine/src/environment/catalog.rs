@@ -59,13 +59,50 @@ pub enum CatalogError {
         /// Every problem found.
         problems: Vec<String>,
     },
+    /// The server's one backend record cannot be chosen: an external
+    /// controller needs exactly one file in `backends/`.
+    #[error(
+        "a server whose tasks run on an external controller needs exactly one backend file in \
+         '{}', {}",
+        dir.display(),
+        match found.as_slice() {
+            [] => "and it holds none".to_string(),
+            found => format!(
+                "and it holds {}: {}; keep one of them",
+                found.len(),
+                found.join(", ")
+            ),
+        }
+    )]
+    NoServerBackend {
+        /// The `backends/` directory.
+        dir: PathBuf,
+        /// The ids of the backend files it holds, sorted.
+        found: Vec<String>,
+    },
+}
+
+/// Which controller runs the server's tasks, as far as the choice of the
+/// server's one backend record needs it.
+///
+/// Phase A of the one-server-one-backend change keeps one catalogue backend
+/// record per server, chosen without an id (plan
+/// `2026-12-12-1522-refactor-one-server-one-backend`, Key Technical
+/// Decisions). The server derives this from whether it starts its own local
+/// controller; the setting `server.controller` (U4) replaces that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerController {
+    /// The server starts its own local controller: the built-in `local`
+    /// record, or `backends/local.yaml` when the catalogue declares it.
+    Local,
+    /// An enrolled controller runs the tasks: the one file in `backends/`.
+    External,
 }
 
 /// Reads and writes the environment catalogue under one catalogue root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentCatalog {
     paths: CatalogPaths,
-    builtin_local: bool,
 }
 
 impl EnvironmentCatalog {
@@ -73,43 +110,94 @@ impl EnvironmentCatalog {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             paths: CatalogPaths::new(root),
-            builtin_local: true,
         }
     }
 
-    /// The same catalogue without the built-in `local` backend: what a
-    /// network server reads, which has no local controller (R13).
-    pub fn without_builtin_local(mut self) -> Self {
-        self.builtin_local = false;
-        self
-    }
-
-    /// Whether the built-in `local` backend stands in for a missing
-    /// declaration.
-    pub fn has_builtin_local(&self) -> bool {
-        self.builtin_local
-    }
-
-    /// The backend files the catalogue declares, by id.
-    pub fn declares_backend(&self, id: &str) -> Result<bool, CatalogError> {
-        Ok(read_entry::<BackendRecord>(&self.paths.backends_dir(), id)?.is_some())
-    }
-
-    /// The backend record `id`, or `None` when none is registered.
-    ///
-    /// The daemon-owned `local` backend needs no declaration: when the
-    /// catalogue defines none, a built-in record stands in — unless the
-    /// catalogue was opened [`Self::without_builtin_local`]. The catalogue
-    /// stays declaration-only, so it can be mounted read-only.
+    /// The backend record `id` the catalogue declares, or `None`.
     pub fn backend(&self, id: &str) -> Result<Option<BackendRecord>, CatalogError> {
-        let declared =
+        Ok(
             read_entry::<BackendRecord>(&self.paths.backends_dir(), id)?.map(|mut record| {
                 record.id = id.to_string();
                 record
-            });
-        Ok(declared.or_else(|| {
-            (self.builtin_local && id == BackendRecord::LOCAL_ID).then(BackendRecord::builtin_local)
-        }))
+            }),
+        )
+    }
+
+    /// The ids of the backend files in `backends/`, sorted. A file whose
+    /// name is no usable id is left out: no lookup could ever read it.
+    pub fn backend_ids(&self) -> Result<Vec<String>, CatalogError> {
+        let dir = self.paths.backends_dir();
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(source) if source.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(source) => {
+                return Err(CatalogError::Storage {
+                    source: PersistenceError::io(&dir, source),
+                    path: dir,
+                })
+            }
+        };
+        let mut ids = std::collections::BTreeSet::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let extension = path.extension().and_then(|extension| extension.to_str());
+            let stem = path.file_stem().and_then(|stem| stem.to_str());
+            if let (Some(extension), Some(stem)) = (extension, stem) {
+                if EXTENSIONS.contains(&extension)
+                    && super::backend::is_reference_name(stem)
+                    && path.is_file()
+                {
+                    ids.insert(stem.to_string());
+                }
+            }
+        }
+        Ok(ids.into_iter().collect())
+    }
+
+    /// The server's one backend record (Phase A), read now.
+    ///
+    /// With [`ServerController::Local`], `backends/local.yaml` when it is
+    /// declared, else the built-in local record; it must be of kind
+    /// `local`. With [`ServerController::External`], the one file in
+    /// `backends/`, refused with [`CatalogError::NoServerBackend`], naming
+    /// them, when there are none or several. The record is not checked
+    /// for problems here.
+    pub fn server_backend(
+        &self,
+        controller: ServerController,
+    ) -> Result<BackendRecord, CatalogError> {
+        match controller {
+            ServerController::Local => {
+                let record = self
+                    .backend(BackendRecord::LOCAL_ID)?
+                    .unwrap_or_else(BackendRecord::builtin_local);
+                if record.kind != super::backend::RecordKind::Local {
+                    return Err(CatalogError::Invalid {
+                        id: record.id,
+                        problems: vec![
+                            "a server that starts its own local controller needs this backend \
+                             to be of kind 'local'"
+                                .to_string(),
+                        ],
+                    });
+                }
+                Ok(record)
+            }
+            ServerController::External => {
+                let found = self.backend_ids()?;
+                let [id] = found.as_slice() else {
+                    return Err(CatalogError::NoServerBackend {
+                        dir: self.paths.backends_dir(),
+                        found,
+                    });
+                };
+                self.backend(id)?
+                    .ok_or_else(|| CatalogError::NoServerBackend {
+                        dir: self.paths.backends_dir(),
+                        found: Vec::new(),
+                    })
+            }
+        }
     }
 
     /// Stores a backend record after validating it.

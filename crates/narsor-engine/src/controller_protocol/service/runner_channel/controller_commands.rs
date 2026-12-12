@@ -15,7 +15,7 @@ use crate::domain::{TaskId, TaskLaunchSpec};
 use crate::orchestration::{RunnerState, TaskRecord};
 
 impl ProtocolService {
-    /// The backend's desired state for this controller, read under its
+    /// The server's desired state for this controller, read under its
     /// unexpired lease, as a long-poll (KTD1). A full read (no `since`, or
     /// a cursor this control plane does not know) answers at once with
     /// every task. An incremental read answers as soon as a task's desired
@@ -103,19 +103,15 @@ impl ProtocolService {
         }))
     }
 
-    /// Every task of the controller's backend it should act on, as of now.
+    /// Every task of the server the controller should act on, as of now.
     fn desired_state(&self, identity: &ControllerIdentity) -> ProtocolResult<DesiredState> {
         let lease = self.require_lease(identity)?;
         // Decide admission before answering: the controller asking is the
-        // proof its backend is online, and its limit is read fresh.
-        self.reschedule(&identity.backend_id);
+        // proof it is online, and the limit is read fresh.
+        self.reschedule();
         let now = self.control.now();
         let tasks = self.control.list_tasks()?;
-        let ours = || {
-            tasks
-                .iter()
-                .filter(|record| record.assignment.backend_id == identity.backend_id)
-        };
+        let ours = || tasks.iter();
         let next_reader_expiry = ours()
             .filter(|record| record.reader_lease_active(now))
             .filter_map(|record| record.reader_lease.as_ref().map(|lease| lease.until))
@@ -142,7 +138,7 @@ impl ProtocolService {
     ) -> ProtocolResult<AckResponse> {
         let mut acks = Vec::with_capacity(request.acks.len());
         for ack in &request.acks {
-            let record = self.backend_task(identity, &ack.task_id)?;
+            let record = self.controller_task(identity, &ack.task_id)?;
             if ack.generation > record.generation {
                 return Err(ProtocolError::bad_request(
                     "invalid_ack",
@@ -173,7 +169,7 @@ impl ProtocolService {
         })
     }
 
-    /// The sealed launch spec of a task of the controller's backend, for the
+    /// The sealed launch spec of a task of the server, for the
     /// task's current `generation`, to the lease holder only (R2). A
     /// generation the task moved past is refused with `stale_generation`:
     /// the controller re-reads its commands. The spec is never logged.
@@ -183,7 +179,7 @@ impl ProtocolService {
         task_id: &str,
         generation: u64,
     ) -> ProtocolResult<TaskLaunchSpec> {
-        let record = self.backend_task(identity, task_id)?;
+        let record = self.controller_task(identity, task_id)?;
         self.require_lease(identity)?;
         if generation != record.generation {
             return Err(ProtocolError::conflict(
@@ -197,18 +193,15 @@ impl ProtocolService {
         Ok(record.launch_spec)
     }
 
-    /// A task of the controller's backend, or `NotFound` (R37 scope).
-    pub(super) fn backend_task(
+    /// A task of the server, or `NotFound`. Every enrolled controller
+    /// acts for the whole server; the lease fences all but one of them.
+    pub(super) fn controller_task(
         &self,
-        identity: &ControllerIdentity,
+        _identity: &ControllerIdentity,
         task_id: &str,
     ) -> ProtocolResult<TaskRecord> {
         let task_id = TaskId::parse(task_id).map_err(|_| ProtocolError::NotFound)?;
-        let record = self.control.task(&task_id)?;
-        if record.assignment.backend_id != identity.backend_id {
-            return Err(ProtocolError::NotFound);
-        }
-        Ok(record)
+        Ok(self.control.task(&task_id)?)
     }
 }
 
@@ -216,13 +209,13 @@ impl ProtocolService {
 /// hair behind the timer must not spin the long-poll.
 const MIN_RECHECK: std::time::Duration = std::time::Duration::from_millis(10);
 
-/// The desired state of a backend as one read saw it.
+/// The desired state of the server as one read saw it.
 struct DesiredState {
     lease_epoch: u64,
     /// One command per task the controller acts on, in the order of the
     /// task list.
     commands: Vec<DesiredCommand>,
-    /// When the first active reader lease of the backend runs out.
+    /// When the first active reader lease of the server runs out.
     next_reader_expiry: Option<DateTime<Utc>>,
 }
 

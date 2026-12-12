@@ -41,8 +41,8 @@ impl ProtocolService {
         match self.control.task(&task_id) {
             Ok(existing) if existing.owner != *owner => return Err(ProtocolError::NotFound),
             // A retry of the identical request: the task it created, even if
-            // the configuration it resolved against — the default backend, a
-            // limit, an image — changed since. Resolving again could only
+            // the configuration it resolved against — a limit, an image —
+            // changed since. Resolving again could only
             // produce a spurious conflict (U10).
             Ok(existing) if existing.request_digest.as_deref() == Some(&request_digest) => {
                 return self.summarize(&existing);
@@ -50,17 +50,10 @@ impl ProtocolService {
             Ok(_) | Err(crate::orchestration::OrchestrationError::TaskNotFound(_)) => {}
             Err(error) => return Err(error.into()),
         }
-        // The owner's durable default backend (R10) is read here, once, for
-        // a request that names none; the configured one applies when the
-        // owner never chose. The task is pinned to the result for good.
-        let backend = match request.backend_id {
-            Some(backend) => Some(backend),
-            None => self
-                .control
-                .default_backend()?
-                .and_then(|selection| selection.backend)
-                .map(|backend| backend.to_string()),
-        };
+        // The server has one backend: a `backend_id` an older client still
+        // sends is not read. The protocol drops the field (plan
+        // `2026-12-12-1522-refactor-one-server-one-backend`, U3).
+        //
         // Resolution reads configuration only; a refusal here returns before
         // the control plane is asked to store anything, so an invalid backend
         // limit, an unregistered secret, an unsupported harness or a missing
@@ -73,7 +66,6 @@ impl ProtocolService {
         let resolved = self
             .launch
             .resolve(&LaunchIntent {
-                backend,
                 workflow_id: launch.workflow_id,
                 workflow_version: launch.workflow_version,
                 inputs: launch.inputs,
@@ -128,14 +120,9 @@ impl ProtocolService {
         let record = self
             .control
             .create_task(
-                NewTask::new(
-                    task_id.clone(),
-                    owner.clone(),
-                    resolved.backend_id,
-                    resolved.spec,
-                )
-                .with_request_digest(request_digest)
-                .with_provenance(provenance),
+                NewTask::new(task_id.clone(), owner.clone(), resolved.spec)
+                    .with_request_digest(request_digest)
+                    .with_provenance(provenance),
             )
             .map_err(|error| match error {
                 // Created by another owner between the check above and now.
@@ -147,7 +134,7 @@ impl ProtocolService {
                 other => other.into(),
             })?;
         self.notify(&record.task_id);
-        self.reschedule(&record.assignment.backend_id);
+        self.reschedule();
         self.owned_summary(owner, &record.task_id)
     }
 

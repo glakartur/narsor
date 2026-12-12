@@ -9,13 +9,12 @@
 use chrono::Utc;
 use narsor_engine::controller_protocol::ProtocolService;
 use narsor_engine::domain::{
-    BackendId, ExecutionStatus, GitIdentity, ResolvedEnvironment, ResourceProfile, TaskId,
-    TaskLaunchSpec, TaskRepository, TaskRepositorySource, TaskWorkspace, WorkflowDefinition,
+    ExecutionStatus, GitIdentity, ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec,
+    TaskRepository, TaskRepositorySource, TaskWorkspace, WorkflowDefinition,
 };
 use narsor_engine::orchestration::{
-    BackendAvailability, BackendLease, ControllerReport, ExecutionCursor, NewTask, Observation,
-    ObservedSummary, OwnerRef, PendingInputRef, RunnerReportOutcome, RunnerSnapshot,
-    SchedulingPolicy, TaskRecord,
+    BackendLease, ControllerReport, ExecutionCursor, NewTask, Observation, ObservedSummary,
+    OwnerRef, PendingInputRef, RunnerReportOutcome, RunnerSnapshot, SchedulingPolicy, TaskRecord,
 };
 use narsor_engine::workflow::load_from_str;
 use narsor_protocol::controller::{
@@ -118,32 +117,22 @@ pub fn queued_task(service: &ProtocolService, id: &str, owner: &OwnerRef) -> Tas
     let task_id = TaskId::parse(id).unwrap();
     service
         .control_plane()
-        .create_task(NewTask::new(
-            task_id.clone(),
-            owner.clone(),
-            BackendId::parse("k8s").unwrap(),
-            spec,
-        ))
+        .create_task(NewTask::new(task_id.clone(), owner.clone(), spec))
         .unwrap();
     task_id
 }
 
-/// Takes the `k8s` backend's lease and brings the queued `task` to
+/// Takes the server's lease and brings the queued `task` to
 /// `Running` through its controller: its first runner may report.
 pub fn running(service: &ProtocolService, task: &TaskId) -> BackendLease {
-    let backend = BackendId::parse("k8s").unwrap();
     let control = service.control_plane();
     let lease = control
-        .acquire_lease(&backend, "controller-a", chrono::Duration::days(1))
+        .acquire_lease("controller-a", chrono::Duration::days(1))
         .unwrap();
     control
-        .schedule(
-            &backend,
-            &SchedulingPolicy {
-                backend: BackendAvailability::Available,
-                max_concurrent_tasks: Some(16),
-            },
-        )
+        .schedule(&SchedulingPolicy {
+            max_concurrent_tasks: Some(16),
+        })
         .unwrap();
     observe(service, task, &lease, Observation::StartAccepted);
     observe(service, task, &lease, Observation::RunnerReady);

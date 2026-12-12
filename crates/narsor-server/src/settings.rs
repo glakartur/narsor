@@ -42,6 +42,19 @@ impl ServerSettings {
     pub fn runs_local_controller(&self) -> bool {
         matches!(self.security, SecurityPlan::Trusted { .. })
     }
+
+    /// Which controller runs the server's tasks, as the choice of the
+    /// server's one backend record reads it (Phase A). Follows
+    /// [`Self::runs_local_controller`] until the setting `server.controller`
+    /// replaces it (plan `2026-12-12-1522-refactor-one-server-one-backend`,
+    /// U4).
+    pub fn controller(&self) -> narsor_engine::environment::ServerController {
+        if self.runs_local_controller() {
+            narsor_engine::environment::ServerController::Local
+        } else {
+            narsor_engine::environment::ServerController::External
+        }
+    }
 }
 
 /// The server's settings from `config`, or every problem: the resolution

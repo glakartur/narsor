@@ -53,17 +53,16 @@ impl ProtocolService {
         record: &TaskRecord,
     ) -> ProtocolResult<ReaderReady> {
         let task_id = record.task_id.clone();
-        let backend_id = record.assignment.backend_id.clone();
         let leased = self
             .run_blocking({
                 let task_id = task_id.clone();
                 move |service| {
-                    let idle = service.slot_release_timings(&backend_id).reader_idle;
+                    let idle = service.slot_release_timings().reader_idle;
                     let leased = service
                         .control
                         .lease_reader(&task_id, chrono_duration(idle))?;
                     if let Some((_, true)) = leased {
-                        // Wakes a controller waiting on its backend's commands.
+                        // Wakes a controller waiting on its commands.
                         service.notify(&task_id);
                     }
                     Ok(leased)

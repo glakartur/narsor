@@ -1,4 +1,4 @@
-//! Backend leases: acquiring, renewing and releasing them.
+//! The server's controller lease: acquiring, renewing and releasing it.
 
 use chrono::Duration;
 
@@ -9,20 +9,19 @@ use crate::controller_protocol::wire::*;
 use crate::orchestration::{BackendLease, LeaseToken};
 
 impl ProtocolService {
-    /// Acquires the controller's backend lease (a new fencing epoch).
+    /// Acquires the server's lease for the controller (a new fencing
+    /// epoch).
     pub fn acquire_lease(
         &self,
         identity: &ControllerIdentity,
         request: AcquireLeaseRequest,
     ) -> ProtocolResult<LeaseView> {
         let ttl = self.lease_ttl(request.ttl_secs);
-        let lease =
-            self.control
-                .acquire_lease(&identity.backend_id, &identity.controller_id, ttl)?;
+        let lease = self.control.acquire_lease(&identity.controller_id, ttl)?;
         self.credentials.record_heartbeat(&identity.controller_id)?;
-        // A controller is back: the backend's capacity is available again.
-        self.reschedule(&identity.backend_id);
-        Ok(lease_view(lease))
+        // A controller is back: capacity is available again.
+        self.reschedule();
+        Ok(self.lease_view(lease))
     }
 
     /// Renews the lease at `request.epoch`.
@@ -37,8 +36,8 @@ impl ProtocolService {
             .renew_lease(&lease_token(identity, request.epoch), ttl)?;
         self.credentials.record_heartbeat(&identity.controller_id)?;
         // A renewal may revive a lease that had lapsed.
-        self.reschedule(&identity.backend_id);
-        Ok(lease_view(lease))
+        self.reschedule();
+        Ok(self.lease_view(lease))
     }
 
     /// Releases the lease at `request.epoch`.
@@ -50,8 +49,8 @@ impl ProtocolService {
         let lease = self
             .control
             .release_lease(&lease_token(identity, request.epoch))?;
-        self.reschedule(&identity.backend_id);
-        Ok(lease_view(lease))
+        self.reschedule();
+        Ok(self.lease_view(lease))
     }
 
     pub(crate) fn require_lease(
@@ -59,13 +58,13 @@ impl ProtocolService {
         identity: &ControllerIdentity,
     ) -> ProtocolResult<BackendLease> {
         self.control
-            .held_lease(&identity.backend_id, &identity.controller_id)?
+            .held_lease(&identity.controller_id)?
             .ok_or_else(|| {
                 ProtocolError::conflict(
                     "lease_not_held",
                     format!(
-                        "controller '{}' does not hold an unexpired lease of backend '{}'",
-                        identity.controller_id, identity.backend_id
+                        "controller '{}' does not hold the unexpired lease of the server",
+                        identity.controller_id
                     ),
                 )
             })
@@ -78,23 +77,23 @@ impl ProtocolService {
             self.config.max_lease_ttl,
         )
     }
+
+    /// The wire view of `lease`.
+    pub(crate) fn lease_view(&self, lease: BackendLease) -> LeaseView {
+        LeaseView {
+            backend_id: self.wire_backend_id(),
+            controller_id: lease.controller_id,
+            epoch: lease.epoch,
+            acquired_at: lease.acquired_at,
+            expires_at: lease.expires_at,
+        }
+    }
 }
 
 pub(crate) fn lease_token(identity: &ControllerIdentity, epoch: u64) -> LeaseToken {
     LeaseToken {
-        backend_id: identity.backend_id.clone(),
         controller_id: identity.controller_id.clone(),
         epoch,
-    }
-}
-
-pub(crate) fn lease_view(lease: BackendLease) -> LeaseView {
-    LeaseView {
-        backend_id: lease.backend_id,
-        controller_id: lease.controller_id,
-        epoch: lease.epoch,
-        acquired_at: lease.acquired_at,
-        expires_at: lease.expires_at,
     }
 }
 

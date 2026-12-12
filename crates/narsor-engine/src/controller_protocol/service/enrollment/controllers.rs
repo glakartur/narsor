@@ -4,10 +4,8 @@ use chrono::{DateTime, Utc};
 
 use crate::controller_protocol::credentials::{ControllerIdentity, ControllerRecord};
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
-use crate::controller_protocol::service::lease::lease_view;
 use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::*;
-use crate::domain::BackendId;
 
 impl ProtocolService {
     /// Every controller identity.
@@ -21,6 +19,35 @@ impl ProtocolService {
         Ok(ControllerListResponse { controllers })
     }
 
+    /// The warning the server logs at start when more than one controller
+    /// identity is active, naming them; `None` for one or none.
+    ///
+    /// An identity enrolled for another backend of an older server is
+    /// valid for the server's one lease now: any of them can take it. The
+    /// owner keeps the one meant to run the tasks and revokes the others.
+    pub fn several_controllers_warning(&self) -> ProtocolResult<Option<String>> {
+        let active: Vec<String> = self
+            .credentials
+            .controllers()?
+            .into_iter()
+            .filter(|record| record.revoked_at.is_none())
+            .map(|record| match record.name {
+                Some(name) => format!("{} ({name})", record.controller_id),
+                None => record.controller_id,
+            })
+            .collect();
+        if active.len() < 2 {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+            "{} controller identities are active: {}. Any of them can take the server's one \
+             lease; run `narsor-cli controller list` and revoke every identity but the one \
+             that should run the tasks",
+            active.len(),
+            active.join(", ")
+        )))
+    }
+
     /// Revokes a controller identity and fences its lease (R37).
     pub fn revoke_controller(&self, controller_id: &str) -> ProtocolResult<ControllerView> {
         let record = self
@@ -28,8 +55,8 @@ impl ProtocolService {
             .revoke_controller(controller_id)?
             .ok_or(ProtocolError::NotFound)?;
         // Its lease expired with it: new starts are withheld until another
-        // controller holds the backend, and the waiting tasks say so.
-        self.reschedule(&record.backend_id);
+        // controller holds the lease, and the waiting tasks say so.
+        self.reschedule();
         self.controller_view(&record)
     }
 
@@ -63,23 +90,20 @@ impl ProtocolService {
         self.credentials
             .record_heartbeat(&identity.controller_id)?
             .ok_or(ProtocolError::Unauthorized)?;
-        let lease = self
-            .control
-            .held_lease(&identity.backend_id, &identity.controller_id)?;
+        let lease = self.control.held_lease(&identity.controller_id)?;
         Ok(HeartbeatResponse {
             controller_id: identity.controller_id.clone(),
-            backend_id: identity.backend_id.clone(),
+            backend_id: self.wire_backend_id(),
             server_time: self.control.now(),
-            lease: lease.map(lease_view),
+            lease: lease.map(|lease| self.lease_view(lease)),
         })
     }
 
     pub(crate) fn controller_presence(
         &self,
-        backend_id: &BackendId,
         now: DateTime<Utc>,
     ) -> ProtocolResult<Option<ControllerPresence>> {
-        let Some(lease) = self.control.lease(backend_id)? else {
+        let Some(lease) = self.control.lease()? else {
             return Ok(None);
         };
         let record = self.credentials.controller(&lease.controller_id)?;
@@ -104,13 +128,10 @@ impl ProtocolService {
     }
 
     fn controller_view(&self, record: &ControllerRecord) -> ProtocolResult<ControllerView> {
-        let holds_lease = self
-            .control
-            .held_lease(&record.backend_id, &record.controller_id)?
-            .is_some();
+        let holds_lease = self.control.held_lease(&record.controller_id)?.is_some();
         Ok(ControllerView {
             controller_id: record.controller_id.clone(),
-            backend_id: record.backend_id.to_string(),
+            backend_id: self.wire_backend_id().to_string(),
             name: record.name.clone(),
             enrolled_at: record.enrolled_at,
             revoked_at: record.revoked_at,

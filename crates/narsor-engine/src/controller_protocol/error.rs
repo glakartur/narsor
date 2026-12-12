@@ -2,7 +2,7 @@
 //!
 //! Authentication refusals and "not found" carry **no body** (the existing
 //! API's rule): a caller cannot tell a wrong credential from a missing one,
-//! nor a task of another backend or owner from one that does not exist.
+//! nor a task of another owner from one that does not exist.
 //! Everything a legitimate caller can act on — a fenced lease, a stale
 //! generation, an obsolete input — is a `409` (or `400`) with a stable
 //! machine-readable `code`, in the same [`RequestErrorResponse`] shape the
@@ -170,11 +170,9 @@ impl From<OrchestrationError> for ProtocolError {
             return Self::Store(message);
         }
         match error {
-            // A task of another backend is indistinguishable from none.
-            E::TaskNotFound(_)
-            | E::WrongBackend { .. }
-            | E::InputNotFound { .. }
-            | E::OperatorCommandNotFound { .. } => Self::NotFound,
+            E::TaskNotFound(_) | E::InputNotFound { .. } | E::OperatorCommandNotFound { .. } => {
+                Self::NotFound
+            }
             E::InvalidIdentifier(_) => Self::bad_request("invalid_identifier", message),
             E::InvalidLaunchSpec(_) => Self::bad_request("invalid_launch_spec", message),
             E::TaskConflict(_) => Self::conflict("task_conflict", message),
@@ -214,7 +212,6 @@ impl From<OrchestrationError> for ProtocolError {
                 Self::conflict("operator_command_already_settled", message)
             }
             E::NotAdmitted(_) => Self::conflict("not_admitted", message),
-            E::BackendUnavailable { .. } => Self::conflict("backend_unavailable", message),
             E::TaskNotQueued { .. } => Self::conflict("task_not_queued", message),
             E::InvalidMoveAnchor { .. } => Self::bad_request("invalid_move_anchor", message),
             E::NoRoomToMove { .. } => Self::conflict("no_room_to_move", message),

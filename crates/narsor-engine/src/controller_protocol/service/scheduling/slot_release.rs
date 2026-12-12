@@ -8,19 +8,17 @@
 //! module only acts on it. A final execution state (completed, cancelled)
 //! and a wait for the usage limit are due at once, so the snapshot's own
 //! request frees the slot; a transient one (input needed, failed) is due
-//! after the backend's wait, which the periodic pass finds, also after a
+//! after the configured wait, which the periodic pass finds, also after a
 //! restart of the daemon. A read of the task's details moves the deadline
 //! later.
 //!
 //! Freeing a slot is the owner's pause, issued by the policy
 //! ([`crate::orchestration::ControlPlane::release_slot`]): the runner stops
 //! at a safe point, the controller removes the compute, and the report of
-//! that safe point already re-runs admission for the backend.
-
-use std::collections::HashMap;
+//! that safe point already re-runs admission.
 
 use crate::controller_protocol::service::{chrono_duration, ProtocolService};
-use crate::domain::{BackendId, TaskId};
+use crate::domain::TaskId;
 use crate::environment::SlotReleaseTimings;
 use crate::orchestration::{OrchestrationError, RunnerState, TaskRecord};
 
@@ -40,7 +38,8 @@ impl ProtocolService {
     /// The second part is the self-repair: a runner that reported a
     /// final or transient state while still provisioning, or a record from
     /// before the policy existed, has no deadline, and nothing else would
-    /// ever set it. Periods are read from each backend as configured now.
+    /// ever set it. Periods are read from the backend record as configured
+    /// now, once per pass.
     /// Failures are logged; the next pass retries.
     pub fn slot_release_pass(&self) -> SlotReleasePass {
         if !self.config.slot_release {
@@ -54,7 +53,7 @@ impl ProtocolService {
             }
         };
         let mut pass = SlotReleasePass::default();
-        let mut timings: HashMap<BackendId, SlotReleaseTimings> = HashMap::new();
+        let mut timings: Option<SlotReleaseTimings> = None;
         let mut ended_hold = false;
         for task in &tasks {
             if !task.slot_hold_expired(self.control.now()) {
@@ -73,8 +72,8 @@ impl ProtocolService {
             }
         }
         if ended_hold {
-            // A freed global slot can admit queued work on any backend.
-            self.reschedule_all();
+            // A freed slot can admit queued work.
+            self.reschedule();
         }
         for task in tasks {
             if task.runner_state != RunnerState::Running || task.slot_release_class().is_none() {
@@ -83,8 +82,7 @@ impl ProtocolService {
             let mut task = task;
             if task.slot_release_due_at.is_none() {
                 let grace = timings
-                    .entry(task.assignment.backend_id.clone())
-                    .or_insert_with(|| self.slot_release_timings(&task.assignment.backend_id))
+                    .get_or_insert_with(|| self.slot_release_timings())
                     .grace;
                 match self
                     .control
@@ -148,10 +146,7 @@ impl ProtocolService {
         let Some(due_at) = task.slot_release_waiting() else {
             return;
         };
-        let extension = chrono_duration(
-            self.slot_release_timings(&task.assignment.backend_id)
-                .read_extension,
-        );
+        let extension = chrono_duration(self.slot_release_timings().read_extension);
         // The cheap test on the record just read; the mutation tests again
         // under the task's lock.
         if self.control.now() + extension - due_at
@@ -168,14 +163,12 @@ impl ProtocolService {
         }
     }
 
-    /// The backend's slot-release periods as configured now; the defaults
-    /// when the backend cannot be read (the next call reads it again).
-    pub(crate) fn slot_release_timings(&self, backend_id: &BackendId) -> SlotReleaseTimings {
-        self.launch
-            .slot_release_timings(backend_id)
-            .unwrap_or_else(|error| {
-                tracing::debug!(backend = %backend_id, %error, "slot release: using default periods");
-                SlotReleaseTimings::default()
-            })
+    /// The slot-release periods as configured now; the defaults when the
+    /// backend record cannot be read (the next call reads it again).
+    pub(crate) fn slot_release_timings(&self) -> SlotReleaseTimings {
+        self.launch.slot_release_timings().unwrap_or_else(|error| {
+            tracing::debug!(%error, "slot release: using default periods");
+            SlotReleaseTimings::default()
+        })
     }
 }

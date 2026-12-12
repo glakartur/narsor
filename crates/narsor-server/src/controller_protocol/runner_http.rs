@@ -24,8 +24,8 @@ use chrono::{Duration, Utc};
 use narsor_engine::controller_protocol::credentials::RunnerRole;
 use narsor_engine::controller_protocol::{ProtocolConfig, ProtocolService, LOCAL_OWNER};
 use narsor_engine::domain::{
-    BackendId, GitIdentity, ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec,
-    TaskRepository, TaskRepositorySource, TaskWorkspace,
+    GitIdentity, ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec, TaskRepository,
+    TaskRepositorySource, TaskWorkspace,
 };
 use narsor_engine::orchestration::{ControlPlane, NewTask, OwnerRef};
 use narsor_engine::persistence::lock::FileLock;
@@ -104,7 +104,6 @@ impl Fixture {
                     .create_task(NewTask::new(
                         task_id.clone(),
                         OwnerRef::new(LOCAL_OWNER),
-                        BackendId::parse("k8s").unwrap(),
                         launch_spec(),
                     ))
                     .unwrap();
@@ -489,7 +488,7 @@ async fn a_controller_that_meets_a_store_error_still_gets_a_bare_500() {
     let fx = Fixture::new(1);
     let router = fx.router();
     let (credential, _) = enrolled_controller(&fx);
-    replace_with_directory(state_paths(&fx).backend_lease_lock_file("k8s"));
+    replace_with_directory(state_paths(&fx).controller_lease_lock_file());
 
     let body = json!({});
     let uri = "/controller/v1/lease";
@@ -842,21 +841,19 @@ async fn requests_with_forged_tokens_never_take_the_permits_of_the_real_runner()
 /// so that commands can be queued for it.
 fn start_task(fx: &Fixture, runner: &Runner) {
     use narsor_engine::orchestration::{
-        BackendAvailability, ControllerReport, Observation, ObservedSummary, SchedulingPolicy,
+        ControllerReport, Observation, ObservedSummary, SchedulingPolicy,
     };
 
     let control = fx.service.control_plane();
-    let backend = BackendId::parse("k8s").unwrap();
     let lease = control
-        .acquire_lease(&backend, "controller-a", Duration::minutes(5))
+        .acquire_lease("controller-a", Duration::minutes(5))
         .unwrap();
     for observation in [Observation::StartAccepted, Observation::RunnerReady] {
         if observation == Observation::StartAccepted {
             let policy = SchedulingPolicy {
-                backend: BackendAvailability::Available,
                 max_concurrent_tasks: Some(16),
             };
-            control.schedule(&backend, &policy).unwrap();
+            control.schedule(&policy).unwrap();
         }
         let generation = control.task(&runner.task_id).unwrap().generation;
         control
@@ -1042,11 +1039,7 @@ fn enrolled_controller(fx: &Fixture) -> (narsor_engine::auth::ControllerCredenti
     let (_, code) = fx
         .service
         .credentials()
-        .create_enrollment(
-            &BackendId::parse("k8s").unwrap(),
-            None,
-            Duration::minutes(5),
-        )
+        .create_enrollment(None, Duration::minutes(5))
         .unwrap();
     let enrolled = fx
         .service
@@ -1093,9 +1086,8 @@ async fn stop_task(fx: &Fixture, runner: &Runner) {
 
     start_task(fx, runner);
     let control = fx.service.control_plane();
-    let backend = BackendId::parse("k8s").unwrap();
     let lease = control
-        .acquire_lease(&backend, "controller-a", Duration::minutes(5))
+        .acquire_lease("controller-a", Duration::minutes(5))
         .unwrap();
     control
         .command(
@@ -1133,10 +1125,9 @@ async fn the_owner_task_list_answers_in_time_while_waking_controller_long_polls_
     let fx = Fixture::new(3);
     let router = fx.router();
     let (credential, controller_id) = enrolled_controller(&fx);
-    let backend = BackendId::parse("k8s").unwrap();
     fx.service
         .control_plane()
-        .acquire_lease(&backend, &controller_id, Duration::minutes(5))
+        .acquire_lease(&controller_id, Duration::minutes(5))
         .unwrap();
     let (changing, locked) = (&fx.runners[0], &fx.runners[2]);
 
@@ -1486,11 +1477,7 @@ async fn the_reads_of_all_tasks_with_a_near_limit_record_in_the_store_are_timed(
     let (credential, controller_id) = enrolled_controller(&fx);
     fx.service
         .control_plane()
-        .acquire_lease(
-            &BackendId::parse("k8s").unwrap(),
-            &controller_id,
-            Duration::minutes(5),
-        )
+        .acquire_lease(&controller_id, Duration::minutes(5))
         .unwrap();
     let runner = &fx.runners[0];
     let body = snapshot_of_about(runner, SNAPSHOT_LIMIT);
@@ -1610,11 +1597,7 @@ fn archive_task(fx: &Fixture, runner: &Runner) {
 
     let control = fx.service.control_plane();
     let lease = control
-        .acquire_lease(
-            &BackendId::parse("k8s").unwrap(),
-            "controller-a",
-            Duration::minutes(5),
-        )
+        .acquire_lease("controller-a", Duration::minutes(5))
         .unwrap();
     control
         .command(

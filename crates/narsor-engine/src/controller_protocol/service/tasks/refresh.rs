@@ -27,7 +27,7 @@ impl ProtocolService {
         record.check_environment_refresh(request.expected_generation)?;
         let environment = self
             .launch
-            .resolve_environment(&record.assignment.backend_id, &record.launch_spec)
+            .resolve_environment(&record.launch_spec)
             .map_err(launch_refusal)?;
         let (task, outcome) = self.control.refresh_environment(
             &record.task_id,
@@ -40,7 +40,7 @@ impl ProtocolService {
                 self.notify(&task.task_id);
                 // A pending start or resume of the old generation is stale
                 // now; the queue decides again at the new one.
-                self.reschedule(&task.assignment.backend_id);
+                self.reschedule();
                 self.owned_summary(owner, &task.task_id)?
             }
             _ => self.summarize(&task)?,

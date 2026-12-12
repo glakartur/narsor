@@ -4,13 +4,11 @@
 //! The control plane counts every loss and plans the next attempt when the
 //! task enters `Interrupted` (see [`crate::orchestration::resume`]); this
 //! pass only acts on what is due. It runs on the daemon's scheduler tick,
-//! beside [`ProtocolService::reschedule_all`], so it behaves the same for
-//! every backend and needs nothing from the controller but its presence.
-
-use std::collections::{BTreeSet, HashMap};
+//! beside [`ProtocolService::reschedule`], so it behaves the same for
+//! every controller and needs nothing from it but its presence.
 
 use crate::controller_protocol::service::ProtocolService;
-use crate::domain::{BackendId, TaskId};
+use crate::domain::TaskId;
 use crate::orchestration::{OrchestrationError, TaskRecord};
 
 /// What one pass of the resume policy did.
@@ -26,7 +24,7 @@ impl ProtocolService {
     /// Resumes every interrupted task whose planned attempt is due, and
     /// announces every exhaustion not announced yet.
     ///
-    /// A task is resumed only while a controller holds its backend's lease:
+    /// A task is resumed only while a controller holds the server's lease:
     /// with nobody to launch the workload, the history would show a resume
     /// that never happened. Its attempt stays due and the next pass with
     /// the controller back takes it. Each resume is a `Resume` receipt of
@@ -47,8 +45,8 @@ impl ProtocolService {
         };
         let now = self.control.now();
         let mut pass = AutoResumePass::default();
-        let mut online: HashMap<BackendId, bool> = HashMap::new();
-        let mut resumed_on = BTreeSet::new();
+        let mut online: Option<bool> = None;
+        let mut resumed = false;
         for task in &tasks {
             if self.announce_exhaustion(task) {
                 pass.exhausted.push(task.task_id.clone());
@@ -56,17 +54,14 @@ impl ProtocolService {
             if !task.auto_resume_due(now) {
                 continue;
             }
-            let backend_id = &task.assignment.backend_id;
-            let controller_online = *online
-                .entry(backend_id.clone())
-                .or_insert_with(|| self.controller_online(backend_id));
+            let controller_online = *online.get_or_insert_with(|| self.controller_online());
             if controller_online && self.auto_resume(task) {
                 pass.resumed.push(task.task_id.clone());
-                resumed_on.insert(backend_id.clone());
+                resumed = true;
             }
         }
-        for backend_id in resumed_on {
-            self.reschedule(&backend_id);
+        if resumed {
+            self.reschedule();
         }
         pass
     }
@@ -120,14 +115,12 @@ impl ProtocolService {
         }
     }
 
-    /// Whether a controller holds the backend's lease; an unreadable lease
+    /// Whether a controller holds the server's lease; an unreadable lease
     /// counts as offline.
-    pub(super) fn controller_online(&self, backend_id: &BackendId) -> bool {
-        self.control
-            .controller_online(backend_id)
-            .unwrap_or_else(|error| {
-                tracing::warn!(backend = %backend_id, %error, "resume policy: cannot read the lease");
-                false
-            })
+    pub(super) fn controller_online(&self) -> bool {
+        self.control.controller_online().unwrap_or_else(|error| {
+            tracing::warn!(%error, "resume policy: cannot read the lease");
+            false
+        })
     }
 }

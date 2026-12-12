@@ -14,7 +14,7 @@ use narsor_engine::controller_protocol::{
     OwnerCommandRequest, ProtocolError, ProtocolService, RefreshEnvironmentRequest,
     RefreshEnvironmentResponse,
 };
-use narsor_engine::domain::{BackendId, TaskId};
+use narsor_engine::domain::TaskId;
 use narsor_engine::orchestration::{
     ControlPlane, ControllerReport, LeaseToken, Observation, ObservedSummary, OwnerCommand,
     OwnerRef, RunnerState, TaskEventKind, TaskRecord,
@@ -121,10 +121,10 @@ impl Fixture {
         let lease = self
             .service
             .control_plane()
-            .acquire_lease(&backend(), CONTROLLER, Duration::days(1))
+            .acquire_lease(CONTROLLER, Duration::days(1))
             .expect("acquire lease")
             .token();
-        self.service.reschedule(&backend());
+        self.service.reschedule();
         self.report(&lease, Observation::StartAccepted);
         lease
     }
@@ -171,7 +171,6 @@ impl Fixture {
     async fn desired_command(&self) -> DesiredCommand {
         let identity = ControllerIdentity {
             controller_id: CONTROLLER.to_string(),
-            backend_id: backend(),
         };
         self.service
             .wait_for_commands(
@@ -192,10 +191,6 @@ impl Fixture {
 
 fn task_id() -> TaskId {
     TaskId::parse(TASK).unwrap()
-}
-
-fn backend() -> BackendId {
-    BackendId::parse(BACKEND).unwrap()
 }
 
 #[tokio::test]
@@ -474,7 +469,6 @@ async fn a_refreshed_and_resumed_task_resumes_on_its_storage_with_the_new_spec()
     let fx = Fixture::new().await;
     let identity = ControllerIdentity {
         controller_id: CONTROLLER.to_string(),
-        backend_id: backend(),
     };
     // The spec a runner receives travels as JSON.
     let served = |generation: u64| {

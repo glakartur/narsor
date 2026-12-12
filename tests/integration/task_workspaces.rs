@@ -4,8 +4,8 @@
 use chrono::Utc;
 use narsor_engine::controller_protocol::service::task_workspaces;
 use narsor_engine::domain::{
-    BackendId, ExecutionStatus, GitIdentity, ResolvedEnvironment, ResourceProfile, TaskId,
-    TaskLaunchSpec, TaskRepository, TaskRepositorySource, TaskWorkspace, WorkspaceHeader,
+    ExecutionStatus, GitIdentity, ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec,
+    TaskRepository, TaskRepositorySource, TaskWorkspace, WorkspaceHeader,
 };
 use narsor_engine::orchestration::{
     ControlPlane, NewTask, OwnerRef, RunnerObservation, RunnerSnapshot, TaskRecord,
@@ -58,7 +58,6 @@ fn queued_task(root: &TempRoot, repositories: Vec<TaskRepository>) -> TaskRecord
         .create_task(NewTask::new(
             TaskId::parse("task-1").unwrap(),
             OwnerRef::new("owner"),
-            BackendId::parse("k8s").unwrap(),
             spec,
         ))
         .expect("create the task")

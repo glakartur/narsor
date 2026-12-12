@@ -979,14 +979,17 @@ async fn get_events(
     ))
 }
 
+/// The backend id of the path is not read: the server has one backend. The
+/// route becomes `/control/v1/enrollments` with the protocol change (plan
+/// `2026-12-12-1522-refactor-one-server-one-backend`, U3).
 async fn post_enrollment(
     State(service): State<Service>,
     operator: Option<Extension<Operator>>,
-    Path(backend_id): Path<String>,
+    Path(_backend_id): Path<String>,
     Json(request): Json<CreateEnrollmentRequest>,
 ) -> ProtocolResult<(StatusCode, Json<EnrollmentResponse>)> {
     require_operator(operator)?;
-    let response = blocking(&service, move |s| s.create_enrollment(&backend_id, request)).await?;
+    let response = blocking(&service, move |s| s.create_enrollment(request)).await?;
     Ok((StatusCode::CREATED, Json(response)))
 }
 

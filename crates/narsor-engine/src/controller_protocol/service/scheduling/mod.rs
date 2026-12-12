@@ -1,5 +1,5 @@
-//! Which backend runs a task and when: the default backend, the limit of
-//! concurrent tasks, automatic resume and slot release.
+//! When a task runs: admission, the limit of concurrent tasks, automatic
+//! resume and slot release.
 
 mod auto_resume;
 mod backend_limit;

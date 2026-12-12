@@ -7,15 +7,13 @@ use std::str::FromStr;
 
 use chrono::Utc;
 use narsor_engine::controller_protocol::{OwnerCommandRequest, StreamCursor};
-use narsor_engine::domain::BackendId;
 use narsor_engine::orchestration::{
-    archived_timeline, BackendAvailability, CommandRequest, ControllerReport, MoveTarget, NewTask,
-    Observation, ObservedSummary, OrchestrationError, OwnerCommand, OwnerRef, RunnerState,
-    SchedulingPolicy,
+    archived_timeline, CommandRequest, ControllerReport, MoveTarget, NewTask, Observation,
+    ObservedSummary, OrchestrationError, OwnerCommand, OwnerRef, RunnerState, SchedulingPolicy,
 };
 use narsor_engine::persistence::read_stats::measure;
 
-use crate::task_history::{backend, launch_spec, task, timeline, Store, OWNER};
+use crate::task_history::{launch_spec, task, timeline, Store, OWNER};
 
 impl Store {
     /// Runs `id` with a timeline of `links` links, then archives it to the
@@ -53,30 +51,10 @@ impl Store {
             .map(drop)
     }
 
-    /// Creates the queued task `id` on `backend`.
-    fn queued_on(&self, id: &str, backend: &str) {
-        self.queued_for(id, backend, OWNER);
-    }
-
-    /// Creates the queued task `id` of `owner` on `backend`.
-    fn queued_for(&self, id: &str, backend: &str, owner: &str) {
+    /// Creates the queued task `id`.
+    fn queued(&self, id: &str) {
         self.control
-            .create_task(NewTask::new(
-                task(id),
-                OwnerRef::new(owner),
-                BackendId::parse(backend).unwrap(),
-                launch_spec(),
-            ))
-            .unwrap();
-    }
-
-    /// The owner's archive of `id`.
-    fn archive(&self, id: &str) {
-        self.control
-            .command(
-                &task(id),
-                CommandRequest::new(OwnerCommand::Archive, "archive-1"),
-            )
+            .create_task(NewTask::new(task(id), OwnerRef::new(OWNER), launch_spec()))
             .unwrap();
     }
 
@@ -331,12 +309,7 @@ fn a_command_that_waits_while_its_task_moves_runs_on_the_moved_task() {
 fn a_create_with_the_id_of_an_archived_task_conflicts_and_leaves_no_folder() {
     let store = Store::new();
     store.archived("task-1", 3);
-    let mut other = NewTask::new(
-        task("task-1"),
-        OwnerRef::new(OWNER),
-        backend(),
-        launch_spec(),
-    );
+    let mut other = NewTask::new(task("task-1"), OwnerRef::new(OWNER), launch_spec());
     other.owner = OwnerRef::new("someone-else");
 
     let created = store.control.create_task(other);
@@ -366,7 +339,6 @@ fn reads_with(
     let service = store.service();
     let owner = OwnerRef::new(OWNER);
     let policy = SchedulingPolicy {
-        backend: BackendAvailability::Available,
         max_concurrent_tasks: Some(16),
     };
     let reads = vec![
@@ -385,7 +357,7 @@ fn reads_with(
                 .unwrap()
         })
         .1,
-        measure(|| store.control.schedule(&backend(), &policy).unwrap()).1,
+        measure(|| store.control.schedule(&policy).unwrap()).1,
     ];
     let historia = service
         .list_tasks_where(&owner, Some(true))
@@ -447,7 +419,7 @@ fn an_archived_task_keeps_its_queue_number_its_key_and_its_place_in_the_stream()
         .unwrap()
         .cursor;
 
-    store.queued_on("second", "k8s");
+    store.queued("second");
     let second = store.control.task(&task("second")).unwrap();
     let mut from_before = StreamCursor::from_str(&before).unwrap();
     let caught_up_before = service.catch_up(&owner, None, &mut from_before).unwrap();
@@ -476,46 +448,10 @@ fn an_archived_task_keeps_its_queue_number_its_key_and_its_place_in_the_stream()
 }
 
 #[test]
-fn the_owner_list_orders_backends_by_their_oldest_task_even_when_it_is_not_listed() {
-    // The oldest task of `k8s` is not in the owner's list of active tasks.
-    type Oldest = fn(&Store);
-    let cases: [(&str, Oldest); 3] = [
-        ("archived", |store| {
-            store.queued_on("old-k8s", "k8s");
-            store.archive("old-k8s");
-        }),
-        ("of another owner", |store| {
-            store.queued_for("old-k8s", "k8s", "oidc:https://issuer|other");
-        }),
-        ("still archiving", |store| {
-            store.running("old-k8s");
-            store.archive("old-k8s");
-        }),
-    ];
-    for (case, oldest) in cases {
-        let store = Store::new();
-        oldest(&store);
-        store.queued_on("docker-1", "docker");
-        store.queued_on("new-k8s", "k8s");
-
-        let listed: Vec<_> = store
-            .service()
-            .list_tasks_where(&OwnerRef::new(OWNER), Some(false))
-            .unwrap()
-            .tasks
-            .into_iter()
-            .map(|summary| summary.task_id.to_string())
-            .collect();
-
-        assert_eq!(listed, ["new-k8s", "docker-1"], "oldest task {case}");
-    }
-}
-
-#[test]
 fn a_move_before_an_archived_task_is_refused() {
     let store = Store::new();
-    store.queued_on("archived", "k8s");
-    store.queued_on("queued", "k8s");
+    store.queued("archived");
+    store.queued("queued");
     store
         .control
         .command(

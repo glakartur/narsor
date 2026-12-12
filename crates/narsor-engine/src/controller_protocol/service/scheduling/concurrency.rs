@@ -8,7 +8,7 @@ impl ProtocolService {
     /// reservations over it, and asks running tasks to stop at a safe point.
     pub fn set_max_concurrent_tasks(&self, limit: Option<u32>) {
         *self.lock_max_concurrent_tasks() = limit;
-        self.reschedule_all();
+        self.reschedule();
         self.limit_stop_pass();
     }
 

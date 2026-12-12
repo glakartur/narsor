@@ -372,6 +372,8 @@ pub enum QueueReason {
         limit: u32,
     },
     ControllerOffline,
+    /// No longer produced: the server has one backend. Kept so that a
+    /// stored event or record of an older server still reads.
     BackendUnknown {
         detail: String,
     },

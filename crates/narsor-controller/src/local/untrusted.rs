@@ -149,12 +149,14 @@ mod tests {
         environment.secrets = secrets
             .into_iter()
             .enumerate()
-            .map(|(index, delivery)| SecretReference {
-                backend: BackendId::parse("laptop").unwrap(),
-                name: format!("secret-{index}"),
-                tool: "gh".to_string(),
-                key: "key".to_string(),
-                delivery,
+            .map(|(index, delivery)| {
+                SecretReference::new(
+                    BackendId::parse("laptop").unwrap(),
+                    format!("secret-{index}"),
+                    "gh",
+                    "key",
+                    delivery,
+                )
             })
             .collect();
         TaskLaunchSpec {

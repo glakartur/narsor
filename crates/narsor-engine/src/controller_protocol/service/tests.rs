@@ -200,7 +200,6 @@ pub(in crate::controller_protocol::service) fn record_of(
         .create_task(NewTask::new(
             TaskId::parse("task-1").unwrap(),
             OwnerRef::new("oidc:https://issuer|artur"),
-            crate::domain::BackendId::parse("k8s").unwrap(),
             spec,
         ))
         .unwrap();

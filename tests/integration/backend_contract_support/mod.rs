@@ -61,7 +61,7 @@ use narsor_engine::controller_protocol::{
     ControllerClient, CreateEnrollmentRequest, OwnerCommandRequest, OwnerCommandResponse,
     ProtocolConfig, ProtocolError, ProtocolService, SubmitOperatorCommandRequest, LOCAL_OWNER,
 };
-use narsor_engine::domain::{BackendId, TaskId, TaskLaunchSpec};
+use narsor_engine::domain::{TaskId, TaskLaunchSpec};
 use narsor_engine::orchestration::{
     CommandActor, CommandRequest, NewTask, Observation, OperatorCommand, OperatorCommandStatus,
     OwnerCommand, OwnerRef, ResumePolicy, RunnerState, TaskEventKind, TaskRecord,
@@ -69,9 +69,6 @@ use narsor_engine::orchestration::{
 use narsor_engine::persistence::paths::ServerStatePaths;
 use narsor_server::controller_protocol::http::{controller_routes, runner_routes};
 use tokio::sync::oneshot;
-
-/// The backend every contract task is assigned to.
-pub const BACKEND: &str = "contract";
 
 /// One adapter under contract test.
 pub trait ContractTarget: Send + Sync + Sized + 'static {
@@ -239,11 +236,6 @@ impl<T: ContractTarget> Harness<T> {
         fs::create_dir_all(&state).expect("state root");
         let launch = crate::environment_support::seeded_resolver(&state);
         let clock = Arc::new(ShiftedClock::default());
-        // The scheduler admits a task only on a registered backend, with
-        // its limit read from the catalogue (U10).
-        narsor_engine::environment::EnvironmentCatalog::new(&state)
-            .save_backend(&crate::environment_support::backend(BACKEND))
-            .expect("register the contract backend");
         let service = Arc::new(
             ProtocolService::with_config(
                 narsor_engine::orchestration::ControlPlane::with_clock(
@@ -294,7 +286,7 @@ impl<T: ContractTarget> Harness<T> {
     pub fn enroll(&self) -> String {
         let code = self
             .service
-            .create_enrollment(BACKEND, CreateEnrollmentRequest::default())
+            .create_enrollment(CreateEnrollmentRequest::default())
             .expect("enrollment code");
         let key = ControllerKey::generate();
         let enrolled = self
@@ -384,7 +376,7 @@ impl<T: ContractTarget> Harness<T> {
     pub fn lease_holder(&self) -> Option<(String, u64)> {
         self.service
             .control_plane()
-            .lease(&BackendId::parse(BACKEND).unwrap())
+            .lease()
             .expect("lease")
             .map(|lease| (lease.controller_id, lease.epoch))
     }
@@ -405,7 +397,6 @@ impl<T: ContractTarget> Harness<T> {
             .create_task(NewTask::new(
                 task_id.clone(),
                 OwnerRef::new(LOCAL_OWNER),
-                BackendId::parse(BACKEND).unwrap(),
                 spec,
             ))
             .expect("create the task");

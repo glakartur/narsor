@@ -1,5 +1,5 @@
-//! Admission of queued tasks under backend availability and a global task
-//! budget (U10: R3, R6, R10, R11).
+//! Admission of queued tasks under the controller's lease and the task
+//! budget (U10: R3, R6, R11).
 //!
 //! The control plane — not a controller — decides which queued task may
 //! start. A queued task is offered `Start` only once it holds a
@@ -7,13 +7,13 @@
 //! without one is refused, so no controller can exceed the shared
 //! `server.max_concurrent_tasks` budget however stale or eager it is.
 //!
-//! # One global scheduling decision at a time
+//! # One scheduling decision at a time
 //!
 //! [`ControlPlane::schedule`] and
-//! [`ControlPlane::command_with_capacity`] run under the global schedule
-//! lock, so admissions on different backends share one consistent count.
-//! Scheduling also takes the backend lock to preserve that backend's queue
-//! order. These are the only ways into a capacity-holding state from a free
+//! [`ControlPlane::command_with_capacity`] run under the schedule lock, so
+//! every admission sees one consistent count and the queue's order. The
+//! server has one queue: every task of every owner is in it. These are the
+//! only ways into a capacity-holding state from a free
 //! one; resuming a paused task goes through `command_with_capacity`.
 //! Every other transition either keeps a task's slot (an admitted start
 //! becoming `Provisioning`, a retry of an interrupted task) or frees one,
@@ -23,7 +23,7 @@
 //!
 //! # Order and non-preemption
 //!
-//! The queue of a backend is its tasks that are not archived, by position
+//! The queue is the tasks that are not archived, by position
 //! key, lowest first, and by creation order (`queue_sequence`) among equal
 //! keys, which only legacy data can have. Waiting tasks are admitted in
 //! that order. Only the owner's [`ControlPlane::move_task`] changes it:
@@ -50,7 +50,7 @@
 //!
 //! # An offline controller
 //!
-//! While no controller holds an unexpired lease of the backend (it crashed,
+//! While no controller holds an unexpired lease (it crashed,
 //! lost its connection or was revoked, which expires its lease), new
 //! reservations are withheld and waiting tasks show
 //! [`QueueReason::ControllerOffline`]. Tasks already admitted keep their
@@ -62,16 +62,15 @@
 use super::error::{OrchestrationError, Result};
 use super::lifecycle::{command_effect, CommandEffect};
 use super::model::{
-    BackendAvailability, CapacityReservation, CommandActor, CommandOutcome, CommandRequest,
-    DefaultBackendSelection, MoveTarget, OwnerCommand, QueueReason, QueueStatus, RunnerState,
-    SchedulingPolicy, SlotReleaseReason, TaskEventKind, TaskRecord,
-    DEFAULT_BACKEND_SELECTION_VERSION,
+    CapacityReservation, CommandActor, CommandOutcome, CommandRequest, MoveTarget, OwnerCommand,
+    QueueReason, QueueStatus, RunnerState, SchedulingPolicy, SlotReleaseReason, TaskEventKind,
+    TaskRecord,
 };
 use super::position;
 use super::resume::limit_stop_key;
 use super::store::{queue_order, TimelineWrite};
 use super::{control_plane::Mutation, ControlPlane};
-use crate::domain::{BackendId, TaskId};
+use crate::domain::TaskId;
 use std::collections::HashMap;
 
 /// What one scheduling pass decided for one queued task.
@@ -86,34 +85,24 @@ enum Verdict {
 }
 
 impl ControlPlane {
-    /// Re-evaluates admission on `backend_id` and returns every task whose
-    /// record changed (a reservation granted, a reason updated), so the
-    /// caller can announce them.
+    /// Re-evaluates admission and returns every task whose record changed
+    /// (a reservation granted, a reason updated), so the caller can announce
+    /// them.
     ///
-    /// The caller reads backend availability and the global task limit fresh
-    /// for every pass. Idempotent: a pass over an unchanged backend writes
-    /// nothing.
-    pub fn schedule(
-        &self,
-        backend_id: &BackendId,
-        policy: &SchedulingPolicy,
-    ) -> Result<Vec<TaskId>> {
-        self.schedule_with(backend_id, || policy.clone())
+    /// The caller reads the task limit fresh for every pass. Idempotent: a
+    /// pass over an unchanged queue writes nothing.
+    pub fn schedule(&self, policy: &SchedulingPolicy) -> Result<Vec<TaskId>> {
+        self.schedule_with(|| policy.clone())
     }
 
-    /// [`Self::schedule`] reading its policy after the schedule locks are
+    /// [`Self::schedule`] reading its policy after the schedule lock is
     /// taken, so a decision never uses a limit that changed while it waited
     /// for the lock (R15).
-    pub fn schedule_with(
-        &self,
-        backend_id: &BackendId,
-        policy: impl FnOnce() -> SchedulingPolicy,
-    ) -> Result<Vec<TaskId>> {
-        let _global = self.store().lock_global_schedule()?;
-        let _lock = self.store().lock_schedule(backend_id)?;
+    pub fn schedule_with(&self, policy: impl FnOnce() -> SchedulingPolicy) -> Result<Vec<TaskId>> {
+        let _lock = self.store().lock_schedule()?;
         let policy = policy();
-        let tasks = self.queue(backend_id)?;
-        let online = self.controller_online(backend_id)?;
+        let tasks = self.queue()?;
+        let online = self.controller_online()?;
         let mut in_use = slots_in_use(&self.store().list_tasks()?);
 
         // Reservations over a lowered limit are taken back, those of the
@@ -157,30 +146,29 @@ impl ControlPlane {
             .collect();
         let mut still_waiting = Vec::new();
         for task in waiting {
-            match (&policy.backend, policy.max_concurrent_tasks) {
-                (BackendAvailability::Available, limit)
-                    if online && limit.is_none_or(|limit| in_use < limit) =>
-                {
-                    in_use += 1;
-                    verdicts.push((task.task_id.clone(), Verdict::Admit));
-                }
-                _ => still_waiting.push(task),
+            if online
+                && policy
+                    .max_concurrent_tasks
+                    .is_none_or(|limit| in_use < limit)
+            {
+                in_use += 1;
+                verdicts.push((task.task_id.clone(), Verdict::Admit));
+            } else {
+                still_waiting.push(task);
             }
         }
         // Positions and the slot count are those *after* this pass's
         // grants, so every reason describes the same, final state.
         for (index, task) in still_waiting.into_iter().enumerate() {
             let position = u32::try_from(index + 1).unwrap_or(u32::MAX);
-            let reason = match (&policy.backend, policy.max_concurrent_tasks) {
-                (BackendAvailability::Unavailable(detail), _) => QueueReason::BackendUnknown {
-                    detail: detail.clone(),
-                },
-                (BackendAvailability::Available, _) if !online => QueueReason::ControllerOffline,
-                (BackendAvailability::Available, limit) => QueueReason::WaitingForCapacity {
+            let reason = if online {
+                QueueReason::WaitingForCapacity {
                     position,
                     running: in_use,
-                    limit: limit.unwrap_or(u32::MAX),
-                },
+                    limit: policy.max_concurrent_tasks.unwrap_or(u32::MAX),
+                }
+            } else {
+                QueueReason::ControllerOffline
             };
             let verdict = if revoked.contains(&&task.task_id) {
                 Verdict::Revoke(reason)
@@ -218,7 +206,7 @@ impl ControlPlane {
     /// Decides what happens to the task whose runner reports a safe point
     /// while it waits for a pause a lowered limit asked for.
     ///
-    /// Under the schedule locks, with the limit read after they are
+    /// Under the schedule lock, with the limit read after it is
     /// taken: the stops accepted so far and not yet carried out count
     /// against the overshoot, so two reports at once never stop two tasks
     /// for an overshoot of one. With an overshoot left the safe point is
@@ -232,11 +220,9 @@ impl ControlPlane {
         task_id: &TaskId,
         policy: impl FnOnce() -> SchedulingPolicy,
     ) -> Result<LimitStopDecision> {
-        let backend_id = self.task(task_id)?.assignment.backend_id;
-        let _global = self.store().lock_global_schedule()?;
-        let _lock = self.store().lock_schedule(&backend_id)?;
+        let _lock = self.store().lock_schedule()?;
         let policy = policy();
-        let load = BackendLoad::of(&self.store().list_tasks()?);
+        let load = TaskLoad::of(&self.store().list_tasks()?);
         let (_, decision) = self.mutate(task_id, |record, _now| {
             if !record.pause_requested_by_limit() {
                 return Ok(Mutation::Unchanged(LimitStopDecision::NotApplicable));
@@ -244,10 +230,9 @@ impl ControlPlane {
             if record.limit_stop_accepted {
                 return Ok(Mutation::Unchanged(LimitStopDecision::Accepted));
             }
-            let overshoot = match (&policy.backend, policy.max_concurrent_tasks) {
-                (BackendAvailability::Available, Some(limit)) => load.overshoot(limit),
-                _ => 0,
-            };
+            let overshoot = policy
+                .max_concurrent_tasks
+                .map_or(0, |limit| load.overshoot(limit));
             if overshoot > 0 && !record.owner_work_pending() {
                 record.limit_stop_accepted = true;
                 return Ok(Mutation::Changed(
@@ -267,42 +252,34 @@ impl ControlPlane {
         Ok(decision)
     }
 
-    /// What all tasks together hold, whatever the backend.
-    pub fn total_load(&self) -> Result<BackendLoad> {
-        Ok(BackendLoad::of(&self.store().list_tasks()?))
+    /// What all tasks together hold.
+    pub fn total_load(&self) -> Result<TaskLoad> {
+        Ok(TaskLoad::of(&self.store().list_tasks()?))
     }
 
-    /// Slots of `backend_id` in use right now (see
-    /// [`TaskRecord::holds_capacity`]).
-    pub fn capacity_in_use(&self, backend_id: &BackendId) -> Result<u32> {
-        Ok(slots_in_use(&self.backend_tasks(backend_id)?))
-    }
-
-    /// Slots in use right now across every backend.
+    /// Slots in use right now (see [`TaskRecord::holds_capacity`]).
     pub fn total_capacity_in_use(&self) -> Result<u32> {
         Ok(slots_in_use(&self.store().list_tasks()?))
     }
 
-    /// Whether a controller holds an unexpired lease of `backend_id` — the
-    /// only condition under which new starts are admitted.
+    /// Whether a controller holds an unexpired lease — the only condition
+    /// under which new starts are admitted.
     ///
     /// The lease, not the heartbeat, is the protocol's liveness: a
     /// controller renews it well before expiry, and revoking a controller
     /// expires it at once.
-    pub fn controller_online(&self, backend_id: &BackendId) -> Result<bool> {
+    pub fn controller_online(&self) -> Result<bool> {
         let now = self.now();
-        Ok(self
-            .lease(backend_id)?
-            .is_some_and(|lease| now < lease.expires_at))
+        Ok(self.lease()?.is_some_and(|lease| now < lease.expires_at))
     }
 
     /// [`ControlPlane::command`], deciding what a command that would take a
-    /// capacity slot does when the backend has none free.
+    /// capacity slot does when none is free.
     ///
     /// Only resuming a `Stopped` task needs a slot — every other command
     /// keeps or frees the task's slot — and it is decided under the
-    /// backend's schedule lock, like an admission. With a free slot the
-    /// resume goes straight to `Provisioning`. On a full backend it does not
+    /// schedule lock, like an admission. With a free slot the
+    /// resume goes straight to `Provisioning`. Without one it does not
     /// fail and stops nothing (R11): the task goes to `Queued` holding
     /// nothing, at its own place in the queue, and a later
     /// [`ControlPlane::schedule`] pass admits it when its turn comes.
@@ -325,9 +302,7 @@ impl ControlPlane {
         request: CommandRequest,
         policy: impl FnOnce() -> SchedulingPolicy,
     ) -> Result<CommandOutcome> {
-        let backend_id = self.task(task_id)?.assignment.backend_id;
-        let _global = self.store().lock_global_schedule()?;
-        let _lock = self.store().lock_schedule(&backend_id)?;
+        let _lock = self.store().lock_schedule()?;
         let record = self.task(task_id)?;
         let takes_slot = record.receipt(&request.idempotency_key).is_none()
             && !record.holds_capacity()
@@ -343,25 +318,14 @@ impl ControlPlane {
             );
         let mut queue_resume = false;
         if takes_slot {
-            let policy = policy();
-            match &policy.backend {
-                BackendAvailability::Unavailable(detail) => {
-                    return Err(OrchestrationError::BackendUnavailable {
-                        backend_id,
-                        detail: detail.clone(),
-                    })
-                }
-                BackendAvailability::Available => {
-                    if let Some(limit) = policy.max_concurrent_tasks {
-                        queue_resume = self.total_capacity_in_use()? >= limit;
-                    }
-                }
+            if let Some(limit) = policy().max_concurrent_tasks {
+                queue_resume = self.total_capacity_in_use()? >= limit;
             }
         }
         self.command_routed(task_id, request, queue_resume)
     }
 
-    /// Moves a queued task within its backend's queue.
+    /// Moves a queued task within the queue.
     ///
     /// The moved task gets a key between those of its new neighbours; when
     /// no integer is free there, a few neighbours get new keys first (see
@@ -383,9 +347,8 @@ impl ControlPlane {
         target: &MoveTarget,
         expected_generation: Option<u64>,
     ) -> Result<(TaskRecord, bool)> {
-        let backend_id = self.task(task_id)?.assignment.backend_id;
-        let _lock = self.store().lock_schedule(&backend_id)?;
-        let all = self.backend_tasks(&backend_id)?;
+        let _lock = self.store().lock_schedule()?;
+        let all = self.list_tasks()?;
         let moved = all
             .iter()
             .find(|task| task.task_id == *task_id)
@@ -399,7 +362,7 @@ impl ControlPlane {
                     .store()
                     .archive_index()?
                     .iter()
-                    .any(|row| row.task_id == *anchor && row.backend_id == backend_id),
+                    .any(|row| row.task_id == *anchor),
             };
             if archived {
                 return Err(OrchestrationError::InvalidMoveAnchor {
@@ -438,8 +401,8 @@ impl ControlPlane {
             .expect("a plan ends with the moved task's write");
         let rank = u32::try_from(slot + 1).unwrap_or(u32::MAX);
         // The event goes to the mover's own stream, so it names only the
-        // mover's tasks: the ids of another owner's tasks on a shared
-        // backend are not theirs to learn. The position is still that in
+        // mover's tasks: the ids of another owner's tasks in the shared
+        // queue are not theirs to learn. The position is still that in
         // the whole queue.
         let order: Vec<TaskId> = after
             .iter()
@@ -472,37 +435,6 @@ impl ControlPlane {
         Ok((record, true))
     }
 
-    /// The owner's default-backend override, if one was ever set (R10).
-    pub fn default_backend(&self) -> Result<Option<DefaultBackendSelection>> {
-        self.store().load_default_backend()
-    }
-
-    /// Durably sets (`Some`) or clears (`None`) the default-backend
-    /// override. Repeating the current value writes nothing.
-    ///
-    /// Validating the backend against the catalogue is the caller's job:
-    /// the control plane does not read configuration.
-    pub fn set_default_backend(
-        &self,
-        backend: Option<BackendId>,
-    ) -> Result<DefaultBackendSelection> {
-        let _lock = self.store().lock_default_backend()?;
-        let current = self.store().load_default_backend()?;
-        if let Some(current) = &current {
-            if current.backend == backend {
-                return Ok(current.clone());
-            }
-        }
-        let selection = DefaultBackendSelection {
-            record_version: DEFAULT_BACKEND_SELECTION_VERSION,
-            revision: current.map_or(0, |current| current.revision) + 1,
-            backend,
-            updated_at: Some(self.now()),
-        };
-        self.store().save_default_backend(&selection)?;
-        Ok(selection)
-    }
-
     /// Writes a task's new key without an event: only a move makes room
     /// with it, and the move announces the new order.
     fn set_position_key(&self, task_id: &TaskId, key: u64) -> Result<()> {
@@ -512,34 +444,24 @@ impl ControlPlane {
         self.store().save_task(&mut record, TimelineWrite::Keep)
     }
 
-    /// The 1-based position of `record` in its backend's queue, 0 for an
+    /// The 1-based position of `record` in the queue, 0 for an
     /// archived task, which has none (see [`queue_positions`]).
     pub fn queue_position(&self, record: &TaskRecord) -> Result<u32> {
         if !in_queue(record) {
             return Ok(0);
         }
-        let tasks = self.backend_tasks(&record.assignment.backend_id)?;
+        let tasks = self.list_tasks()?;
         Ok(queue_positions(&tasks)
             .get(&record.task_id)
             .copied()
             .unwrap_or(0))
     }
 
-    /// The backend's queue: its tasks that are not archived, in queue
-    /// order.
-    fn queue(&self, backend_id: &BackendId) -> Result<Vec<TaskRecord>> {
-        let mut tasks = self.backend_tasks(backend_id)?;
+    /// The queue: the tasks that are not archived, in queue order.
+    fn queue(&self) -> Result<Vec<TaskRecord>> {
+        let mut tasks = self.list_tasks()?;
         tasks.retain(in_queue);
         Ok(tasks)
-    }
-
-    /// Every task of `backend_id`, archived ones too, in key order.
-    fn backend_tasks(&self, backend_id: &BackendId) -> Result<Vec<TaskRecord>> {
-        Ok(self
-            .list_tasks()?
-            .into_iter()
-            .filter(|task| task.assignment.backend_id == *backend_id)
-            .collect())
     }
 
     /// Writes one verdict, re-checked under the task's lock: a task that
@@ -592,31 +514,23 @@ impl ControlPlane {
     }
 }
 
-/// Whether `task` has a place in its backend's queue: every task but an
+/// Whether `task` has a place in the queue: every task but an
 /// archived one.
 fn in_queue(task: &TaskRecord) -> bool {
     task.runner_state != RunnerState::Archived
 }
 
-/// The 1-based position of every task in its backend's queue, counted
-/// among the backend's tasks that are not archived. An archived task has
-/// none. `tasks` may hold any number of backends, in any order.
+/// The 1-based position of every task in the queue, counted among the
+/// tasks that are not archived. An archived task has none. `tasks` may be
+/// in any order.
 pub fn queue_positions(tasks: &[TaskRecord]) -> HashMap<TaskId, u32> {
     let mut queued: Vec<&TaskRecord> = tasks.iter().filter(|task| in_queue(task)).collect();
-    queued.sort_by(|left, right| {
-        left.assignment
-            .backend_id
-            .cmp(&right.assignment.backend_id)
-            .then_with(|| queue_order(left, right))
-    });
-    let mut positions = HashMap::with_capacity(queued.len());
-    let mut counts: HashMap<&BackendId, u32> = HashMap::new();
-    for task in queued {
-        let count = counts.entry(&task.assignment.backend_id).or_insert(0);
-        *count = count.saturating_add(1);
-        positions.insert(task.task_id.clone(), *count);
-    }
-    positions
+    queued.sort_by(|left, right| queue_order(left, right));
+    queued
+        .into_iter()
+        .zip(1u32..)
+        .map(|(task, position)| (task.task_id.clone(), position))
+        .collect()
 }
 
 /// Whether `record` may be moved now.
@@ -647,7 +561,7 @@ fn reordered<'a>(
             let reason = if anchor == task_id {
                 "a task cannot be moved relative to itself"
             } else {
-                "the anchor is not a task of the same backend"
+                "the anchor is not a task in the queue"
             };
             let position = rest.iter().position(|id| *id == anchor).ok_or_else(|| {
                 OrchestrationError::InvalidMoveAnchor {
@@ -675,9 +589,9 @@ pub enum LimitStopDecision {
     Withdrawn,
 }
 
-/// What the tasks of a backend hold, as the limit's overshoot reads it.
+/// What the tasks hold, as the limit's overshoot reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct BackendLoad {
+pub struct TaskLoad {
     /// Slots held by compute that exists or may exist. A reservation that
     /// nothing started on is not counted: the schedule takes it back.
     pub compute: u32,
@@ -688,7 +602,7 @@ pub struct BackendLoad {
     pub stop_requested: u32,
 }
 
-impl BackendLoad {
+impl TaskLoad {
     fn of(tasks: &[TaskRecord]) -> Self {
         let count = |keep: &dyn Fn(&TaskRecord) -> bool| {
             u32::try_from(tasks.iter().filter(|task| keep(task)).count()).unwrap_or(u32::MAX)

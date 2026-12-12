@@ -1,15 +1,19 @@
 //! Bootstrap enrollment (`server.bootstrap_enrollment`): at every start a
-//! network server registers a pre-shared one-time code for one named
-//! backend, so that backend's first controller enrolls without an owner.
+//! network server registers a pre-shared one-time code, so its first
+//! controller enrolls without an owner.
 //!
 //! The code lives in a file (a mounted Secret). It is read only while the
-//! backend has no controller identity, and it is never logged.
+//! server has no controller identity, and it is never logged.
+//!
+//! The setting `server.bootstrap_enrollment.backend` is still required and
+//! reported, but no longer scopes the code: the server has one backend. The
+//! setting goes with `server.controller` (plan
+//! `2026-12-12-1522-refactor-one-server-one-backend`, U4).
 
 use std::path::{Path, PathBuf};
 
 use narsor_engine::config::{Problem, Resolved, SettingKey};
 use narsor_engine::controller_protocol::{BootstrapOutcome, ProtocolService};
-use narsor_engine::domain::BackendId;
 
 /// What the server registers at start, every rule between the settings
 /// checked.
@@ -95,7 +99,7 @@ pub struct BootstrapReport {
 }
 
 /// Registers the plan's code with `control`. Reads the code file only when
-/// the backend has no controller yet; a missing or empty file is a warning,
+/// the server has no controller yet; a missing or empty file is a warning,
 /// not a start failure (the Secret may be gone after the enrollment).
 pub fn register(control: &ProtocolService, plan: &BootstrapPlan) -> BootstrapReport {
     let report = |registered, problem| BootstrapReport {
@@ -103,16 +107,9 @@ pub fn register(control: &ProtocolService, plan: &BootstrapPlan) -> BootstrapRep
         registered,
         problem,
     };
-    let has_controller = BackendId::parse(&plan.backend)
-        .map_err(|error| error.to_string())
-        .and_then(|id| {
-            control
-                .backend_has_controller(&id)
-                .map_err(|e| e.to_string())
-        });
-    match has_controller {
+    match control.has_controller().map_err(|error| error.to_string()) {
         Ok(true) => {
-            tracing::info!(backend = %plan.backend, "bootstrap enrollment: the backend has a controller; the code is ignored");
+            tracing::info!(backend = %plan.backend, "bootstrap enrollment: the server has a controller; the code is ignored");
             return report(Some(BootstrapOutcome::ControllerExists), None);
         }
         Ok(false) => {}
@@ -128,16 +125,10 @@ pub fn register(control: &ProtocolService, plan: &BootstrapPlan) -> BootstrapRep
             return report(None, Some(problem));
         }
     };
-    match control.register_bootstrap_enrollment(&plan.backend, plan.name.clone(), &code) {
+    match control.register_bootstrap_enrollment(plan.name.clone(), &code) {
         Ok(outcome) => {
             tracing::info!(backend = %plan.backend, ?outcome, "bootstrap enrollment");
-            let problem = matches!(outcome, BootstrapOutcome::BackendMissing).then(|| {
-                format!(
-                    "the backend '{}' is not declared in the catalogue",
-                    plan.backend
-                )
-            });
-            report(Some(outcome), problem)
+            report(Some(outcome), None)
         }
         Err(error) => {
             let problem = error.to_string();

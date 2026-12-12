@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use chrono::{Duration, TimeZone, Utc};
 use narsor_engine::controller_protocol::ProtocolService;
-use narsor_engine::domain::{BackendId, ExecutionStatus, TaskId, TaskLaunchSpec};
+use narsor_engine::domain::{ExecutionStatus, TaskId, TaskLaunchSpec};
 use narsor_engine::engine::Timeline;
 use narsor_engine::orchestration::{
     BackendLease, ControlPlane, ControllerReport, NewTask, Observation, ObservedSummary, OwnerRef,
@@ -37,7 +37,7 @@ impl Store {
         let root = std::env::temp_dir().join(format!("narsor-history-{}", uuid::Uuid::new_v4()));
         let control = ControlPlane::new(ServerStatePaths::new(&root));
         let lease = control
-            .acquire_lease(&backend(), "controller-a", Duration::minutes(5))
+            .acquire_lease("controller-a", Duration::minutes(5))
             .unwrap();
         Self {
             root,
@@ -60,18 +60,12 @@ impl Store {
     /// Creates `id` and drives it to `Running`.
     pub(crate) fn running(&self, id: &str) {
         self.control
-            .create_task(NewTask::new(
-                task(id),
-                OwnerRef::new(OWNER),
-                backend(),
-                launch_spec(),
-            ))
+            .create_task(NewTask::new(task(id), OwnerRef::new(OWNER), launch_spec()))
             .unwrap();
         let policy = SchedulingPolicy {
-            backend: narsor_engine::orchestration::BackendAvailability::Available,
             max_concurrent_tasks: Some(16),
         };
-        self.control.schedule(&backend(), &policy).unwrap();
+        self.control.schedule(&policy).unwrap();
         for observation in [Observation::StartAccepted, Observation::RunnerReady] {
             let generation = self.control.task(&task(id)).unwrap().generation;
             self.control
@@ -141,10 +135,6 @@ impl Store {
 
 pub(crate) fn task(id: &str) -> TaskId {
     TaskId::parse(id).unwrap()
-}
-
-pub(crate) fn backend() -> BackendId {
-    BackendId::parse("k8s").unwrap()
 }
 
 pub(crate) fn launch_spec() -> TaskLaunchSpec {

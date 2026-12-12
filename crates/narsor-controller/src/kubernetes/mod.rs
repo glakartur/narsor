@@ -101,9 +101,9 @@ pub use self::manifest::KubernetesBackendConfig;
 use self::manifest::{EPOCH_KEY, GENERATION_KEY, INCARNATION_ANNOTATION, RESOURCE_KEY_ANNOTATION};
 use self::objects::{PersistentVolumeClaim, Pod};
 use narsor_controller_runtime::backend::{
-    ArchiveProgress, BackendCapabilities, BackendError, BackendKind, BackendResult,
-    ExecutionBackend, Provisioned, ReaderStart, Removal, StorageState, TaskObservation,
-    TaskResources, WakeListener, WakeSignal, WorkloadLaunch, WorkloadPhase, WorkloadState,
+    ArchiveProgress, BackendError, BackendResult, ExecutionBackend, Provisioned, ReaderStart,
+    Removal, StorageState, TaskObservation, TaskResources, WakeListener, WakeSignal,
+    WorkloadLaunch, WorkloadPhase, WorkloadState,
 };
 use narsor_model::domain::TaskId;
 
@@ -476,18 +476,6 @@ impl KubernetesBackend {
 }
 
 impl ExecutionBackend for KubernetesBackend {
-    fn kind(&self) -> BackendKind {
-        BackendKind::Kubernetes
-    }
-
-    fn capabilities(&self) -> BackendCapabilities {
-        BackendCapabilities {
-            pause_resume: true,
-            persistent_storage: true,
-            archive: true,
-        }
-    }
-
     async fn changed(&self) {
         self.following.call_once(|| {
             tokio::spawn(watch::follow_managed_pods(

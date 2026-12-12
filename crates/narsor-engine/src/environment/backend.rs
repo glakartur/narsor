@@ -52,8 +52,31 @@ pub const DEFAULT_USAGE_WAIT_MARGIN_SECS: u64 = 60;
 /// Longest period a slot-release setting may have: one day.
 pub const MAX_SLOT_PERIOD_SECS: u64 = 86_400;
 
-pub use narsor_controller_runtime::backend::{BackendCapabilities, BackendKind};
 pub use narsor_model::domain::is_reference_name;
+
+/// The platform a backend record describes.
+///
+/// Phase A of the one-server-one-backend change keeps one backend record per
+/// server, and its kind is the stand-in for "the tasks run in container
+/// images" until the controller assembles the environment itself (plan
+/// `2026-12-12-1522-refactor-one-server-one-backend`, U7). Nothing else reads
+/// it; controllers do not report a kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordKind {
+    /// A Kubernetes cluster: tasks run in container images.
+    Kubernetes,
+    /// A local controller: tasks run as processes or local containers built
+    /// from the host's runtime, not from a sealed task image.
+    Local,
+}
+
+impl RecordKind {
+    /// Whether a task on this platform runs in a container image.
+    pub fn runs_container_images(self) -> bool {
+        !matches!(self, Self::Local)
+    }
+}
 
 /// How far the operator trusts the place a backend runs (R3, KTD6).
 ///
@@ -220,6 +243,19 @@ pub struct BackendSecret {
     pub delivery: SecretDelivery,
 }
 
+/// The `capabilities` block of an older backend file: read and ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct RetiredCapabilities {
+    #[serde(default)]
+    pause_resume: Option<bool>,
+    #[serde(default)]
+    persistent_storage: Option<bool>,
+    #[serde(default)]
+    archive: Option<bool>,
+}
+
 /// One registered execution backend.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -229,15 +265,17 @@ pub struct BackendRecord {
     #[serde(skip)]
     pub id: String,
     /// Platform.
-    pub kind: BackendKind,
+    pub kind: RecordKind,
     /// Free-form note.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Trust scope.
     pub trust_scope: TrustScope,
-    /// Supported lifecycle operations.
-    #[serde(default)]
-    pub capabilities: BackendCapabilities,
+    /// The lifecycle operations an older backend file listed. Every
+    /// controller supports them all, so the key is read, so the file still
+    /// loads, and ignored.
+    #[serde(default, rename = "capabilities", skip_serializing)]
+    retired_capabilities: Option<RetiredCapabilities>,
     /// Limits.
     pub limits: BackendLimits,
     /// Harnesses this backend's runtime can run; empty means every harness
@@ -262,7 +300,7 @@ impl BackendRecord {
     pub fn builtin_local() -> Self {
         Self::new(
             Self::LOCAL_ID,
-            BackendKind::Local,
+            RecordKind::Local,
             TrustScope::Workstation,
             BackendLimits::new(ResourceProfile::new(1000, 2048), None),
         )
@@ -271,7 +309,7 @@ impl BackendRecord {
     /// A record with the given limits and nothing else configured.
     pub fn new(
         id: impl Into<String>,
-        kind: BackendKind,
+        kind: RecordKind,
         trust_scope: TrustScope,
         limits: BackendLimits,
     ) -> Self {
@@ -280,7 +318,7 @@ impl BackendRecord {
             kind,
             description: None,
             trust_scope,
-            capabilities: BackendCapabilities::default(),
+            retired_capabilities: None,
             limits,
             harnesses: Vec::new(),
             secret_delivery: SecretDeliveryMode::None,
@@ -300,7 +338,7 @@ impl BackendRecord {
 
         // A local backend other than the daemon's own runs tasks on somebody's
         // computer, as its user and without a container (R14).
-        if self.kind == BackendKind::Local
+        if self.kind == RecordKind::Local
             && self.id != Self::LOCAL_ID
             && self.trust_scope != TrustScope::Workstation
         {
@@ -397,12 +435,14 @@ impl BackendRecord {
         self.secrets
             .iter()
             .find(|secret| secret.name == name)
-            .map(|secret| SecretReference {
-                backend: backend.clone(),
-                name: secret.name.clone(),
-                tool: secret.tool.clone(),
-                key: secret.key.clone(),
-                delivery: secret.delivery.clone(),
+            .map(|secret| {
+                SecretReference::new(
+                    backend.clone(),
+                    &secret.name,
+                    &secret.tool,
+                    &secret.key,
+                    secret.delivery.clone(),
+                )
             })
     }
 
@@ -411,12 +451,12 @@ impl BackendRecord {
         self.harnesses.is_empty() || self.harnesses.iter().any(|known| known == harness)
     }
 
-    /// Why this backend (`backend`) cannot run `harness`, or `None` when it
-    /// can.
-    pub fn harness_refusal(&self, backend: &BackendId, harness: &str) -> Option<String> {
+    /// Why this backend cannot run `harness`, or `None` when it can.
+    pub fn harness_refusal(&self, harness: &str) -> Option<String> {
         (!self.allows_harness(harness)).then(|| {
             format!(
-                "backend '{backend}' runs only {}",
+                "backend '{}' runs only {}",
+                self.id,
                 self.harnesses.join(", ")
             )
         })

@@ -10,7 +10,6 @@ use crate::environment_support;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use environment_support::{
     backend, digest, resolver, resolver_with_local_roots, seed_catalog, workflow_image,
@@ -23,8 +22,9 @@ use narsor_engine::domain::{
     TASK_LAUNCH_SPEC_VERSION,
 };
 use narsor_engine::environment::{
-    BackendKind, BackendRecord, BackendSecret, EnvironmentCatalog, LaunchError, LaunchIntent,
-    LaunchResolver, ProfileRecord, ResolvedLaunch, RuntimeCatalog, TrustScope, WorkspaceRequest,
+    BackendRecord, BackendSecret, EnvironmentCatalog, LaunchError, LaunchIntent, LaunchResolver,
+    ProfileRecord, RecordKind, ResolvedLaunch, RuntimeCatalog, ServerController, TrustScope,
+    WorkspaceRequest,
 };
 use narsor_engine::registry::{RepositoryEntry, RepositoryRegistry};
 
@@ -63,6 +63,14 @@ impl TempRoot {
 
     fn resolve(&self, intent: &LaunchIntent) -> Result<ResolvedLaunch, LaunchError> {
         resolver(&self.path).resolve(intent)
+    }
+
+    /// Resolves `intent` on a server that starts its own local controller:
+    /// its backend is `backends/local.yaml`, else the built-in local one.
+    fn resolve_on_local(&self, intent: &LaunchIntent) -> Result<ResolvedLaunch, LaunchError> {
+        resolver(&self.path)
+            .with_controller(ServerController::Local)
+            .resolve(intent)
     }
 }
 
@@ -215,14 +223,10 @@ fn a_tag_without_a_digest_is_refused_at_workflow_load_as_an_invalid_image() {
 #[test]
 fn a_local_backend_needs_no_image_and_no_runtime_bundle() {
     let root = TempRoot::new();
-    environment_support::local_backend(root.path(), "local");
     root.write_workflow("bare", &workflow_yaml("bare", None));
 
     let launch = root
-        .resolve(&LaunchIntent {
-            backend: Some("local".to_string()),
-            ..intent("bare")
-        })
+        .resolve_on_local(&intent("bare"))
         .expect("local runs without an image");
     assert!(launch.spec.environment.base_image.is_none());
     assert!(launch.spec.environment.runtime_bundle.is_none());
@@ -247,18 +251,20 @@ fn write_task_image(root: &TempRoot, task_image: &str) {
     .expect("write runtime/runtime.yaml");
 }
 
+/// The intent of `workflow`, resolved with [`TempRoot::resolve_on_local`].
 fn on_local(workflow: &str) -> LaunchIntent {
-    LaunchIntent {
-        backend: Some("local".to_string()),
-        ..intent(workflow)
-    }
+    intent(workflow)
 }
 
 #[test]
 fn a_local_task_seals_the_global_task_image_with_its_script_text() {
     let root = TempRoot::new();
     root.write_workflow("bare", &workflow_yaml("bare", None));
-    let without = root.resolve(&on_local("bare")).unwrap().spec.environment;
+    let without = root
+        .resolve_on_local(&on_local("bare"))
+        .unwrap()
+        .spec
+        .environment;
     assert!(without.task_image.is_none());
 
     fs::create_dir_all(root.path().join("runtime/components")).unwrap();
@@ -276,7 +282,11 @@ fn a_local_task_seals_the_global_task_image_with_its_script_text() {
          - { name: tools, install: { inline: \"echo tools\" }, version: { inline: \"echo 1\" } }\n",
     );
 
-    let environment = root.resolve(&on_local("bare")).unwrap().spec.environment;
+    let environment = root
+        .resolve_on_local(&on_local("bare"))
+        .unwrap()
+        .spec
+        .environment;
     let task_image = environment.task_image.as_ref().expect("sealed task image");
     assert_eq!(task_image.base, ImageSpec::pinned("debian:trixie-slim"));
     let sealed: Vec<_> = task_image
@@ -319,7 +329,7 @@ fn a_local_task_seals_the_global_task_image_with_its_script_text() {
          - { name: link, install: components/link.sh }\n",
     );
     let error = root
-        .resolve(&on_local("bare"))
+        .resolve_on_local(&on_local("bare"))
         .expect_err("escaping script");
     assert_eq!(error.code(), "invalid_runtime", "{error}");
     assert!(
@@ -548,13 +558,6 @@ fn a_local_workspace_is_sealed_only_for_the_local_backend() {
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("README.md"), "local source\n").unwrap();
 
-    let local = BackendRecord::new(
-        "local",
-        BackendKind::Local,
-        TrustScope::Workstation,
-        backend("x").limits,
-    );
-    root.catalog().save_backend(&local).unwrap();
     root.write_workflow(
         "local-folder",
         &format!(
@@ -565,10 +568,7 @@ fn a_local_workspace_is_sealed_only_for_the_local_backend() {
     );
 
     let launch = root
-        .resolve(&LaunchIntent {
-            backend: Some("local".to_string()),
-            ..intent("local-folder")
-        })
+        .resolve_on_local(&intent("local-folder"))
         .expect("local workspace seals on the local backend");
     assert_eq!(
         launch.spec.workspace,
@@ -581,10 +581,7 @@ fn a_local_workspace_is_sealed_only_for_the_local_backend() {
     );
 
     let error = root
-        .resolve(&LaunchIntent {
-            backend: Some("k8s".to_string()),
-            ..intent("local-folder")
-        })
+        .resolve(&intent("local-folder"))
         .expect_err("a host directory cannot travel to k8s");
     assert_eq!(error.code(), "unsupported_workspace");
 }
@@ -593,7 +590,7 @@ fn a_local_workspace_is_sealed_only_for_the_local_backend() {
 fn local_folder_task(root: &TempRoot, path: &str) {
     let local = BackendRecord::new(
         "local",
-        BackendKind::Local,
+        RecordKind::Local,
         TrustScope::Workstation,
         backend("x").limits,
     );
@@ -608,10 +605,9 @@ fn local_folder_task(root: &TempRoot, path: &str) {
 }
 
 fn resolve_local(root: &TempRoot, roots: Vec<PathBuf>) -> Result<ResolvedLaunch, LaunchError> {
-    resolver_with_local_roots(&root.path, roots).resolve(&LaunchIntent {
-        backend: Some("local".to_string()),
-        ..intent("local-folder")
-    })
+    resolver_with_local_roots(&root.path, roots)
+        .with_controller(ServerController::Local)
+        .resolve(&intent("local-folder"))
 }
 
 #[test]
@@ -673,38 +669,6 @@ fn a_local_workspace_must_lie_inside_a_listed_root() {
 // ---------------------------------------------------------------------------
 // Backend selection and limits (R3, R10)
 // ---------------------------------------------------------------------------
-
-#[test]
-fn the_owner_default_backend_applies_unless_the_request_names_another() {
-    let root = TempRoot::new();
-    let by_default = root.resolve(&intent("wf")).unwrap();
-    assert_eq!(by_default.backend_id.as_str(), "k8s");
-
-    let explicit = root
-        .resolve(&LaunchIntent {
-            backend: Some("backend-b".to_string()),
-            ..intent("wf")
-        })
-        .unwrap();
-    assert_eq!(explicit.backend_id.as_str(), "backend-b");
-}
-
-#[test]
-fn an_unknown_or_malformed_backend_is_refused() {
-    let root = TempRoot::new();
-    for (backend, code) in [
-        ("nowhere", "unknown_backend"),
-        ("../x", "invalid_identifier"),
-    ] {
-        let error = root
-            .resolve(&LaunchIntent {
-                backend: Some(backend.to_string()),
-                ..intent("wf")
-            })
-            .expect_err("refused");
-        assert_eq!(error.code(), code, "{error}");
-    }
-}
 
 #[test]
 fn invalid_backend_limits_are_refused_with_every_problem() {
@@ -796,7 +760,11 @@ fn a_profile_adds_tools_and_secret_references_from_the_backend_allow_list() {
     assert_eq!(environment.secrets.len(), 1);
     let secret = &environment.secrets[0];
     assert_eq!(secret.name, "github-token");
-    assert_eq!(secret.backend.as_str(), "k8s");
+    assert_eq!(
+        serde_json::to_value(secret).unwrap()["backend"],
+        "k8s",
+        "a new reference carries the id of the server's backend record"
+    );
     assert_eq!(secret.key, "narsor-github/token");
     assert_eq!(secret.delivery, SecretDelivery::Env("GH_TOKEN".to_string()));
 }
@@ -891,12 +859,7 @@ fn a_local_backend_pins_an_unpinned_workspace_at_admission_not_creation() {
 
     // No commit, and a remote that cannot even be reached: creation must not
     // touch the network, so it still succeeds and leaves the commit open.
-    let launch = root
-        .resolve(&LaunchIntent {
-            backend: Some("local".to_string()),
-            ..intent("on-app")
-        })
-        .unwrap();
+    let launch = root.resolve_on_local(&intent("on-app")).unwrap();
     let Some(TaskRepositorySource::Git(git)) = launch
         .spec
         .workspace
@@ -910,12 +873,7 @@ fn a_local_backend_pins_an_unpinned_workspace_at_admission_not_creation() {
     assert_eq!(git.remote_url, "https://example.invalid/app.git");
 
     // An explicit commit still pins at creation.
-    let pinned = root
-        .resolve(&LaunchIntent {
-            backend: Some("local".to_string()),
-            ..on_app()
-        })
-        .unwrap();
+    let pinned = root.resolve_on_local(&on_app()).unwrap();
     let Some(TaskRepositorySource::Git(git)) = pinned
         .spec
         .workspace
@@ -938,8 +896,7 @@ fn resolve_git_on_local(
     root.registry().add(entry).unwrap();
     root.write_workflow("on-app", &repository_workflow(ref_line));
     let launch = root
-        .resolve(&LaunchIntent {
-            backend: Some("local".to_string()),
+        .resolve_on_local(&LaunchIntent {
             workspaces: intent_commit
                 .map(|commit| commit_for("app", commit))
                 .unwrap_or_default(),
@@ -1013,8 +970,7 @@ fn a_repository_or_branch_for_a_workspace_the_workflow_names_is_refused() {
         },
     ] {
         let error = root
-            .resolve(&LaunchIntent {
-                backend: Some("local".to_string()),
+            .resolve_on_local(&LaunchIntent {
                 workspaces: choices(&[("app", choice)]),
                 ..intent("on-app")
             })
@@ -1354,7 +1310,6 @@ fn choosy_intent(branches: &[(&str, &str)]) -> LaunchIntent {
         workspaces.entry(workspace.to_string()).or_default().branch = Some(branch.to_string());
     }
     LaunchIntent {
-        backend: Some("local".to_string()),
         workspaces,
         ..intent("choosy")
     }
@@ -1381,7 +1336,7 @@ fn chosen(launch: &ResolvedLaunch) -> Vec<(String, Option<String>, Option<RefOri
 fn a_branch_chosen_for_a_workspace_wins_over_its_base_branch() {
     let root = choosy_root();
     let launch = root
-        .resolve(&choosy_intent(&[("code", "develop")]))
+        .resolve_on_local(&choosy_intent(&[("code", "develop")]))
         .unwrap();
     assert_eq!(
         chosen(&launch),
@@ -1408,7 +1363,9 @@ fn a_branch_chosen_for_a_workspace_wins_over_its_base_branch() {
 #[test]
 fn a_workspace_with_a_fixed_repository_keeps_its_base_branch() {
     let root = choosy_root();
-    let launch = root.resolve(&choosy_intent(&[("extra", "next")])).unwrap();
+    let launch = root
+        .resolve_on_local(&choosy_intent(&[("extra", "next")]))
+        .unwrap();
     let docs = &chosen(&launch)[1];
     assert_eq!(
         docs,
@@ -1423,7 +1380,7 @@ fn a_workspace_with_a_fixed_repository_keeps_its_base_branch() {
 #[test]
 fn without_a_chosen_branch_the_workflow_base_branch_applies() {
     let root = choosy_root();
-    let launch = root.resolve(&choosy_intent(&[])).unwrap();
+    let launch = root.resolve_on_local(&choosy_intent(&[])).unwrap();
     let names = chosen(&launch);
     assert_eq!(names[0].1.as_deref(), Some("main"));
     assert_eq!(names[2].1.as_deref(), Some("lts"));
@@ -1458,8 +1415,7 @@ fn a_chosen_branch_wins_over_the_repository_default_and_the_remote_head() {
             commit: None,
         };
         let launch = root
-            .resolve(&LaunchIntent {
-                backend: Some("local".to_string()),
+            .resolve_on_local(&LaunchIntent {
                 workspaces: choices(&[("repo", choice)]),
                 ..intent("pick")
             })
@@ -1477,7 +1433,7 @@ fn a_chosen_branch_wins_over_the_repository_default_and_the_remote_head() {
 fn every_chosen_workspace_takes_its_own_chosen_branch() {
     let root = choosy_root();
     let launch = root
-        .resolve(&choosy_intent(&[("code", "develop"), ("extra", "next")]))
+        .resolve_on_local(&choosy_intent(&[("code", "develop"), ("extra", "next")]))
         .unwrap();
     let names = chosen(&launch);
     assert_eq!(names[0].1.as_deref(), Some("develop"));
@@ -1489,7 +1445,7 @@ fn every_chosen_workspace_takes_its_own_chosen_branch() {
 fn a_blank_chosen_branch_counts_as_no_choice_and_the_rest_is_trimmed() {
     let root = choosy_root();
     let launch = root
-        .resolve(&choosy_intent(&[("code", "   "), ("extra", "  next ")]))
+        .resolve_on_local(&choosy_intent(&[("code", "   "), ("extra", "  next ")]))
         .unwrap();
     let names = chosen(&launch);
     assert_eq!(
@@ -1506,7 +1462,9 @@ fn a_blank_chosen_branch_counts_as_no_choice_and_the_rest_is_trimmed() {
 #[test]
 fn a_chosen_branch_that_looks_like_a_commit_stays_a_ref() {
     let root = choosy_root();
-    let launch = root.resolve(&choosy_intent(&[("extra", COMMIT)])).unwrap();
+    let launch = root
+        .resolve_on_local(&choosy_intent(&[("extra", COMMIT)]))
+        .unwrap();
     let TaskRepositorySource::Git(git) = &launch.spec.workspace.repositories[2].source else {
         panic!("a git repository");
     };
@@ -1520,7 +1478,7 @@ fn a_branch_for_an_unknown_or_fixed_workspace_is_refused_naming_it() {
     let root = choosy_root();
     for key in ["nonesuch", "docs"] {
         let error = root
-            .resolve(&choosy_intent(&[(key, "develop")]))
+            .resolve_on_local(&choosy_intent(&[(key, "develop")]))
             .unwrap_err();
         assert_eq!(error.code(), "invalid_workspace_choice", "{error}");
         assert!(error.to_string().contains(key), "{error}");
@@ -1539,7 +1497,7 @@ fn an_unusable_chosen_branch_is_refused_when_the_task_is_created() {
         &too_long,
     ] {
         let error = root
-            .resolve(&choosy_intent(&[("code", branch)]))
+            .resolve_on_local(&choosy_intent(&[("code", branch)]))
             .expect_err(branch);
         assert_eq!(error.code(), "invalid_workspace_choice", "{error}");
         let message = error.to_string();
@@ -1582,10 +1540,7 @@ fn an_image_backend_leaves_an_unpinned_primary_to_the_runner_like_a_local_one() 
 fn an_image_backend_takes_a_chosen_branch_without_a_commit() {
     let root = choosy_root();
     let launch = root
-        .resolve(&LaunchIntent {
-            backend: None,
-            ..choosy_intent(&[("code", "develop")])
-        })
+        .resolve(&choosy_intent(&[("code", "develop")]))
         .unwrap();
     assert_eq!(
         chosen(&launch)[0],
@@ -1723,18 +1678,17 @@ fn slot_release_timings_are_read_fresh_from_the_backend_file() {
     use std::time::Duration;
     let root = TempRoot::new();
     let resolver = resolver(&root.path);
-    let id = narsor_engine::domain::BackendId::parse("k8s").unwrap();
 
     let mut record = backend("k8s");
     root.catalog().save_backend(&record).unwrap();
-    let defaults = resolver.slot_release_timings(&id).expect("defaults");
+    let defaults = resolver.slot_release_timings().expect("defaults");
     assert_eq!(defaults.grace, Duration::from_secs(300));
     assert_eq!(defaults.read_extension, Duration::from_secs(180));
     assert_eq!(defaults.reader_idle, Duration::from_secs(120));
 
     record.limits.slot_release_grace_secs = 42;
     root.catalog().save_backend(&record).unwrap();
-    let changed = resolver.slot_release_timings(&id).expect("changed");
+    let changed = resolver.slot_release_timings().expect("changed");
     assert_eq!(changed.grace, Duration::from_secs(42));
 
     let yaml = std::fs::read_to_string(root.path().join("backends/k8s.yaml")).unwrap();
@@ -1743,7 +1697,7 @@ fn slot_release_timings_are_read_fresh_from_the_backend_file() {
         yaml.replace("slot_reader_idle_secs: 120", "slot_reader_idle_secs: 0"),
     )
     .unwrap();
-    let error = resolver.slot_release_timings(&id).expect_err("refused");
+    let error = resolver.slot_release_timings().expect_err("refused");
     assert_eq!(error.code(), "invalid_backend");
 }
 
@@ -1757,7 +1711,7 @@ fn a_local_backend_under_another_id_must_be_a_workstation() {
     let root = TempRoot::new();
     let mut record = BackendRecord::new(
         "workstation",
-        BackendKind::Local,
+        RecordKind::Local,
         TrustScope::Dedicated,
         backend("x").limits,
     );
@@ -1780,73 +1734,82 @@ fn a_local_backend_under_another_id_must_be_a_workstation() {
     assert!(builtin.problems().is_empty());
 }
 
-#[test]
-fn a_network_resolver_has_no_built_in_local_backend() {
-    let root = TempRoot::new();
-    root.write_workflow("bare", &workflow_yaml("bare", None));
-    let network = resolver(root.path()).without_builtin_local();
-    let local = narsor_engine::domain::BackendId::parse("local").unwrap();
-    assert!(network.backend_record(&local).unwrap().is_none());
-    assert!(resolver(root.path())
-        .backend_record(&local)
-        .unwrap()
-        .is_some());
+// ---------------------------------------------------------------------------
+// The server's one backend record (Phase A of one server, one backend)
+// ---------------------------------------------------------------------------
 
-    let error = network
-        .resolve(&LaunchIntent {
-            backend: Some("local".to_string()),
-            ..intent("bare")
-        })
-        .expect_err("refused at creation");
-    assert_eq!(error.code(), "unknown_backend");
+#[test]
+fn the_server_backend_follows_the_controller_and_needs_one_file_for_an_external_one() {
+    let root = TempRoot::new();
+    let catalog = root.catalog();
+
+    // A server with its own local controller takes the built-in record,
+    // whatever else `backends/` holds.
+    let local = catalog.server_backend(ServerController::Local).unwrap();
+    assert_eq!(local, BackendRecord::builtin_local());
+    // An external controller takes the one file there is.
+    let external = catalog.server_backend(ServerController::External).unwrap();
+    assert_eq!(external.id, "k8s");
+
+    // Two files: refused, naming both, so the server does not start.
+    catalog.save_backend(&backend("other")).unwrap();
+    let error = catalog
+        .server_backend(ServerController::External)
+        .expect_err("two backend files");
     let message = error.to_string();
-    assert!(message.contains("network server"), "{message}");
-    assert!(!message.contains("server.defaults.backend"), "{message}");
+    assert!(
+        message.contains("k8s, other") && message.contains("keep one"),
+        "{message}"
+    );
+
+    // None: refused too.
+    fs::remove_dir_all(root.path().join("backends")).unwrap();
+    let error = catalog
+        .server_backend(ServerController::External)
+        .expect_err("no backend file");
+    assert!(error.to_string().contains("holds none"), "{error}");
 }
 
 #[test]
-fn a_network_resolver_defaulting_to_local_names_the_setting() {
+fn a_declared_local_backend_replaces_the_built_in_one_and_must_be_local() {
     let root = TempRoot::new();
-    root.write_workflow("bare", &workflow_yaml("bare", None));
-    let network = narsor_engine::launch::CatalogLaunchResolver::new(
-        root.path(),
-        narsor_engine::workflows::WorkflowResolver::with_user_dir(root.path(), None),
-        narsor_engine::launch::OwnerDefaults {
-            default_backend: "local".to_string(),
-            default_profile: "default".to_string(),
-            local_workspace_roots: Vec::new(),
-        },
-        Arc::new(narsor_engine::launch::StaticHarnessDefaults::builtin(
-            "claude-code",
-        )),
-    )
-    .without_builtin_local();
-    let error = network.resolve(&intent("bare")).expect_err("refused");
-    assert!(
-        error.to_string().contains("server.defaults.backend"),
-        "{error}"
+    let mut declared = BackendRecord::new(
+        "local",
+        RecordKind::Local,
+        TrustScope::Workstation,
+        backend("x").limits,
     );
+    declared.harnesses = vec!["claude-code".to_string()];
+    root.catalog().save_backend(&declared).unwrap();
+    assert_eq!(
+        root.catalog()
+            .server_backend(ServerController::Local)
+            .unwrap(),
+        declared
+    );
+
+    fs::write(
+        root.path().join("backends/local.yaml"),
+        "kind: kubernetes\ntrust_scope: dedicated\nlimits:\n  \
+         default_resources: { cpu_millicores: 1000, memory_mib: 2048 }\n",
+    )
+    .unwrap();
+    let error = root
+        .catalog()
+        .server_backend(ServerController::Local)
+        .expect_err("a local controller needs a local backend");
+    assert!(error.to_string().contains("kind 'local'"), "{error}");
 }
 
 #[test]
 fn a_declared_workstation_backend_resolves_on_a_network_server() {
     let root = TempRoot::new();
     root.write_workflow("bare", &workflow_yaml("bare", None));
-    let record = BackendRecord::new(
-        "laptop",
-        BackendKind::Local,
-        TrustScope::Workstation,
-        backend("x").limits,
-    );
-    root.catalog().save_backend(&record).unwrap();
+    environment_support::local_backend(root.path(), "laptop");
     let launch = resolver(root.path())
-        .without_builtin_local()
-        .resolve(&LaunchIntent {
-            backend: Some("laptop".to_string()),
-            ..intent("bare")
-        })
+        .resolve(&intent("bare"))
         .expect("the laptop takes tasks");
-    assert_eq!(launch.backend_id.as_str(), "laptop");
+    assert!(launch.spec.environment.base_image.is_none());
 }
 
 // ---------------------------------------------------------------------------
@@ -1855,7 +1818,7 @@ fn a_declared_workstation_backend_resolves_on_a_network_server() {
 
 /// The environment `launch`'s task gets when it is refreshed now.
 fn refresh(root: &TempRoot, launch: &ResolvedLaunch) -> Result<ResolvedEnvironment, LaunchError> {
-    resolver(root.path()).resolve_environment(&launch.backend_id, &launch.spec)
+    resolver(root.path()).resolve_environment(&launch.spec)
 }
 
 /// A profile `dev` with the seeded tool and no secret, so a task's only
@@ -1925,7 +1888,7 @@ fn a_refresh_seals_a_task_image_added_to_the_catalogue_since_creation() {
     let root = TempRoot::new();
     environment_support::local_backend(root.path(), "local");
     root.write_workflow("bare", &workflow_yaml("bare", None));
-    let launch = root.resolve(&on_local("bare")).unwrap();
+    let launch = root.resolve_on_local(&on_local("bare")).unwrap();
     assert!(launch.spec.environment.task_image.is_none());
 
     write_task_image(
@@ -1941,7 +1904,10 @@ fn a_refresh_seals_a_task_image_added_to_the_catalogue_since_creation() {
     assert!(refreshed.identity_is_valid());
     assert_eq!(
         refreshed,
-        root.resolve(&on_local("bare")).unwrap().spec.environment,
+        root.resolve_on_local(&on_local("bare"))
+            .unwrap()
+            .spec
+            .environment,
         "a refresh resolves what a new task would"
     );
 }

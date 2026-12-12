@@ -8,7 +8,6 @@ use std::fmt;
 use crate::launch_specs::LaunchSpecs;
 use narsor_protocol::identifier::TaskId;
 use narsor_protocol::launch::{unsupported_launch_spec_version, LaunchSpecEnvelope};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The deterministic names of one task's backend resources (R7).
@@ -317,12 +316,6 @@ pub type BackendResult<T> = Result<T, BackendError>;
 /// recreates a lost workload, never removes compute on its own and never
 /// deletes storage outside [`Self::archive`].
 pub trait ExecutionBackend: Send + Sync + 'static {
-    /// The platform kind (matches the backend's catalogue record).
-    fn kind(&self) -> BackendKind;
-
-    /// The lifecycle operations this platform supports (R3).
-    fn capabilities(&self) -> BackendCapabilities;
-
     /// The task's resource names, derived from its resource key alone.
     ///
     /// Must be deterministic and injective over keys: two tasks never share
@@ -481,40 +474,6 @@ impl WakeListener {
         }
     }
 }
-/// What platform a backend runs task workloads on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BackendKind {
-    Kubernetes,
-    Fake,
-    Local,
-}
-
-impl BackendKind {
-    pub fn runs_container_images(self) -> bool {
-        !matches!(self, Self::Local)
-    }
-}
-
-/// Lifecycle operations a backend supports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct BackendCapabilities {
-    pub pause_resume: bool,
-    pub persistent_storage: bool,
-    pub archive: bool,
-}
-
-impl Default for BackendCapabilities {
-    fn default() -> Self {
-        Self {
-            pause_resume: true,
-            persistent_storage: true,
-            archive: true,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::validate_launch_input;

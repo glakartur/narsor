@@ -78,11 +78,9 @@ fn controller_status(
         detail,
     };
     let controllers = control.controllers().map_err(|error| error.to_string())?;
-    let mut of_backend = controllers
-        .controllers
-        .iter()
-        .filter(|view| view.backend_id == report.backend)
-        .peekable();
+    // Every controller identity is the server's: the bootstrap backend no
+    // longer scopes one.
+    let mut of_backend = controllers.controllers.iter().peekable();
     if of_backend.peek().is_some() {
         return Ok(if of_backend.any(|view| view.holds_lease) {
             status(BootstrapState::Ready, None)

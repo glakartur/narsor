@@ -567,8 +567,12 @@ impl fmt::Display for SecretDelivery {
 /// The value it points at never leaves the backend.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SecretReference {
-    /// Backend the credential is registered on.
-    pub backend: BackendId,
+    /// The backend id the reference was written with: kept as stored and
+    /// written back unchanged, so the identity and launch-spec digest of a
+    /// stored task still verify. Never read. A reference made now carries
+    /// the id of the server's one backend record (see [`Self::new`]).
+    #[serde(rename = "backend")]
+    stored_backend: BackendId,
     /// Reference name profiles and repositories use.
     pub name: String,
     /// Tool the credential is for (`gh`, `claude-code`, `git`…).
@@ -577,6 +581,27 @@ pub struct SecretReference {
     pub key: String,
     /// How the controller delivers it.
     pub delivery: SecretDelivery,
+}
+
+impl SecretReference {
+    /// A reference to the credential `name`. `backend` is the id of the
+    /// backend record the server resolved it from; it is part of the stored
+    /// bytes only, nothing reads it.
+    pub fn new(
+        backend: BackendId,
+        name: impl Into<String>,
+        tool: impl Into<String>,
+        key: impl Into<String>,
+        delivery: SecretDelivery,
+    ) -> Self {
+        Self {
+            stored_backend: backend,
+            name: name.into(),
+            tool: tool.into(),
+            key: key.into(),
+            delivery,
+        }
+    }
 }
 
 /// Whether `name` is usable as a secret, tool or skill reference: the same
@@ -1278,13 +1303,13 @@ mod tests {
     }
 
     fn secret(name: &str, variable: &str) -> SecretReference {
-        SecretReference {
-            backend: BackendId::parse("local").unwrap(),
-            name: name.to_string(),
-            tool: "gh".to_string(),
-            key: name.to_string(),
-            delivery: SecretDelivery::Env(variable.to_string()),
-        }
+        SecretReference::new(
+            BackendId::parse("local").unwrap(),
+            name,
+            "gh",
+            name,
+            SecretDelivery::Env(variable.to_string()),
+        )
     }
 
     #[test]

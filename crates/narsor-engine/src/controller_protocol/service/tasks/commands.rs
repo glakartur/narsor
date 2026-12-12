@@ -1,9 +1,9 @@
-//! Owner commands on a task and moving it to another backend.
+//! Owner commands on a task and moving it in the queue.
 
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::*;
-use crate::domain::{BackendId, TaskId};
+use crate::domain::TaskId;
 use crate::orchestration::{
     CommandActor, CommandOutcome, CommandRequest, MoveTarget, OwnerRef, RunnerState,
 };
@@ -49,7 +49,6 @@ impl ProtocolService {
             self.require_owner_command_available(&record, command, request.expected_generation)?;
         }
         let outcome = self.apply_command_on(
-            &record.assignment.backend_id,
             &record.task_id,
             CommandRequest {
                 command,
@@ -80,22 +79,19 @@ impl ProtocolService {
         task_id: &TaskId,
         request: CommandRequest,
     ) -> ProtocolResult<CommandOutcome> {
-        let backend_id = self.control.task(task_id)?.assignment.backend_id;
-        self.apply_command_on(&backend_id, task_id, request)
+        self.apply_command_on(task_id, request)
     }
 
-    /// [`Self::apply_command`] for a task of `backend_id`, whose capacity
-    /// the command may take.
+    /// [`Self::apply_command`], whose capacity the command may take.
     fn apply_command_on(
         &self,
-        backend_id: &BackendId,
         task_id: &TaskId,
         request: CommandRequest,
     ) -> ProtocolResult<CommandOutcome> {
         let command = request.command;
         let outcome = self
             .control
-            .command_with_capacity_from(task_id, request, || self.scheduling_policy(backend_id))?;
+            .command_with_capacity_from(task_id, request, || self.scheduling_policy())?;
         if command == crate::orchestration::OwnerCommand::Archive {
             // Archive removes the task's materials too (U9) — also on a
             // replay, which finishes a purge a crash may have cut short.
@@ -111,15 +107,15 @@ impl ProtocolService {
             return Ok(outcome);
         }
         self.notify(task_id);
-        // An archive can release a slot for queued work on any backend.
-        self.reschedule_all();
+        // An archive can release a slot for queued work.
+        self.reschedule();
         Ok(CommandOutcome {
             task: self.control.task(task_id)?,
             ..outcome
         })
     }
 
-    /// Moves a queued task within its backend's queue and re-evaluates
+    /// Moves a queued task within the queue and re-evaluates
     /// the queue (R1). Never stops or reorders anything holding compute.
     pub fn move_task(
         &self,
@@ -173,7 +169,7 @@ impl ProtocolService {
                 .move_task(&record.task_id, &target, request.expected_generation)?;
         if changed {
             self.notify(&record.task_id);
-            self.reschedule(&record.assignment.backend_id);
+            self.reschedule();
         }
         self.owned_summary(owner, &record.task_id)
     }

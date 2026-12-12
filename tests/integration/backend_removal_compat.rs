@@ -183,3 +183,180 @@ fn controller_and_enrollment_records_stored_with_a_backend_id_still_load() {
     assert_eq!(enrollment.controller_id.as_deref(), Some(controller_id));
     assert!(enrollment.redeemed_at.is_some());
 }
+
+// ---------------------------------------------------------------------------
+// One server, one backend (U2): old data runs on the server's one queue,
+// lease and controller identities.
+// ---------------------------------------------------------------------------
+
+use chrono::Duration;
+use narsor_engine::auth::{ControllerCredential, ControllerKey};
+use narsor_engine::controller_protocol::credentials::ControllerAuthenticator;
+use narsor_engine::controller_protocol::ProtocolService;
+use narsor_engine::orchestration::{
+    CommandRequest, ControllerReport, Observation, ObservedSummary, OwnerCommand, RunnerState,
+    SchedulingPolicy,
+};
+
+/// Reports `observation` on `task` at its current generation.
+fn report(control: &ControlPlane, task: &TaskId, lease: &BackendLease, observation: Observation) {
+    control
+        .report(ControllerReport {
+            task_id: task.clone(),
+            lease: lease.token(),
+            desired_generation: control.task(task).unwrap().generation,
+            observation,
+            resource: None,
+            summary: ObservedSummary {
+                workload_present: true,
+                storage_present: true,
+                runner_status: None,
+                detail: None,
+            },
+            observed_at: chrono::Utc::now(),
+        })
+        .unwrap_or_else(|error| panic!("{observation:?}: {error}"));
+}
+
+/// Covers AE7: a task stored with a backend id is listed, admitted, resumed
+/// and archived on the server's one queue, under a lease taken at the
+/// server's location while the old per-backend lease file is ignored.
+#[test]
+fn a_task_stored_with_a_backend_id_runs_its_whole_life_on_the_one_queue() {
+    let root = StateRoot::new();
+    let paths = root.paths();
+    // The task last heard from a controller of the old per-backend lease at
+    // epoch 3: a new lease must not start below it.
+    let mut stored: serde_json::Value = serde_json::from_str(TASK_RECORD).unwrap();
+    stored["last_report_epoch"] = 3.into();
+    root.place(
+        paths.orchestration_task_file("task-active"),
+        &stored.to_string(),
+    );
+    root.place(paths.orchestration_archive_index_file(), ARCHIVE_INDEX);
+    let old_lease = paths.orchestration_dir().join("backends/k8s/lease.json");
+    root.place(old_lease.clone(), LEASE);
+    let control = ControlPlane::new(paths.clone());
+    let task = TaskId::parse("task-active").unwrap();
+
+    let listed: Vec<_> = control.list_tasks().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].task_id, task);
+
+    let lease = control
+        .acquire_lease("ctl-new", Duration::minutes(5))
+        .expect("the old per-backend lease does not hold the server's");
+    assert_eq!(lease.epoch, 4, "above every epoch the tasks know");
+    assert!(paths.controller_lease_file().is_file());
+    assert_eq!(fs::read_to_string(&old_lease).unwrap(), LEASE, "ignored");
+    control
+        .schedule(&SchedulingPolicy {
+            max_concurrent_tasks: Some(1),
+        })
+        .unwrap();
+    report(&control, &task, &lease, Observation::StartAccepted);
+    report(&control, &task, &lease, Observation::RunnerReady);
+    report(
+        &control,
+        &task,
+        &lease,
+        Observation::WorkloadLost { state_known: true },
+    );
+    let resumed = control
+        .command(&task, CommandRequest::new(OwnerCommand::Resume, "resume-1"))
+        .expect("the owner resumes it");
+    assert_eq!(resumed.task.runner_state, RunnerState::Provisioning);
+    control
+        .command(
+            &task,
+            CommandRequest::new(OwnerCommand::Archive, "archive-1"),
+        )
+        .expect("the owner archives it");
+    report(&control, &task, &lease, Observation::ResourcesDeleted);
+
+    let archived = control.task(&task).unwrap();
+    assert_eq!(archived.runner_state, RunnerState::Archived);
+    // Saved with no backend id, and its launch spec still verifies.
+    assert!(archived.launch_spec.digest_is_valid());
+    assert!(archived.launch_spec.environment.identity_is_valid());
+    let saved: serde_json::Value = serde_json::from_slice(
+        &fs::read(control.store().task_dir(&task).join("task.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(saved["assignment"].get("backend_id").is_none(), "{saved}");
+    assert_eq!(
+        saved["launch_spec"]["environment"]["secrets"][0]["backend"], "k8s",
+        "the hashed secret reference keeps its stored bytes"
+    );
+    let rows = control.store().archive_index().unwrap();
+    assert_eq!(rows.len(), 2, "the old line and the new one");
+    let index = fs::read_to_string(paths.orchestration_archive_index_file()).unwrap();
+    assert!(
+        !index.lines().last().unwrap().contains("backend_id"),
+        "{index}"
+    );
+}
+
+#[test]
+fn a_controller_identity_enrolled_for_a_backend_still_authenticates() {
+    let root = StateRoot::new();
+    let paths = root.paths();
+    let controller_id = "ctl-18dcc5dc2916404f8410a8a5284e6ee1";
+    // The stored shape as written, with a key this test holds the private
+    // half of.
+    let key = ControllerKey::generate();
+    let mut stored: serde_json::Value = serde_json::from_str(CONTROLLER_RECORD).unwrap();
+    assert_eq!(stored["backend_id"], "k8s");
+    stored["public_key"] = key.public_key().into();
+    root.place(
+        paths.controller_record_file(controller_id),
+        &stored.to_string(),
+    );
+    let credentials = CredentialStore::new(ControlPlane::new(paths));
+    let credential = ControllerCredential::new(controller_id.to_string(), key);
+
+    let authorization = credential.authorization("GET", "/controller/v1/commands", b"");
+    let identity = credentials
+        .authenticate_controller(&narsor_engine::auth::pop::SignedRequest {
+            authorization: Some(&authorization),
+            method: "GET",
+            path_and_query: "/controller/v1/commands",
+            body: b"",
+        })
+        .expect("the identity authenticates");
+    assert_eq!(identity.controller_id, controller_id);
+}
+
+#[test]
+fn the_server_warns_once_about_several_active_controller_identities() {
+    let root = StateRoot::new();
+    let paths = root.paths();
+    let service = ProtocolService::new(
+        ControlPlane::new(paths.clone()),
+        crate::environment_support::seeded_resolver(&root.0.join("catalog")),
+    );
+    let place = |id: &str, revoked: bool| {
+        let mut stored: serde_json::Value = serde_json::from_str(CONTROLLER_RECORD).unwrap();
+        stored["controller_id"] = id.into();
+        if revoked {
+            stored["revoked_at"] = "2026-12-12T13:00:00Z".into();
+        }
+        root.place(paths.controller_record_file(id), &stored.to_string());
+    };
+
+    place("ctl-a", false);
+    place("ctl-revoked", true);
+    assert_eq!(service.several_controllers_warning().unwrap(), None);
+
+    place("ctl-b", false);
+    let warning = service
+        .several_controllers_warning()
+        .unwrap()
+        .expect("two active identities");
+    assert!(
+        warning.contains("ctl-a (cluster-controller)")
+            && warning.contains("ctl-b (cluster-controller)")
+            && !warning.contains("ctl-revoked"),
+        "{warning}"
+    );
+}

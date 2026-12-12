@@ -45,7 +45,6 @@ use narsor_controller_runtime::backend::{
 use narsor_engine::api::ClientError;
 use narsor_engine::controller_protocol::{RunnerClient, RunnerDirective, RunnerPollQuery};
 use narsor_engine::domain::{ExecutionStatus, TaskId, TaskLaunchSpec, WorkflowDefinition};
-use narsor_engine::environment::{BackendCapabilities, BackendKind};
 use narsor_engine::orchestration::RunnerSnapshot;
 use narsor_protocol::controller::OperatorCommand;
 
@@ -265,20 +264,8 @@ impl FakeBackend {
 }
 
 impl ExecutionBackend for FakeBackend {
-    fn kind(&self) -> BackendKind {
-        BackendKind::Fake
-    }
-
     async fn changed(&self) {
         self.listener.woken().await;
-    }
-
-    fn capabilities(&self) -> BackendCapabilities {
-        BackendCapabilities {
-            pause_resume: true,
-            persistent_storage: true,
-            archive: true,
-        }
     }
 
     fn resources(&self, task_id: &TaskId, resource_key: &str) -> BackendResult<TaskResources> {

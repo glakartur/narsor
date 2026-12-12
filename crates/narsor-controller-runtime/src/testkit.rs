@@ -24,7 +24,6 @@ use crate::backend::{
     ReaderStart, Removal, TaskObservation, TaskResources, WorkloadLaunch, WorkloadPhase,
     WorkloadState,
 };
-use crate::backend::{BackendCapabilities, BackendKind};
 use crate::controller::ControllerLink;
 use narsor_protocol::controller::{
     AckResponse, CommandAck, CommandsResponse, HeartbeatResponse, LeaseView, ReportRequest,
@@ -312,14 +311,6 @@ impl<B: ExecutionBackend> Probed<B> {
 }
 
 impl<B: ExecutionBackend> ExecutionBackend for Probed<B> {
-    fn kind(&self) -> BackendKind {
-        self.inner.kind()
-    }
-
-    fn capabilities(&self) -> BackendCapabilities {
-        self.inner.capabilities()
-    }
-
     fn launch_specs(&self) -> Option<crate::launch_specs::LaunchSpecs> {
         self.inner.launch_specs()
     }

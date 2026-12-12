@@ -19,7 +19,7 @@ impl ProtocolService {
         identity: &ControllerIdentity,
         request: ReportRequest,
     ) -> ProtocolResult<ReportResponse> {
-        let record = self.backend_task(identity, &request.task_id)?;
+        let record = self.controller_task(identity, &request.task_id)?;
         if request.observation == Observation::StartAccepted
             && record.runner_state == RunnerState::Queued
             && record.reservation.is_none()
@@ -27,7 +27,7 @@ impl ProtocolService {
             // A start may only be accepted with a reservation; give the
             // scheduler its chance first rather than refuse a controller
             // that merely reported before any pass ran.
-            self.reschedule(&identity.backend_id);
+            self.reschedule();
         }
         let outcome = self.control.report(ControllerReport {
             task_id: record.task_id.clone(),
@@ -40,12 +40,7 @@ impl ProtocolService {
         })?;
         if outcome.applied {
             self.notify(&record.task_id);
-            if record.holds_capacity() && !outcome.task.holds_capacity() {
-                // A released global slot can admit queued work on any backend.
-                self.reschedule_all();
-            } else {
-                self.reschedule(&identity.backend_id);
-            }
+            self.reschedule();
             if record.pause_requested_by_policy() {
                 self.resume_for_stranded_work(&outcome.task, request.observation);
             }

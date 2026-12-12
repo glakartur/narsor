@@ -2,7 +2,7 @@
 //!
 //! [`ProtocolService`] is the one door owners, controllers and runners go
 //! through to the [`ControlPlane`]: it scopes every request to the caller
-//! (an owner sees only its tasks, a controller only its backend's, a runner
+//! (an owner sees only its tasks, a controller the server's, a runner
 //! only its own incarnation's), turns records into the normalized wire
 //! views, and announces every accepted mutation on an in-process channel —
 //! which is what wakes long-polls and live event streams.
@@ -208,7 +208,7 @@ pub struct ProtocolService {
     /// shutdown). See [`ProtocolService::claim_observer_run_waiting`].
     observer_claims: watch::Sender<bool>,
     harness_usages: scheduling::HarnessUsages,
-    /// Most tasks processed at once across all backends; `None` for no limit.
+    /// Most tasks processed at once; `None` for no limit.
     max_concurrent_tasks: Mutex<Option<u32>>,
     /// The desired state delivered to each controller, in memory only.
     deliveries: runner_channel::Deliveries,
@@ -324,6 +324,21 @@ impl ProtocolService {
     /// never make them skip or repeat one.
     pub fn subscribe(&self) -> broadcast::Receiver<TaskId> {
         self.changes.subscribe()
+    }
+
+    /// The backend id the wire views still carry until the protocol drops
+    /// it (plan `2026-12-12-1522-refactor-one-server-one-backend`, U3): the
+    /// id of the server's one backend record, `local` when it cannot be
+    /// read. The engine never reads it back.
+    pub(crate) fn wire_backend_id(&self) -> crate::domain::BackendId {
+        self.launch
+            .backend_record()
+            .ok()
+            .and_then(|record| crate::domain::BackendId::parse(record.id).ok())
+            .unwrap_or_else(|| {
+                crate::domain::BackendId::parse(crate::environment::BackendRecord::LOCAL_ID)
+                    .expect("a valid backend id")
+            })
     }
 
     /// Announces that `task_id`'s record changed. Public so an in-process

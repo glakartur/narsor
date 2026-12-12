@@ -1621,8 +1621,8 @@ fn summary(observed: &TaskObservation, detail: &str) -> ObservedSummary {
 mod tests {
     use super::*;
     use crate::backend::{
-        ArchiveProgress, BackendCapabilities, BackendKind, BackendResult, Provisioned, ReaderStart,
-        StorageState, WakeListener, WakeSignal,
+        ArchiveProgress, BackendResult, Provisioned, ReaderStart, StorageState, WakeListener,
+        WakeSignal,
     };
     use narsor_protocol::controller::{ReportResponse, RunnerProgress};
     use std::collections::VecDeque;
@@ -1706,12 +1706,6 @@ mod tests {
     }
 
     impl ExecutionBackend for StubBackend {
-        fn kind(&self) -> BackendKind {
-            BackendKind::Fake
-        }
-        fn capabilities(&self) -> BackendCapabilities {
-            BackendCapabilities::default()
-        }
         fn launch_specs(&self) -> Option<LaunchSpecs> {
             Some(self.specs.clone())
         }

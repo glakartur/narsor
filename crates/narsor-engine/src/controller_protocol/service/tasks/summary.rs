@@ -15,20 +15,22 @@ impl ProtocolService {
     /// The normalized summary of a record.
     pub fn summarize(&self, record: &TaskRecord) -> ProtocolResult<TaskSummary> {
         let now = self.control.now();
-        let controller = self.controller_presence(&record.assignment.backend_id, now)?;
+        let controller = self.controller_presence(now)?;
         let rank = self.control.queue_position(record)?;
-        self.summarize_with(record, now, controller, rank)
+        self.summarize_with(record, now, controller, rank, &self.wire_backend_id())
     }
 
-    /// [`Self::summarize`] with the controller of the record's backend
-    /// already looked up, as of `now`, and the record's 1-based position in
-    /// its backend's queue (0 for an archived task).
+    /// [`Self::summarize`] with the server's controller already looked up,
+    /// as of `now`, the record's 1-based position in the queue (0 for an
+    /// archived task), and the backend id the wire view still carries until
+    /// the protocol drops it (U3).
     pub(super) fn summarize_with(
         &self,
         record: &TaskRecord,
         now: DateTime<Utc>,
         controller: Option<ControllerPresence>,
         rank: u32,
+        backend_id: &crate::domain::BackendId,
     ) -> ProtocolResult<TaskSummary> {
         let controller_freshness = controller
             .as_ref()
@@ -73,7 +75,7 @@ impl ProtocolService {
         };
         let mut summary = TaskSummary {
             task_id: record.task_id.clone(),
-            backend_id: record.assignment.backend_id.clone(),
+            backend_id: backend_id.clone(),
             runner_state: record.runner_state,
             state: record.task_state(),
             holds_slot: record.holds_capacity(),
@@ -154,10 +156,7 @@ impl ProtocolService {
         if record.has_ended() {
             return EnvironmentDrift::NotApplicable;
         }
-        match self
-            .launch
-            .resolve_environment(&record.assignment.backend_id, &record.launch_spec)
-        {
+        match self.launch.resolve_environment(&record.launch_spec) {
             Ok(environment) if environment.identity == record.launch_spec.environment.identity => {
                 EnvironmentDrift::Current
             }

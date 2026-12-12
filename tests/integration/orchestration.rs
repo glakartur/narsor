@@ -5,14 +5,14 @@
 //! serialization, recovery after partial writes — live in file operations.
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use narsor_engine::domain::{BackendId, ExecutionStatus, TaskId, TaskLaunchSpec, TerminalStatus};
-use narsor_engine::orchestration::scheduler::{BackendLoad, LimitStopDecision};
+use narsor_engine::domain::{ExecutionStatus, TaskId, TaskLaunchSpec, TerminalStatus};
+use narsor_engine::orchestration::scheduler::{LimitStopDecision, TaskLoad};
 use narsor_engine::orchestration::{
-    exhaustion_loss, loss_state, work_resume_key, BackendAvailability, BackendLease, Clock,
-    CommandActor, CommandRequest, ControlPlane, ControllerReport, LossState, MoveTarget, NewTask,
-    Observation, ObservedSummary, OrchestrationError, OwnerCommand, OwnerRef, QueueReason,
-    ResourceIdentity, ResumeExhaustion, ResumePolicy, ResumeState, RunnerSnapshot, RunnerState,
-    SchedulingPolicy, TaskEventKind, TaskOutcome, TaskRecord, WorkloadLoss, TASK_RECORD_VERSION,
+    exhaustion_loss, loss_state, work_resume_key, BackendLease, Clock, CommandActor,
+    CommandRequest, ControlPlane, ControllerReport, LossState, MoveTarget, NewTask, Observation,
+    ObservedSummary, OrchestrationError, OwnerCommand, OwnerRef, QueueReason, ResourceIdentity,
+    ResumeExhaustion, ResumePolicy, ResumeState, RunnerSnapshot, RunnerState, SchedulingPolicy,
+    TaskEventKind, TaskOutcome, TaskRecord, WorkloadLoss, TASK_RECORD_VERSION,
 };
 use narsor_engine::persistence::paths::{temp_path_for, ServerStatePaths};
 use narsor_engine::persistence::ExecutionStore;
@@ -96,9 +96,7 @@ impl Fixture {
     }
 
     fn create(&self, id: &str) -> TaskRecord {
-        self.control
-            .create_task(new_task(id, "k8s"))
-            .expect("create task")
+        self.control.create_task(new_task(id)).expect("create task")
     }
 
     fn command(&self, id: &str, command: OwnerCommand, key: &str) -> TaskRecord {
@@ -108,9 +106,9 @@ impl Fixture {
             .task
     }
 
-    fn lease(&self, backend: &str, controller: &str) -> BackendLease {
+    fn lease(&self, controller: &str) -> BackendLease {
         self.control
-            .acquire_lease(&backend_id(backend), controller, Duration::minutes(5))
+            .acquire_lease(controller, Duration::minutes(5))
             .expect("acquire lease")
     }
 
@@ -133,14 +131,11 @@ impl Fixture {
             .map(|outcome| outcome.task)
     }
 
-    /// Lets the scheduler admit the task's backend queue, as the control
-    /// plane does before offering a start (U10). A no-op for a task that is
-    /// not queued, or whose backend has no live controller.
-    fn admit(&self, id: &str) {
-        let record = self.control.task(&task(id)).unwrap();
-        self.control
-            .schedule(&record.assignment.backend_id, &limit(16))
-            .expect("admission pass");
+    /// Lets the scheduler admit the queue, as the control plane does before
+    /// offering a start (U10). A no-op for a task that is not queued, or
+    /// while no controller is live.
+    fn admit(&self, _id: &str) {
+        self.control.schedule(&limit(16)).expect("admission pass");
     }
 
     /// Lets the task's runner acknowledge a safe point, when a pause waits
@@ -185,10 +180,6 @@ fn task(id: &str) -> TaskId {
     TaskId::parse(id).expect("valid task id")
 }
 
-fn backend_id(id: &str) -> BackendId {
-    BackendId::parse(id).expect("valid backend id")
-}
-
 fn git_workspace() -> narsor_engine::domain::TaskWorkspace {
     use narsor_engine::domain::{GitIdentity, TaskRepository, TaskRepositorySource, TaskWorkspace};
     TaskWorkspace::single(TaskRepository::new(
@@ -215,11 +206,10 @@ fn launch_spec() -> TaskLaunchSpec {
     )
 }
 
-fn new_task(id: &str, backend: &str) -> NewTask {
+fn new_task(id: &str) -> NewTask {
     NewTask::new(
         task(id),
         OwnerRef::new("oidc:https://issuer|artur"),
-        backend_id(backend),
         launch_spec(),
     )
 }
@@ -282,14 +272,13 @@ fn resource(uid: &str, generation: u64) -> Option<ResourceIdentity> {
 fn creating_a_task_records_a_queued_assignment_with_generation_and_queue_order() {
     let fx = Fixture::new();
     let first = fx.create("task-a");
-    let second = fx.control.create_task(new_task("task-b", "k8s")).unwrap();
+    let second = fx.control.create_task(new_task("task-b")).unwrap();
 
     assert_eq!(first.runner_state, RunnerState::Queued);
     assert_eq!(first.generation, 1);
     assert_eq!(first.revision, 1);
     let created = u64::try_from(fx.clock.now().timestamp_micros()).unwrap();
     assert_eq!(first.position_key, created, "the key is the creation time");
-    assert_eq!(first.assignment.backend_id, backend_id("k8s"));
     assert_eq!(first.assignment.resource_key, "task-a");
     assert_eq!(first.owner, OwnerRef::new("oidc:https://issuer|artur"));
     assert!(first.observed.is_none());
@@ -310,10 +299,10 @@ fn owner_state_since_is_stable_until_the_visible_state_changes() {
     let fx = Fixture::new();
     let created = fx.create("task-a");
     let created_since = created.state_since.unwrap();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
 
     fx.clock.advance(Duration::seconds(30));
-    fx.control.schedule(&backend_id("k8s"), &limit(1)).unwrap();
+    fx.control.schedule(&limit(1)).unwrap();
     let admitted = fx.control.task(&task("task-a")).unwrap();
     assert_eq!(admitted.state_since, Some(created_since));
 
@@ -343,7 +332,7 @@ fn owner_state_since_is_stable_until_the_visible_state_changes() {
 #[test]
 fn desired_generation_grows_monotonically_through_the_whole_lifecycle() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     let running = fx.running("task-1", &lease);
     assert_eq!(running.runner_state, RunnerState::Running);
     assert_eq!(running.generation, 1, "observations never bump generation");
@@ -381,12 +370,12 @@ fn desired_generation_grows_monotonically_through_the_whole_lifecycle() {
 fn owner_commands_need_no_controller_lease() {
     let fx = Fixture::new();
     fx.create("task-1");
-    assert!(fx.control.lease(&backend_id("k8s")).unwrap().is_none());
+    assert!(fx.control.lease().unwrap().is_none());
 
     let archived = fx.command("task-1", OwnerCommand::Archive, "archive-1");
     assert_eq!(archived.runner_state, RunnerState::Archived);
     assert!(
-        fx.control.lease(&backend_id("k8s")).unwrap().is_none(),
+        fx.control.lease().unwrap().is_none(),
         "an owner command neither needs nor creates a lease"
     );
 }
@@ -394,7 +383,7 @@ fn owner_commands_need_no_controller_lease() {
 #[test]
 fn repeating_a_command_with_its_idempotency_key_leaves_one_receipt_and_one_state() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("task-1", &lease);
 
     let request = CommandRequest::new(OwnerCommand::Pause, "pause-1");
@@ -439,7 +428,7 @@ fn repeating_a_command_with_its_idempotency_key_leaves_one_receipt_and_one_state
 #[test]
 fn reusing_an_idempotency_key_for_a_different_command_is_refused() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("task-1", &lease);
     fx.command("task-1", OwnerCommand::Pause, "key-1");
 
@@ -467,7 +456,7 @@ fn reusing_an_idempotency_key_for_a_different_command_is_refused() {
 #[test]
 fn a_command_expecting_an_older_generation_cannot_overwrite_newer_intent() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("task-1", &lease);
     let archived = fx.command("task-1", OwnerCommand::Archive, "archive-1");
 
@@ -493,7 +482,7 @@ fn a_command_expecting_an_older_generation_cannot_overwrite_newer_intent() {
 fn illegal_transitions_are_rejected_with_a_typed_error_and_change_nothing() {
     let fx = Fixture::new();
     let queued = fx.create("task-1");
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
 
     for command in [
         OwnerCommand::Pause,
@@ -529,12 +518,12 @@ fn illegal_transitions_are_rejected_with_a_typed_error_and_change_nothing() {
 #[test]
 fn a_stale_backend_lease_epoch_cannot_report() {
     let fx = Fixture::new();
-    let old = fx.lease("k8s", "controller-a");
+    let old = fx.lease("controller-a");
     fx.create("task-1");
 
     let held = fx
         .control
-        .acquire_lease(&backend_id("k8s"), "controller-b", Duration::minutes(5))
+        .acquire_lease("controller-b", Duration::minutes(5))
         .unwrap_err();
     assert!(matches!(held, OrchestrationError::LeaseHeld { .. }));
 
@@ -544,7 +533,7 @@ fn a_stale_backend_lease_epoch_cannot_report() {
         .unwrap_err();
     assert!(matches!(expired, OrchestrationError::LeaseExpired { .. }));
 
-    let new = fx.lease("k8s", "controller-b");
+    let new = fx.lease("controller-b");
     assert_eq!(new.epoch, old.epoch + 1);
     fx.observe("task-1", &new, Observation::StartAccepted)
         .unwrap();
@@ -574,7 +563,7 @@ fn a_stale_backend_lease_epoch_cannot_report() {
 #[test]
 fn an_expired_lease_nobody_took_over_can_be_renewed_with_the_same_epoch() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.clock.advance(Duration::minutes(10));
     let renewed = fx
         .control
@@ -587,20 +576,36 @@ fn an_expired_lease_nobody_took_over_can_be_renewed_with_the_same_epoch() {
 }
 
 #[test]
-fn a_controller_cannot_report_on_another_backends_task() {
+fn a_second_controller_is_fenced_by_the_one_lease_of_the_server() {
     let fx = Fixture::new();
     fx.create("task-1");
-    let other = fx.lease("docker", "controller-x");
-    let error = fx
-        .observe("task-1", &other, Observation::StartAccepted)
+    let holder = fx.lease("controller-a");
+
+    let taken = fx
+        .control
+        .acquire_lease("controller-x", Duration::minutes(5))
         .unwrap_err();
-    assert!(matches!(error, OrchestrationError::WrongBackend { .. }));
+    assert!(
+        matches!(&taken, OrchestrationError::LeaseHeld { holder, .. } if holder == "controller-a"),
+        "{taken}"
+    );
+    let mut forged = holder.clone();
+    forged.controller_id = "controller-x".to_string();
+    let error = fx
+        .observe("task-1", &forged, Observation::StartAccepted)
+        .unwrap_err();
+    assert!(
+        matches!(error, OrchestrationError::StaleLease { .. }),
+        "{error}"
+    );
+    fx.observe("task-1", &holder, Observation::StartAccepted)
+        .expect("the holder reports");
 }
 
 #[test]
 fn an_older_generation_report_cannot_overwrite_an_archival_intent() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.create("task-1");
     // The controller fetched the start at generation 1, the owner archives
     // before it claims it: the late claim is fenced.
@@ -631,7 +636,7 @@ fn an_older_generation_report_cannot_overwrite_an_archival_intent() {
 #[test]
 fn an_out_of_order_report_for_an_older_resource_generation_is_ignored() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("task-1", &lease);
 
     let newer = report(
@@ -673,7 +678,7 @@ fn an_out_of_order_report_for_an_older_resource_generation_is_ignored() {
 #[test]
 fn an_unexpected_workload_loss_interrupts_without_creating_a_replacement() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     let running = fx.running("task-1", &lease);
 
     let lost = fx
@@ -706,7 +711,7 @@ fn an_unexpected_workload_loss_interrupts_without_creating_a_replacement() {
 #[test]
 fn an_uncertain_workload_loss_becomes_unknown_and_waits_for_resume() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("task-1", &lease);
     let unknown = fx
         .observe(
@@ -723,7 +728,7 @@ fn an_uncertain_workload_loss_becomes_unknown_and_waits_for_resume() {
 #[test]
 fn archiving_queued_provisioning_or_pause_requested_work_fences_it() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
 
     // Queued: nothing was ever created, so it is clean at once.
     fx.create("queued");
@@ -786,7 +791,7 @@ fn archiving_queued_provisioning_or_pause_requested_work_fences_it() {
 #[test]
 fn repeating_archive_converges_on_the_tombstone_and_keeps_the_audit_trail() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("task-1", &lease);
     let first = fx.command("task-1", OwnerCommand::Archive, "archive-1");
     let tombstone = first.archive.clone().expect("tombstone");
@@ -994,7 +999,7 @@ fn terminal(state: &str, status: TerminalStatus) -> Option<TaskOutcome> {
 #[test]
 fn the_outcome_follows_the_latest_end_and_the_archive_freezes_it() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     running_with_workflow(&fx, "task-1", TWO_ENDS, &lease);
 
     report_at(&fx, "task-1", ExecutionStatus::Running, "work");
@@ -1021,7 +1026,7 @@ fn the_outcome_follows_the_latest_end_and_the_archive_freezes_it() {
 #[test]
 fn a_task_archived_without_an_outcome_gets_one_from_where_its_run_stood() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     // Ended before the outcome was kept: its record has none.
     running_with_workflow(&fx, "ended", LIST_END, &lease);
     report_at(&fx, "ended", ExecutionStatus::Completed, "done");
@@ -1104,14 +1109,9 @@ fn archive_freezes_the_step_headers_and_no_later_report_changes_them() {
     .unwrap();
     let owner = OwnerRef::new("oidc:https://issuer|artur");
     fx.control
-        .create_task(NewTask::new(
-            task("task-1"),
-            owner.clone(),
-            backend_id("k8s"),
-            spec,
-        ))
+        .create_task(NewTask::new(task("task-1"), owner.clone(), spec))
         .unwrap();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.observe("task-1", &lease, Observation::StartAccepted)
         .unwrap();
     fx.observe("task-1", &lease, Observation::RunnerReady)
@@ -1215,14 +1215,13 @@ fn creating_a_task_is_idempotent_but_a_different_request_conflicts() {
             narsor_engine::domain::ResolvedEnvironment::harness_only("claude-code"),
             narsor_engine::domain::ResourceProfile::new(1000, 2048),
         ),
-        ..new_task("task-1", "k8s")
+        ..new_task("task-1")
     };
     let conflicting = [
         different_spec,
-        new_task("task-1", "docker"),
         NewTask {
             owner: OwnerRef::new("someone-else"),
-            ..new_task("task-1", "k8s")
+            ..new_task("task-1")
         },
     ];
     for request in conflicting {
@@ -1230,7 +1229,7 @@ fn creating_a_task_is_idempotent_but_a_different_request_conflicts() {
         assert!(matches!(error, OrchestrationError::TaskConflict(_)));
     }
 
-    let mut tampered = new_task("task-2", "k8s");
+    let mut tampered = new_task("task-2");
     tampered.launch_spec.inputs = serde_json::json!({ "feature": "tampered" });
     let error = fx.control.create_task(tampered).unwrap_err();
     assert!(matches!(error, OrchestrationError::InvalidLaunchSpec(_)));
@@ -1280,7 +1279,7 @@ fn a_reconnect_cannot_bootstrap_a_second_runner_on_initialized_task_storage() {
 fn concurrent_mutations_from_threads_serialize_without_lost_updates() {
     let fx = Fixture::new();
     // Archiving, not archived: an archived task's log is cut.
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     let running = fx.running("task-1", &lease);
     fx.command("task-1", OwnerCommand::Archive, "archive-0");
 
@@ -1325,7 +1324,7 @@ fn concurrent_creations_get_distinct_queue_sequences() {
             let control = fx.reopen();
             scope.spawn(move || {
                 control
-                    .create_task(new_task(&format!("task-{index}"), "k8s"))
+                    .create_task(new_task(&format!("task-{index}")))
                     .expect("create");
             });
         }
@@ -1382,7 +1381,7 @@ fn listing_returns_the_active_tasks_in_creation_order_and_the_index_the_archived
 #[test]
 fn the_event_log_is_monotonic_and_survives_reopening() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("task-1", &lease);
     fx.command("task-1", OwnerCommand::Pause, "pause-1");
 
@@ -1426,7 +1425,7 @@ fn the_event_log_is_monotonic_and_survives_reopening() {
 #[test]
 fn a_pause_completes_only_after_the_runner_acknowledged_a_safe_point() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("task-1", &lease);
     let pausing = fx.command("task-1", OwnerCommand::Pause, "pause-1");
 
@@ -1468,7 +1467,7 @@ fn a_pause_completes_only_after_the_runner_acknowledged_a_safe_point() {
 #[test]
 fn recovery_repairs_an_unpublished_event_and_removes_orphaned_temp_files() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("task-1", &lease);
     let paths = fx.root.paths();
 
@@ -1487,7 +1486,7 @@ fn recovery_repairs_an_unpublished_event_and_removes_orphaned_temp_files() {
     let torn = [
         temp_path_for(&paths.orchestration_task_file("task-1")),
         temp_path_for(&paths.orchestration_task_event_file("task-1", 9)),
-        temp_path_for(&paths.backend_lease_file("k8s")),
+        temp_path_for(&paths.controller_lease_file()),
     ];
     for path in &torn {
         fs::write(path, b"{\"half\":").unwrap();
@@ -1526,7 +1525,7 @@ fn logged_sequences(fx: &Fixture, id: &str) -> Vec<u64> {
 #[test]
 fn archiving_a_task_deletes_its_old_events_and_keeps_the_log_readable() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("task-1", &lease);
     fx.command("task-1", OwnerCommand::Archive, "archive-1");
     assert!(
@@ -1553,7 +1552,7 @@ fn archiving_a_task_deletes_its_old_events_and_keeps_the_log_readable() {
 #[test]
 fn startup_deletes_the_old_events_of_a_task_archived_before_the_log_was_cut() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("task-1", &lease);
     let dir = fx.root.paths().orchestration_task_events_dir("task-1");
     let before: Vec<(PathBuf, Vec<u8>)> = fs::read_dir(&dir)
@@ -1587,7 +1586,7 @@ fn startup_deletes_the_old_events_of_a_task_archived_before_the_log_was_cut() {
 #[test]
 fn a_live_task_with_a_hole_at_the_head_of_its_log_is_still_refused() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("task-1", &lease);
     fs::remove_file(fx.root.paths().orchestration_task_event_file("task-1", 1)).unwrap();
 
@@ -1598,7 +1597,7 @@ fn a_live_task_with_a_hole_at_the_head_of_its_log_is_still_refused() {
 fn a_mutation_after_an_interrupted_publish_keeps_the_log_gapless() {
     let fx = Fixture::new();
     fx.create("task-1");
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.observe("task-1", &lease, Observation::StartAccepted)
         .unwrap();
     // Created (1), admitted (2), start accepted (3): lose the last publish.
@@ -1636,7 +1635,7 @@ fn an_unknown_task_is_reported_as_not_found_without_creating_debris() {
 fn reading_the_event_log_while_a_writer_appends_never_sees_a_gap() {
     let fx = Fixture::new();
     // Archiving, not archived: an archived task's log is cut.
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     let running = fx.running("task-1", &lease);
     let last = running.revision + 1 + 50;
     fx.command("task-1", OwnerCommand::Archive, "archive-0");
@@ -1669,7 +1668,7 @@ fn reading_the_event_log_while_a_writer_appends_never_sees_a_gap() {
 #[test]
 fn reading_the_event_log_while_the_task_is_archived_never_fails() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("task-1", &lease);
     fx.command("task-1", OwnerCommand::Archive, "archive-0");
     let done = std::sync::atomic::AtomicBool::new(false);
@@ -1734,13 +1733,8 @@ fn reading_the_event_log_while_the_task_is_archived_never_fails() {
 // Admission by backend capacity (U10)
 // ---------------------------------------------------------------------------
 
-fn k8s() -> BackendId {
-    backend_id("k8s")
-}
-
 fn limit(slots: u32) -> SchedulingPolicy {
     SchedulingPolicy {
-        backend: BackendAvailability::Available,
         max_concurrent_tasks: Some(slots),
     }
 }
@@ -1753,14 +1747,12 @@ fn reason(fx: &Fixture, id: &str) -> Option<QueueReason> {
         .map(|queue| queue.reason)
 }
 
-/// The ids of the backend's tasks in queue order, as the control plane lists
-/// them.
-fn queue_order(fx: &Fixture, backend: &str) -> Vec<String> {
+/// The ids of the tasks in queue order, as the control plane lists them.
+fn queue_order(fx: &Fixture) -> Vec<String> {
     fx.control
         .list_tasks()
         .unwrap()
         .into_iter()
-        .filter(|task| task.assignment.backend_id == backend_id(backend))
         .map(|task| task.task_id.to_string())
         .collect()
 }
@@ -1830,16 +1822,13 @@ fn stored_json(fx: &Fixture, id: &str) -> serde_json::Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 
-/// The backend's tasks that are not archived, in queue order.
-fn live_order(fx: &Fixture, backend: &str) -> Vec<String> {
+/// The tasks that are not archived, in queue order.
+fn live_order(fx: &Fixture) -> Vec<String> {
     fx.control
         .list_tasks()
         .unwrap()
         .into_iter()
-        .filter(|task| {
-            task.assignment.backend_id == backend_id(backend)
-                && task.runner_state != RunnerState::Archived
-        })
+        .filter(|task| task.runner_state != RunnerState::Archived)
         .map(|task| task.task_id.to_string())
         .collect()
 }
@@ -1869,66 +1858,69 @@ fn report_now(
 #[test]
 fn a_controller_cannot_start_a_task_the_scheduler_did_not_admit() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.create("task-1");
 
     let refused = report_now(&fx, "task-1", &lease, Observation::StartAccepted).unwrap_err();
     assert!(matches!(refused, OrchestrationError::NotAdmitted(_)));
     assert_eq!(fx.control.task(&task("task-1")).unwrap().revision, 1);
 
-    assert_eq!(
-        fx.control.schedule(&k8s(), &limit(1)).unwrap(),
-        [task("task-1")]
-    );
+    assert_eq!(fx.control.schedule(&limit(1)).unwrap(), [task("task-1")]);
     assert_eq!(reason(&fx, "task-1"), Some(QueueReason::Admitted));
     let started = report_now(&fx, "task-1", &lease, Observation::StartAccepted).unwrap();
     assert_eq!(started.runner_state, RunnerState::Provisioning);
     // Leaving the queue drops the reservation: the runner_state holds the slot.
     assert_eq!(started.reservation, None);
     assert_eq!(started.queue, None);
-    assert_eq!(fx.control.capacity_in_use(&k8s()).unwrap(), 1);
+    assert_eq!(fx.control.total_capacity_in_use().unwrap(), 1);
 }
 
 #[test]
-fn one_global_budget_is_shared_by_queues_on_different_backends() {
+fn the_tasks_of_every_owner_share_one_queue_and_one_slot_budget() {
     let fx = Fixture::new();
-    fx.lease("k8s", "controller-k8s");
-    fx.lease("backend-b", "controller-b");
-    fx.create("task-k8s");
+    fx.lease("controller-a");
+    fx.create("task-a");
+    fx.clock.advance(Duration::seconds(1));
     fx.control
-        .create_task(new_task("task-b", "backend-b"))
+        .create_task(NewTask::new(
+            task("task-b"),
+            OwnerRef::new("oidc:https://issuer|someone-else"),
+            launch_spec(),
+        ))
         .unwrap();
 
-    fx.control.schedule(&k8s(), &limit(1)).unwrap();
-    fx.control
-        .schedule(&backend_id("backend-b"), &limit(1))
-        .unwrap();
+    fx.control.schedule(&limit(1)).unwrap();
 
-    assert_eq!(reason(&fx, "task-k8s"), Some(QueueReason::Admitted));
-    assert_eq!(
-        reason(&fx, "task-b"),
-        Some(QueueReason::WaitingForCapacity {
-            position: 1,
-            running: 1,
-            limit: 1,
-        })
-    );
+    assert_eq!(reason(&fx, "task-a"), Some(QueueReason::Admitted));
+    let waiting = QueueReason::WaitingForCapacity {
+        position: 1,
+        running: 1,
+        limit: 1,
+    };
+    assert_eq!(reason(&fx, "task-b"), Some(waiting));
+    assert_eq!(fx.control.total_capacity_in_use().unwrap(), 1);
+
+    // A move reorders the one queue; the admitted task keeps its slot.
+    move_to(&fx, "task-b", MoveTarget::Top).unwrap();
+    fx.control.schedule(&limit(1)).unwrap();
+    assert_eq!(queue_order(&fx), ["task-b", "task-a"]);
+    assert_eq!(reason(&fx, "task-a"), Some(QueueReason::Admitted));
     assert_eq!(fx.control.total_capacity_in_use().unwrap(), 1);
 }
 
 #[test]
 fn at_capacity_rank_orders_the_waiting_and_a_move_reorders_them_without_preemption() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.create("running");
-    fx.control.schedule(&k8s(), &limit(1)).unwrap();
+    fx.control.schedule(&limit(1)).unwrap();
     report_now(&fx, "running", &lease, Observation::StartAccepted).unwrap();
     report_now(&fx, "running", &lease, Observation::RunnerReady).unwrap();
 
     fx.create("first");
     fx.create("second");
     fx.create("third");
-    fx.control.schedule(&k8s(), &limit(1)).unwrap();
+    fx.control.schedule(&limit(1)).unwrap();
 
     let waiting = |position| QueueReason::WaitingForCapacity {
         position,
@@ -1944,18 +1936,18 @@ fn at_capacity_rank_orders_the_waiting_and_a_move_reorders_them_without_preempti
     assert_eq!(running.generation, 1);
 
     // A repeated pass over an unchanged backend writes nothing.
-    assert!(fx.control.schedule(&k8s(), &limit(1)).unwrap().is_empty());
+    assert!(fx.control.schedule(&limit(1)).unwrap().is_empty());
 
     // Moving the last task to the top puts it at the front of the waiting.
     let (_, changed) = move_to(&fx, "third", MoveTarget::Top).expect("move");
     assert!(changed);
-    fx.control.schedule(&k8s(), &limit(1)).unwrap();
+    fx.control.schedule(&limit(1)).unwrap();
     assert_eq!(reason(&fx, "third"), Some(waiting(1)));
     assert_eq!(reason(&fx, "first"), Some(waiting(2)));
     assert_eq!(reason(&fx, "second"), Some(waiting(3)));
 
     // One more slot: exactly the first in line is admitted.
-    let admitted = fx.control.schedule(&k8s(), &limit(2)).unwrap();
+    let admitted = fx.control.schedule(&limit(2)).unwrap();
     assert!(admitted.contains(&task("third")));
     assert_eq!(reason(&fx, "third"), Some(QueueReason::Admitted));
     assert_eq!(
@@ -1969,7 +1961,7 @@ fn at_capacity_rank_orders_the_waiting_and_a_move_reorders_them_without_preempti
 
     // Lowering the limit again takes the reservation back: nothing started
     // on it, and the task keeps its place in the queue.
-    fx.control.schedule(&k8s(), &limit(1)).unwrap();
+    fx.control.schedule(&limit(1)).unwrap();
     assert_eq!(
         reason(&fx, "third"),
         Some(QueueReason::WaitingForCapacity {
@@ -1984,7 +1976,7 @@ fn at_capacity_rank_orders_the_waiting_and_a_move_reorders_them_without_preempti
         .unwrap()
         .reservation
         .is_none());
-    assert_eq!(fx.control.capacity_in_use(&k8s()).unwrap(), 1);
+    assert_eq!(fx.control.total_capacity_in_use().unwrap(), 1);
     assert!(matches!(
         report_now(&fx, "first", &lease, Observation::StartAccepted),
         Err(OrchestrationError::NotAdmitted(_))
@@ -1995,64 +1987,41 @@ fn at_capacity_rank_orders_the_waiting_and_a_move_reorders_them_without_preempti
 fn an_offline_controller_withholds_capacity_but_keeps_granted_reservations() {
     let fx = Fixture::new();
     fx.create("task-1");
-    fx.control.schedule(&k8s(), &limit(2)).unwrap();
+    fx.control.schedule(&limit(2)).unwrap();
     assert_eq!(reason(&fx, "task-1"), Some(QueueReason::ControllerOffline));
 
-    let lease = fx.lease("k8s", "controller-a");
-    fx.control.schedule(&k8s(), &limit(2)).unwrap();
+    let lease = fx.lease("controller-a");
+    fx.control.schedule(&limit(2)).unwrap();
     assert_eq!(reason(&fx, "task-1"), Some(QueueReason::Admitted));
 
     // Revoking the controller expires its lease: the backend is offline.
     fx.control
-        .revoke_lease(&k8s(), "controller-a")
+        .revoke_lease("controller-a")
         .unwrap()
         .expect("held lease");
     fx.create("task-2");
-    fx.control.schedule(&k8s(), &limit(2)).unwrap();
+    fx.control.schedule(&limit(2)).unwrap();
     assert_eq!(reason(&fx, "task-2"), Some(QueueReason::ControllerOffline));
     assert_eq!(reason(&fx, "task-1"), Some(QueueReason::Admitted));
     assert!(report_now(&fx, "task-1", &lease, Observation::StartAccepted).is_err());
 
     // A lease that merely ran out withholds capacity the same way.
-    fx.lease("k8s", "controller-b");
+    fx.lease("controller-b");
     fx.clock.advance(Duration::minutes(10));
-    fx.control.schedule(&k8s(), &limit(2)).unwrap();
+    fx.control.schedule(&limit(2)).unwrap();
     assert_eq!(reason(&fx, "task-2"), Some(QueueReason::ControllerOffline));
 
-    let lease = fx.lease("k8s", "controller-b");
-    fx.control.schedule(&k8s(), &limit(2)).unwrap();
+    let lease = fx.lease("controller-b");
+    fx.control.schedule(&limit(2)).unwrap();
     assert_eq!(reason(&fx, "task-2"), Some(QueueReason::Admitted));
     report_now(&fx, "task-1", &lease, Observation::StartAccepted).expect("first in line starts");
 }
 
 #[test]
-fn an_unknown_backend_admits_nothing_and_says_so() {
-    let fx = Fixture::new();
-    fx.lease("k8s", "controller-a");
-    fx.create("task-1");
-    fx.control
-        .schedule(
-            &k8s(),
-            &SchedulingPolicy {
-                backend: BackendAvailability::Unavailable("backend 'k8s' is not registered".into()),
-                max_concurrent_tasks: Some(1),
-            },
-        )
-        .unwrap();
-    assert_eq!(
-        reason(&fx, "task-1"),
-        Some(QueueReason::BackendUnknown {
-            detail: "backend 'k8s' is not registered".into()
-        })
-    );
-    assert_eq!(fx.control.task(&task("task-1")).unwrap().reservation, None);
-}
-
-#[test]
 fn which_lifecycles_hold_capacity() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
-    let in_use = || fx.control.capacity_in_use(&k8s()).unwrap();
+    let lease = fx.lease("controller-a");
+    let in_use = || fx.control.total_capacity_in_use().unwrap();
 
     fx.create("task-1");
     assert_eq!(in_use(), 0, "an unadmitted task holds nothing");
@@ -2083,11 +2052,11 @@ fn which_lifecycles_hold_capacity() {
 #[test]
 fn archive_releases_an_admitted_or_provisioning_task_deterministically() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     for id in ["admitted", "provisioning", "waiting"] {
         fx.create(id);
     }
-    fx.control.schedule(&k8s(), &limit(2)).unwrap();
+    fx.control.schedule(&limit(2)).unwrap();
     report_now(&fx, "provisioning", &lease, Observation::StartAccepted).unwrap();
     assert_eq!(
         reason(&fx, "waiting"),
@@ -2103,35 +2072,35 @@ fn archive_releases_an_admitted_or_provisioning_task_deterministically() {
     let archived = fx.command("admitted", OwnerCommand::Archive, "archive-a");
     assert_eq!(archived.runner_state, RunnerState::Archived);
     assert_eq!(archived.reservation, None);
-    fx.control.schedule(&k8s(), &limit(2)).unwrap();
+    fx.control.schedule(&limit(2)).unwrap();
     assert_eq!(reason(&fx, "waiting"), Some(QueueReason::Admitted));
 
     // Cancelled provisioning holds its slot until deletion is confirmed.
     fx.command("provisioning", OwnerCommand::Archive, "archive-p");
     fx.create("next");
-    fx.control.schedule(&k8s(), &limit(2)).unwrap();
+    fx.control.schedule(&limit(2)).unwrap();
     assert!(matches!(
         reason(&fx, "next"),
         Some(QueueReason::WaitingForCapacity { running: 2, .. })
     ));
     fx.observe("provisioning", &lease, Observation::ResourcesDeleted)
         .unwrap();
-    fx.control.schedule(&k8s(), &limit(2)).unwrap();
+    fx.control.schedule(&limit(2)).unwrap();
     assert_eq!(reason(&fx, "next"), Some(QueueReason::Admitted));
 }
 
 #[test]
 fn concurrent_creation_and_admission_never_exceed_the_limit() {
     let fx = Fixture::new();
-    fx.lease("k8s", "controller-a");
+    fx.lease("controller-a");
     std::thread::scope(|scope| {
         for index in 0..12 {
             let control = fx.reopen();
             scope.spawn(move || {
                 control
-                    .create_task(new_task(&format!("task-{index}"), "k8s"))
+                    .create_task(new_task(&format!("task-{index}")))
                     .expect("create");
-                control.schedule(&k8s(), &limit(3)).expect("schedule");
+                control.schedule(&limit(3)).expect("schedule");
             });
         }
     });
@@ -2142,7 +2111,7 @@ fn concurrent_creation_and_admission_never_exceed_the_limit() {
         .map(|task| task.queue_sequence)
         .collect();
     assert_eq!(admitted.len(), 3, "{admitted:?}");
-    assert_eq!(fx.control.capacity_in_use(&k8s()).unwrap(), 3);
+    assert_eq!(fx.control.total_capacity_in_use().unwrap(), 3);
 }
 
 #[test]
@@ -2150,7 +2119,7 @@ fn a_schedule_racing_a_lowered_limit_leaves_the_slots_within_the_new_limit() {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     let fx = Fixture::new();
-    fx.lease("k8s", "controller-a");
+    fx.lease("controller-a");
     for index in 0..10 {
         fx.create(&format!("task-{index}"));
     }
@@ -2161,7 +2130,7 @@ fn a_schedule_racing_a_lowered_limit_leaves_the_slots_within_the_new_limit() {
             let current = &current;
             scope.spawn(move || {
                 control
-                    .schedule_with(&k8s(), || limit(current.load(Ordering::SeqCst)))
+                    .schedule_with(|| limit(current.load(Ordering::SeqCst)))
                     .expect("schedule");
             });
         }
@@ -2170,12 +2139,12 @@ fn a_schedule_racing_a_lowered_limit_leaves_the_slots_within_the_new_limit() {
         scope.spawn(move || {
             current.store(2, Ordering::SeqCst);
             control
-                .schedule_with(&k8s(), || limit(current.load(Ordering::SeqCst)))
+                .schedule_with(|| limit(current.load(Ordering::SeqCst)))
                 .expect("schedule");
         });
     });
     assert_eq!(
-        fx.control.capacity_in_use(&k8s()).unwrap(),
+        fx.control.total_capacity_in_use().unwrap(),
         2,
         "no task is admitted above the lowered limit"
     );
@@ -2187,12 +2156,12 @@ fn a_move_places_a_queued_task_before_after_at_the_top_or_at_the_bottom() {
     for id in ["a", "b", "c"] {
         fx.create(id);
     }
-    assert_eq!(queue_order(&fx, "k8s"), ["a", "b", "c"]);
+    assert_eq!(queue_order(&fx), ["a", "b", "c"]);
 
     let (record, changed) = move_to(&fx, "c", MoveTarget::Top).unwrap();
     assert!(changed);
     assert_eq!(record.generation, 1);
-    assert_eq!(queue_order(&fx, "k8s"), ["c", "a", "b"]);
+    assert_eq!(queue_order(&fx), ["c", "a", "b"]);
     assert_eq!(
         record.last_event.kind,
         TaskEventKind::Moved {
@@ -2203,11 +2172,11 @@ fn a_move_places_a_queued_task_before_after_at_the_top_or_at_the_bottom() {
     );
 
     move_to(&fx, "a", after("b")).unwrap();
-    assert_eq!(queue_order(&fx, "k8s"), ["c", "b", "a"]);
+    assert_eq!(queue_order(&fx), ["c", "b", "a"]);
     move_to(&fx, "a", before("b")).unwrap();
-    assert_eq!(queue_order(&fx, "k8s"), ["c", "a", "b"]);
+    assert_eq!(queue_order(&fx), ["c", "a", "b"]);
     move_to(&fx, "c", MoveTarget::Bottom).unwrap();
-    assert_eq!(queue_order(&fx, "k8s"), ["a", "b", "c"]);
+    assert_eq!(queue_order(&fx), ["a", "b", "c"]);
 }
 
 #[test]
@@ -2228,30 +2197,9 @@ fn a_move_that_changes_nothing_writes_and_announces_nothing() {
 }
 
 #[test]
-fn a_new_task_joins_the_end_of_its_own_backends_queue() {
-    let fx = Fixture::new();
-    let a = fx.create("a");
-    let other = fx.control.create_task(new_task("other", "docker")).unwrap();
-    let b = fx.create("b");
-
-    assert_eq!(
-        other.position_key, a.position_key,
-        "keys count per backend: another backend's key does not push it"
-    );
-    assert_eq!(b.position_key, a.position_key + 1);
-    let waiting = |fx: &Fixture, id: &str| match reason(fx, id) {
-        Some(QueueReason::WaitingForCapacity { position, .. }) => position,
-        other => panic!("{id} should wait, got {other:?}"),
-    };
-    let _lease = fx.lease("k8s", "controller-a");
-    fx.control.schedule(&k8s(), &limit(0)).unwrap();
-    assert_eq!(waiting(&fx, "b"), 2, "a new task waits at place #2");
-}
-
-#[test]
 fn tasks_that_hold_a_slot_or_finished_keep_their_place_when_a_queued_one_passes_them() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("running", &lease);
     fx.create("queued");
     fx.create("late");
@@ -2259,13 +2207,13 @@ fn tasks_that_hold_a_slot_or_finished_keep_their_place_when_a_queued_one_passes_
     fx.observe("running", &lease, Observation::ResourcesDeleted)
         .unwrap();
     // The archived task left the listing of the queue for the archive.
-    assert_eq!(queue_order(&fx, "k8s"), ["queued", "late"]);
+    assert_eq!(queue_order(&fx), ["queued", "late"]);
     let archived = fx.control.task(&task("running")).unwrap();
 
     move_to(&fx, "late", MoveTarget::Top).unwrap();
-    assert_eq!(queue_order(&fx, "k8s"), ["late", "queued"]);
+    assert_eq!(queue_order(&fx), ["late", "queued"]);
     move_to(&fx, "late", MoveTarget::Bottom).unwrap();
-    assert_eq!(queue_order(&fx, "k8s"), ["queued", "late"]);
+    assert_eq!(queue_order(&fx), ["queued", "late"]);
     let finished = fx.control.task(&task("running")).unwrap();
     assert_eq!(finished.runner_state, RunnerState::Archived);
     assert_eq!(
@@ -2277,10 +2225,10 @@ fn tasks_that_hold_a_slot_or_finished_keep_their_place_when_a_queued_one_passes_
 #[test]
 fn the_waiting_position_counts_only_queued_tasks() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("running", &lease);
     fx.create("queued");
-    fx.control.schedule(&k8s(), &limit(1)).unwrap();
+    fx.control.schedule(&limit(1)).unwrap();
     assert_eq!(
         reason(&fx, "queued"),
         Some(QueueReason::WaitingForCapacity {
@@ -2295,7 +2243,7 @@ fn the_waiting_position_counts_only_queued_tasks() {
 #[test]
 fn a_move_is_generation_checked_and_only_for_the_queued() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.create("queued");
     fx.create("other");
 
@@ -2304,7 +2252,7 @@ fn a_move_is_generation_checked_and_only_for_the_queued() {
         .move_task(&task("queued"), &MoveTarget::Bottom, Some(7))
         .unwrap_err();
     assert!(matches!(stale, OrchestrationError::StaleGeneration { .. }));
-    assert_eq!(queue_order(&fx, "k8s"), ["queued", "other"]);
+    assert_eq!(queue_order(&fx), ["queued", "other"]);
 
     let (record, changed) = fx
         .control
@@ -2324,7 +2272,7 @@ fn a_move_is_generation_checked_and_only_for_the_queued() {
         }
     ));
     assert_eq!(fx.control.task(&task("running")).unwrap(), running);
-    assert_eq!(queue_order(&fx, "k8s"), ["other", "queued", "running"]);
+    assert_eq!(queue_order(&fx), ["other", "queued", "running"]);
 }
 
 #[test]
@@ -2332,11 +2280,8 @@ fn a_move_refuses_an_anchor_that_is_missing_foreign_or_the_task_itself() {
     let fx = Fixture::new();
     fx.create("a");
     fx.create("b");
-    fx.control
-        .create_task(new_task("elsewhere", "docker"))
-        .unwrap();
 
-    for anchor in ["missing", "elsewhere", "a"] {
+    for anchor in ["missing", "a"] {
         let error = move_to(&fx, "a", before(anchor)).unwrap_err();
         assert!(
             matches!(error, OrchestrationError::InvalidMoveAnchor { .. }),
@@ -2345,7 +2290,7 @@ fn a_move_refuses_an_anchor_that_is_missing_foreign_or_the_task_itself() {
     }
     let error = move_to(&fx, "missing", MoveTarget::Top).unwrap_err();
     assert!(matches!(error, OrchestrationError::TaskNotFound(_)));
-    assert_eq!(queue_order(&fx, "k8s"), ["a", "b"]);
+    assert_eq!(queue_order(&fx), ["a", "b"]);
     assert_eq!(fx.control.task(&task("a")).unwrap().revision, 1);
 }
 
@@ -2366,7 +2311,7 @@ fn concurrent_moves_are_serialized_and_leave_one_consistent_order() {
         handle.join().unwrap();
     }
 
-    let order = queue_order(&fx, "k8s");
+    let order = queue_order(&fx);
     assert_eq!(order, ["d", "b", "c", "a"]);
     let keys: Vec<u64> = fx
         .control
@@ -2412,7 +2357,7 @@ fn a_move_into_a_gap_with_room_writes_only_the_moved_task() {
     assert!(changed);
     let (p, n) = (key_of(&fx, "p"), key_of(&fx, "n"));
     assert_eq!(record.position_key, p + (n - p) / 2);
-    assert_eq!(queue_order(&fx, "k8s"), ["p", "x", "n"]);
+    assert_eq!(queue_order(&fx), ["p", "x", "n"]);
     assert_eq!(
         ["p", "n"].map(|id| stored_json(&fx, id)),
         neighbours,
@@ -2433,7 +2378,7 @@ fn a_move_refused_at_its_commit_keeps_the_order_and_the_room_it_made() {
 
     move_to(&fx, "c", before("b")).unwrap_err();
 
-    assert_eq!(queue_order(&fx, "k8s"), ["a", "b", "c"]);
+    assert_eq!(queue_order(&fx), ["a", "b", "c"]);
     assert!(
         key_of(&fx, "a") < a_before,
         "the neighbour keeps the room it made"
@@ -2447,7 +2392,7 @@ fn a_move_refused_at_its_commit_keeps_the_order_and_the_room_it_made() {
     // The same move goes through once the fault is gone.
     fs::remove_dir(fx.root.paths().orchestration_task_lock_file("c")).unwrap();
     move_to(&fx, "c", before("b")).unwrap();
-    assert_eq!(queue_order(&fx, "k8s"), ["a", "c", "b"]);
+    assert_eq!(queue_order(&fx), ["a", "c", "b"]);
 }
 
 #[test]
@@ -2459,7 +2404,7 @@ fn an_archived_task_has_no_place_in_the_queue_and_cannot_anchor_a_move() {
 
     let (record, _) = move_to(&fx, "x", after("p")).unwrap();
 
-    assert_eq!(live_order(&fx, "k8s"), ["p", "x", "n"]);
+    assert_eq!(live_order(&fx), ["p", "x", "n"]);
     assert_eq!(
         record.last_event.kind,
         TaskEventKind::Moved {
@@ -2489,7 +2434,7 @@ fn a_move_event_names_only_the_movers_tasks_but_ranks_the_whole_queue() {
     fx.control
         .create_task(NewTask {
             owner: OwnerRef::new("someone-else"),
-            ..new_task("theirs", "k8s")
+            ..new_task("theirs")
         })
         .unwrap();
     fx.create("mine-2");
@@ -2502,7 +2447,7 @@ fn a_move_event_names_only_the_movers_tasks_but_ranks_the_whole_queue() {
             order: vec![task("mine-2"), task("mine-1")],
         }
     );
-    assert_eq!(queue_order(&fx, "k8s"), ["mine-2", "mine-1", "theirs"]);
+    assert_eq!(queue_order(&fx), ["mine-2", "mine-1", "theirs"]);
     let (record, _) = move_to(&fx, "mine-1", MoveTarget::Top).unwrap();
     assert!(matches!(
         record.last_event.kind,
@@ -2613,14 +2558,14 @@ fn version_one_records_get_keys_once_by_priority_then_arrival() {
 
     // The migrated queue admits by the new key, and takes new tasks last.
     let _lease = reopened
-        .acquire_lease(&k8s(), "controller-a", Duration::minutes(5))
+        .acquire_lease("controller-a", Duration::minutes(5))
         .unwrap();
-    reopened.schedule(&k8s(), &limit(1)).unwrap();
+    reopened.schedule(&limit(1)).unwrap();
     assert_eq!(
         reopened.task(&task("third")).unwrap().queue.unwrap().reason,
         QueueReason::Admitted
     );
-    let fourth = reopened.create_task(new_task("fourth", "k8s")).unwrap();
+    let fourth = reopened.create_task(new_task("fourth")).unwrap();
     assert!(fourth.position_key > third + 2);
 }
 
@@ -2698,20 +2643,20 @@ fn resuming_an_interrupted_migration_keeps_the_migrated_tasks_in_front() {
 }
 
 #[test]
-fn a_version_one_record_that_appears_after_the_backend_was_remembered_does_not_deadlock() {
+fn a_version_one_record_that_appears_after_the_queue_was_remembered_does_not_deadlock() {
     let fx = Fixture::new();
     fx.create("a");
     fx.create("b");
     let control = fx.reopen();
-    // Remembers the backend as migrated.
-    control.schedule(&k8s(), &limit(1)).unwrap();
+    // Remembers the queue as migrated.
+    control.schedule(&limit(1)).unwrap();
     downgrade_to_v1(&fx, "b", 0);
 
     let (sender, receiver) = std::sync::mpsc::channel();
     let worker = control.clone();
     std::thread::spawn(move || {
-        let first = worker.schedule(&k8s(), &limit(1)).map(|_| ());
-        let second = worker.schedule(&k8s(), &limit(1)).map(|_| ());
+        let first = worker.schedule(&limit(1)).map(|_| ());
+        let second = worker.schedule(&limit(1)).map(|_| ());
         let _ = sender.send((first, second));
     });
     let (first, second) = receiver
@@ -2721,7 +2666,7 @@ fn a_version_one_record_that_appears_after_the_backend_was_remembered_does_not_d
         matches!(first, Err(OrchestrationError::LegacyRecordAppeared { .. })),
         "{first:?}"
     );
-    second.expect("the retry migrates the backend first");
+    second.expect("the retry migrates the queue first");
     assert_eq!(
         control.task(&task("b")).unwrap().record_version,
         TASK_RECORD_VERSION
@@ -2781,7 +2726,7 @@ fn a_priority_changed_event_from_an_old_log_still_reads() {
 /// plane admits it.
 fn run_in_single_slot(fx: &Fixture, id: &str, lease: &BackendLease) {
     fx.create(id);
-    fx.control.schedule(&k8s(), &limit(1)).unwrap();
+    fx.control.schedule(&limit(1)).unwrap();
     report_now(fx, id, lease, Observation::StartAccepted).unwrap();
     report_now(fx, id, lease, Observation::RunnerReady).unwrap();
 }
@@ -2799,7 +2744,7 @@ fn stopped_beside_a_running_task(fx: &Fixture, lease: &BackendLease) {
 #[test]
 fn resuming_a_paused_task_with_a_free_slot_provisions_it() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     stopped_beside_a_running_task(&fx, &lease);
 
     let resume = CommandRequest::new(OwnerCommand::Resume, "resume-1");
@@ -2838,11 +2783,11 @@ fn resuming_a_paused_task_with_a_free_slot_provisions_it() {
 #[test]
 fn resuming_on_a_full_backend_queues_the_task_at_its_own_place() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     stopped_beside_a_running_task(&fx, &lease);
     fx.create("older");
     fx.create("newer");
-    fx.control.schedule(&k8s(), &limit(1)).unwrap();
+    fx.control.schedule(&limit(1)).unwrap();
     let generation_before = fx.control.task(&task("paused")).unwrap().generation;
 
     let outcome = fx
@@ -2858,11 +2803,8 @@ fn resuming_on_a_full_backend_queues_the_task_at_its_own_place() {
     assert_eq!(outcome.task.generation, generation_before + 1);
     assert!(outcome.task.reservation.is_none(), "no slot is held yet");
     assert!(!outcome.task.holds_capacity());
-    assert_eq!(fx.control.capacity_in_use(&k8s()).unwrap(), 1);
-    assert_eq!(
-        queue_order(&fx, "k8s"),
-        ["paused", "other", "older", "newer"]
-    );
+    assert_eq!(fx.control.total_capacity_in_use().unwrap(), 1);
+    assert_eq!(queue_order(&fx), ["paused", "other", "older", "newer"]);
     // The running task is untouched (R11).
     let other = fx.control.task(&task("other")).unwrap();
     assert_eq!(other.runner_state, RunnerState::Running);
@@ -2881,7 +2823,7 @@ fn resuming_on_a_full_backend_queues_the_task_at_its_own_place() {
 
     // The first slot released goes to the resumed task: it was created
     // before the waiting ones, and the resume kept its place.
-    fx.control.schedule(&k8s(), &limit(1)).unwrap();
+    fx.control.schedule(&limit(1)).unwrap();
     assert_eq!(
         reason(&fx, "paused"),
         Some(QueueReason::WaitingForCapacity {
@@ -2893,7 +2835,7 @@ fn resuming_on_a_full_backend_queues_the_task_at_its_own_place() {
     fx.command("other", OwnerCommand::Pause, "pause-other");
     fx.observe("other", &lease, Observation::PausedAtSafePoint)
         .unwrap();
-    fx.control.schedule(&k8s(), &limit(1)).unwrap();
+    fx.control.schedule(&limit(1)).unwrap();
     assert_eq!(reason(&fx, "paused"), Some(QueueReason::Admitted));
     assert_eq!(
         reason(&fx, "older"),
@@ -2914,7 +2856,7 @@ fn resuming_on_a_full_backend_queues_the_task_at_its_own_place() {
 #[test]
 fn a_resume_through_the_queue_keeps_its_launch_authorization() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     stopped_beside_a_running_task(&fx, &lease);
     fx.control
         .command_with_capacity(
@@ -2926,7 +2868,7 @@ fn a_resume_through_the_queue_keeps_its_launch_authorization() {
     fx.command("other", OwnerCommand::Pause, "pause-other");
     fx.observe("other", &lease, Observation::PausedAtSafePoint)
         .unwrap();
-    fx.control.schedule(&k8s(), &limit(1)).unwrap();
+    fx.control.schedule(&limit(1)).unwrap();
 
     let queued = fx.control.task(&task("paused")).unwrap();
     let accepted = report_now(&fx, "paused", &lease, Observation::StartAccepted).unwrap();
@@ -2948,7 +2890,7 @@ fn a_resume_through_the_queue_keeps_its_launch_authorization() {
 fn paused_behind_a_running_task(fx: &Fixture, lease: &BackendLease) {
     fx.create("t1");
     fx.create("t2");
-    fx.control.schedule(&k8s(), &limit(2)).unwrap();
+    fx.control.schedule(&limit(2)).unwrap();
     for id in ["t1", "t2"] {
         report_now(fx, id, lease, Observation::StartAccepted).unwrap();
         report_now(fx, id, lease, Observation::RunnerReady).unwrap();
@@ -2958,7 +2900,7 @@ fn paused_behind_a_running_task(fx: &Fixture, lease: &BackendLease) {
         .unwrap();
     fx.create("t3");
     fx.create("t4");
-    fx.control.schedule(&k8s(), &limit(1)).unwrap();
+    fx.control.schedule(&limit(1)).unwrap();
 }
 
 /// The owner answers `id` while the backend is full: the answer resumes
@@ -2980,19 +2922,19 @@ fn release_the_slot_of_t1(fx: &Fixture, lease: &BackendLease) {
     fx.command("t1", OwnerCommand::Pause, "pause-t1");
     fx.observe("t1", lease, Observation::PausedAtSafePoint)
         .unwrap();
-    fx.control.schedule(&k8s(), &limit(1)).unwrap();
+    fx.control.schedule(&limit(1)).unwrap();
 }
 
 #[test]
 fn an_answered_task_waits_at_its_own_place_and_starts_on_its_turn() {
     // free slot, sends it back to the queue without moving it.
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     paused_behind_a_running_task(&fx, &lease);
 
     answer_on_a_full_backend(&fx, "t2");
 
-    assert_eq!(queue_order(&fx, "k8s"), ["t1", "t2", "t3", "t4"]);
+    assert_eq!(queue_order(&fx), ["t1", "t2", "t3", "t4"]);
     release_the_slot_of_t1(&fx, &lease);
     assert_eq!(reason(&fx, "t2"), Some(QueueReason::Admitted));
     assert!(matches!(
@@ -3004,14 +2946,14 @@ fn an_answered_task_waits_at_its_own_place_and_starts_on_its_turn() {
 #[test]
 fn an_answered_task_stays_behind_the_tasks_the_owner_moved_in_front_of_it() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     paused_behind_a_running_task(&fx, &lease);
     move_to(&fx, "t3", before("t2")).unwrap();
     move_to(&fx, "t4", after("t3")).unwrap();
 
     answer_on_a_full_backend(&fx, "t2");
 
-    assert_eq!(queue_order(&fx, "k8s"), ["t1", "t3", "t4", "t2"]);
+    assert_eq!(queue_order(&fx), ["t1", "t3", "t4", "t2"]);
     release_the_slot_of_t1(&fx, &lease);
     assert_eq!(reason(&fx, "t3"), Some(QueueReason::Admitted));
     assert!(matches!(
@@ -3023,7 +2965,7 @@ fn an_answered_task_stays_behind_the_tasks_the_owner_moved_in_front_of_it() {
 #[test]
 fn resuming_a_task_in_the_wrong_state_still_fails_on_a_full_backend() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     run_in_single_slot(&fx, "running", &lease);
     let archived = fx.command("running", OwnerCommand::Archive, "archive-1");
     assert_eq!(archived.runner_state, RunnerState::Archiving);
@@ -3045,35 +2987,33 @@ fn resuming_a_task_in_the_wrong_state_still_fails_on_a_full_backend() {
 }
 
 #[test]
-fn the_default_backend_override_is_durable_and_idempotent() {
-    let fx = Fixture::new();
-    assert_eq!(fx.control.default_backend().unwrap(), None);
-    let first = fx.control.set_default_backend(Some(k8s())).unwrap();
-    assert_eq!((first.revision, first.backend.clone()), (1, Some(k8s())));
-    assert_eq!(fx.control.set_default_backend(Some(k8s())).unwrap(), first);
-
-    let reopened = fx.reopen();
-    assert_eq!(reopened.default_backend().unwrap(), Some(first));
-    let cleared = reopened.set_default_backend(None).unwrap();
-    assert_eq!((cleared.revision, cleared.backend), (2, None));
-}
-
-#[test]
 fn an_identical_create_request_returns_the_task_by_its_digest() {
     let fx = Fixture::new();
     let created = fx
         .control
-        .create_task(new_task("task-1", "k8s").with_request_digest("sha256:request"))
+        .create_task(new_task("task-1").with_request_digest("sha256:request"))
         .unwrap();
-    // The configuration changed: the same request now resolves elsewhere.
+    // The configuration changed: the same request now resolves to another
+    // launch spec.
+    let resolved_anew = || NewTask {
+        launch_spec: TaskLaunchSpec::new(
+            "implement-feature",
+            3,
+            serde_json::json!({ "feature": "resolved anew" }),
+            git_workspace(),
+            narsor_engine::domain::ResolvedEnvironment::harness_only("claude-code"),
+            narsor_engine::domain::ResourceProfile::new(1000, 2048),
+        ),
+        ..new_task("task-1")
+    };
     let retried = fx
         .control
-        .create_task(new_task("task-1", "backend-b").with_request_digest("sha256:request"))
+        .create_task(resolved_anew().with_request_digest("sha256:request"))
         .unwrap();
     assert_eq!(retried, created);
     let conflict = fx
         .control
-        .create_task(new_task("task-1", "backend-b").with_request_digest("sha256:other"))
+        .create_task(resolved_anew().with_request_digest("sha256:other"))
         .unwrap_err();
     assert!(matches!(conflict, OrchestrationError::TaskConflict(_)));
 }
@@ -3106,7 +3046,7 @@ fn running_with_runner(fx: &Fixture, id: &str, lease: &BackendLease) {
 fn an_operator_command_is_bound_to_the_launch_it_was_queued_for() {
     use narsor_engine::orchestration::{OperatorCommand, OperatorCommandStatus};
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     running_with_runner(&fx, "task-1", &lease);
 
     let queued = fx
@@ -3147,7 +3087,7 @@ fn an_operator_command_is_bound_to_the_launch_it_was_queued_for() {
 fn a_stop_is_taken_and_delivered_while_the_task_pauses_and_ends_stopped() {
     use narsor_engine::orchestration::{OperatorCommand, RunnerState};
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     running_with_runner(&fx, "task-1", &lease);
     fx.command("task-1", OwnerCommand::Pause, "pause-1");
     let pausing = fx.control.task(&task("task-1")).unwrap();
@@ -3199,7 +3139,7 @@ fn a_stop_is_taken_and_delivered_while_the_task_pauses_and_ends_stopped() {
 fn a_stop_is_refused_once_the_task_is_stopped() {
     use narsor_engine::orchestration::OperatorCommand;
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     running_with_runner(&fx, "task-1", &lease);
     fx.command("task-1", OwnerCommand::Pause, "pause-1");
     fx.observe("task-1", &lease, Observation::PausedAtSafePoint)
@@ -3230,7 +3170,7 @@ fn a_stop_is_refused_once_the_task_is_stopped() {
 fn a_stop_is_refused_for_a_task_whose_runner_is_gone() {
     use narsor_engine::orchestration::OperatorCommand;
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     running_with_runner(&fx, "task-1", &lease);
     fx.observe(
         "task-1",
@@ -3259,7 +3199,7 @@ fn a_stop_is_refused_for_a_task_whose_runner_is_gone() {
 fn a_stop_that_waits_is_rejected_when_the_task_stops_before_the_runner_took_it() {
     use narsor_engine::orchestration::OperatorCommand;
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     running_with_runner(&fx, "task-1", &lease);
     fx.command("task-1", OwnerCommand::Pause, "pause-1");
     let queued = fx
@@ -3295,7 +3235,7 @@ fn a_stop_that_waits_is_rejected_when_the_task_stops_before_the_runner_took_it()
 fn a_superseded_runner_can_neither_poll_nor_settle_operator_commands() {
     use narsor_engine::orchestration::OperatorCommand;
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     running_with_runner(&fx, "task-1", &lease);
     let queued = fx
         .control
@@ -3334,7 +3274,7 @@ fn a_superseded_runner_can_neither_poll_nor_settle_operator_commands() {
 #[test]
 fn a_task_record_written_before_operator_commands_still_reads() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("task-1", &lease);
     let path = fx.root.paths().orchestration_task_file("task-1");
     let mut value: serde_json::Value =
@@ -3358,7 +3298,7 @@ fn a_task_record_written_before_operator_commands_still_reads() {
 fn a_runner_detail_is_cleaned_and_bounded_when_a_command_is_settled() {
     use narsor_engine::orchestration::OperatorCommand;
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     running_with_runner(&fx, "task-1", &lease);
     let queued = fx
         .control
@@ -3393,7 +3333,7 @@ fn a_runner_detail_is_cleaned_and_bounded_when_a_command_is_settled() {
 /// A running task whose runner holds the commands of launch generation 1.
 fn running_task_for_commands() -> Fixture {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     running_with_runner(&fx, "task-1", &lease);
     fx
 }
@@ -3623,7 +3563,7 @@ fn unknown(fx: &Fixture, id: &str, lease: &BackendLease) -> TaskRecord {
 #[test]
 fn a_confirmed_loss_moves_an_unknown_task_to_interrupted() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     let before = unknown(&fx, "task-1", &lease);
     assert_eq!(before.runner_state, RunnerState::Unknown);
 
@@ -3659,7 +3599,7 @@ fn a_confirmed_loss_moves_an_unknown_task_to_interrupted() {
 #[test]
 fn a_confirmed_loss_changes_no_other_lifecycle() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
 
     fx.running("running", &lease);
 
@@ -3699,7 +3639,7 @@ fn a_confirmed_loss_changes_no_other_lifecycle() {
 #[test]
 fn a_repeated_loss_confirmation_is_absorbed_as_a_redelivery() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     unknown(&fx, "task-1", &lease);
     let first = fx
         .observe("task-1", &lease, Observation::LossConfirmed)
@@ -3725,7 +3665,7 @@ fn a_repeated_loss_confirmation_is_absorbed_as_a_redelivery() {
 #[test]
 fn an_observation_this_version_does_not_know_is_refused_in_a_report() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     let before = unknown(&fx, "task-1", &lease);
 
     let error = fx
@@ -3747,7 +3687,7 @@ fn an_observation_this_version_does_not_know_is_refused_in_a_report() {
 #[test]
 fn a_new_task_has_an_empty_resume_state_and_owner_receipts() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     let running = fx.running("task-1", &lease);
     assert!(running.resume.is_empty());
     assert_eq!(running.resume, ResumeState::default());
@@ -3764,7 +3704,7 @@ fn a_new_task_has_an_empty_resume_state_and_owner_receipts() {
 #[test]
 fn a_receipt_records_the_actor_that_issued_the_command() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("task-1", &lease);
     fx.observe(
         "task-1",
@@ -3794,7 +3734,7 @@ fn a_receipt_records_the_actor_that_issued_the_command() {
 #[test]
 fn the_policy_resumes_only_a_task_whose_attempt_is_due() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("task-1", &lease);
     let refused = fx.control.auto_resume(&task("task-1"), 1);
     assert!(
@@ -3824,7 +3764,7 @@ fn the_policy_resumes_only_a_task_whose_attempt_is_due() {
 #[test]
 fn a_task_record_written_before_automatic_resume_still_reads() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("task-1", &lease);
     fx.observe(
         "task-1",
@@ -4049,7 +3989,7 @@ fn a_client_keeps_a_stream_frame_whose_event_or_observation_it_does_not_know() {
 /// A lease that outlives every clock advance of these tests.
 fn long_lease(fx: &Fixture, controller: &str) -> BackendLease {
     fx.control
-        .acquire_lease(&backend_id("k8s"), controller, Duration::days(1))
+        .acquire_lease(controller, Duration::days(1))
         .expect("acquire lease")
 }
 
@@ -4815,7 +4755,7 @@ fn the_loss_state_tells_what_an_interrupted_task_waits_for() {
 /// Drives a task to `Stopped` and returns the fixture.
 fn stopped_fixture() -> Fixture {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     fx.running("task-1", &lease);
     fx.command("task-1", OwnerCommand::Pause, "pause-1");
     let stopped = fx
@@ -4983,7 +4923,7 @@ fn a_finished_task_frees_its_slot_for_the_next_one_in_the_same_recount() {
     let lease = long_lease(&fx, "controller-a");
     fx.running("task-a", &lease);
     fx.create("task-b");
-    fx.control.schedule(&k8s(), &limit(1)).expect("admission");
+    fx.control.schedule(&limit(1)).expect("admission");
     assert_eq!(fx.control.task(&task("task-b")).unwrap().reservation, None);
 
     let finished = runner_reports(&fx, "task-a", ExecutionStatus::Completed, None);
@@ -5007,7 +4947,7 @@ fn a_finished_task_frees_its_slot_for_the_next_one_in_the_same_recount() {
     let stopped = fx.control.task(&task("task-a")).unwrap();
     assert_eq!(stopped.runner_state, RunnerState::Stopped);
     assert!(!stopped.holds_capacity());
-    fx.control.schedule(&k8s(), &limit(1)).expect("admission");
+    fx.control.schedule(&limit(1)).expect("admission");
     assert!(fx
         .control
         .task(&task("task-b"))
@@ -5789,7 +5729,7 @@ fn a_resumed_task_waiting_for_a_slot_keeps_commands_for_its_start() {
     fx.command("other", OwnerCommand::Pause, "pause-other");
     fx.observe("other", &lease, Observation::PausedAtSafePoint)
         .unwrap();
-    fx.control.schedule(&k8s(), &limit(1)).unwrap();
+    fx.control.schedule(&limit(1)).unwrap();
     let started = report_now(&fx, "task-1", &lease, Observation::StartAccepted).unwrap();
     assert_eq!(started.generation, record.generation);
 }
@@ -5927,7 +5867,7 @@ fn a_reader_holds_no_slot_so_the_queue_goes_on() {
     fx.create("task-b");
     lease_reader(&fx, "task-a").expect("leased");
 
-    let changed = fx.control.schedule(&k8s(), &limit(1)).expect("admission");
+    let changed = fx.control.schedule(&limit(1)).expect("admission");
     assert_eq!(
         changed,
         vec![task("task-b")],
@@ -6017,7 +5957,7 @@ fn two_running_asked_to_stop(fx: &Fixture, lease: &BackendLease) {
     for id in ["a", "b"] {
         fx.create(id);
     }
-    fx.control.schedule(&k8s(), &limit(2)).unwrap();
+    fx.control.schedule(&limit(2)).unwrap();
     for id in ["a", "b"] {
         report_now(fx, id, lease, Observation::StartAccepted).unwrap();
         report_now(fx, id, lease, Observation::RunnerReady).unwrap();
@@ -6036,7 +5976,7 @@ fn decide(fx: &Fixture, id: &str, policy: SchedulingPolicy) -> LimitStopDecision
 
 #[test]
 fn the_overshoot_is_the_slots_held_less_the_limit_and_the_stops_accepted() {
-    let load = |compute, stopping| BackendLoad {
+    let load = |compute, stopping| TaskLoad {
         compute,
         stopping,
         stop_requested: 0,
@@ -6051,7 +5991,7 @@ fn the_overshoot_is_the_slots_held_less_the_limit_and_the_stops_accepted() {
 #[test]
 fn a_lowered_limit_accepts_only_as_many_safe_points_as_it_is_exceeded_by() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     two_running_asked_to_stop(&fx, &lease);
 
     assert_eq!(decide(&fx, "a", limit(1)), LimitStopDecision::Accepted);
@@ -6071,14 +6011,13 @@ fn a_lowered_limit_accepts_only_as_many_safe_points_as_it_is_exceeded_by() {
 #[test]
 fn an_unknown_limit_withdraws_the_safe_point_instead_of_stopping_the_task() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     two_running_asked_to_stop(&fx, &lease);
 
-    let unavailable = SchedulingPolicy {
-        backend: BackendAvailability::Unavailable("backend file is unreadable".to_string()),
-        max_concurrent_tasks: Some(1),
+    let unknown = SchedulingPolicy {
+        max_concurrent_tasks: None,
     };
-    assert_eq!(decide(&fx, "a", unavailable), LimitStopDecision::Withdrawn);
+    assert_eq!(decide(&fx, "a", unknown), LimitStopDecision::Withdrawn);
     assert_eq!(
         fx.control.task(&task("a")).unwrap().runner_state,
         RunnerState::Running
@@ -6088,7 +6027,7 @@ fn an_unknown_limit_withdraws_the_safe_point_instead_of_stopping_the_task() {
 #[test]
 fn a_task_that_is_not_waiting_for_a_limit_stop_is_not_decided() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     run_in_single_slot(&fx, "a", &lease);
     assert_eq!(decide(&fx, "a", limit(0)), LimitStopDecision::NotApplicable);
 }
@@ -6096,7 +6035,7 @@ fn a_task_that_is_not_waiting_for_a_limit_stop_is_not_decided() {
 #[test]
 fn two_safe_points_decided_at_once_stop_one_task_for_an_overshoot_of_one() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     two_running_asked_to_stop(&fx, &lease);
 
     let decisions: Vec<LimitStopDecision> = std::thread::scope(|scope| {
@@ -6123,7 +6062,7 @@ fn two_safe_points_decided_at_once_stop_one_task_for_an_overshoot_of_one() {
 #[test]
 fn a_task_stopped_by_a_lowered_limit_goes_back_to_the_queue_with_its_own_key() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     two_running_asked_to_stop(&fx, &lease);
     let key = fx.control.task(&task("a")).unwrap().position_key;
     assert_eq!(decide(&fx, "a", limit(1)), LimitStopDecision::Accepted);
@@ -6134,13 +6073,13 @@ fn a_task_stopped_by_a_lowered_limit_goes_back_to_the_queue_with_its_own_key() {
 
     assert_eq!(requeued.runner_state, RunnerState::Queued);
     assert_eq!(requeued.position_key, key);
-    assert_eq!(queue_order(&fx, "k8s"), ["a", "b"]);
+    assert_eq!(queue_order(&fx), ["a", "b"]);
 }
 
 #[test]
 fn an_accepted_safe_point_ends_when_the_task_leaves_the_pause_another_way() {
     let fx = Fixture::new();
-    let lease = fx.lease("k8s", "controller-a");
+    let lease = fx.lease("controller-a");
     two_running_asked_to_stop(&fx, &lease);
     assert_eq!(decide(&fx, "a", limit(1)), LimitStopDecision::Accepted);
 
@@ -6231,7 +6170,6 @@ fn create_with_workflow(fx: &Fixture, id: &str, yaml: &str) {
         .create_task(NewTask::new(
             task(id),
             OwnerRef::new("oidc:https://issuer|artur"),
-            backend_id("k8s"),
             spec,
         ))
         .unwrap();
@@ -6462,7 +6400,7 @@ fn pause_loss_and_restarts_keep_the_watched_episode() {
     let fx = Fixture::new();
     let lease = long_lease(&fx, "controller-a");
     create_with_workflow(&fx, "task-1", WATCHED_REVIEW);
-    fx.control.schedule(&k8s(), &limit(1)).unwrap();
+    fx.control.schedule(&limit(1)).unwrap();
     report_now(&fx, "task-1", &lease, Observation::StartAccepted).unwrap();
     report_now(&fx, "task-1", &lease, Observation::RunnerReady).unwrap();
     gate_report(&fx, "task-1", true, Some(("ask-1", true)));
@@ -6823,7 +6761,6 @@ fn refreshing_a_stopped_task_reseals_its_spec_under_a_new_generation_the_control
     );
     let controller = ControllerIdentity {
         controller_id: "controller-a".to_string(),
-        backend_id: backend_id("k8s"),
     };
     let served = service
         .launch_spec(&controller, "task-1", record.generation)
@@ -6988,7 +6925,7 @@ fn a_task_with_a_live_workload_or_whose_work_ended_is_not_refreshed() {
     ];
     for (case, setup, expected) in cases {
         let fx = Fixture::new();
-        let lease = fx.lease("k8s", "controller-a");
+        let lease = fx.lease("controller-a");
         setup(&fx, &lease);
         let before = fx.control.task(&task("task-1")).unwrap();
 
