@@ -28,6 +28,7 @@ mod api_client_failures;
 mod auth_login;
 mod automations_catalog;
 mod backend_contract;
+mod backend_removal_compat;
 mod bootstrap_enrollment;
 mod branches;
 mod builtin_workflows;

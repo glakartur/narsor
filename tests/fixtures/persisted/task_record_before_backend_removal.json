@@ -1,0 +1,159 @@
+{
+  "record_version": 4,
+  "task_id": "task-active",
+  "owner": "oidc:https://issuer.example|owner",
+  "assignment": {
+    "backend_id": "k8s",
+    "resource_key": "task-active"
+  },
+  "launch_spec": {
+    "version": 4,
+    "workflow_id": "implement",
+    "workflow_version": 2,
+    "inputs": {
+      "ticket": "APP-1"
+    },
+    "workspace": {
+      "repositories": [
+        {
+          "name": "app",
+          "source": {
+            "type": "git",
+            "repository": "app",
+            "remote_url": "https://git.example/team/app.git",
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "credential": {
+              "backend": "k8s",
+              "name": "github-token",
+              "tool": "gh",
+              "key": "narsor-github/token",
+              "delivery": {
+                "env": "GH_TOKEN"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "environment": {
+      "base_image": {
+        "reference": "registry.example/base:1",
+        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pinned": "registry.example/base@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "tag_resolved": false,
+        "source": {
+          "kind": "workflow",
+          "workflow": "implement"
+        }
+      },
+      "step_images": {},
+      "runtime_bundle": {
+        "reference": "registry.example/runtime:1",
+        "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "pinned": "registry.example/runtime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "tag_resolved": false,
+        "source": {
+          "kind": "runtime_bundle"
+        }
+      },
+      "tools": {
+        "gh": {
+          "reference": "registry.example/tools/gh:2",
+          "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "pinned": "registry.example/tools/gh@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "tag_resolved": false,
+          "source": {
+            "kind": "tool",
+            "tool": "gh"
+          }
+        }
+      },
+      "profile": {
+        "id": "default",
+        "version": 3,
+        "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "settings": {},
+        "skills": [],
+        "tools": [
+          "gh"
+        ]
+      },
+      "harness": "claude-code",
+      "secrets": [
+        {
+          "backend": "k8s",
+          "name": "anthropic-key",
+          "tool": "claude-code",
+          "key": "narsor-anthropic/api-key",
+          "delivery": {
+            "file": ".config/claude/api-key"
+          }
+        },
+        {
+          "backend": "k8s",
+          "name": "github-token",
+          "tool": "gh",
+          "key": "narsor-github/token",
+          "delivery": {
+            "env": "GH_TOKEN"
+          }
+        }
+      ],
+      "identity": "sha256:189e0e199dd517f41b11ab7401218ab0db63c2ec5322fed3f6a530b94f8f5cb1"
+    },
+    "resources": {
+      "cpu_millicores": 1000,
+      "memory_mib": 2048
+    },
+    "definition": null,
+    "ticket": "APP-1",
+    "title": "Kubernetes fixture",
+    "digest": "sha256:6eb71e49cb91587c55b2a7039e7342d8a0fc0f7e39a6f75b49813e9fb2c7886b"
+  },
+  "position_key": 1797076800000000,
+  "created_at": "2026-12-12T12:00:00Z",
+  "state_since": "2026-12-12T12:00:00Z",
+  "queue_sequence": 1,
+  "runner_state": "queued",
+  "generation": 1,
+  "revision": 1,
+  "resources_may_exist": false,
+  "last_report_epoch": null,
+  "observed": null,
+  "archive": null,
+  "commands": [],
+  "runner": null,
+  "inputs": [],
+  "operator_commands": [],
+  "operator_command_counter": 0,
+  "retired_command_keys": [],
+  "reservation": null,
+  "queue": null,
+  "request_digest": null,
+  "running_since": null,
+  "workload_epoch": null,
+  "resume": {
+    "consecutive_losses": 0,
+    "next_attempt_at": null,
+    "last_loss": null,
+    "exhausted": null,
+    "uncounted_losses": 0,
+    "last_loss_uncounted": false
+  },
+  "slot_release_due_at": null,
+  "slot_hold_until": null,
+  "limit_stop_accepted": false,
+  "reader_lease": null,
+  "resume_message": null,
+  "resume_message_taken": [],
+  "last_event": {
+    "sequence": 1,
+    "task_id": "task-active",
+    "at": "2026-12-12T12:00:00Z",
+    "runner_state": "queued",
+    "generation": 1,
+    "kind": {
+      "type": "created"
+    }
+  }
+}

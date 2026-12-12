@@ -1,0 +1,11 @@
+{
+  "record_version": 1,
+  "enrollment_id": "enr-b7f1645b4e2242c3a1b1972a533e7248",
+  "backend_id": "k8s",
+  "name": "cluster-controller",
+  "code_digest": "sha256:a1cc94f1ccd38b46be9985e4c7b2de0223167cee91cec23d4ecbc2dd680da857",
+  "created_at": "2026-12-12T12:00:00Z",
+  "expires_at": "2026-12-12T13:00:00Z",
+  "redeemed_at": "2026-12-12T12:00:00Z",
+  "controller_id": "ctl-18dcc5dc2916404f8410a8a5284e6ee1"
+}
