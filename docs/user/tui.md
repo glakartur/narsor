@@ -149,8 +149,8 @@ confirmation (`y` / `n`).
 A stopped task does not keep a slot and does not resume by itself. Continue it
 with a message to the agent, *Start again*, *Choose exit* or *Change step*.
 
-To jump to a state outside the declared exits, use
-`narsor-cli task transition --override --reason` (CLI only).
+The rules of these actions (Pause and Stop, the comment of *Change step*,
+the forced jump of the CLI, Clone) are in [Steer a task](tasks.md#steer-a-task).
 
 ## New task
 

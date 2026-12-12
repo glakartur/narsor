@@ -228,11 +228,87 @@ its poll until it acknowledges, carried out by the runner under the Engine's
 own claim on the execution, and settled with `OperatorCommandResolved`
 (applied, or rejected with the reason). A command for a task that is not
 `Running`, whose runner is silent, or whose generation moved on is refused
-at once. A `transition` names a state a declared transition leads to; an
-override (any state) needs the current state's `allow_manual_override` and a
-`--reason`, which is recorded with the owner in the task's events. The CLI
+at once. A `transition` names a state a declared transition leads to; for an
+override (any state), see [Forced jump](#forced-jump). The CLI
 waits for the verdict and, past `--wait-secs`, reports the command as
 queued.
+
+## Steer a task
+
+These rules are the same in the CLI, the TUI and the browser interface. The
+server gives each client the list of actions that are available now, and
+checks the same rule again when the command arrives.
+
+### Pause and Stop
+
+| | *Pause* | *Stop* |
+|---|---|---|
+| When the work stops | After the running step ends. | At once. |
+| The agent session | Stays. | Stays. |
+| A script step | Ends normally. | Starts again from the beginning at the next start. |
+| The slot | Freed. | Freed. |
+| Can be undone | Yes. | No (`! irreversible`). |
+
+After either, the task is stopped. It does not resume by itself. It
+continues when you write to the agent, choose *Start again*, *Choose exit*
+or *Change step*. If no slot is free, it waits in the queue first. *Stop*
+never sets the task to `Interrupted`: only the system sets that state, when a
+workload is lost. For a task that waits for a usage limit, *Pause* cancels
+the planned resume (see [A wait for a harness usage
+limit](#a-wait-for-a-harness-usage-limit)).
+
+### Change step
+
+*Change step* (`narsor-cli task select-step`) moves a stopped task to any
+step of its workflow, also after the workflow ended.
+
+- The task starts from the chosen step. The step where it stopped does not
+  run first.
+- For an `agent` or `profile` step, you can add a comment. The comment goes
+  to the end of the prompt of the first agent attempt of that step, under
+  `Operator recovery note:`. It does not stay for later runs of the step.
+- If the step cannot take the comment, the server refuses the command and no
+  step starts.
+
+### Choose exit
+
+*Choose exit* (`narsor-cli task transition`) ends the current step with one
+of the exits that the workflow declares for it. It works while the task runs
+and while it is stopped. A stopped task resumes, and the exit is taken before
+any step runs.
+
+### Forced jump
+
+`narsor-cli task transition --override --reason` moves a running task to any
+state, outside the declared exits. Only the CLI offers it. To go to any step
+in the TUI or the browser interface, stop the task and use *Change step*.
+
+- It always needs a reason. The task's events keep the reason and the owner.
+- A stopped task has no forced jump: the server refuses it with
+  `override_not_allowed`.
+- A workflow in the unified shape (`schema: v2` with `choices` as a map)
+  allows it from each state that is not terminal.
+- A workflow in the older shape needs `allow_manual_override` on the state.
+  Without it, the server refuses the jump.
+- A forced jump does not apply the `set` of a choice.
+
+### Archive
+
+*Archive* is available only when the run reached a terminal state of its
+workflow (see [Lifecycle](#lifecycle)). To archive a task that is stuck in
+another state, move it to a terminal state first with *Choose exit* or
+*Change step*.
+
+### Clone
+
+*Clone* opens the new-task form filled from a task: ticket, title, inputs and
+the repositories that you choose. It works for each task, also an archived
+one. The new task is separate from the old one.
+
+- The new task uses the current catalogue version of the workflow. The form
+  tells you when that version is different and what it did not copy.
+- If the workflow is no longer in the catalogue, the client refuses the clone
+  and gives the reason.
 
 ## The agent harness and the conductor
 
