@@ -395,4 +395,12 @@ mod tests {
             error.message
         );
     }
+
+    #[test]
+    fn a_backend_config_naming_a_removed_setting_is_refused_by_name() {
+        let error = parse_backend_config("storage_class: narsor-delete\nallowed_secrets: [a/b]\n")
+            .unwrap_err();
+
+        assert!(error.to_string().contains("allowed_secrets"), "{error}");
+    }
 }

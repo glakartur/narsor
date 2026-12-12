@@ -10,8 +10,8 @@
 #
 # The controller may create Pods, and creating a Pod is a secret-injection
 # capability. These policies admit exactly the shape
-# src/backends/kubernetes/manifest.rs generates (`check_pod_shape` there
-# mirrors every Pod rule) and refuse anything else, so a compromised
+# crates/narsor-controller/src/kubernetes/manifest.rs generates and refuse
+# anything else, so a compromised
 # controller cannot run a foreign image, mount an unapproved Secret, reach
 # the host or borrow another identity.
 #

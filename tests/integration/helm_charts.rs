@@ -492,20 +492,11 @@ fn the_seeded_admission_parameters_agree_with_the_controller_configuration() {
         params["data"]["storageClass"],
         config.storage_class.as_str()
     );
-    let list = |key: &str| -> Vec<String> {
-        params["data"][key]
-            .as_str()
-            .unwrap()
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect()
-    };
-    assert_eq!(list("allowedRegistries"), config.allowed_registries);
-    assert_eq!(list("allowedSecrets"), config.allowed_secrets);
     // The images of the instance pass admission without any value set.
-    assert_eq!(config.allowed_registries, ["registry.example/narsor/"]);
+    assert_eq!(
+        params["data"]["allowedRegistries"],
+        "registry.example/narsor/"
+    );
 
     // An empty extra registry never becomes an allow-everything prefix.
     let with_empty = helm_template_typed(

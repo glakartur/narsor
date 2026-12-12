@@ -98,9 +98,7 @@ use serde_json::Value;
 
 use self::client::{ClusterAccess, Created, KubeClient, KubeTransport};
 pub use self::manifest::KubernetesBackendConfig;
-use self::manifest::{
-    ShapePolicy, EPOCH_KEY, GENERATION_KEY, INCARNATION_ANNOTATION, RESOURCE_KEY_ANNOTATION,
-};
+use self::manifest::{EPOCH_KEY, GENERATION_KEY, INCARNATION_ANNOTATION, RESOURCE_KEY_ANNOTATION};
 use self::objects::{PersistentVolumeClaim, Pod, StorageClass};
 use narsor_controller_runtime::backend::{
     ArchiveProgress, BackendCapabilities, BackendError, BackendKind, BackendResult,
@@ -319,17 +317,9 @@ impl KubernetesBackend {
         create_storage: bool,
     ) -> BackendResult<Provisioned> {
         // Everything that can be refused is refused before the first call.
-        let plan = manifest::plan(&self.config, launch)?;
+        let plan = manifest::plan(launch)?;
         let namespace = self.client.namespace();
         let pod = manifest::pod(&self.config, namespace, task, launch, &plan);
-        if let Err(problems) =
-            manifest::check_pod_shape(&pod, &ShapePolicy::from(self.config.as_ref()))
-        {
-            return Err(BackendError::rejected(format!(
-                "the generated Pod violates the admission rules: {}",
-                problems.join("; ")
-            )));
-        }
 
         let created_storage = match self.get_pvc(task).await? {
             Some(pvc) if pvc.metadata.deletion_timestamp.is_some() => {
@@ -429,17 +419,9 @@ impl KubernetesBackend {
         task: &TaskResources,
         launch: &WorkloadLaunch,
     ) -> BackendResult<ReaderStart> {
-        let plan = manifest::plan(&self.config, launch)?;
+        let plan = manifest::plan(launch)?;
         let namespace = self.client.namespace();
         let pod = manifest::reader_pod(&self.config, namespace, task, launch, &plan);
-        if let Err(problems) =
-            manifest::check_pod_shape(&pod, &ShapePolicy::from(self.config.as_ref()))
-        {
-            return Err(BackendError::rejected(format!(
-                "the generated reader Pod violates the admission rules: {}",
-                problems.join("; ")
-            )));
-        }
         // A reader reads what a runner left: no claim, nothing to read — and
         // never a claim being deleted.
         match self.get_pvc(task).await? {

@@ -17,12 +17,7 @@ use crate::dns_name::{is_dns_label, is_dns_subdomain};
 /// storage_class: narsor-delete
 /// storage_mib: 10240
 /// workload_service_account: narsor-task
-/// allowed_registries: [ghcr.io/acme/, ghcr.io/narsor/]
-/// allowed_secrets: [narsor-github/token]
 /// ```
-///
-/// The same values parameterize the admission policy
-/// (`deploy/kubernetes/admission-policy.yaml`); keep them in step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KubernetesBackendConfig {
@@ -50,12 +45,6 @@ pub struct KubernetesBackendConfig {
     /// its storage and read its secrets.
     #[serde(default = "default_id")]
     pub fs_group: u32,
-    /// Registry prefixes (`ghcr.io/acme/`) every image must come from.
-    pub allowed_registries: Vec<String>,
-    /// The `secret-name/key` pairs of this namespace a task may mount —
-    /// the fixed secret mappings of KTD6.
-    #[serde(default)]
-    pub allowed_secrets: Vec<String>,
     /// Optional dedicated Claude Code profile Secret, mounted read-only into
     /// every Claude Code runner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,8 +83,8 @@ fn default_start_timeout() -> u64 {
 }
 
 impl KubernetesBackendConfig {
-    /// A configuration with the defaults and the two values that have none.
-    pub fn new(storage_class: impl Into<String>, allowed_registries: Vec<String>) -> Self {
+    /// A configuration with the defaults and the one value that has none.
+    pub fn new(storage_class: impl Into<String>) -> Self {
         Self {
             namespace: None,
             storage_class: storage_class.into(),
@@ -104,8 +93,6 @@ impl KubernetesBackendConfig {
             run_as_user: default_id(),
             run_as_group: default_id(),
             fs_group: default_id(),
-            allowed_registries,
-            allowed_secrets: Vec::new(),
             claude_profile_secret: None,
             claude_profile_files: Vec::new(),
             start_timeout_secs: default_start_timeout(),
@@ -139,25 +126,6 @@ impl KubernetesBackendConfig {
         }
         if self.run_as_user == 0 || self.run_as_group == 0 || self.fs_group == 0 {
             problems.push("run_as_user, run_as_group and fs_group must not be 0 (root)".into());
-        }
-        if self.allowed_registries.is_empty() {
-            problems.push("allowed_registries must name at least one registry prefix".into());
-        }
-        for registry in &self.allowed_registries {
-            // A prefix without its slash would let `ghcr.io/acme` admit
-            // `ghcr.io/acme-evil/…`.
-            if !registry.ends_with('/') || registry.len() < 2 || registry.contains('@') {
-                problems.push(format!(
-                    "allowed registry '{registry}' must be a prefix ending in '/'"
-                ));
-            }
-        }
-        for mapping in &self.allowed_secrets {
-            if split_secret_key(mapping).is_none() {
-                problems.push(format!(
-                    "allowed secret '{mapping}' must be 'secret-name/key'"
-                ));
-            }
         }
         if let Some(secret) = &self.claude_profile_secret {
             if !is_dns_subdomain(secret) {
@@ -219,15 +187,11 @@ pub const REMOVED_SETTINGS: [&str; 4] = [
 /// Every problem with the configuration text `yaml`, empty when it parses
 /// and keeps the rules.
 pub fn config_problems(yaml: &str) -> Vec<String> {
-    problems_with_removed(yaml, &REMOVED_SETTINGS)
-}
-
-fn problems_with_removed(yaml: &str, removed: &[&str]) -> Vec<String> {
     match serde_yaml::from_str::<KubernetesBackendConfig>(yaml) {
         Ok(config) => config.problems(),
         Err(error) => {
             let message = error.to_string();
-            let removed_setting = removed
+            let removed_setting = REMOVED_SETTINGS
                 .iter()
                 .find(|key| message.contains(&format!("unknown field `{key}`")));
             vec![match removed_setting {
@@ -244,7 +208,7 @@ fn problems_with_removed(yaml: &str, removed: &[&str]) -> Vec<String> {
 mod tests {
     use super::*;
 
-    const VALID: &str = "storage_class: narsor-delete\nallowed_registries: [ghcr.io/acme/]\n";
+    const VALID: &str = "storage_class: narsor-delete\n";
 
     fn problems_of(extra: &str) -> Vec<String> {
         config_problems(&format!("{VALID}{extra}"))
@@ -262,7 +226,6 @@ mod tests {
             ("run_as_user: 0\n", "must not be 0 (root)"),
             ("namespace: Narsor\n", "namespace 'Narsor'"),
             ("storage_mib: 0\n", "storage_mib"),
-            ("allowed_secrets: [no-key]\n", "allowed secret 'no-key'"),
             (
                 "harness_home:\n  claude_profile_source: /mnt/profile\n",
                 "claude_profile_source",
@@ -275,29 +238,17 @@ mod tests {
                 "{extra:?}: {problems:?}"
             );
         }
-        let problems =
-            config_problems("storage_class: narsor-delete\nallowed_registries: [ghcr.io/acme]\n");
-        assert!(
-            problems
-                .iter()
-                .any(|problem| problem.contains("ending in '/'")),
-            "{problems:?}"
-        );
     }
 
     #[test]
     fn a_removed_setting_is_named_and_another_parse_failure_is_not() {
-        // The four REMOVED_SETTINGS are still fields here, so a stand-in key
-        // drives the detection.
-        let removed = ["legacy_setting"];
-
-        let problems = problems_with_removed(&format!("{VALID}legacy_setting: x\n"), &removed);
+        let problems = config_problems(&format!("{VALID}allowed_registries: [ghcr.io/]\n"));
         assert_eq!(
             problems,
-            vec!["removed setting 'legacy_setting': delete it from the backend configuration"]
+            vec!["removed setting 'allowed_registries': delete it from the backend configuration"]
         );
 
-        let problems = problems_with_removed(&format!("{VALID}typo_setting: x\n"), &removed);
+        let problems = config_problems(&format!("{VALID}typo_setting: x\n"));
         assert_eq!(problems.len(), 1);
         assert!(problems[0].starts_with("not a valid backend configuration"));
     }

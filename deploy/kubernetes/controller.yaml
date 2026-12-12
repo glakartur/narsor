@@ -35,11 +35,6 @@ data:
     run_as_user: 1000
     run_as_group: 1000
     fs_group: 1000
-    allowed_registries:
-      - registry.example/
-      - ghcr.io/OWNER/
-    allowed_secrets:
-      - narsor-github/token
     start_timeout_secs: 900
     # Optional: the Claude Code profile every Claude Code task Pod mounts
     # read-only, and its Secret keys as paths in Claude's configuration

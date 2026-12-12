@@ -28,7 +28,7 @@ impl Fixture {
         let dir = std::env::temp_dir().join(format!("narsor-hp-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(dir.join("sessions")).unwrap();
         let backend = format!(
-            "namespace: team-a\nstorage_class: narsor-delete\nallowed_registries: [ghcr.io]\n{profile}"
+            "namespace: team-a\nstorage_class: narsor-delete\nstorage_mib: 10240\n{profile}"
         );
         let config_map = json!({
             "apiVersion": "v1",

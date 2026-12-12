@@ -24,9 +24,7 @@ use std::time::Duration;
 
 use backend_contract_support::{stub_runner, ContractTarget, Harness};
 use kubernetes_support::{MockCluster, DELETE_CLASS, NAMESPACE, RETAIN_CLASS};
-use narsor_controller::kubernetes::manifest::{
-    self, check_pod_shape, KubernetesBackendConfig, ShapePolicy,
-};
+use narsor_controller::kubernetes::manifest::{self, KubernetesBackendConfig};
 use narsor_controller::kubernetes::{launched_under_epoch, names, KubernetesBackend};
 use narsor_controller_runtime::backend::{
     BackendErrorKind, ExecutionBackend, Removal, RunnerCredential, StorageState, TaskResources,
@@ -40,9 +38,6 @@ use narsor_engine::domain::{
 use narsor_engine::orchestration::{Observation, OwnerCommand, RunnerState};
 use narsor_engine::runner::{HarnessHome, HomeMode};
 use serde_json::Value;
-
-/// Registry prefix every test image comes from.
-const REGISTRY: &str = "registry.test/";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -59,7 +54,7 @@ fn image(repository: &str, ch: char, source: ImageSource) -> ResolvedImage {
 }
 
 /// An environment the adapter accepts: pinned base image and runtime
-/// bundle from the allowed registry.
+/// bundle.
 fn environment() -> ResolvedEnvironment {
     let mut environment = ResolvedEnvironment::harness_only("claude-code");
     environment.base_image = Some(image(
@@ -96,9 +91,7 @@ fn spec() -> TaskLaunchSpec {
 }
 
 fn config() -> KubernetesBackendConfig {
-    let mut config = KubernetesBackendConfig::new(DELETE_CLASS, vec![REGISTRY.to_string()]);
-    config.allowed_secrets = vec!["narsor-github/token".into(), "narsor-git/credential".into()];
-    config
+    KubernetesBackendConfig::new(DELETE_CLASS)
 }
 
 fn launch_of(task: &str, generation: u64, spec: TaskLaunchSpec) -> WorkloadLaunch {
@@ -231,9 +224,6 @@ contract_suite!(kubernetes, crate::kubernetes_adapter::KubernetesTarget);
 // Manifest shape
 // ---------------------------------------------------------------------------
 
-/// A named change to a generated Pod.
-type Mutation = (&'static str, Box<dyn Fn(&mut Value)>);
-
 fn generated_pod(spec: TaskLaunchSpec) -> (Value, TaskResources, WorkloadLaunch) {
     generated_pod_with(&config(), spec)
 }
@@ -250,7 +240,7 @@ fn generated_pod_with(
         storage: names::storage("Task_1"),
     };
     let launch = launch_of("Task_1", 3, spec);
-    let plan = manifest::plan(config, &launch).expect("a valid launch");
+    let plan = manifest::plan(&launch).expect("a valid launch");
     (
         manifest::pod(config, NAMESPACE, &quiet_names, &launch, &plan),
         quiet_names,
@@ -495,7 +485,7 @@ fn configured_claude_profile_mounts_read_only_for_every_runner() {
         storage: names::storage("Task_1"),
     };
     let launch = launch_of("Task_1", 3, spec());
-    let plan = manifest::plan(&configured, &launch).expect("valid plan");
+    let plan = manifest::plan(&launch).expect("valid plan");
     let pod = manifest::pod(&configured, "narsor-user", &task, &launch, &plan);
     let profile = pod["spec"]["volumes"]
         .as_array()
@@ -523,8 +513,6 @@ fn configured_claude_profile_mounts_read_only_for_every_runner() {
         .windows(2)
         .any(|pair| pair[0] == "--claude-profile-source"
             && pair[1] == "/var/run/narsor/claude-profile"));
-    manifest::check_pod_shape(&pod, &ShapePolicy::from(&configured))
-        .expect("profile volume passes admission mirror");
 }
 
 #[test]
@@ -540,9 +528,7 @@ fn the_claude_profile_source_comes_only_from_the_profile_secret() {
 /// user, so the platform refuses to start it as root.
 #[test]
 fn a_root_uid_parses_and_the_pod_still_demands_non_root() {
-    let yaml = format!(
-        "storage_class: {DELETE_CLASS}\nallowed_registries: [{REGISTRY}]\nrun_as_user: 0\n"
-    );
+    let yaml = format!("storage_class: {DELETE_CLASS}\nrun_as_user: 0\n");
     let configured = narsor_controller::controller::parse_backend_config(&yaml)
         .expect("the controller parses a root UID");
 
@@ -552,170 +538,41 @@ fn a_root_uid_parses_and_the_pod_still_demands_non_root() {
     assert_eq!(pod["spec"]["securityContext"]["runAsNonRoot"], true);
 }
 
-/// `restartPolicy: Never`, no service-account token, and the admission
-/// check refuses privileged, host, foreign-volume, foreign-image,
-/// foreign-account and unapproved-secret shapes (U5 scenario 2).
+/// The workload and reader Pods deliver the cluster contract's task-Pod
+/// outcomes: never restarted, no service-account token, no host namespace,
+/// no hostPath volume, non-root, and no container privileged or able to
+/// escalate.
 #[test]
-fn the_pod_never_restarts_and_hostile_shapes_are_refused() {
-    let (pod, _, _) = generated_pod(spec());
-    assert_eq!(pod["spec"]["restartPolicy"], "Never");
-    assert_eq!(pod["spec"]["automountServiceAccountToken"], false);
-    assert_eq!(pod["spec"]["serviceAccountName"], "narsor-task");
-    for host in ["hostNetwork", "hostPID", "hostIPC"] {
-        assert_eq!(pod["spec"][host], false, "{host}");
-    }
-    let policy = ShapePolicy::from(&config());
-    check_pod_shape(&pod, &policy).expect("the generated Pod passes");
+fn generated_pods_meet_the_cluster_contract_for_task_pods() {
+    let (work, task, launch) = generated_pod(spec());
+    let plan = manifest::plan(&launch).expect("a valid launch");
+    let reader = manifest::reader_pod(&config(), NAMESPACE, &task, &launch, &plan);
 
-    let mutations: Vec<Mutation> = vec![
-        (
-            "privileged",
-            Box::new(|p| p["spec"]["containers"][0]["securityContext"]["privileged"] = true.into()),
-        ),
-        (
-            "escalation",
-            Box::new(|p| {
-                p["spec"]["containers"][0]["securityContext"]["allowPrivilegeEscalation"] =
-                    true.into()
-            }),
-        ),
-        (
-            "capability",
-            Box::new(|p| {
-                p["spec"]["containers"][0]["securityContext"]["capabilities"]["add"] =
-                    serde_json::json!(["SYS_ADMIN"])
-            }),
-        ),
-        (
-            "host network",
-            Box::new(|p| p["spec"]["hostNetwork"] = true.into()),
-        ),
-        ("host pid", Box::new(|p| p["spec"]["hostPID"] = true.into())),
-        (
-            "host path",
-            Box::new(|p| {
-                p["spec"]["volumes"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(serde_json::json!({"name": "root", "hostPath": {"path": "/"}}))
-            }),
-        ),
-        (
-            "host port",
-            Box::new(|p| {
-                p["spec"]["containers"][0]["ports"] =
-                    serde_json::json!([{"containerPort": 80, "hostPort": 80}])
-            }),
-        ),
-        (
-            "foreign image",
-            Box::new(|p| {
-                p["spec"]["containers"][0]["image"] =
-                    format!("docker.io/evil/x@sha256:{}", "c".repeat(64)).into()
-            }),
-        ),
-        (
-            "tag image",
-            Box::new(|p| {
-                p["spec"]["containers"][0]["image"] = "registry.test/acme/dev:latest".into()
-            }),
-        ),
-        (
-            "foreign account",
-            Box::new(|p| p["spec"]["serviceAccountName"] = "narsor-controller".into()),
-        ),
-        (
-            "token",
-            Box::new(|p| p["spec"]["automountServiceAccountToken"] = true.into()),
-        ),
-        (
-            "restart",
-            Box::new(|p| p["spec"]["restartPolicy"] = "Always".into()),
-        ),
-        (
-            "root",
-            Box::new(|p| p["spec"]["securityContext"]["runAsNonRoot"] = false.into()),
-        ),
-        (
-            "foreign claim",
-            Box::new(|p| {
-                p["spec"]["volumes"][0]["persistentVolumeClaim"]["claimName"] =
-                    "narsor-other-0123456789abcdef-storage".into()
-            }),
-        ),
-        (
-            "foreign secret volume",
-            Box::new(|p| {
-                p["spec"]["volumes"][2]["secret"]["secretName"] =
-                    "narsor-controller-credential".into()
-            }),
-        ),
-        (
-            "unapproved projected secret",
-            Box::new(|p| {
-                p["spec"]["volumes"].as_array_mut().unwrap().push(serde_json::json!({"name": "x", "projected": {"sources": [{"secret": {"name": "kube-admin", "items": [{"key": "token", "path": "t"}]}}]}}))
-            }),
-        ),
-        (
-            "whole projected secret",
-            Box::new(|p| {
-                p["spec"]["volumes"].as_array_mut().unwrap().push(serde_json::json!({"name": "x", "projected": {"sources": [{"secret": {"name": "narsor-github"}}]}}))
-            }),
-        ),
-        (
-            "projected token",
-            Box::new(|p| {
-                p["spec"]["volumes"].as_array_mut().unwrap().push(serde_json::json!({"name": "x", "projected": {"sources": [{"serviceAccountToken": {"path": "t"}}]}}))
-            }),
-        ),
-        (
-            "ephemeral",
-            Box::new(|p| {
-                p["spec"]["ephemeralContainers"] =
-                    serde_json::json!([{"name": "debug", "image": "busybox"}])
-            }),
-        ),
-        (
-            "env from secret",
-            Box::new(|p| {
-                p["spec"]["containers"][0]["env"].as_array_mut().unwrap().push(serde_json::json!({"name": "X", "valueFrom": {"secretKeyRef": {"name": "kube-admin", "key": "token"}}}))
-            }),
-        ),
-        (
-            "envFrom secret",
-            Box::new(|p| {
-                p["spec"]["containers"][0]["envFrom"] =
-                    serde_json::json!([{"secretRef": {"name": "kube-admin"}}])
-            }),
-        ),
-        // The egress NetworkPolicy selects task Pods by these labels: a Pod
-        // without them would escape it.
-        (
-            "no managed-by label",
-            Box::new(|p| {
-                p["metadata"]["labels"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("app.kubernetes.io/managed-by");
-            }),
-        ),
-        (
-            "other component",
-            Box::new(|p| p["metadata"]["labels"]["narsor.dev/component"] = "storage".into()),
-        ),
-    ];
-    for (what, mutate) in mutations {
-        let mut hostile = pod.clone();
-        mutate(&mut hostile);
-        assert!(
-            check_pod_shape(&hostile, &policy).is_err(),
-            "{what} must be refused"
-        );
+    for (what, pod) in [("workload", &work), ("reader", &reader)] {
+        let spec = &pod["spec"];
+        assert_eq!(spec["restartPolicy"], "Never", "{what}");
+        assert_eq!(spec["automountServiceAccountToken"], false, "{what}");
+        assert_eq!(spec["securityContext"]["runAsNonRoot"], true, "{what}");
+        for host in ["hostNetwork", "hostPID", "hostIPC"] {
+            assert_ne!(spec[host], true, "{what}: {host}");
+        }
+        for volume in spec["volumes"].as_array().unwrap() {
+            assert!(volume.get("hostPath").is_none(), "{what}: {volume}");
+        }
+        let containers = spec["containers"].as_array().unwrap();
+        let init = spec["initContainers"].as_array().unwrap();
+        for container in containers.iter().chain(init) {
+            let security = &container["securityContext"];
+            assert_eq!(security["privileged"], false, "{what}: {container}");
+            assert_eq!(
+                security["allowPrivilegeEscalation"], false,
+                "{what}: {container}"
+            );
+        }
     }
 }
 
-/// Tool secrets: one projected file per reference name, only approved
-/// `secret/key` pairs, the Git clone credential included, no value in the
+/// Tool secrets: one projected file per reference name, the Git clone credential included, no value in the
 /// Pod spec, no secret as an environment variable (R19).
 #[test]
 fn tool_secrets_are_projected_files_never_values() {
@@ -816,7 +673,6 @@ fn tool_secrets_are_projected_files_never_values() {
             ),
         ])
     );
-    check_pod_shape(&pod, &ShapePolicy::from(&config())).expect("approved mappings pass");
 }
 
 /// Tool packages get their own init container and PATH entry.
@@ -851,9 +707,10 @@ fn tool_bundles_are_materialized_by_init_containers_onto_path() {
     );
 }
 
-/// Missing digest, foreign registry, missing base image (AE11), missing
-/// bundle, invalid resources and unapproved secrets are
-/// refused before any API call (U5 scenario "rejected before creation").
+/// Only structural problems are refused, all before any API call: an
+/// unpinned image, a missing base image or bundle, a tool name that is not a
+/// DNS label, a secret reference name unsafe as a file name, invalid
+/// resources, a tampered environment and a non-http(s) control plane URL.
 #[tokio::test]
 async fn invalid_launches_are_rejected_before_any_api_call() {
     let quiet = Quiet::new();
@@ -863,17 +720,6 @@ async fn invalid_launches_are_rejected_before_any_api_call() {
         let mut environment = environment();
         let base = environment.base_image.as_mut().unwrap();
         base.pinned = "registry.test/acme/dev:1".into();
-        environment.sealed()
-    };
-    let foreign = {
-        let mut environment = environment();
-        environment.base_image = Some(image(
-            "docker.io/library/ubuntu",
-            'a',
-            ImageSource::Repository {
-                repository: "x".into(),
-            },
-        ));
         environment.sealed()
     };
     let no_base = {
@@ -886,10 +732,22 @@ async fn invalid_launches_are_rejected_before_any_api_call() {
         environment.runtime_bundle = None;
         environment.sealed()
     };
-    let unapproved = {
+    let bad_tool = {
+        let mut environment = environment();
+        environment.tools.insert(
+            "Not_DNS".into(),
+            image(
+                "registry.test/narsor/tool",
+                'c',
+                ImageSource::Tool { tool: "x".into() },
+            ),
+        );
+        environment.sealed()
+    };
+    let unsafe_secret = {
         let mut environment = environment();
         let mut secret = github_secret();
-        secret.key = "kube-admin/token".into();
+        secret.name = "../escape".into();
         environment.secrets = vec![secret];
         environment.sealed()
     };
@@ -901,11 +759,6 @@ async fn invalid_launches_are_rejected_before_any_api_call() {
             "unpinned base image",
             spec_with(unpinned, ResourceProfile::new(1000, 1024)),
             "pinned",
-        ),
-        (
-            "foreign registry",
-            spec_with(foreign, ResourceProfile::new(1000, 1024)),
-            "allowed registry",
         ),
         (
             "no base image (AE11)",
@@ -923,15 +776,26 @@ async fn invalid_launches_are_rejected_before_any_api_call() {
             "resource profile",
         ),
         (
-            "unapproved secret",
-            spec_with(unapproved, ResourceProfile::new(1000, 1024)),
-            "does not approve",
+            "tool name not a DNS label",
+            spec_with(bad_tool, ResourceProfile::new(1000, 1024)),
+            "DNS label",
+        ),
+        (
+            "secret name unsafe as a file name",
+            spec_with(unsafe_secret, ResourceProfile::new(1000, 1024)),
+            "cannot be a file name",
         ),
         ("tampered environment", tampered, "identity"),
     ];
-    for (what, spec, needle) in cases {
+    let mut launches: Vec<(&str, WorkloadLaunch, &str)> = cases
+        .into_iter()
+        .map(|(what, spec, needle)| (what, launch_of("task-1", 1, spec), needle))
+        .collect();
+    let mut ftp = launch_of("task-1", 1, spec());
+    ftp.control_plane_url = "ftp://narsor.example".into();
+    launches.push(("non-http(s) control plane", ftp, "not http(s)"));
+    for (what, launch, needle) in launches {
         for resume in [false, true] {
-            let launch = launch_of("task-1", 1, spec.clone());
             let result = if resume {
                 quiet.backend.resume(&task, &launch).await
             } else {
@@ -950,13 +814,11 @@ async fn invalid_launches_are_rejected_before_any_api_call() {
 }
 
 /// The reader's Pod is a different object under its own name, mounts the
-/// task's claim read-only, carries nothing that is for work, and passes the
-/// admission rules; a Pod that mounted the claim writable under a reader's
-/// name would not.
+/// task's claim read-only and carries nothing that is for work.
 #[test]
 fn the_reader_pod_mounts_the_storage_read_only_and_carries_nothing_for_work() {
     let (work, task, launch) = generated_pod(spec());
-    let plan = manifest::plan(&config(), &launch).expect("a valid launch");
+    let plan = manifest::plan(&launch).expect("a valid launch");
     let reader = manifest::reader_pod(&config(), NAMESPACE, &task, &launch, &plan);
 
     assert_eq!(reader["metadata"]["name"], task.reader.as_str());
@@ -1015,17 +877,6 @@ fn the_reader_pod_mounts_the_storage_read_only_and_carries_nothing_for_work() {
         volumes[2]["secret"]["secretName"],
         names::launch_secret(&task.reader, &launch.incarnation).as_str()
     );
-    let policy = ShapePolicy::from(&config());
-    check_pod_shape(&reader, &policy).expect("a reader Pod passes the admission rules");
-
-    // The same Pod with a writable claim, or another task's claim, is refused.
-    let mut writable = reader.clone();
-    writable["spec"]["volumes"][0]["persistentVolumeClaim"]["readOnly"] = false.into();
-    assert!(check_pod_shape(&writable, &policy).is_err());
-    let mut foreign = reader.clone();
-    foreign["spec"]["volumes"][0]["persistentVolumeClaim"]["claimName"] =
-        "narsor-other-0000000000000000-storage".into();
-    assert!(check_pod_shape(&foreign, &policy).is_err());
 }
 
 /// The admission policy lets a `-reader` Pod mount its task's claim only
@@ -2236,25 +2087,6 @@ fn the_admission_policy_covers_the_pod_contract() {
         params["data"]["storageClass"],
         config.storage_class.as_str()
     );
-    assert_eq!(
-        params["data"]["allowedRegistries"]
-            .as_str()
-            .unwrap()
-            .split(',')
-            .map(str::trim)
-            .collect::<Vec<_>>(),
-        config.allowed_registries
-    );
-    assert_eq!(
-        params["data"]["allowedSecrets"]
-            .as_str()
-            .unwrap()
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>(),
-        config.allowed_secrets
-    );
 }
 
 /// The controller Deployment runs the controller as a non-root, single
@@ -2307,7 +2139,7 @@ async fn live_cluster_smoke() {
     access.ca_pem = Some(std::fs::read(var("NARSOR_K8S_SMOKE_CA_FILE")).unwrap());
     let backend = KubernetesBackend::new(
         &access,
-        KubernetesBackendConfig::new(var("NARSOR_K8S_SMOKE_STORAGE_CLASS"), vec![REGISTRY.into()]),
+        KubernetesBackendConfig::new(var("NARSOR_K8S_SMOKE_STORAGE_CLASS")),
     )
     .unwrap();
     backend.preflight().await.expect("a usable cluster");
