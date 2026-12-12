@@ -9,7 +9,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use narsor_engine::config::cascade::ConfigCascade;
-use narsor_engine::config::local_controller::LocalMode;
 use narsor_engine::config::resolve::{resolve_with, Environment, Flags, Resolved};
 use narsor_engine::config::{legacy, local_controller, Scope, SettingKey, Source};
 use narsor_engine::runner::HomeMode;
@@ -296,11 +295,12 @@ fn removed_backend_settings_are_ignored_and_named_in_one_warning() {
 enum ControllerOutcome {
     /// `server.controller: external`: the server starts no controller.
     External,
-    /// The server starts its own local controller with this default work
-    /// mode (`None`: the controller's own built-in), with or without its
-    /// own loopback listener, and with or without a warning at start.
+    /// The server starts its own local controller, as a network server's
+    /// (Docker by default) or with the controller's own built-in mode, with
+    /// or without its own loopback listener, and with or without a warning
+    /// at start.
     Local {
-        default_mode: Option<LocalMode>,
+        network_server: bool,
         loopback_listener: bool,
         warns: bool,
     },
@@ -315,7 +315,7 @@ fn controller_outcome(contents: &str) -> ControllerOutcome {
         Ok(settings) => match settings.local_controller {
             None => ControllerOutcome::External,
             Some(plan) => ControllerOutcome::Local {
-                default_mode: plan.default_mode,
+                network_server: plan.network_server,
                 loopback_listener: plan.loopback_listener,
                 warns: plan.warning.is_some(),
             },
@@ -344,7 +344,7 @@ fn server_controller_decides_which_controller_runs_the_tasks() {
         )
     };
     let docker_child = ControllerOutcome::Local {
-        default_mode: Some(LocalMode::Docker),
+        network_server: true,
         loopback_listener: true,
         warns: false,
     };
@@ -353,7 +353,7 @@ fn server_controller_decides_which_controller_runs_the_tasks() {
             "a trusted server defaults to its own controller, in its built-in mode",
             "server:\n  mode: trusted\n".to_string(),
             ControllerOutcome::Local {
-                default_mode: None,
+                network_server: false,
                 loopback_listener: false,
                 warns: false,
             },
@@ -385,7 +385,7 @@ fn server_controller_decides_which_controller_runs_the_tasks() {
                 "    mode: process\n    insecure_process_mode: true\n",
             ),
             ControllerOutcome::Local {
-                default_mode: Some(LocalMode::Docker),
+                network_server: true,
                 loopback_listener: true,
                 warns: true,
             },

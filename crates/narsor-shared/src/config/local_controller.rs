@@ -117,16 +117,17 @@ impl LocalMode {
 }
 
 /// The `narsor-controller local` arguments a controller started by the
-/// server gets besides its connection and roots: the work mode it uses when
-/// `controller.local.mode` is not set (`--default-mode`; none keeps the
-/// controller's own built-in) and the workspace roots it allows when
-/// `controller.local.workspace_roots` is not set
-/// (`--default-workspace-root`, once per root: `server.local_workspace_roots`).
-pub fn default_args(default_mode: Option<LocalMode>, workspace_roots: &[String]) -> Vec<OsString> {
+/// server gets besides its connection and roots: whether a network server
+/// started it (`--network-server`: its work mode is then
+/// [`network_child_mode`], which the controller checks itself as well, so
+/// a restart after the file changed cannot skip the consent) and the
+/// workspace roots it allows when `controller.local.workspace_roots` is not
+/// set (`--default-workspace-root`, once per root:
+/// `server.local_workspace_roots`).
+pub fn default_args(network_server: bool, workspace_roots: &[String]) -> Vec<OsString> {
     let mut args = Vec::new();
-    if let Some(mode) = default_mode {
-        args.push("--default-mode".into());
-        args.push(mode.as_str().into());
+    if network_server {
+        args.push("--network-server".into());
     }
     for root in workspace_roots {
         args.push("--default-workspace-root".into());

@@ -44,10 +44,12 @@ pub struct ServerSettings {
 /// How the daemon starts its local controller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalControllerPlan {
-    /// The work mode the controller uses when `controller.local.mode` is
-    /// not set: Docker for a network server (R7); `None` keeps the
-    /// controller's own built-in (`process`), as a trusted server does.
-    pub default_mode: Option<LocalMode>,
+    /// Whether the controller is a network server's: it then runs tasks
+    /// in Docker unless `controller.local.mode` says otherwise (R7), and
+    /// the process mode needs `controller.local.insecure_process_mode`
+    /// (R8), which the controller checks again at each start. Otherwise
+    /// it keeps its own built-in (`process`), as a trusted server does.
+    pub network_server: bool,
     /// Whether the controller gets a listener of its own on `127.0.0.1`
     /// (network mode): whatever `server.bind` and `server.internal.bind`
     /// are, it then reaches the control plane on loopback, where its own
@@ -126,7 +128,7 @@ fn local_controller_plan(
         }
     }
     let mut plan = LocalControllerPlan {
-        default_mode: network.then_some(LocalMode::Docker),
+        network_server: network,
         loopback_listener: network,
         workspace_roots: config.list(SettingKey::LocalWorkspaceRoots),
         warning: None,

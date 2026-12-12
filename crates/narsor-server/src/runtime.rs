@@ -359,7 +359,7 @@ fn local_controller_settings(
     let program = controller_program().map_err(CliError::failure)?;
     let mut config_args = local_controller::config_args(config.file().path());
     config_args.extend(local_controller::default_args(
-        plan.default_mode,
+        plan.network_server,
         &plan.workspace_roots,
     ));
     Ok(LocalControllerSettings {
