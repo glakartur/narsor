@@ -54,8 +54,9 @@ use axum::http::StatusCode;
 use axum::middleware;
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use serde::de::DeserializeOwned;
 
-use super::http::{blocking, parse_json, HttpProtocolError, ProtocolResult};
+use super::http::{blocking, HttpProtocolError, ProtocolResult};
 use crate::auth_gate::{require_observer_run, require_observer_worker, Operator, Principal};
 use narsor_engine::controller_protocol::error::ProtocolError;
 use narsor_engine::controller_protocol::service::{
@@ -143,6 +144,17 @@ fn token_run(principal: &Principal, run: &str) -> ProtocolResult<RunId> {
         Principal::ObserverRun { run_id } if run_id.to_string() == run => Ok(run_id.clone()),
         _ => Err(HttpProtocolError(ProtocolError::Unauthorized)),
     }
+}
+
+/// Parses a request body, refusing a malformed one, or one with a field the
+/// caller may not set, with a coded `400` naming what is wrong.
+fn parse_json<T: DeserializeOwned>(body: &Bytes, what: &str) -> ProtocolResult<T> {
+    serde_json::from_slice(body).map_err(|error| {
+        HttpProtocolError(ProtocolError::bad_request(
+            "invalid_request",
+            format!("invalid {what}: {error}"),
+        ))
+    })
 }
 
 async fn post_task(
@@ -417,30 +429,6 @@ mod tests {
     /// The worker key, as the server makes it when it starts the worker.
     fn worker_key(fx: &Fixture) -> String {
         fx.service.issue_observer_worker_key().expose().to_string()
-    }
-
-    #[tokio::test]
-    async fn a_task_create_that_still_names_a_backend_is_refused_naming_the_field() {
-        // The server has one backend: an older client's `backend_id` is a
-        // coded 400, from the owner route and from an automation's run.
-        let fx = Fixture::new();
-        let run = fx.effect_run();
-        let mut old_client = effect();
-        old_client["backend_id"] = json!("k8s");
-        for (uri, token) in [
-            ("/control/v1/tasks".to_string(), OWNER_TOKEN),
-            (tasks_uri(&run), run.token.expose()),
-        ] {
-            let refused = fx.send("POST", &uri, token, old_client.clone()).await;
-            assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{uri}");
-            let error = json_body(refused).await;
-            assert_eq!(error["code"], "invalid_request", "{uri}");
-            let message = error["message"].as_str().unwrap_or_default();
-            assert!(
-                message.contains("unknown field `backend_id`"),
-                "{uri}: {error}"
-            );
-        }
     }
 
     #[tokio::test]

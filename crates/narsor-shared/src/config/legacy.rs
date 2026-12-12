@@ -15,7 +15,7 @@ use std::path::Path;
 
 use super::file::MAX_FILE_BYTES;
 use super::resolve::{Environment, Resolved};
-use super::settings::{SettingKey, ENV_PREFIX, REMOVED_FLAT_KEYS, REMOVED_KEYS};
+use super::settings::{env_var_of, SettingKey, ENV_PREFIX, REMOVED_FLAT_KEYS, REMOVED_KEYS};
 
 /// Where an old name was found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,71 +83,39 @@ pub fn old_names(top_level_keys: &[String], environment: &Environment) -> Vec<Ol
     in_file.chain(in_environment).collect()
 }
 
-/// The document of the file at `path`, best effort: a file that cannot be
-/// read or parsed has none (resolution reports why).
-fn document(path: &Path) -> Option<serde_yaml::Mapping> {
-    let too_large = std::fs::metadata(path).map_or(true, |meta| meta.len() > MAX_FILE_BYTES);
-    if too_large {
-        return None;
-    }
-    let text = std::fs::read_to_string(path).ok()?;
-    match serde_yaml::from_str(text.trim_start_matches('\u{feff}')) {
-        Ok(serde_yaml::Value::Mapping(mapping)) => Some(mapping),
-        _ => None,
-    }
-}
-
 /// The top-level keys of the file at `path`, best effort: a file that
 /// cannot be read or parsed has none (resolution reports why).
 pub fn top_level_keys(path: &Path) -> Vec<String> {
-    document(path)
-        .map(|mapping| {
-            mapping
-                .keys()
-                .filter_map(|key| key.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Whether the document writes the dotted path `key`.
-fn writes(document: &serde_yaml::Mapping, key: &str) -> bool {
-    let mut segments = key.split('.');
-    let Some(first) = segments.next() else {
-        return false;
-    };
-    let Some(mut node) = document.get(first) else {
-        return false;
-    };
-    for segment in segments {
-        match node.as_mapping().and_then(|mapping| mapping.get(segment)) {
-            Some(child) => node = child,
-            None => return false,
-        }
+    let too_large = std::fs::metadata(path).map_or(true, |meta| meta.len() > MAX_FILE_BYTES);
+    if too_large {
+        return Vec::new();
     }
-    true
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(serde_yaml::Value::Mapping(mapping)) =
+        serde_yaml::from_str(text.trim_start_matches('\u{feff}'))
+    else {
+        return Vec::new();
+    };
+    mapping
+        .keys()
+        .filter_map(|key| key.as_str().map(str::to_string))
+        .collect()
 }
 
-/// The variable of a dotted path, derived like every setting's
-/// (`server.defaults.backend` is `NARSOR_SERVER__DEFAULTS__BACKEND`).
-fn tree_variable(key: &str) -> String {
-    let segments: Vec<String> = key.split('.').map(str::to_uppercase).collect();
-    format!("{ENV_PREFIX}{}", segments.join("__"))
-}
-
-/// The startup warning about removed keys of the tree ([`REMOVED_KEYS`])
-/// that the winning file or `environment` still sets, `None` when none
-/// is. Each is named with what replaces it; the value is ignored.
+/// The startup warning about removed keys ([`REMOVED_KEYS`]) the winning
+/// file or `environment` still sets, each named with what replaces it;
+/// `None` when none is.
 pub fn removed_keys_warning(resolved: &Resolved, environment: &Environment) -> Option<String> {
-    let document = resolved.file().path().and_then(document);
     let found: Vec<String> = REMOVED_KEYS
         .iter()
         .filter_map(|(key, replacement)| {
-            let in_file = document
-                .as_ref()
-                .is_some_and(|document| writes(document, key));
-            let variable = tree_variable(key);
-            let name = match (in_file, environment.contains_key(&variable)) {
+            let variable = env_var_of(key);
+            let name = match (
+                resolved.removed_keys().contains(key),
+                environment.contains_key(&variable),
+            ) {
                 (true, true) => format!("{key} and {variable}"),
                 (true, false) => (*key).to_string(),
                 (false, true) => variable,

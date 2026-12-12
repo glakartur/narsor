@@ -16,7 +16,10 @@ use crate::{
         commands::{controller_program, CliError, Result},
         prompt,
     },
-    config::{self, ConfigCascade, Scope, Section, SettingKey, SettingValue},
+    config::{
+        self, local_controller::PROCESS_MODE_RISK, ConfigCascade, Scope, Section, SettingKey,
+        SettingValue,
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -197,8 +200,7 @@ fn run_with(
                 SettingKey::CatalogDir,
             )?)
         }
-        // The local controller of a network server runs tasks as processes
-        // only with the consent; the setting's description is the risk comment.
+        // Process mode only with the consent; its description is the risk comment.
         LocalWorkMode::Process if role == InitRole::Server => {
             let mapping = config
                 .as_mapping_mut()
@@ -260,10 +262,8 @@ fn path_exists(path: &Path) -> Result<bool> {
     }
 }
 
-/// The work mode of local tasks. The local role runs the built-in local
-/// controller of the trusted server; the server role, the local controller
-/// the network server starts (see [`select_server_mode`]); the frontend role
-/// runs no tasks.
+/// The work mode of local tasks; the server role's is
+/// [`select_server_mode`], the frontend role runs no tasks.
 ///
 /// Without `--local-mode`, the mode the existing configuration sets
 /// (`existing`) is the default: preselected at the prompt and used as it
@@ -324,6 +324,13 @@ fn select_local_mode(
     if mode == LocalWorkMode::Process {
         return Ok(mode);
     }
+    confirm_docker(docker_check, ask)
+}
+
+/// The docker mode once Docker was checked. When Docker is not ready, `ask`
+/// offers the process mode instead; without it the docker mode is kept,
+/// with a warning.
+fn confirm_docker(docker_check: DockerCheck<'_>, ask: bool) -> Result<LocalWorkMode> {
     match docker_check() {
         Ok(version) => {
             println!("Docker {version} is ready for the docker work mode.");
@@ -347,17 +354,14 @@ fn select_local_mode(
         }
         Err(reason) => {
             eprintln!("warning: Docker is not ready: {reason}");
-            eprintln!(
-                "warning: the docker mode is written as asked; local tasks do not start until Docker works"
-            );
+            eprintln!("warning: the docker mode is written; tasks do not start until Docker works");
             Ok(LocalWorkMode::Docker)
         }
     }
 }
 
-/// The work mode of the local controller a network server starts: docker,
-/// or process with `--insecure-process-mode` only. A docker mode is kept
-/// when Docker is not ready, with a warning.
+/// The work mode of a network server's local controller: docker, or
+/// process with `--insecure-process-mode` only.
 fn select_server_mode(
     selected: Option<LocalWorkMode>,
     insecure_process_mode: bool,
@@ -368,23 +372,11 @@ fn select_server_mode(
             "--insecure-process-mode contradicts --local-mode docker",
         )),
         (_, true) => Ok(LocalWorkMode::Process),
-        (Some(LocalWorkMode::Process), false) => Err(CliError::usage(
+        (Some(LocalWorkMode::Process), false) => Err(CliError::usage(format!(
             "the server role runs tasks as processes only with --insecure-process-mode: a task \
-             then runs as the server's account and can read the server's state, other tasks and \
-             the automation secrets",
-        )),
-        (_, false) => {
-            match docker_check() {
-                Ok(version) => println!("Docker {version} is ready for the docker work mode."),
-                Err(reason) => {
-                    eprintln!("warning: Docker is not ready: {reason}");
-                    eprintln!(
-                        "warning: the docker mode is written; tasks do not start until Docker works"
-                    );
-                }
-            }
-            Ok(LocalWorkMode::Docker)
-        }
+             {PROCESS_MODE_RISK}"
+        ))),
+        (_, false) => confirm_docker(docker_check, false),
     }
 }
 
@@ -1571,8 +1563,8 @@ fn shell_quote(value: &str) -> String {
 fn print_server_steps(mode: LocalWorkMode, config_path: &Path) {
     if mode == LocalWorkMode::Process {
         eprintln!(
-            "warning: tasks run as processes as the server's account and can read the server's \
-             state, other tasks and the automation secrets (controller.local.insecure_process_mode: true)"
+            "warning: tasks run as processes ({}: true): a task {PROCESS_MODE_RISK}",
+            SettingKey::LocalInsecureProcessMode
         );
     }
     println!(
@@ -2056,11 +2048,6 @@ mod tests {
             run_with(self.options(role, local_mode), None, docker_check)
         }
 
-        /// The local work mode the written file sets, if any.
-        fn written_mode(&self, file: &Path) -> Option<SettingValue> {
-            self.written(file, SettingKey::LocalMode)
-        }
-
         fn written(&self, file: &Path, setting: SettingKey) -> Option<SettingValue> {
             let text = fs::read_to_string(file).unwrap();
             config::file::parse(file, &text, &Scope::ALL)
@@ -2102,7 +2089,7 @@ mod tests {
                 .unwrap();
 
             assert_eq!(
-                install.written_mode(&install.config()),
+                install.written(&install.config(), SettingKey::LocalMode),
                 Some(SettingValue::Text("docker".to_string())),
                 "{case}"
             );
@@ -2174,7 +2161,7 @@ mod tests {
             assert!(!install.catalog().exists(), "{existing}: default catalogue");
             assert_eq!(fs::read_to_string(install.config()).unwrap(), config);
             assert_eq!(
-                install.written_mode(&install.root.join("config.yaml.new")),
+                install.written(&install.root.join("config.yaml.new"), SettingKey::LocalMode),
                 Some(SettingValue::Text("docker".to_string()))
             );
         }
@@ -2198,7 +2185,7 @@ mod tests {
             install.init(InitRole::Local, flag, &docker_ready).unwrap();
 
             assert_eq!(
-                install.written_mode(&install.root.join("config.yaml.new")),
+                install.written(&install.root.join("config.yaml.new"), SettingKey::LocalMode),
                 written,
                 "{flag:?}"
             );
@@ -2219,7 +2206,10 @@ mod tests {
             .init(InitRole::Local, None, &docker_never_checked)
             .unwrap();
 
-        assert_eq!(install.written_mode(&install.config()), None);
+        assert_eq!(
+            install.written(&install.config(), SettingKey::LocalMode),
+            None
+        );
         assert!(!install.catalog().exists());
     }
 
@@ -2239,7 +2229,11 @@ mod tests {
                 install.written(&config, SettingKey::ServerController),
                 text("local")
             );
-            assert_eq!(install.written_mode(&config), text(mode), "{mode}");
+            assert_eq!(
+                install.written(&config, SettingKey::LocalMode),
+                text(mode),
+                "{mode}"
+            );
             assert_eq!(
                 install.written(&config, SettingKey::LocalInsecureProcessMode),
                 consent,
@@ -2247,15 +2241,7 @@ mod tests {
             );
             if insecure {
                 let written = fs::read_to_string(&config).unwrap();
-                let lines: Vec<&str> = written.lines().collect();
-                let consent = lines
-                    .iter()
-                    .position(|line| line.trim_start() == "insecure_process_mode: true")
-                    .expect("consent written");
-                assert!(
-                    lines[consent - 2].contains("a task then runs as the server's account"),
-                    "the consent carries its risk comment\n{written}"
-                );
+                assert!(written.contains(PROCESS_MODE_RISK), "{written}");
             }
             assert!(!install.catalog().join("backends").exists(), "{mode}");
         }

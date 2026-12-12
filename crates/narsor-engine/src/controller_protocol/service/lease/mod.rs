@@ -2,4 +2,4 @@
 
 mod grant;
 
-pub(crate) use grant::{bounded_ttl, lease_token};
+pub(crate) use grant::{bounded_ttl, lease_token, lease_view};

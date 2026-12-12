@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 
 use crate::controller_protocol::credentials::{ControllerIdentity, ControllerRecord};
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
+use crate::controller_protocol::service::lease::lease_view;
 use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::*;
 
@@ -17,35 +18,6 @@ impl ProtocolService {
             .map(|record| self.controller_view(record))
             .collect::<ProtocolResult<_>>()?;
         Ok(ControllerListResponse { controllers })
-    }
-
-    /// The warning the server logs at start when more than one controller
-    /// identity is active, naming them; `None` for one or none.
-    ///
-    /// An identity enrolled for another backend of an older server is
-    /// valid for the server's one lease now: any of them can take it. The
-    /// owner keeps the one meant to run the tasks and revokes the others.
-    pub fn several_controllers_warning(&self) -> ProtocolResult<Option<String>> {
-        let active: Vec<String> = self
-            .credentials
-            .controllers()?
-            .into_iter()
-            .filter(|record| record.revoked_at.is_none())
-            .map(|record| match record.name {
-                Some(name) => format!("{} ({name})", record.controller_id),
-                None => record.controller_id,
-            })
-            .collect();
-        if active.len() < 2 {
-            return Ok(None);
-        }
-        Ok(Some(format!(
-            "{} controller identities are active: {}. Any of them can take the server's one \
-             lease; run `narsor-cli controller list` and revoke every identity but the one \
-             that should run the tasks",
-            active.len(),
-            active.join(", ")
-        )))
     }
 
     /// Revokes a controller identity and fences its lease (R37).
@@ -94,7 +66,7 @@ impl ProtocolService {
         Ok(HeartbeatResponse {
             controller_id: identity.controller_id.clone(),
             server_time: self.control.now(),
-            lease: lease.map(|lease| self.lease_view(lease)),
+            lease: lease.map(lease_view),
         })
     }
 

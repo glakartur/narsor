@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use narsor_engine::config::cascade::ConfigCascade;
 use narsor_engine::config::resolve::{resolve_with, Environment, Flags, Resolved};
 use narsor_engine::config::{legacy, local_controller, Scope, SettingKey, Source};
+use narsor_engine::environment::ServerController;
 use narsor_engine::runner::HomeMode;
 use narsor_server::child_process::variables_to_remove;
 use narsor_server::settings::configure;
@@ -296,13 +297,10 @@ enum ControllerOutcome {
     /// `server.controller: external`: the server starts no controller.
     External,
     /// The server starts its own local controller, as a network server's
-    /// (Docker by default) or with the controller's own built-in mode, with
-    /// or without its own loopback listener, and with or without a warning
-    /// at start.
+    /// or not, in the process mode with the consent or not.
     Local {
         network_server: bool,
-        loopback_listener: bool,
-        warns: bool,
+        process_mode: bool,
     },
     /// Refused, naming this setting.
     Refused(&'static str),
@@ -312,13 +310,13 @@ fn controller_outcome(contents: &str) -> ControllerOutcome {
     let file = ConfigFile::new(contents);
     let env = Environment::new();
     match configure(&file.resolve(Scope::SERVER, &env), &env) {
-        Ok(settings) => match settings.local_controller {
-            None => ControllerOutcome::External,
-            Some(plan) => ControllerOutcome::Local {
+        Ok(settings) => match (settings.controller, settings.local_controller) {
+            (ServerController::External, None) => ControllerOutcome::External,
+            (ServerController::Local, Some(plan)) => ControllerOutcome::Local {
                 network_server: plan.network_server,
-                loopback_listener: plan.loopback_listener,
-                warns: plan.warning.is_some(),
+                process_mode: plan.process_mode,
             },
+            other => panic!("{contents}: {other:?}"),
         },
         Err(problems) => {
             let all = problems.iter().map(ToString::to_string).collect::<Vec<_>>();
@@ -345,8 +343,7 @@ fn server_controller_decides_which_controller_runs_the_tasks() {
     };
     let docker_child = ControllerOutcome::Local {
         network_server: true,
-        loopback_listener: true,
-        warns: false,
+        process_mode: false,
     };
     for (case, contents, expected) in [
         (
@@ -354,8 +351,7 @@ fn server_controller_decides_which_controller_runs_the_tasks() {
             "server:\n  mode: trusted\n".to_string(),
             ControllerOutcome::Local {
                 network_server: false,
-                loopback_listener: false,
-                warns: false,
+                process_mode: false,
             },
         ),
         (
@@ -386,8 +382,7 @@ fn server_controller_decides_which_controller_runs_the_tasks() {
             ),
             ControllerOutcome::Local {
                 network_server: true,
-                loopback_listener: true,
-                warns: true,
+                process_mode: true,
             },
         ),
         (

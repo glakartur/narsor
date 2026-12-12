@@ -3,9 +3,7 @@
 //! controller enrolls without an owner.
 //!
 //! The code lives in a file (a mounted Secret). It is read only while the
-//! server has no controller identity, and it is never logged. The code
-//! enrolls the server's one controller; the former
-//! `server.bootstrap_enrollment.backend` is ignored with a warning.
+//! server has no controller identity, and it is never logged.
 
 use std::path::{Path, PathBuf};
 

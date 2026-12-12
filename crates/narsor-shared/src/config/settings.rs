@@ -243,10 +243,8 @@ impl fmt::Display for Section {
 pub const REMOVED_FLAT_KEYS: [&str; 3] =
     ["agent_timeout", "escalation_threshold", "default_backend"];
 
-/// Keys of the tree that were removed, each with what replaces it, for a
-/// person. The parser skips them without an error and the server warns
-/// once at start when the file or the environment still sets one (D79
-/// style: ignored, never refused).
+/// Keys of the tree that were removed, each with what replaces it: ignored
+/// with a warning at start, never refused.
 pub const REMOVED_KEYS: [(&str, &str); 2] = [
     (
         "server.defaults.backend",
@@ -259,9 +257,11 @@ pub const REMOVED_KEYS: [(&str, &str); 2] = [
     ),
 ];
 
-/// Whether this dotted path is one of [`REMOVED_KEYS`].
-pub fn is_removed_key(key: &str) -> bool {
-    REMOVED_KEYS.iter().any(|(removed, _)| *removed == key)
+/// The environment variable of the dotted path `key` (see
+/// [`SettingKey::env_var`]).
+pub fn env_var_of(key: &str) -> String {
+    let segments: Vec<String> = key.split('.').map(str::to_uppercase).collect();
+    format!("{ENV_PREFIX}{}", segments.join("__"))
 }
 
 /// Every setting this version has.
@@ -377,13 +377,10 @@ pub enum SettingKey {
     /// or `docker` (in a container). Read when the controller starts.
     LocalMode,
     /// `true` lets the local controller a network server starts run tasks
-    /// in the process work mode: a task then runs as the server's account
-    /// and can read the server's state, other tasks and the automation
-    /// secrets.
+    /// in the process work mode.
     LocalInsecureProcessMode,
     /// Host directories a task of this local controller may use as its
-    /// workspace (absolute paths). Not set: a controller the server starts
-    /// uses `server.local_workspace_roots`.
+    /// workspace; not set: `server.local_workspace_roots`.
     LocalControllerWorkspaceRoots,
     /// How long a built task image is used before the controller checks
     /// its component versions again (Docker mode); `none` never checks.
@@ -617,8 +614,7 @@ impl SettingKey {
     /// Derived mechanically from the path so that the mapping is total (R6)
     /// and so that a new setting cannot arrive without one.
     pub fn env_var(self) -> String {
-        let segments: Vec<String> = self.segments().map(str::to_uppercase).collect();
-        format!("{ENV_PREFIX}{}", segments.join("__"))
+        env_var_of(self.key())
     }
 
     /// Whether the value is masked when printed.

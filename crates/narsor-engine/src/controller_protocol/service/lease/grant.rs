@@ -21,7 +21,7 @@ impl ProtocolService {
         self.credentials.record_heartbeat(&identity.controller_id)?;
         // A controller is back: capacity is available again.
         self.reschedule();
-        Ok(self.lease_view(lease))
+        Ok(lease_view(lease))
     }
 
     /// Renews the lease at `request.epoch`.
@@ -37,7 +37,7 @@ impl ProtocolService {
         self.credentials.record_heartbeat(&identity.controller_id)?;
         // A renewal may revive a lease that had lapsed.
         self.reschedule();
-        Ok(self.lease_view(lease))
+        Ok(lease_view(lease))
     }
 
     /// Releases the lease at `request.epoch`.
@@ -50,7 +50,7 @@ impl ProtocolService {
             .control
             .release_lease(&lease_token(identity, request.epoch))?;
         self.reschedule();
-        Ok(self.lease_view(lease))
+        Ok(lease_view(lease))
     }
 
     pub(crate) fn require_lease(
@@ -77,22 +77,21 @@ impl ProtocolService {
             self.config.max_lease_ttl,
         )
     }
-
-    /// The wire view of `lease`.
-    pub(crate) fn lease_view(&self, lease: BackendLease) -> LeaseView {
-        LeaseView {
-            controller_id: lease.controller_id,
-            epoch: lease.epoch,
-            acquired_at: lease.acquired_at,
-            expires_at: lease.expires_at,
-        }
-    }
 }
 
 pub(crate) fn lease_token(identity: &ControllerIdentity, epoch: u64) -> LeaseToken {
     LeaseToken {
         controller_id: identity.controller_id.clone(),
         epoch,
+    }
+}
+
+pub(crate) fn lease_view(lease: BackendLease) -> LeaseView {
+    LeaseView {
+        controller_id: lease.controller_id,
+        epoch: lease.epoch,
+        acquired_at: lease.acquired_at,
+        expires_at: lease.expires_at,
     }
 }
 

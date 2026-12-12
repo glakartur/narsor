@@ -5,10 +5,8 @@
 //! rules that span several settings — network mode needs an issuer, an
 //! audience and a TLS policy; the observer worker needs a script user or
 //! the waiver, and in network mode a URL — are checked here together with
-//! the resolution errors. A server that starts its own local controller
-//! (`server.controller: local`) also checks that controller's configuration
-//! (R21), because a broken `controller` section would otherwise surface
-//! only once the API is up.
+//! the resolution errors, and so is the configuration of the local
+//! controller the server starts (R21).
 
 use narsor_engine::auth::{SecurityPlan, SecuritySettings, ServerMode};
 use narsor_engine::config::local_controller::{self, LocalMode};
@@ -36,49 +34,21 @@ pub struct ServerSettings {
     /// The file with the secret the internal status routes require, `None`
     /// when those routes do not exist.
     pub gateway_secret_file: Option<PathBuf>,
-    /// The local controller the daemon starts (`server.controller: local`),
-    /// `None` when a controller enrolls from outside (`external`).
+    /// Which controller runs the server's tasks (`server.controller`).
+    pub controller: ServerController,
+    /// The local controller the daemon starts, `None` for `external`.
     pub local_controller: Option<LocalControllerPlan>,
 }
 
 /// How the daemon starts its local controller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalControllerPlan {
-    /// Whether the controller is a network server's: it then runs tasks
-    /// in Docker unless `controller.local.mode` says otherwise (R7), and
-    /// the process mode needs `controller.local.insecure_process_mode`
-    /// (R8), which the controller checks again at each start. Otherwise
-    /// it keeps its own built-in (`process`), as a trusted server does.
+    /// A network server's controller: it runs tasks in Docker by default
+    /// and reaches the control plane on its own loopback listener.
     pub network_server: bool,
-    /// Whether the controller gets a listener of its own on `127.0.0.1`
-    /// (network mode): whatever `server.bind` and `server.internal.bind`
-    /// are, it then reaches the control plane on loopback, where its own
-    /// checks trust it.
-    pub loopback_listener: bool,
-    /// The workspace roots the controller allows when
-    /// `controller.local.workspace_roots` is not set:
-    /// `server.local_workspace_roots`.
-    pub workspace_roots: Vec<String>,
-    /// What the daemon logs once when it starts the controller.
-    pub warning: Option<String>,
-}
-
-impl ServerSettings {
-    /// Whether the daemon starts its own local controller
-    /// (`server.controller: local`).
-    pub fn runs_local_controller(&self) -> bool {
-        self.local_controller.is_some()
-    }
-
-    /// Which controller runs the server's tasks, as the choice of the
-    /// server's one backend record reads it (Phase A).
-    pub fn controller(&self) -> ServerController {
-        if self.runs_local_controller() {
-            ServerController::Local
-        } else {
-            ServerController::External
-        }
-    }
+    /// A network server's controller runs tasks as processes with the
+    /// consent: the daemon warns at start.
+    pub process_mode: bool,
 }
 
 /// `server.controller`: a trusted server defaults to `local` and refuses
@@ -109,9 +79,8 @@ fn server_controller(config: &Resolved, network: bool) -> Result<ServerControlle
     }
 }
 
-/// The local controller's plan, with the errors of its configuration as
-/// the controller will read it from the same file and the variables of
-/// `environment` it gets added to `problems`.
+/// The local controller's plan; the errors of its configuration go to
+/// `problems`.
 fn local_controller_plan(
     config: &Resolved,
     environment: &Environment,
@@ -129,9 +98,7 @@ fn local_controller_plan(
     }
     let mut plan = LocalControllerPlan {
         network_server: network,
-        loopback_listener: network,
-        workspace_roots: config.list(SettingKey::LocalWorkspaceRoots),
-        warning: None,
+        process_mode: false,
     };
     if !controller.is_ok() {
         return plan;
@@ -147,14 +114,7 @@ fn local_controller_plan(
     } else {
         local_controller::work_mode(&controller, LocalMode::Process)
     };
-    if network && mode == LocalMode::Process {
-        plan.warning = Some(format!(
-            "the local controller runs tasks in the process work mode ({}: true): a task runs \
-             as the server's account and can read the server's state, other tasks and the \
-             automation secrets",
-            SettingKey::LocalInsecureProcessMode
-        ));
-    }
+    plan.process_mode = network && mode == LocalMode::Process;
     problems.extend(
         local_controller::problems(&controller, mode)
             .into_iter()
@@ -163,11 +123,8 @@ fn local_controller_plan(
     plan
 }
 
-/// The server's settings from `config`, or every problem: the resolution
-/// errors, the rules between the settings, and — when the server starts
-/// its own local controller — the errors of that controller's
-/// configuration as the controller will read it from the same file and
-/// the variables of `environment` it gets.
+/// The server's settings from `config`, or every problem, those of the
+/// local controller's configuration included.
 pub fn configure(
     config: &Resolved,
     environment: &Environment,
@@ -194,7 +151,9 @@ pub fn configure(
         .then(|| local_controller_plan(config, environment, network, &mut problems));
 
     match (security, observer, bootstrap, controller) {
-        (Some(security), Some(observer), Some(bootstrap), Some(_)) if problems.is_empty() => {
+        (Some(security), Some(observer), Some(bootstrap), Some(controller))
+            if problems.is_empty() =>
+        {
             Ok(ServerSettings {
                 security,
                 observer,
@@ -203,6 +162,7 @@ pub fn configure(
                 gateway_secret_file: config
                     .text(SettingKey::GatewaySecretFile)
                     .map(PathBuf::from),
+                controller,
                 local_controller,
             })
         }

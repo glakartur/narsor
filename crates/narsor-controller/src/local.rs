@@ -187,15 +187,13 @@ pub struct LocalArgs {
     #[arg(long = "allow-env", value_name = "NAME")]
     pub allow_env: Vec<String>,
 
-    /// Started by a network server as its own local controller: tasks run
-    /// in Docker unless `controller.local.mode` says otherwise, and the
-    /// process mode needs `controller.local.insecure_process_mode: true`.
+    /// Started by a network server: tasks run in Docker by default; the
+    /// process mode needs `controller.local.insecure_process_mode`.
     #[arg(long, hide = true)]
     pub network_server: bool,
 
     /// A workspace root allowed when `controller.local.workspace_roots` is
-    /// not set (set by the server that starts this controller, once per
-    /// root of `server.local_workspace_roots`).
+    /// not set (the server's `server.local_workspace_roots`).
     #[arg(long = "default-workspace-root", hide = true, value_name = "DIRECTORY")]
     pub default_workspace_roots: Vec<String>,
 }
@@ -395,9 +393,7 @@ pub struct LocalSetup {
     /// How long a built task image is used before its component versions
     /// are checked again (Docker mode); `None` never checks again.
     pub docker_update_interval: Option<Duration>,
-    /// The host directories a task may use as its workspace
-    /// (`controller.local.workspace_roots`, else the server's roots the
-    /// controller was started with).
+    /// The host directories a task may use as its workspace.
     pub workspace_roots: Vec<String>,
 }
 
@@ -413,9 +409,8 @@ fn configure(
     place: ControlPlanePlace,
     config: &Resolved,
 ) -> Result<LocalSetup, ControllerError> {
-    // A network server checks the consent before it starts this
-    // controller; the controller checks it again, so a supervised restart
-    // after the file changed cannot start in process mode without it.
+    // Checked again here: a restart after the file changed cannot skip
+    // the consent.
     let mode = if args.network_server {
         local_controller::network_child_mode(config)
             .map_err(|problem| ControllerError::usage(problem.to_string()))?
@@ -1111,47 +1106,37 @@ mod tests {
             #[command(flatten)]
             local: LocalArgs,
         }
-        let loopback = ControlPlanePlace::Loopback;
         // The arguments exactly as the server hands them over.
         let given = local_controller::default_args(true, &["/srv/repos".into()]);
         let started =
             <Command as clap::Parser>::try_parse_from(std::iter::once("local".into()).chain(given))
                 .unwrap()
                 .local;
-        let setup = configure(&started, loopback, &configuration(None, &[])).unwrap();
+        let configure = |local: Option<&str>| {
+            configure(
+                &started,
+                ControlPlanePlace::Loopback,
+                &configuration(local, &[]),
+            )
+        };
+
+        let setup = configure(None).unwrap();
         assert_eq!(setup.mode, LocalMode::Docker);
         assert_eq!(setup.home.mode, HomeMode::Private);
         assert_eq!(setup.workspace_roots, ["/srv/repos"]);
 
-        let set = configuration(
-            Some("    mode: process\n    insecure_process_mode: true\n    workspace_roots: []\n"),
-            &[],
-        );
-        let setup = configure(&started, loopback, &set).unwrap();
+        let set = "    mode: process\n    insecure_process_mode: true\n    workspace_roots: []\n";
+        let setup = configure(Some(set)).unwrap();
         assert_eq!(setup.mode, LocalMode::Process);
         assert!(setup.workspace_roots.is_empty(), "an empty list set counts");
-    }
 
-    #[test]
-    fn a_network_server_child_refuses_the_process_mode_without_the_consent() {
         // The file was edited to `process` while the server ran: the
         // restarted child checks the consent itself.
-        #[derive(clap::Parser)]
-        struct Command {
-            #[command(flatten)]
-            local: LocalArgs,
-        }
-        let given = local_controller::default_args(true, &[]);
-        let started =
-            <Command as clap::Parser>::try_parse_from(std::iter::once("local".into()).chain(given))
-                .unwrap()
-                .local;
-        let edited = configuration(Some("    mode: process\n"), &[]);
-        let refused = configure(&started, ControlPlanePlace::Loopback, &edited).unwrap_err();
+        let refused = configure(Some("    mode: process\n")).unwrap_err();
         assert!(
             refused
                 .message
-                .contains("controller.local.insecure_process_mode"),
+                .contains(SettingKey::LocalInsecureProcessMode.key()),
             "{}",
             refused.message
         );

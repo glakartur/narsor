@@ -107,13 +107,13 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     // Refused before anything starts, not after the controller enrolled.
     run.prepare()
         .map_err(|error| CliError::failure(error.to_string()))?;
-    let controller = settings.controller();
     let ServerSettings {
         security,
         observer,
         owner_defaults,
         bootstrap,
         gateway_secret_file,
+        controller,
         local_controller: local_controller_plan,
     } = settings;
     // Taken out before `server_security` consumes the plan: the public
@@ -175,11 +175,6 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         }));
     }
     let control = Arc::new(service);
-    match control.several_controllers_warning() {
-        Ok(Some(warning)) => tracing::warn!("daemon: {warning}"),
-        Ok(None) => {}
-        Err(error) => tracing::warn!(%error, "daemon: cannot read the controller identities"),
-    }
     // Before the API serves: the backend's controller may already be
     // trying to enroll with the code.
     let bootstrap_report = bootstrap
@@ -222,7 +217,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
             oidc_client,
             local_controller_listener: local_controller_plan
                 .as_ref()
-                .is_some_and(|plan| plan.loopback_listener),
+                .is_some_and(|plan| plan.network_server),
             ..ApiServices::default()
         },
         security,
@@ -248,8 +243,13 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     // holds a lease of its own: otherwise a freshly connected local client
     // can create work in the gap before any controller can take it (R7).
     let local_controller = if let Some(plan) = local_controller_plan {
-        if let Some(warning) = &plan.warning {
-            tracing::warn!("daemon: {warning}");
+        if plan.process_mode {
+            tracing::warn!(
+                "daemon: the local controller runs tasks in the process work mode ({}: true): \
+                 a task {}",
+                SettingKey::LocalInsecureProcessMode,
+                local_controller::PROCESS_MODE_RISK
+            );
         }
         let settings = local_controller_settings(config, &plan, &api_handle)?;
         Some(
@@ -338,9 +338,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
 }
 
 /// Refuses to start when the catalogue gives the server no backend record
-/// to run its tasks with: with its own local controller a backend of kind
-/// `local`, otherwise exactly one file in `backends/` (Phase A of the
-/// one-server-one-backend change). The error names what it found.
+/// for `controller`; the error names what it found.
 fn check_server_backend(catalog_dir: &Path, controller: ServerController) -> Result<()> {
     EnvironmentCatalog::new(catalog_dir)
         .server_backend(controller)
@@ -360,7 +358,7 @@ fn local_controller_settings(
     let mut config_args = local_controller::config_args(config.file().path());
     config_args.extend(local_controller::default_args(
         plan.network_server,
-        &plan.workspace_roots,
+        &config.list(SettingKey::LocalWorkspaceRoots),
     ));
     Ok(LocalControllerSettings {
         program,
@@ -375,9 +373,8 @@ fn local_controller_settings(
     })
 }
 
-/// The URL the local controller and its runners reach the control plane
-/// at: its own loopback listener when there is one (network mode), else the
-/// API's address, which a trusted server binds on loopback only.
+/// The control plane URL of the local controller: its own loopback
+/// listener when there is one, else the API's (loopback) address.
 fn local_controller_url(public: SocketAddr, own: Option<SocketAddr>) -> String {
     format!("http://{}", own.unwrap_or(public))
 }

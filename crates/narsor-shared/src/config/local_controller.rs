@@ -23,6 +23,11 @@ use super::settings::{SettingKey, Source, ENV_PREFIX};
 /// The controller's scope.
 pub const SCOPE: Scope = Scope::CONTROLLER;
 
+/// What a task of a network server's controller in the process work mode
+/// can do; follows "a task".
+pub const PROCESS_MODE_RISK: &str = "runs as the server's account and can read the server's \
+                                     state, other tasks and the automation secrets";
+
 /// The prefixes of the variables the server forwards to its controller:
 /// one per section of [`SCOPE`].
 pub fn forwarded_prefixes() -> Vec<String> {
@@ -116,14 +121,8 @@ impl LocalMode {
     }
 }
 
-/// The `narsor-controller local` arguments a controller started by the
-/// server gets besides its connection and roots: whether a network server
-/// started it (`--network-server`: its work mode is then
-/// [`network_child_mode`], which the controller checks itself as well, so
-/// a restart after the file changed cannot skip the consent) and the
-/// workspace roots it allows when `controller.local.workspace_roots` is not
-/// set (`--default-workspace-root`, once per root:
-/// `server.local_workspace_roots`).
+/// The `narsor-controller local` defaults the server passes: `--network-server`
+/// and one `--default-workspace-root` per root.
 pub fn default_args(network_server: bool, workspace_roots: &[String]) -> Vec<OsString> {
     let mut args = Vec::new();
     if network_server {
@@ -136,9 +135,7 @@ pub fn default_args(network_server: bool, workspace_roots: &[String]) -> Vec<OsS
     args
 }
 
-/// The work mode of a controller from `config`: `controller.local.mode`
-/// when something set it, else `default` (the built-in `process`, or what
-/// the server that started the controller chose).
+/// `controller.local.mode` when something set it, else `default`.
 pub fn work_mode(config: &Resolved, default: LocalMode) -> LocalMode {
     match config.source(SettingKey::LocalMode) {
         Source::BuiltIn => default,
@@ -146,10 +143,8 @@ pub fn work_mode(config: &Resolved, default: LocalMode) -> LocalMode {
     }
 }
 
-/// The workspace roots a controller allows: `controller.local.workspace_roots`
-/// when something set it (an empty list then refuses every local
-/// workspace), else `default` (for a controller the server starts:
-/// `server.local_workspace_roots`).
+/// `controller.local.workspace_roots` when something set it (an empty list
+/// too), else `default`.
 pub fn workspace_roots(config: &Resolved, default: &[String]) -> Vec<String> {
     match config.source(SettingKey::LocalControllerWorkspaceRoots) {
         Source::BuiltIn => default.to_vec(),
@@ -157,10 +152,8 @@ pub fn workspace_roots(config: &Resolved, default: &[String]) -> Vec<String> {
     }
 }
 
-/// The work mode of the local controller a network server starts: Docker
-/// unless `controller.local.mode` says otherwise (R7). The process mode
-/// needs `controller.local.insecure_process_mode: true` (R8): `Err` names
-/// that setting.
+/// The work mode of a network server's local controller: Docker by default
+/// (R7); the process mode needs the consent (R8), else `Err`.
 pub fn network_child_mode(config: &Resolved) -> Result<LocalMode, Problem> {
     let mode = work_mode(config, LocalMode::Docker);
     let consent = SettingKey::LocalInsecureProcessMode;
@@ -169,9 +162,8 @@ pub fn network_child_mode(config: &Resolved) -> Result<LocalMode, Problem> {
             consent,
             format!(
                 "{} is 'process' (from {}) for the local controller of a network server: a \
-                 task would run as the server's account and could read the server's state, \
-                 other tasks and the automation secrets. Remove {} to run tasks in Docker, or \
-                 accept the risk with {consent}: true",
+                 task {PROCESS_MODE_RISK}. Remove {} to run tasks in Docker, or accept the risk \
+                 with {consent}: true",
                 SettingKey::LocalMode,
                 config.source(SettingKey::LocalMode),
                 SettingKey::LocalMode,

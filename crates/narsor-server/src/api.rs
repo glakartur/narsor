@@ -272,13 +272,8 @@ pub struct ApiServices {
     /// The login configuration published on `GET /auth/v1/client-config`
     /// (public listener, no token); `None` answers `404`.
     pub oidc_client: Option<OidcClientConfig>,
-    /// Whether to open a listener of its own for the local controller a
-    /// network server starts: on `127.0.0.1` with a port the system picks,
-    /// serving only the controller and runner routes (with a control
-    /// plane), with no trusted-proxy check — each route checks its own
-    /// credential. The controller and its runners then reach the control
-    /// plane on loopback whatever `server.bind` and `server.internal.bind`
-    /// are.
+    /// Whether to open a `127.0.0.1` listener with only the controller and
+    /// runner routes, for the local controller a network server starts.
     pub local_controller_listener: bool,
 }
 

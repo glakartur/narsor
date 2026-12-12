@@ -202,6 +202,8 @@ pub struct ParsedFile {
     pub values: FileValues,
     /// Every complaint, sorted by key.
     pub errors: Vec<FileError>,
+    /// The removed keys the file sets, skipped ([`settings::REMOVED_KEYS`]).
+    pub removed: Vec<&'static str>,
 }
 
 impl ParsedFile {
@@ -222,8 +224,8 @@ impl ParsedFile {
     /// A whole-file failure: nothing could be read at all.
     fn failed(error: FileError) -> Self {
         Self {
-            values: FileValues::default(),
             errors: vec![error],
+            ..Self::default()
         }
     }
 }
@@ -325,6 +327,7 @@ pub fn parse(path: &Path, contents: &str, scope: &Scope) -> ParsedFile {
         path,
         values: BTreeMap::new(),
         errors: Vec::new(),
+        removed: Vec::new(),
     };
 
     for (raw_key, raw_value) in &mapping {
@@ -347,7 +350,10 @@ pub fn parse(path: &Path, contents: &str, scope: &Scope) -> ParsedFile {
     }
 
     let Walk {
-        values, mut errors, ..
+        values,
+        mut errors,
+        removed,
+        ..
     } = walk;
 
     // Sorted by path so that the same file always produces the same report,
@@ -361,6 +367,7 @@ pub fn parse(path: &Path, contents: &str, scope: &Scope) -> ParsedFile {
     ParsedFile {
         values: FileValues { values },
         errors,
+        removed,
     }
 }
 
@@ -369,6 +376,7 @@ struct Walk<'a> {
     path: &'a Path,
     values: BTreeMap<SettingKey, SettingValue>,
     errors: Vec<FileError>,
+    removed: Vec<&'static str>,
 }
 
 impl Walk<'_> {
@@ -394,9 +402,10 @@ impl Walk<'_> {
                     };
                     if SettingKey::from_key(&child).is_some() || SettingKey::is_group(&child) {
                         self.node(child, raw_value);
-                    } else if settings::is_removed_key(&child) {
-                        // Ignored; the server warns about it at start
-                        // (`super::legacy::removed_keys_warning`).
+                    } else if let Some(&(removed, _)) =
+                        settings::REMOVED_KEYS.iter().find(|(key, _)| *key == child)
+                    {
+                        self.removed.push(removed);
                     } else {
                         self.errors.push(FileError::UnknownKey {
                             path: self.path.to_path_buf(),

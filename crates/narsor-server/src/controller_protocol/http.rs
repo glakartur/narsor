@@ -708,29 +708,11 @@ async fn runner_gate(
 // Owner handlers
 // ---------------------------------------------------------------------------
 
-/// Parses a request body, refusing a malformed one, or one with a field the
-/// caller may not set, with a coded `400` naming what is wrong.
-pub(super) fn parse_json<T: serde::de::DeserializeOwned>(
-    body: &Bytes,
-    what: &str,
-) -> ProtocolResult<T> {
-    serde_json::from_slice(body).map_err(|error| {
-        HttpProtocolError(ProtocolError::bad_request(
-            "invalid_request",
-            format!("invalid {what}: {error}"),
-        ))
-    })
-}
-
-/// Creates a task. The body is parsed here, not by the `Json` extractor, so
-/// that a field the request no longer has (an older client's `backend_id`)
-/// is a coded `400` that names it.
 async fn create_task(
     State(service): State<Service>,
     Extension(owner): Extension<OwnerRef>,
-    body: Bytes,
+    Json(request): Json<CreateTaskRequest>,
 ) -> ProtocolResult<(StatusCode, Json<TaskSummary>)> {
-    let request: CreateTaskRequest = parse_json(&body, "task create request")?;
     let summary = blocking(&service, move |s| s.create_task(&owner, request)).await?;
     Ok((StatusCode::CREATED, Json(summary)))
 }
