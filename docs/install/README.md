@@ -37,10 +37,14 @@ only the **frontend** (`narsor`, `narsor-cli`, `narsor-web`) on their own
 computer: [Install on Linux](linux.md), role `frontend`. Then they connect
 as [Connect to a server](../user/connecting.md) describes.
 
-You can also mix the setups: a network server can run tasks on a
-Kubernetes cluster and on a computer at the same time, each as a backend
-with its own controller (see
-[The control plane](../operations/server.md#a-computer-as-a-backend)).
+A network server can have several backends, each served by its own
+controller: for example its own VM and a laptop (see
+[A computer as a backend](../operations/server.md#a-computer-as-a-backend)).
+Every controller and runner then reaches the server through its HTTPS
+proxy. A trusted (local) server listens on loopback only, so it cannot use
+a Kubernetes cluster as a backend. No guide here combines a Kubernetes
+backend with another backend on one server, and that combination is not
+tested end to end.
 
 ## Requirements
 
