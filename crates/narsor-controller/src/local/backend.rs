@@ -122,6 +122,11 @@ pub struct LocalBackendConfig {
     /// secret an assembled environment declares must be in, so a task never
     /// names a credential this controller does not hold (R17).
     pub stored_secrets_only: Option<SecretStore>,
+    /// With a control plane beyond this machine: a pinned environment is
+    /// used only when this controller assembled it for the task itself, so
+    /// the server cannot hand it one of its own. Every identity assembled
+    /// is recorded in the state directory, and survives a restart.
+    pub own_environments_only: bool,
 }
 
 impl LocalBackendConfig {
@@ -158,6 +163,7 @@ impl LocalBackendConfig {
             container_mode: None,
             environment: None,
             stored_secrets_only: None,
+            own_environments_only: false,
         }
     }
 }
@@ -431,6 +437,9 @@ impl LocalBackend {
         self.store
             .remove_task_record(task)
             .map_err(|error| io_error("delete the task record", error))?;
+        self.store
+            .remove_assembled_environments(&task.task_id)
+            .map_err(|error| io_error("delete the task's environment record", error))?;
         Ok(ArchiveProgress { workload, storage })
     }
 
@@ -450,8 +459,13 @@ impl LocalBackend {
     }
 
     /// [`ExecutionBackend::assemble_environment`] on the calling thread: it
-    /// reads the catalogue and the token store.
-    fn assemble_here(&self, spec: &TaskLaunchSpec) -> Result<ResolvedEnvironment, String> {
+    /// reads the catalogue and the token store, and records what it
+    /// assembled when only its own environments are used.
+    fn assemble_here(
+        &self,
+        task_id: &TaskId,
+        spec: &TaskLaunchSpec,
+    ) -> Result<ResolvedEnvironment, String> {
         let config = self.config.environment.as_ref().ok_or_else(|| {
             format!(
                 "this local controller has no catalogue to assemble the task's environment \
@@ -478,6 +492,13 @@ impl LocalBackend {
         if let Some(LaunchCheck(check)) = &self.config.launch_check {
             check(&spec.clone().with_environment(environment.clone()))?;
         }
+        if self.config.own_environments_only {
+            self.store
+                .record_assembled_environment(task_id, &environment.identity)
+                .map_err(|error| {
+                    format!("the assembled environment cannot be recorded: {error}")
+                })?;
+        }
         Ok(environment)
     }
 }
@@ -485,12 +506,42 @@ impl LocalBackend {
 impl ExecutionBackend for LocalBackend {
     async fn assemble_environment(
         &self,
+        task_id: &TaskId,
         spec: &TaskLaunchSpec,
     ) -> Result<ResolvedEnvironment, String> {
-        let spec = spec.clone();
-        self.off_thread(move |backend| Ok(backend.assemble_here(&spec)))
+        let (task_id, spec) = (task_id.clone(), spec.clone());
+        self.off_thread(move |backend| Ok(backend.assemble_here(&task_id, &spec)))
             .await
             .map_err(|error| error.to_string())?
+    }
+
+    /// With a control plane beyond this machine, only an environment this
+    /// controller recorded as assembled for the task.
+    fn check_pinned_environment(
+        &self,
+        task_id: &TaskId,
+        spec: &TaskLaunchSpec,
+    ) -> Result<(), String> {
+        if !self.config.own_environments_only {
+            return Ok(());
+        }
+        let Some(environment) = spec.pinned_environment() else {
+            return Ok(());
+        };
+        let assembled = self
+            .store
+            .assembled_environments(task_id)
+            .map_err(|error| {
+                format!("the record of assembled environments cannot be read: {error}")
+            })?;
+        if environment.identity_is_valid() && assembled.contains(&environment.identity) {
+            return Ok(());
+        }
+        Err(format!(
+            "the control plane pinned environment {} for this task, which this controller did not \
+             assemble; refresh the task's environment (narsor-cli task refresh-env {task_id})",
+            environment.identity
+        ))
     }
 
     fn launch_specs(&self) -> Option<LaunchSpecs> {
@@ -635,15 +686,16 @@ mod tests {
             )
         };
 
+        let task_id = TaskId::parse("task-1").unwrap();
         let unknown = scratch
             .backend
-            .assemble_environment(&spec("ops"))
+            .assemble_environment(&task_id, &spec("ops"))
             .await
             .unwrap_err();
         assert!(unknown.contains("'ops'"), "{unknown}");
         let unstored = scratch
             .backend
-            .assemble_environment(&spec("dev"))
+            .assemble_environment(&task_id, &spec("dev"))
             .await
             .unwrap_err();
         assert!(
@@ -654,10 +706,71 @@ mod tests {
         store.set("github-token", "ghp_test").unwrap();
         let environment = scratch
             .backend
-            .assemble_environment(&spec("dev"))
+            .assemble_environment(&task_id, &spec("dev"))
             .await
             .expect("held here");
         assert_eq!(environment.secrets[0].key, "github-token");
+    }
+
+    /// With a control plane beyond this machine a pinned environment is
+    /// used only when this controller assembled it for that task — also
+    /// after a restart — never one the server made up or took from another
+    /// task.
+    #[tokio::test]
+    async fn only_an_environment_this_controller_assembled_for_the_task_is_used() {
+        use narsor_controller_runtime::environment::{
+            CatalogLayout, ControllerKind, SecretLocator,
+        };
+        use narsor_model::domain::{EnvironmentRequest, TaskWorkspace};
+
+        let mut scratch = Scratch::new();
+        let mut config = (*scratch.backend.config).clone();
+        config.environment = Some(EnvironmentConfig {
+            catalog_dir: scratch.root.join("catalog"),
+            catalog_layout: CatalogLayout::Tree,
+            kind: ControllerKind::Local {
+                workspace_roots: Vec::new(),
+            },
+            secret_locator: SecretLocator::ByName,
+        });
+        config.own_environments_only = true;
+        scratch.backend = LocalBackend::new(config.clone());
+        let spec = TaskLaunchSpec::for_controller(
+            "wf",
+            1,
+            serde_json::json!({}),
+            TaskWorkspace::none(),
+            EnvironmentRequest {
+                default_harness: Some("claude-code".to_string()),
+                ..EnvironmentRequest::default()
+            },
+        );
+        let (task_1, task_2) = (
+            TaskId::parse("task-1").unwrap(),
+            TaskId::parse("task-2").unwrap(),
+        );
+        let assembled = scratch
+            .backend
+            .assemble_environment(&task_1, &spec)
+            .await
+            .expect("assembled");
+        let pinned = spec.clone().with_environment(assembled);
+
+        let restarted = LocalBackend::new(config);
+        assert_eq!(restarted.check_pinned_environment(&task_1, &pinned), Ok(()));
+        let made_up = spec.with_environment(ResolvedEnvironment::harness_only("codex"));
+        for (case, task_id, spec) in [
+            ("made up by the server", &task_1, &made_up),
+            ("assembled for another task", &task_2, &pinned),
+        ] {
+            let problem = restarted
+                .check_pinned_environment(task_id, spec)
+                .expect_err(case);
+            assert!(
+                problem.contains(&format!("narsor-cli task refresh-env {task_id}")),
+                "{case}: {problem}"
+            );
+        }
     }
 
     #[tokio::test]

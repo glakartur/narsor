@@ -6826,7 +6826,10 @@ fn an_unchanged_environment_is_recorded_as_such_and_a_stale_generation_is_refuse
         matches!(stale, OrchestrationError::StaleGeneration { .. }),
         "{stale:?}"
     );
-    let requested = refresh(&fx, "task-1", Some(before.generation)).unwrap();
+    let first = refresh(&fx, "task-1", Some(before.generation)).unwrap();
+    // A second request before the controller reported still compares
+    // against the environment the task last ran with.
+    let requested = refresh(&fx, "task-1", Some(first.generation)).unwrap();
 
     let pinned = fx
         .control

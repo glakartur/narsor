@@ -43,6 +43,7 @@
 //! that ran in a container starts as a host process (R3) and the images
 //! garbage collection keeps.
 
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -54,6 +55,7 @@ use super::paths::{ControllerStatePaths, ControllerWorkPaths};
 use narsor_controller_runtime::backend::{
     BackendError, BackendResult, RunnerCredential, TaskResources, WorkloadLaunch, WorkloadPhase,
 };
+use narsor_model::domain::TaskId;
 
 /// The environment variable every runner gets, set to its workload's uid:
 /// what proves a process group still ours after the runner is gone.
@@ -268,6 +270,52 @@ impl WorkloadStore {
     /// already.
     pub(super) fn remove_task_record(&self, task: &TaskResources) -> io::Result<()> {
         match fs::remove_file(self.task_record_path(task)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
+    fn environments_path(&self, task_id: &TaskId) -> PathBuf {
+        self.state
+            .environments_dir()
+            .join(format!("{task_id}.json"))
+    }
+
+    /// The identities of every environment this controller assembled for
+    /// `task_id`; none when nothing was recorded.
+    pub(super) fn assembled_environments(&self, task_id: &TaskId) -> io::Result<BTreeSet<String>> {
+        match fs::read(self.environments_path(task_id)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Records that this controller assembled the environment `identity`
+    /// for `task_id`.
+    pub(super) fn record_assembled_environment(
+        &self,
+        task_id: &TaskId,
+        identity: &str,
+    ) -> io::Result<()> {
+        let mut identities = self.assembled_environments(task_id)?;
+        if !identities.insert(identity.to_string()) {
+            return Ok(());
+        }
+        let path = self.environments_path(task_id);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        write_atomically(
+            &path,
+            &serde_json::to_vec_pretty(&identities).map_err(io::Error::other)?,
+        )
+    }
+
+    /// Deletes what [`Self::record_assembled_environment`] recorded for
+    /// `task_id`; nothing recorded is gone already.
+    pub(super) fn remove_assembled_environments(&self, task_id: &TaskId) -> io::Result<()> {
+        match fs::remove_file(self.environments_path(task_id)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             result => result,
         }

@@ -770,9 +770,9 @@ impl AcceptedReplacement {
         // R25: old-spec compatibility — remove when every task created
         // before Phase B is archived or refreshed; see
         // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
-        // A refresh made a controller spec of a spec the server assembled.
-        let converted = !stored.is_controller_environment()
-            && served.is_environment_refresh_of(&stored.clone().into_controller_spec());
+        // A refresh made a controller spec of a spec the server assembled
+        // (a controller spec converts to itself).
+        let converted = served.is_environment_refresh_of(&stored.clone().into_controller_spec());
         if !served.is_environment_refresh_of(stored) && !converted {
             let problem = pin
                 .check(stored)

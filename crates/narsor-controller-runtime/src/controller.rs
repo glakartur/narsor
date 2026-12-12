@@ -320,6 +320,16 @@ impl From<ClientError> for CallError {
     }
 }
 
+/// Whether an environment the controller assembles is pinned as the task's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pin {
+    /// For the task's runner: the control plane pins it before it is used.
+    Pin,
+    /// For a reader only: neither reported nor kept, so a pending refresh
+    /// stays for the next start.
+    ReaderOnly,
+}
+
 /// Why no launch spec is at hand.
 enum SpecMissing {
     /// The fetch was refused (a stale generation, for one): the desired
@@ -882,7 +892,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         }
         // Fetched only now that a workload is to be created; a refusal or a
         // spec that is not the command's creates nothing.
-        let launch_spec = match self.launch_spec(context).await? {
+        let launch_spec = match self.launch_spec(context, Pin::Pin).await? {
             Ok(spec) => spec,
             Err(SpecMissing::Refused) => return Ok(Progress::Settling),
             Err(SpecMissing::Invalid) => return Ok(Progress::Settled),
@@ -1206,7 +1216,8 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 }
             }
         }
-        let launch_spec = match self.launch_spec(context).await? {
+        // A reader never pins: a pending refresh stays for the next start.
+        let launch_spec = match self.launch_spec(context, Pin::ReaderOnly).await? {
             Ok(spec) => spec,
             Err(SpecMissing::Refused) => return Ok(Progress::Settling),
             Err(SpecMissing::Environment(problem)) => {
@@ -1348,7 +1359,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                     .launch_specs
                     .is_requested(task_id, context.command.generation)
                 {
-                    let _ = self.launch_spec(context).await?;
+                    let _ = self.launch_spec(context, Pin::Pin).await?;
                 }
                 // A backend about to start its runner long after creation
                 // asked for a fresh credential while observing.
@@ -1430,11 +1441,16 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
     /// (the first start, or a refresh was asked for) gets one here: the
     /// backend assembles it from its own configuration, the control plane
     /// pins it, and only then is it kept with the spec. One that carries its
-    /// pinned environment is used as it is; the backend checks it again when
-    /// it creates the workload.
+    /// pinned environment is used as it is once the backend accepts it
+    /// ([`ExecutionBackend::check_pinned_environment`]); the backend checks
+    /// it again when it creates the workload.
+    ///
+    /// With [`Pin::ReaderOnly`] an environment assembled here is neither
+    /// reported nor kept: it serves that one reader only.
     async fn launch_spec(
         &self,
         context: &TaskContext<'_>,
+        pin: Pin,
     ) -> Result<Result<Value, SpecMissing>, Interrupt> {
         let command = context.command;
         let task_id = &command.task_id;
@@ -1466,41 +1482,62 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 return Ok(Err(SpecMissing::Invalid));
             }
         };
-        let spec = match self.assemble_if_missing(context, spec).await? {
-            Ok(spec) => spec,
+        let (spec, pinned) = match self.assemble_if_missing(context, spec, pin).await? {
+            Ok(assembled) => assembled,
             Err(missing) => return Ok(Err(missing)),
         };
         let spec = serde_json::to_value(&spec).expect("a launch spec always serializes");
-        self.launch_specs
-            .insert(task_id, command.generation, spec.clone());
+        if pinned {
+            self.launch_specs
+                .insert(task_id, command.generation, spec.clone());
+        }
         Ok(Ok(spec))
     }
 
     /// The verified `spec` with the environment the backend assembles for
-    /// it, once the control plane pinned it. A spec that needs none (the
-    /// server assembled it, or it carries its pinned one) is returned as it
-    /// is.
+    /// it, and whether that environment is the task's pinned one. With
+    /// [`Pin::Pin`] the control plane pins it first; with
+    /// [`Pin::ReaderOnly`] it is not reported. A spec that carries its
+    /// environment (pinned, or assembled by the server) is returned as it
+    /// is once the backend accepts that environment.
     async fn assemble_if_missing(
         &self,
         context: &TaskContext<'_>,
         spec: TaskLaunchSpec,
-    ) -> Result<Result<TaskLaunchSpec, SpecMissing>, Interrupt> {
+        pin: Pin,
+    ) -> Result<Result<(TaskLaunchSpec, bool), SpecMissing>, Interrupt> {
         let command = context.command;
         let task_id = &command.task_id;
-        // A spec the server assembled is used as it is.
+        // A spec that carries its environment — pinned, or assembled by the
+        // server before Phase B — is used once the backend accepts it: one
+        // that does not trust its control plane accepts only its own.
+        if spec.pinned_environment().is_some() {
+            return Ok(
+                match self.backend.check_pinned_environment(task_id, &spec) {
+                    Ok(()) => Ok((spec, true)),
+                    Err(problem) => {
+                        tracing::warn!(task = %task_id, %problem, "controller: refusing the task's pinned environment");
+                        Err(SpecMissing::Environment(problem))
+                    }
+                },
+            );
+        }
         // R25: old-spec compatibility — remove when every task created before
         // Phase B is archived or refreshed; see
         // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
-        if !spec.is_controller_environment() || spec.pinned_environment().is_some() {
-            return Ok(Ok(spec));
+        if !spec.is_controller_environment() {
+            return Ok(Ok((spec, true)));
         }
-        let environment = match self.backend.assemble_environment(&spec).await {
+        let environment = match self.backend.assemble_environment(task_id, &spec).await {
             Ok(environment) => environment,
             Err(problem) => {
                 tracing::warn!(task = %task_id, %problem, "controller: the task's environment cannot be assembled");
                 return Ok(Err(SpecMissing::Environment(problem)));
             }
         };
+        if pin == Pin::ReaderOnly {
+            return Ok(Ok((spec.with_environment(environment), false)));
+        }
         let report = match serde_json::to_value(&environment) {
             Ok(environment) => EnvironmentReport {
                 lease_epoch: context.epoch,
@@ -1517,7 +1554,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             .call(self.link.report_environment(task_id.as_str(), &report))
             .await?
         {
-            Ok(_) => Ok(Ok(spec.with_environment(environment))),
+            Ok(_) => Ok(Ok((spec.with_environment(environment), true))),
             Err(reason) => {
                 tracing::debug!(task = %task_id, %reason, "controller: the environment was not pinned");
                 Ok(Err(SpecMissing::Refused))
@@ -1799,6 +1836,7 @@ mod tests {
     impl ExecutionBackend for StubBackend {
         async fn assemble_environment(
             &self,
+            _task_id: &TaskId,
             _spec: &TaskLaunchSpec,
         ) -> Result<narsor_model::domain::ResolvedEnvironment, String> {
             self.say("assemble_environment");
@@ -1885,6 +1923,7 @@ mod tests {
             }
             let started = workload(launch.generation, WorkloadPhase::Running);
             state.reader = Some(started.clone());
+            state.launched_spec = Some(launch.launch_spec.clone());
             Ok(ReaderStart {
                 workload: started,
                 created: true,
@@ -2593,6 +2632,41 @@ mod tests {
         assert!(launched
             .check_pinned_digest(&controller_spec().digest)
             .is_ok());
+    }
+
+    /// A reader of a task whose environment is not pinned (a refresh is
+    /// pending) gets one for itself only: nothing is reported, so the
+    /// refresh stays for the next start, which assembles and pins anew.
+    #[tokio::test]
+    async fn a_reader_assembles_for_itself_and_leaves_the_pinning_to_the_next_start() {
+        let mut rig = controller_spec_rig();
+        rig.link.set(DesiredCommand {
+            launch_digest: controller_spec().digest,
+            ..desired(RunnerState::Stopped, DesiredAction::KeepPaused, true)
+        });
+
+        rig.controller.step().await;
+
+        assert_eq!(count(&rig.log, "start_reader"), 1, "{:?}", said(&rig.log));
+        assert_eq!(count(&rig.log, "report_environment"), 0);
+        let read: TaskLaunchSpec =
+            serde_json::from_value(rig.backend.state().launched_spec.clone().unwrap()).unwrap();
+        assert!(read.pinned_environment().is_some(), "the reader has one");
+
+        rig.link.set(DesiredCommand {
+            launch_digest: controller_spec().digest,
+            ..desired(RunnerState::Provisioning, DesiredAction::Provision, false)
+        });
+        rig.controller.step().await;
+        rig.controller.step().await;
+
+        assert_eq!(
+            count(&rig.log, "report_environment"),
+            1,
+            "{:?}",
+            said(&rig.log)
+        );
+        assert_eq!(count(&rig.log, "provision"), 1);
     }
 
     #[tokio::test]

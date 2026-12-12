@@ -478,6 +478,7 @@ impl KubernetesBackend {
 impl ExecutionBackend for KubernetesBackend {
     async fn assemble_environment(
         &self,
+        _task_id: &TaskId,
         spec: &narsor_model::domain::TaskLaunchSpec,
     ) -> Result<narsor_model::domain::ResolvedEnvironment, String> {
         // Resources above this controller's limit are refused here too,

@@ -691,6 +691,7 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
     });
     if place == ControlPlanePlace::Remote {
         backend_config.stored_secrets_only = Some(secrets::SecretStore::of(&state));
+        backend_config.own_environments_only = true;
         backend_config.launch_check = Some(untrusted_check(&args, &work)?);
         if home.mode == HomeMode::Private {
             backend_config

@@ -611,10 +611,16 @@ impl ControlPlane {
             // R25: old-spec compatibility — remove when every task created
             // before Phase B is archived or refreshed; see
             // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
-            if !record.launch_spec.is_controller_environment() {
-                record.launch_spec = record.launch_spec.clone().into_controller_spec();
-            }
-            let previous = record.launch_spec.environment.take();
+            record.launch_spec = record.launch_spec.clone().into_controller_spec();
+            // A second request before the controller reported keeps the
+            // environment the first one took away: the refresh compares
+            // against the one the task last ran with.
+            let previous = record.launch_spec.environment.take().or_else(|| {
+                record
+                    .environment_refresh_requested
+                    .take()
+                    .and_then(|request| request.previous)
+            });
             record.environment_refresh_requested = Some(EnvironmentRefreshRequest {
                 requested_by: requested_by.clone(),
                 previous,

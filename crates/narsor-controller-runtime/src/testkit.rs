@@ -314,9 +314,18 @@ impl<B: ExecutionBackend> Probed<B> {
 impl<B: ExecutionBackend> ExecutionBackend for Probed<B> {
     async fn assemble_environment(
         &self,
+        task_id: &TaskId,
         spec: &narsor_model::domain::TaskLaunchSpec,
     ) -> Result<narsor_model::domain::ResolvedEnvironment, String> {
-        self.inner.assemble_environment(spec).await
+        self.inner.assemble_environment(task_id, spec).await
+    }
+
+    fn check_pinned_environment(
+        &self,
+        task_id: &TaskId,
+        spec: &narsor_model::domain::TaskLaunchSpec,
+    ) -> Result<(), String> {
+        self.inner.check_pinned_environment(task_id, spec)
     }
 
     fn launch_specs(&self) -> Option<crate::launch_specs::LaunchSpecs> {

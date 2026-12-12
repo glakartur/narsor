@@ -103,6 +103,13 @@ impl Fixture {
     /// the task holds its slot and runs. The lease comes back for later
     /// reports.
     async fn started_task(&self) -> LeaseToken {
+        let lease = self.accepted_task().await;
+        self.assemble(&lease).expect("the environment assembles");
+        lease
+    }
+
+    /// [`Self::started_task`] before the controller pinned an environment.
+    async fn accepted_task(&self) -> LeaseToken {
         self.client
             .create_control_task(&CreateTaskRequest {
                 task_id: Some(TASK.to_string()),
@@ -128,7 +135,6 @@ impl Fixture {
             .token();
         self.service.reschedule();
         self.report(&lease, Observation::StartAccepted);
-        self.assemble(&lease).expect("the environment assembles");
         lease
     }
 
@@ -596,4 +602,136 @@ async fn a_refreshed_and_resumed_task_resumes_on_its_storage_with_the_new_spec()
     let moved = storage.marker().unwrap().expect("the marker");
     assert_eq!(moved, marker.for_launch(&new.digest));
     fx.server.shutdown().await;
+}
+
+/// `PUT …/environment` pins only what the lease holder assembled for the
+/// task's current generation of a controller spec; every other report is
+/// refused with its code and leaves the task as it was.
+#[tokio::test]
+async fn an_environment_report_is_refused_unless_the_lease_holder_pins_the_current_generation() {
+    use narsor_engine::domain::{
+        ResolvedEnvironment, ResourceProfile, TaskLaunchSpec, TaskWorkspace,
+    };
+    use narsor_engine::orchestration::NewTask;
+
+    let fx = Fixture::new().await;
+    let lease = fx.accepted_task().await;
+    let generation = fx.record().generation;
+    let old_task = TaskId::parse("task-old").unwrap();
+    fx.service
+        .control_plane()
+        .create_task(NewTask::new(
+            old_task.clone(),
+            OwnerRef::new("owner"),
+            TaskLaunchSpec::new(
+                "wf",
+                1,
+                serde_json::json!({}),
+                TaskWorkspace::none(),
+                ResolvedEnvironment::harness_only("claude-code"),
+                ResourceProfile::new(1000, 2048),
+            ),
+        ))
+        .expect("a task created before Phase B");
+    let old_generation = fx
+        .service
+        .control_plane()
+        .task(&old_task)
+        .unwrap()
+        .generation;
+    let environment = ResolvedEnvironment::harness_only("claude-code");
+    let mut tampered = environment.clone();
+    tampered.harness = "codex".to_string();
+    let holder = CONTROLLER;
+    let cases = [
+        (
+            "a lease epoch that is not the current one",
+            holder,
+            TASK,
+            lease.epoch + 1,
+            generation,
+            &environment,
+            "stale_lease",
+        ),
+        (
+            "a controller without the lease",
+            "controller-other",
+            TASK,
+            lease.epoch,
+            generation,
+            &environment,
+            "lease_not_held",
+        ),
+        (
+            "an identity that does not match the content",
+            holder,
+            TASK,
+            lease.epoch,
+            generation,
+            &tampered,
+            "invalid_launch_spec",
+        ),
+        (
+            "a stale generation",
+            holder,
+            TASK,
+            lease.epoch,
+            generation - 1,
+            &environment,
+            "stale_generation",
+        ),
+        (
+            "a spec the server assembled",
+            holder,
+            "task-old",
+            lease.epoch,
+            old_generation,
+            &environment,
+            "invalid_launch_spec",
+        ),
+    ];
+    for (case, controller, task, lease_epoch, generation, environment, expected) in cases {
+        let task_id = TaskId::parse(task).unwrap();
+        let before = fx.service.control_plane().task(&task_id).unwrap();
+
+        let refused = fx
+            .service
+            .report_environment(
+                &ControllerIdentity {
+                    controller_id: controller.to_string(),
+                },
+                task,
+                EnvironmentReport {
+                    lease_epoch,
+                    generation,
+                    environment: serde_json::to_value(environment).unwrap(),
+                },
+            )
+            .expect_err(case);
+
+        let code = match &refused {
+            ProtocolError::BadRequest { code, .. } | ProtocolError::Conflict { code, .. } => *code,
+            other => panic!("{case}: {other:?}"),
+        };
+        assert_eq!(code, expected, "{case}: {refused:?}");
+        assert_eq!(
+            fx.service.control_plane().task(&task_id).unwrap(),
+            before,
+            "{case}"
+        );
+    }
+    // The same report from the lease holder at the current generation pins.
+    fx.service
+        .report_environment(
+            &ControllerIdentity {
+                controller_id: holder.to_string(),
+            },
+            TASK,
+            EnvironmentReport {
+                lease_epoch: lease.epoch,
+                generation,
+                environment: serde_json::to_value(&environment).unwrap(),
+            },
+        )
+        .expect("pinned");
 }

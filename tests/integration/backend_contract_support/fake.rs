@@ -270,6 +270,7 @@ impl ExecutionBackend for FakeBackend {
     /// asks for, else the server's default.
     async fn assemble_environment(
         &self,
+        _task_id: &TaskId,
         spec: &TaskLaunchSpec,
     ) -> Result<ResolvedEnvironment, String> {
         let harness = spec

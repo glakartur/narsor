@@ -241,6 +241,17 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
             "outside every directory",
         ),
         (
+            "a local folder named through '..'",
+            "local",
+            folder(
+                "app",
+                host.0.join("projects/app/../app").display().to_string(),
+            ),
+            "dev",
+            true,
+            "not a canonical path",
+        ),
+        (
             "a local folder on kubernetes",
             "kubernetes",
             folder("app", inside),

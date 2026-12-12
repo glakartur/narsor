@@ -422,15 +422,31 @@ pub trait ExecutionBackend: Send + Sync + 'static {
         task: &TaskResources,
     ) -> impl Future<Output = BackendResult<Removal>> + Send;
 
-    /// Assembles and seals the environment of `spec`, a spec that leaves
-    /// it to the controller, from the backend's own configuration
-    /// (`crate::environment::assemble`). The error names what is missing
-    /// or wrong, for the owner: the task stops with it and nothing is
-    /// created. It reads files, so a backend runs it off the async runtime.
+    /// Assembles and seals the environment of `spec`, the launch spec of
+    /// `task_id` that leaves it to the controller, from the backend's own
+    /// configuration (`crate::environment::assemble`). The error names what
+    /// is missing or wrong, for the owner: the task stops with it and
+    /// nothing is created. It reads files, so a backend runs it off the
+    /// async runtime.
     fn assemble_environment(
         &self,
+        task_id: &TaskId,
         spec: &TaskLaunchSpec,
     ) -> impl Future<Output = Result<ResolvedEnvironment, String>> + Send;
+
+    /// Whether the environment `spec`, a controller spec of `task_id`,
+    /// carries as pinned may be used. A backend whose control plane it does
+    /// not trust accepts only an environment it assembled itself; `Err`
+    /// names the problem for the owner, and the task stops with it before
+    /// anything is created. `Ok` by default: the control plane pins only
+    /// what a controller reported.
+    fn check_pinned_environment(
+        &self,
+        _task_id: &TaskId,
+        _spec: &TaskLaunchSpec,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 
     /// The launch-spec cache of a backend that needs a task's spec after
     /// [`Self::provision`] or [`Self::resume`] returned (KTD4). The

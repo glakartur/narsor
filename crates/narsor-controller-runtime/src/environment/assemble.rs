@@ -392,8 +392,8 @@ fn check_local_paths(
     Ok(())
 }
 
-/// Refuses `path` unless it is an absolute directory that lies, once
-/// symlinks and `..` are resolved, inside one of `roots`.
+/// Refuses `path` unless it is the canonical path (no symlink, no `..`) of
+/// a directory that lies inside one of `roots`.
 fn check_allowed_directory(path: &str, roots: &[PathBuf]) -> Result<(), EnvironmentProblem> {
     let refuse = |reason: String| Err(EnvironmentProblem::new(reason));
     let requested = Path::new(path);
@@ -406,6 +406,14 @@ fn check_allowed_directory(path: &str, roots: &[PathBuf]) -> Result<(), Environm
     };
     if !canonical.is_dir() {
         return refuse(format!("local workspace '{path}' is not a directory"));
+    }
+    // The runner copies only the very path that was approved: a symlink or
+    // `..` in it would make it refuse the task at its start.
+    if canonical != requested {
+        return refuse(format!(
+            "local workspace '{path}' is not a canonical path; name it as '{}'",
+            canonical.display()
+        ));
     }
     let allowed = roots.iter().any(|root| {
         root.canonicalize()
