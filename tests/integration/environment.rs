@@ -23,7 +23,7 @@ use narsor_engine::domain::{
 };
 use narsor_engine::environment::{
     BackendRecord, BackendSecret, EnvironmentCatalog, LaunchError, LaunchIntent, LaunchResolver,
-    ProfileRecord, RecordKind, RuntimeCatalog, ServerController, WorkspaceRequest,
+    ProfileRecord, ProfileSecret, RecordKind, RuntimeCatalog, ServerController, WorkspaceRequest,
 };
 use narsor_engine::registry::{RepositoryEntry, RepositoryRegistry};
 
@@ -156,7 +156,12 @@ fn a_repository_without_a_base_image_is_refused_before_anything_exists() {
         )
         .unwrap();
     let launch = root.resolve(&on_app()).expect("resolves now");
-    let base = launch.environment.base_image.expect("base image");
+    let base = launch
+        .pinned_environment()
+        .unwrap()
+        .base_image
+        .clone()
+        .expect("base image");
     assert_eq!(base.digest.as_str(), digest('d'));
     assert_eq!(
         base.source,
@@ -193,7 +198,12 @@ fn a_workflow_image_wins_over_the_repository_image() {
     );
 
     let environment = root.resolve(&on_app()).unwrap().environment;
-    let base = environment.base_image.expect("base image");
+    let base = environment
+        .as_ref()
+        .unwrap()
+        .base_image
+        .clone()
+        .expect("base image");
     assert_eq!(base.digest.as_str(), digest('e'));
     assert_eq!(
         base.source,
@@ -227,8 +237,12 @@ fn a_local_backend_needs_no_image_and_no_runtime_bundle() {
     let launch = root
         .resolve_on_local(&intent("bare"))
         .expect("local runs without an image");
-    assert!(launch.environment.base_image.is_none());
-    assert!(launch.environment.runtime_bundle.is_none());
+    assert!(launch.pinned_environment().unwrap().base_image.is_none());
+    assert!(launch
+        .pinned_environment()
+        .unwrap()
+        .runtime_bundle
+        .is_none());
 
     let error = root.resolve(&intent("bare")).expect_err("k8s needs one");
     assert_eq!(error.code(), "missing_base_image");
@@ -263,7 +277,7 @@ fn a_local_task_seals_the_global_task_image_with_its_script_text() {
         .resolve_on_local(&on_local("bare"))
         .unwrap()
         .environment;
-    assert!(without.task_image.is_none());
+    assert!(without.as_ref().unwrap().task_image.is_none());
 
     fs::create_dir_all(root.path().join("runtime/components")).unwrap();
     fs::write(
@@ -284,7 +298,12 @@ fn a_local_task_seals_the_global_task_image_with_its_script_text() {
         .resolve_on_local(&on_local("bare"))
         .unwrap()
         .environment;
-    let task_image = environment.task_image.as_ref().expect("sealed task image");
+    let task_image = environment
+        .as_ref()
+        .unwrap()
+        .task_image
+        .as_ref()
+        .expect("sealed task image");
     assert_eq!(task_image.base, ImageSpec::pinned("debian:trixie-slim"));
     let sealed: Vec<_> = task_image
         .components
@@ -310,10 +329,13 @@ fn a_local_task_seals_the_global_task_image_with_its_script_text() {
         }]
     );
     assert!(
-        environment.base_image.is_none(),
+        environment.as_ref().unwrap().base_image.is_none(),
         "a local task runs no image"
     );
-    assert_ne!(environment.identity, without.identity);
+    assert_ne!(
+        environment.as_ref().unwrap().identity,
+        without.as_ref().unwrap().identity
+    );
 
     // A script that leaves the runtime directory through a link is refused,
     // also when the link stays inside the catalogue.
@@ -372,11 +394,16 @@ fn an_image_backend_falls_back_to_a_global_task_image_without_components() {
     global_task_image(&root, "");
 
     let launch = root.resolve(&intent("two")).expect("global image");
-    let base = launch.environment.base_image.expect("base image");
+    let base = launch
+        .pinned_environment()
+        .unwrap()
+        .base_image
+        .clone()
+        .expect("base image");
     assert_eq!(base.pinned, format!("ghcr.io/acme/global@{}", digest('7')));
     assert_eq!(base.source, ImageSource::GlobalTaskImage);
     assert!(
-        launch.environment.task_image.is_none(),
+        launch.pinned_environment().unwrap().task_image.is_none(),
         "an image backend runs the base, it does not build the definition"
     );
 }
@@ -393,6 +420,7 @@ fn a_workflow_or_repository_image_wins_over_the_global_task_image() {
         .resolve(&intent("two"))
         .unwrap()
         .environment
+        .unwrap()
         .base_image
         .expect("base image");
     assert_eq!(
@@ -413,6 +441,7 @@ fn a_workflow_or_repository_image_wins_over_the_global_task_image() {
         .resolve(&intent("two"))
         .unwrap()
         .environment
+        .unwrap()
         .base_image
         .expect("base image");
     assert_eq!(
@@ -485,7 +514,12 @@ fn a_global_task_image_on_an_image_backend_needs_a_current_build() {
             }
             None => {
                 let launch = result.expect("the current built image");
-                let base = launch.environment.base_image.expect("base image");
+                let base = launch
+                    .pinned_environment()
+                    .unwrap()
+                    .base_image
+                    .clone()
+                    .expect("base image");
                 assert_eq!(base.pinned, built_image);
                 assert_eq!(base.source, ImageSource::GlobalTaskImage);
             }
@@ -515,7 +549,8 @@ fn task_image_secrets_come_from_the_backend_with_the_image_delivery() {
 
     let launch = root.resolve(&intent("two")).expect("registered secret");
     let reference = launch
-        .environment
+        .pinned_environment()
+        .unwrap()
         .secrets
         .iter()
         .find(|reference| reference.name == "claude-token")
@@ -694,7 +729,7 @@ fn invalid_backend_limits_are_refused_with_every_problem() {
 fn resources_default_to_the_backend_and_never_exceed_its_maximum() {
     let root = TempRoot::new();
     let launch = root.resolve(&intent("wf")).unwrap();
-    assert_eq!(launch.resources, ResourceProfile::new(1000, 2048));
+    assert_eq!(launch.resources, Some(ResourceProfile::new(1000, 2048)));
 
     let bigger = LaunchIntent {
         resources: Some(ResourceProfile::new(4000, 8192)),
@@ -702,7 +737,7 @@ fn resources_default_to_the_backend_and_never_exceed_its_maximum() {
     };
     assert_eq!(
         root.resolve(&bigger).unwrap().resources,
-        ResourceProfile::new(4000, 8192)
+        Some(ResourceProfile::new(4000, 8192))
     );
 
     for resources in [ResourceProfile::new(4001, 1), ResourceProfile::new(0, 1)] {
@@ -720,11 +755,15 @@ fn resources_default_to_the_backend_and_never_exceed_its_maximum() {
 // Profiles, secrets and harnesses (R16, R19, R42)
 // ---------------------------------------------------------------------------
 
-fn profile(secrets: &[&str], tools: &[&str]) -> ProfileRecord {
+/// A profile `default` declaring `secrets` as `(name, environment variable)`.
+fn profile(secrets: &[(&str, &str)], tools: &[&str]) -> ProfileRecord {
     ProfileRecord {
         id: "default".to_string(),
         version: 2,
-        secrets: secrets.iter().map(ToString::to_string).collect(),
+        secrets: secrets
+            .iter()
+            .map(|(name, variable)| ProfileSecret::env(*name, *variable))
+            .collect(),
         tools: tools.iter().map(ToString::to_string).collect(),
         skills: vec!["code-review".to_string()],
         ..ProfileRecord::default()
@@ -735,19 +774,32 @@ fn profile(secrets: &[&str], tools: &[&str]) -> ProfileRecord {
 fn a_profile_adds_tools_and_secret_references_from_the_backend_allow_list() {
     let root = TempRoot::new();
     root.catalog()
-        .save_profile(&profile(&["github-token"], &["gh"]))
+        .save_profile(&profile(&[("github-token", "GH_TOKEN")], &["gh"]))
         .unwrap();
 
     let environment = root.resolve(&intent("wf")).unwrap().environment;
-    assert_eq!(environment.profile.version, 2);
-    assert_eq!(environment.profile.skills, vec!["code-review"]);
-    assert_eq!(environment.tools["gh"].digest.as_str(), digest('c'));
+    assert_eq!(environment.as_ref().unwrap().profile.version, 2);
     assert_eq!(
-        environment.runtime_bundle.unwrap().digest.as_str(),
+        environment.as_ref().unwrap().profile.skills,
+        vec!["code-review"]
+    );
+    assert_eq!(
+        environment.as_ref().unwrap().tools["gh"].digest.as_str(),
+        digest('c')
+    );
+    assert_eq!(
+        environment
+            .as_ref()
+            .unwrap()
+            .runtime_bundle
+            .clone()
+            .unwrap()
+            .digest
+            .as_str(),
         digest('b')
     );
-    assert_eq!(environment.secrets.len(), 1);
-    let secret = &environment.secrets[0];
+    assert_eq!(environment.as_ref().unwrap().secrets.len(), 1);
+    let secret = &environment.as_ref().unwrap().secrets[0];
     assert_eq!(secret.name, "github-token");
     assert_eq!(
         serde_json::to_value(secret).unwrap()["backend"],
@@ -762,7 +814,7 @@ fn a_profile_adds_tools_and_secret_references_from_the_backend_allow_list() {
 fn unregistered_secret_references_are_refused() {
     let root = TempRoot::new();
     root.catalog()
-        .save_profile(&profile(&["aws-key"], &[]))
+        .save_profile(&profile(&[("aws-key", "AWS_KEY")], &[]))
         .unwrap();
     let error = root
         .resolve(&intent("wf"))
@@ -828,7 +880,7 @@ fn an_unsupported_harness_is_refused() {
             ..intent("wf")
         })
         .unwrap();
-    assert_eq!(pinned.environment.harness, "codex");
+    assert_eq!(pinned.pinned_environment().unwrap().harness, "codex");
 }
 
 // ---------------------------------------------------------------------------
@@ -1041,7 +1093,7 @@ fn a_chosen_commit_must_be_a_full_commit_id() {
     let credential = git.credential.as_ref().expect("credential reference");
     assert_eq!(credential.name, "github-token");
     assert_eq!(
-        launch.environment.secrets,
+        launch.pinned_environment().unwrap().secrets,
         vec![credential.clone()],
         "the clone credential is injected like every other secret"
     );
@@ -1080,10 +1132,14 @@ fn the_environment_identity_changes_with_every_pinned_component() {
     let again = root.resolve(&intent("wf")).unwrap();
     assert_eq!(first, again, "resolution is deterministic");
     assert!(first.digest.starts_with("sha256:"));
-    assert!(first.environment.identity.starts_with("sha256:"));
+    assert!(first
+        .pinned_environment()
+        .unwrap()
+        .identity
+        .starts_with("sha256:"));
     assert!(first.digest_is_valid());
 
-    let base = first.environment.clone();
+    let base = first.environment.clone().unwrap();
     let mut variants: Vec<(&str, ResolvedEnvironment)> = Vec::new();
     let mut changed = base.clone();
     changed.base_image.as_mut().unwrap().digest = ImageDigest::parse(digest('1')).unwrap();
@@ -1103,6 +1159,7 @@ fn the_environment_identity_changes_with_every_pinned_component() {
         root.resolve(&intent("wf"))
             .unwrap()
             .environment
+            .unwrap()
             .base_image
             .unwrap(),
     );
@@ -1119,13 +1176,17 @@ fn the_environment_identity_changes_with_every_pinned_component() {
     // version still changes the identity, through the profile digest.
     root.catalog().save_profile(&profile(&[], &[])).unwrap();
     let edited = root.resolve(&intent("wf")).unwrap();
-    assert_ne!(edited.environment.identity, base.identity);
+    assert_ne!(edited.pinned_environment().unwrap().identity, base.identity);
     let mut same_version = profile(&[], &[]);
     same_version.skills.push("another".to_string());
     root.catalog().save_profile(&same_version).unwrap();
     assert_ne!(
-        root.resolve(&intent("wf")).unwrap().environment.identity,
-        edited.environment.identity
+        root.resolve(&intent("wf"))
+            .unwrap()
+            .pinned_environment()
+            .unwrap()
+            .identity,
+        edited.pinned_environment().unwrap().identity
     );
 }
 
@@ -1146,8 +1207,19 @@ fn two_tasks_for_one_repository_share_one_environment_identity() {
         })
         .unwrap();
     assert_ne!(one.digest, two.digest);
-    assert_eq!(one.environment.identity, two.environment.identity);
-    assert_eq!(one.environment.base_image.unwrap().pinned, workflow_image());
+    assert_eq!(
+        one.pinned_environment().unwrap().identity,
+        two.pinned_environment().unwrap().identity
+    );
+    assert_eq!(
+        one.pinned_environment()
+            .unwrap()
+            .base_image
+            .clone()
+            .unwrap()
+            .pinned,
+        workflow_image()
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1568,7 +1640,7 @@ fn a_launch_spec_round_trips_and_detects_a_tampered_environment() {
     assert_eq!(back, spec);
 
     let mut tampered = spec.clone();
-    tampered.environment.harness = "codex".to_string();
+    tampered.environment.as_mut().unwrap().harness = "codex".to_string();
     assert!(!tampered.digest_is_valid());
     let mut resealed_digest_only = tampered.clone();
     resealed_digest_only.digest = resealed_digest_only.compute_digest();
@@ -1747,7 +1819,7 @@ fn a_declared_workstation_backend_resolves_on_a_network_server() {
     let launch = resolver(root.path())
         .resolve(&intent("bare"))
         .expect("the laptop takes tasks");
-    assert!(launch.environment.base_image.is_none());
+    assert!(launch.pinned_environment().unwrap().base_image.is_none());
 }
 
 // ---------------------------------------------------------------------------
@@ -1817,7 +1889,7 @@ fn an_unchanged_catalogue_refreshes_to_the_identity_sealed_at_creation() {
         let root = TempRoot::new();
         let launch = root.resolve(&setup(&root)).expect(case);
         let refreshed = refresh(&root, &launch).expect(case);
-        assert_eq!(refreshed, launch.environment, "{case}");
+        assert_eq!(Some(refreshed), launch.environment, "{case}");
     }
 }
 
@@ -1827,7 +1899,7 @@ fn a_refresh_seals_a_task_image_added_to_the_catalogue_since_creation() {
     environment_support::local_backend(root.path(), "local");
     root.write_workflow("bare", &workflow_yaml("bare", None));
     let launch = root.resolve_on_local(&on_local("bare")).unwrap();
-    assert!(launch.environment.task_image.is_none());
+    assert!(launch.pinned_environment().unwrap().task_image.is_none());
 
     write_task_image(
         &root,
@@ -1838,10 +1910,13 @@ fn a_refresh_seals_a_task_image_added_to_the_catalogue_since_creation() {
 
     let task_image = refreshed.task_image.as_ref().expect("sealed task image");
     assert_eq!(task_image.components[0].install, "echo tools");
-    assert_ne!(refreshed.identity, launch.environment.identity);
+    assert_ne!(
+        refreshed.identity,
+        launch.pinned_environment().unwrap().identity
+    );
     assert!(refreshed.identity_is_valid());
     assert_eq!(
-        refreshed,
+        Some(refreshed),
         root.resolve_on_local(&on_local("bare"))
             .unwrap()
             .environment,
@@ -1869,7 +1944,10 @@ fn a_refresh_on_an_image_backend_takes_a_new_bundle_and_seals_no_task_image() {
         digest('d')
     );
     assert!(refreshed.task_image.is_none());
-    assert_eq!(refreshed.base_image, launch.environment.base_image);
+    assert_eq!(
+        refreshed.base_image,
+        launch.pinned_environment().unwrap().base_image
+    );
 }
 
 #[test]
@@ -1913,7 +1991,7 @@ fn two_secrets_delivered_to_one_target_are_refused() {
     root.catalog().save_backend(&k8s).unwrap();
     // The profile's github-token is delivered as GH_TOKEN by the backend.
     root.catalog()
-        .save_profile(&profile(&["github-token"], &[]))
+        .save_profile(&profile(&[("github-token", "GH_TOKEN")], &[]))
         .unwrap();
     let components = "  components:\n    - name: claude-code\n      \
                       install: { inline: \"echo claude\" }\n      \

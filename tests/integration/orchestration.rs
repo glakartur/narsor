@@ -6658,7 +6658,13 @@ fn environment_with_task_image(
     id: &str,
 ) -> narsor_engine::domain::ResolvedEnvironment {
     use narsor_engine::domain::{ImageSpec, TaskImage, TaskImageComponent};
-    let mut environment = fx.control.task(&task(id)).unwrap().launch_spec.environment;
+    let mut environment = fx
+        .control
+        .task(&task(id))
+        .unwrap()
+        .launch_spec
+        .environment
+        .unwrap();
     environment.task_image = Some(TaskImage {
         base: ImageSpec::pinned("debian:trixie-slim"),
         components: vec![TaskImageComponent {
@@ -6706,8 +6712,18 @@ fn refreshing_a_stopped_task_reseals_its_spec_under_a_new_generation_the_control
     assert_eq!(
         (old_identity.as_str(), new_identity.as_str(), generation),
         (
-            before.launch_spec.environment.identity.as_str(),
-            record.launch_spec.environment.identity.as_str(),
+            before
+                .launch_spec
+                .pinned_environment()
+                .unwrap()
+                .identity
+                .as_str(),
+            record
+                .launch_spec
+                .pinned_environment()
+                .unwrap()
+                .identity
+                .as_str(),
             record.generation
         )
     );
@@ -6717,7 +6733,7 @@ fn refreshing_a_stopped_task_reseals_its_spec_under_a_new_generation_the_control
     let (old, new) = (&before.launch_spec, &record.launch_spec);
     assert_ne!(new.digest, old.digest);
     assert!(new.digest_is_valid());
-    assert!(new.environment.task_image.is_some());
+    assert!(new.pinned_environment().unwrap().task_image.is_some());
     assert_eq!(
         (
             &new.workflow_id,
@@ -6747,8 +6763,8 @@ fn refreshing_a_stopped_task_reseals_its_spec_under_a_new_generation_the_control
         events,
         vec![TaskEventKind::EnvironmentRefreshed {
             requested_by: owner(),
-            old_identity: old.environment.identity.clone(),
-            new_identity: new.environment.identity.clone(),
+            old_identity: old.pinned_environment().unwrap().identity.clone(),
+            new_identity: new.pinned_environment().unwrap().identity.clone(),
             diff,
         }]
     );
@@ -6781,7 +6797,7 @@ fn refreshing_a_stopped_task_reseals_its_spec_under_a_new_generation_the_control
 fn an_unchanged_environment_writes_nothing_and_a_stale_generation_is_refused() {
     let fx = stopped_fixture();
     let before = fx.control.task(&task("task-1")).unwrap();
-    let same = before.launch_spec.environment.clone();
+    let same = before.launch_spec.environment.clone().unwrap();
 
     let (record, outcome) = fx
         .control
@@ -6791,7 +6807,12 @@ fn an_unchanged_environment_writes_nothing_and_a_stale_generation_is_refused() {
     assert_eq!(
         outcome,
         EnvironmentRefreshResult::Unchanged {
-            identity: before.launch_spec.environment.identity.clone()
+            identity: before
+                .launch_spec
+                .pinned_environment()
+                .unwrap()
+                .identity
+                .clone()
         }
     );
     assert_eq!(

@@ -38,7 +38,7 @@ pub use backend::{
     BackendLimits, BackendRecord, BackendSecret, RecordKind, SecretDeliveryMode, SlotReleaseTimings,
 };
 pub use catalog::{CatalogError, EnvironmentCatalog, LocatedRuntime, ServerController};
-pub use profile::{ProfileRecord, RuntimeCatalog, DEFAULT_PROFILE};
+pub use profile::{ProfileRecord, ProfileSecret, RuntimeCatalog, DEFAULT_PROFILE};
 pub use resolver::{
     LaunchError, LaunchIntent, LaunchResolver, TaskDefaultHarness, WorkspaceRequest,
 };

@@ -389,6 +389,18 @@ async fn work(
             .await)
         }
     };
+    // A controller spec reaches a runner only with the environment its
+    // controller assembled and the server pinned.
+    let Some(pinned_environment) = spec.pinned_environment().cloned() else {
+        return Ok(report_problem(
+            &storage,
+            &mut link,
+            &config.timing,
+            PROBLEM_LAUNCH_SPEC,
+            "the launch spec carries no environment yet".to_string(),
+        )
+        .await);
+    };
     let definition = match spec.definition() {
         Ok(definition) => Arc::new(definition),
         Err(error) => {
@@ -428,7 +440,7 @@ async fn work(
         MountedSecrets::new(config.secrets_dir.clone()).with_grants(config.secret_grants.clone());
     let private_home = storage.home_dir();
     let home = (config.harness_home.mode == HomeMode::Private).then_some(private_home.as_path());
-    let mut environment = match secrets.materialize(&spec.environment, home) {
+    let mut environment = match secrets.materialize(&pinned_environment, home) {
         Ok(environment) => environment,
         Err(error) => {
             return Ok(
@@ -666,7 +678,11 @@ fn starting_harness(storage: &TaskStorage, spec: &TaskLaunchSpec) -> String {
         tracing::warn!(%error, "the harness last switched to cannot be read; using the task's");
         None
     });
-    applied.unwrap_or_else(|| spec.environment.harness.clone())
+    applied.unwrap_or_else(|| {
+        spec.pinned_environment()
+            .map(|environment| environment.harness.clone())
+            .unwrap_or_default()
+    })
 }
 
 /// The launch spec a working runner goes on with, and whether it replaces

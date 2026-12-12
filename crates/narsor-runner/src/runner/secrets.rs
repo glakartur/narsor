@@ -265,16 +265,9 @@ fn is_plain_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::BackendId;
 
     fn reference(name: &str, delivery: SecretDelivery) -> SecretReference {
-        SecretReference::new(
-            BackendId::parse("k8s").unwrap(),
-            name,
-            "tool",
-            format!("secret/{name}"),
-            delivery,
-        )
+        SecretReference::new(name, "tool", format!("secret/{name}"), delivery)
     }
 
     /// A secrets directory that deletes itself.

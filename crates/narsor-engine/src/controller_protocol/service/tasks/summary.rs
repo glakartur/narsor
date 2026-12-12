@@ -85,7 +85,12 @@ impl ProtocolService {
             workflow_id: record.launch_spec.workflow_id.clone(),
             workflow_version: record.launch_spec.workflow_version,
             launch_digest: record.launch_spec.digest.clone(),
-            environment_identity: record.launch_spec.environment.identity.clone(),
+            // Empty while a controller spec's environment is not assembled.
+            environment_identity: record
+                .launch_spec
+                .pinned_environment()
+                .map(|environment| environment.identity.clone())
+                .unwrap_or_default(),
             archive: record.archive.clone(),
             observation: record.observed.as_ref().map(|observed| ObservationView {
                 observation: observed.observation,
@@ -154,7 +159,12 @@ impl ProtocolService {
             return EnvironmentDrift::NotApplicable;
         }
         match self.launch.resolve_environment(&record.launch_spec) {
-            Ok(environment) if environment.identity == record.launch_spec.environment.identity => {
+            Ok(environment)
+                if record
+                    .launch_spec
+                    .pinned_environment()
+                    .is_some_and(|pinned| pinned.identity == environment.identity) =>
+            {
                 EnvironmentDrift::Current
             }
             Ok(environment) => EnvironmentDrift::Differs {

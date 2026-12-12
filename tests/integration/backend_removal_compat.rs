@@ -70,9 +70,9 @@ fn assert_verifies(spec: &TaskLaunchSpec, stored: &serde_json::Value) {
     let pinned = stored["digest"].as_str().expect("a pinned digest");
     assert!(spec.digest_is_valid());
     assert_eq!(spec.check_pinned_digest(pinned), Ok(()));
-    assert!(spec.environment.identity_is_valid());
+    assert!(spec.pinned_environment().unwrap().identity_is_valid());
     assert_eq!(
-        spec.environment.identity,
+        spec.pinned_environment().unwrap().identity,
         stored["environment"]["identity"].as_str().unwrap()
     );
     assert_eq!(
@@ -110,7 +110,8 @@ fn stored_launch_specs_verify_and_a_kubernetes_spec_saves_back_byte_for_byte() {
 
     assert_eq!(saved, KUBERNETES_SPEC);
     let keys: Vec<&str> = spec
-        .environment
+        .pinned_environment()
+        .unwrap()
         .secrets
         .iter()
         .map(|secret| secret.key.as_str())
@@ -215,7 +216,11 @@ fn a_task_stored_with_a_backend_id_runs_its_whole_life_on_the_one_queue() {
     assert_eq!(archived.runner_state, RunnerState::Archived);
     // Saved with no backend id, and its launch spec still verifies.
     assert!(archived.launch_spec.digest_is_valid());
-    assert!(archived.launch_spec.environment.identity_is_valid());
+    assert!(archived
+        .launch_spec
+        .pinned_environment()
+        .unwrap()
+        .identity_is_valid());
     let saved: serde_json::Value = serde_json::from_slice(
         &fs::read(control.store().task_dir(&task).join("task.json")).unwrap(),
     )

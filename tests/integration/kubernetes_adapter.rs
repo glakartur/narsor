@@ -32,9 +32,9 @@ use narsor_controller_runtime::backend::{
     WorkloadLaunch, WorkloadPhase,
 };
 use narsor_engine::domain::{
-    BackendId, GitIdentity, ImageDigest, ImageSource, ResolvedEnvironment, ResolvedImage,
-    ResourceProfile, SecretDelivery, SecretReference, TaskId, TaskLaunchSpec, TaskRepository,
-    TaskRepositorySource, TaskWorkspace,
+    GitIdentity, ImageDigest, ImageSource, ResolvedEnvironment, ResolvedImage, ResourceProfile,
+    SecretDelivery, SecretReference, TaskId, TaskLaunchSpec, TaskRepository, TaskRepositorySource,
+    TaskWorkspace,
 };
 use narsor_engine::orchestration::{Observation, OwnerCommand, RunnerState};
 use narsor_engine::runner::HomeMode;
@@ -113,7 +113,6 @@ fn launch_of(task: &str, generation: u64, spec: TaskLaunchSpec) -> WorkloadLaunc
 
 fn github_secret() -> SecretReference {
     SecretReference::new(
-        BackendId::parse("k8s").unwrap(),
         "github-token",
         "gh",
         "narsor-github/token",
@@ -586,7 +585,6 @@ fn tool_secrets_are_projected_files_never_values() {
                 git_ref: None,
                 ref_origin: None,
                 credential: Some(SecretReference::new(
-                    BackendId::parse("k8s").unwrap(),
                     credential,
                     "git",
                     "narsor-git/credential",
@@ -608,7 +606,7 @@ fn tool_secrets_are_projected_files_never_values() {
             ],
         },
         environment,
-        spec.resources,
+        spec.resources.unwrap(),
     );
     let (pod, _, _) = generated_pod(spec);
     let text = pod.to_string();
@@ -749,7 +747,7 @@ async fn invalid_launches_are_rejected_before_any_api_call() {
     };
     // Edited after sealing: the identity no longer describes the content.
     let mut tampered = spec_with(environment(), ResourceProfile::new(1000, 1024));
-    tampered.environment.harness = "other".into();
+    tampered.environment.as_mut().unwrap().harness = "other".into();
     let cases = [
         (
             "unpinned base image",

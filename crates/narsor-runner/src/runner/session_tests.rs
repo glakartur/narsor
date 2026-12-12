@@ -1847,7 +1847,7 @@ async fn a_replacement_interrupted_after_the_marker_is_finished_by_the_next_star
 #[tokio::test]
 async fn a_served_spec_that_is_not_an_environment_refresh_leaves_the_storage_alone() {
     let mut forged = refreshed(|_| {});
-    forged.environment.harness = "claude-code".to_string();
+    forged.environment.as_mut().unwrap().harness = "claude-code".to_string();
     forged.digest = forged.compute_digest();
     let immutable_changes: Vec<(&str, TaskLaunchSpec)> = vec![
         (
@@ -1875,7 +1875,7 @@ async fn a_served_spec_that_is_not_an_environment_refresh_leaves_the_storage_alo
         ),
         (
             "resources",
-            refreshed(|spec| spec.resources = ResourceProfile::new(2000, 2048)),
+            refreshed(|spec| spec.resources = Some(ResourceProfile::new(2000, 2048))),
         ),
         (
             "title",

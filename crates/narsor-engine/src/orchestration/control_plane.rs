@@ -606,15 +606,21 @@ impl ControlPlane {
         self.mutate(task_id, |record, _now| {
             record.check_environment_refresh(expected_generation)?;
             let spec = &mut record.launch_spec;
-            if environment.identity == spec.environment.identity {
+            // R25: old-spec compatibility — remove when every task created
+            // before Phase B is archived or refreshed; see
+            // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+            let Some(current) = spec.pinned_environment() else {
+                return Err(OrchestrationError::InvalidLaunchSpec(task_id.clone()));
+            };
+            if environment.identity == current.identity {
                 return Ok(Mutation::Unchanged(EnvironmentRefreshResult::Unchanged {
                     identity: environment.identity,
                 }));
             }
-            let diff = Box::new(spec.environment.diff(&environment));
-            let old_identity = std::mem::replace(&mut spec.environment, environment).identity;
-            spec.digest = spec.compute_digest();
-            let new_identity = spec.environment.identity.clone();
+            let diff = Box::new(current.diff(&environment));
+            let old_identity = current.identity.clone();
+            let new_identity = environment.identity.clone();
+            *spec = spec.clone().with_environment(environment);
             record.generation += 1;
             let result = EnvironmentRefreshResult::Refreshed {
                 old_identity: old_identity.clone(),

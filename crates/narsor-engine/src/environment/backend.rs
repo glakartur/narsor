@@ -372,12 +372,12 @@ impl BackendRecord {
             .find(|secret| secret.name == name)
             .map(|secret| {
                 SecretReference::new(
-                    backend.clone(),
                     &secret.name,
                     &secret.tool,
                     &secret.key,
                     secret.delivery.clone(),
                 )
+                .with_stored_backend(backend.clone())
             })
     }
 

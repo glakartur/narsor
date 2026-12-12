@@ -14,6 +14,10 @@
 //! lookup reads the file, so a change made by the operator applies to the
 //! *next* task created, and never to one that already resolved its
 //! environment (R18).
+//!
+//! The reads of `profiles/` and `runtime/` are the controller's
+//! ([`narsor_controller_runtime::environment::CatalogReader`]); this type
+//! adds the writes and the backend records the server still keeps.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -22,6 +26,9 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use thiserror::Error;
 
+use narsor_controller_runtime::environment::catalog::{self as reader, CatalogReadError};
+use narsor_controller_runtime::environment::CatalogReader;
+
 use crate::persistence::{write_atomic, CatalogPaths, PersistenceError};
 
 use super::backend::BackendRecord;
@@ -29,7 +36,9 @@ use super::profile::{ProfileRecord, RuntimeCatalog};
 
 /// File extensions an entry (and a queue file of the automation catalogue)
 /// may use, in lookup order.
-pub(crate) const EXTENSIONS: [&str; 2] = ["yaml", "yml"];
+pub(crate) use narsor_controller_runtime::environment::catalog::EXTENSIONS;
+
+pub use narsor_controller_runtime::environment::LocatedRuntime;
 
 /// A catalogue file that could not be used.
 #[derive(Debug, Error)]
@@ -93,16 +102,31 @@ pub enum ServerController {
     External,
 }
 
+impl From<CatalogReadError> for CatalogError {
+    fn from(error: CatalogReadError) -> Self {
+        match error {
+            CatalogReadError::Storage { path, source } => CatalogError::Storage {
+                source: PersistenceError::io(&path, source),
+                path,
+            },
+            CatalogReadError::Corrupt { path, message } => CatalogError::Corrupt { path, message },
+        }
+    }
+}
+
 /// Reads and writes the environment catalogue under one catalogue root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentCatalog {
     paths: CatalogPaths,
+    reader: CatalogReader,
 }
 
 impl EnvironmentCatalog {
     /// The catalogue under `root`. Nothing is read or created here.
     pub fn new(root: impl Into<PathBuf>) -> Self {
+        let root = root.into();
         Self {
+            reader: CatalogReader::new(root.clone()),
             paths: CatalogPaths::new(root),
         }
     }
@@ -204,12 +228,7 @@ impl EnvironmentCatalog {
 
     /// The profile `id`, or `None` when none is defined.
     pub fn profile(&self, id: &str) -> Result<Option<ProfileRecord>, CatalogError> {
-        Ok(
-            read_entry::<ProfileRecord>(&self.paths.profiles_dir(), id)?.map(|mut record| {
-                record.id = id.to_string();
-                record
-            }),
-        )
+        Ok(self.reader.profile(id)?)
     }
 
     /// Stores a profile after validating it.
@@ -229,65 +248,18 @@ impl EnvironmentCatalog {
     ///
     /// It is `{catalog}/runtime/runtime.yaml` (then `.yml`).
     pub fn runtime(&self) -> Result<Option<LocatedRuntime>, CatalogError> {
-        let Some(file) = self.locate_runtime()? else {
-            return Ok(None);
-        };
-        let Some(catalog) = read_file::<RuntimeCatalog>(&file)? else {
-            return Ok(None);
-        };
-        Ok(Some(LocatedRuntime {
-            catalog,
-            file,
-            script_dir: self.paths.runtime_dir(),
-        }))
+        Ok(self.reader.runtime()?)
     }
 
     /// Stores the runtime catalogue after validating it, into the file in
     /// use, else into `{catalog}/runtime/runtime.yaml`.
     pub fn save_runtime(&self, runtime: &RuntimeCatalog) -> Result<(), CatalogError> {
         refuse_problems("runtime", runtime.problems())?;
-        let file = match self.locate_runtime()? {
+        let file = match self.reader.runtime_file()? {
             Some(file) => file,
             None => self.paths.runtime_file(),
         };
         write_entry(&file, runtime)
-    }
-
-    /// The runtime catalogue file in use.
-    fn locate_runtime(&self) -> Result<Option<PathBuf>, CatalogError> {
-        for extension in EXTENSIONS {
-            let file = self
-                .paths
-                .runtime_dir()
-                .join(format!("runtime.{extension}"));
-            if file_exists(&file)? {
-                return Ok(Some(file));
-            }
-        }
-        Ok(None)
-    }
-}
-
-/// The runtime catalogue and where it was read from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LocatedRuntime {
-    /// The catalogue itself.
-    pub catalog: RuntimeCatalog,
-    /// The file it was read from.
-    pub file: PathBuf,
-    /// The directory its script paths resolve from: the directory of
-    /// `file`.
-    pub script_dir: PathBuf,
-}
-
-fn file_exists(path: &Path) -> Result<bool, CatalogError> {
-    match std::fs::metadata(path) {
-        Ok(_) => Ok(true),
-        Err(source) if source.kind() == ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(CatalogError::Storage {
-            path: path.to_path_buf(),
-            source: PersistenceError::io(path, source),
-        }),
     }
 }
 
@@ -302,37 +274,9 @@ fn refuse_problems(id: &str, problems: Vec<String>) -> Result<(), CatalogError> 
     }
 }
 
-/// Reads `{dir}/{id}.yaml` (then `.yml`). An id that could not name a file
-/// is simply absent: it can never have been stored.
+/// Reads `{dir}/{id}.yaml` (then `.yml`); see [`reader::read_entry`].
 fn read_entry<T: DeserializeOwned>(dir: &Path, id: &str) -> Result<Option<T>, CatalogError> {
-    if !super::backend::is_reference_name(id) {
-        return Ok(None);
-    }
-    for extension in EXTENSIONS {
-        if let Some(entry) = read_file(&dir.join(format!("{id}.{extension}")))? {
-            return Ok(Some(entry));
-        }
-    }
-    Ok(None)
-}
-
-fn read_file<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, CatalogError> {
-    let contents = match std::fs::read_to_string(path) {
-        Ok(contents) => contents,
-        Err(source) if source.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(source) => {
-            return Err(CatalogError::Storage {
-                path: path.to_path_buf(),
-                source: PersistenceError::io(path, source),
-            })
-        }
-    };
-    serde_yaml::from_str(&contents)
-        .map(Some)
-        .map_err(|source| CatalogError::Corrupt {
-            path: path.to_path_buf(),
-            message: source.to_string(),
-        })
+    Ok(reader::read_entry(dir, id)?)
 }
 
 fn write_entry<T: Serialize>(path: &Path, entry: &T) -> Result<(), CatalogError> {

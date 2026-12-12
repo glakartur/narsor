@@ -5,7 +5,7 @@
 //! is the one definition of that list, so a field cannot be added on one side
 //! only. The nested parts stay opaque [`Value`]s here.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current schema version of a launch spec.
@@ -52,6 +52,36 @@ pub fn unsupported_launch_spec_version(version: u64) -> Option<String> {
     })
 }
 
+/// Who assembles the environment of a task (Phase B of the one-backend
+/// change).
+///
+/// A spec sealed before Phase B has no `environment_source` key: the server
+/// assembled its environment and the digest covers it ([`Self::Server`]). A
+/// new spec says `"environment_source": "controller"`: the controller
+/// assembles the environment at the first start, and the digest covers the
+/// task definition only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvironmentSource {
+    /// The server assembled the environment when it created the task. Never
+    /// written: it is what an absent key means.
+    // R25: old-spec compatibility — remove when every task created before
+    // Phase B is archived or refreshed; see
+    // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+    #[default]
+    Server,
+    /// The controller assembles the environment and reports it.
+    Controller,
+}
+
+impl EnvironmentSource {
+    /// Whether this is [`Self::Server`], the value left out of the stored
+    /// form.
+    pub fn is_server(&self) -> bool {
+        matches!(self, Self::Server)
+    }
+}
+
 /// Every top-level field of a current-version launch spec.
 ///
 /// Fields are public so that a reader can unpack the envelope with an
@@ -69,10 +99,17 @@ pub struct LaunchSpecEnvelope {
     pub inputs: Value,
     /// What the task clones into its empty storage.
     pub workspace: Value,
-    /// The pinned runner environment.
-    pub environment: Value,
-    /// CPU and memory of the task workload.
-    pub resources: Value,
+    /// Who assembles the environment; absent means the server.
+    #[serde(default)]
+    pub environment_source: EnvironmentSource,
+    /// The pinned runner environment. Always present in a spec the server
+    /// assembled; absent in a controller spec until the controller reports it.
+    #[serde(default)]
+    pub environment: Option<Value>,
+    /// CPU and memory of the task workload. Always present in a spec the
+    /// server assembled; in a controller spec only the owner's request.
+    #[serde(default)]
+    pub resources: Option<Value>,
     /// Snapshot of the workflow definition; absent for bookkeeping-only specs.
     #[serde(default)]
     pub definition: Option<Value>,
@@ -82,7 +119,21 @@ pub struct LaunchSpecEnvelope {
     /// Title the operator typed; absent in specs sealed before the field.
     #[serde(default)]
     pub title: Option<String>,
-    /// `sha256:` digest of every other field.
+    /// The profile the controller resolves (controller specs only).
+    #[serde(default)]
+    pub profile: Option<Value>,
+    /// The owner's explicit harness request (controller specs only).
+    #[serde(default)]
+    pub harness: Option<String>,
+    /// The server's default harness at creation (controller specs only).
+    #[serde(default)]
+    pub default_harness: Option<String>,
+    /// The base image the server resolved from the workflow or repository
+    /// (controller specs only).
+    #[serde(default)]
+    pub base_image: Option<Value>,
+    /// `sha256:` digest of every other field; of a controller spec, of every
+    /// other field but `environment` (the definition digest).
     pub digest: String,
 }
 

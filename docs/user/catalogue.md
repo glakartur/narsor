@@ -96,7 +96,8 @@ harness: claude-code       # optional
 settings: {}               # allowed settings
 skills: []
 tools: [gh]                # tool images from runtime/runtime.yaml
-secrets: [github-token]    # names of backend secrets this profile may use
+secrets:                   # each with its delivery: env or file (exactly one)
+  - { name: github-token, env: GH_TOKEN, tool: gh }   # tool is optional
 ```
 
 ## Runtime catalogue

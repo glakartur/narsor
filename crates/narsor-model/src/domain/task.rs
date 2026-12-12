@@ -11,12 +11,15 @@ use thiserror::Error;
 pub use narsor_protocol::display::GENERATED_TITLE_MAX_CHARS;
 pub use narsor_protocol::identifier::{BackendId, InvalidIdentifier, TaskId, MAX_IDENTIFIER_LEN};
 pub use narsor_protocol::launch::{
-    unsupported_launch_spec_version, LEGACY_SHAPE_LAUNCH_SPEC_VERSION, TASK_LAUNCH_SPEC_VERSION,
+    unsupported_launch_spec_version, EnvironmentSource, LEGACY_SHAPE_LAUNCH_SPEC_VERSION,
+    TASK_LAUNCH_SPEC_VERSION,
 };
 
 use narsor_protocol::launch::LaunchSpecEnvelope;
 
-use super::environment::{canonical_sha256, ResolvedEnvironment, ResourceProfile, TaskWorkspace};
+use super::environment::{
+    canonical_sha256, ResolvedEnvironment, ResolvedImage, ResourceProfile, TaskWorkspace,
+};
 use super::{DefinitionShape, WorkflowDefinition};
 
 /// Longest ticket, in characters.
@@ -129,9 +132,18 @@ pub struct TaskLaunchSpec {
     /// the workflow, with its name, branch and source.
     pub workspace: TaskWorkspace,
     /// The pinned runner environment (KTD5).
-    pub environment: ResolvedEnvironment,
-    /// CPU and memory of the task workload, within the backend's limits.
-    pub resources: ResourceProfile,
+    ///
+    /// Always present in a spec the server assembled
+    /// ([`EnvironmentSource::Server`]). In a controller spec `None` until the
+    /// controller assembled and reported it; see
+    /// [`TaskLaunchSpec::pinned_environment`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<ResolvedEnvironment>,
+    /// CPU and memory of the task workload. Always present in a spec the
+    /// server assembled; in a controller spec only the owner's request, and
+    /// `None` leaves it to the controller's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resources: Option<ResourceProfile>,
     /// The loaded and validated [`WorkflowDefinition`] the task runs, as
     /// JSON (see [`TaskLaunchSpec::with_definition`]).
     ///
@@ -148,9 +160,55 @@ pub struct TaskLaunchSpec {
     /// Title the operator typed, already normalized; see `ticket`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Who assembles the environment. Left out of the stored form when it is
+    /// the server, so a spec sealed before the field keeps its bytes.
+    #[serde(default, skip_serializing_if = "EnvironmentSource::is_server")]
+    pub environment_source: EnvironmentSource,
+    /// The profile the controller resolves (controller specs only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ProfileRequest>,
+    /// The owner's explicit harness request (controller specs only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    /// The server's default harness when the task was created: the
+    /// controller's fallback after the request and the profile's harness
+    /// (controller specs only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_harness: Option<String>,
+    /// The workflow's `globals.image`, else the deprecated repository
+    /// `base_image`, resolved by the server (controller specs only). `None`
+    /// leaves the base image to the controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_image: Option<ResolvedImage>,
     /// `sha256:` digest of every other field, see
     /// [`TaskLaunchSpec::compute_digest`].
     pub digest: String,
+}
+
+/// The profile a controller spec names (see [`TaskLaunchSpec::profile`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileRequest {
+    /// Profile id.
+    pub id: String,
+    /// Whether a missing profile file is a problem. `false` only for the
+    /// implicit default profile, which is then the empty profile.
+    pub required: bool,
+}
+
+/// What a controller spec asks of the environment the controller assembles;
+/// see [`TaskLaunchSpec::for_controller`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EnvironmentRequest {
+    /// See [`TaskLaunchSpec::profile`].
+    pub profile: Option<ProfileRequest>,
+    /// See [`TaskLaunchSpec::harness`].
+    pub harness: Option<String>,
+    /// See [`TaskLaunchSpec::default_harness`].
+    pub default_harness: Option<String>,
+    /// See [`TaskLaunchSpec::base_image`].
+    pub base_image: Option<ResolvedImage>,
+    /// See [`TaskLaunchSpec::resources`].
+    pub resources: Option<ResourceProfile>,
 }
 
 /// Why a launch spec's workflow definition snapshot cannot be used.
@@ -219,24 +277,42 @@ impl<'de> Deserialize<'de> for TaskLaunchSpec {
             workflow_version,
             inputs,
             workspace,
+            environment_source,
             environment,
             resources,
             definition,
             ticket,
             title,
+            profile,
+            harness,
+            default_harness,
+            base_image,
             digest,
         } = envelope;
+        // R25: old-spec compatibility — remove when every task created before
+        // Phase B is archived or refreshed; see
+        // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+        if environment_source.is_server() && (environment.is_none() || resources.is_none()) {
+            return Err(serde::de::Error::custom(
+                "a launch spec the server assembled must carry its environment and resources",
+            ));
+        }
         Ok(Self {
             version,
             workflow_id,
             workflow_version,
             inputs,
             workspace: typed_part("workspace", workspace)?,
-            environment: typed_part("environment", environment)?,
-            resources: typed_part("resources", resources)?,
+            environment: optional_part("environment", environment)?,
+            resources: optional_part("resources", resources)?,
             definition,
             ticket,
             title,
+            environment_source,
+            profile: optional_part("profile", profile)?,
+            harness,
+            default_harness,
+            base_image: optional_part("base_image", base_image)?,
             digest,
         })
     }
@@ -251,9 +327,25 @@ where
     serde_json::from_value(value).map_err(|error| E::custom(format!("{field}: {error}")))
 }
 
+/// [`typed_part`] of an optional part.
+fn optional_part<T, E>(
+    field: &'static str,
+    value: Option<serde_json::Value>,
+) -> Result<Option<T>, E>
+where
+    T: serde::de::DeserializeOwned,
+    E: serde::de::Error,
+{
+    value.map(|value| typed_part(field, value)).transpose()
+}
+
 impl TaskLaunchSpec {
-    /// Builds a spec at the current schema version and seals it with its
-    /// digest. `environment` is sealed too, so its identity always matches.
+    /// Builds a spec whose environment the server assembled, at the current
+    /// schema version, and seals it with its digest. `environment` is sealed
+    /// too, so its identity always matches.
+    // R25: old-spec compatibility — remove when every task created before
+    // Phase B is archived or refreshed; see
+    // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
     pub fn new(
         workflow_id: impl Into<String>,
         workflow_version: u32,
@@ -262,21 +354,77 @@ impl TaskLaunchSpec {
         environment: ResolvedEnvironment,
         resources: ResourceProfile,
     ) -> Self {
-        let mut spec = Self {
+        let mut spec = Self::unsealed(workflow_id.into(), workflow_version, inputs, workspace);
+        spec.environment = Some(environment.sealed());
+        spec.resources = Some(resources);
+        spec.digest = spec.compute_digest();
+        spec
+    }
+
+    /// Builds a spec whose environment the controller assembles, sealed with
+    /// its definition digest. It carries no environment: the controller
+    /// assembles one from `request` at the first start.
+    pub fn for_controller(
+        workflow_id: impl Into<String>,
+        workflow_version: u32,
+        inputs: serde_json::Value,
+        workspace: TaskWorkspace,
+        request: EnvironmentRequest,
+    ) -> Self {
+        let EnvironmentRequest {
+            profile,
+            harness,
+            default_harness,
+            base_image,
+            resources,
+        } = request;
+        let mut spec = Self::unsealed(workflow_id.into(), workflow_version, inputs, workspace);
+        spec.environment_source = EnvironmentSource::Controller;
+        spec.profile = profile;
+        spec.harness = harness;
+        spec.default_harness = default_harness;
+        spec.base_image = base_image;
+        spec.resources = resources;
+        spec.digest = spec.compute_digest();
+        spec
+    }
+
+    fn unsealed(
+        workflow_id: String,
+        workflow_version: u32,
+        inputs: serde_json::Value,
+        workspace: TaskWorkspace,
+    ) -> Self {
+        Self {
             version: LEGACY_SHAPE_LAUNCH_SPEC_VERSION,
-            workflow_id: workflow_id.into(),
+            workflow_id,
             workflow_version,
             inputs,
             workspace,
-            environment: environment.sealed(),
-            resources,
+            environment: None,
+            resources: None,
             definition: None,
             ticket: None,
             title: None,
+            environment_source: EnvironmentSource::Server,
+            profile: None,
+            harness: None,
+            default_harness: None,
+            base_image: None,
             digest: String::new(),
-        };
-        spec.digest = spec.compute_digest();
-        spec
+        }
+    }
+
+    /// Whether the controller assembles this spec's environment.
+    pub fn is_controller_environment(&self) -> bool {
+        self.environment_source == EnvironmentSource::Controller
+    }
+
+    /// The environment the task runs in, when it is known: always for a spec
+    /// the server assembled, for a controller spec once the controller
+    /// reported it. `None` means "not yet assembled".
+    pub fn pinned_environment(&self) -> Option<&ResolvedEnvironment> {
+        self.environment.as_ref()
     }
 
     /// Returns the spec with `definition` snapshotted into it, resealed.
@@ -306,9 +454,10 @@ impl TaskLaunchSpec {
 
     /// Returns the spec with `environment` in place of its own, resealed:
     /// the environment refresh, the one change a sealed spec allows. Every
-    /// other field is kept.
+    /// other field is kept. The digest of a controller spec does not cover
+    /// the environment, so it stays as it is.
     pub fn with_environment(mut self, environment: ResolvedEnvironment) -> Self {
-        self.environment = environment;
+        self.environment = Some(environment);
         self.digest = self.compute_digest();
         self
     }
@@ -318,7 +467,9 @@ impl TaskLaunchSpec {
     /// environment. Defined through that reseal, so a field added to the spec
     /// is compared by default.
     pub fn is_environment_refresh_of(&self, stored: &TaskLaunchSpec) -> bool {
-        stored.clone().with_environment(self.environment.clone()) == *self
+        self.environment.as_ref().is_some_and(|environment| {
+            stored.clone().with_environment(environment.clone()) == *self
+        })
     }
 
     /// Recomputes the digest from the content fields.
@@ -328,25 +479,19 @@ impl TaskLaunchSpec {
     /// key insertion order, and — unlike the FNV-1a of version 1 — not
     /// forgeable by a party that can write the record but wants it to keep
     /// matching the digest a controller already accepted.
+    ///
+    /// The content is the stored form without `digest`. Fields that are
+    /// left out of the stored form when unset (labels, the controller-spec
+    /// fields) are left out of the digest too, so a spec sealed before them
+    /// keeps the digest it already has. A controller spec's digest also
+    /// leaves out `environment`: it is the definition digest, and the
+    /// environment the controller reports later does not change it.
     pub fn compute_digest(&self) -> String {
-        let mut content = serde_json::json!({
-            "version": self.version,
-            "workflow_id": self.workflow_id,
-            "workflow_version": self.workflow_version,
-            "inputs": self.inputs,
-            "workspace": self.workspace,
-            "environment": self.environment,
-            "resources": self.resources,
-            "definition": self.definition,
-        });
-        // Only set labels enter the digest, so a spec sealed without them keeps
-        // the digest it already has.
+        let mut content = serde_json::to_value(self).expect("a launch spec always serializes");
         if let Some(object) = content.as_object_mut() {
-            if let Some(ticket) = &self.ticket {
-                object.insert("ticket".into(), ticket.clone().into());
-            }
-            if let Some(title) = &self.title {
-                object.insert("title".into(), title.clone().into());
+            object.remove("digest");
+            if self.is_controller_environment() {
+                object.remove("environment");
             }
         }
         canonical_sha256(&content)
@@ -356,21 +501,40 @@ impl TaskLaunchSpec {
     /// digest a controller checked and passed on (KTD3). The spec's own
     /// `digest` field is not trusted, so a body changed under an unchanged
     /// field is refused.
+    ///
+    /// A controller spec that carries an environment is refused too when the
+    /// environment's identity does not match its content: the digest does
+    /// not cover it.
     pub fn check_pinned_digest(&self, pinned: &str) -> Result<(), String> {
         let digest = self.compute_digest();
-        if digest == pinned {
-            Ok(())
-        } else {
-            Err(format!(
+        if digest != pinned {
+            return Err(format!(
                 "the launch spec has content digest {digest}, not the pinned digest {pinned}"
-            ))
+            ));
+        }
+        match &self.environment {
+            Some(environment)
+                if self.is_controller_environment() && !environment.identity_is_valid() =>
+            {
+                Err(format!(
+                    "the environment of the launch spec does not match its identity {}",
+                    environment.identity
+                ))
+            }
+            _ => Ok(()),
         }
     }
 
     /// True when the stored digest matches the content and the environment
-    /// identity matches the environment.
+    /// identity matches the environment. A controller spec without an
+    /// environment yet has only its digest to check; a spec the server
+    /// assembled without one is invalid.
     pub fn digest_is_valid(&self) -> bool {
-        self.digest == self.compute_digest() && self.environment.identity_is_valid()
+        let environment_valid = match &self.environment {
+            Some(environment) => environment.identity_is_valid(),
+            None => self.is_controller_environment(),
+        };
+        self.digest == self.compute_digest() && environment_valid
     }
 }
 
@@ -399,10 +563,64 @@ mod tests {
 
         let mut other_inputs = refreshed.clone();
         other_inputs.inputs = serde_json::json!({"ticket": "A-2"});
-        let other_inputs = other_inputs.with_environment(refreshed.environment.clone());
+        let other_inputs = other_inputs.with_environment(refreshed.environment.clone().unwrap());
         let other_title = refreshed.clone().with_labels(None, Some("Other".into()));
         for changed in [other_inputs, other_title] {
             assert!(!changed.is_environment_refresh_of(&stored));
         }
+    }
+
+    fn controller_spec() -> TaskLaunchSpec {
+        TaskLaunchSpec::for_controller(
+            "wf",
+            1,
+            serde_json::json!({"ticket": "A-1"}),
+            TaskWorkspace::none(),
+            EnvironmentRequest {
+                profile: Some(ProfileRequest {
+                    id: "default".into(),
+                    required: false,
+                }),
+                default_harness: Some("claude".into()),
+                ..EnvironmentRequest::default()
+            },
+        )
+    }
+
+    #[test]
+    fn a_controller_spec_keeps_its_digest_when_the_environment_is_pinned() {
+        let sealed = controller_spec();
+        assert!(sealed.digest_is_valid());
+        assert!(sealed.pinned_environment().is_none());
+
+        let pinned = sealed
+            .clone()
+            .with_environment(ResolvedEnvironment::harness_only("claude"));
+
+        assert_eq!(pinned.digest, sealed.digest);
+        assert!(pinned.digest_is_valid());
+        assert!(pinned.check_pinned_digest(&sealed.digest).is_ok());
+        let stored = serde_json::to_value(&pinned).unwrap();
+        assert_eq!(stored["environment_source"], "controller");
+        let reread: TaskLaunchSpec = serde_json::from_value(stored).unwrap();
+        assert_eq!(reread, pinned);
+
+        // The digest does not cover the environment, its identity does.
+        let mut tampered = pinned.clone();
+        tampered.environment.as_mut().unwrap().harness = "codex".into();
+        assert!(tampered.check_pinned_digest(&sealed.digest).is_err());
+        assert!(!tampered.digest_is_valid());
+        // A definition change is refused by the digest itself.
+        let mut other_inputs = pinned;
+        other_inputs.inputs = serde_json::json!({"ticket": "A-2"});
+        assert!(other_inputs.check_pinned_digest(&sealed.digest).is_err());
+    }
+
+    #[test]
+    fn a_server_spec_without_an_environment_does_not_read() {
+        let mut stored = serde_json::to_value(spec()).unwrap();
+        stored.as_object_mut().unwrap().remove("environment");
+        let error = serde_json::from_value::<TaskLaunchSpec>(stored).unwrap_err();
+        assert!(error.to_string().contains("environment"), "{error}");
     }
 }

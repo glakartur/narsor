@@ -73,7 +73,11 @@ impl UntrustedServer {
                 TaskRepositorySource::Git(identity) => check_remote(identity)?,
             }
         }
-        for secret in &spec.environment.secrets {
+        let secrets = spec
+            .pinned_environment()
+            .into_iter()
+            .flat_map(|environment| &environment.secrets);
+        for secret in secrets {
             match &secret.delivery {
                 SecretDelivery::Env(name) if !self.allowed_envs.contains(name) => {
                     return Err(format!(
@@ -121,8 +125,7 @@ fn check_remote(identity: &GitIdentity) -> Result<(), String> {
 mod tests {
     use super::*;
     use narsor_model::domain::{
-        BackendId, ResolvedEnvironment, ResourceProfile, SecretReference, TaskRepository,
-        TaskWorkspace,
+        ResolvedEnvironment, ResourceProfile, SecretReference, TaskRepository, TaskWorkspace,
     };
 
     struct Dir(PathBuf);
@@ -150,28 +153,17 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(|(index, delivery)| {
-                SecretReference::new(
-                    BackendId::parse("laptop").unwrap(),
-                    format!("secret-{index}"),
-                    "gh",
-                    "key",
-                    delivery,
-                )
+                SecretReference::new(format!("secret-{index}"), "gh", "key", delivery)
             })
             .collect();
-        TaskLaunchSpec {
-            version: 1,
-            workflow_id: "wf".to_string(),
-            workflow_version: 1,
-            inputs: serde_json::json!({}),
+        TaskLaunchSpec::new(
+            "wf",
+            1,
+            serde_json::json!({}),
             workspace,
-            environment: environment.sealed(),
-            resources: ResourceProfile::new(1000, 2048),
-            definition: None,
-            ticket: None,
-            title: None,
-            digest: String::new(),
-        }
+            environment,
+            ResourceProfile::new(1000, 2048),
+        )
     }
 
     fn server(dir: &Dir, extra: &[&str]) -> UntrustedServer {

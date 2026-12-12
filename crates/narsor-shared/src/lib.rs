@@ -28,6 +28,7 @@ pub mod cli_error {
 }
 
 pub mod api_error;
+pub mod catalog_paths;
 pub mod claude_profile;
 pub mod config;
 pub mod dns_name;

@@ -62,6 +62,7 @@ use crate::environment::backend::{BackendRecord, SlotReleaseTimings};
 use crate::environment::catalog::{EnvironmentCatalog, LocatedRuntime, ServerController};
 use crate::environment::profile::{ProfileRecord, TaskImageConfig, DEFAULT_PROFILE};
 use crate::environment::resolver::{LaunchError, LaunchIntent, LaunchResolver};
+use narsor_controller_runtime::environment::{self as controller_environment, TaskImageProblem};
 
 /// The harness registry and the live default harness.
 pub trait HarnessDefaults: Send + Sync {
@@ -334,16 +335,7 @@ impl CatalogLaunchResolver {
         spec: &ImageSpec,
         source: ImageSource,
     ) -> Result<ResolvedImage, LaunchError> {
-        let (reference, digest) = spec.check().map_err(|error| LaunchError::InvalidImage {
-            field: field.to_string(),
-            error,
-        })?;
-        Ok(ResolvedImage {
-            reference: spec.reference.clone(),
-            pinned: reference.pinned(&digest),
-            digest,
-            source,
-        })
+        controller_environment::resolve_image(field, spec, source).map_err(invalid_image)
     }
 
     /// The global task image as a backend that runs images runs it: its
@@ -355,38 +347,24 @@ impl CatalogLaunchResolver {
         backend_id: &BackendId,
         workflow: &str,
     ) -> Result<ResolvedImage, LaunchError> {
-        if global.components.is_empty() {
-            return self.resolve_image(
-                "runtime.yaml task_image.base",
-                &global.base,
-                ImageSource::GlobalTaskImage,
-            );
-        }
-        let Some(built) = &global.built else {
-            return Err(LaunchError::TaskImageNeedsBuild {
+        controller_environment::global_task_image(global).map_err(|problem| match problem {
+            TaskImageProblem::NeedsBuild => LaunchError::TaskImageNeedsBuild {
                 backend: backend_id.to_string(),
                 workflow: workflow.to_string(),
-            });
-        };
-        // `home` first: a rebuild would not fix it.
-        if let Some(component) = global.components.iter().find(|c| !c.home.is_empty()) {
-            return Err(LaunchError::TaskImageHomeUnsupported {
-                backend: backend_id.to_string(),
-                component: component.name.clone(),
-            });
-        }
-        if built.fingerprint != global.fingerprint() {
-            return Err(LaunchError::TaskImageStale {
+            },
+            TaskImageProblem::HomeUnsupported { component } => {
+                LaunchError::TaskImageHomeUnsupported {
+                    backend: backend_id.to_string(),
+                    component,
+                }
+            }
+            TaskImageProblem::Stale { image } => LaunchError::TaskImageStale {
                 backend: backend_id.to_string(),
                 workflow: workflow.to_string(),
-                image: built.image.clone(),
-            });
-        }
-        self.resolve_image(
-            "runtime.yaml task_image.built.image",
-            &ImageSpec::pinned(built.image.clone()),
-            ImageSource::GlobalTaskImage,
-        )
+                image,
+            },
+            TaskImageProblem::Image(problem) => invalid_image(problem),
+        })
     }
 
     /// The repositories the task works on and the workspace it clones: one
@@ -750,7 +728,16 @@ impl CatalogLaunchResolver {
             ),
             _ => None,
         };
-        let profile_id = spec.environment.profile.id.clone();
+        // R25: old-spec compatibility — remove when every task created before
+        // Phase B is archived or refreshed; see
+        // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+        let stored = spec
+            .pinned_environment()
+            .ok_or_else(|| LaunchError::InvalidWorkflow {
+                workflow: spec.workflow_id.clone(),
+                problems: vec!["the task's environment is not assembled yet".to_string()],
+            })?;
+        let profile_id = stored.profile.id.clone();
         // The default profile without a profile file is the empty profile,
         // as the implicit default is at creation; any other id must exist.
         let absent_is_empty = profile_id == DEFAULT_PROFILE;
@@ -763,7 +750,7 @@ impl CatalogLaunchResolver {
             absent_is_empty,
             secrets,
         })?;
-        environment.harness = spec.environment.harness.clone();
+        environment.harness = stored.harness.clone();
         Ok(environment.sealed())
     }
 
@@ -875,11 +862,16 @@ impl CatalogLaunchResolver {
             )?;
             tools.insert(tool.clone(), resolved);
         }
-        for name in &profile.secrets {
-            secrets.require(
+        for secret in &profile.secrets {
+            let Some(delivery) = secret.delivery() else {
+                continue; // Refused by the profile's problems.
+            };
+            secrets.require_delivered(
                 backend_id,
                 backend,
-                name,
+                &secret.name,
+                &delivery,
+                secret.tool.as_deref(),
                 &format!("profile '{}'", profile.id),
             )?;
         }
@@ -890,7 +882,7 @@ impl CatalogLaunchResolver {
             tools,
             profile.resolve(),
             String::new(),
-            secrets.0.into_values().collect(),
+            secrets.0.into_references(),
             sealed_task_image,
         );
         Ok((environment, profile))
@@ -1025,79 +1017,62 @@ fn require_task_image_secrets(
     backend: &BackendRecord,
     secrets: &mut SecretSet,
 ) -> Result<(), LaunchError> {
-    let image = global
-        .secrets
-        .iter()
-        .map(|secret| (secret, "runtime.yaml task_image".to_string()));
-    let components = global.components.iter().flat_map(|component| {
-        component.secrets.iter().map(move |secret| {
-            let wanted_by = format!("runtime.yaml task_image component '{}'", component.name);
-            (secret, wanted_by)
-        })
-    });
-    for (secret, wanted_by) in image.chain(components) {
-        let delivery = match (&secret.env, &secret.file) {
-            (Some(env), None) => SecretDelivery::Env(env.clone()),
-            (None, Some(file)) => SecretDelivery::File(file.clone()),
-            // The catalogue's problems refuse anything else before this.
-            _ => continue,
-        };
-        secrets.require_delivered(backend_id, backend, &secret.name, &delivery, &wanted_by)?;
+    for declared in controller_environment::task_image_secrets(global) {
+        secrets.require_delivered(
+            backend_id,
+            backend,
+            &declared.name,
+            &declared.delivery,
+            None,
+            &declared.wanted_by,
+        )?;
     }
     Ok(())
 }
 
-/// The secret references a task collects, deduplicated by name.
+/// The refusal of an unusable image.
+fn invalid_image(problem: controller_environment::ImageProblem) -> LaunchError {
+    LaunchError::InvalidImage {
+        field: problem.field,
+        error: problem.error,
+    }
+}
+
+/// The secret references a task collects, deduplicated by name, each taken
+/// from the server's backend record.
+// R25: old-spec compatibility — remove when every task created before
+// Phase B is archived or refreshed; see
+// docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
 #[derive(Default)]
-struct SecretSet(BTreeMap<String, SecretReference>);
+struct SecretSet(controller_environment::SecretSet);
 
 impl SecretSet {
     /// Requires `name` from the backend, delivered as `delivery` rather
-    /// than as the backend registers it. A name the set already holds with
-    /// another delivery is refused.
+    /// than as the backend registers it, and for `tool` when one is given.
+    /// A name the set already holds with another delivery is refused.
     fn require_delivered(
         &mut self,
         backend_id: &BackendId,
         backend: &BackendRecord,
         name: &str,
         delivery: &SecretDelivery,
+        tool: Option<&str>,
         wanted_by: &str,
     ) -> Result<(), LaunchError> {
-        let mut reference = backend.secret_reference(backend_id, name).ok_or_else(|| {
-            LaunchError::UnregisteredSecret {
-                secret: name.to_string(),
-                backend: backend_id.to_string(),
-                wanted_by: wanted_by.to_string(),
-            }
-        })?;
+        let mut reference = registered(backend_id, backend, name, wanted_by)?;
         reference.delivery = delivery.clone();
+        if let Some(tool) = tool {
+            reference.tool = tool.to_string();
+        }
         self.insert_unique(reference)
     }
 
-    /// Adds `reference`, refusing one whose name the set holds with another
-    /// delivery, and one delivered to the target (an environment variable
-    /// or a file) of another secret.
+    /// Adds `reference`, refusing one that conflicts with a reference the
+    /// set holds (see [`controller_environment::SecretSet::insert_unique`]).
     fn insert_unique(&mut self, reference: SecretReference) -> Result<(), LaunchError> {
-        if let Some(present) = self.0.get(&reference.name) {
-            if present.delivery != reference.delivery {
-                return Err(LaunchError::InvalidRuntime(vec![format!(
-                    "secret '{}' is delivered as {} and as {}",
-                    reference.name, present.delivery, reference.delivery
-                )]));
-            }
-        }
-        if let Some(other) = self
-            .0
-            .values()
-            .find(|other| other.name != reference.name && other.delivery == reference.delivery)
-        {
-            return Err(LaunchError::InvalidRuntime(vec![format!(
-                "secrets '{}' and '{}' are both delivered as {}",
-                other.name, reference.name, reference.delivery
-            )]));
-        }
-        self.insert(reference);
-        Ok(())
+        self.0
+            .insert_unique(reference)
+            .map_err(|problem| LaunchError::InvalidRuntime(vec![problem]))
     }
 
     fn require(
@@ -1107,20 +1082,30 @@ impl SecretSet {
         name: &str,
         wanted_by: &str,
     ) -> Result<SecretReference, LaunchError> {
-        let reference = backend.secret_reference(backend_id, name).ok_or_else(|| {
-            LaunchError::UnregisteredSecret {
-                secret: name.to_string(),
-                backend: backend_id.to_string(),
-                wanted_by: wanted_by.to_string(),
-            }
-        })?;
+        let reference = registered(backend_id, backend, name, wanted_by)?;
         self.insert_unique(reference.clone())?;
         Ok(reference)
     }
 
     fn insert(&mut self, reference: SecretReference) {
-        self.0.insert(reference.name.clone(), reference);
+        self.0.insert(reference);
     }
+}
+
+/// The reference the backend registers for `name`.
+fn registered(
+    backend_id: &BackendId,
+    backend: &BackendRecord,
+    name: &str,
+    wanted_by: &str,
+) -> Result<SecretReference, LaunchError> {
+    backend
+        .secret_reference(backend_id, name)
+        .ok_or_else(|| LaunchError::UnregisteredSecret {
+            secret: name.to_string(),
+            backend: backend_id.to_string(),
+            wanted_by: wanted_by.to_string(),
+        })
 }
 
 impl LaunchResolver for CatalogLaunchResolver {

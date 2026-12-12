@@ -190,7 +190,9 @@ fn check_image(what: &str, image: &ResolvedImage) -> BackendResult<String> {
 pub fn plan(launch: &WorkloadLaunch) -> BackendResult<LaunchPlan> {
     let spec: TaskLaunchSpec = serde_json::from_value(launch.launch_spec.clone())
         .map_err(|error| rejected(format!("the launch spec is malformed: {error}")))?;
-    let environment = &spec.environment;
+    let environment = spec
+        .pinned_environment()
+        .ok_or_else(|| rejected("the task's environment is not assembled yet"))?;
     if !environment.identity_is_valid() {
         return Err(rejected(
             "the launch spec's environment does not match its identity",
@@ -221,7 +223,10 @@ pub fn plan(launch: &WorkloadLaunch) -> BackendResult<LaunchPlan> {
         });
     }
 
-    let problems = spec.resources.problems();
+    let resources = spec
+        .resources
+        .ok_or_else(|| rejected("the launch spec carries no resource profile"))?;
+    let problems = resources.problems();
     if !problems.is_empty() {
         return Err(rejected(format!(
             "invalid resource profile: {}",
@@ -283,14 +288,14 @@ pub fn plan(launch: &WorkloadLaunch) -> BackendResult<LaunchPlan> {
     }
 
     Ok(LaunchPlan {
-        environment_identity: spec.environment.identity.clone(),
+        environment_identity: environment.identity.clone(),
         spec_digest: spec.compute_digest(),
         base_image,
         runtime_bundle,
         tools,
         secrets: secrets.into_values().collect(),
-        cpu: format!("{}m", spec.resources.cpu_millicores),
-        memory: format!("{}Mi", spec.resources.memory_mib),
+        cpu: format!("{}m", resources.cpu_millicores),
+        memory: format!("{}Mi", resources.memory_mib),
     })
 }
 

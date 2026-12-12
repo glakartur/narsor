@@ -92,7 +92,12 @@ impl Fixture {
         self.report(&lease, Observation::WorkloadLost { state_known: true });
         let record = self.record();
         assert_eq!(record.runner_state, RunnerState::Interrupted);
-        assert!(record.launch_spec.environment.task_image.is_none());
+        assert!(record
+            .launch_spec
+            .pinned_environment()
+            .unwrap()
+            .task_image
+            .is_none());
         record
     }
 
@@ -245,12 +250,23 @@ async fn a_refresh_seals_the_new_task_image_for_the_next_start_and_names_the_aut
     };
     assert_eq!(diff.task_image_components.added, vec!["glab".to_string()]);
     assert_eq!(change_count, diff.change_count());
-    assert_eq!(old_identity, before.launch_spec.environment.identity);
-    assert_eq!(new_identity, after.launch_spec.environment.identity);
+    assert_eq!(
+        old_identity,
+        before.launch_spec.pinned_environment().unwrap().identity
+    );
+    assert_eq!(
+        new_identity,
+        after.launch_spec.pinned_environment().unwrap().identity
+    );
     assert_eq!(generation, before.generation + 1);
     assert_eq!(response.task.generation, generation);
     assert_eq!(after.runner_state, RunnerState::Interrupted);
-    assert!(after.launch_spec.environment.task_image.is_some());
+    assert!(after
+        .launch_spec
+        .pinned_environment()
+        .unwrap()
+        .task_image
+        .is_some());
 
     let refreshed_by: Vec<OwnerRef> = fx
         .client
@@ -431,7 +447,10 @@ async fn the_single_task_view_says_whether_the_environment_still_matches_the_cat
     );
     match drift().await {
         Some(EnvironmentDrift::Differs { catalogue_identity }) => {
-            assert_ne!(catalogue_identity, stored.launch_spec.environment.identity);
+            assert_ne!(
+                catalogue_identity,
+                stored.launch_spec.pinned_environment().unwrap().identity
+            );
         }
         other => panic!("the catalogue added a component: {other:?}"),
     }
@@ -529,7 +548,7 @@ async fn a_refreshed_and_resumed_task_resumes_on_its_storage_with_the_new_spec()
     let command = fx.desired_command().await;
     let new = served(command.generation);
     assert_eq!(new.digest, command.launch_digest);
-    assert!(new.environment.task_image.is_some());
+    assert!(new.pinned_environment().unwrap().task_image.is_some());
 
     // The runner on the storage: its copy misses the new pin, and the spec
     // the control plane resealed is accepted as an environment refresh.
