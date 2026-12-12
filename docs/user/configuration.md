@@ -108,7 +108,7 @@ controller:
     claude_profile_source: ""
     mode: process              # process (built-in: on the host) or docker (in a container; needs the local daemon, HOME is private); a network server's own controller: docker
     insecure_process_mode: false   # true lets a network server's own controller run tasks in the process mode
-    workspace_roots: []        # empty: server.local_workspace_roots
+    workspace_roots: []        # not set: server.local_workspace_roots; a list set here counts, even an empty one
     catalog: ""                # where runtime/runtime.yaml and profiles/ are; empty: server.catalog of the server that starts the controller
     docker:
       update_interval: 24h     # how long a built task image is used before its component versions are checked again; `none` never checks
