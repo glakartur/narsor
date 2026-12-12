@@ -696,11 +696,6 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         "Seconds between automatic TUI refreshes, or none.",
     ),
     (
-        SettingKey::DefaultBackend,
-        "local",
-        "Backend a new task goes to when it names none.",
-    ),
-    (
         SettingKey::DefaultProfile,
         "default",
         "Profile a new task uses when it names none.",
@@ -736,6 +731,19 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         "How local tasks run: process (on the host) or docker (in a container; HOME is private).",
     ),
     (
+        SettingKey::LocalInsecureProcessMode,
+        "false",
+        "true lets the local controller of a network server run tasks as processes: a task then \
+         runs as the server's account and can read the server's state, other tasks and the \
+         automation secrets.",
+    ),
+    (
+        SettingKey::LocalControllerWorkspaceRoots,
+        "[]",
+        "Host directories a task of this local controller may use as workspace; not set: \
+         server.local_workspace_roots.",
+    ),
+    (
         SettingKey::LocalDockerUpdateInterval,
         "24h",
         "How long a built task image is used before its component versions are checked again, or none.",
@@ -749,6 +757,12 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         SettingKey::ServerMode,
         "trusted",
         "trusted (loopback) or network (OIDC); see the server role.",
+    ),
+    (
+        SettingKey::ServerController,
+        "local",
+        "local (the server starts its own local controller) or external (a controller enrolls from \
+         outside); a network server needs it set.",
     ),
     (
         SettingKey::ServerBind,
@@ -781,11 +795,6 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         "Loopback redirect URI of the CLI login; empty is http://127.0.0.1/callback on any port.",
     ),
     (
-        SettingKey::BootstrapEnrollmentBackend,
-        "\"\"",
-        "Backend whose first controller enrolls with a pre-shared code (network mode); empty is none.",
-    ),
-    (
         SettingKey::BootstrapEnrollmentName,
         "\"\"",
         "Name of the bootstrap-enrolled controller identity.",
@@ -793,7 +802,7 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
     (
         SettingKey::BootstrapEnrollmentCodeFile,
         "\"\"",
-        "File with the pre-shared bootstrap enrollment code; read only until the backend has a controller.",
+        "File with the pre-shared bootstrap enrollment code (network mode); empty is none. Read only until the server has a controller.",
     ),
     (
         SettingKey::GatewaySecretFile,
@@ -1157,6 +1166,16 @@ fn configure_server(
         SettingKey::TlsTermination,
         "proxy",
         "server.tls.termination",
+    )?;
+    // Keeps today's server role working: the controller is started by hand
+    // and runs the workstation backend this role declares. The installer
+    // rework (plan 2026-12-12-1522, U13) writes `local` instead.
+    require_fixed_setting(
+        mapping,
+        parsed,
+        SettingKey::ServerController,
+        "external",
+        "server.controller",
     )?;
 
     let bind = get_or_prompt(
@@ -1915,6 +1934,7 @@ mod tests {
         assert_eq!(backend.catalog_dir, Path::new("/srv/narsor/catalog"));
         for setting in [
             SettingKey::ServerMode,
+            SettingKey::ServerController,
             SettingKey::ServerBind,
             SettingKey::OidcIssuer,
             SettingKey::OidcAudience,

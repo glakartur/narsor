@@ -1,5 +1,5 @@
-//! The two listeners of a network-mode server: which routes each one
-//! serves, and that only the public one checks the TLS proxy.
+//! The listeners of a network-mode server: which routes each one serves,
+//! and that only the public one checks the TLS proxy.
 
 use std::fs;
 use std::net::SocketAddr;
@@ -53,6 +53,13 @@ fn loopback0() -> SocketAddr {
 }
 
 async fn network_server(internal_bind: Option<SocketAddr>) -> Server {
+    network_server_with(internal_bind, false).await
+}
+
+async fn network_server_with(
+    internal_bind: Option<SocketAddr>,
+    local_controller_listener: bool,
+) -> Server {
     let root =
         TempRoot(std::env::temp_dir().join(format!("narsor-listeners-{}", uuid::Uuid::new_v4())));
     let (catalog, state) = (root.0.join("catalog"), root.0.join("state"));
@@ -62,6 +69,7 @@ async fn network_server(internal_bind: Option<SocketAddr>) -> Server {
         catalog,
         ApiServices {
             control: Some(Arc::new(control_plane(&state))),
+            local_controller_listener,
             ..ApiServices::default()
         },
         ServerSecurity::Network {
@@ -187,4 +195,30 @@ async fn without_an_internal_listener_one_listener_serves_everything_behind_the_
         (public, "GET", "/internal/v1/ready", true, Status(404)),
     ])
     .await;
+}
+
+#[tokio::test]
+async fn the_local_controller_gets_a_loopback_listener_of_its_own_with_machine_routes_only() {
+    // The internal listener on every interface: the controller's listener
+    // is still on loopback.
+    let server = network_server_with(Some(SocketAddr::from(([0, 0, 0, 0], 0))), true).await;
+    let own = server
+        .handle
+        .local_controller_addr()
+        .expect("a listener for the local controller");
+    assert!(own.ip().is_loopback(), "{own}");
+    assert_ne!(Some(own), server.internal_addr());
+    check(&[
+        // No proxy check: the controller and its runners connect directly.
+        (own, "POST", "/controller/v1/heartbeat", false, Served),
+        (own, "GET", "/runner/v1/poll", false, Served),
+        (own, "POST", "/observer/v1/worker/claim", false, Status(404)),
+        (own, "GET", "/internal/v1/ready", false, Status(404)),
+        (own, "GET", "/control/v1/tasks", false, Status(404)),
+        (own, "GET", "/auth/v1/whoami", false, Status(404)),
+    ])
+    .await;
+
+    let without = network_server(None).await;
+    assert_eq!(without.handle.local_controller_addr(), None);
 }

@@ -98,7 +98,12 @@ async fn run() {
     }
 
     // R26: an un-migrated configuration runs on built-in values; say so.
-    if let Some(warning) = config::legacy::warning(&resolved, &environment) {
+    // A removed setting is ignored the same way, and named once.
+    let warnings = [
+        config::legacy::warning(&resolved, &environment),
+        config::legacy::removed_keys_warning(&resolved, &environment),
+    ];
+    for warning in warnings.into_iter().flatten() {
         if logging.is_some() {
             tracing::warn!("{warning}");
         } else {

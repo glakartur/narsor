@@ -9,6 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use narsor_engine::config::cascade::ConfigCascade;
+use narsor_engine::config::local_controller::LocalMode;
 use narsor_engine::config::resolve::{resolve_with, Environment, Flags, Resolved};
 use narsor_engine::config::{legacy, local_controller, Scope, SettingKey, Source};
 use narsor_engine::runner::HomeMode;
@@ -79,6 +80,7 @@ fn network_mode_names_every_missing_setting_by_its_path_at_once() {
             "server.oidc.audience",
             "server.tls.termination",
             "server.tls.trusted_proxies",
+            "server.controller",
         ],
     );
 
@@ -119,8 +121,8 @@ fn an_observer_worker_needs_no_url_when_the_internal_listener_serves_it() {
     let file = ConfigFile::new(
         "server:\n  mode: network\n  oidc:\n    issuer: https://issuer.example\n    \
          audience: narsor\n  tls:\n    termination: proxy\n    trusted_proxies: \
-         [10.0.0.0/8]\n  internal:\n    bind: 127.0.0.1:8081\n  observer:\n    \
-         enabled: true\n    insecure_same_user: true\n",
+         [10.0.0.0/8]\n  internal:\n    bind: 127.0.0.1:8081\n  controller: external\n  \
+         observer:\n    enabled: true\n    insecure_same_user: true\n",
     );
     assert_eq!(file.server_problems(&[]), Vec::<String>::new());
 }
@@ -235,19 +237,14 @@ fn old_flat_names_are_ignored_and_named_in_one_warning() {
 
 #[test]
 fn bootstrap_settings_are_checked_together() {
-    const NETWORK: &str =
-        "server:\n  mode: network\n  oidc:\n    issuer: https://issuer.example\n    \
-         audience: narsor\n  tls:\n    termination: proxy\n    trusted_proxies: [10.0.0.0/8]\n";
+    let network = network_with_oidc("");
     const TRUSTED: &str = "server:\n  mode: trusted\n";
-    let backend = "server.bootstrap_enrollment.backend";
     let code_file = "server.bootstrap_enrollment.code_file";
     for (base, settings, expected) in [
-        (NETWORK, "backend: k8s\n    code_file: /x", None),
-        (NETWORK, "backend: k8s", Some(code_file)),
-        (NETWORK, "code_file: /x", Some(backend)),
-        (NETWORK, "name: n", Some(backend)),
-        (NETWORK, "backend: local\n    code_file: /x", Some(backend)),
-        (TRUSTED, "backend: k8s\n    code_file: /x", Some(backend)),
+        (network.as_str(), "code_file: /x", None),
+        (network.as_str(), "name: n\n    code_file: /x", None),
+        (network.as_str(), "name: n", Some(code_file)),
+        (TRUSTED, "code_file: /x", Some(code_file)),
     ] {
         let file = ConfigFile::new(&format!("{base}  bootstrap_enrollment:\n    {settings}\n"));
         let problems = file.server_problems(&[]);
@@ -261,12 +258,163 @@ fn bootstrap_settings_are_checked_together() {
     }
 }
 
-/// A network configuration that starts, with `extra` added under `oidc:`.
-fn network_with_oidc(extra: &str) -> String {
+#[test]
+fn removed_backend_settings_are_ignored_and_named_in_one_warning() {
+    let file = ConfigFile::new(
+        "server:\n  defaults:\n    backend: k8s\n    profile: default\n  \
+         bootstrap_enrollment:\n    backend: k8s\n",
+    );
+    let env = environment(&[("NARSOR_SERVER__DEFAULTS__BACKEND", "k8s")]);
+    let resolved = file.resolve(Scope::SERVER, &env);
+    assert!(resolved.is_ok(), "{:?}", resolved.errors());
+    assert!(
+        configure(&resolved, &env).is_ok(),
+        "a removed key never stops the server"
+    );
+
+    let warning = legacy::removed_keys_warning(&resolved, &env).expect("a warning");
+    for named in [
+        "server.defaults.backend",
+        "NARSOR_SERVER__DEFAULTS__BACKEND",
+        "server.bootstrap_enrollment.backend",
+        "server.controller",
+    ] {
+        assert!(warning.contains(named), "{named} missing from: {warning}");
+    }
+
+    let clean = ConfigFile::new("server:\n  defaults:\n    profile: default\n");
+    let env = Environment::new();
+    assert_eq!(
+        legacy::removed_keys_warning(&clean.resolve(Scope::SERVER, &env), &env),
+        None
+    );
+}
+
+/// What the server decided about its controller, or the paths its problems
+/// name.
+#[derive(Debug, PartialEq)]
+enum ControllerOutcome {
+    /// `server.controller: external`: the server starts no controller.
+    External,
+    /// The server starts its own local controller with this default work
+    /// mode (`None`: the controller's own built-in), with or without its
+    /// own loopback listener, and with or without a warning at start.
+    Local {
+        default_mode: Option<LocalMode>,
+        loopback_listener: bool,
+        warns: bool,
+    },
+    /// Refused, naming this setting.
+    Refused(&'static str),
+}
+
+fn controller_outcome(contents: &str) -> ControllerOutcome {
+    let file = ConfigFile::new(contents);
+    let env = Environment::new();
+    match configure(&file.resolve(Scope::SERVER, &env), &env) {
+        Ok(settings) => match settings.local_controller {
+            None => ControllerOutcome::External,
+            Some(plan) => ControllerOutcome::Local {
+                default_mode: plan.default_mode,
+                loopback_listener: plan.loopback_listener,
+                warns: plan.warning.is_some(),
+            },
+        },
+        Err(problems) => {
+            let all = problems.iter().map(ToString::to_string).collect::<Vec<_>>();
+            assert_eq!(all.len(), 1, "{contents}: {all:?}");
+            let path = [
+                "server.controller",
+                "controller.local.insecure_process_mode",
+            ]
+            .into_iter()
+            .find(|path| all[0].contains(path))
+            .unwrap_or_else(|| panic!("{contents}: {all:?}"));
+            ControllerOutcome::Refused(path)
+        }
+    }
+}
+
+#[test]
+fn server_controller_decides_which_controller_runs_the_tasks() {
+    let network = |controller: &str, local: &str| {
+        format!(
+            "{}{controller}controller:\n  local:\n    home: private\n{local}",
+            network_without_controller("")
+        )
+    };
+    let docker_child = ControllerOutcome::Local {
+        default_mode: Some(LocalMode::Docker),
+        loopback_listener: true,
+        warns: false,
+    };
+    for (case, contents, expected) in [
+        (
+            "a trusted server defaults to its own controller, in its built-in mode",
+            "server:\n  mode: trusted\n".to_string(),
+            ControllerOutcome::Local {
+                default_mode: None,
+                loopback_listener: false,
+                warns: false,
+            },
+        ),
+        (
+            "a trusted server refuses external",
+            "server:\n  mode: trusted\n  controller: external\n".to_string(),
+            ControllerOutcome::Refused("server.controller"),
+        ),
+        (
+            "a network server has no default",
+            network("", ""),
+            ControllerOutcome::Refused("server.controller"),
+        ),
+        (
+            "AE1: a network server's own controller runs tasks in Docker by default",
+            network("  controller: local\n", ""),
+            docker_child,
+        ),
+        (
+            "AE2: the process mode needs the consent",
+            network("  controller: local\n", "    mode: process\n"),
+            ControllerOutcome::Refused("controller.local.insecure_process_mode"),
+        ),
+        (
+            "AE2: with the consent it starts and warns",
+            network(
+                "  controller: local\n",
+                "    mode: process\n    insecure_process_mode: true\n",
+            ),
+            ControllerOutcome::Local {
+                default_mode: Some(LocalMode::Docker),
+                loopback_listener: true,
+                warns: true,
+            },
+        ),
+        (
+            "AE3: an external controller enrolls; the server starts none",
+            network("  controller: external\n", "    mode: process\n"),
+            ControllerOutcome::External,
+        ),
+    ] {
+        assert_eq!(controller_outcome(&contents), expected, "{case}");
+    }
+}
+
+/// A network configuration without `server.controller`, with `extra`
+/// added under `oidc:`.
+fn network_without_controller(extra: &str) -> String {
     format!(
         "server:\n  mode: network\n  oidc:\n    issuer: https://issuer.example\n    \
          audience: narsor\n{extra}  tls:\n    termination: proxy\n    trusted_proxies: \
          [10.0.0.0/8]\n"
+    )
+}
+
+/// A network configuration that starts, with `extra` added under `oidc:`.
+fn network_with_oidc(extra: &str) -> String {
+    format!(
+        "{}  controller: external\n",
+        network_without_controller(extra)
     )
 }
 

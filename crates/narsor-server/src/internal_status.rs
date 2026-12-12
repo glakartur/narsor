@@ -72,14 +72,9 @@ fn controller_status(
     control: &ProtocolService,
     report: &BootstrapReport,
 ) -> Result<BootstrapControllerStatus, String> {
-    let status = |state, detail: Option<String>| BootstrapControllerStatus {
-        backend: report.backend.clone(),
-        state,
-        detail,
-    };
+    let status = |state, detail: Option<String>| BootstrapControllerStatus { state, detail };
     let controllers = control.controllers().map_err(|error| error.to_string())?;
-    // Every controller identity is the server's: the bootstrap backend no
-    // longer scopes one.
+    // Every controller identity is the server's.
     let mut of_backend = controllers.controllers.iter().peekable();
     if of_backend.peek().is_some() {
         return Ok(if of_backend.any(|view| view.holds_lease) {

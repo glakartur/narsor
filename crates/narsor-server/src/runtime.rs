@@ -33,7 +33,7 @@ use crate::local_controller::{controller_program, LocalController, LocalControll
 use crate::observer_worker::{
     worker_program, ObserverPlan, ObserverWorker, ObserverWorkerSettings,
 };
-use crate::settings::ServerSettings;
+use crate::settings::{LocalControllerPlan, ServerSettings};
 use narsor_engine::auth::{OidcVerifier, OwnerStore, SecurityPlan, StartupOwnership};
 use narsor_engine::config::{local_controller, Resolved, SettingKey};
 use narsor_engine::controller_protocol::{AutoResumePass, ProtocolService};
@@ -107,7 +107,6 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     // Refused before anything starts, not after the controller enrolled.
     run.prepare()
         .map_err(|error| CliError::failure(error.to_string()))?;
-    let runs_local_controller = settings.runs_local_controller();
     let controller = settings.controller();
     let ServerSettings {
         security,
@@ -115,6 +114,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         owner_defaults,
         bootstrap,
         gateway_secret_file,
+        local_controller: local_controller_plan,
     } = settings;
     // Taken out before `server_security` consumes the plan: the public
     // listener publishes it on `GET /auth/v1/client-config`.
@@ -147,9 +147,9 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     // Tasks resolve against the same catalogue and start on the same live
     // default harness a local harnessless step would use; their runners
     // follow it afterwards, through the control plane's answers (U7).
-    // The server's one backend record follows its controller: a network
-    // server has no local controller, so no built-in `local` backend
-    // either (R13).
+    // The server's one backend record follows its controller
+    // (`server.controller`): with its own local controller the built-in
+    // `local` backend, else the one file in `backends/`.
     let launch = Arc::new(
         CatalogLaunchResolver::new(
             config.catalog_dir(),
@@ -220,6 +220,9 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
             local_launch: Some(launch),
             internal_routes,
             oidc_client,
+            local_controller_listener: local_controller_plan
+                .as_ref()
+                .is_some_and(|plan| plan.loopback_listener),
             ..ApiServices::default()
         },
         security,
@@ -244,8 +247,11 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     // plane URL.  Do not make the daemon discoverable until the controller
     // holds a lease of its own: otherwise a freshly connected local client
     // can create work in the gap before any controller can take it (R7).
-    let local_controller = if runs_local_controller {
-        let settings = local_controller_settings(config, &api_handle)?;
+    let local_controller = if let Some(plan) = local_controller_plan {
+        if let Some(warning) = &plan.warning {
+            tracing::warn!("daemon: {warning}");
+        }
+        let settings = local_controller_settings(config, &plan, &api_handle)?;
         Some(
             LocalController::start(settings, Arc::clone(&control))
                 .await
@@ -253,7 +259,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         )
     } else {
         tracing::info!(
-            "daemon: network mode serves remote backends only; the built-in local controller does not start"
+            "daemon: server.controller is 'external'; tasks wait as controller offline until a controller enrolls"
         );
         None
     };
@@ -343,24 +349,37 @@ fn check_server_backend(catalog_dir: &Path, controller: ServerController) -> Res
 }
 
 /// What the daemon hands its local controller (KTD3): the state and work
-/// roots and the launch settings it resolved. The controller derives its
-/// own directories below the roots (KTD7).
+/// roots, the launch settings it resolved and the defaults of its `plan`.
+/// The controller derives its own directories below the roots (KTD7).
 fn local_controller_settings(
     config: &Resolved,
+    plan: &LocalControllerPlan,
     api: &ApiHandle,
 ) -> Result<LocalControllerSettings> {
     let program = controller_program().map_err(CliError::failure)?;
+    let mut config_args = local_controller::config_args(config.file().path());
+    config_args.extend(local_controller::default_args(
+        plan.default_mode,
+        &plan.workspace_roots,
+    ));
     Ok(LocalControllerSettings {
         program,
-        control_plane: format!("http://{}", api.addr()),
+        control_plane: local_controller_url(api.addr(), api.local_controller_addr()),
         state_root: config.state_dir().to_path_buf(),
         work_root: config.work_dir().to_path_buf(),
         // The controller reads its own section (R21) from the file this
         // daemon read, on every start: a restart reads the file again.
-        config_args: local_controller::config_args(config.file().path()),
+        config_args,
         forwarded_env_prefixes: local_controller::forwarded_prefixes(),
         log_directive: config.log_directive(),
     })
+}
+
+/// The URL the local controller and its runners reach the control plane
+/// at: its own loopback listener when there is one (network mode), else the
+/// API's address, which a trusted server binds on loopback only.
+fn local_controller_url(public: SocketAddr, own: Option<SocketAddr>) -> String {
+    format!("http://{}", own.unwrap_or(public))
 }
 
 /// What the daemon starts its observer worker with: the checked `plan`,
@@ -731,5 +750,17 @@ mod worker_url_tests {
                 want
             );
         }
+    }
+
+    #[test]
+    fn the_local_controller_reaches_its_own_loopback_listener_when_there_is_one() {
+        let public: SocketAddr = "10.1.2.3:8080".parse().unwrap();
+        let own: SocketAddr = "127.0.0.1:4100".parse().unwrap();
+        assert_eq!(
+            local_controller_url(public, Some(own)),
+            "http://127.0.0.1:4100"
+        );
+        let trusted: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+        assert_eq!(local_controller_url(trusted, None), "http://127.0.0.1:4000");
     }
 }

@@ -63,7 +63,6 @@ async fn instance(secret_file: Option<&str>) -> Instance {
     let report = register(
         &control,
         &BootstrapPlan {
-            backend: "k8s".to_string(),
             name: Some("narsor-controller".to_string()),
             code_file,
         },

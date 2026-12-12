@@ -13,33 +13,32 @@ pub struct BootstrapStatus {
     pub claimed: bool,
     /// The one-time claim code, only while the instance is unclaimed.
     pub claim_code: Option<String>,
-    /// The backend of `server.bootstrap_enrollment`; `None` without it.
+    /// The bootstrap controller of `server.bootstrap_enrollment`; `None`
+    /// without it.
     pub controller: Option<BootstrapControllerStatus>,
 }
 
-/// The state of the bootstrap-enrolled controller of one backend.
+/// The state of the server's bootstrap-enrolled controller.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BootstrapControllerStatus {
-    /// The backend.
-    pub backend: String,
     /// Where it stands.
     pub state: BootstrapState,
     /// Why, for a person, when the state needs an explanation.
     pub detail: Option<String>,
 }
 
-/// Where the bootstrap controller of a backend stands.
+/// Where the bootstrap controller stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BootstrapState {
-    /// An unrevoked identity of the backend holds the lease.
+    /// An unrevoked controller identity holds the lease.
     Ready,
     /// An identity exists, but none holds the lease.
     Enrolled,
     /// The code is registered and not redeemed yet.
     Waiting,
-    /// No code is registered (the backend is missing or the code file is
-    /// unreadable); `detail` says which.
+    /// No code is registered (the code file is missing or unreadable);
+    /// `detail` says why.
     NotRegistered,
 }
 

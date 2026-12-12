@@ -233,13 +233,6 @@ impl Resolved {
             .expect("the refresh interval is a duration")
     }
 
-    /// The backend a remote task goes to when its request names none (R10).
-    pub fn default_backend(&self) -> &str {
-        self.value(SettingKey::DefaultBackend)
-            .as_text()
-            .expect("the default backend is text")
-    }
-
     /// The profile a remote task uses when its request names none (R16).
     pub fn default_profile(&self) -> &str {
         self.value(SettingKey::DefaultProfile)

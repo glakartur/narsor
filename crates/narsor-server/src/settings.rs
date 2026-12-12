@@ -5,17 +5,19 @@
 //! rules that span several settings — network mode needs an issuer, an
 //! audience and a TLS policy; the observer worker needs a script user or
 //! the waiver, and in network mode a URL — are checked here together with
-//! the resolution errors. A trusted server also checks the configuration of
-//! the local controller it will start (R21), because a broken `controller`
-//! section would otherwise surface only once the API is up.
+//! the resolution errors. A server that starts its own local controller
+//! (`server.controller: local`) also checks that controller's configuration
+//! (R21), because a broken `controller` section would otherwise surface
+//! only once the API is up.
 
 use narsor_engine::auth::{SecurityPlan, SecuritySettings, ServerMode};
-use narsor_engine::config::{local_controller, Environment, Problem, Resolved};
+use narsor_engine::config::local_controller::{self, LocalMode};
+use narsor_engine::config::settings::{SERVER_CONTROLLER_EXTERNAL, SERVER_CONTROLLER_LOCAL};
+use narsor_engine::config::{Environment, Problem, Resolved, SettingKey};
+use narsor_engine::environment::ServerController;
 use narsor_engine::launch::OwnerDefaults;
 
 use std::path::PathBuf;
-
-use narsor_engine::config::SettingKey;
 
 use crate::bootstrap::{bootstrap_plan, BootstrapPlan};
 use crate::observer_worker::{observer_plan, ObserverPlan};
@@ -34,33 +36,136 @@ pub struct ServerSettings {
     /// The file with the secret the internal status routes require, `None`
     /// when those routes do not exist.
     pub gateway_secret_file: Option<PathBuf>,
+    /// The local controller the daemon starts (`server.controller: local`),
+    /// `None` when a controller enrolls from outside (`external`).
+    pub local_controller: Option<LocalControllerPlan>,
+}
+
+/// How the daemon starts its local controller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalControllerPlan {
+    /// The work mode the controller uses when `controller.local.mode` is
+    /// not set: Docker for a network server (R7); `None` keeps the
+    /// controller's own built-in (`process`), as a trusted server does.
+    pub default_mode: Option<LocalMode>,
+    /// Whether the controller gets a listener of its own on `127.0.0.1`
+    /// (network mode): whatever `server.bind` and `server.internal.bind`
+    /// are, it then reaches the control plane on loopback, where its own
+    /// checks trust it.
+    pub loopback_listener: bool,
+    /// The workspace roots the controller allows when
+    /// `controller.local.workspace_roots` is not set:
+    /// `server.local_workspace_roots`.
+    pub workspace_roots: Vec<String>,
+    /// What the daemon logs once when it starts the controller.
+    pub warning: Option<String>,
 }
 
 impl ServerSettings {
-    /// Whether the daemon starts the built-in local controller: a trusted
-    /// server does, a network server serves remote backends only.
+    /// Whether the daemon starts its own local controller
+    /// (`server.controller: local`).
     pub fn runs_local_controller(&self) -> bool {
-        matches!(self.security, SecurityPlan::Trusted { .. })
+        self.local_controller.is_some()
     }
 
     /// Which controller runs the server's tasks, as the choice of the
-    /// server's one backend record reads it (Phase A). Follows
-    /// [`Self::runs_local_controller`] until the setting `server.controller`
-    /// replaces it (plan `2026-12-12-1522-refactor-one-server-one-backend`,
-    /// U4).
-    pub fn controller(&self) -> narsor_engine::environment::ServerController {
+    /// server's one backend record reads it (Phase A).
+    pub fn controller(&self) -> ServerController {
         if self.runs_local_controller() {
-            narsor_engine::environment::ServerController::Local
+            ServerController::Local
         } else {
-            narsor_engine::environment::ServerController::External
+            ServerController::External
         }
     }
 }
 
+/// `server.controller`: a trusted server defaults to `local` and refuses
+/// `external`; a network server has no default, because an installation
+/// with a controller started by hand would otherwise get a second one.
+fn server_controller(config: &Resolved, network: bool) -> Result<ServerController, Problem> {
+    let key = SettingKey::ServerController;
+    match (config.text(key), network) {
+        (Some(SERVER_CONTROLLER_LOCAL), _) | (None, false) => Ok(ServerController::Local),
+        (Some(SERVER_CONTROLLER_EXTERNAL), true) => Ok(ServerController::External),
+        (Some(_), false) => Err(Problem::at(
+            key,
+            format!(
+                "{key} 'external' works only in network mode: a trusted server serves only \
+                 this machine and starts its own local controller. Remove {key} or set it to \
+                 '{SERVER_CONTROLLER_LOCAL}'"
+            ),
+        )),
+        (_, true) => Err(Problem::at(
+            key,
+            format!(
+                "network mode needs {key}: '{SERVER_CONTROLLER_LOCAL}' (the server starts its \
+                 own local controller and runs tasks on this machine) or \
+                 '{SERVER_CONTROLLER_EXTERNAL}' (a controller enrolls from another machine, a \
+                 container or the cluster)"
+            ),
+        )),
+    }
+}
+
+/// The local controller's plan, with the errors of its configuration as
+/// the controller will read it from the same file and the variables of
+/// `environment` it gets added to `problems`.
+fn local_controller_plan(
+    config: &Resolved,
+    environment: &Environment,
+    network: bool,
+    problems: &mut Vec<Problem>,
+) -> LocalControllerPlan {
+    let controller = local_controller::resolve(config.file().path(), environment);
+    for error in controller.errors() {
+        let problem = Problem::from(error);
+        // A file that does not parse is the server's problem as well,
+        // and already listed.
+        if !problems.contains(&problem) {
+            problems.push(problem.prefixed("local controller: "));
+        }
+    }
+    let mut plan = LocalControllerPlan {
+        default_mode: network.then_some(LocalMode::Docker),
+        loopback_listener: network,
+        workspace_roots: config.list(SettingKey::LocalWorkspaceRoots),
+        warning: None,
+    };
+    if !controller.is_ok() {
+        return plan;
+    }
+    let mode = if network {
+        match local_controller::network_child_mode(&controller) {
+            Ok(mode) => mode,
+            Err(problem) => {
+                problems.push(problem.prefixed("local controller: "));
+                return plan;
+            }
+        }
+    } else {
+        local_controller::work_mode(&controller, LocalMode::Process)
+    };
+    if network && mode == LocalMode::Process {
+        plan.warning = Some(format!(
+            "the local controller runs tasks in the process work mode ({}: true): a task runs \
+             as the server's account and can read the server's state, other tasks and the \
+             automation secrets",
+            SettingKey::LocalInsecureProcessMode
+        ));
+    }
+    problems.extend(
+        local_controller::problems(&controller, mode)
+            .into_iter()
+            .map(|problem| problem.prefixed("local controller: ")),
+    );
+    plan
+}
+
 /// The server's settings from `config`, or every problem: the resolution
-/// errors, the rules between the settings, and — for a trusted server — the
-/// errors of the local controller's configuration as the controller will
-/// read it from the same file and the variables of `environment` it gets.
+/// errors, the rules between the settings, and — when the server starts
+/// its own local controller — the errors of that controller's
+/// configuration as the controller will read it from the same file and
+/// the variables of `environment` it gets.
 pub fn configure(
     config: &Resolved,
     environment: &Environment,
@@ -80,27 +185,14 @@ pub fn configure(
     let bootstrap = bootstrap_plan(config, network)
         .map_err(|found| problems.extend(found))
         .ok();
-    if !network {
-        let controller = local_controller::resolve(config.file().path(), environment);
-        for error in controller.errors() {
-            let problem = Problem::from(error);
-            // A file that does not parse is the server's problem as well,
-            // and already listed.
-            if !problems.contains(&problem) {
-                problems.push(problem.prefixed("local controller: "));
-            }
-        }
-        if controller.is_ok() {
-            problems.extend(
-                local_controller::problems(&controller)
-                    .into_iter()
-                    .map(|problem| problem.prefixed("local controller: ")),
-            );
-        }
-    }
+    let controller = server_controller(config, network)
+        .map_err(|problem| problems.push(problem))
+        .ok();
+    let local_controller = (controller == Some(ServerController::Local))
+        .then(|| local_controller_plan(config, environment, network, &mut problems));
 
-    match (security, observer, bootstrap) {
-        (Some(security), Some(observer), Some(bootstrap)) if problems.is_empty() => {
+    match (security, observer, bootstrap, controller) {
+        (Some(security), Some(observer), Some(bootstrap), Some(_)) if problems.is_empty() => {
             Ok(ServerSettings {
                 security,
                 observer,
@@ -109,6 +201,7 @@ pub fn configure(
                 gateway_secret_file: config
                     .text(SettingKey::GatewaySecretFile)
                     .map(PathBuf::from),
+                local_controller,
             })
         }
         _ => Err(problems),

@@ -88,8 +88,7 @@ pub enum CatalogError {
 /// Phase A of the one-server-one-backend change keeps one catalogue backend
 /// record per server, chosen without an id (plan
 /// `2026-12-12-1522-refactor-one-server-one-backend`, Key Technical
-/// Decisions). The server derives this from whether it starts its own local
-/// controller; the setting `server.controller` (U4) replaces that.
+/// Decisions). The server reads it from the setting `server.controller`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerController {
     /// The server starts its own local controller: the built-in `local`

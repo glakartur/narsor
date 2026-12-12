@@ -152,10 +152,10 @@ its new one; the program still starts on the values it found.
 | `server.work` | `NARSOR_SERVER__WORK` | `work` (below the root) |
 | `server.agent_harness` | `NARSOR_SERVER__AGENT_HARNESS` | `claude-code` |
 | `server.max_concurrent_tasks` | `NARSOR_SERVER__MAX_CONCURRENT_TASKS` | `1` |
-| `server.defaults.backend` | `NARSOR_SERVER__DEFAULTS__BACKEND` | `local` |
 | `server.defaults.profile` | `NARSOR_SERVER__DEFAULTS__PROFILE` | `default` |
 | `server.local_workspace_roots` | `NARSOR_SERVER__LOCAL_WORKSPACE_ROOTS` | empty |
 | `server.mode` | `NARSOR_SERVER__MODE` | `trusted` |
+| `server.controller` | `NARSOR_SERVER__CONTROLLER` (`local` or `external`) | empty: `local` in trusted mode, which refuses `external`; network mode refuses to start without it. `local`: the server starts its own local controller (in network mode on a loopback listener of its own, in the Docker work mode unless `controller.local.mode` says otherwise). `external`: a controller enrolls from outside; tasks wait as "controller offline" until one does. |
 | `server.bind` | `NARSOR_SERVER__BIND` | `127.0.0.1:0` |
 | `server.internal.bind` | `NARSOR_SERVER__INTERNAL__BIND` | empty (no internal listener; network mode only) |
 | `server.owner_subject` | `NARSOR_SERVER__OWNER_SUBJECT` | empty |
@@ -168,9 +168,8 @@ its new one; the program still starts on the values it found.
 | `server.oidc.client_redirect_uri` | `NARSOR_SERVER__OIDC__CLIENT_REDIRECT_URI` | empty (`http://127.0.0.1/callback` on an ephemeral port). A loopback `http://` URI with a path. |
 | `server.tls.termination` | `NARSOR_SERVER__TLS__TERMINATION` | `none` |
 | `server.tls.trusted_proxies` | `NARSOR_SERVER__TLS__TRUSTED_PROXIES` | empty |
-| `server.bootstrap_enrollment.backend` | `NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__BACKEND` | empty (no bootstrap enrollment; network mode only). The backend whose first controller enrolls with a pre-shared code. |
 | `server.bootstrap_enrollment.name` | `NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__NAME` | empty. The name the bootstrap-enrolled controller identity gets. |
-| `server.bootstrap_enrollment.code_file` | `NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__CODE_FILE` | empty. The file with the code; read at start only while the backend has no controller. |
+| `server.bootstrap_enrollment.code_file` | `NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__CODE_FILE` | empty (no bootstrap enrollment; network mode only). The file with the pre-shared code the server's first controller enrolls with; read at start only while the server has no controller. |
 | `server.gateway_secret_file` | `NARSOR_SERVER__GATEWAY_SECRET_FILE` | empty (no internal status routes). The file with the secret the platform gateway and `narsor-admin` send to `/internal/v1/bootstrap-status` and `/internal/v1/sleep-status`; read on every request. |
 | `server.observer.enabled` | `NARSOR_SERVER__OBSERVER__ENABLED` (`false` or `true`) | `false` |
 | `server.observer.server_url` | `NARSOR_SERVER__OBSERVER__SERVER_URL` | empty (the server's own address) |
@@ -181,7 +180,9 @@ its new one; the program still starts on the values it found.
 | `controller.local.codex_home` | `NARSOR_CONTROLLER__LOCAL__CODEX_HOME` | empty |
 | `controller.local.claude_config_dir` | `NARSOR_CONTROLLER__LOCAL__CLAUDE_CONFIG_DIR` | empty |
 | `controller.local.claude_profile_source` | `NARSOR_CONTROLLER__LOCAL__CLAUDE_PROFILE_SOURCE` | empty |
-| `controller.local.mode` | `NARSOR_CONTROLLER__LOCAL__MODE` (`process` or `docker`) | `process` |
+| `controller.local.mode` | `NARSOR_CONTROLLER__LOCAL__MODE` (`process` or `docker`) | `process`; `docker` for the local controller of a network server |
+| `controller.local.insecure_process_mode` | `NARSOR_CONTROLLER__LOCAL__INSECURE_PROCESS_MODE` (`false` or `true`) | `false`. `true` lets the local controller of a network server run tasks in the `process` work mode: a task then runs as the server's account and can read the server's state, other tasks and the automation secrets. Without it such a server refuses to start. |
+| `controller.local.workspace_roots` | `NARSOR_CONTROLLER__LOCAL__WORKSPACE_ROOTS` | empty: a controller the server starts uses `server.local_workspace_roots`. The host directories a task of this controller may use as its workspace. |
 | `controller.local.docker.update_interval` | `NARSOR_CONTROLLER__LOCAL__DOCKER__UPDATE_INTERVAL` | `24h` |
 | `runner.agent_args` | `NARSOR_RUNNER__AGENT_ARGS` (a mapping as YAML text; see below) | empty |
 | `runner.conductor.model` | `NARSOR_RUNNER__CONDUCTOR__MODEL` | empty |
@@ -300,6 +301,14 @@ is joined to the root, an absolute value is used as is. `--root` sets
 way to find the local daemon. `config show` shows the joined path; its
 source is the source of the directory's own key.
 
+### Removed settings
+
+`server.defaults.backend` and `server.bootstrap_enrollment.backend` are
+removed: the server has one backend, and `server.controller` says which
+controller runs its tasks. A file or a variable that still sets one is not
+an error: the server ignores the value and writes one warning at start that
+names it.
+
 ### Old and new names
 
 Before the tree, the file was a flat list of keys and each variable was
@@ -316,7 +325,6 @@ for the upgrade steps.
 | `server.work` | `work_dir` | server |
 | `server.agent_harness` | `agent_harness` | server |
 | `server.max_concurrent_tasks` | `max_concurrent_tasks` | server |
-| `server.defaults.backend` | `default_backend` | server |
 | `server.defaults.profile` | `default_profile` | server |
 | `server.local_workspace_roots` | `local_workspace_roots` | server |
 | `server.mode` | `server_mode` | server |
@@ -328,7 +336,6 @@ for the upgrade steps.
 | `server.tls.termination` | `tls_termination` | server |
 | `server.tls.trusted_proxies` | `trusted_proxies` | server |
 | `server.cors_allowed_origins` | `cors_allowed_origins` | server |
-| `server.bootstrap_enrollment.backend` | (new) | server |
 | `server.bootstrap_enrollment.name` | (new) | server |
 | `server.bootstrap_enrollment.code_file` | (new) | server |
 | `server.gateway_secret_file` | (new) | server |

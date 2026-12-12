@@ -186,6 +186,17 @@ pub struct LocalArgs {
     /// delivered as environment variable NAME (repeatable).
     #[arg(long = "allow-env", value_name = "NAME")]
     pub allow_env: Vec<String>,
+
+    /// The work mode when `controller.local.mode` is not set (set by the
+    /// server that starts this controller: `docker` for a network server).
+    #[arg(long, hide = true, value_name = "MODE", value_parser = ["process", "docker"])]
+    pub default_mode: Option<String>,
+
+    /// A workspace root allowed when `controller.local.workspace_roots` is
+    /// not set (set by the server that starts this controller, once per
+    /// root of `server.local_workspace_roots`).
+    #[arg(long = "default-workspace-root", hide = true, value_name = "DIRECTORY")]
+    pub default_workspace_roots: Vec<String>,
 }
 
 /// The hidden helper commands of `narsor-controller local`, which
@@ -383,6 +394,10 @@ pub struct LocalSetup {
     /// How long a built task image is used before its component versions
     /// are checked again (Docker mode); `None` never checks again.
     pub docker_update_interval: Option<Duration>,
+    /// The host directories a task may use as its workspace
+    /// (`controller.local.workspace_roots`, else the server's roots the
+    /// controller was started with).
+    pub workspace_roots: Vec<String>,
 }
 
 /// The controller's configuration step: the work mode and the HOME
@@ -397,7 +412,7 @@ fn configure(
     place: ControlPlanePlace,
     config: &Resolved,
 ) -> Result<LocalSetup, ControllerError> {
-    let mode = config.local_mode();
+    let mode = local_controller::work_mode(config, args.default_mode());
     if mode == LocalMode::Docker {
         if place == ControlPlanePlace::Remote {
             return Err(ControllerError::usage(format!(
@@ -415,7 +430,7 @@ fn configure(
             )));
         }
     }
-    if let Some(problem) = local_controller::problems(config).into_iter().next() {
+    if let Some(problem) = local_controller::problems(config, mode).into_iter().next() {
         return Err(ControllerError::usage(problem.to_string()));
     }
     let mut home = resolve_home(args, place, config)?;
@@ -428,6 +443,7 @@ fn configure(
         docker_update_interval: config
             .local_docker_update_interval()
             .map(Duration::from_secs),
+        workspace_roots: local_controller::workspace_roots(config, &args.default_workspace_roots),
     })
 }
 
@@ -536,7 +552,8 @@ pub fn check_command(file: Option<&Path>) -> ! {
     let resolved = resolve_config(file, false);
     let mut problems = narsor_shared::config::Problem::of_resolution(&resolved);
     if resolved.is_ok() {
-        problems.extend(local_controller::problems(&resolved));
+        let mode = local_controller::work_mode(&resolved, LocalMode::Process);
+        problems.extend(local_controller::problems(&resolved, mode));
     }
     narsor_shared::config::CheckReport::build("narsor-controller", &resolved, &problems)
         .print_and_exit()
@@ -584,6 +601,14 @@ pub struct LocalDirectories {
 }
 
 impl LocalArgs {
+    /// The work mode used when `controller.local.mode` is not set.
+    fn default_mode(&self) -> LocalMode {
+        match self.default_mode.as_deref() {
+            Some("docker") => LocalMode::Docker,
+            _ => LocalMode::Process,
+        }
+    }
+
     /// The controller's directories below the roots it was given, refusing
     /// the flags the roots replaced.
     pub fn directories(&self) -> Result<LocalDirectories, ControllerError> {
@@ -961,6 +986,8 @@ mod tests {
             config: None,
             accept_host_home: false,
             allow_env: Vec::new(),
+            default_mode: None,
+            default_workspace_roots: Vec::new(),
         }
     }
 
@@ -1074,5 +1101,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_controller_the_server_starts_uses_its_defaults_unless_the_configuration_sets_them() {
+        #[derive(clap::Parser)]
+        struct Command {
+            #[command(flatten)]
+            local: LocalArgs,
+        }
+        let loopback = ControlPlanePlace::Loopback;
+        // The arguments exactly as the server hands them over.
+        let given = local_controller::default_args(Some(LocalMode::Docker), &["/srv/repos".into()]);
+        let started =
+            <Command as clap::Parser>::try_parse_from(std::iter::once("local".into()).chain(given))
+                .unwrap()
+                .local;
+        let setup = configure(&started, loopback, &configuration(None, &[])).unwrap();
+        assert_eq!(setup.mode, LocalMode::Docker);
+        assert_eq!(setup.home.mode, HomeMode::Private);
+        assert_eq!(setup.workspace_roots, ["/srv/repos"]);
+
+        let set = configuration(Some("    mode: process\n    workspace_roots: []\n"), &[]);
+        let setup = configure(&started, loopback, &set).unwrap();
+        assert_eq!(setup.mode, LocalMode::Process);
+        assert!(setup.workspace_roots.is_empty(), "an empty list set counts");
     }
 }

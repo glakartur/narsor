@@ -116,26 +116,91 @@ impl LocalMode {
     }
 }
 
+/// The `narsor-controller local` arguments a controller started by the
+/// server gets besides its connection and roots: the work mode it uses when
+/// `controller.local.mode` is not set (`--default-mode`; none keeps the
+/// controller's own built-in) and the workspace roots it allows when
+/// `controller.local.workspace_roots` is not set
+/// (`--default-workspace-root`, once per root: `server.local_workspace_roots`).
+pub fn default_args(default_mode: Option<LocalMode>, workspace_roots: &[String]) -> Vec<OsString> {
+    let mut args = Vec::new();
+    if let Some(mode) = default_mode {
+        args.push("--default-mode".into());
+        args.push(mode.as_str().into());
+    }
+    for root in workspace_roots {
+        args.push("--default-workspace-root".into());
+        args.push(root.into());
+    }
+    args
+}
+
+/// The work mode of a controller from `config`: `controller.local.mode`
+/// when something set it, else `default` (the built-in `process`, or what
+/// the server that started the controller chose).
+pub fn work_mode(config: &Resolved, default: LocalMode) -> LocalMode {
+    match config.source(SettingKey::LocalMode) {
+        Source::BuiltIn => default,
+        _ => config.local_mode(),
+    }
+}
+
+/// The workspace roots a controller allows: `controller.local.workspace_roots`
+/// when something set it (an empty list then refuses every local
+/// workspace), else `default` (for a controller the server starts:
+/// `server.local_workspace_roots`).
+pub fn workspace_roots(config: &Resolved, default: &[String]) -> Vec<String> {
+    match config.source(SettingKey::LocalControllerWorkspaceRoots) {
+        Source::BuiltIn => default.to_vec(),
+        _ => config.list(SettingKey::LocalControllerWorkspaceRoots),
+    }
+}
+
+/// The work mode of the local controller a network server starts: Docker
+/// unless `controller.local.mode` says otherwise (R7). The process mode
+/// needs `controller.local.insecure_process_mode: true` (R8): `Err` names
+/// that setting.
+pub fn network_child_mode(config: &Resolved) -> Result<LocalMode, Problem> {
+    let mode = work_mode(config, LocalMode::Docker);
+    let consent = SettingKey::LocalInsecureProcessMode;
+    if mode == LocalMode::Process && config.text(consent) != Some("true") {
+        return Err(Problem::at(
+            consent,
+            format!(
+                "{} is 'process' (from {}) for the local controller of a network server: a \
+                 task would run as the server's account and could read the server's state, \
+                 other tasks and the automation secrets. Remove {} to run tasks in Docker, or \
+                 accept the risk with {consent}: true",
+                SettingKey::LocalMode,
+                config.source(SettingKey::LocalMode),
+                SettingKey::LocalMode,
+            ),
+        ));
+    }
+    Ok(mode)
+}
+
 /// The rules between the controller's settings that need nothing but the
-/// configuration: the controller refuses to start on them, its
-/// `--check-config` reports them, and a trusted server checks them before
-/// it starts its controller.
+/// configuration and the work mode the controller uses (see [`work_mode`]):
+/// the controller refuses to start on them, its `--check-config` reports
+/// them, and a server checks them before it starts its controller.
 ///
 /// A container always runs with a private HOME on task storage (KTD5), so a
 /// `host` HOME somebody set explicitly cannot go with Docker mode. The
 /// built-in `host` does not count: Docker mode replaces it.
-pub fn problems(config: &Resolved) -> Vec<Problem> {
+pub fn problems(config: &Resolved, mode: LocalMode) -> Vec<Problem> {
     let mut problems = Vec::new();
     let home_source = config.source(SettingKey::LocalHome);
-    if config.local_mode() == LocalMode::Docker
+    if mode == LocalMode::Docker
         && config.text(SettingKey::LocalHome) == Some("host")
         && !matches!(home_source, Source::BuiltIn)
     {
         problems.push(Problem::at(
             SettingKey::LocalHome,
             format!(
-                "{} is 'docker' but {} is 'host' (from {home_source}): a container always runs \
-                 with a private HOME on task storage. Remove {} or set it to 'private'",
+                "the work mode is 'docker' ({}) but {} is 'host' (from {home_source}): a \
+                 container always runs with a private HOME on task storage. Remove {} or set \
+                 it to 'private'",
                 SettingKey::LocalMode,
                 SettingKey::LocalHome,
                 SettingKey::LocalHome,
