@@ -50,7 +50,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::names;
@@ -58,8 +57,8 @@ use narsor_controller_runtime::backend::{
     BackendError, BackendResult, TaskResources, WorkloadLaunch,
 };
 use narsor_model::domain::{ImageReference, ResolvedImage, SecretReference, TaskLaunchSpec};
-use narsor_shared::claude_profile;
 use narsor_shared::config::{HarnessHome, AGENT_ARGS_ENV};
+pub use narsor_shared::kubernetes_backend::{split_secret_key, KubernetesBackendConfig};
 
 /// Component label of a read-only runner's Pod.
 pub const READER_COMPONENT: &str = "reader";
@@ -127,217 +126,12 @@ pub const SPEC_DIGEST_ANNOTATION: &str = "narsor.dev/launch-spec-digest";
 /// Longest tool name; it becomes part of a volume and container name.
 const MAX_TOOL_NAME: usize = 40;
 
-/// What the operator configures for a Kubernetes backend.
-///
-/// ```yaml
-/// storage_class: narsor-delete
-/// storage_mib: 10240
-/// workload_service_account: narsor-task
-/// allowed_registries: [ghcr.io/acme/, ghcr.io/narsor/]
-/// allowed_secrets: [narsor-github/token]
-/// ```
-///
-/// The same values parameterize the admission policy
-/// (`deploy/kubernetes/admission-policy.yaml`); keep them in step.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct KubernetesBackendConfig {
-    /// Namespace of the task objects; `None` uses the controller's own
-    /// (in-cluster) namespace or the one given on the command line.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub namespace: Option<String>,
-    /// Storage class of every task PVC. It must delete the backing volume
-    /// with the claim (`reclaimPolicy: Delete`): archive promises the
-    /// storage is gone (R34, KTD2).
-    pub storage_class: String,
-    /// Size of a task PVC, in MiB.
-    #[serde(default = "default_storage_mib")]
-    pub storage_mib: u64,
-    /// The zero-RBAC service account every task Pod runs as.
-    #[serde(default = "default_service_account")]
-    pub workload_service_account: String,
-    /// UID the runner runs as (non-root).
-    #[serde(default = "default_id")]
-    pub run_as_user: u32,
-    /// GID the runner runs as.
-    #[serde(default = "default_id")]
-    pub run_as_group: u32,
-    /// Group owning the mounted volumes, so the non-root runner can write
-    /// its storage and read its secrets.
-    #[serde(default = "default_id")]
-    pub fs_group: u32,
-    /// Registry prefixes (`ghcr.io/acme/`) every image must come from.
-    pub allowed_registries: Vec<String>,
-    /// The `secret-name/key` pairs of this namespace a task may mount —
-    /// the fixed secret mappings of KTD6.
-    #[serde(default)]
-    pub allowed_secrets: Vec<String>,
-    /// Optional dedicated Claude Code profile Secret, mounted read-only into
-    /// every Claude Code runner.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claude_profile_secret: Option<String>,
-    /// Optional `secret-key=relative/path` mappings for profile files.
-    /// Empty maps the one key `settings.json` to `settings.json`.
-    #[serde(default)]
-    pub claude_profile_files: Vec<String>,
-    /// How long a Pod may stay Pending (an image that never pulls, a
-    /// launch Secret that never arrived) before it counts as dead.
-    #[serde(default = "default_start_timeout")]
-    pub start_timeout_secs: u64,
-    /// Which HOME and harness configuration the runner gives every action,
-    /// on every Pod start. The default keeps the private HOME on the task
-    /// storage. `host` is the image's HOME — not on the task volume, so a
-    /// new Pod starts without the harness sessions of the last one — and a
-    /// harness directory must be a path the image or a mount provides.
-    #[serde(default)]
-    pub harness_home: HarnessHome,
-}
-
-fn default_storage_mib() -> u64 {
-    10 * 1024
-}
-
-fn default_service_account() -> String {
-    "narsor-task".to_string()
-}
-
-fn default_id() -> u32 {
-    1000
-}
-
-fn default_start_timeout() -> u64 {
-    15 * 60
-}
-
-impl KubernetesBackendConfig {
-    /// A configuration with the defaults and the two values that have none.
-    pub fn new(storage_class: impl Into<String>, allowed_registries: Vec<String>) -> Self {
-        Self {
-            namespace: None,
-            storage_class: storage_class.into(),
-            storage_mib: default_storage_mib(),
-            workload_service_account: default_service_account(),
-            run_as_user: default_id(),
-            run_as_group: default_id(),
-            fs_group: default_id(),
-            allowed_registries,
-            allowed_secrets: Vec::new(),
-            claude_profile_secret: None,
-            claude_profile_files: Vec::new(),
-            start_timeout_secs: default_start_timeout(),
-            harness_home: HarnessHome::default(),
-        }
-    }
-
-    /// Every problem with the configuration, empty when it is usable.
-    pub fn problems(&self) -> Vec<String> {
-        let mut problems = Vec::new();
-        if let Some(namespace) = &self.namespace {
-            if !names::is_dns_label(namespace) {
-                problems.push(format!("namespace '{namespace}' is not a DNS-1123 label"));
-            }
-        }
-        if !names::is_dns_subdomain(&self.storage_class) {
-            problems.push(format!(
-                "storage_class '{}' is not a valid name",
-                self.storage_class
-            ));
-        }
-        if self.storage_mib == 0 {
-            problems.push("storage_mib must be at least 1".to_string());
-        }
-        if !names::is_dns_subdomain(&self.workload_service_account) {
-            problems.push(format!(
-                "workload_service_account '{}' is not a valid name",
-                self.workload_service_account
-            ));
-        }
-        if self.run_as_user == 0 || self.run_as_group == 0 || self.fs_group == 0 {
-            problems.push("run_as_user, run_as_group and fs_group must not be 0 (root)".into());
-        }
-        if self.allowed_registries.is_empty() {
-            problems.push("allowed_registries must name at least one registry prefix".into());
-        }
-        for registry in &self.allowed_registries {
-            // A prefix without its slash would let `ghcr.io/acme` admit
-            // `ghcr.io/acme-evil/…`.
-            if !registry.ends_with('/') || registry.len() < 2 || registry.contains('@') {
-                problems.push(format!(
-                    "allowed registry '{registry}' must be a prefix ending in '/'"
-                ));
-            }
-        }
-        for mapping in &self.allowed_secrets {
-            if split_secret_key(mapping).is_none() {
-                problems.push(format!(
-                    "allowed secret '{mapping}' must be 'secret-name/key'"
-                ));
-            }
-        }
-        if let Some(secret) = &self.claude_profile_secret {
-            if !names::is_dns_subdomain(secret) {
-                problems.push(format!(
-                    "claude_profile_secret '{secret}' is not a valid Secret name"
-                ));
-            }
-            for mapping in &self.claude_profile_files {
-                if claude_profile::parse_mapping(mapping).is_none() {
-                    problems.push(format!(
-                        "Claude profile file '{mapping}' must be 'secret-key=relative/path'"
-                    ));
-                }
-            }
-            if self.harness_home.mode != narsor_shared::config::HomeMode::Private
-                || self.harness_home.claude_config_dir.is_some()
-            {
-                problems.push(
-                    "claude_profile_secret requires private HOME and no custom claude_config_dir"
-                        .into(),
-                );
-            }
-        }
-        if self.harness_home.claude_profile_source.is_some() {
-            problems.push(
-                "harness_home.claude_profile_source is not set by hand; \
-                 configure claude_profile_secret"
-                    .into(),
-            );
-        }
-        if self.start_timeout_secs == 0 {
-            problems.push("start_timeout_secs must be at least 1".to_string());
-        }
-        problems
-    }
-
-    /// The profile Secret's keys and the paths in Claude's configuration
-    /// directory they are files at, in the order configured.
-    pub fn claude_profile_mappings(&self) -> Vec<(String, String)> {
-        claude_profile::profile_mappings(&self.claude_profile_files)
-    }
-
-    /// The admission rules the generated Pod must satisfy.
-    pub fn shape_policy(&self) -> ShapePolicy {
-        ShapePolicy {
-            service_account: self.workload_service_account.clone(),
-            allowed_registries: self.allowed_registries.clone(),
-            allowed_secrets: self.allowed_secrets.iter().cloned().collect(),
-            profile_secret: self.claude_profile_secret.clone(),
-        }
-    }
-}
-
 fn claude_profile_items(config: &KubernetesBackendConfig) -> Vec<Value> {
     config
         .claude_profile_mappings()
         .into_iter()
         .map(|(key, path)| json!({"key": key, "path": path}))
         .collect()
-}
-
-/// `secret-name/key` → its parts, when both are valid.
-pub fn split_secret_key(mapping: &str) -> Option<(&str, &str)> {
-    let (secret, key) = mapping.split_once('/')?;
-    (names::is_dns_subdomain(secret) && names::is_secret_key(key)).then_some((secret, key))
 }
 
 /// One tool package to materialize.
@@ -959,6 +753,18 @@ pub struct ShapePolicy {
     pub allowed_secrets: BTreeSet<String>,
     /// The one optional dedicated profile Secret Claude Code Pods may mount.
     pub profile_secret: Option<String>,
+}
+
+impl From<&KubernetesBackendConfig> for ShapePolicy {
+    /// The admission rules a Pod generated from `config` must satisfy.
+    fn from(config: &KubernetesBackendConfig) -> Self {
+        Self {
+            service_account: config.workload_service_account.clone(),
+            allowed_registries: config.allowed_registries.clone(),
+            allowed_secrets: config.allowed_secrets.iter().cloned().collect(),
+            profile_secret: config.claude_profile_secret.clone(),
+        }
+    }
 }
 
 /// Checks a Pod against the admission rules (mirrors

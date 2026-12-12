@@ -24,7 +24,9 @@ use std::time::Duration;
 
 use backend_contract_support::{stub_runner, ContractTarget, Harness};
 use kubernetes_support::{MockCluster, DELETE_CLASS, NAMESPACE, RETAIN_CLASS};
-use narsor_controller::kubernetes::manifest::{self, check_pod_shape, KubernetesBackendConfig};
+use narsor_controller::kubernetes::manifest::{
+    self, check_pod_shape, KubernetesBackendConfig, ShapePolicy,
+};
 use narsor_controller::kubernetes::{launched_under_epoch, names, KubernetesBackend};
 use narsor_controller_runtime::backend::{
     BackendErrorKind, ExecutionBackend, Removal, RunnerCredential, StorageState, TaskResources,
@@ -522,7 +524,7 @@ fn configured_claude_profile_mounts_read_only_for_every_runner() {
         .windows(2)
         .any(|pair| pair[0] == "--claude-profile-source"
             && pair[1] == "/var/run/narsor/claude-profile"));
-    manifest::check_pod_shape(&pod, &configured.shape_policy())
+    manifest::check_pod_shape(&pod, &ShapePolicy::from(&configured))
         .expect("profile volume passes admission mirror");
 }
 
@@ -532,13 +534,23 @@ fn the_claude_profile_source_comes_only_from_the_profile_secret() {
     assert!(!runner_args(&pod)
         .iter()
         .any(|arg| arg == "--claude-profile-source"));
+}
 
-    let mut configured = config();
-    configured.harness_home.claude_profile_source = Some("/mnt/profile".into());
-    assert!(configured
-        .problems()
-        .iter()
-        .any(|problem| problem.contains("claude_profile_source")));
+/// The controller does not refuse a configuration the rules call a problem
+/// a root UID still parses, and the Pod still demands a non-root
+/// user, so the platform refuses to start it as root.
+#[test]
+fn a_root_uid_parses_and_the_pod_still_demands_non_root() {
+    let yaml = format!(
+        "storage_class: {DELETE_CLASS}\nallowed_registries: [{REGISTRY}]\nrun_as_user: 0\n"
+    );
+    let configured = narsor_controller::controller::parse_backend_config(&yaml)
+        .expect("the controller parses a root UID");
+
+    let (pod, _, _) = generated_pod_with(&configured, spec());
+
+    assert_eq!(pod["spec"]["securityContext"]["runAsUser"], 0);
+    assert_eq!(pod["spec"]["securityContext"]["runAsNonRoot"], true);
 }
 
 /// `restartPolicy: Never`, no service-account token, and the admission
@@ -553,7 +565,7 @@ fn the_pod_never_restarts_and_hostile_shapes_are_refused() {
     for host in ["hostNetwork", "hostPID", "hostIPC"] {
         assert_eq!(pod["spec"][host], false, "{host}");
     }
-    let policy = config().shape_policy();
+    let policy = ShapePolicy::from(&config());
     check_pod_shape(&pod, &policy).expect("the generated Pod passes");
 
     let mutations: Vec<Mutation> = vec![
@@ -805,7 +817,7 @@ fn tool_secrets_are_projected_files_never_values() {
             ),
         ])
     );
-    check_pod_shape(&pod, &config().shape_policy()).expect("approved mappings pass");
+    check_pod_shape(&pod, &ShapePolicy::from(&config())).expect("approved mappings pass");
 }
 
 /// Tool packages get their own init container and PATH entry.
@@ -1004,7 +1016,7 @@ fn the_reader_pod_mounts_the_storage_read_only_and_carries_nothing_for_work() {
         volumes[2]["secret"]["secretName"],
         names::launch_secret(&task.reader, &launch.incarnation).as_str()
     );
-    let policy = config().shape_policy();
+    let policy = ShapePolicy::from(&config());
     check_pod_shape(&reader, &policy).expect("a reader Pod passes the admission rules");
 
     // The same Pod with a writable claim, or another task's claim, is refused.

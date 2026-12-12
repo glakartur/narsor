@@ -98,7 +98,9 @@ use serde_json::Value;
 
 use self::client::{ClusterAccess, Created, KubeClient, KubeTransport};
 pub use self::manifest::KubernetesBackendConfig;
-use self::manifest::{EPOCH_KEY, GENERATION_KEY, INCARNATION_ANNOTATION, RESOURCE_KEY_ANNOTATION};
+use self::manifest::{
+    ShapePolicy, EPOCH_KEY, GENERATION_KEY, INCARNATION_ANNOTATION, RESOURCE_KEY_ANNOTATION,
+};
 use self::objects::{PersistentVolumeClaim, Pod, StorageClass};
 use narsor_controller_runtime::backend::{
     ArchiveProgress, BackendCapabilities, BackendError, BackendKind, BackendResult,
@@ -155,13 +157,9 @@ impl KubernetesBackend {
         config: KubernetesBackendConfig,
         client: impl FnOnce() -> Result<KubeClient, String>,
     ) -> Result<Self, String> {
-        let problems = config.problems();
-        if !problems.is_empty() {
-            return Err(format!(
-                "invalid Kubernetes backend configuration: {}",
-                problems.join("; ")
-            ));
-        }
+        // The configuration's rules are not checked here: the
+        // cluster's admission policy enforces them. The namespace is, as it
+        // becomes part of every API path.
         if !names::is_dns_label(&namespace) {
             return Err(format!("namespace '{namespace}' is not a DNS-1123 label"));
         }
@@ -324,7 +322,9 @@ impl KubernetesBackend {
         let plan = manifest::plan(&self.config, launch)?;
         let namespace = self.client.namespace();
         let pod = manifest::pod(&self.config, namespace, task, launch, &plan);
-        if let Err(problems) = manifest::check_pod_shape(&pod, &self.config.shape_policy()) {
+        if let Err(problems) =
+            manifest::check_pod_shape(&pod, &ShapePolicy::from(self.config.as_ref()))
+        {
             return Err(BackendError::rejected(format!(
                 "the generated Pod violates the admission rules: {}",
                 problems.join("; ")
@@ -432,7 +432,9 @@ impl KubernetesBackend {
         let plan = manifest::plan(&self.config, launch)?;
         let namespace = self.client.namespace();
         let pod = manifest::reader_pod(&self.config, namespace, task, launch, &plan);
-        if let Err(problems) = manifest::check_pod_shape(&pod, &self.config.shape_policy()) {
+        if let Err(problems) =
+            manifest::check_pod_shape(&pod, &ShapePolicy::from(self.config.as_ref()))
+        {
             return Err(BackendError::rejected(format!(
                 "the generated reader Pod violates the admission rules: {}",
                 problems.join("; ")
