@@ -320,6 +320,10 @@ impl<B: ExecutionBackend> ExecutionBackend for Probed<B> {
         self.inner.assemble_environment(task_id, spec).await
     }
 
+    fn environment_pinned(&self, task_id: &TaskId, identity: &str) -> Result<(), String> {
+        self.inner.environment_pinned(task_id, identity)
+    }
+
     fn check_pinned_environment(
         &self,
         task_id: &TaskId,

@@ -731,7 +731,8 @@ async fn an_environment_the_untrusted_server_filled_in_starts_nothing() {
         .and_then(|observed| observed.summary.detail)
         .unwrap_or_default();
     assert!(
-        detail.contains("did not assemble") && detail.contains("task refresh-env task-1"),
+        detail.contains("not the one this controller last assembled")
+            && detail.contains("task refresh-env task-1"),
         "{detail}"
     );
 }

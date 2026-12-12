@@ -43,7 +43,6 @@
 //! that ran in a container starts as a host process (R3) and the images
 //! garbage collection keeps.
 
-use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -281,40 +280,37 @@ impl WorkloadStore {
             .join(format!("{task_id}.json"))
     }
 
-    /// The identities of every environment this controller assembled for
-    /// `task_id`; none when nothing was recorded.
-    pub(super) fn assembled_environments(&self, task_id: &TaskId) -> io::Result<BTreeSet<String>> {
+    /// The identity of the environment this controller last pinned for
+    /// `task_id`; `None` when nothing was recorded.
+    pub(super) fn pinned_environment(&self, task_id: &TaskId) -> io::Result<Option<String>> {
         match fs::read(self.environments_path(task_id)) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
     }
 
-    /// Records that this controller assembled the environment `identity`
-    /// for `task_id`.
-    pub(super) fn record_assembled_environment(
+    /// Records `identity` as the one environment this controller pins for
+    /// `task_id`, in place of any earlier one: a superseded environment is
+    /// never accepted again.
+    pub(super) fn record_pinned_environment(
         &self,
         task_id: &TaskId,
         identity: &str,
     ) -> io::Result<()> {
-        let mut identities = self.assembled_environments(task_id)?;
-        if !identities.insert(identity.to_string()) {
-            return Ok(());
-        }
         let path = self.environments_path(task_id);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         write_atomically(
             &path,
-            &serde_json::to_vec_pretty(&identities).map_err(io::Error::other)?,
+            &serde_json::to_vec_pretty(&Some(identity)).map_err(io::Error::other)?,
         )
     }
 
-    /// Deletes what [`Self::record_assembled_environment`] recorded for
+    /// Deletes what [`Self::record_pinned_environment`] recorded for
     /// `task_id`; nothing recorded is gone already.
-    pub(super) fn remove_assembled_environments(&self, task_id: &TaskId) -> io::Result<()> {
+    pub(super) fn remove_pinned_environment(&self, task_id: &TaskId) -> io::Result<()> {
         match fs::remove_file(self.environments_path(task_id)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             result => result,

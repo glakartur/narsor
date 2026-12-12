@@ -438,7 +438,7 @@ impl LocalBackend {
             .remove_task_record(task)
             .map_err(|error| io_error("delete the task record", error))?;
         self.store
-            .remove_assembled_environments(&task.task_id)
+            .remove_pinned_environment(&task.task_id)
             .map_err(|error| io_error("delete the task's environment record", error))?;
         Ok(ArchiveProgress { workload, storage })
     }
@@ -459,13 +459,8 @@ impl LocalBackend {
     }
 
     /// [`ExecutionBackend::assemble_environment`] on the calling thread: it
-    /// reads the catalogue and the token store, and records what it
-    /// assembled when only its own environments are used.
-    fn assemble_here(
-        &self,
-        task_id: &TaskId,
-        spec: &TaskLaunchSpec,
-    ) -> Result<ResolvedEnvironment, String> {
+    /// reads the catalogue and the token store.
+    fn assemble_here(&self, spec: &TaskLaunchSpec) -> Result<ResolvedEnvironment, String> {
         let config = self.config.environment.as_ref().ok_or_else(|| {
             format!(
                 "this local controller has no catalogue to assemble the task's environment \
@@ -492,13 +487,6 @@ impl LocalBackend {
         if let Some(LaunchCheck(check)) = &self.config.launch_check {
             check(&spec.clone().with_environment(environment.clone()))?;
         }
-        if self.config.own_environments_only {
-            self.store
-                .record_assembled_environment(task_id, &environment.identity)
-                .map_err(|error| {
-                    format!("the assembled environment cannot be recorded: {error}")
-                })?;
-        }
         Ok(environment)
     }
 }
@@ -506,17 +494,29 @@ impl LocalBackend {
 impl ExecutionBackend for LocalBackend {
     async fn assemble_environment(
         &self,
-        task_id: &TaskId,
+        _task_id: &TaskId,
         spec: &TaskLaunchSpec,
     ) -> Result<ResolvedEnvironment, String> {
-        let (task_id, spec) = (task_id.clone(), spec.clone());
-        self.off_thread(move |backend| Ok(backend.assemble_here(&task_id, &spec)))
+        let spec = spec.clone();
+        self.off_thread(move |backend| Ok(backend.assemble_here(&spec)))
             .await
             .map_err(|error| error.to_string())?
     }
 
-    /// With a control plane beyond this machine, only an environment this
-    /// controller recorded as assembled for the task.
+    /// With a control plane beyond this machine, records `identity` as the
+    /// task's one pinned environment before it is reported.
+    fn environment_pinned(&self, task_id: &TaskId, identity: &str) -> Result<(), String> {
+        if !self.config.own_environments_only {
+            return Ok(());
+        }
+        self.store
+            .record_pinned_environment(task_id, identity)
+            .map_err(|error| format!("the pinned environment cannot be recorded: {error}"))
+    }
+
+    /// With a control plane beyond this machine, only the environment this
+    /// controller last pinned for the task: neither one it never assembled
+    /// nor an earlier one it superseded.
     fn check_pinned_environment(
         &self,
         task_id: &TaskId,
@@ -528,18 +528,18 @@ impl ExecutionBackend for LocalBackend {
         let Some(environment) = spec.pinned_environment() else {
             return Ok(());
         };
-        let assembled = self
-            .store
-            .assembled_environments(task_id)
-            .map_err(|error| {
-                format!("the record of assembled environments cannot be read: {error}")
-            })?;
-        if environment.identity_is_valid() && assembled.contains(&environment.identity) {
+        let pinned = self.store.pinned_environment(task_id).map_err(|error| {
+            format!("the record of the pinned environment cannot be read: {error}")
+        })?;
+        if environment.identity_is_valid()
+            && pinned.as_deref() == Some(environment.identity.as_str())
+        {
             return Ok(());
         }
         Err(format!(
-            "the control plane pinned environment {} for this task, which this controller did not \
-             assemble; refresh the task's environment (narsor-cli task refresh-env {task_id})",
+            "the control plane pinned environment {} for this task, which is not the one this \
+             controller last assembled for it; refresh the task's environment \
+             (narsor-cli task refresh-env {task_id})",
             environment.identity
         ))
     }
@@ -713,11 +713,11 @@ mod tests {
     }
 
     /// With a control plane beyond this machine a pinned environment is
-    /// used only when this controller assembled it for that task — also
-    /// after a restart — never one the server made up or took from another
-    /// task.
+    /// used only when it is the one this controller last pinned for that
+    /// task — also after a restart — never one the server made up, took
+    /// from another task, or rolled back to after a newer pin.
     #[tokio::test]
-    async fn only_an_environment_this_controller_assembled_for_the_task_is_used() {
+    async fn only_the_environment_this_controller_last_pinned_for_the_task_is_used() {
         use narsor_controller_runtime::environment::{
             CatalogLayout, ControllerKind, SecretLocator,
         };
@@ -754,14 +754,27 @@ mod tests {
             .assemble_environment(&task_1, &spec)
             .await
             .expect("assembled");
+        scratch
+            .backend
+            .environment_pinned(&task_1, &assembled.identity)
+            .expect("recorded");
         let pinned = spec.clone().with_environment(assembled);
 
         let restarted = LocalBackend::new(config);
         assert_eq!(restarted.check_pinned_environment(&task_1, &pinned), Ok(()));
         let made_up = spec.with_environment(ResolvedEnvironment::harness_only("codex"));
+        let newer = ResolvedEnvironment::harness_only("codex").sealed();
+        let (task_3, old_pin) = (TaskId::parse("task-3").unwrap(), pinned.clone());
+        restarted
+            .environment_pinned(&task_3, old_pin.environment_identity().unwrap())
+            .unwrap();
+        restarted
+            .environment_pinned(&task_3, &newer.identity)
+            .unwrap();
         for (case, task_id, spec) in [
             ("made up by the server", &task_1, &made_up),
             ("assembled for another task", &task_2, &pinned),
+            ("superseded by a newer pin", &task_3, &old_pin),
         ] {
             let problem = restarted
                 .check_pinned_environment(task_id, spec)

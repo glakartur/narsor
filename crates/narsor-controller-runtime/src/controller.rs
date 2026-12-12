@@ -1538,6 +1538,12 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         if pin == Pin::ReaderOnly {
             return Ok(Ok((spec.with_environment(environment), false)));
         }
+        if let Err(problem) = self
+            .backend
+            .environment_pinned(task_id, &environment.identity)
+        {
+            return Ok(Err(SpecMissing::Environment(problem)));
+        }
         let report = match serde_json::to_value(&environment) {
             Ok(environment) => EnvironmentReport {
                 lease_epoch: context.epoch,

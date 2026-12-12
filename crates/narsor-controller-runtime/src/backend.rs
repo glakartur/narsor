@@ -434,6 +434,15 @@ pub trait ExecutionBackend: Send + Sync + 'static {
         spec: &TaskLaunchSpec,
     ) -> impl Future<Output = Result<ResolvedEnvironment, String>> + Send;
 
+    /// Called with the identity of an environment this controller assembled
+    /// for `task_id`, just before it reports it for pinning (never for one a
+    /// reader uses alone). A backend that accepts only its own environments
+    /// records it here; `Err` stops the task with the problem. `Ok` by
+    /// default.
+    fn environment_pinned(&self, _task_id: &TaskId, _identity: &str) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Whether the environment `spec`, a controller spec of `task_id`,
     /// carries as pinned may be used. A backend whose control plane it does
     /// not trust accepts only an environment it assembled itself; `Err`
