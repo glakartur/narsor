@@ -106,7 +106,10 @@ controller:
     codex_home: ""
     claude_config_dir: ""
     claude_profile_source: ""
-    mode: process              # process (built-in: on the host) or docker (in a container; needs the local daemon, HOME is private)
+    mode: process              # process (built-in: on the host) or docker (in a container; needs the local daemon, HOME is private); a network server's own controller: docker
+    insecure_process_mode: false   # true lets a network server's own controller run tasks in the process mode
+    workspace_roots: []        # empty: server.local_workspace_roots
+    catalog: ""                # where runtime/runtime.yaml and profiles/ are; empty: server.catalog of the server that starts the controller
     docker:
       update_interval: 24h     # how long a built task image is used before its component versions are checked again; `none` never checks
 runner:
@@ -188,6 +191,7 @@ its new one; the program still starts on the values it found.
 | `controller.local.mode` | `NARSOR_CONTROLLER__LOCAL__MODE` (`process` or `docker`) | `process`; `docker` for the local controller of a network server |
 | `controller.local.insecure_process_mode` | `NARSOR_CONTROLLER__LOCAL__INSECURE_PROCESS_MODE` (`false` or `true`) | `false`. `true` lets the local controller of a network server run tasks in the `process` work mode: a task then runs as the server's account and can read the server's state, other tasks and the automation secrets. Without it such a server refuses to start. |
 | `controller.local.workspace_roots` | `NARSOR_CONTROLLER__LOCAL__WORKSPACE_ROOTS` | empty: a controller the server starts uses `server.local_workspace_roots`. The host directories a task of this controller may use as its workspace. |
+| `controller.local.catalog` | `NARSOR_CONTROLLER__LOCAL__CATALOG` | empty: a controller the server starts uses `server.catalog`. The catalogue directory the controller reads `runtime/runtime.yaml` and `profiles/` from when it assembles a task's environment. A controller started by hand has no other source: without this setting it cannot assemble an environment, and each task stops at start with a problem that names the setting. |
 | `controller.local.docker.update_interval` | `NARSOR_CONTROLLER__LOCAL__DOCKER__UPDATE_INTERVAL` | `24h` |
 | `runner.agent_args` | `NARSOR_RUNNER__AGENT_ARGS` (a mapping as YAML text; see below) | empty |
 | `runner.conductor.model` | `NARSOR_RUNNER__CONDUCTOR__MODEL` | empty |
@@ -260,8 +264,15 @@ machine refuses to start in Docker mode.
 is used before the controller checks its component versions again; `none`
 never checks again. See [Local tasks in Docker](local-docker.md) for the
 task image, the token store and the limits of the Docker mode, and
-[A computer as a backend](../operations/server.md#a-computer-as-a-backend)
+[An external local controller](../operations/server.md#an-external-local-controller)
 for a controller started by hand.
+
+The local controller that a **network** server starts runs tasks in the
+Docker mode when `controller.local.mode` is not set. The `process` mode
+needs the consent `controller.local.insecure_process_mode: true`, because a
+task then runs as the server's account and can read the server's state,
+other tasks and the automation secrets. Without the consent the server does
+not start and names the setting.
 
 For Kubernetes runners, put `NARSOR_RUNNER__AGENT_ARGS` in the controller
 ConfigMap (`narsor-controller-config`). The controller forwards this one key
@@ -309,10 +320,9 @@ source is the source of the directory's own key.
 ### Removed settings
 
 `server.defaults.backend` and `server.bootstrap_enrollment.backend` are
-removed: the server has one backend, and `server.controller` says which
-controller runs its tasks. A file or a variable that still sets one is not
-an error: the server ignores the value and writes one warning at start that
-names it.
+removed: a server has exactly one controller, and `server.controller` says
+which one runs its tasks. A file or a variable that still sets one is not
+an error: the server ignores the value silently.
 
 ### Old and new names
 

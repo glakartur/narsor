@@ -96,10 +96,10 @@ volume.
 
 A namespace quota is optional. When one exists, it must admit the server,
 the controller and the largest task together; otherwise tasks fail at
-start with a quota error. The largest task is the largest
-`limits.max_resources` of the catalogue's Kubernetes backends
-(`backend.maxResources` of the instance chart); a task requests and is
-limited to that size.
+start with a quota error. The largest task is `max_task_resources` of the
+controller's `backend.yaml`, else its `default_task_resources`
+(`backend.maxResources` and `backend.defaultResources` of the instance
+chart); a task requests and is limited to its size, never above that.
 
 `doctor` adds the requests and the limits of the `narsor-server` and
 `narsor-controller` Deployments to the largest task, and compares the sums

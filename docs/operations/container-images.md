@@ -88,7 +88,7 @@ requires its own.
 
 The bundle image (`runtime.yaml` → `bundle`) carries what Narsor runs in a
 task under `/narsor`: at least `/narsor/bin/narsor-runner`. The init container
-runs `cp -a /narsor/. /opt/narsor/` as the backend's `run_as_user`, so the
+runs `cp -a /narsor/. /opt/narsor/` as `run_as_user` of the controller's `backend.yaml`, so the
 image needs `cp` and the payload must be self-contained (statically linked or
 carrying its own loader and libraries). Tool images are copied the same way
 under `/opt/narsor-tools`.

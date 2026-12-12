@@ -315,7 +315,7 @@ The ordinary test suite needs no cluster. Against a real cluster:
    names changed, enroll a controller, then
 
    ```bash
-   narsor-cli task create <workflow> --backend <backend> --task-id smoke-1
+   narsor-cli task create <workflow> --task-id smoke-1
    narsor-cli task show smoke-1          # Running; one Pod and one PVC labelled for the task
    narsor-cli task pause smoke-1         # Paused; the Pod is gone, the PVC remains
    narsor-cli task resume smoke-1        # Running again on the same PVC

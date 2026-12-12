@@ -21,7 +21,7 @@ Only installation: each guide ends when Narsor runs and you can connect.
 - [Install on Linux](install/linux.md) — the release installer: roles
   `local`, `frontend`, `server`, `admin`; unattended install; uninstall.
 - [Install a network server](install/server.md) — a control plane on a VM
-  behind a corporate proxy, with the VM as its backend.
+  behind a corporate proxy; its own local controller runs the tasks on the VM.
 - [Install on Kubernetes](install/kubernetes.md) — a multi-user platform,
   step by step, for plain Kubernetes and for a Rancher project with Kyverno.
 
@@ -51,8 +51,8 @@ Configuring:
 
 - [Configuration](user/configuration.md) — the configuration file and the
   on-disk layout.
-- [The catalogue](user/catalogue.md) — backends, profiles, task images,
-  secrets.
+- [The catalogue](user/catalogue.md) — profiles, task images, secrets;
+  what the server and the controller read.
 - [Local tasks in Docker](user/local-docker.md) — the Docker work mode: task
   image, tokens, limits.
 - [Your instance on Kubernetes](user/kubernetes.md) — what you configure in
@@ -63,7 +63,8 @@ Configuring:
 Reference for the people who run Narsor for others.
 
 - [The control plane](operations/server.md) — trusted and network mode,
-  controller identities, a computer as a backend.
+  one controller per server, controller identities, an external local
+  controller.
 - [The observer worker](operations/observer-worker.md) — runs the scripts of
   automations: settings, secrets, isolation.
 - [Login configuration](operations/oidc-login.md) — the OIDC client for

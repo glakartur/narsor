@@ -11,7 +11,7 @@ connect to it; how to use it is in the [user guides](../README.md#use-narsor-doc
 | --- | --- | --- | --- |
 | **Local** | as processes of your user on your computer | one person who trusts the workflows they run | [Install on Linux](linux.md), role `local` |
 | **Local with Docker** | in a hardened container per task, on your computer | one person who wants each task isolated from the host | [Install on Linux](linux.md), role `local` with `--local-mode docker` |
-| **Network server on a VM** | on a dedicated VM or workstation, as its user | one owner who wants Narsor on a dedicated machine behind a corporate proxy, reachable from their computers | [Install a network server](server.md) |
+| **Network server on a VM** | in a Docker container per task on a dedicated VM (or on another computer of the owner) | one owner who wants Narsor on a dedicated machine behind a corporate proxy, reachable from their computers | [Install a network server](server.md) |
 | **Kubernetes, one instance per user** | as Pods in each user's namespace | an organisation: an administrator gives each user an instance with one command; idle instances sleep | [Install on Kubernetes](kubernetes.md) |
 
 ```mermaid
@@ -37,14 +37,19 @@ only the **frontend** (`narsor`, `narsor-cli`, `narsor-web`) on their own
 computer: [Install on Linux](linux.md), role `frontend`. Then they connect
 as [Connect to a server](../user/connecting.md) describes.
 
-A network server can have several backends, each served by its own
-controller: for example its own VM and a laptop (see
-[A computer as a backend](../operations/server.md#a-computer-as-a-backend)).
-Every controller and runner then reaches the server through its HTTPS
-proxy. A trusted (local) server listens on loopback only, so it cannot use
-a Kubernetes cluster as a backend. No guide here combines a Kubernetes
-backend with another backend on one server, and that combination is not
-tested end to end.
+A server has exactly one controller, which runs all its tasks
+(`server.controller`, see
+[One controller per server](../operations/server.md#one-controller-per-server)):
+
+* `local`: the server starts its own local controller on its host. This is
+  the setup of a local installation and of a network server on a VM.
+* `external`: one controller enrolls from outside. This is the Kubernetes
+  controller of an instance, or a local controller on another computer of
+  the owner (see
+  [An external local controller](../operations/server.md#an-external-local-controller)),
+  which reaches the server through its HTTPS proxy. Only a network server
+  can have an external controller: a trusted (local) server listens on
+  loopback only and refuses `external`.
 
 ## Requirements
 
@@ -69,13 +74,13 @@ flowchart LR
         vol[("one durable volume:<br/>records, event logs,<br/>controller identities")]
         server --- vol
     end
-    subgraph local["local backend (this computer or a VM)"]
+    subgraph local["local controller (this computer or a VM)"]
         lc["narsor-controller local"]
         lr["narsor-runner<br/>process or container, one per task"]
         lst[("task storage")]
         lc --> lr --- lst
     end
-    subgraph kube["Kubernetes backend (a namespace)"]
+    subgraph kube["or: Kubernetes controller (a namespace)"]
         kc["narsor-controller kubernetes"]
         pod["task Pod<br/>init: runtime bundle<br/>main: task image + narsor-runner"]
         pvc[("task PVC")]
@@ -96,19 +101,20 @@ flowchart LR
 
 Solid arrows: the source calls or starts the target. Dotted arrows:
 outbound HTTPS connections of controllers and runners to the control plane.
-Nothing connects into a runner.
+Nothing connects into a runner. A server has one of the two controllers,
+never both.
 
 | Part | Holds | Never holds |
 | --- | --- | --- |
-| **Control plane** (`narsor-server`) | The authoritative orchestration state: task assignment, desired lifecycle and generation, owner commands, the scheduler's queue, controller leases, the *last observed* runner and backend summaries, a durable per-task event log | Workspace files, raw conversation transcripts, secret values |
-| **Controller** (`narsor-controller`) | Its own identity (`nsk.` credential) and the backend's native credentials | Any user token; any task state of its own |
+| **Control plane** (`narsor-server`) | The authoritative orchestration state: task assignment, desired lifecycle and generation, owner commands, the scheduler's queue, controller leases, the *last observed* runner and workload summaries, the pinned environment of each task, a durable per-task event log | Workspace files, raw conversation transcripts, secret values |
+| **Controller** (`narsor-controller`) | Its own identity (`nsk.` credential), its platform's native credentials, and the configuration it assembles task environments from (`runtime.yaml`, profiles, where the task secrets are) | Any user token; any task state of its own |
 | **Runner** (`narsor-runner`) | The task's real work state on **task storage**: engine files, workspace, private `$HOME`, conversation records | Anything central — it reports cursors and summaries only |
 | **Task storage** | The authoritative work state of one task, surviving pause and resume | It is not a backup; archive deletes it |
 
 Rules that follow from this split:
 
 * Clients talk to the control plane only. No request a client makes carries
-  a backend address, a runner endpoint or a backend credential; the control
+  a controller address, a runner endpoint or a platform credential; the control
   plane relays conversation pages and input to the runner.
 * Controllers and runners connect **outbound** to the control plane. Nothing
   connects into a task Pod; the controller never uses `exec`, `attach` or
@@ -129,7 +135,7 @@ The processes and their channels are listed in
   one owner, who is also the operator. On Kubernetes, each user gets an
   instance of their own.
 * Kubernetes is the only adapter for remote clusters; there are no cloud
-  adapters. The `local` backend runs tasks as host processes or, in the
+  adapters. The local controller runs tasks as host processes or, in the
   Docker work mode, in local containers.
 * One image per task (no per-step images); a fixed `PATH` in the task
   container on Kubernetes.
@@ -143,4 +149,4 @@ The processes and their channels are listed in
 * No workspace revisions, no download or upload of a whole workspace, and no
   central replication of task storage. Task storage is not a backup.
 * No automatic retention cleanup. Automatic resume after a lost workload is
-  bounded and cannot be configured per task, workflow or backend.
+  bounded and cannot be configured per task or workflow.

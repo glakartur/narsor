@@ -83,9 +83,9 @@ the admission policies). Adding a user needs no cluster administrator.
 
 | The user, with the built-in `admin` role bound in their namespace | The Narsor administrator (protects the cluster and shared cost) |
 | --- | --- |
-| Secrets: Git tokens, harness profile, any secret their images need | the instance namespace and its labels and annotations (or the platform, in the `existing` namespace mode) |
+| Secrets: the task Secret `narsor-task-secrets` (Git tokens, any secret their images or profiles need), harness profile | the instance namespace and its labels and annotations (or the platform, in the `existing` namespace mode) |
 | the catalogue: `runtime.yaml`, profiles, workflows, automations, queues, repositories | `ResourceQuota` and `LimitRange`, the cost ceiling (or the platform's quotas) |
-| backend limits and task resources, within the quota | the site profile: its admission rules, its task egress NetworkPolicy, its quota objects |
+| task resources (`backend.yaml` of the controller), within the quota | the site profile: its admission rules, its task egress NetworkPolicy, its quota objects |
 | images, `imagePullSecret`s, restarts, logs | the gateway, the Ingress, the Narsor version and fleet updates |
 
 Which images and which Secrets a task may use is not a Narsor setting: the
@@ -326,7 +326,7 @@ gateway:
 values:
   server:
     trustedProxies: [10.42.0.0/16]
-  backend:
+  backend:                    # seeds backend.yaml; maxConcurrentTasks sets server.max_concurrent_tasks
     maxConcurrentTasks: 1
     defaultResources: {cpuMillicores: 500, memoryMib: 512}
     maxResources: {cpuMillicores: 1000, memoryMib: 512}
@@ -359,7 +359,8 @@ quota (for example 2 CPU and 2048Mi of memory), so the `rancher-kyverno`
 profile limits a task to 1 CPU and 512Mi and runs one task at a time.
 
 A task may need more. Then ask the cluster administrators to raise the
-namespace quota, and raise `backend.maxResources` after they do; or lower
+namespace quota, and raise `backend.maxResources` (`max_task_resources` of
+the seeded `backend.yaml`) after they do; or lower
 the task resources further. `narsor-admin doctor` reports the outcome
 `quota-fits-task` and names the quota that is too small.
 
@@ -437,7 +438,9 @@ the code becomes the owner; an unclaimed instance never sleeps. The user
 signs in and claims the instance as
 [Connect to a server](../user/connecting.md) describes, and configures it
 as [Your instance on Kubernetes](../user/kubernetes.md) describes (including
-`kubectl` access to their namespace).
+`kubectl` access to their namespace). The chart does not create the task
+Secret `narsor-task-secrets`: the user creates it with the secrets their
+tasks need (see [Secrets](../user/catalogue.md#secrets)).
 
 The platform is installed. Day-to-day work (more users, `doctor`,
 upgrades, removal) is in the [`narsor-admin` reference](../operations/narsor-admin.md).

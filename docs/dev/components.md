@@ -12,12 +12,12 @@ decisions behind this structure, see `architecture.md`.
 | `narsor-protocol` | Wire types shared by clients and services: REST API, events, controller protocol, panel forms. |
 | `narsor-shared` | Small contracts shared by the processes: API errors, configuration, `RunPaths` (`run_paths.rs`: the rendezvous directory `state/run/`, created `0700` by `RunPaths::prepare`). |
 | `narsor-api-client` | HTTP/SSE client transport; discovers a running `narsor-server` in `state/run/` or launches one. |
-| `narsor-controller-runtime` | Lifecycle helpers shared by the local controller and the `narsor-controller` process; `WakeSignal`/`WakeListener`, which carry a backend event to the controller loop. |
+| `narsor-controller-runtime` | Lifecycle helpers shared by the local and the Kubernetes controller; `WakeSignal`/`WakeListener`, which carry a workload event to the controller loop; `environment/`: the assembly of a task's execution environment from the controller's own `runtime.yaml` and profiles (tree layout `{catalog}/runtime/`, `{catalog}/profiles/`, or the flat keys of the `narsor-catalog` ConfigMap), image resolution, task-image sealing and secret references. |
 | `narsor-controller-client` | The client side of the controller protocol: `ControllerClient`, `RunnerClient`, the wire types, proof-of-possession signing, and the adapter to `narsor-controller-runtime`. |
 | `narsor-model` | The model layer: domain types, workflow definitions (schema, loading, templates, validation) and shared configuration. No I/O beyond reading workflow files. |
 | `narsor-store` | File-backed storage primitives: `ServerStatePaths` (`state/narsor-server/`; engine stores take it as a parameter, only `narsor-server` constructs it), the task-storage `StatePaths` (execution entries only), atomic writes, file locks, the execution store, event logs and conversation records. |
 | `narsor-exec` | The execution layer: the Engine that runs a workflow, the conductor, task workspaces, the repository registry, task definitions and their sources, and the API projections of an execution. |
-| `narsor-engine` | The control plane: orchestration, controller protocol service, auth, observers, materials, environment configuration and launch resolution. Re-exports `narsor-exec`, `narsor-model`, `narsor-store` (as `persistence`) and `narsor-controller-client` under its old module paths. |
+| `narsor-engine` | The control plane: orchestration, controller protocol service, auth, observers, materials, and launch resolution (the sealed task definition; the environment is the controller's). Re-exports `narsor-exec`, `narsor-model`, `narsor-store` (as `persistence`) and `narsor-controller-client` under its old module paths. |
 | `narsor-server` | The daemon (control plane): the API server, its lifecycle and the child processes it supervises. It passes the state and work roots to the local controller. |
 | `narsor-runner` | The isolated task runner: the Engine run against one portable task storage. It also serves the operation socket of the conductor chat (`runner/operations.rs`), writes `runner-state.json` (`runner/runner_state.rs`) and is the MCP helper of the chat (`narsor-runner conductor-tools`, `conductor_tools.rs`). |
 | `narsor-controller` | The environment controller process: `narsor-controller local` and `narsor-controller kubernetes`. Local: `ControllerStatePaths`/`ControllerWorkPaths` (`local/paths.rs`, `narsor-controller-local/` below the roots it is given) and the wake sources (SIGCHLD of its runners, `docker events`). Kubernetes: the watch of its managed Pods. |
@@ -25,7 +25,7 @@ decisions behind this structure, see `architecture.md`.
 | `narsor-observer-worker` | The observer worker: claims the due runs of the catalogue's automations (`in`, `check`, `out`) and executes their scripts. |
 | `narsor-auth` | Authentication rules shared by `narsor-server` and `narsor-gateway`: the OIDC access-token verifier (`oidc.rs`) and the TLS-terminating proxy rule (`proxy.rs`). Feature `test-support`: an in-process OIDC issuer for tests. |
 | `narsor-gateway` | The multi-user platform's entry: routes `/u/<user>/…` to the user's instance, counts its connections, puts idle instances to sleep and wakes them through their Deployments (`supervisor.rs`, `kube.rs`), and proxies without buffering (`proxy.rs`). |
-| `narsor-admin` | The platform administrator's tool: adds, lists, removes and upgrades the instances of a Kubernetes cluster through the `helm` and `kubectl` command-line tools (`cluster.rs` is that boundary; `cluster/fake.rs` is the in-memory fake for tests). It applies the operator's site profile (`config.rs`: namespace mode `create` or `existing`, namespace labels and annotations, task StorageClass, manifests directory) and keeps the instance registry with each instance's namespace, mode and accepted outcomes. `commands/doctor.rs` checks the backend configuration rules and the cluster contract's outcomes in two phases around an install held at 0 replicas, with server-side dry-runs that impersonate the controller's service account against the task Pod of `task_pod.rs`; see [Administering Narsor on Kubernetes](../operations/narsor-admin.md#narsor-admin-doctor-user). |
+| `narsor-admin` | The platform administrator's tool: adds, lists, removes and upgrades the instances of a Kubernetes cluster through the `helm` and `kubectl` command-line tools (`cluster.rs` is that boundary; `cluster/fake.rs` is the in-memory fake for tests). It applies the operator's site profile (`config.rs`: namespace mode `create` or `existing`, namespace labels and annotations, task StorageClass, manifests directory) and keeps the instance registry with each instance's namespace, mode and accepted outcomes. `commands/doctor.rs` checks the configuration rules of the controller's `backend.yaml` and the cluster contract's outcomes in two phases around an install held at 0 replicas, with server-side dry-runs that impersonate the controller's service account against the task Pod of `task_pod.rs`; see [Administering Narsor on Kubernetes](../operations/narsor-admin.md#narsor-admin-doctor-user). |
 | `narsor-web` | The browser interface: serves the single-page application and proxies `/control/v1` to a `narsor-server`. `WebStatePaths` (`paths.rs`): the session files in `state/narsor-web/`. |
 
 ## Build-time dependencies
@@ -179,9 +179,10 @@ Properties of the runtime:
 - `narsor-server` is the only hub. Every other process talks to it over
   HTTP. The server does not call controllers or runners; they pull work
   from it (poll, commands).
-- The `local` backend works like the `kubernetes` backend: its controller is
-  a separate process that enrolls through the same `/controller/v1`
-  protocol.
+- A server has exactly one controller (`server.controller: local |
+  external`). The local controller works like the Kubernetes controller: a
+  separate process that enrolls through the same `/controller/v1` protocol.
+  Only the lease holder acts on tasks.
 - Each binary reads only `global` and its own sections of the configuration
   file (`narsor-shared`, `config/scope.rs`): `narsor-server` the `server`
   section, `narsor-controller local` the `controller` section,
@@ -201,9 +202,16 @@ Properties of the runtime:
   fetches the spec when it creates a workload or starts a reader
   (`GET /controller/v1/tasks/{id}/launch-spec`), the working runner on its
   first start (`GET /runner/v1/launch-spec`); both accept it only when its
-  recomputed digest matches. After a full read the controller reads only the
-  commands that changed; a backend event (runner exit, Docker event, Pod
-  change) wakes it at once, but only to observe again (D82).
+  recomputed digest matches. The spec the server seals is the task
+  definition; at a task's first start the controller assembles the
+  environment (`narsor-controller-runtime`, `environment/`), seals it with
+  its own digest and reports it, and the server stores it as the pinned
+  environment, which later starts re-check. The runner verifies both digests
+  (`--launch-digest`, `--environment-digest`). An environment that cannot be
+  assembled stops the task at start with an environment problem (D97). After
+  a full read the controller reads only the commands that changed; a
+  workload event (runner exit, Docker event, Pod change) wakes it at once,
+  but only to observe again (D82).
 - Automations and queues are catalogue files (`{catalog}/automations/`,
   `{catalog}/queues/`), read by `narsor-engine` (`automations/`) at every
   load, with no cache. Their scheduling lives in the control plane only
@@ -248,7 +256,7 @@ Properties of the runtime:
 - Only `narsor-runner` executes workflows. The daemon drives no execution
   and reads no task storage: `/control/v1/executions` lists the executions
   from the task records, and an execution's events and conversation come
-  from its task's runner or a read-only runner (D63), for every backend
+  from its task's runner or a read-only runner (D63), for every controller
   alike (U8). The same relay serves the conductor's state, the execution
   details (`execution-details`) and the complete execution state
   (`execution-state`: the context, the step locals and the conductor's

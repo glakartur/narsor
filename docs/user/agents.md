@@ -69,8 +69,8 @@ conductor's next invocation. Only a `harness:` the workflow names itself pins
 an action. A harness given when a remote task is created (`--harness`, or the
 profile's) is the task's fallback, not a pin: the task follows the default
 like any other. A remote task's runner hears the default with every answer of
-the control plane; when the task's backend does not run that harness, or its
-binary is not on the runner's `PATH`, the task stays on the harness it has and
+the control plane; when the control plane says that harness cannot run for
+the task (with the reason), or its binary is not on the runner's `PATH`, the task stays on the harness it has and
 reports it in its runner view (`default_harness_unavailable` in `narsor-cli task
 show --json`; one line in the TUI's details) — information, not a failure of a
 step.
@@ -241,10 +241,11 @@ The narsor talks to the main agent only. A subagent is recognised by the
 shows subagents as separate groups (see [the TUI](tui.md)).
 
 **The security consequence is real and is not hypothetical.** Container
-isolation is opt-in: the Kubernetes backend and the Docker work mode of the
-local backend (`controller.local.mode: docker`, see
+isolation is opt-in: the Kubernetes controller and the Docker work mode of
+the local controller (`controller.local.mode: docker`, see
 [Local tasks in Docker](local-docker.md)) run each task's runner in a
-container. The default `process` mode of the local backend does not, and
+container. The `process` mode of the local controller (the default of a
+trusted server) does not, and
 there the only boundary around an agent is D15's filesystem layout and
 permission bits — which protects against a mistake, not
 against a determined or prompt-injected agent. In particular, OpenCode's
