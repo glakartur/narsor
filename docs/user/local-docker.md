@@ -1,7 +1,7 @@
 # Local tasks in Docker
 
-By default the `local` backend runs a task's runner as a process on your
-host: it runs as your user, sees your whole file system and, with
+By default the local controller of a trusted server runs a task's runner
+as a process on your host: it runs as your user, sees your whole file system and, with
 `controller.local.home: host`, uses your own HOME and logins. The **Docker
 work mode** runs the working runner of each local task in a container on the
 local Docker daemon instead. The container has only the task's storage and a
@@ -9,7 +9,9 @@ few read-only files mounted, a private HOME, and the tools of an image that
 Narsor builds from your definition.
 
 The Docker work mode is a setting of the local controller. Nothing changes
-for workflows, the TUI, the CLI or the web interface.
+for workflows, the TUI, the CLI or the web interface. The local controller
+that a network server starts uses the Docker work mode by default (see
+[Configuration](configuration.md)).
 
 ## Requirements
 
@@ -198,7 +200,7 @@ that does not answer when a task starts delays the task; it does not fail it.
 
 ### The same image on Kubernetes
 
-A backend that runs images (Kubernetes) builds nothing. Build the task image
+The Kubernetes controller builds nothing. Build the task image
 of the same `runtime.yaml` on your computer or in CI, and push it to a
 registry the cluster can pull from:
 
@@ -227,17 +229,17 @@ the catalogue ConfigMap). When your cluster's admission policy allows
 images only from certain registries, your registry must be one of them;
 Narsor itself has no registry allowlist.
 
-* A later edit of `base` or of a component in `runtime.yaml` makes task
-  creation on Kubernetes refuse with `task_image_stale`: build again.
+* A later edit of `base` or of a component in `runtime.yaml` stops a new
+  task on Kubernetes at its first start, with a problem that says the image
+  was built from another definition: build again.
 * A changed script *file* or a new upstream version does **not** change the
   fingerprint (the control plane has no scripts); build again when you want
   them.
-* A component with `home` is refused on Kubernetes
-  (`task_image_home_unsupported`): there is no host to copy from. The local
+* A component with `home` stops a task on Kubernetes at its first start:
+  there is no host to copy from. The local
   controller still uses it; the build warns.
-* Every secret a component or `task_image.secrets` names must be a secret of
-  the Kubernetes backend (see
-  [Secrets](catalogue.md#secrets)).
+* Every secret a component or `task_image.secrets` names must be a key of
+  the task Secret on Kubernetes (see [Secrets](catalogue.md#secrets)).
 
 ### Refresh the environment of a task
 
@@ -264,17 +266,17 @@ The TUI and the web offer the same action as *Refresh environment*. Use it
 also when you add a component or a secret to `runtime.yaml` and want an
 existing task to get it.
 
-**What a refresh changes.** The control plane resolves the environment of
-the task from the current catalogue again, with the rules of task creation:
-the task image (its components and their scripts), the images, the runtime
-bundle, the tools, the profile (by the id the task has) and the secret
-names. It stores the result in the task's launch spec under a new
-generation and records an event with the old and new environment identity
-and the difference. The next start uses the new environment: the task image
-has a new definition, so the controller builds or reuses the image of that
-definition, not the image the task ran on before. When the catalogue
-resolves to the same environment, the refresh reports that nothing changed
-and records nothing.
+**What a refresh changes.** The control plane marks the task's pinned
+environment for re-assembly and answers that the refresh is requested. At
+the next start the controller assembles the environment again from its
+current configuration, with the rules of a first start: the task image (its
+components and their scripts), the images, the runtime bundle, the tools,
+the profile (by the id the task has) and the secret names. The task's
+events then record "environment refreshed", with the old and new
+environment identity and the difference, or "environment unchanged" when
+the configuration gives the same environment. The task image of a new
+environment has a new definition, so the controller builds or reuses the
+image of that definition, not the image the task ran on before.
 
 **What a refresh keeps.** The workflow and its version, the inputs, the
 workspace (repositories, branch, commit, git credentials), the resources,
@@ -287,17 +289,12 @@ task storage from where it stopped.
   controller does not know yet if it still runs): pause it first and wait
   until it stops.
 - The task is finished or archived.
-- The catalogue does not resolve (for example, an invalid `runtime.yaml` or
-  a profile that no longer exists): the refusal gives the reason, and the
-  task keeps its old environment.
 
-The refresh does not check the token store. When the new environment needs
-a secret that is not in the store, the next start of the task is refused
-with the `narsor-cli secret set <name>` command to run (see "Tokens").
-
-`narsor-cli task show` and the *Info* tab of the TUI and the web mark a task
-whose environment differs from what the catalogue resolves to now, or show a
-catalogue problem.
+A catalogue that does not resolve (for example, an invalid `runtime.yaml`
+or a profile that no longer exists), or a secret that is not in the token
+store, does not refuse the refresh: the next start of the task stops with
+the problem, which names it. For a missing secret the message gives the
+`narsor-cli secret set <name>` command to run (see "Tokens").
 
 ## Tokens
 
@@ -314,7 +311,7 @@ is `<server.state>/narsor-controller-local/secrets/` (directory `0700`,
 files `0600`; `server.state` is the state root, see
 [the on-disk layout](configuration.md#the-on-disk-layout)). At each start the controller copies the tokens a task needs into the
 task's workload directory and mounts them read-only; the runner delivers each
-one as the component asks. A task whose token is missing is refused before
+one as the component asks. A task whose token is missing stops before
 anything starts, with the name of the missing entry.
 
 A token delivered as `env` is in the environment of every step of the task,
@@ -432,7 +429,7 @@ HOME settings, and tools installed only in the image are missing.
   `docker inspect`. Use proxy URLs without credentials
   (`http://proxy:3128`, not `http://user:password@proxy:3128`).
 - **No per-step images.** A workflow state cannot set its own `image`: such
-  a workflow does not pass validation on any backend. One task runs in one
+  a workflow does not pass validation on any controller. One task runs in one
   container.
 - **glibc 2.39 or newer** in the image. When the runner cannot start in the
   image (an old glibc, another architecture), the controller log says so;

@@ -82,5 +82,4 @@ before it. The rules are in
 - [Tasks](tasks.md): what happens to a task on a server.
 - [Your instance on Kubernetes](kubernetes.md): what you configure in your
   own namespace.
-- [The catalogue](catalogue.md): backends, profiles, task images and
-  secrets.
+- [The catalogue](catalogue.md): profiles, task images and secrets.

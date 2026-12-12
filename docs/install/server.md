@@ -1,8 +1,9 @@
 # Install a network server
 
 This guide installs a Narsor control plane in **network mode** on a
-dedicated Linux VM, behind an existing corporate HTTPS proxy, with the VM
-itself as the backend that runs the tasks. The server has one owner, who
+dedicated Linux VM, behind an existing corporate HTTPS proxy. The server
+starts its own local controller, which runs the tasks on the VM in Docker
+containers. The server has one owner, who
 connects to it from their own computers with the frontend programs. Every
 other identity is refused (`403`).
 
@@ -16,8 +17,8 @@ flowchart TB
     proxy["corporate HTTPS proxy<br/>terminates TLS"]
     subgraph vm["dedicated VM"]
         srv["narsor-server<br/>mode: network"]
-        ctl["narsor-controller local<br/>backend workstation"]
-        run["narsor-runner<br/>one process per task,<br/>as the VM's account"]
+        ctl["narsor-controller local<br/>started by the server"]
+        run["narsor-runner<br/>one container per task"]
         obs["narsor-observer-worker<br/>(optional)"]
         srv -- starts --> obs
         ctl -- starts --> run
@@ -25,8 +26,8 @@ flowchart TB
     pc -- "HTTPS + token" --> proxy -- "HTTP, X-Forwarded-Proto" --> srv
     pc -. "auth login" .-> idp
     srv -. "checks tokens (JWKS)" .-> idp
-    ctl -. "outbound HTTPS" .-> proxy
-    run -. "outbound HTTPS" .-> proxy
+    ctl -. "loopback listener" .-> srv
+    run -. "loopback listener" .-> srv
     class srv focal
     class ctl,run,obs narsor
     class pc,idp,proxy ext
@@ -35,10 +36,11 @@ flowchart TB
     classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
 ```
 
-> **Tasks run as the VM's account, without a container.** Whoever owns the
-> server can ask the controller to run any program and read every file that
-> account can read. Use a dedicated VM with a minimally privileged account
-> and no unrelated credentials.
+> **Use a dedicated VM.** Tasks run in Docker containers, and the `docker`
+> group is root on the host. With `--insecure-process-mode` (below) tasks run
+> as the VM's account, without a container: whoever owns the server can then
+> run any program and read every file that account can read. Use a minimally
+> privileged account and no unrelated credentials.
 
 You need:
 
@@ -122,24 +124,39 @@ narsor-cli auth whoami
 `auth login` needs the client settings of step 1. Without them, use a
 token source instead (see [Tokens](../user/connecting.md#tokens)).
 
-## 4. Connect a workstation controller
+## 4. Optional: run the tasks on another computer
 
-Create the enrollment code as the owner:
+By default the server's own controller runs the tasks on the VM. To run
+them on another computer (a laptop, a workstation) instead, make that
+computer's controller the server's one controller. Read
+[An external local controller](../operations/server.md#an-external-local-controller)
+first: there tasks run as the computer's user, without a container.
 
-```bash
-NARSOR_SERVER='https://narsor.example.com' \
-  narsor-cli controller enroll-code
-```
+1. Set `server.controller: external` in the server's configuration file and
+   restart the server. It now starts no controller of its own, and tasks
+   show `controller offline` until the external one holds the lease.
+2. Create the enrollment code as the owner:
 
-On the VM, with `narsor-controller` and `narsor-runner` in one directory,
-start the controller. The code goes in the environment or in a file, never
-on the command line:
+   ```bash
+   NARSOR_SERVER='https://narsor.example.com' \
+     narsor-cli controller enroll-code
+   ```
 
-```bash
-NARSOR_ENROLLMENT_CODE=<code> narsor-controller local \
-  --control-plane https://narsor.example.com \
-  --work-root /var/lib/narsor/work
-```
+3. On the computer, set `controller.local.catalog` in its Narsor
+   configuration file to a catalogue directory with `runtime/runtime.yaml`
+   and `profiles/`, and store each secret that they declare with
+   `narsor-controller local secret set <name>` (the value comes from
+   standard input; `--state-root` as for the controller below). The controller assembles each task's
+   environment from these, not from the server.
+4. With `narsor-controller` and `narsor-runner` in one directory, start the
+   controller. The code goes in the environment or in a file, never on the
+   command line:
+
+   ```bash
+   NARSOR_ENROLLMENT_CODE=<code> narsor-controller local \
+     --control-plane https://narsor.example.com \
+     --work-root ~/narsor-work
+   ```
 
 The controller connects outbound to the HTTPS endpoint. It keeps its task
 storages in `<work root>/narsor-controller-local/` (`--work-root`,
@@ -147,27 +164,11 @@ required) and its credential (`0600`) and records in
 `<state root>/narsor-controller-local/` (`--state-root`, by default
 `$XDG_STATE_HOME/narsor`). The former `--storage` and `--credential-file`
 are refused with the flag that replaces them. At start the controller
-prints the server's address, the backend it serves and a warning. Check
-that it holds the lease:
+prints the server's address and a warning. Check that it holds the lease:
 
 ```bash
 narsor-cli controller list
 ```
-
-The same steps connect any other computer (a laptop, another workstation)
-as a backend. Register it under its own id first:
-
-```yaml
-# {catalog}/backends/laptop.yaml
-kind: local
-limits:
-  max_concurrent_tasks: 1
-  default_resources: { cpu_millicores: 1000, memory_mib: 2048 }
-```
-
-A network server refuses `backends/local.yaml` at start: that id belongs to
-a trusted daemon. What such a controller allows and refuses is in
-[A computer as a backend](../operations/server.md#a-computer-as-a-backend).
 
 ## 5. Optional: run automations
 

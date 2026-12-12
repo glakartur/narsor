@@ -49,7 +49,7 @@ Definition 'tests/fixtures/invalid/five_violations.yaml' is invalid — 5 violat
 ### `run <WORKFLOW> [--input NAME=VALUE]…`
 
 Durably queues a task, then stays attached while the scheduler admits it,
-the backend provisions its workspace, and its execution reaches a stopping
+the controller provisions its workspace, and its execution reaches a stopping
 point or fails. The task id is acknowledged first; an execution id is printed
 only after the admitted runner has created a real execution.
 
@@ -96,7 +96,7 @@ Status: input_needed
 Everything checkable without touching the disk (a well-formed remote, the
 existence of a local path) is checked before the task is queued. The clone or
 copy happens only after scheduler admission, in storage owned by that task's
-backend. If provisioning fails before an execution exists, the task records
+controller. If provisioning fails before an execution exists, the task records
 the failure; no synthetic execution is created.
 
 The admitted runner uses the sealed workflow snapshot stored with the task,
@@ -619,19 +619,19 @@ images at the next task start, without waiting for
 ### `image build --push <REGISTRY_PREFIX> [--runtime FILE] [--user UID:GID]`
 
 Builds the task image of `runtime.yaml` (default
-`{catalog}/runtime/runtime.yaml`) for a backend that runs images, as the
+`{catalog}/runtime/runtime.yaml`) for the Kubernetes controller, as the
 local controller builds it, pushes it as
 `REGISTRY_PREFIX/narsor-task-image:<tag>` with your own `docker login`, and
 records its digest in `runtime.yaml` as `task_image.built`. Every comment and
 every other value of the file stays. `--user` is the user the task runs as
-(default `1000:1000`, the Kubernetes backend's default). Needs `docker`. A
+(default `1000:1000`, the Kubernetes controller's default). Needs `docker`. A
 push that fails leaves `runtime.yaml` unchanged. See
 [The same image on Kubernetes](local-docker.md#the-same-image-on-kubernetes).
 
 ### `harness-profile edit --secret NAME [--namespace NS] [--context CTX] [--yes] [--trust-stored-profile]`
 
-Edits the Claude profile Secret `NAME` (the backend's
-`claude_profile_secret`) of a Kubernetes backend in Claude Code on this
+Edits the Claude profile Secret `NAME` (`claude_profile_secret` of the
+Kubernetes controller's `backend.yaml`) in Claude Code on this
 computer and saves the changed files with your own `kubectl`. Each key of the
 Secret is a file of Claude's configuration directory. The namespace is
 `--namespace`, else that of the kubectl context. Reads no Narsor
@@ -640,7 +640,7 @@ the namespace) and Claude Code (`--claude-command`). A stored profile that
 makes Claude Code run programs starts only after you confirm it (or with
 `--trust-stored-profile`); a change that does so is saved only after you
 confirm it, never with `--yes`.
-See [Remote execution backends](kubernetes.md#the-claude-code-profile).
+See [The Claude Code profile](kubernetes.md#the-claude-code-profile).
 
 ## Exit codes
 

@@ -60,17 +60,22 @@ persistence:
 # archive destroys the task storage.
 storageClass: narsor-delete
 
-# The Kubernetes backend of the seeded configuration.
+# The tasks of the seeded configuration: the controller's settings
+# (backend.yaml) and the server's slot limit.
 backend:
-  id: k8s
+  # server.max_concurrent_tasks of the server configuration.
   maxConcurrentTasks: 2
+  # The resources of a task whose owner asks for none, and the most one task
+  # may ask for.
   defaultResources: {cpuMillicores: 1000, memoryMib: 2048}
   maxResources: {cpuMillicores: 2000, memoryMib: 4096}
   storageMib: 10240
-  harnesses: [claude-code]
   startTimeoutSecs: 900
   # Optional name of the read-only Claude profile Secret.
   profileSecret: ""
+  # The Secret the task credentials come from: each key is a secret name
+  # that runtime.yaml or a profile declares. The chart does not create it.
+  taskSecret: narsor-task-secrets
 
 # Extra keys of the seeded catalogue ConfigMap (key scheme in
 # files/catalog-init.sh).

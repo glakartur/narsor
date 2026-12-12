@@ -16,13 +16,15 @@
 # empty), and the image narsor-server below (replace SERVER_IMAGE).
 #
 # Catalogue keys of narsor-catalog (a ConfigMap key cannot hold '/'):
-#   backend-<id>.yaml                -> backends/<id>.yaml
 #   profile-<id>.yaml                -> profiles/<id>.yaml
 #   workflow-<name>.yaml             -> workflows/<name>.yaml
 #   automation-<name>--<file>        -> automations/<name>/<file>
 #                                       (automation.yaml, check.sh, in.sh, out.sh)
 #   queue-<name>.yaml                -> queues/<name>.yaml
+#   backend-*                        -> ignored (no catalogue backends)
 #   anything else (runtime.yaml)     -> <key>
+# The controller (deploy/kubernetes/controller.yaml) mounts the same
+# ConfigMap and reads runtime.yaml and profile-<id>.yaml from it.
 # For example, the example catalogue from a checkout of the repository (a
 # queue is used only with every automation it names):
 #   args=
@@ -53,6 +55,7 @@ data:
       mode: network
       # The Kubernetes controller enrolls from outside the server.
       controller: external
+      max_concurrent_tasks: 2
       bind: 127.0.0.1:8080
       owner_subject: kind-owner
       oidc:
@@ -128,13 +131,13 @@ spec:
             - |
               root=/var/lib/narsor/catalog
               rm -rf "$root/automations" "$root/queues"
-              mkdir -p "$root/backends" "$root/profiles" "$root/workflows" \
+              mkdir -p "$root/profiles" "$root/workflows" \
                 "$root/automations" "$root/queues" \
                 /var/lib/narsor/state /var/lib/narsor/work
               for file in /seed/*; do
                 name=$(basename "$file")
                 case "$name" in
-                  backend-*)  cp "$file" "$root/backends/${name#backend-}" ;;
+                  backend-*)  ;;
                   profile-*)  cp "$file" "$root/profiles/${name#profile-}" ;;
                   workflow-*) cp "$file" "$root/workflows/${name#workflow-}" ;;
                   automation-*--*)

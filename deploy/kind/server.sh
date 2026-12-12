@@ -138,19 +138,6 @@ write_catalog() {
     rm -rf -- "$dir"
     mkdir -p -- "$dir"
 
-    cat >"$dir/backend-k8s.yaml" <<EOF
-kind: kubernetes
-capabilities:
-  pause_resume: true
-  persistent_storage: true
-  archive: true
-limits:
-  max_concurrent_tasks: 2
-  default_resources: { cpu_millicores: 1000, memory_mib: 2048 }
-  max_resources: { cpu_millicores: 2000, memory_mib: 4096 }
-harnesses: [claude-code]
-secret_delivery: none
-EOF
     cat >"$dir/profile-default.yaml" <<EOF
 version: 1
 harness: claude-code
@@ -159,8 +146,8 @@ skills: []
 tools: []
 secrets: []
 EOF
-    # The old catalogue place (catalog/runtime.yaml): a ConfigMap key cannot
-    # hold '/'. Without components, task_image.base is the fallback task image.
+    # The controller reads runtime.yaml from its mount of narsor-catalog.
+    # Without components, task_image.base is the fallback task image.
     cat >"$dir/runtime.yaml" <<EOF
 bundle: $RUNTIME_IMAGE
 tools: {}
@@ -228,7 +215,8 @@ deploy_controller() {
             --from-literal=code="$code" --dry-run=client -o yaml | kube apply -f -
     fi
 
-    # The command names the backend (D68); older manifests ran the binary bare.
+    # The command names the controller kind (D68); older manifests ran the
+    # binary bare.
     kube patch deployment/narsor-controller --type=json -p "[
       {\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/image\", \"value\": \"$CONTROLLER_IMAGE\"},
       {\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/command\",
@@ -249,7 +237,7 @@ deploy_controller() {
         sleep 2
     done
     kube logs deployment/narsor-controller --tail=20 >&2 || true
-    die "the controller did not take the lease of backend k8s"
+    die "the controller did not take the lease"
 }
 
 up() {

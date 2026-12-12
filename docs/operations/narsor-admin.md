@@ -155,9 +155,10 @@ is `narsor-u-<user>`. The options are:
 and the controller start. In order, `add`:
 
 1. **Checks before the install.** It renders the chart with
-   `helm template` and reads `backend.yaml` and the catalogue's largest
-   allowed task (`limits.max_resources`) from the rendered ConfigMaps. It
-   runs the backend configuration rules; a broken rule stops the command.
+   `helm template` and reads `backend.yaml` from the rendered ConfigMaps.
+   The largest allowed task is `max_task_resources` of `backend.yaml`, else
+   `default_task_resources`. It runs the configuration rules of
+   `backend.yaml`; a broken rule stops the command.
    It checks `task-storage-deletes`. When that outcome is not delivered,
    `add` prints the report and stops: nothing was written.
 2. **Installs, held.** It skips this step when the release is already
@@ -214,8 +215,8 @@ cannot be accepted: fix the cluster.
 
 ### `narsor-admin doctor <user>`
 
-Checks an installed instance: the backend configuration and every outcome
-of the [cluster contract](cluster-contract.md), with the outcomes the
+Checks an installed instance: the controller's configuration
+(`backend.yaml`) and every outcome of the [cluster contract](cluster-contract.md), with the outcomes the
 operator accepted.
 
 ```console
@@ -230,10 +231,11 @@ Cluster contract of narsor-u-alice:
 ```
 
 `doctor` takes the namespace from the registry. It reads `backend.yaml`
-from the live ConfigMap `narsor-controller-config`, the largest allowed
-task and the task base image from the catalogue ConfigMap `narsor-catalog`,
-and the resources of the `narsor-server` and `narsor-controller`
-Deployments. It runs the backend configuration rules, then the checks of
+from the live ConfigMap `narsor-controller-config` (the largest allowed
+task is its `max_task_resources`, else `default_task_resources`), the task
+base image from the catalogue ConfigMap `narsor-catalog`, and the resources
+of the `narsor-server` and `narsor-controller` Deployments. It runs the
+configuration rules of `backend.yaml`, then the checks of
 both phases of `instance add`. It exits with 0 when every outcome is
 delivered or accepted; else it exits non-zero and names the outcomes.
 
@@ -345,7 +347,7 @@ the instance, so the server registers a pre-shared one:
 `narsor-admin` writes a random code to the Secret
 `narsor-bootstrap-enrollment`, the chart mounts it into the server
 (`server.bootstrap_enrollment`) and gives it to the controller as
-`NARSOR_ENROLLMENT_CODE`. At every start, while the backend has no
+`NARSOR_ENROLLMENT_CODE`. At every start, while the server has no
 controller identity, the server registers the code as a normal enrollment
 code for 24 hours; the controller redeems it once. After the first
 enrollment the code is ignored, even when that controller is later revoked,

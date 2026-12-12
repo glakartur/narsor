@@ -1,9 +1,9 @@
 # Tasks: lifecycle, queue and materials
 
-The control plane (`narsor-server`) runs each task isolated on a
-registered backend (the `local` backend, or Kubernetes), with its own
-storage. You create, pause, resume and archive a task through one owner
-API; clients never talk to a backend or a runner directly. This is the same
+The control plane (`narsor-server`) runs each task isolated, with its own
+storage, through its one controller (a local controller, or the Kubernetes
+controller). You create, pause, resume and archive a task through one owner
+API; clients never talk to a controller or a runner directly. This is the same
 whether the server runs on your machine or on a cluster.
 
 This page tells you what happens to a task and why. The commands are in
@@ -16,7 +16,7 @@ connect to a remote server, see [Connect to a server](connecting.md).
 The diagram shows the runner state of a task (`runner_state`). The state
 you see is computed from it and from the execution (see
 [What you see](#what-you-see)). States with a slot hold one of the
-backend's slots (see [Slots and the queue](#slots-and-the-queue)).
+server's slots (see [Slots and the queue](#slots-and-the-queue)).
 
 ```mermaid
 stateDiagram-v2
@@ -45,6 +45,15 @@ stateDiagram-v2
 Archive is possible from every state once the workflow reached a terminal
 state, and it wins over every other transition.
 
+* **First start: the environment.** At the first start of a task the
+  controller assembles its environment (images, runtime bundle, tools,
+  profile, secret names) from its own configuration and pins it (see
+  [The catalogue](catalogue.md#who-reads-what)). When something is missing
+  (an image without a digest, a secret, a profile), no workload is created:
+  the task stops at start with the reason `environment problem: …`, which
+  names it; `task create` does not check this. Fix the cause and start the
+  task again.
+
 * **Pause** (the owner's, or the slot-release policy's, see [Slots](#slots-and-the-queue)) asks the runner for a safe point; only after it acknowledges does
   the controller delete the Pod. The PVC — workspace, engine state, private
   `$HOME`, the harness the runner last switched to — stays.
@@ -65,9 +74,9 @@ state, and it wins over every other transition.
   and an `Unknown` task — it turns `Interrupted` only once the controller
   confirms the Pod is gone or terminated while the PVC is present; a Pod in
   phase `Unknown`, one still being deleted or a missing PVC keep it
-  `Unknown`. Resumes need the backend's controller online.
-  On the `local` backend a runner is marked with `NARSOR_LOCAL_WORKLOAD_UID`;
-  before a resume the backend kills what is left of a dead runner's process
+  `Unknown`. Resumes need the controller online.
+  On a local controller a runner is marked with `NARSOR_LOCAL_WORKLOAD_UID`;
+  before a resume the controller kills what is left of a dead runner's process
   group, but only while a live member of the group still carries that mark.
 * **Archive** is offered only when the run reached a state that its
   workflow marks terminal (D80); elsewhere the server refuses it with
@@ -78,7 +87,7 @@ state, and it wins over every other transition.
 * **Reading a stopped task (D63).** While a task is stopped (paused by the
   owner or freed by the slot policy) or interrupted, its conversation,
   events and conductor are read by a **read-only runner** (`narsor-runner
-  --read-only`), on every backend. The control plane does not read the task's
+  --read-only`), on every controller. The control plane does not read the task's
   storage itself. Opening the task's details leases a reader on the task's
   record (`reader_lease`). The controller sees `reader_needed` in the
   desired state of the task and starts the reader as a workload of its own:
@@ -122,7 +131,7 @@ prints it (see [Task commands](cli.md#task-commands)).
 ## Slots and the queue
 
 * `server.max_concurrent_tasks` in the daemon configuration is one global task
-  budget shared by every backend (default `1`; `none` is unlimited). A slot
+  budget of the server (default `1`; `none` is unlimited). A slot
   is held by work, not by a live process alone. Slots are held by tasks in
   `Provisioning`, `Running`, `PauseRequested`, `Interrupted`, `Unknown`,
   `Archiving`, and by an admitted `Queued` task. `Stopped` and `Archived` hold
@@ -146,7 +155,7 @@ prints it (see [Task commands](cli.md#task-commands)).
   history shows `SlotReleaseScheduled` and `SlotReleased` (`terminal` or
   `grace_elapsed`).
 
-* Every task that is not archived has a position (`rank`) in its backend's
+* Every task that is not archived has a position (`rank`) in the server's
   queue. The server computes it from the task's position key and sets the
   order of the list by it. The clients (CLI, TUI, Web UI) show tasks in that
   order and do not show the number. An archived task has `rank` 0. A new
@@ -162,8 +171,8 @@ prints it (see [Task commands](cli.md#task-commands)).
 
 * A queued task shows why it waits: `waiting for capacity` (position,
   slots in use / limit), `controller offline` (no controller holds the lease),
-  `backend unknown`, or `admitted` (starting).
-* Resuming a stopped task needs a free slot; on a full backend the task goes
+  or `admitted` (starting).
+* Resuming a stopped task needs a free slot; when all slots are in use the task goes
   back to the queue at its own place (state `queued`, no reservation) and
   starts when its turn comes. The command response says `queued_for_slot`. The
   error `backend_at_capacity` no longer applies to a resume.
@@ -175,11 +184,8 @@ prints it (see [Task commands](cli.md#task-commands)).
   `work-resume:` (like `auto-resume:`) are reserved: an owner key that starts
   with one is refused with `400 reserved_idempotency_key`.
 * Reading the details of a stopped task does not need a slot: a read-only
-  runner reads it (see [Lifecycle](#lifecycle), D63) on every backend. Freed slots do not
+  runner reads it (see [Lifecycle](#lifecycle), D63) on every controller. Freed slots do not
   change that.
-
-* The default backend applies to tasks created afterwards only; existing
-  tasks never move.
 
 ### Slot-release periods
 
@@ -204,7 +210,7 @@ reset time plus `server.usage_wait_margin_secs`, or the report time plus
 `server.usage_wait_retry_secs` when the harness gave no reset time
 (`UsageWaitScheduled`). At that time it resumes the task as a policy
 command (idempotency key `usage-resume:<generation>`, `UsageWaitResumed`);
-on a full backend the task waits in the queue at its own position. The
+when all slots are in use the task waits in the queue at its own position. The
 step goes on in the same agent session. If it stops on the limit again,
 it waits again. The plan is kept in the task's record, so a restart of the
 daemon does not lose it. Automatic resume after a lost runner skips a

@@ -46,24 +46,31 @@ With the role `admin` in your namespace you own:
 - the catalogue (`runtime.yaml`, profiles, workflows, automations, queues,
   repositories) in the ConfigMap `narsor-catalog`;
 - the controller's settings (`backend.yaml`) in the ConfigMap
-  `narsor-controller-config`: backend limits and task resources, within the
-  namespace quota;
-- Secrets: Git tokens, the Claude Code profile, any secret your images
-  need, and the automation secrets in `narsor-observer-secrets`;
+  `narsor-controller-config`: the task resources (default and largest),
+  within the namespace quota, and the name of the task Secret;
+- Secrets: the task Secret `narsor-task-secrets` (Git tokens and every
+  secret that `runtime.yaml` or a profile declares, one key per secret
+  name; you create it, the chart does not), the Claude Code profile, and the
+  automation secrets in `narsor-observer-secrets`;
 - images, `imagePullSecret`s, restarts and logs.
 
 The administrator keeps the namespace, its quotas and admission rules, the
 gateway and the Narsor version.
 
 Edit these objects with `kubectl`, then restart the Deployment that reads
-them: `kubectl rollout restart deploy/narsor-server` for the catalogue and
-the automation secrets, `deploy/narsor-controller` for `backend.yaml`. An
+them: `kubectl rollout restart deploy/narsor-server` for the workflows,
+automations and queues of the catalogue and for the automation secrets,
+`deploy/narsor-controller` for `backend.yaml`. The controller reads
+`runtime.yaml` and the profiles from its own read-only mount of
+`narsor-catalog`, so an edit of them needs no restart. A new key of the task
+Secret is used at the next start of a task. An
 upgrade of the instance never replaces or deletes the two ConfigMaps (see
 [User-owned objects](../operations/instance-chart.md#user-owned-objects)).
 
 The keys of `backend.yaml` are listed in
 [The instance chart](../operations/instance-chart.md#user-owned-objects).
-How tasks find their secrets is in [Secrets](catalogue.md#secrets); the
+How tasks find their secrets, and how to create the task Secret, is in
+[Secrets](catalogue.md#secrets); the
 automation secrets on Kubernetes are in
 [The observer worker](../operations/observer-worker.md#secrets-on-kubernetes).
 
@@ -133,7 +140,7 @@ harness, and task Pods have no Kubernetes access at all.
 narsor-cli harness-profile edit --secret narsor-claude-profile --namespace narsor-user
 ```
 
-`--secret` is the backend's `claude_profile_secret`. The namespace is
+`--secret` is `claude_profile_secret` of `backend.yaml`. The namespace is
 `--namespace`, else that of the kubectl context (`--context`). The command
 does not read the controller's ConfigMap. The session:
 

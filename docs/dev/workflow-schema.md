@@ -146,12 +146,13 @@ An optional section defining default behavior for the whole workflow.
         bundle without encryption — you **must not** indicate in `preserve_paths` a file
         containing secrets or credentials (e.g. `.env`), because that very file would end up in
         plain form in the checkpoint (R33).
-*   `image`: The base image in which a remote backend runs the task; it overrides the registry
+*   `image`: The base image in which the Kubernetes controller runs the task; it overrides the registry
     repository's `base_image` (deprecated). A step cannot set its own `image`: that is a
-    validation error. Precedence on a backend that runs images: workflow > repository `base_image` > the
-    `base` of the global `task_image` in `runtime/runtime.yaml`, which counts only when it has no
-    `components` (with components the task is refused: such an image must be built, and only the
-    local backend's Docker mode builds images). The local backend ignores `image` in process mode;
+    validation error. Precedence on the Kubernetes controller: workflow > repository `base_image` > the
+    global `task_image` in `runtime/runtime.yaml`: its `built` record when it has `components`
+    (the Kubernetes controller builds nothing: without a matching `built` record the task stops at
+    its first start with a problem, see `docs/user/catalogue.md`), its `base` otherwise. The local
+    controller ignores `image` in process mode;
     in Docker mode every task runs in the image built from
     `task_image` (see `docs/user/local-docker.md`). Written as a reference with a digest
     (`ghcr.io/acme/dev@sha256:…`); a bare tag (or an implicit `latest`) is a validation error.

@@ -83,14 +83,16 @@ refuses a release in the instance namespace.
 | `persistence.storageClassName` | `""` (cluster default) | server and controller state PVCs |
 | `persistence.serverSize`, `persistence.controllerSize` | `1Gi`, `16Mi` | PVCs |
 | `storageClass` | `narsor-delete` | task PVCs: `storage_class` of the seeded `backend.yaml`; must have `reclaimPolicy: Delete` |
-| `backend.id` | `k8s` | catalogue `backend-<id>.yaml`, `server.defaults.backend` |
-| `backend.maxConcurrentTasks`, `.defaultResources`, `.maxResources`, `.storageMib`, `.harnesses`, `.startTimeoutSecs` | `2`, `{cpuMillicores: 1000, memoryMib: 2048}`, `{2000, 4096}`, `10240`, `[claude-code]`, `900` | seeded `backend.yaml` and catalogue backend |
+| `backend.maxConcurrentTasks` | `2` | `server.max_concurrent_tasks` of the server configuration |
+| `backend.defaultResources`, `backend.maxResources` | `{cpuMillicores: 1000, memoryMib: 2048}`, `{cpuMillicores: 2000, memoryMib: 4096}` | `default_task_resources`, `max_task_resources` of the seeded `backend.yaml` |
+| `backend.storageMib`, `backend.startTimeoutSecs` | `10240`, `900` | `storage_mib`, `start_timeout_secs` of the seeded `backend.yaml` |
 | `backend.profileSecret` | `""` | `claude_profile_secret` of the seeded `backend.yaml` |
+| `backend.taskSecret` | `narsor-task-secrets` | `task_secret` of the seeded `backend.yaml`; the chart does not create the Secret (see [The task Secret](#the-task-secret)) |
 | `catalog.files` | `{}` | extra keys of the seeded catalogue (key scheme in [The catalogue in a ConfigMap](../user/catalogue.md#the-catalogue-in-a-configmap)) |
 | `seed` | `true` | render the user-owned objects that do not exist yet (below) |
 | `owner.kubeSubjects` | `[]` | RoleBinding `narsor-owner` to the ClusterRole `admin`; none when empty |
 | `bootstrapEnrollment.secretName` | `narsor-bootstrap-enrollment` | the controller's `NARSOR_ENROLLMENT_CODE` and the server's `server.bootstrap_enrollment.code_file` (key `code`, optional) |
-| `bootstrapEnrollment.backend`, `bootstrapEnrollment.name` | `""` (= `backend.id`), `narsor-controller` | `server.bootstrap_enrollment.backend` and `.name` |
+| `bootstrapEnrollment.name` | `narsor-controller` | `server.bootstrap_enrollment.name` |
 | `gateway.namespace`, `gateway.serviceAccount`, `gateway.podLabels` | `narsor-system`, `narsor-gateway`, `{app.kubernetes.io/name: narsor-gateway}` | the gateway's scale RoleBinding and NetworkPolicy peer |
 | `networkPolicies.enabled` | `true` | the two NetworkPolicies below |
 | `networkPolicies.publicFrom` | `[]` = the gateway | peers allowed to the public port (until the gateway exists: the ingress controller) |
@@ -154,7 +156,7 @@ flowchart LR
 
 | Port | Serves | Checks |
 | --- | --- | --- |
-| `public` (8080) | owner routes, `/auth/v1`, and `/controller/v1`, `/runner/v1` for controllers outside the cluster ([a computer as a backend](server.md#a-computer-as-a-backend)) | the trusted-proxy check (`X-Forwarded-Proto: https` from `server.tls.trusted_proxies`), then each route's own credential |
+| `public` (8080) | owner routes, `/auth/v1`, and `/controller/v1`, `/runner/v1` for a controller outside the cluster ([an external local controller](server.md#an-external-local-controller)) | the trusted-proxy check (`X-Forwarded-Proto: https` from `server.tls.trusted_proxies`), then each route's own credential |
 | `internal` (8081) | `/controller/v1`, `/runner/v1`, `/observer/v1`, `GET /internal/v1/ready` | no proxy check; each route checks its own credential (signed controller requests, per-task runner credentials, the observer worker key and run tokens) |
 
 The Service `narsor-server` has both ports. The controller and the task Pods
@@ -178,11 +180,16 @@ The ConfigMaps `narsor-catalog` ([The catalogue in a ConfigMap](../user/catalogu
 gateway's `narsor-gateway-state` is seeded and kept the same way): the
 chart renders each only when `seed` is true and no object of that name
 exists yet, and always with `helm.sh/resource-policy: keep`. An upgrade
-never replaces or deletes them. The user edits them with `kubectl`,
-together with their Secrets (Git tokens, the Claude profile, observer
+never replaces or deletes them. The seeded catalogue has `runtime.yaml`
+and `profile-default.yaml` (and the keys of `catalog.files`); the server
+reads its copy of the whole catalogue, the controller reads `runtime.yaml`
+and the profiles from its mount. The user edits them with `kubectl`,
+together with their Secrets (the task Secret, the Claude profile, observer
 secrets in `narsor-observer-secrets`), and restarts the Deployment that
 reads them (`kubectl rollout restart deploy/narsor-server` for the
-catalogue, `deploy/narsor-controller` for `backend.yaml`).
+catalogue's workflows, automations and queues, `deploy/narsor-controller`
+for `backend.yaml`). An edit of `runtime.yaml` or a profile reaches the
+controller without a restart.
 
 **The task StorageClass.** `storage_class` in `backend.yaml` names the
 class of every task PVC. It must have `reclaimPolicy: Delete`, because
@@ -202,6 +209,10 @@ trusted at runtime: the controller does not read StorageClasses.
 | `run_as_user`, `run_as_group`, `fs_group` | `1000` | the non-root runner's user and groups |
 | `claude_profile_secret` | none | the dedicated Claude Code profile Secret (see [The Claude Code profile](../user/kubernetes.md#the-claude-code-profile)) |
 | `start_timeout_secs` | `900` | how long a Pod may take to report ready before it counts as lost |
+| `catalog_dir` | `/etc/narsor/catalog` | where the ConfigMap `narsor-catalog` is mounted read-only; the controller reads `runtime.yaml` and `profile-<id>.yaml` there to assemble a task's environment. Must be an absolute path |
+| `task_secret` | `narsor-task-secrets` | the Secret of the task namespace that task credentials come from: each key is a secret name (see [The task Secret](#the-task-secret)) |
+| `default_task_resources` | `{cpu_millicores: 1000, memory_mib: 2048}` | what a task gets when its owner asks for no resources |
+| `max_task_resources` | `default_task_resources` | the most one task may ask for; a larger request stops the task at start. `narsor-admin doctor` checks the quota against it |
 
 The controller refuses to start when `backend.yaml` has any other key and
 names that key. The settings `allowed_registries`, `allowed_secrets`,
@@ -215,13 +226,38 @@ The Claude Code profile Secret (`claude_profile_secret`) and how the user
 edits it are described in
 [Your instance on Kubernetes](../user/kubernetes.md#the-claude-code-profile).
 
+**The controller's mounts.** The controller Deployment mounts two
+ConfigMaps read-only, side by side: its own `narsor-controller-config` at
+`/etc/narsor/controller` (`NARSOR_KUBERNETES_CONFIG=/etc/narsor/controller/backend.yaml`)
+and the catalogue `narsor-catalog` at `/etc/narsor/catalog` (the default
+`catalog_dir`). Neither mount uses `subPath`, so the kubelet brings an edit
+of the catalogue to the controller without a restart.
+
+### The task Secret
+
+The chart does not create the task Secret. The owner creates it in the
+instance namespace, with one key for each secret name that `runtime.yaml`
+or a profile declares:
+
+```bash
+kubectl -n narsor-u-alice create secret generic narsor-task-secrets \
+  --from-literal=github-token=<token>
+```
+
+Each task Pod mounts the keys its environment declares as optional items,
+so a missing key does not keep the Pod from starting: the runner checks
+every declared secret before any work and reports the missing one, and the
+task stops with a problem that names it. The controller has no right to
+read the Secret. See [Secrets](../user/catalogue.md#secrets).
+
 ## Enroll the controller by hand
 
 `narsor-admin` enrolls the controller for you (see
 [Bootstrap enrollment](narsor-admin.md#bootstrap-enrollment)). For an
 instance you installed by hand:
 
-1. Register the backend in the catalogue (`{catalog}/backends/k8s.yaml`).
+1. Check that the server configuration has `server.controller: external`
+   (the chart writes it).
 2. As the owner, create a one-time code (shown once, expires, default 15 min):
 
    ```bash
@@ -232,8 +268,8 @@ instance you installed by hand:
    controller reads it from the Secret `narsor-bootstrap-enrollment`, key
    `code`. The instance chart's server also reads this Secret
    (`server.bootstrap_enrollment`), so a code you put there is registered
-   again at each server start, for up to 24 hours, until a controller of
-   the backend exists:
+   again at each server start, for up to 24 hours, until the server has a
+   controller identity:
 
    ```bash
    kubectl -n narsor-u-alice create secret generic narsor-bootstrap-enrollment \
@@ -253,7 +289,7 @@ instance you installed by hand:
 
    ```bash
    kubectl -n narsor-u-alice delete secret narsor-bootstrap-enrollment
-   narsor-cli controller list        # the identity holds the backend's lease
+   narsor-cli controller list        # the identity holds the server's lease
    ```
 
 ## Upgrade by hand
@@ -289,7 +325,7 @@ with the instance namespace and apply:
 ```bash
 kubectl apply -f deploy/kubernetes/workload-serviceaccount.yaml # narsor-task: no token, no RBAC
 kubectl apply -f deploy/kubernetes/controller-rbac.yaml        # the controller's ServiceAccount, Role and RoleBinding
-kubectl apply -f deploy/kubernetes/controller.yaml             # backend config, state PVC and Deployment
+kubectl apply -f deploy/kubernetes/controller.yaml             # backend.yaml, state PVC and Deployment
 ```
 
 In `controller.yaml`, set the Narsor release image **by digest**,

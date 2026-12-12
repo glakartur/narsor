@@ -150,7 +150,10 @@ async fn waking_gateway_after(
             if count <= waking {
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
-                    [("retry-after", retry_after), ("content-type", "application/json")],
+                    [
+                        ("retry-after", retry_after),
+                        ("content-type", "application/json"),
+                    ],
                     r#"{"code":"instance_waking","message":"Waking the instance…"}"#,
                 )
                     .into_response()
@@ -232,8 +235,15 @@ async fn a_zero_retry_after_still_waits_a_second() {
     let client = remote_client(address).with_wake_retry(Duration::from_secs(30), |_| {});
 
     let started = std::time::Instant::now();
-    client.control_tasks().await.expect("the list after the wake");
+    client
+        .control_tasks()
+        .await
+        .expect("the list after the wake");
 
-    assert!(started.elapsed() >= Duration::from_secs(2), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() >= Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
     assert_eq!(prefers.lock().unwrap().len(), 3);
 }

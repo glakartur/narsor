@@ -1,8 +1,9 @@
-# The control plane: modes, controllers and backends
+# The control plane: modes and controllers
 
 This page is the reference for the operator of a Narsor control plane
-(`narsor-server`): its two modes, the network-mode settings, controller
-identities, and a computer used as a backend. The installation steps are in
+(`narsor-server`): its two modes, the network-mode settings, its one
+controller, controller identities, and an external local controller on
+another computer. The installation steps are in
 [Install a network server](../install/server.md) and
 [Install on Kubernetes](../install/kubernetes.md); how the parts fit is in
 [Choose a setup](../install/README.md#how-the-parts-fit).
@@ -108,13 +109,45 @@ request retried once; a `403` (not the owner, or not through the proxy) is
 never retried. The server URL must be `https://` (plain `http://` is
 accepted for a loopback host only).
 
-## The local controller of a trusted server
+## One controller per server
 
-The daemon serves the control plane and runs no workflow itself. The `local` backend has a controller like every
-other backend: `narsor-controller local`, a separate process that enrolls and
-talks `/controller/v1` over HTTP. In trusted mode the daemon starts it as its
-child with the state and work roots (`--state-root`, `--work-root`) and
-supervises it. At every start it passes a short-lived enrollment code, which
+The daemon serves the control plane and runs no workflow itself. A server
+has exactly one controller, which runs all its tasks. The setting
+`server.controller` says which one:
+
+| `server.controller` | Trusted mode | Network mode |
+| --- | --- | --- |
+| `local` | the built-in value: the server starts its own local controller | the server starts its own local controller, in the Docker work mode by default (below) |
+| `external` | refused | a controller enrolls from outside: the Kubernetes controller of an instance, or a local controller on another computer ([An external local controller](#an-external-local-controller)) |
+| not set | `local` | refused: the server does not start and names the setting |
+
+The installer writes `local` for the `server` role; the instance chart
+writes `external`. With `external`, tasks show `controller offline` until
+the controller enrolls and holds the lease.
+
+## The server's own local controller
+
+The local controller is `narsor-controller local`, a separate process that
+enrolls and talks `/controller/v1` over HTTP, like every controller. With
+`server.controller: local` the daemon starts it as its child with the state
+and work roots (`--state-root`, `--work-root`) and supervises it.
+
+The controller assembles each task's environment from the server's
+catalogue directory (`server.catalog`), unless `controller.local.catalog`
+names another one. Its work mode depends on the server's mode:
+
+* **Trusted server:** the `process` mode by default
+  (`controller.local.mode`); `docker` is allowed.
+* **Network server:** the `docker` mode by default. The server gives its
+  controller a listener of its own on `127.0.0.1` (a port the system
+  chooses, with only the controller and runner routes), so the controller
+  trusts it as a local daemon. The `process` mode needs the consent
+  `controller.local.insecure_process_mode: true`: a task then runs as the
+  server's account and can read the server's state, other tasks and the
+  automation secrets. Without the consent the server refuses to start and
+  names the setting.
+
+At every start the daemon passes a short-lived enrollment code, which
 the controller uses only when it has no credential of its own (a first start,
 or a wiped controller state):
 
@@ -139,12 +172,12 @@ or a wiped controller state):
 
 `narsor-server`, `narsor-controller` and `narsor-runner` must be installed in
 one directory; the daemon looks for the controller only next to itself, never
-on `PATH`. In network mode the daemon starts no local controller. Remote tasks
-on any backend use the same owner API.
+on `PATH`. With `server.controller: external` the daemon starts no local
+controller. The owner API is the same whichever controller runs the tasks.
 
 ## Controller identities
 
-Each controller has its own identity scoped to one backend. A controller
+Each controller has its own identity. A controller
 enrolls once with a one-time code that the owner creates
 (`narsor-cli controller enroll-code`, shown once, valid 15 minutes
 by default). On its first start it generates an Ed25519 key, redeems the
@@ -172,10 +205,12 @@ sequenceDiagram
     end
 ```
 
-`narsor-cli controller list` shows which identity holds each backend's
-lease. How to enroll the controller of a Kubernetes instance is in
+`narsor-cli controller list` shows which identity holds the server's
+lease. Only the lease holder acts on tasks: when several identities are
+enrolled, the others wait. How to enroll the controller of a Kubernetes
+instance is in
 [The instance chart](instance-chart.md#enroll-the-controller-by-hand); of a
-computer, in [A computer as a backend](#a-computer-as-a-backend).
+computer, in [An external local controller](#an-external-local-controller).
 
 Every controller request is signed (method, path, query, body, timestamp,
 nonce); the control plane and the controller clocks must agree within
@@ -188,8 +223,8 @@ nonce); the control plane and the controller clocks must agree within
   one); the old key stops working at once. Re-enrolling with a new code and
   revoking the old identity is equally valid.
 * **Revocation.** `narsor-cli controller revoke <controller-id>` ends the
-  identity and fences its lease immediately; queued tasks of that backend
-  show `controller offline` until another controller holds the lease.
+  identity and fences its lease immediately; queued tasks show
+  `controller offline` until another controller holds the lease.
 
 **If a controller is compromised:**
 
@@ -205,38 +240,68 @@ nonce); the control plane and the controller clocks must agree within
 
 ## The launch spec
 
-The launch spec of a task (workflow, images, secrets by reference,
-profile) comes only from the owner's catalogue and requests, sealed by a
-digest when the task is created. Neither a controller nor a runner can
-change it.
+A task's launch spec has two parts, each sealed by a digest:
 
-No launch spec is mounted into a workload: the launch
-Secret on Kubernetes and the local workload directory hold only the runner
-credential. The controller passes the spec's content digest in the runner's
-arguments (`--launch-digest`). On its first start the working runner fetches
-the spec with its credential (`GET /runner/v1/launch-spec`; refused to a
-reader credential and to the credential of a launch a later start or resume
-superseded), recomputes the content digest and starts only when it equals
-`--launch-digest`; otherwise it reports the problem `launch_spec_invalid` and
+* **The task definition** (workflow, inputs, repositories, workspace,
+  title, ticket, and the profile and harness requests by name) comes only
+  from the owner's catalogue and requests. The server seals it when the task
+  is created.
+* **The environment** (images, runtime bundle, tools, profile, secret names)
+  is assembled by the controller from its own configuration at the task's
+  first start (see [The catalogue](../user/catalogue.md#who-reads-what)).
+  The controller seals it with its own digest and reports it; the server
+  stores it as the task's pinned environment. Later starts use it again,
+  and the controller checks it with its own rules each time. Only
+  `narsor-cli task refresh-env` makes the controller assemble it again.
+
+A problem with the environment (a missing image digest, a missing secret,
+an unknown profile) stops the task at its start with an "environment
+problem" event that names what is missing.
+
+Neither a controller nor a runner can change the definition, and no runner
+can change the environment. No launch spec is mounted into a workload: the
+launch Secret on Kubernetes and the local workload directory hold only the
+runner credential. The controller passes the digests in the runner's
+arguments (`--launch-digest` for the definition, `--environment-digest` for
+the environment). On its first start the working runner fetches the spec
+with its credential (`GET /runner/v1/launch-spec`; refused to a reader
+credential and to the credential of a launch a later start or resume
+superseded), recomputes the digests and starts only when they equal its
+arguments; otherwise it reports the problem `launch_spec_invalid` and
 initializes nothing. Later starts and the reader use the copy on task
 storage. A runner that cannot reach the control plane on its first start
 retries, then reports the problem.
 
-## A computer as a backend
+## An external local controller
 
-A network control plane can run tasks on a computer — a laptop, a
-workstation — with `narsor-controller local` started there by hand. The
-controller only opens outbound connections, so the computer needs no open
-port. **Read this first:** the runner runs every task as the computer's user,
-without a container. Whoever controls the server can then run any program on
-that computer and read every file its user can read. Use it only with a
-server you control, and keep the computer's user free of what tasks must not
-see.
+A network server can run its tasks on another computer — a laptop, a
+workstation — instead of its own host. Set `server.controller: external`
+and start `narsor-controller local` on that computer by hand. It is the
+server's one controller: the server then starts no controller of its own,
+and every task runs on that computer. The controller only opens outbound
+connections, so the computer needs no open port.
 
-The setup steps (register the backend, create the code, start the
+**Read this first:** the Docker work mode is refused for a controller with
+a control plane beyond its machine, so the runner runs every task as the
+computer's user, without a container. Whoever controls the server can then
+run any program on that computer and read every file its user can read. Use
+it only with a server you control, and keep the computer's user free of
+what tasks must not see.
+
+The setup steps (set the controller, create the code, start the
 controller) are in
-[Install a network server](../install/server.md#4-connect-a-workstation-controller).
+[Install a network server](../install/server.md#4-optional-run-the-tasks-on-another-computer).
 The rest of this section describes what the controller allows.
+
+**Its own catalogue and secrets.** The controller assembles each task's
+environment from its own configuration, never from the server's: the
+profiles and `runtime.yaml` of `controller.local.catalog` (required: without
+it every task stops at start with a problem that names the setting), and
+the secrets of its own token store (`narsor-controller local secret set
+<name>` on that computer, value from standard input). A task that needs a secret the store does not hold stops at
+start. The controller also records each environment it assembles, and
+refuses an environment the server presents for a task that it did not
+assemble itself.
 
 **Transport.** Beyond loopback (a loopback IP address or exactly
 `localhost`; no DNS) the controller accepts only `https://`, checks the
@@ -289,23 +354,23 @@ files.
 
 **Configuration.** Started by hand, the controller reads the `global` and
 `controller` sections of the Narsor configuration file (`--config`, else the
-usual search) for the HOME settings only: a flag wins over a
+usual search) for its own settings (the HOME settings,
+`controller.local.catalog`, `controller.local.workspace_roots`): a flag wins over a
 `NARSOR_CONTROLLER__LOCAL__*` variable, which wins over the file.
 `--no-config` reads no file; the `NARSOR_GLOBAL__*` and
 `NARSOR_CONTROLLER__*` variables still apply. The local controller that a
-trusted-mode server starts reads the file that won the server's own search
+server starts reads the file that won the server's own search
 (or none) and gets only the server's `NARSOR_GLOBAL__*` and
 `NARSOR_CONTROLLER__*` variables; the server checks the controller's
 sections before it starts and refuses to start on their errors.
 
 **Losing the computer.** Revoke its identity at once:
-`narsor-cli controller list`, then `narsor-cli controller revoke <id>`. Its
-tasks show `controller offline` until another controller holds the backend.
+`narsor-cli controller list`, then `narsor-cli controller revoke <id>`. The
+tasks show `controller offline` until another controller holds the lease.
 
-**Manual test.** Against a network server with backend `laptop`: start the
-controller as above, check `narsor-cli controller list` (it holds the lease),
-create a task with `--backend laptop` and watch it run in the TUI next to the
-tasks of the other backends.
+**Manual test.** Against a network server with `server.controller:
+external`: start the controller as above, check `narsor-cli controller list`
+(it holds the lease), create a task and watch it run in the TUI.
 
 Before this mode is released, a security specialist reviews these
 checks (R16, R17).

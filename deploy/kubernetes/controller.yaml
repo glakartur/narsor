@@ -1,4 +1,4 @@
-# The environment controller of one Kubernetes backend (`narsor-controller`).
+# The Kubernetes controller of one server (`narsor-controller`).
 #
 # Before applying:
 #   * set the image digest of the Narsor release below;
@@ -18,7 +18,16 @@
 #     `narsor-cli harness-profile edit --secret <name> --namespace <ns>` on
 #     your own computer, with Claude Code and kubectl (rights to get, create
 #     and update Secrets in this namespace). The controller has no right to
-#     it.
+#     it;
+#   * create the ConfigMap narsor-catalog (the server's catalogue keys, see
+#     deploy/kind/server.yaml): the controller assembles a task's
+#     environment from its runtime.yaml and profile-<id>.yaml keys;
+#   * create the task Secret (task_secret below) with one key per secret
+#     name that runtime.yaml or a profile declares, for example
+#       kubectl -n narsor-user create secret generic narsor-task-secrets \
+#         --from-literal=github-token=<token>
+#     The controller has no right to it either; a task that needs a missing
+#     key stops with a problem that names it.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -35,6 +44,13 @@ data:
     run_as_group: 1000
     fs_group: 1000
     start_timeout_secs: 900
+    # Where the ConfigMap narsor-catalog is mounted (the default).
+    catalog_dir: /etc/narsor/catalog
+    task_secret: narsor-task-secrets
+    # What a task gets when its owner asks for no resources, and the most
+    # one task may ask for.
+    default_task_resources: { cpu_millicores: 1000, memory_mib: 2048 }
+    max_task_resources: { cpu_millicores: 2000, memory_mib: 4096 }
     # Optional: the Claude Code profile every Claude Code task Pod mounts
     # read-only as one directory; each Secret key is a file name in Claude's
     # configuration directory (settings.json, .credentials.json, ...).
@@ -66,7 +82,7 @@ metadata:
   labels:
     app.kubernetes.io/name: narsor-controller
 spec:
-  # One controller per backend holds the lease; a second replica would only
+  # One controller per server holds the lease; a second replica would only
   # stand by. Recreate: the old Pod releases the lease and the state volume
   # before the new one starts.
   replicas: 1
@@ -101,7 +117,7 @@ spec:
             - name: NARSOR_CONTROLLER_CREDENTIAL_FILE
               value: /var/lib/narsor-controller/controller.credential
             - name: NARSOR_KUBERNETES_CONFIG
-              value: /etc/narsor/backend.yaml
+              value: /etc/narsor/controller/backend.yaml
             - name: NARSOR_ENROLLMENT_CODE
               valueFrom:
                 secretKeyRef:
@@ -123,8 +139,13 @@ spec:
               cpu: 500m
               memory: 256Mi
           volumeMounts:
+            # Two sibling mounts: a mount point inside the read-only
+            # ConfigMap volume of the other would need a directory there.
             - name: config
-              mountPath: /etc/narsor
+              mountPath: /etc/narsor/controller
+              readOnly: true
+            - name: catalog
+              mountPath: /etc/narsor/catalog
               readOnly: true
             - name: state
               mountPath: /var/lib/narsor-controller
@@ -137,6 +158,11 @@ spec:
         - name: config
           configMap:
             name: narsor-controller-config
+        # No subPath: an edit of the catalogue reaches the controller
+        # without a restart.
+        - name: catalog
+          configMap:
+            name: narsor-catalog
         - name: state
           persistentVolumeClaim:
             claimName: narsor-controller-state

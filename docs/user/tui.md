@@ -5,7 +5,7 @@ Reference for `narsor`, the full-screen terminal interface: panels, keys, forms 
 ## TUI (`narsor`)
 
 The full-screen terminal interface: a `lazygit`-shaped console over the
-control plane (`/control/v1`). There is one mode. The backend is the one the
+control plane (`/control/v1`). There is one mode. The server is the one the
 configuration names: the local server of `--root` (started when none runs),
 or a remote control plane with `--server` /
 `NARSOR_SERVER` and a token (see [Connect to a server](connecting.md)).
@@ -121,7 +121,7 @@ lines and has one icon column that says the state of the task:
 |---|---|
 | `○` | new (reserved, no task shows it yet) |
 | `◷` | queued |
-| `⊘` | blocked: no controller holds the backend |
+| `⊘` | blocked: no controller holds the server's lease |
 | `⟳` | starting |
 | `●` | running |
 | `↺` | lost, resumed automatically |
@@ -277,7 +277,7 @@ a background subagent. An entry from a harness that does not mark subagents look
 as before. `narsor-cli` prints a subagent's lines with `↳ [name]` and a two-space
 indent. A task that has not started says so and where it stands in
 the queue. When a running task cannot follow the default harness — its
-backend does not run it, or the binary is not on the runner's `PATH` — one
+control plane says it cannot run for the task, or the binary is not on the runner's `PATH` — one
 line under the header says so (`opencode unavailable here — claude-code
 stays`) and *Info* gives the full reason in the runner's section. It is
 information, not a problem: no list mark, no attention count.
@@ -492,7 +492,7 @@ terminal would act on). A workflow file and a file validation belong to the
 local daemon: any other server refuses them with the reason `narsor-cli task
 capabilities` gives, and a repository is registered there by a remote git URL
 only. The old executions of the history come from the task records, on every
-server and for every backend.
+server and for every controller.
 
 `N` opens the catalogue of workflows (built-in, user and root ones, with the
 source of each and what a copy overrides) with the inputs of the highlighted

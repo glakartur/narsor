@@ -518,26 +518,79 @@ flowchart LR
 
 ### Phase C — deployment and documentation
 
+**Phase C state after PR #211 (2026-12-12).** Phase B already delivered
+part of Phase C; these facts shape U10–U12:
+
+- `KubernetesBackendConfig` (`crates/narsor-shared/src/kubernetes_backend.rs`)
+  has `catalog_dir` (default `/etc/narsor/catalog`), `task_secret`
+  (default `narsor-task-secrets`), `default_task_resources` and
+  `max_task_resources`. The Kubernetes controller reads `runtime.yaml` and
+  `profile-<id>.yaml` from `catalog_dir` (flat layout). Task Pods mount the
+  task Secret with optional items, so a missing Secret is a runner report,
+  not a Pod that never starts.
+- `narsor-admin doctor` already takes the largest task from `backend.yaml`
+  (`largest_task`). U11 has no code left; its documentation moves to U12.
+- The chart and the kind manifests still seed a catalogue `backend-<id>.yaml`
+  that the server now ignores, so `backend.maxConcurrentTasks`,
+  `defaultResources` and `maxResources` have no effect today, and the
+  controller Deployments do not mount the catalogue.
+
 ### U10. Chart, kind and manifests for the controller-owned environment
 
 **Goal:** The chart and the Kubernetes paths deliver the Phase B configuration.
 
-**Requirements:** R16, R19, R20
+**Requirements:** R16, R17, R19, R20
 
 **Dependencies:** U8, U9, U13
 
 **Files:**
-- Modify: `deploy/helm/narsor-instance/{values.yaml,templates/catalog.yaml,templates/controller.yaml,files/catalog-init.sh}`, `deploy/kind/{server.sh,server.yaml,smoke-charts.sh}`, `deploy/kubernetes/controller.yaml`, `deploy/site-profiles/*/admin.yaml`
-- Test: `deploy/kind/smoke-charts.sh` (operator-run)
+- Modify: `deploy/helm/narsor-instance/{values.yaml,templates/catalog.yaml,templates/controller.yaml,templates/_helpers.tpl,files/catalog-init.sh}`, `deploy/kind/{server.sh,server.yaml}`, `deploy/kubernetes/controller.yaml`, `deploy/site-profiles/*/admin.yaml` (comments only, if they name removed values)
+- Test: `tests/integration/deploy_manifests.rs`; `deploy/kind/smoke-charts.sh` (operator-run)
 
 **Approach:**
-- Chart: drop `backend.id` and the `backend-<id>.yaml` catalogue key; move task resources into the controller settings; add the task Secret name; mount `narsor-catalog` read-only into the controller.
-- `catalog-init.sh` ignores a `backend-*` key silently.
+- Chart values keep the `backend:` key (it describes the controller's
+  `backend.yaml`, and the site profiles set it); `backend.id` and
+  `backend.harnesses` go; `backend.taskSecret` is new (default
+  `narsor-task-secrets`). An old values file with `id` or `harnesses`
+  still renders: Helm ignores unknown values.
+- `backend.maxConcurrentTasks` goes to the server configuration as
+  `server.max_concurrent_tasks` (`_helpers.tpl`); `defaultResources` and
+  `maxResources` go to the seeded `backend.yaml` as
+  `default_task_resources` and `max_task_resources`; `task_secret` too.
+- The seeded catalogue drops `backend-<id>.yaml`; `runtime.yaml` and
+  `profile-default.yaml` stay (the controller reads them; the server copy
+  is harmless).
+- Controller Deployment (chart and `deploy/kubernetes/controller.yaml`):
+  mount `narsor-catalog` read-only at `/etc/narsor/catalog` (the default
+  `catalog_dir`) and move the controller ConfigMap to
+  `/etc/narsor/controller` (`NARSOR_KUBERNETES_CONFIG` follows). A volume
+  mounted inside the read-only ConfigMap mount at `/etc/narsor` needs a
+  mount point in a read-only volume, which container runtimes refuse;
+  sibling mounts avoid that and keep the default, so a user-owned
+  `backend.yaml` seeded before this change needs no edit. ConfigMap volume
+  updates reach the controller without a restart (no `subPath`).
+- The chart does not create the task Secret: the mount is optional, and the
+  owner creates `narsor-task-secrets` with the keys the profiles declare
+  (documented in U12).
+- `catalog-init.sh` (chart and the copy in `deploy/kind/server.yaml`)
+  ignores a `backend-*` key silently and no longer creates `backends/`.
+- kind: `deploy/kind/server.sh` writes no `backend-k8s.yaml`; the kind
+  server configuration sets `max_concurrent_tasks: 2`; the lease message
+  names no backend.
 
 **Test scenarios:**
-- Happy path: the rendered chart contains no backend id, mounts the catalogue into the controller and sets task resources in the controller settings.
+- Happy path: `deploy/kubernetes/controller.yaml` — its `backend.yaml`
+  parses as `KubernetesBackendConfig` without problems, the Deployment
+  mounts the ConfigMap `narsor-catalog` at that config's `catalog_dir`, and
+  `NARSOR_KUBERNETES_CONFIG` names a file inside the mount of the
+  controller ConfigMap.
+- Happy path (operator, `smoke-charts.sh`): the rendered chart contains no
+  backend id or `backend-` catalogue key, mounts the catalogue into the
+  controller and sets task resources in `backend.yaml` and
+  `max_concurrent_tasks` in the server configuration.
 
-**Verification:** The kind smoke test passes on a fresh cluster (operator step).
+**Verification:** No file under `deploy/` writes a catalogue `backend-*`
+key; the kind smoke test passes on a fresh cluster (operator step).
 
 ### U11. `narsor-admin`
 
@@ -547,15 +600,13 @@ flowchart LR
 
 **Dependencies:** U7
 
-**Files:**
-- Modify: `crates/narsor-admin/src/commands/doctor.rs`, `crates/narsor-admin/src/cluster/fake.rs`
-- Test: `crates/narsor-admin/src/commands/tests.rs`
+**Status:** Delivered in Phase B (`largest_task` in
+`crates/narsor-admin/src/commands/doctor.rs` reads `backend.yaml`). Phase C
+only corrects the `narsor-admin` documentation (U12), which still names the
+catalogue's `limits.max_resources`.
 
-**Approach:** `quota-fits-task` takes the maximum task resources from the Kubernetes controller settings (`backend.yaml` in the ConfigMap `narsor-controller-config`, a file of the controller, not of the catalogue) instead of the catalogue.
-
-**Test scenarios:**
-- Happy path: a quota that fits the controller settings' maximum task is delivered.
-- Error path: a quota smaller than that maximum is not delivered and names the quota.
+**Test expectation:** none -- existing tests in
+`crates/narsor-admin/src/commands/tests.rs` cover it.
 
 **Verification:** `narsor-admin` reads no catalogue backend key.
 
@@ -568,16 +619,32 @@ flowchart LR
 **Dependencies:** U10, U11
 
 **Files:**
-- Modify: `docs/install/{README.md,server.md,kubernetes.md}`, `docs/operations/{server.md,instance-chart.md,narsor-admin.md}`, `docs/user/{catalogue.md,tasks.md,cli.md,configuration.md,kubernetes.md,local-docker.md}`, `docs/dev/{architecture.md,components.md}`, `README.md`
+- Modify: `docs/install/{README.md,server.md,kubernetes.md}`, `docs/operations/{server.md,instance-chart.md,narsor-admin.md,cluster-contract.md}`, `docs/user/{catalogue.md,tasks.md,cli.md,configuration.md,kubernetes.md,local-docker.md,agents.md,tui.md,connecting.md}`, `docs/dev/{architecture.md,components.md}`, `docs/README.md`
 
 **Approach:**
-- Remove the mixed-backend paragraph and the backend sections; describe `server.controller`, the Docker default, the consent and the external controller.
+- Remove the mixed-backend paragraph, "a computer as a backend" as a
+  second backend, the catalogue `backends/` sections and `--backend`;
+  describe `server.controller`, the Docker default, the consent and the
+  external controller (one controller per server).
+- The catalogue guide: the server keeps workflows, automations, queues and
+  repositories; the controller assembles the environment from
+  `runtime.yaml` and profiles (its own catalogue directory, or the
+  `narsor-catalog` ConfigMap on Kubernetes); task secrets are declared by
+  name in `runtime.yaml` or a profile and come from the token store
+  (local) or the task Secret (Kubernetes); environment problems appear at
+  start, not at `task create`.
+- Chart and Kubernetes guides: the values table from U10, the `backend.yaml`
+  keys (`catalog_dir`, `task_secret`, task resources), and how to create the
+  task Secret.
+- Keep the word "backend" where it names the controller's settings file
+  `backend.yaml` or a kind of controller in general prose; remove it where
+  it means a registered backend with an id.
 - No `updates.md` section (owner decision); describe the current setups only, not the upgrade.
 - Amend D65, D68, D81, D82, D83, D84 and D96 in `docs/dev/architecture.md`, and add a decision row for this change.
 
-**Test expectation:** none -- documentation; the link check script used for the documentation restructuring must report no broken links.
+**Test expectation:** none -- documentation; every relative link in the changed documents must resolve (checked with a small link check over `docs/`).
 
-**Verification:** No document mentions a backend id, `--backend` or the catalogue backend file except history.
+**Verification:** No document mentions a backend id, `--backend` or the catalogue backend file except history (`docs/plans/`, `docs/brainstorms/`, `docs/operations/updates.md` past sections, architecture decision history).
 
 ---
 

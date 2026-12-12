@@ -433,8 +433,8 @@ printf '%s' "$JSON" | narsor-cli task create --stdin >&2
 ```
 
 - **The same command as from the console.** The script chooses the
-  workflow, the inputs, the repositories, the ticket, the title, the
-  backend and the profile, with the options of `narsor-cli task create`
+  workflow, the inputs, the repositories, the ticket, the title and the
+  profile, with the options of `narsor-cli task create`
   ([CLI](cli.md#commands-for-an-automations-script)). Narsor checks the
   request as for a task that a person creates. Without
   `--workflow-version` the task runs the catalogue's version. `--file` is

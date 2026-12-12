@@ -1,7 +1,7 @@
 {{- include "narsor-instance.validate" . }}
 {{- $ns := include "narsor-instance.namespace" . }}
 {{- if include "narsor-instance.seeded" (dict "root" . "name" "narsor-controller-config") }}
-# The controller's backend configuration. Seeded once, then owned by the
+# The controller's settings (backend.yaml). Seeded once, then owned by the
 # user.
 apiVersion: v1
 kind: ConfigMap
@@ -23,6 +23,13 @@ data:
     run_as_group: 1000
     fs_group: 1000
     start_timeout_secs: {{ int .Values.backend.startTimeoutSecs }}
+    # The catalogue (runtime.yaml, profile-<id>.yaml) the controller
+    # assembles a task's environment from: the narsor-catalog mount.
+    catalog_dir: /etc/narsor/catalog
+    # The Secret every task secret comes from; one key per secret name.
+    task_secret: {{ .Values.backend.taskSecret | quote }}
+    default_task_resources: { cpu_millicores: {{ int .Values.backend.defaultResources.cpuMillicores }}, memory_mib: {{ int .Values.backend.defaultResources.memoryMib }} }
+    max_task_resources: { cpu_millicores: {{ int .Values.backend.maxResources.cpuMillicores }}, memory_mib: {{ int .Values.backend.maxResources.memoryMib }} }
     {{- with .Values.backend.profileSecret }}
     # The Claude Code profile every Claude Code task Pod mounts read-only.
     claude_profile_secret: {{ . | quote }}
@@ -90,7 +97,7 @@ spec:
             - name: NARSOR_CONTROLLER_CREDENTIAL_FILE
               value: /var/lib/narsor-controller/controller.credential
             - name: NARSOR_KUBERNETES_CONFIG
-              value: /etc/narsor/backend.yaml
+              value: /etc/narsor/controller/backend.yaml
             - name: NARSOR_ENROLLMENT_CODE
               valueFrom:
                 secretKeyRef:
@@ -104,8 +111,13 @@ spec:
           resources:
             {{- toYaml .Values.controller.resources | nindent 12 }}
           volumeMounts:
+            # Two sibling mounts: a mount point inside the read-only
+            # ConfigMap volume of the other would need a directory there.
             - name: config
-              mountPath: /etc/narsor
+              mountPath: /etc/narsor/controller
+              readOnly: true
+            - name: catalog
+              mountPath: /etc/narsor/catalog
               readOnly: true
             - name: state
               mountPath: /var/lib/narsor-controller
@@ -118,6 +130,11 @@ spec:
         - name: config
           configMap:
             name: narsor-controller-config
+        # No subPath: an edit of the catalogue reaches the controller
+        # without a restart.
+        - name: catalog
+          configMap:
+            name: narsor-catalog
         - name: state
           persistentVolumeClaim:
             claimName: narsor-controller-state
