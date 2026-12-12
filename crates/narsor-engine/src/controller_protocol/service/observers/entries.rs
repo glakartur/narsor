@@ -250,15 +250,15 @@ impl ProtocolService {
     }
 
     /// Whether the entry of `task`'s episode `gate` must be written: it is
-    /// missing, or its file cannot be parsed. A file of a newer version, or
-    /// one the filesystem cannot read, is left alone: a write at every tick
-    /// would fail the same way.
+    /// missing, on another queue than the gate's, or its file cannot be
+    /// parsed. A file of a newer version, or one the filesystem cannot
+    /// read, is left alone: a write at every tick would fail the same way.
     fn entry_needs_write(&self, task: &TaskRecord, gate: &WatchedGate) -> bool {
         match self
             .observers
             .queue_entry(&queue_entry_id(&task.task_id, &gate.episode))
         {
-            Ok(entry) => entry.is_none(),
+            Ok(entry) => entry.is_none_or(|entry| entry.queue != gate.watch.queue),
             Err(error) => error.is_corrupt_file(),
         }
     }
@@ -344,6 +344,14 @@ impl ProtocolService {
         match self.observers.add_queue_entry(&lock, &entry) {
             Ok(EntryWrite::Created) => {
                 tracing::info!(task = %task.task_id, queue = %gate.watch.queue, episode = %gate.episode, "observers: a waiting task had no queue entry; it is added back");
+                Ok(true)
+            }
+            // An entry of a gate stored when the runner named the queue
+            // moves to the queue the workflow declares.
+            Ok(EntryWrite::Exists(stored)) if stored.queue != entry.queue => {
+                self.observers.remove_queue_entry(&lock, &entry.entry_id)?;
+                self.observers.add_queue_entry(&lock, &entry)?;
+                tracing::info!(task = %task.task_id, from = %stored.queue, queue = %gate.watch.queue, episode = %gate.episode, "observers: a queue entry moved to the queue its gate declares");
                 Ok(true)
             }
             Ok(EntryWrite::Exists(_)) => Ok(false),
@@ -449,7 +457,7 @@ pub(super) fn entry_wait_of(task: &TaskRecord, entry: &QueueEntry) -> EntryWait 
     if exit_scripts_run(task, entry) {
         tracing::debug!(task = %entry.task_id, episode = %entry.episode, "automations: the exit scripts of a queue entry's episode run; the entry is kept, not checked");
         EntryWait::Unknown
-    } else if !waits_in(task, &entry.owner, &entry.episode) {
+    } else if !waits_in(task, &entry.owner, &entry.episode) || !on_gate_queue(task, entry) {
         EntryWait::Gone
     } else if !gate_ready(task) {
         tracing::debug!(task = %entry.task_id, episode = %entry.episode, "automations: the entry scripts of a waiting task have not all succeeded; its queue entry is not checked");
@@ -471,6 +479,15 @@ pub(super) fn waits_in(task: &TaskRecord, owner: &OwnerRef, episode: &str) -> bo
             .watched_gate
             .as_ref()
             .is_some_and(|gate| gate.episode == episode)
+}
+
+/// Whether `entry` is on the queue of `task`'s watched gate. An entry
+/// written when the runner named the queue may be on another one; it is
+/// never checked there, and goes when its queue ticks.
+fn on_gate_queue(task: &TaskRecord, entry: &QueueEntry) -> bool {
+    task.watched_gate
+        .as_ref()
+        .is_some_and(|gate| gate.watch.queue == entry.queue)
 }
 
 /// Whether the runner of `task` can take an answer in `episode` now: its

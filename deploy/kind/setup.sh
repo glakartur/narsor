@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Creates a disposable kind cluster for testing the Narsor Kubernetes backend.
 #
-# The script installs everything from deploy/kubernetes except controller.yaml
-# (it needs a Narsor image, a control plane URL and an enrollment code), then
-# writes the files for the live cluster smoke test.
+# The script creates the Narsor namespace, applies the cluster contract's
+# test admission policies (tests/kind/policies) and the vanilla site
+# profile's manifests (deploy/site-profiles/vanilla/manifests), installs
+# everything from deploy/kubernetes except controller.yaml (it needs a Narsor
+# image, a control plane URL and an enrollment code), then writes the files
+# for the live cluster smoke test.
 #
 # Usage:
 #   deploy/kind/setup.sh            # create or update the cluster
@@ -16,6 +19,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 MANIFESTS="$REPO_ROOT/deploy/kubernetes"
+POLICIES="$REPO_ROOT/tests/kind/policies"
+PROFILE_MANIFESTS="$REPO_ROOT/deploy/site-profiles/vanilla/manifests"
 CLUSTER="${NARSOR_KIND_CLUSTER:-narsor}"
 NAMESPACE="${NARSOR_KIND_NAMESPACE:-narsor-user}"
 CONTEXT="kind-$CLUSTER"
@@ -60,6 +65,14 @@ check_server_version() {
     minor="$(kube version -o json | sed -n '/"serverVersion"/,/}/s/.*"minor": *"\([0-9]*\).*/\1/p')"
     [[ -n "$minor" ]] || die "cannot read the Kubernetes server version"
     ((minor >= 30)) || die "Narsor needs Kubernetes 1.30+, the cluster has 1.$minor"
+}
+
+# The namespace with the label the test admission policies bind to (the
+# vanilla site profile sets the same label).
+create_namespace() {
+    kube create namespace "$NAMESPACE" --dry-run=client -o yaml \
+        | kube label -f - --local -o yaml narsor.dev/policy=enforce \
+        | kube apply -f -
 }
 
 # A copy of kind's default local-path class. Narsor refuses a class whose
@@ -120,11 +133,11 @@ main() {
     check_server_version
     create_storage_class
 
-    # The order from docs/operations/remote-backends.md, section 5.
-    apply_manifest namespaces.yaml
+    kube apply -f "$POLICIES"
+    create_namespace
+    kube -n "$NAMESPACE" apply -f "$PROFILE_MANIFESTS"
     apply_manifest workload-serviceaccount.yaml
     apply_manifest controller-rbac.yaml
-    apply_manifest admission-policy.yaml
 
     write_smoke_files
 

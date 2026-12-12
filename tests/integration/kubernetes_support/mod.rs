@@ -11,7 +11,7 @@
 //! Exactly the endpoints and verbs the controller's RBAC grants
 //! (`deploy/kubernetes/controller-rbac.yaml`): Pods and PVCs get, create
 //! and delete, Pods also list and watch; Secrets create only (a read or
-//! delete of a Secret answers 403, as RBAC would); StorageClasses get. Creates answer 409
+//! delete of a Secret answers 403, as RBAC would). Creates answer 409
 //! `AlreadyExists` for a taken name, deletes honour a UID precondition
 //! (409 on mismatch), and a missing object is a 404 `Status`. Every request
 //! and every created object is recorded for the tests to inspect.
@@ -72,11 +72,8 @@ use narsor_controller_runtime::backend::BackendResult;
 /// Namespace of the mock cluster.
 pub const NAMESPACE: &str = "narsor-user";
 
-/// Storage class that deletes volumes with their claims.
+/// Storage class the tests configure; the mock cluster does not model classes.
 pub const DELETE_CLASS: &str = "narsor-delete";
-
-/// Storage class that keeps them.
-pub const RETAIN_CLASS: &str = "narsor-retain";
 
 /// One recorded API request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,7 +91,6 @@ struct ClusterState {
     pods: BTreeMap<String, Value>,
     pvcs: BTreeMap<String, Value>,
     secrets: BTreeMap<String, Value>,
-    storage_classes: BTreeMap<String, Value>,
     runners: HashMap<String, Runner>,
     requests: Vec<Request>,
     created: Vec<Value>,
@@ -211,22 +207,10 @@ impl MockCluster {
     /// stay Pending.
     pub fn start(scratch: &Path, program: impl Into<PathBuf>, kubelet: bool) -> Arc<Self> {
         fs::create_dir_all(scratch).expect("scratch");
-        let mut state = ClusterState {
+        let state = ClusterState {
             kubelet,
             ..ClusterState::default()
         };
-        for (name, policy) in [(DELETE_CLASS, "Delete"), (RETAIN_CLASS, "Retain")] {
-            state.storage_classes.insert(
-                name.to_string(),
-                json!({
-                    "apiVersion": "storage.k8s.io/v1",
-                    "kind": "StorageClass",
-                    "metadata": { "name": name },
-                    "provisioner": "mock.narsor.dev",
-                    "reclaimPolicy": policy,
-                }),
-            );
-        }
         Arc::new(Self {
             state: Mutex::new(state),
             watch_notify: Notify::new(),
@@ -313,13 +297,6 @@ impl MockCluster {
             name.to_string(),
             json!({ "metadata": { "name": name, "uid": uuid::Uuid::new_v4().to_string() }, "stringData": data }),
         );
-    }
-
-    /// Changes a storage class's reclaim policy (an operator mistake).
-    pub fn set_reclaim_policy(&self, class: &str, policy: &str) {
-        if let Some(object) = self.lock().storage_classes.get_mut(class) {
-            object["reclaimPolicy"] = Value::String(policy.to_string());
-        }
     }
 
     /// While held, deleted PVCs stay Terminating.
@@ -556,10 +533,6 @@ impl MockCluster {
                     }),
                 )
             }
-            ("storageclasses", Method::GET, Some(name)) => match state.storage_classes.get(name) {
-                Some(object) => (StatusCode::OK, object.clone()),
-                None => not_found(name),
-            },
             ("secrets", Method::POST, None) => self.create(state, "secrets", body),
             // The controller may only create Secrets (its Role): it never reads
             // or updates one, the profile Secret included.
@@ -984,10 +957,6 @@ fn parse(path: &str) -> Option<(Option<&str>, &str, Option<&str>)> {
             let namespace = parts.next()?;
             let plural = parts.next()?;
             Some((Some(namespace), plural, parts.next()))
-        }
-        ("apis", "storage.k8s.io", "v1") => {
-            (parts.next()? == "storageclasses").then_some(())?;
-            Some((None, "storageclasses", parts.next()))
         }
         _ => None,
     }

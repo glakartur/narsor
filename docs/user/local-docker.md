@@ -235,7 +235,9 @@ task_image:
 definition it was built from: the `base` and each component's name,
 `install` and `version` as written in `runtime.yaml`. Copy `runtime.yaml` to
 the catalogue of the control plane (on Kubernetes, the `runtime.yaml` key of
-the catalogue ConfigMap) and add the registry to `allowed_registries`.
+the catalogue ConfigMap). When your cluster's admission policy allows
+images only from certain registries, your registry must be one of them;
+Narsor itself has no registry allowlist.
 
 * A later edit of `base` or of a component in `runtime.yaml` makes task
   creation on Kubernetes refuse with `task_image_stale`: build again.
@@ -441,8 +443,9 @@ HOME settings, and tools installed only in the image are missing.
   of the host can read them in `ps`, and members of the `docker` group in
   `docker inspect`. Use proxy URLs without credentials
   (`http://proxy:3128`, not `http://user:password@proxy:3128`).
-- **No per-step images.** A workflow state with its own `image` is refused in
-  Docker mode: one task runs in one container.
+- **No per-step images.** A workflow state cannot set its own `image`: such
+  a workflow does not pass validation on any backend. One task runs in one
+  container.
 - **glibc 2.39 or newer** in the image. When the runner cannot start in the
   image (an old glibc, another architecture), the controller log says so;
   the control plane sees only that the workload exited.

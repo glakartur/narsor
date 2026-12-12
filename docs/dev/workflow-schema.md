@@ -147,17 +147,15 @@ An optional section defining default behavior for the whole workflow.
         containing secrets or credentials (e.g. `.env`), because that very file would end up in
         plain form in the checkpoint (R33).
 *   `image`: The base image in which a remote backend runs the task; it overrides the registry
-    repository's `base_image` (deprecated). A step can override it with its own `image` field.
-    Precedence on a backend that runs images: step > workflow > repository `base_image` > the
+    repository's `base_image` (deprecated). A step cannot set its own `image`: that is a
+    validation error. Precedence on a backend that runs images: workflow > repository `base_image` > the
     `base` of the global `task_image` in `runtime/runtime.yaml`, which counts only when it has no
     `components` (with components the task is refused: such an image must be built, and only the
-    local backend's Docker mode builds images). The local backend ignores `image` in process mode
-    and refuses a step `image` in Docker mode, where every task runs in the image built from
+    local backend's Docker mode builds images). The local backend ignores `image` in process mode;
+    in Docker mode every task runs in the image built from
     `task_image` (see `docs/user/local-docker.md`). Written as a reference with a digest
-    (`ghcr.io/acme/dev@sha256:…`) or as a map
-    `{ reference: ghcr.io/acme/dev:2026.10, digest_policy: resolve }` — in which case the tag is
-    converted into a digest once, when the task is created. The default `pinned` policy requires a
-    digest; a bare tag (or an implicit `latest`) is a validation error. The chosen image, its
+    (`ghcr.io/acme/dev@sha256:…`); a bare tag (or an implicit `latest`) is a validation error.
+    The chosen image, its
     digest and its source go into the task's `ResolvedEnvironment` and do not change after a later
     change to the definition.
 *   `default_model`, `default_effort`: The model tier and the effort of an agent step that names none.
@@ -323,7 +321,6 @@ has a different form for the same job.
     max_attempts: 3
     backoff: 5s
   max_entries: 5                     # entry limit; waiting for an operator decision
-  image: <image>                      # Override of the base image for this step (§3.2)
   allow_manual_override: false        # Legacy shape only (§3.7.8)
 ```
 
@@ -704,8 +701,10 @@ review_work:
 episode*. The episode is the id of the gate's pending input request. When the gate runs again (for
 example, in a review loop), it starts a new episode.
 
-**The queue entry.** The runner reports the rendered `watch` block with the pending input in its
-snapshot. The control plane then adds one queue entry for the episode. The entry has the task, the
+**The queue entry.** The runner reports the gate step and the rendered `params` with the pending
+input in its snapshot. The control plane takes the queue, the choices and the variables from that
+step in the task's pinned workflow definition, and adds one queue entry for the episode only when
+the step is a `decision` with `by: human` and a `watch` block there. The entry has the task, the
 episode and its start time, the step, the rendered `params`, and the choices and variables of the
 gate. One episode has at most one entry.
 
@@ -760,8 +759,9 @@ the control plane checks this when the gate starts.
 (`{{ context.event }}`) are removed. A workflow with `type: wait` does not load. The message tells
 you to put a `watch` block on a `decision` step with `by: human`.
 
-**Runner and control plane versions.** The runner reports the rendered `watch` of the gate in its
-snapshot (`gate_watch`). The runner protocol has no event delivery any more: `events` in the poll
+**Runner and control plane versions.** The runner reports the gate step and the rendered `params`
+in its snapshot (`gate_watch`); it does not report the queue, the choices or the variables. The
+control plane ignores those fields when an older runner still sends them. The runner protocol has no event delivery any more: `events` in the poll
 answer, `POST /runner/v1/events/{id}/ack` and `event_wait` in the snapshot are removed. Update the
 runner and the control plane together. A task that waits in a `wait` step must finish, or be
 cancelled, before the update (see [Updates](../operations/updates.md)).
@@ -988,7 +988,6 @@ The unified shape has no `human` action (use a decision step, §3.7.3). The lega
   timeout: <duration>
   retry_policy: { ... }
   max_entries: <int>
-  image: <image>
   workspaces: { ... }           # §3.2.1
   initial: <boolean>
 ```
@@ -1627,8 +1626,8 @@ Before a workflow is run, the definition must pass validation:
     *   A step variable is not named `workspace`. This is a load error.
 
 6.  **Images:**
-    *   `globals.image` and a step's `image` must be a valid OCI reference with an explicit tag or digest; under the `pinned` policy a digest is mandatory.
-    *   A terminal state must not override the image — it runs nothing.
+    *   `globals.image` must be a valid OCI reference pinned by digest (`<name>@sha256:<digest>`). A tag alone is a validation error. Narsor does not resolve tags: the earlier map form `{ reference, digest_policy }` no longer loads.
+    *   A state must not set its own `image`: per-step images are not supported.
 
 7.  **Unified shape (§3.7):**
     *   A step has `exit` or `choices`, never both. A terminal state has neither.

@@ -24,8 +24,7 @@ use narsor_engine::domain::{
 };
 use narsor_engine::environment::{
     BackendKind, BackendRecord, BackendSecret, EnvironmentCatalog, LaunchError, LaunchIntent,
-    LaunchResolver, ProfileRecord, ResolvedLaunch, RuntimeCatalog, StaticImageResolver, TrustScope,
-    WorkspaceRequest,
+    LaunchResolver, ProfileRecord, ResolvedLaunch, RuntimeCatalog, TrustScope, WorkspaceRequest,
 };
 use narsor_engine::registry::{RepositoryEntry, RepositoryRegistry};
 
@@ -85,10 +84,10 @@ fn intent(workflow: &str) -> LaunchIntent {
 }
 
 /// A workflow that works on repository `app` and pins no image itself.
-fn repository_workflow(image_line: &str, step_image_line: &str) -> String {
+fn repository_workflow(image_line: &str) -> String {
     format!(
         "name: on-app\nversion: 1\nglobals:\n  workspace:\n    type: git\n    repository: app\n\
-         {image_line}states:\n  work:\n{step_image_line}    action:\n      type: script\n      \
+         {image_line}states:\n  work:\n    action:\n      type: script\n      \
          command: \"true\"\n    choices: [success]\n    transitions:\n      success: done\n  \
          done:\n    description: finished\nterminal_states: [done]\n"
     )
@@ -133,7 +132,7 @@ fn a_repository_without_a_base_image_is_refused_before_anything_exists() {
     root.registry()
         .add(RepositoryEntry::new("app", "https://example.com/app.git"))
         .unwrap();
-    root.write_workflow("on-app", &repository_workflow("", ""));
+    root.write_workflow("on-app", &repository_workflow(""));
 
     let error = root.resolve(&on_app()).expect_err("no image anywhere");
     assert!(
@@ -158,7 +157,6 @@ fn a_repository_without_a_base_image_is_refused_before_anything_exists() {
             repository: "app".to_string()
         }
     );
-    assert!(!base.tag_resolved);
     // A converted `v1` workflow is one primary repository named after the
     // registry id.
     let [repository] = launch.spec.workspace.repositories.as_slice() else {
@@ -184,7 +182,7 @@ fn a_workflow_image_wins_over_the_repository_image() {
         .unwrap();
     root.write_workflow(
         "on-app",
-        &repository_workflow(&format!("  image: \"{}\"\n", pinned('e')), ""),
+        &repository_workflow(&format!("  image: \"{}\"\n", pinned('e'))),
     );
 
     let environment = root.resolve(&on_app()).unwrap().spec.environment;
@@ -196,93 +194,22 @@ fn a_workflow_image_wins_over_the_repository_image() {
             workflow: "on-app".to_string()
         }
     );
-    assert!(environment.step_images.is_empty());
 }
 
 #[test]
-fn a_step_image_wins_over_the_workflow_and_the_repository() {
+fn a_tag_without_a_digest_is_refused_at_workflow_load_as_an_invalid_image() {
     let root = TempRoot::new();
-    root.registry()
-        .add(
-            RepositoryEntry::new("app", "https://example.com/app.git")
-                .with_base_image(ImageSpec::pinned(pinned('d'))),
-        )
-        .unwrap();
-    root.write_workflow(
-        "on-app",
-        &repository_workflow(
-            &format!("  image: \"{}\"\n", pinned('e')),
-            &format!("    image: \"{}\"\n", pinned('f')),
-        ),
-    );
-
-    let environment = root.resolve(&on_app()).unwrap().spec.environment;
-    let step = environment.image_for_state("work").expect("step image");
-    assert_eq!(step.digest.as_str(), digest('f'));
-    assert_eq!(
-        step.source,
-        ImageSource::Step {
-            workflow: "on-app".to_string(),
-            state: "work".to_string()
-        }
-    );
-    assert_eq!(
-        environment.image_for_state("done").unwrap().digest.as_str(),
-        digest('e'),
-        "a state without an override runs the workflow image"
-    );
-}
-
-#[test]
-fn a_tag_without_a_digest_is_refused_unless_the_resolver_pins_it() {
-    let root = TempRoot::new();
-    let tagged = "ghcr.io/acme/dev:2026.10";
     root.write_workflow(
         "tagged",
-        &workflow_yaml("tagged", None).replacen(
-            "states:",
-            &format!(
-                "globals:\n  image:\n    reference: {tagged}\n    digest_policy: resolve\nstates:"
-            ),
-            1,
-        ),
+        &workflow_yaml("tagged", Some("ghcr.io/acme/dev:2026.10")),
     );
 
     let error = root
         .resolve(&intent("tagged"))
-        .expect_err("no tag resolution");
-    assert_eq!(error.code(), "unresolved_image", "{error}");
+        .expect_err("a tag is never resolved to a digest");
 
-    let images =
-        Arc::new(StaticImageResolver::new().with(tagged, ImageDigest::parse(digest('9')).unwrap()));
-    let resolve = |images: Arc<StaticImageResolver>| {
-        resolver(root.path())
-            .with_image_resolver(images)
-            .resolve(&intent("tagged"))
-    };
-    let launch = resolve(Arc::clone(&images)).expect("the tag resolves");
-    let base = launch.spec.environment.base_image.clone().unwrap();
-    assert!(base.tag_resolved);
-    assert_eq!(base.reference, tagged);
-    assert_eq!(base.pinned, format!("ghcr.io/acme/dev@{}", digest('9')));
-
-    // Moving the tag later changes new tasks only: the spec already built
-    // keeps its digest.
-    images.set(tagged, ImageDigest::parse(digest('8')).unwrap());
-    let later = resolve(images).unwrap();
-    assert_ne!(
-        later.spec.environment.identity,
-        launch.spec.environment.identity
-    );
-    assert_eq!(
-        launch.spec.environment.base_image.unwrap().digest.as_str(),
-        digest('9')
-    );
-
-    // Under the default pinned policy a tag is never resolved at all.
-    root.write_workflow("tagged", &workflow_yaml("tagged", Some(tagged)));
-    let error = root.resolve(&intent("tagged")).expect_err("pinned policy");
     assert_eq!(error.code(), "invalid_workflow", "{error}");
+    assert!(error.to_string().contains("no digest"), "{error}");
 }
 
 #[test]
@@ -896,7 +823,7 @@ fn unregistered_secret_references_are_refused() {
                 .with_git_credential("gitlab-token"),
         )
         .unwrap();
-    root.write_workflow("on-app", &repository_workflow("", ""));
+    root.write_workflow("on-app", &repository_workflow(""));
     let error = root.resolve(&on_app()).expect_err("unknown credential");
     assert_eq!(error.code(), "unregistered_secret", "{error}");
 }
@@ -960,7 +887,7 @@ fn a_local_backend_pins_an_unpinned_workspace_at_admission_not_creation() {
             "https://example.invalid/app.git",
         ))
         .unwrap();
-    root.write_workflow("on-app", &repository_workflow("", ""));
+    root.write_workflow("on-app", &repository_workflow(""));
 
     // No commit, and a remote that cannot even be reached: creation must not
     // touch the network, so it still succeeds and leaves the commit open.
@@ -1009,7 +936,7 @@ fn resolve_git_on_local(
     intent_commit: Option<&str>,
 ) -> narsor_engine::domain::GitIdentity {
     root.registry().add(entry).unwrap();
-    root.write_workflow("on-app", &repository_workflow(ref_line, ""));
+    root.write_workflow("on-app", &repository_workflow(ref_line));
     let launch = root
         .resolve(&LaunchIntent {
             backend: Some("local".to_string()),
@@ -1074,7 +1001,7 @@ fn an_explicit_workflow_ref_wins_over_the_repository_branch() {
 fn a_repository_or_branch_for_a_workspace_the_workflow_names_is_refused() {
     let root = TempRoot::new();
     root.registry().add(app_entry()).unwrap();
-    root.write_workflow("on-app", &repository_workflow("", ""));
+    root.write_workflow("on-app", &repository_workflow(""));
     for choice in [
         WorkspaceRequest {
             repository: Some("app".to_string()),
@@ -1150,7 +1077,7 @@ fn a_chosen_commit_must_be_a_full_commit_id() {
                 .with_git_credential("github-token"),
         )
         .unwrap();
-    root.write_workflow("on-app", &repository_workflow("", ""));
+    root.write_workflow("on-app", &repository_workflow(""));
 
     let short = root
         .resolve(&LaunchIntent {
@@ -1179,7 +1106,7 @@ fn a_chosen_commit_must_be_a_full_commit_id() {
 
     root.write_workflow(
         "on-nowhere",
-        &repository_workflow("", "").replace("repository: app", "repository: nowhere"),
+        &repository_workflow("").replace("repository: app", "repository: nowhere"),
     );
     let unknown = root
         .resolve(&LaunchIntent {
@@ -1634,7 +1561,7 @@ fn an_image_backend_leaves_an_unpinned_primary_to_the_runner_like_a_local_one() 
                 .with_base_image(ImageSpec::pinned(pinned('d'))),
         )
         .unwrap();
-    root.write_workflow("on-app", &repository_workflow("", ""));
+    root.write_workflow("on-app", &repository_workflow(""));
 
     let launch = root.resolve(&intent("on-app")).unwrap();
 
@@ -1954,7 +1881,7 @@ fn an_unchanged_catalogue_refreshes_to_the_identity_sealed_at_creation() {
                         .with_base_image(ImageSpec::pinned(pinned('d'))),
                 )
                 .unwrap();
-            root.write_workflow("on-app", &repository_workflow("", ""));
+            root.write_workflow("on-app", &repository_workflow(""));
             on_app()
         }),
         ("named profile and a repository credential", |root| {
@@ -1967,7 +1894,7 @@ fn an_unchanged_catalogue_refreshes_to_the_identity_sealed_at_creation() {
                 .unwrap();
             root.write_workflow(
                 "on-app",
-                &repository_workflow(&format!("  image: \"{}\"\n", pinned('e')), ""),
+                &repository_workflow(&format!("  image: \"{}\"\n", pinned('e'))),
             );
             LaunchIntent {
                 profile: Some("dev".to_string()),

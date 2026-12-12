@@ -1,0 +1,82 @@
+{
+  "version": 4,
+  "workflow_id": "wf",
+  "workflow_version": 2,
+  "inputs": {
+    "ticket": "A-1"
+  },
+  "workspace": {
+    "repositories": []
+  },
+  "environment": {
+    "base_image": {
+      "reference": "registry.example/base:1",
+      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "pinned": "registry.example/base@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tag_resolved": false,
+      "source": {
+        "kind": "workflow",
+        "workflow": "wf"
+      }
+    },
+    "step_images": {
+      "review": {
+        "reference": "registry.example/review:1",
+        "digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "pinned": "registry.example/review@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "tag_resolved": false,
+        "source": {
+          "kind": "step",
+          "workflow": "wf",
+          "state": "review"
+        }
+      }
+    },
+    "runtime_bundle": {
+      "reference": "registry.example/bundle:1",
+      "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "pinned": "registry.example/bundle@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "tag_resolved": false,
+      "source": {
+        "kind": "runtime_bundle"
+      }
+    },
+    "tools": {
+      "gh": {
+        "reference": "registry.example/gh:2",
+        "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "pinned": "registry.example/gh@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "tag_resolved": false,
+        "source": {
+          "kind": "tool",
+          "tool": "gh"
+        }
+      }
+    },
+    "profile": {
+      "id": "dev",
+      "version": 3,
+      "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "settings": {
+        "model": "opus"
+      },
+      "skills": [
+        "review"
+      ],
+      "tools": [
+        "gh"
+      ]
+    },
+    "harness": "claude",
+    "secrets": [],
+    "identity": "sha256:28286a979e3c44ab886870a522a8350e287bb4f1ef664bb5d91a291d76053809"
+  },
+  "resources": {
+    "cpu_millicores": 1000,
+    "memory_mib": 1024
+  },
+  "definition": null,
+  "ticket": "A-1",
+  "title": "Fixture",
+  "digest": "sha256:338f3342d4c815858b7bfd0ef1acc0d23885191fa4b311ef92b72d5cbdfcf1ae"
+}

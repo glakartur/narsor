@@ -441,7 +441,7 @@ fn compile_state(
         terminal_status,
         allow_manual_override: state.allow_manual_override,
         workspace,
-        image: state.image,
+        declares_image: state.declares_image,
     }
 }
 

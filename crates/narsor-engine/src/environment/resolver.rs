@@ -192,23 +192,13 @@ pub enum LaunchError {
         /// Component.
         component: String,
     },
-    /// An image reference is malformed or breaks its digest policy.
+    /// An image reference is malformed or not pinned to a digest.
     #[error("{field}: {error}")]
     InvalidImage {
         /// Where it is configured.
         field: String,
         /// What is wrong.
         error: ImageError,
-    },
-    /// A `resolve`-policy tag did not resolve.
-    #[error("{field}: image '{reference}' could not be resolved to a digest: {reason}")]
-    UnresolvedImage {
-        /// Where it is configured.
-        field: String,
-        /// The reference.
-        reference: String,
-        /// Why not.
-        reason: String,
     },
     /// A backend that runs images needs the runtime bundle (R20).
     #[error("backend '{0}' runs images, but no runtime bundle is configured in runtime.yaml")]
@@ -289,7 +279,6 @@ impl LaunchError {
             LaunchError::TaskImageStale { .. } => "task_image_stale",
             LaunchError::TaskImageHomeUnsupported { .. } => "task_image_home_unsupported",
             LaunchError::InvalidImage { .. } => "invalid_image",
-            LaunchError::UnresolvedImage { .. } => "unresolved_image",
             LaunchError::MissingRuntimeBundle(_) => "missing_runtime_bundle",
             LaunchError::InvalidRuntime(_) => "invalid_runtime",
             LaunchError::UnknownProfile(_) => "unknown_profile",
@@ -320,7 +309,7 @@ pub trait LaunchResolver: Send + Sync {
 
     /// Re-resolves only the catalogue-derived environment of the sealed
     /// `spec` of an existing task on `backend`, with the rules of creation:
-    /// base and step images, the task image (sealed only on a backend that
+    /// base image, the task image (sealed only on a backend that
     /// runs no images), the runtime bundle, tools, the profile by its stored
     /// id and its secret references, and the workspace's git credentials.
     /// The workspace, inputs, definition, resources, labels and fallback

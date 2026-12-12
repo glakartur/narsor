@@ -3,24 +3,37 @@
 //! command-line tools; the tests use an in-memory fake.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::Duration;
 
-use crate::names::InstanceName;
+use crate::config::NamespaceMode;
 use crate::Result;
 
 pub mod cli;
 #[cfg(test)]
 pub mod fake;
 
-/// The ConfigMap in the system namespace that maps users to namespaces.
+/// The ConfigMap in the system namespace that maps users to namespaces
+/// (`data`, which the gateway reads) and records each namespace's mode
+/// (an annotation per user).
 pub const REGISTRY_CONFIGMAP: &str = "narsor-instances";
-/// The ConfigMap of an instance's admission parameters (plan B).
-pub const ADMISSION_CONFIGMAP: &str = "narsor-admission";
+/// The prefix of the registry annotation that holds a user's namespace
+/// mode; an entry without it is in `create` mode.
+pub const REGISTRY_MODE_ANNOTATION_PREFIX: &str = "narsor.dev/namespace-mode.";
+/// The prefix of the registry annotation that holds the hardening
+/// outcomes the operator accepted for a user's instance; an entry without
+/// it accepts nothing.
+pub const REGISTRY_ACCEPTED_ANNOTATION_PREFIX: &str = "narsor.dev/accepted-outcomes.";
 /// The label `narsor-admin` sets on every object it creates; an existing
 /// object without it was made by somebody else.
 pub const CREATED_BY_LABEL: &str = "app.kubernetes.io/created-by";
 /// The value of [`CREATED_BY_LABEL`].
 pub const CREATED_BY: &str = "narsor-admin";
+
+/// Whether an object with `labels` was made by narsor-admin.
+pub fn created_by_narsor_admin(labels: &BTreeMap<String, String>) -> bool {
+    labels.get(CREATED_BY_LABEL).map(String::as_str) == Some(CREATED_BY)
+}
 
 /// The ConfigMap the gateway keeps an instance's sleep state in.
 pub const GATEWAY_STATE_CONFIGMAP: &str = "narsor-gateway-state";
@@ -32,6 +45,36 @@ pub struct Release {
     pub status: String,
     /// The description of its last revision (`narsor <version>`).
     pub description: String,
+}
+
+/// One instance of the registry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryEntry {
+    /// The instance namespace.
+    pub namespace: String,
+    /// Whether `narsor-admin` created the namespace.
+    pub mode: NamespaceMode,
+    /// The hardening outcomes the operator accepted as not delivered:
+    /// outcome id → when (RFC 3339).
+    pub accepted: BTreeMap<String, String>,
+}
+
+/// The cluster's answer to a server-side dry-run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DryRun {
+    /// The request would have been carried out.
+    Accepted,
+    /// The request was refused; the API server's message.
+    Refused(String),
+}
+
+/// A PersistentVolumeClaim an instance's removal deletes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pvc {
+    /// Its name.
+    pub name: String,
+    /// Its requested size (`10Gi`).
+    pub size: String,
 }
 
 /// What `narsor-admin` reads of a Deployment.
@@ -69,14 +112,17 @@ pub trait Cluster {
     ) -> Result<()>;
     /// `helm uninstall`.
     fn helm_uninstall(&self, release: &str) -> Result<()>;
-    /// Creates or updates the instance Namespace with `labels` and
-    /// `annotations`, plus the metadata that lets the release adopt it.
+    /// Creates or updates the Namespace with exactly `labels` and
+    /// `annotations` added to it.
     fn ensure_namespace(
         &self,
-        name: &InstanceName,
+        namespace: &str,
         labels: &BTreeMap<String, String>,
         annotations: &BTreeMap<String, String>,
     ) -> Result<()>;
+    /// Applies every manifest file of `dir` to `namespace`
+    /// (`kubectl apply -n <namespace> -f <dir>`).
+    fn apply_manifests(&self, namespace: &str, dir: &Path) -> Result<()>;
     /// The labels of the Namespace, `None` when it does not exist.
     fn namespace_labels(&self, namespace: &str) -> Result<Option<BTreeMap<String, String>>>;
     /// The labels of the Secret, `None` when it does not exist.
@@ -85,15 +131,6 @@ pub trait Cluster {
         namespace: &str,
         secret: &str,
     ) -> Result<Option<BTreeMap<String, String>>>;
-    /// Creates the instance's `narsor-admission` ConfigMap, exactly as the
-    /// chart would seed it from `values`, when it does not exist yet;
-    /// whether it was created. Without it, the shared admission bindings
-    /// deny every Pod and PVC of the namespace.
-    fn ensure_admission_params(
-        &self,
-        name: &InstanceName,
-        values: &serde_json::Value,
-    ) -> Result<bool>;
     /// Creates the Secret with one key, labelled [`CREATED_BY_LABEL`], when
     /// it does not exist; whether it was created. An existing Secret is
     /// never changed.
@@ -114,10 +151,15 @@ pub trait Cluster {
     fn data_summary(&self, namespace: &str) -> Result<Vec<String>>;
     /// Deletes the namespace and waits until it is gone.
     fn delete_namespace(&self, namespace: &str) -> Result<()>;
-    /// The registry: user → namespace.
-    fn registry(&self) -> Result<BTreeMap<String, String>>;
+    /// The PVCs of the namespace that Narsor made: the chart's and the
+    /// controller's task storage.
+    fn narsor_pvcs(&self, namespace: &str) -> Result<Vec<Pvc>>;
+    /// Deletes the PVCs; a missing one is skipped.
+    fn delete_pvcs(&self, namespace: &str, pvcs: &[String]) -> Result<()>;
+    /// The registry: user → entry.
+    fn registry(&self) -> Result<BTreeMap<String, RegistryEntry>>;
     /// Adds or replaces a registry entry.
-    fn registry_set(&self, user: &str, namespace: &str) -> Result<()>;
+    fn registry_set(&self, user: &str, entry: &RegistryEntry) -> Result<()>;
     /// Removes a registry entry.
     fn registry_remove(&self, user: &str) -> Result<()>;
     /// `GET path` on the instance's internal port with `bearer`: the status
@@ -130,4 +172,39 @@ pub trait Cluster {
     ) -> Result<Option<(u16, String)>>;
     /// The `data` of ConfigMap `narsor-gateway-state` (empty when missing).
     fn gateway_state(&self, namespace: &str) -> Result<BTreeMap<String, String>>;
+    /// Deletes Narsor's task Pods and task Secrets of the namespace and
+    /// waits until the Pods are gone, so their PVCs are free.
+    fn delete_task_objects(&self, namespace: &str) -> Result<()>;
+    /// Deletes the Secrets of the namespace that narsor-admin created.
+    fn delete_created_secrets(&self, namespace: &str) -> Result<()>;
+    /// The objects of the instance chart rendered with exactly `values`
+    /// (`helm template`), as the cluster would get them.
+    fn render_chart(
+        &self,
+        release: &str,
+        values: &serde_json::Value,
+    ) -> Result<Vec<serde_json::Value>>;
+    /// One object, `None` when it does not exist; `namespace` is `None`
+    /// for a cluster-scoped kind.
+    fn object(
+        &self,
+        namespace: Option<&str>,
+        kind: &str,
+        name: &str,
+    ) -> Result<Option<serde_json::Value>>;
+    /// Every object of `kind` in the namespace.
+    fn objects(&self, namespace: &str, kind: &str) -> Result<Vec<serde_json::Value>>;
+    /// Whether `user` may `verb` `resource` in the namespace
+    /// (`kubectl auth can-i --as`).
+    fn can_i(&self, namespace: &str, verb: &str, resource: &str, user: &str) -> Result<bool>;
+    /// A server-side dry-run create of `manifest` as `user`.
+    fn dry_run_create(
+        &self,
+        namespace: &str,
+        manifest: &serde_json::Value,
+        user: &str,
+    ) -> Result<DryRun>;
+    /// A server-side dry-run delete of one object as `user`.
+    fn dry_run_delete(&self, namespace: &str, kind: &str, name: &str, user: &str)
+        -> Result<DryRun>;
 }

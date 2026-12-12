@@ -7,7 +7,7 @@
 //! segment — is refused, so a request can never reach another instance or
 //! the internal routes.
 
-use crate::kube::is_dns_label;
+use narsor_shared::dns_name::is_dns_label;
 
 /// The instance of a request and the request target it gets.
 #[derive(Debug, Clone, PartialEq, Eq)]

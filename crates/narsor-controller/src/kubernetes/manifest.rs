@@ -23,7 +23,7 @@
 //!   `--launch-digest` in its arguments, R5) and owned by the Pod, so the garbage collector removes it with
 //!   its Pod and the controller never needs permission to delete Secrets.
 //!
-//! Tool credentials are never copied: a projected volume maps each approved
+//! Tool credentials are never copied: a projected volume maps each
 //! `secret-name/key` of the backend's namespace to one file per secret
 //! reference name, which is exactly the layout the runner's
 //! `--secrets-dir` expects (R19). The runner turns them into environment
@@ -40,17 +40,14 @@
 //! # Validation before creation
 //!
 //! [`plan`] refuses, before a single API call, everything the adapter cannot
-//! run faithfully: an image without a digest or from a registry outside the
-//! allow list, a missing base image or runtime bundle, per-step images, an
-//! unusable resource profile, a secret mapping the operator did not
-//! approve. [`check_pod_shape`] then re-checks the *generated* Pod against
-//! the very rules the cluster's admission policy enforces
-//! (`deploy/kubernetes/admission-policy.yaml`), so a generator bug is a
-//! clear refusal here rather than an opaque admission error there.
+//! run faithfully: an image without a digest, a missing base image or
+//! runtime bundle, a tool name that is not a DNS label, a secret reference
+//! name unsafe as a file name, an unusable resource profile, a control plane
+//! URL that is not http(s). Which registries and Secrets a Pod may use, and
+//! what a Pod may ask of its node, is the cluster's admission policy.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::names;
@@ -58,8 +55,8 @@ use narsor_controller_runtime::backend::{
     BackendError, BackendResult, TaskResources, WorkloadLaunch,
 };
 use narsor_model::domain::{ImageReference, ResolvedImage, SecretReference, TaskLaunchSpec};
-use narsor_shared::claude_profile;
 use narsor_shared::config::{HarnessHome, AGENT_ARGS_ENV};
+pub use narsor_shared::kubernetes_backend::{split_secret_key, KubernetesBackendConfig};
 
 /// Component label of a read-only runner's Pod.
 pub const READER_COMPONENT: &str = "reader";
@@ -80,7 +77,9 @@ pub const TOOLS_MOUNT: &str = "/opt/narsor-tools";
 pub const LAUNCH_MOUNT: &str = "/var/run/narsor/launch";
 /// The read-only tool secrets, one file per reference name.
 pub const SECRETS_MOUNT: &str = "/var/run/narsor/secrets";
-/// Where the Claude profile Secret is mounted, read-only.
+/// Where the Claude profile Secret is mounted, read-only, as one directory:
+/// every key a file named like the key. The runner brings Claude's
+/// configuration directory in the private HOME up to date with it.
 pub const CLAUDE_PROFILE_MOUNT: &str = "/var/run/narsor/claude-profile";
 /// Where a bundle image carries its payload.
 pub const BUNDLE_PAYLOAD: &str = "/narsor";
@@ -127,219 +126,6 @@ pub const SPEC_DIGEST_ANNOTATION: &str = "narsor.dev/launch-spec-digest";
 /// Longest tool name; it becomes part of a volume and container name.
 const MAX_TOOL_NAME: usize = 40;
 
-/// What the operator configures for a Kubernetes backend.
-///
-/// ```yaml
-/// storage_class: narsor-delete
-/// storage_mib: 10240
-/// workload_service_account: narsor-task
-/// allowed_registries: [ghcr.io/acme/, ghcr.io/narsor/]
-/// allowed_secrets: [narsor-github/token]
-/// ```
-///
-/// The same values parameterize the admission policy
-/// (`deploy/kubernetes/admission-policy.yaml`); keep them in step.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct KubernetesBackendConfig {
-    /// Namespace of the task objects; `None` uses the controller's own
-    /// (in-cluster) namespace or the one given on the command line.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub namespace: Option<String>,
-    /// Storage class of every task PVC. It must delete the backing volume
-    /// with the claim (`reclaimPolicy: Delete`): archive promises the
-    /// storage is gone (R34, KTD2).
-    pub storage_class: String,
-    /// Size of a task PVC, in MiB.
-    #[serde(default = "default_storage_mib")]
-    pub storage_mib: u64,
-    /// The zero-RBAC service account every task Pod runs as.
-    #[serde(default = "default_service_account")]
-    pub workload_service_account: String,
-    /// UID the runner runs as (non-root).
-    #[serde(default = "default_id")]
-    pub run_as_user: u32,
-    /// GID the runner runs as.
-    #[serde(default = "default_id")]
-    pub run_as_group: u32,
-    /// Group owning the mounted volumes, so the non-root runner can write
-    /// its storage and read its secrets.
-    #[serde(default = "default_id")]
-    pub fs_group: u32,
-    /// Registry prefixes (`ghcr.io/acme/`) every image must come from.
-    pub allowed_registries: Vec<String>,
-    /// The `secret-name/key` pairs of this namespace a task may mount —
-    /// the fixed secret mappings of KTD6.
-    #[serde(default)]
-    pub allowed_secrets: Vec<String>,
-    /// Optional dedicated Claude Code profile Secret, mounted read-only into
-    /// every Claude Code runner.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claude_profile_secret: Option<String>,
-    /// Optional `secret-key=relative/path` mappings for profile files.
-    /// Empty maps the one key `settings.json` to `settings.json`.
-    #[serde(default)]
-    pub claude_profile_files: Vec<String>,
-    /// How long a Pod may stay Pending (an image that never pulls, a
-    /// launch Secret that never arrived) before it counts as dead.
-    #[serde(default = "default_start_timeout")]
-    pub start_timeout_secs: u64,
-    /// Which HOME and harness configuration the runner gives every action,
-    /// on every Pod start. The default keeps the private HOME on the task
-    /// storage. `host` is the image's HOME — not on the task volume, so a
-    /// new Pod starts without the harness sessions of the last one — and a
-    /// harness directory must be a path the image or a mount provides.
-    #[serde(default)]
-    pub harness_home: HarnessHome,
-}
-
-fn default_storage_mib() -> u64 {
-    10 * 1024
-}
-
-fn default_service_account() -> String {
-    "narsor-task".to_string()
-}
-
-fn default_id() -> u32 {
-    1000
-}
-
-fn default_start_timeout() -> u64 {
-    15 * 60
-}
-
-impl KubernetesBackendConfig {
-    /// A configuration with the defaults and the two values that have none.
-    pub fn new(storage_class: impl Into<String>, allowed_registries: Vec<String>) -> Self {
-        Self {
-            namespace: None,
-            storage_class: storage_class.into(),
-            storage_mib: default_storage_mib(),
-            workload_service_account: default_service_account(),
-            run_as_user: default_id(),
-            run_as_group: default_id(),
-            fs_group: default_id(),
-            allowed_registries,
-            allowed_secrets: Vec::new(),
-            claude_profile_secret: None,
-            claude_profile_files: Vec::new(),
-            start_timeout_secs: default_start_timeout(),
-            harness_home: HarnessHome::default(),
-        }
-    }
-
-    /// Every problem with the configuration, empty when it is usable.
-    pub fn problems(&self) -> Vec<String> {
-        let mut problems = Vec::new();
-        if let Some(namespace) = &self.namespace {
-            if !names::is_dns_label(namespace) {
-                problems.push(format!("namespace '{namespace}' is not a DNS-1123 label"));
-            }
-        }
-        if !names::is_dns_subdomain(&self.storage_class) {
-            problems.push(format!(
-                "storage_class '{}' is not a valid name",
-                self.storage_class
-            ));
-        }
-        if self.storage_mib == 0 {
-            problems.push("storage_mib must be at least 1".to_string());
-        }
-        if !names::is_dns_subdomain(&self.workload_service_account) {
-            problems.push(format!(
-                "workload_service_account '{}' is not a valid name",
-                self.workload_service_account
-            ));
-        }
-        if self.run_as_user == 0 || self.run_as_group == 0 || self.fs_group == 0 {
-            problems.push("run_as_user, run_as_group and fs_group must not be 0 (root)".into());
-        }
-        if self.allowed_registries.is_empty() {
-            problems.push("allowed_registries must name at least one registry prefix".into());
-        }
-        for registry in &self.allowed_registries {
-            // A prefix without its slash would let `ghcr.io/acme` admit
-            // `ghcr.io/acme-evil/…`.
-            if !registry.ends_with('/') || registry.len() < 2 || registry.contains('@') {
-                problems.push(format!(
-                    "allowed registry '{registry}' must be a prefix ending in '/'"
-                ));
-            }
-        }
-        for mapping in &self.allowed_secrets {
-            if split_secret_key(mapping).is_none() {
-                problems.push(format!(
-                    "allowed secret '{mapping}' must be 'secret-name/key'"
-                ));
-            }
-        }
-        if let Some(secret) = &self.claude_profile_secret {
-            if !names::is_dns_subdomain(secret) {
-                problems.push(format!(
-                    "claude_profile_secret '{secret}' is not a valid Secret name"
-                ));
-            }
-            for mapping in &self.claude_profile_files {
-                if claude_profile::parse_mapping(mapping).is_none() {
-                    problems.push(format!(
-                        "Claude profile file '{mapping}' must be 'secret-key=relative/path'"
-                    ));
-                }
-            }
-            if self.harness_home.mode != narsor_shared::config::HomeMode::Private
-                || self.harness_home.claude_config_dir.is_some()
-            {
-                problems.push(
-                    "claude_profile_secret requires private HOME and no custom claude_config_dir"
-                        .into(),
-                );
-            }
-        }
-        if self.harness_home.claude_profile_source.is_some() {
-            problems.push(
-                "harness_home.claude_profile_source is not set by hand; \
-                 configure claude_profile_secret"
-                    .into(),
-            );
-        }
-        if self.start_timeout_secs == 0 {
-            problems.push("start_timeout_secs must be at least 1".to_string());
-        }
-        problems
-    }
-
-    /// The profile Secret's keys and the paths in Claude's configuration
-    /// directory they are files at, in the order configured.
-    pub fn claude_profile_mappings(&self) -> Vec<(String, String)> {
-        claude_profile::profile_mappings(&self.claude_profile_files)
-    }
-
-    /// The admission rules the generated Pod must satisfy.
-    pub fn shape_policy(&self) -> ShapePolicy {
-        ShapePolicy {
-            service_account: self.workload_service_account.clone(),
-            allowed_registries: self.allowed_registries.clone(),
-            allowed_secrets: self.allowed_secrets.iter().cloned().collect(),
-            profile_secret: self.claude_profile_secret.clone(),
-        }
-    }
-}
-
-fn claude_profile_items(config: &KubernetesBackendConfig) -> Vec<Value> {
-    config
-        .claude_profile_mappings()
-        .into_iter()
-        .map(|(key, path)| json!({"key": key, "path": path}))
-        .collect()
-}
-
-/// `secret-name/key` → its parts, when both are valid.
-pub fn split_secret_key(mapping: &str) -> Option<(&str, &str)> {
-    let (secret, key) = mapping.split_once('/')?;
-    (names::is_dns_subdomain(secret) && names::is_secret_key(key)).then_some((secret, key))
-}
-
 /// One tool package to materialize.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolBundle {
@@ -385,13 +171,9 @@ fn rejected(message: impl Into<String>) -> BackendError {
     BackendError::rejected(message)
 }
 
-/// Checks one pinned image: a digest, the `pinned` form of it, an allowed
-/// registry.
-fn check_image(
-    what: &str,
-    image: &ResolvedImage,
-    config: &KubernetesBackendConfig,
-) -> BackendResult<String> {
+/// Checks one pinned image: a digest and the `pinned` form of it. Which
+/// registries an image may come from is the cluster's admission policy.
+fn check_image(what: &str, image: &ResolvedImage) -> BackendResult<String> {
     let parsed = ImageReference::parse(&image.pinned)
         .map_err(|error| rejected(format!("{what}: {error}")))?;
     if parsed.digest.as_ref() != Some(&image.digest) || parsed.tag.is_some() {
@@ -400,26 +182,12 @@ fn check_image(
             image.pinned, image.digest
         )));
     }
-    if !config
-        .allowed_registries
-        .iter()
-        .any(|prefix| image.pinned.starts_with(prefix.as_str()))
-    {
-        return Err(rejected(format!(
-            "{what} '{}' is not from an allowed registry ({})",
-            image.pinned,
-            config.allowed_registries.join(", ")
-        )));
-    }
     Ok(image.pinned.clone())
 }
 
-/// Validates a launch against the backend's configuration — before any API
-/// call — and returns what the Pod is built from.
-pub fn plan(
-    config: &KubernetesBackendConfig,
-    launch: &WorkloadLaunch,
-) -> BackendResult<LaunchPlan> {
+/// Validates a launch's structure — before any API call — and returns what
+/// the Pod is built from.
+pub fn plan(launch: &WorkloadLaunch) -> BackendResult<LaunchPlan> {
     let spec: TaskLaunchSpec = serde_json::from_value(launch.launch_spec.clone())
         .map_err(|error| rejected(format!("the launch spec is malformed: {error}")))?;
     let environment = &spec.environment;
@@ -434,20 +202,12 @@ pub fn plan(
              repository's image or the global task image of runtime.yaml (task_image)",
         )
     })?;
-    let base_image = check_image("base image", base_image, config)?;
-    if !environment.step_images.is_empty() {
-        let states: Vec<&str> = environment.step_images.keys().map(String::as_str).collect();
-        return Err(rejected(format!(
-            "per-step images ({}) are not supported on Kubernetes: one task runs in one Pod \
-             on one base image",
-            states.join(", ")
-        )));
-    }
+    let base_image = check_image("base image", base_image)?;
     let bundle = environment
         .runtime_bundle
         .as_ref()
         .ok_or_else(|| rejected("the task pins no Narsor runtime bundle"))?;
-    let runtime_bundle = check_image("runtime bundle", bundle, config)?;
+    let runtime_bundle = check_image("runtime bundle", bundle)?;
     let mut tools = Vec::new();
     for (name, image) in &environment.tools {
         if name.len() > MAX_TOOL_NAME || !names::is_dns_label(name) {
@@ -457,7 +217,7 @@ pub fn plan(
         }
         tools.push(ToolBundle {
             name: name.clone(),
-            image: check_image(&format!("tool '{name}'"), image, config)?,
+            image: check_image(&format!("tool '{name}'"), image)?,
         });
     }
 
@@ -489,12 +249,6 @@ pub fn plan(
             return Err(rejected(format!(
                 "secret reference name '{}' cannot be a file name",
                 reference.name
-            )));
-        }
-        if !config.allowed_secrets.contains(&reference.key) {
-            return Err(rejected(format!(
-                "secret '{}' maps '{}', which this backend does not approve",
-                reference.name, reference.key
             )));
         }
         let (secret, key) = split_secret_key(&reference.key).ok_or_else(|| {
@@ -726,22 +480,21 @@ pub fn pod(
         volumes.push(json!({"name": "claude-profile", "secret": {
             "secretName": secret,
             "defaultMode": 0o440,
-            "items": claude_profile_items(config),
         }}));
         mounts.push(
             json!({"name": "claude-profile", "mountPath": CLAUDE_PROFILE_MOUNT, "readOnly": true}),
         );
     }
-    let harness_home = HarnessHome {
+    // Always the private HOME on the task storage.
+    let home = HarnessHome {
         claude_profile_source: config
             .claude_profile_secret
             .as_ref()
             .map(|_| CLAUDE_PROFILE_MOUNT.into()),
-        ..config.harness_home.clone()
+        ..HarnessHome::default()
     };
     args.extend(
-        harness_home
-            .runner_args()
+        home.runner_args()
             .into_iter()
             .map(|arg| arg.to_string_lossy().into_owned()),
     );
@@ -954,265 +707,4 @@ pub fn launch_secret_of(
             CREDENTIAL_KEY: launch.credential.expose(),
         },
     }))
-}
-
-/// The admission rules of KTD6, as the generated Pod must satisfy them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShapePolicy {
-    /// The one service account task Pods may use.
-    pub service_account: String,
-    /// Registry prefixes every image must start with.
-    pub allowed_registries: Vec<String>,
-    /// The `secret-name/key` pairs a projected volume may map.
-    pub allowed_secrets: BTreeSet<String>,
-    /// The one optional dedicated profile Secret Claude Code Pods may mount.
-    pub profile_secret: Option<String>,
-}
-
-/// Checks a Pod against the admission rules (mirrors
-/// `deploy/kubernetes/admission-policy.yaml`); every violation at once.
-pub fn check_pod_shape(pod: &Value, policy: &ShapePolicy) -> Result<(), Vec<String>> {
-    let mut problems = Vec::new();
-    let name = pod
-        .pointer("/metadata/name")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let empty = serde_json::Map::new();
-    let spec = pod.get("spec").and_then(Value::as_object).unwrap_or(&empty);
-    let field = |key: &str| spec.get(key);
-
-    if field("serviceAccountName").and_then(Value::as_str) != Some(&policy.service_account) {
-        problems.push(format!(
-            "the Pod must run as service account '{}'",
-            policy.service_account
-        ));
-    }
-    if field("automountServiceAccountToken") != Some(&Value::Bool(false)) {
-        problems.push("automountServiceAccountToken must be false".to_string());
-    }
-    for host in ["hostNetwork", "hostPID", "hostIPC"] {
-        if field(host) == Some(&Value::Bool(true)) {
-            problems.push(format!("{host} is not allowed"));
-        }
-    }
-    if field("restartPolicy").and_then(Value::as_str) != Some("Never") {
-        problems.push("restartPolicy must be Never".to_string());
-    }
-    if field("ephemeralContainers").is_some() {
-        problems.push("ephemeral containers are not allowed".to_string());
-    }
-    // The egress NetworkPolicy selects task Pods by these labels.
-    let label = |key: &str| {
-        pod.pointer("/metadata/labels")
-            .and_then(|labels| labels.get(key))
-            .and_then(Value::as_str)
-    };
-    if label(MANAGED_BY.0) != Some(MANAGED_BY.1)
-        || !matches!(label(COMPONENT_LABEL), Some("workload" | READER_COMPONENT))
-    {
-        problems.push(format!(
-            "task Pods carry {}: {} and {COMPONENT_LABEL} workload or {READER_COMPONENT}",
-            MANAGED_BY.0, MANAGED_BY.1
-        ));
-    }
-    if pod.pointer("/spec/securityContext/runAsNonRoot") != Some(&Value::Bool(true)) {
-        problems.push("securityContext.runAsNonRoot must be true".to_string());
-    }
-
-    let containers = ["initContainers", "containers"]
-        .into_iter()
-        .filter_map(|key| field(key).and_then(Value::as_array))
-        .flatten();
-    for container in containers {
-        let cname = container.get("name").and_then(Value::as_str).unwrap_or("?");
-        let image = container
-            .get("image")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if !is_pinned_image(image) {
-            problems.push(format!(
-                "container '{cname}': image '{image}' has no digest"
-            ));
-        }
-        if !policy
-            .allowed_registries
-            .iter()
-            .any(|prefix| image.starts_with(prefix.as_str()))
-        {
-            problems.push(format!(
-                "container '{cname}': image '{image}' is not from an allowed registry"
-            ));
-        }
-        let security = container.get("securityContext");
-        let flag = |key: &str| security.and_then(|s| s.get(key));
-        if flag("privileged") == Some(&Value::Bool(true)) {
-            problems.push(format!("container '{cname}' must not be privileged"));
-        }
-        if flag("allowPrivilegeEscalation") != Some(&Value::Bool(false)) {
-            problems.push(format!(
-                "container '{cname}' must set allowPrivilegeEscalation: false"
-            ));
-        }
-        let drops_all = security
-            .and_then(|s| s.pointer("/capabilities/drop"))
-            .and_then(Value::as_array)
-            .is_some_and(|drop| drop.iter().any(|cap| cap == "ALL"));
-        if !drops_all {
-            problems.push(format!("container '{cname}' must drop ALL capabilities"));
-        }
-        if security
-            .and_then(|s| s.pointer("/capabilities/add"))
-            .and_then(Value::as_array)
-            .is_some_and(|add| !add.is_empty())
-        {
-            problems.push(format!("container '{cname}' must not add capabilities"));
-        }
-        let host_port = container
-            .get("ports")
-            .and_then(Value::as_array)
-            .is_some_and(|ports| ports.iter().any(|port| port.get("hostPort").is_some()));
-        if host_port {
-            problems.push(format!("container '{cname}' must not use a host port"));
-        }
-        let env_from_other_objects = container.get("envFrom").is_some()
-            || container
-                .get("env")
-                .and_then(Value::as_array)
-                .is_some_and(|env| {
-                    env.iter().any(|var| {
-                        let Some(reference) = var.get("valueFrom") else {
-                            return false;
-                        };
-                        let key_ref = reference.get("configMapKeyRef");
-                        var.get("name").and_then(Value::as_str) != Some(RUNNER_ARGS_CONFIG_KEY)
-                            || key_ref
-                                .and_then(|key| key.get("name"))
-                                .and_then(Value::as_str)
-                                != Some(RUNNER_ARGS_CONFIG_MAP)
-                            || key_ref
-                                .and_then(|key| key.get("key"))
-                                .and_then(Value::as_str)
-                                != Some(RUNNER_ARGS_CONFIG_KEY)
-                            || reference.as_object().is_none_or(|value| value.len() != 1)
-                    })
-                });
-        if env_from_other_objects {
-            problems.push(format!(
-                "container '{cname}' may only read {AGENT_ARGS_ENV} from the controller ConfigMap"
-            ));
-        }
-    }
-
-    let volumes = field("volumes").and_then(Value::as_array);
-    for volume in volumes.into_iter().flatten() {
-        let vname = volume.get("name").and_then(Value::as_str).unwrap_or("?");
-        let kinds: Vec<&str> = volume
-            .as_object()
-            .map(|object| {
-                object
-                    .keys()
-                    .map(String::as_str)
-                    .filter(|key| *key != "name")
-                    .collect()
-            })
-            .unwrap_or_default();
-        match kinds.as_slice() {
-            ["emptyDir"] => {}
-            ["persistentVolumeClaim"] => {
-                let claim = volume
-                    .pointer("/persistentVolumeClaim/claimName")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                // A reader Pod (`…-reader`) mounts its task's storage, and
-                // only read-only; any other Pod mounts the claim of its own
-                // name.
-                let reader_of = name.strip_suffix(names::READER_SUFFIX);
-                let own = reader_of.unwrap_or(name);
-                if claim != format!("{own}{}", names::STORAGE_SUFFIX) {
-                    problems.push(format!(
-                        "volume '{vname}': claim '{claim}' is not this task's storage"
-                    ));
-                }
-                if reader_of.is_some()
-                    && volume.pointer("/persistentVolumeClaim/readOnly") != Some(&Value::Bool(true))
-                {
-                    problems.push(format!(
-                        "volume '{vname}': a reader Pod mounts the task storage read-only"
-                    ));
-                }
-            }
-            ["secret"] => {
-                let secret = volume
-                    .pointer("/secret/secretName")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let launch = secret.starts_with(&format!("{name}{}", names::LAUNCH_INFIX));
-                let profile = policy.profile_secret.as_deref() == Some(secret);
-                if !launch && !profile {
-                    problems.push(format!(
-                        "volume '{vname}': secret '{secret}' is not this Pod's launch secret"
-                    ));
-                }
-            }
-            ["projected"] => {
-                let sources = volume
-                    .pointer("/projected/sources")
-                    .and_then(Value::as_array);
-                for source in sources.into_iter().flatten() {
-                    let Some(secret) = source.get("secret") else {
-                        problems.push(format!(
-                            "volume '{vname}': only secret sources may be projected"
-                        ));
-                        continue;
-                    };
-                    if source.as_object().is_some_and(|object| object.len() != 1) {
-                        problems.push(format!(
-                            "volume '{vname}': only secret sources may be projected"
-                        ));
-                    }
-                    let secret_name = secret
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let items = secret.get("items").and_then(Value::as_array);
-                    if items.is_none_or(|items| items.is_empty()) {
-                        problems.push(format!(
-                            "volume '{vname}': secret '{secret_name}' must list its approved keys"
-                        ));
-                    }
-                    for item in items.into_iter().flatten() {
-                        let key = item.get("key").and_then(Value::as_str).unwrap_or_default();
-                        let mapping = format!("{secret_name}/{key}");
-                        if !policy.allowed_secrets.contains(&mapping) {
-                            problems.push(format!(
-                                "volume '{vname}': secret mapping '{mapping}' is not approved"
-                            ));
-                        }
-                    }
-                }
-            }
-            other => problems.push(format!(
-                "volume '{vname}': volume type {other:?} is not allowed"
-            )),
-        }
-    }
-
-    if problems.is_empty() {
-        Ok(())
-    } else {
-        Err(problems)
-    }
-}
-
-/// `…@sha256:<64 lowercase hex>`.
-fn is_pinned_image(image: &str) -> bool {
-    image
-        .rsplit_once("@sha256:")
-        .is_some_and(|(repository, hex)| {
-            !repository.is_empty()
-                && hex.len() == 64
-                && hex
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        })
 }

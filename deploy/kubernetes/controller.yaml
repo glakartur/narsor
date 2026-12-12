@@ -6,8 +6,6 @@
 #     Pods reach the control plane under another URL). In a cluster with the
 #     narsor-instance chart the URL is the server's internal Service,
 #     http://narsor-server.<ns>.svc:8081;
-#   * keep backend.yaml in step with the admission parameters
-#     (admission-policy.yaml, ConfigMap narsor-admission);
 #   * create the one-time enrollment code Secret (first start only). The code
 #     reaches the controller only through NARSOR_ENROLLMENT_CODE (or
 #     --enrollment-code-file), never as a command-line argument:
@@ -17,9 +15,10 @@
 #     (0600) to its state volume and from then on ignores the code; delete
 #     the Secret afterwards;
 #   * to edit the Claude profile Secret (claude_profile_secret below), run
-#     `narsor-cli harness-profile edit` on your own computer, with Claude Code
-#     and kubectl (rights to get, create and update Secrets and to get
-#     ConfigMaps in this namespace). The controller has no right to it.
+#     `narsor-cli harness-profile edit --secret <name> --namespace <ns>` on
+#     your own computer, with Claude Code and kubectl (rights to get, create
+#     and update Secrets in this namespace). The controller has no right to
+#     it.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -35,20 +34,11 @@ data:
     run_as_user: 1000
     run_as_group: 1000
     fs_group: 1000
-    allowed_registries:
-      - registry.example/
-      - ghcr.io/OWNER/
-    allowed_secrets:
-      - narsor-github/token
     start_timeout_secs: 900
     # Optional: the Claude Code profile every Claude Code task Pod mounts
-    # read-only, and its Secret keys as paths in Claude's configuration
-    # directory. Keep the name in step with controller-rbac.yaml and the
-    # admission ConfigMap's profileSecret.
+    # read-only as one directory; each Secret key is a file name in Claude's
+    # configuration directory (settings.json, .credentials.json, ...).
     # claude_profile_secret: narsor-claude-profile
-    # claude_profile_files:
-    #   - settings=settings.json
-    #   - auth=.credentials.json
   # Optional. The controller forwards only this key to runner Pods; it does
   # not parse or rewrite the value. Each list item is one argv token.
   # NARSOR_RUNNER__AGENT_ARGS: |

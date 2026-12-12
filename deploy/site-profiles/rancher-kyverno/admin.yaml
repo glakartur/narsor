@@ -1,0 +1,51 @@
+# Example site profile for a Rancher cluster with Kyverno and Rancher
+# project quotas, where a project owner has namespace-level rights only.
+# Copy this directory, replace every CHANGE-ME value and point
+# `narsor-admin --config` at your copy.
+system_namespace: narsor-system
+chart: oci://registry.example.com/charts/narsor-instance
+instance_url: https://{user}.narsor.example.com
+oidc:
+  issuer: https://issuer.example.com
+  audience: narsor-api
+images: v1.4.0
+
+# The Rancher project owns the namespaces: create each instance namespace
+# in the project first (`narsor-u-<user>`, or the name you pass with
+# `--namespace`). narsor-admin refuses an absent namespace and never
+# changes the Namespace object. Rancher refuses Pod Security labels from a
+# project owner, so none are set.
+#
+# Kyverno on the cluster refuses a Namespace without these annotations.
+# In `existing` mode narsor-admin does not write them; they record what the
+# namespace must carry when you create it. With `mode: create` (when you
+# may create namespaces) narsor-admin writes them.
+namespace:
+  mode: existing
+  annotations:
+    contact: CHANGE-ME@example.com
+    project-jira: CHANGE-ME
+    ABS-product: CHANGE-ME
+    # field.cattle.io/projectId: c-xxxxx:p-yyyyy   # with mode: create
+
+# One of the cluster's ceph04-* StorageClasses (`kubectl get storageclass`);
+# they use reclaimPolicy: Delete. Use the same name in
+# manifests/kyverno-policy.yaml.
+task_storage_class: ceph04-CHANGE-ME
+
+# Applied with `kubectl apply -n <instance namespace>` to every instance.
+# No ResourceQuota or LimitRange: Rancher sets them from the project, and
+# a project owner can only read them.
+manifests: manifests
+
+values:
+  server:
+    trustedProxies: [10.42.0.0/16]
+  # A task must fit the Rancher namespace quota next to the server and the
+  # controller (`narsor-admin doctor` checks this as quota-fits-task).
+  # Raise these after the cluster administrators raise the namespace
+  # quota.
+  backend:
+    maxConcurrentTasks: 1
+    defaultResources: {cpuMillicores: 500, memoryMib: 512}
+    maxResources: {cpuMillicores: 1000, memoryMib: 512}

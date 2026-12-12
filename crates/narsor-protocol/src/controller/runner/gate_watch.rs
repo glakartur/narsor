@@ -1,17 +1,37 @@
 //! A `decision` gate (`by: human`) on an observer queue, on the runner
 //! channel.
 //!
-//! The runner reports the gate's rendered `watch` block in its snapshot, next
-//! to the pending input request it belongs to ([`GateWatch`]). The episode of
-//! the gate is the id of that request (`pending_input.id`): the control plane
-//! keys its queue entry by task and episode.
+//! The runner reports the gate it waits at in its snapshot, next to the
+//! pending input request it belongs to ([`ReportedGate`]): the step and the
+//! params it rendered, which only the runner knows. The control plane takes
+//! the queue, the choices and the variables from the task's pinned workflow
+//! definition ([`GateWatch`]). The episode of the gate is the id of that
+//! request (`pending_input.id`): the control plane keys its queue entry by
+//! task and episode.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-/// The `watch` block of the gate a runner waits at, its `params` rendered
-/// when the gate started, with the choices and variables an answer may use.
+/// The gate a runner waits at, as the runner reports it: the step and the
+/// params of its `watch` block, rendered when the gate started.
+///
+/// Unknown fields are ignored, not refused: a runner from before the server
+/// derived the gate still sends `queue`, `choices` and `variables`, and a
+/// stored request may hold them. The server never reads them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportedGate {
+    /// The workflow state of the gate.
+    pub step: String,
+    /// The rendered params. Narsor does not interpret any value.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
+}
+
+/// The `watch` block of the gate a task waits at, as the control plane
+/// builds it from the task's pinned workflow definition: the queue, the
+/// params the runner rendered, and the choices and variables an answer may
+/// use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GateWatch {
     /// The workflow state of the gate.

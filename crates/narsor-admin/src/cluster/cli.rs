@@ -8,20 +8,30 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{
-    Cluster, Deployment, Release, ADMISSION_CONFIGMAP, CREATED_BY, CREATED_BY_LABEL,
-    GATEWAY_STATE_CONFIGMAP, REGISTRY_CONFIGMAP,
+    Cluster, Deployment, DryRun, Pvc, RegistryEntry, Release, CREATED_BY, CREATED_BY_LABEL,
+    GATEWAY_STATE_CONFIGMAP, REGISTRY_ACCEPTED_ANNOTATION_PREFIX, REGISTRY_CONFIGMAP,
+    REGISTRY_MODE_ANNOTATION_PREFIX,
 };
-use crate::config::AdminConfig;
-use crate::names::InstanceName;
+use crate::config::{AdminConfig, NamespaceMode};
 use crate::{AdminError, Result};
 
 /// The oldest Helm this tool works with (OCI charts without a flag).
 const MIN_HELM: (u64, u64) = (3, 8);
 /// The internal port of the server Service when the values name none.
 const DEFAULT_INTERNAL_PORT: u64 = 8081;
+/// The label selector of the task Pods and task Secrets the controller
+/// makes.
+const TASK_OBJECT_SELECTOR: &str = "app.kubernetes.io/managed-by=narsor";
+/// The label selectors of the PVCs Narsor makes: the chart's and the
+/// controller's task storage.
+const NARSOR_PVC_SELECTORS: [&str; 2] = [
+    "app.kubernetes.io/part-of=narsor",
+    "app.kubernetes.io/managed-by=narsor",
+];
 
 /// The arguments of `helm upgrade` for one instance. Never
 /// `--reuse-values`: the admin configuration is the source of truth.
@@ -57,6 +67,90 @@ pub fn helm_upgrade_args(
         args.extend(["--kube-context".to_string(), context.to_string()]);
     }
     args
+}
+
+/// The arguments of `helm template` for one instance.
+pub fn helm_template_args(
+    release: &str,
+    chart: &str,
+    version: Option<&str>,
+    values_file: &Path,
+    namespace: &str,
+) -> Vec<String> {
+    let mut args = [
+        "template",
+        release,
+        chart,
+        "--namespace",
+        namespace,
+        "-f",
+        &values_file.display().to_string(),
+    ]
+    .map(str::to_string)
+    .to_vec();
+    if let Some(version) = version {
+        args.extend(["--version".to_string(), version.to_string()]);
+    }
+    args
+}
+
+/// The arguments of a server-side dry-run create, from stdin, as `user`.
+pub fn dry_run_create_args(namespace: &str, user: &str) -> Vec<String> {
+    [
+        "create",
+        "-n",
+        namespace,
+        "-f",
+        "-",
+        "--dry-run=server",
+        &format!("--as={user}"),
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+
+/// The arguments of a server-side dry-run delete as `user`.
+pub fn dry_run_delete_args(namespace: &str, kind: &str, name: &str, user: &str) -> Vec<String> {
+    [
+        "delete",
+        kind,
+        name,
+        "-n",
+        namespace,
+        "--dry-run=server",
+        &format!("--as={user}"),
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+
+/// The arguments of `kubectl auth can-i` as `user`.
+pub fn can_i_args(namespace: &str, verb: &str, resource: &str, user: &str) -> Vec<String> {
+    [
+        "auth",
+        "can-i",
+        verb,
+        resource,
+        "-n",
+        namespace,
+        &format!("--as={user}"),
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+
+/// The objects of a multi-document YAML stream; empty documents are
+/// skipped.
+pub fn yaml_documents(text: &str) -> Result<Vec<Value>> {
+    let mut documents = Vec::new();
+    for document in serde_yaml::Deserializer::from_str(text) {
+        let value = Value::deserialize(document)
+            .map_err(|error| AdminError::Cluster(format!("helm template: {error}")))?;
+        if value.is_object() {
+            documents.push(value);
+        }
+    }
+    Ok(documents)
 }
 
 /// The local port of the first line `kubectl port-forward` prints
@@ -135,17 +229,21 @@ impl CliCluster {
         run_tool(&mut self.kubectl_command(args), Some(input))
     }
 
+    fn kubectl_args(&self, args: &[String]) -> Command {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.kubectl_command(&args)
+    }
+
     fn get_json(&self, namespace: &str, kind: &str, name: &str) -> Result<Option<Value>> {
-        let text = self.kubectl(&[
-            "get",
-            kind,
-            name,
-            "-n",
-            namespace,
-            "--ignore-not-found",
-            "-o",
-            "json",
-        ])?;
+        self.get_object(Some(namespace), kind, name)
+    }
+
+    fn get_object(&self, namespace: Option<&str>, kind: &str, name: &str) -> Result<Option<Value>> {
+        let mut args = vec!["get", kind, name, "--ignore-not-found", "-o", "json"];
+        if let Some(namespace) = namespace {
+            args.extend(["-n", namespace]);
+        }
+        let text = self.kubectl(&args)?;
         if text.trim().is_empty() {
             return Ok(None);
         }
@@ -177,13 +275,6 @@ impl CliCluster {
         }
     }
 
-    fn adoption_annotations(&self, release: &str) -> Value {
-        json!({
-            "meta.helm.sh/release-name": release,
-            "meta.helm.sh/release-namespace": self.system_namespace,
-        })
-    }
-
     fn ensure_registry(&self) -> Result<()> {
         if self.exists(&self.system_namespace, "configmap", REGISTRY_CONFIGMAP)? {
             return Ok(());
@@ -201,7 +292,7 @@ impl CliCluster {
         .map(|_| ())
     }
 
-    fn patch_registry(&self, data: Value) -> Result<()> {
+    fn patch_registry(&self, patch: Value) -> Result<()> {
         self.ensure_registry()?;
         self.kubectl(&[
             "patch",
@@ -212,7 +303,7 @@ impl CliCluster {
             "--type",
             "merge",
             "-p",
-            &json!({ "data": data }).to_string(),
+            &patch.to_string(),
         ])
         .map(|_| ())
     }
@@ -234,6 +325,19 @@ fn missing_tool(tool: &str, error: AdminError) -> AdminError {
 /// Runs a tool and returns its stdout, or its stderr as the error.
 fn run_tool(command: &mut Command, input: Option<&str>) -> Result<String> {
     let program = command.get_program().to_string_lossy().into_owned();
+    let output = run_tool_output(command, input)?;
+    if !output.status.success() {
+        return Err(AdminError::Cluster(format!(
+            "{program} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Runs a tool and returns its output, whatever its exit status.
+fn run_tool_output(command: &mut Command, input: Option<&str>) -> Result<std::process::Output> {
+    let program = command.get_program().to_string_lossy().into_owned();
     command
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -251,16 +355,18 @@ fn run_tool(command: &mut Command, input: Option<&str>) -> Result<String> {
             .write_all(input.as_bytes())
             .map_err(|error| AdminError::Cluster(format!("{program}: {error}")))?;
     }
-    let output = child
+    child
         .wait_with_output()
-        .map_err(|error| AdminError::Cluster(format!("{program}: {error}")))?;
-    if !output.status.success() {
-        return Err(AdminError::Cluster(format!(
-            "{program} failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+        .map_err(|error| AdminError::Cluster(format!("{program}: {error}")))
+}
+
+/// The answer of a dry-run: refused when the tool failed, with its stderr.
+fn dry_run_answer(output: std::process::Output) -> DryRun {
+    if output.status.success() {
+        DryRun::Accepted
+    } else {
+        DryRun::Refused(String::from_utf8_lossy(&output.stderr).trim().to_string())
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// A `0600` file with `values`, deleted on drop.
@@ -290,6 +396,47 @@ impl Drop for ValuesFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
+}
+
+fn registry_mode_annotation(user: &str) -> String {
+    format!("{REGISTRY_MODE_ANNOTATION_PREFIX}{user}")
+}
+
+fn registry_accepted_annotation(user: &str) -> String {
+    format!("{REGISTRY_ACCEPTED_ANNOTATION_PREFIX}{user}")
+}
+
+/// The entries of the registry ConfigMap. The gateway reads only `data`
+/// (user → namespace); the rest of an entry lives in annotations. A user
+/// without a mode annotation (written before namespace modes existed) is
+/// in `create` mode; one without accepted outcomes (or with an unreadable
+/// list) accepts nothing.
+pub fn registry_entries(configmap: &Value) -> BTreeMap<String, RegistryEntry> {
+    let annotations = string_map(&configmap["metadata"]["annotations"]);
+    string_map(&configmap["data"])
+        .into_iter()
+        .map(|(user, namespace)| {
+            let mode = match annotations
+                .get(&registry_mode_annotation(&user))
+                .map(String::as_str)
+            {
+                Some("existing") => NamespaceMode::Existing,
+                _ => NamespaceMode::Create,
+            };
+            let accepted = annotations
+                .get(&registry_accepted_annotation(&user))
+                .and_then(|text| serde_json::from_str(text).ok())
+                .unwrap_or_default();
+            (
+                user,
+                RegistryEntry {
+                    namespace,
+                    mode,
+                    accepted,
+                },
+            )
+        })
+        .collect()
 }
 
 fn string_map(value: &Value) -> BTreeMap<String, String> {
@@ -400,27 +547,26 @@ impl Cluster for CliCluster {
 
     fn ensure_namespace(
         &self,
-        name: &InstanceName,
+        namespace: &str,
         labels: &BTreeMap<String, String>,
         annotations: &BTreeMap<String, String>,
     ) -> Result<()> {
-        let mut labels = labels.clone();
-        labels.insert(
-            "app.kubernetes.io/managed-by".to_string(),
-            "Helm".to_string(),
-        );
-        let mut all_annotations = string_map(&self.adoption_annotations(&name.release));
-        all_annotations.extend(annotations.clone());
         let namespace = json!({
             "apiVersion": "v1",
             "kind": "Namespace",
             "metadata": {
-                "name": name.namespace,
+                "name": namespace,
                 "labels": labels,
-                "annotations": all_annotations,
+                "annotations": annotations,
             },
         });
         self.kubectl_stdin(&["apply", "-f", "-"], &namespace.to_string())
+            .map(|_| ())
+    }
+
+    fn apply_manifests(&self, namespace: &str, dir: &Path) -> Result<()> {
+        let dir = dir.display().to_string();
+        self.kubectl(&["apply", "-n", namespace, "-f", &dir])
             .map(|_| ())
     }
 
@@ -466,46 +612,6 @@ impl Cluster for CliCluster {
                 .map_err(|error| AdminError::Cluster(format!("kubectl get secret: {error}")))?
         };
         Ok(Some(string_map(&labels)))
-    }
-
-    fn ensure_admission_params(&self, name: &InstanceName, values: &Value) -> Result<bool> {
-        if self.exists(&name.namespace, "configmap", ADMISSION_CONFIGMAP)? {
-            return Ok(false);
-        }
-        // Rendered by the chart itself, so the data is exactly what it
-        // would seed; `helm template` sees no cluster, so it renders it.
-        let file = ValuesFile::write(values)?;
-        let mut args = vec![
-            "template".to_string(),
-            name.release.clone(),
-            self.chart.clone(),
-            "--namespace".to_string(),
-            self.system_namespace.clone(),
-            "-f".to_string(),
-            file.0.display().to_string(),
-            "--show-only".to_string(),
-            "templates/admission-params.yaml".to_string(),
-        ];
-        if let Some(version) = &self.chart_version {
-            args.extend(["--version".to_string(), version.clone()]);
-        }
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let rendered = run_tool(Command::new("helm").args(&args), None)?;
-        let mut manifest: Value = serde_yaml::from_str(&rendered)
-            .map_err(|error| AdminError::Cluster(format!("helm template: {error}")))?;
-        let annotations = &mut manifest["metadata"]["annotations"];
-        if !annotations.is_object() {
-            *annotations = json!({});
-        }
-        for (key, value) in string_map(&self.adoption_annotations(&name.release)) {
-            annotations[key] = Value::String(value);
-        }
-        let labels = &mut manifest["metadata"]["labels"];
-        if !labels.is_object() {
-            *labels = json!({});
-        }
-        labels[CREATED_BY_LABEL] = json!(CREATED_BY);
-        self.create(&manifest)
     }
 
     fn create_secret_if_absent(
@@ -612,19 +718,77 @@ impl Cluster for CliCluster {
         .map(|_| ())
     }
 
-    fn registry(&self) -> Result<BTreeMap<String, String>> {
+    fn narsor_pvcs(&self, namespace: &str) -> Result<Vec<Pvc>> {
+        let mut pvcs: Vec<Pvc> = Vec::new();
+        for selector in NARSOR_PVC_SELECTORS {
+            let text =
+                self.kubectl(&["get", "pvc", "-n", namespace, "-l", selector, "-o", "json"])?;
+            let list: Value = serde_json::from_str(&text)
+                .map_err(|error| AdminError::Cluster(format!("kubectl get pvc: {error}")))?;
+            for item in list["items"].as_array().into_iter().flatten() {
+                let name = item["metadata"]["name"].as_str().unwrap_or_default();
+                if pvcs.iter().all(|pvc| pvc.name != name) {
+                    pvcs.push(Pvc {
+                        name: name.to_string(),
+                        size: item["spec"]["resources"]["requests"]["storage"]
+                            .as_str()
+                            .unwrap_or("?")
+                            .to_string(),
+                    });
+                }
+            }
+        }
+        Ok(pvcs)
+    }
+
+    fn delete_pvcs(&self, namespace: &str, pvcs: &[String]) -> Result<()> {
+        if pvcs.is_empty() {
+            return Ok(());
+        }
+        // The kubernetes.io/pvc-protection finalizer holds a claim until no
+        // Pod uses it: do not wait for it.
+        let mut args = vec![
+            "delete",
+            "pvc",
+            "-n",
+            namespace,
+            "--ignore-not-found",
+            "--wait=false",
+        ];
+        args.extend(pvcs.iter().map(String::as_str));
+        self.kubectl(&args).map(|_| ())
+    }
+
+    fn registry(&self) -> Result<BTreeMap<String, RegistryEntry>> {
         Ok(self
             .get_json(&self.system_namespace, "configmap", REGISTRY_CONFIGMAP)?
-            .map(|map| string_map(&map["data"]))
+            .map(|map| registry_entries(&map))
             .unwrap_or_default())
     }
 
-    fn registry_set(&self, user: &str, namespace: &str) -> Result<()> {
-        self.patch_registry(json!({ user: namespace }))
+    fn registry_set(&self, user: &str, entry: &RegistryEntry) -> Result<()> {
+        let mode = match entry.mode {
+            NamespaceMode::Create => "create",
+            NamespaceMode::Existing => "existing",
+        };
+        let accepted = (!entry.accepted.is_empty()).then(|| json!(entry.accepted).to_string());
+        self.patch_registry(json!({
+            "metadata": {"annotations": {
+                registry_mode_annotation(user): mode,
+                registry_accepted_annotation(user): accepted,
+            }},
+            "data": {user: entry.namespace},
+        }))
     }
 
     fn registry_remove(&self, user: &str) -> Result<()> {
-        self.patch_registry(json!({ user: null }))
+        self.patch_registry(json!({
+            "metadata": {"annotations": {
+                registry_mode_annotation(user): null,
+                registry_accepted_annotation(user): null,
+            }},
+            "data": {user: null},
+        }))
     }
 
     fn internal_get(
@@ -693,6 +857,96 @@ impl Cluster for CliCluster {
             .map(|map| string_map(&map["data"]))
             .unwrap_or_default())
     }
+
+    fn delete_task_objects(&self, namespace: &str) -> Result<()> {
+        self.kubectl(&[
+            "delete",
+            "pod,secret",
+            "-n",
+            namespace,
+            "-l",
+            TASK_OBJECT_SELECTOR,
+            "--ignore-not-found",
+            "--wait=true",
+        ])
+        .map(|_| ())
+    }
+
+    fn delete_created_secrets(&self, namespace: &str) -> Result<()> {
+        let selector = format!("{CREATED_BY_LABEL}={CREATED_BY}");
+        self.kubectl(&[
+            "delete",
+            "secret",
+            "-n",
+            namespace,
+            "-l",
+            &selector,
+            "--ignore-not-found",
+        ])
+        .map(|_| ())
+    }
+
+    fn render_chart(&self, release: &str, values: &Value) -> Result<Vec<Value>> {
+        let file = ValuesFile::write(values)?;
+        let args = helm_template_args(
+            release,
+            &self.chart,
+            self.chart_version.as_deref(),
+            &file.0,
+            &self.system_namespace,
+        );
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        yaml_documents(&self.helm(&args)?)
+    }
+
+    fn object(&self, namespace: Option<&str>, kind: &str, name: &str) -> Result<Option<Value>> {
+        self.get_object(namespace, kind, name)
+    }
+
+    fn objects(&self, namespace: &str, kind: &str) -> Result<Vec<Value>> {
+        let text = self.kubectl(&["get", kind, "-n", namespace, "-o", "json"])?;
+        let list: Value = serde_json::from_str(&text)
+            .map_err(|error| AdminError::Cluster(format!("kubectl get {kind}: {error}")))?;
+        Ok(list["items"].as_array().cloned().unwrap_or_default())
+    }
+
+    fn can_i(&self, namespace: &str, verb: &str, resource: &str, user: &str) -> Result<bool> {
+        // Exit status 1 with "no" is an answer, not a failure.
+        let output = run_tool_output(
+            &mut self.kubectl_args(&can_i_args(namespace, verb, resource, user)),
+            None,
+        )?;
+        match String::from_utf8_lossy(&output.stdout).trim() {
+            "yes" => Ok(true),
+            "no" => Ok(false),
+            _ => Err(AdminError::Cluster(format!(
+                "kubectl auth can-i failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ))),
+        }
+    }
+
+    fn dry_run_create(&self, namespace: &str, manifest: &Value, user: &str) -> Result<DryRun> {
+        let output = run_tool_output(
+            &mut self.kubectl_args(&dry_run_create_args(namespace, user)),
+            Some(&manifest.to_string()),
+        )?;
+        Ok(dry_run_answer(output))
+    }
+
+    fn dry_run_delete(
+        &self,
+        namespace: &str,
+        kind: &str,
+        name: &str,
+        user: &str,
+    ) -> Result<DryRun> {
+        let output = run_tool_output(
+            &mut self.kubectl_args(&dry_run_delete_args(namespace, kind, name, user)),
+            None,
+        )?;
+        Ok(dry_run_answer(output))
+    }
 }
 
 #[cfg(test)]
@@ -746,6 +1000,67 @@ mod tests {
         assert!(text.contains("--kube-context prod"), "{text}");
         for args in [&add, &upgrade] {
             assert!(!joined(args).contains("--reuse-values"));
+        }
+    }
+
+    #[test]
+    fn registry_entries_without_a_mode_or_acceptance_are_in_create_mode_and_accept_nothing() {
+        let configmap = json!({
+            "metadata": {"annotations": {
+                "narsor.dev/namespace-mode.bob": "existing",
+                "narsor.dev/accepted-outcomes.bob":
+                    r#"{"no-privileged-pods":"2026-12-12T10:00:00Z"}"#,
+            }},
+            "data": {"alice": "narsor-u-alice", "bob": "team-ns"},
+        });
+        let entries = registry_entries(&configmap);
+        assert_eq!(
+            entries["alice"],
+            RegistryEntry {
+                namespace: "narsor-u-alice".to_string(),
+                mode: NamespaceMode::Create,
+                accepted: BTreeMap::new(),
+            }
+        );
+        assert_eq!(
+            entries["bob"],
+            RegistryEntry {
+                namespace: "team-ns".to_string(),
+                mode: NamespaceMode::Existing,
+                accepted: BTreeMap::from([(
+                    "no-privileged-pods".to_string(),
+                    "2026-12-12T10:00:00Z".to_string(),
+                )]),
+            }
+        );
+    }
+
+    #[test]
+    fn controller_impersonating_kubectl_args_table() {
+        let user = "system:serviceaccount:team-ns:narsor-controller";
+        for (args, expected) in [
+            (
+                dry_run_create_args("team-ns", user),
+                "create -n team-ns -f - --dry-run=server \
+                 --as=system:serviceaccount:team-ns:narsor-controller",
+            ),
+            (
+                dry_run_delete_args(
+                    "team-ns",
+                    "persistentvolumeclaim",
+                    "narsor-controller-state",
+                    user,
+                ),
+                "delete persistentvolumeclaim narsor-controller-state -n team-ns --dry-run=server \
+                 --as=system:serviceaccount:team-ns:narsor-controller",
+            ),
+            (
+                can_i_args("team-ns", "create", "pods", user),
+                "auth can-i create pods -n team-ns \
+                 --as=system:serviceaccount:team-ns:narsor-controller",
+            ),
+        ] {
+            assert_eq!(joined(&args), expected);
         }
     }
 

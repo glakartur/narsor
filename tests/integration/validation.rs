@@ -298,7 +298,7 @@ fn initial_state_that_does_not_exist_is_rejected() {
             terminal_status: None,
             allow_manual_override: false,
             workspace: None,
-            image: None,
+            declares_image: false,
         },
     );
 
@@ -986,7 +986,7 @@ terminal_states: [done]
 }
 
 #[test]
-fn every_unusable_image_is_reported_at_once() {
+fn image_problems_and_step_images_are_reported_at_once() {
     let yaml = image_workflow(
         "  image: ubuntu:24.04",
         "    image: Not/A/Valid:ref",
@@ -1001,32 +1001,16 @@ fn every_unusable_image_is_reported_at_once() {
             ValidationError::InvalidImage { field, reason }
                 if field == "globals.image" && reason.contains("no digest")
         )),
-        "a tag under the default pinned policy is refused: {report}"
+        "a tag without a digest is refused: {report}"
     );
-    assert!(
-        errors.iter().any(|error| matches!(
-            error,
-            ValidationError::InvalidImage { field, .. } if field == "states.build.image"
-        )),
-        "{report}"
-    );
-    assert!(
-        errors.iter().any(
-            |error| matches!(error, ValidationError::ImageOnTerminalState(state) if state == "done")
-        ),
-        "{report}"
-    );
-}
-
-#[test]
-fn a_tag_under_the_resolve_policy_is_valid_until_task_creation() {
-    let yaml = image_workflow(
-        "  image:\n    reference: ubuntu:24.04\n    digest_policy: resolve",
-        "    description: builds",
-        "",
-    );
-    let errors = narsor_engine::workflow::validate_source(&yaml).expect("the file loads");
-    assert!(errors.is_empty(), "{}", describe(&errors));
+    for step in ["build", "done"] {
+        assert!(
+            errors
+                .iter()
+                .any(|error| matches!(error, ValidationError::StepImage(state) if state == step)),
+            "a step image is refused, naming the step: {report}"
+        );
+    }
 }
 
 fn workspace_set_errors(set: &str) -> Vec<ValidationError> {

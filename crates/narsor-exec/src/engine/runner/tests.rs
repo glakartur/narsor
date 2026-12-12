@@ -19,7 +19,7 @@ fn terminal(id: &str, declared: Option<TerminalStatus>) -> State {
         terminal_status: declared,
         allow_manual_override: false,
         workspace: None,
-        image: None,
+        declares_image: false,
     }
 }
 

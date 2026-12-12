@@ -10,20 +10,88 @@ use chrono::Utc;
 use narsor_engine::controller_protocol::ProtocolService;
 use narsor_engine::domain::{
     BackendId, ExecutionStatus, GitIdentity, ResolvedEnvironment, ResourceProfile, TaskId,
-    TaskLaunchSpec, TaskRepository, TaskRepositorySource, TaskWorkspace,
+    TaskLaunchSpec, TaskRepository, TaskRepositorySource, TaskWorkspace, WorkflowDefinition,
 };
 use narsor_engine::orchestration::{
     BackendAvailability, BackendLease, ControllerReport, ExecutionCursor, NewTask, Observation,
     ObservedSummary, OwnerRef, PendingInputRef, RunnerReportOutcome, RunnerSnapshot,
     SchedulingPolicy, TaskRecord,
 };
-use narsor_protocol::controller::{GateWatch, GateWatchChoice, GateWatchVariable, RunnerProblem};
+use narsor_engine::workflow::load_from_str;
+use narsor_protocol::controller::{
+    GateWatch, GateWatchChoice, GateWatchVariable, ReportedGate, RunnerProblem,
+};
 use serde_json::json;
 
 /// The incarnation of a task's first runner.
 pub const FIRST_RUNNER: &str = "pod-1";
 
-/// Creates the queued task `id` of `owner`.
+/// The queues the gates of [`gate_workflow`] wait on; the gate on the
+/// first one is `review_work`.
+const GATE_QUEUES: [&str; 5] = [
+    "mr-review",
+    "gitlab-mr",
+    "plan-review",
+    "other-queue",
+    "jira-intake",
+];
+
+/// The step of the gate of [`gate_workflow`] on `queue`.
+fn gate_step(queue: &str) -> String {
+    assert!(GATE_QUEUES.contains(&queue), "no gate waits on {queue}");
+    if queue == GATE_QUEUES[0] {
+        "review_work".into()
+    } else {
+        format!("review_on_{}", queue.replace('-', "_"))
+    }
+}
+
+/// The workflow every task of these tests runs: one `decision` gate with a
+/// `watch` block per queue of [`GATE_QUEUES`], each with the choices and the
+/// variable of [`review_gate`].
+fn gate_workflow() -> WorkflowDefinition {
+    // `revise_plan` leads on to the next gate, so every gate is reachable.
+    let gates: String = GATE_QUEUES
+        .iter()
+        .enumerate()
+        .map(|(index, queue)| {
+            let next = GATE_QUEUES
+                .get(index + 1)
+                .map_or_else(|| "done".to_string(), |next| gate_step(next));
+            format!(
+                r#"
+  {step}:
+    action:
+      type: decision
+      by: human
+      message: Review the merge request
+      watch:
+        queue: {queue}
+        params:
+          mr_url: https://git.example.com/a/-/merge_requests/17
+          label: w CR
+    variables:
+      - name: note
+        type: text
+        description: What to change
+    choices:
+      check_feedback:
+        description: Read the reviewer's feedback
+        next: done
+      revise_plan:
+        requires_variables: [note]
+        next: {next}"#,
+                step = gate_step(queue),
+            )
+        })
+        .collect();
+    load_from_str(&format!(
+        "schema: v2\nname: gates\nversion: 1\nstates:{gates}\n  done:\n    description: Finished.\nterminal_states:\n  done: completed\n"
+    ))
+    .expect("the gate workflow loads")
+}
+
+/// Creates the queued task `id` of `owner`, sealed with [`gate_workflow`].
 pub fn queued_task(service: &ProtocolService, id: &str, owner: &OwnerRef) -> TaskId {
     let workspace = TaskWorkspace::single(TaskRepository::new(
         "narsor",
@@ -36,14 +104,17 @@ pub fn queued_task(service: &ProtocolService, id: &str, owner: &OwnerRef) -> Tas
             credential: None,
         })),
     ));
+    let definition = gate_workflow();
     let spec = TaskLaunchSpec::new(
-        "steps",
-        1,
+        definition.id.clone(),
+        definition.version,
         json!({}),
         workspace,
         ResolvedEnvironment::harness_only("claude-code"),
         ResourceProfile::new(1000, 2048),
-    );
+    )
+    .with_definition(&definition)
+    .unwrap();
     let task_id = TaskId::parse(id).unwrap();
     service
         .control_plane()
@@ -107,11 +178,13 @@ pub fn observe(
         .task
 }
 
-/// The `watch` of the gate `review_work` on `queue`, as a runner renders
-/// it: two params, two choices (one needs a variable) and that variable.
+/// The `watch` of the gate of [`gate_workflow`] on `queue` (`review_work`
+/// on `mr-review`), as the control plane derives it from the workflow and
+/// the params a runner rendered: two params, two choices (one needs a
+/// variable) and that variable.
 pub fn review_gate(queue: &str) -> GateWatch {
     GateWatch {
-        step: "review_work".into(),
+        step: gate_step(queue),
         queue: queue.into(),
         params: [
             (
@@ -219,7 +292,7 @@ pub fn snapshot(
         .as_ref()
         .map_or(1, |runner| runner.snapshot.event_cursor + 1);
     let (pending_input, gate_watch) = match waiting {
-        Some((episode, gate)) => (Some(pending_input(episode, gate)), gate.cloned()),
+        Some((episode, gate)) => (Some(pending_input(episode, gate)), gate.map(reported)),
         None => (None, None),
     };
     RunnerSnapshot {
@@ -249,6 +322,14 @@ pub fn snapshot(
         generated_title: None,
         usage_wait: None,
         observed_at: Utc::now(),
+    }
+}
+
+/// What a runner reports of `gate`: its step and its rendered params.
+fn reported(gate: &GateWatch) -> ReportedGate {
+    ReportedGate {
+        step: gate.step.clone(),
+        params: gate.params.clone(),
     }
 }
 

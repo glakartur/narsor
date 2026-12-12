@@ -20,7 +20,7 @@ metadata:
   namespace: {{ $ns }}
   labels:
     {{- include "narsor-instance.labels" . | nindent 4 }}
-  # The instance's data: kept on uninstall, like the namespace.
+  # The instance's data: kept on uninstall.
   annotations:
     {{- include "narsor-instance.kept" . | nindent 4 }}
 spec:
@@ -41,9 +41,12 @@ metadata:
     {{- include "narsor-instance.labels" . | nindent 4 }}
     app.kubernetes.io/name: narsor-server
 spec:
-  # No replicas: the default is one, and the gateway scales the Deployment
-  # to zero while the instance sleeps; a rendered count would wake it at
-  # every upgrade. Recreate: one Pod owns the data volume.
+  {{- if .Values.held }}
+  replicas: 0
+  {{- end }}
+  # No replicas otherwise: the default is one, and the gateway scales the
+  # Deployment to zero while the instance sleeps; a rendered count would
+  # wake it at every upgrade. Recreate: one Pod owns the data volume.
   strategy:
     type: Recreate
   selector:

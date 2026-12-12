@@ -62,8 +62,7 @@ The gateway matches exactly one DNS label before the base domain
 
 ## Install
 
-Install the gateway after the platform chart
-(`deploy/helm/narsor-platform`), with the image of the same release
+Install the gateway once per cluster, with the image of the same release
 (`images.json`, key `gateway`) and the OIDC values every instance has:
 
 ```bash

@@ -257,9 +257,6 @@ pub struct EnvironmentDiff {
     /// The base image of the main container, pinned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_image: Option<ValueChange>,
-    /// The per-state image overrides, by state id.
-    #[serde(default, skip_serializing_if = "NamedChanges::is_empty")]
-    pub step_images: NamedChanges,
     /// The Narsor runtime bundle, pinned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_bundle: Option<ValueChange>,
@@ -288,7 +285,6 @@ impl EnvironmentDiff {
             &self.task_image_components,
             &self.task_image_secrets,
             &self.secrets,
-            &self.step_images,
             &self.tools,
         ]
         .into_iter()

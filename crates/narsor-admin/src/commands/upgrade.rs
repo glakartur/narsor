@@ -121,7 +121,8 @@ pub fn run(
         outcomes: Vec::new(),
     };
     for user in users {
-        let outcome = match upgrade_one(cluster, config, &user, images) {
+        let outcome = match upgrade_one(cluster, config, &user, &registry[&user].namespace, images)
+        {
             Ok(outcome) => outcome,
             Err(error) => Outcome::Failed(error.to_string()),
         };
@@ -190,9 +191,10 @@ fn upgrade_one(
     cluster: &dyn Cluster,
     config: &AdminConfig,
     user: &str,
+    namespace: &str,
     images: &ImageSet,
 ) -> Result<Outcome> {
-    let name = InstanceName::new(user)?;
+    let name = InstanceName::in_namespace(user, namespace)?;
     let server = cluster
         .deployment(&name.namespace, "narsor-server")?
         .ok_or_else(|| AdminError::Failed(format!("{} has no narsor-server", name.namespace)))?;
@@ -348,8 +350,9 @@ mod tests {
             add_ready(&cluster, &config, user, "1.4.0");
         }
         cluster.ops.borrow_mut().clear();
-        // Three adds made calls 1–3; alice's upgrade makes 4 and 5.
-        cluster.fail_helm_call.set(Some(6));
+        // Three adds made calls 1–6 (install held, then release the hold);
+        // alice's upgrade makes 7 and 8.
+        cluster.fail_helm_call.set(Some(9));
 
         let mut out = Vec::new();
         let error = run(

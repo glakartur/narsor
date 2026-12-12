@@ -1,14 +1,16 @@
 ---
 title: "Removing a field from serde wire and persisted types"
 date: 2026-11-18
+last_updated: 2026-12-12
 category: conventions
-module: narsor-protocol, narsor-engine/observers, narsor-web, src/cli, src/tui
+module: narsor-protocol, narsor-engine/observers, narsor-model/environment, narsor-web, src/cli, src/tui
 problem_type: convention
 component: tooling
 severity: medium
 applies_when:
   - "A field is removed from a protocol request, view or response type"
   - "A field is removed from a type that is stored on disk (records, configs)"
+  - "A removed field is part of the bytes that a content hash covers (an identity or digest of stored data)"
   - "A field is removed from a script or runner contract that has a version number"
   - "A change touches crates/narsor-web/ui/js"
 tags:
@@ -16,6 +18,8 @@ tags:
   - deny-unknown-fields
   - wire-compat
   - persisted-records
+  - content-hash
+  - launch-spec-digest
   - version-skew
   - contract-version
   - web-ui
@@ -46,7 +50,43 @@ has a different effect on old data and old clients:
 | Request that the server reads (`CreateObserverRequest`) | `#[serde(deny_unknown_fields)]` | An old client that still sends the field gets `400 invalid_request` (`unknown field ...`). | Keep `deny_unknown_fields` for a hard removal. Add a test that sends the old field and expects the refusal. |
 | View or response that the client reads (`ObserverView`) | no `deny_unknown_fields` | A new client reads an old server without problems. An **old** client that declared the field as a required `String` cannot read a new server. The whole `Vec<ObserverView>` fails, so list, show and queue views break. | Ship the server and the clients together. Add an update-order section to `docs/operations/updates.md`. |
 | Record stored on disk (`ObserverConfig`, `ObserverRecord`) | no `deny_unknown_fields` | Old records load, and serde ignores the stale key. The next save removes it. No migration and no `record_version` bump are necessary. | Add a store test that loads an old-shape record and checks that the saved file has no key. This test stops a later `deny_unknown_fields` from breaking old data directories without notice. |
+| Stored data that a content hash covers (`ResolvedEnvironment`, `ResolvedImage` inside `TaskLaunchSpec`) | hand-written `Serialize` | The hash input changes. `TaskLaunchSpec::digest_is_valid` and `check_pinned_digest` refuse every stored task whose bytes differ. | Write back the stored bytes unchanged. See "Fields that a content hash covers" below. |
 | Versioned script contract (`ScriptInput`, `contract_version`) | — | A script that reads the field gets `null` and no error. | Decide whether to bump the version. A bump stops every approved script until it is saved and approved again. Here the version stayed `2`, and the user docs say that `observer.source` is gone. |
+
+### Fields that a content hash covers
+
+`ResolvedEnvironment::compute_identity` hashes `serde_json::to_value(self)`,
+and `TaskLaunchSpec::compute_digest` embeds the whole `environment`
+(`crates/narsor-model/src/domain/environment.rs`,
+`crates/narsor-model/src/domain/task.rs`). For such a type, "serde ignores
+the stale key" is not enough: every stored value of the removed key must be
+written back byte for byte, or the stored task stops verifying.
+
+- **Keep the stored value, do not write an assumed constant.** Keep a
+  private field that holds the stored value as opaque data, and serialize it
+  back unchanged. Default it to empty, so a new value writes what the old
+  code wrote for "nothing":
+
+  ```rust
+  /// The per-step images, now removed, of a task created before: kept as
+  /// stored and written back unchanged, so its identity and launch-spec
+  /// digest still verify. Never read; empty for a new environment.
+  #[serde(default, rename = "step_images")]
+  stored_step_images: BTreeMap<String, serde_json::Value>,
+  ```
+
+- **Write a constant only with proof.** A constant is safe only when every
+  writer of the old code, in every shipped configuration, wrote that one
+  value. Check the writers in the base commit, not the plan. Example:
+  `ResolvedImage` still writes `tag_resolved: false`. That is safe, because
+  the base code wrote `true` only through an image resolver, and the only
+  resolver that production wired (`NoTagResolution`) refused every tag. Only
+  tests used `StaticImageResolver` through `with_image_resolver`.
+- **Capture one fixture per historic value shape.** Generate each fixture
+  with the base code, with its pinned digest, and test that it loads and
+  passes `digest_is_valid` and `check_pinned_digest`. A fixture with only the
+  default (empty) value does not find this defect: also capture one with a
+  non-empty value.
 
 Then remove the field and follow the compiler errors. Do not keep the
 field with `#[serde(skip)]` or a deprecated alias: that makes a second
@@ -76,10 +116,22 @@ node --test crates/narsor-web/ui-tests/*.mjs
   record type later, and every data directory with old records stops
   loading.
 
+- The removal of `ResolvedEnvironment.step_images` (plan
+  `docs/plans/2026-12-12-0018-refactor-k8s-deployment-security-policy-plan.md`,
+  KTD3) first wrote the constant `step_images: {}`. The plan assumed that
+  every stored launch spec had an empty map. That was false: the local
+  `process` work mode never refused `states.<id>.image`, and the docker and
+  Kubernetes backends refused it only at launch, after task creation had
+  stored the spec. So tasks with a non-empty map existed, and their identity
+  and digest stopped verifying. The fixture test passed, because its fixture
+  had an empty map. Only a code review found the defect.
+
 ## When to Apply
 
 - When you remove or rename a field on a type in `narsor-protocol`, or on
   any type that is stored on disk or sent to a script.
+- When the removed field is inside data that an identity, digest or other
+  content hash covers.
 - When you edit `crates/narsor-web/ui/js`: run the Node tests, because
   `cargo test` does not.
 
@@ -105,6 +157,24 @@ let raw: serde_json::Value = serde_json::from_slice(
 assert!(raw["config"].get("source").is_none());
 ```
 
+A fixture test for stored, hashed data
+(`tests/integration/launch_spec_contract.rs`, fixtures
+`tests/fixtures/persisted/launch_spec_before_step_images_removal.json` and
+`launch_spec_with_step_images_before_removal.json`, both generated with the
+code before the removal):
+
+```rust
+let stored =
+    include_str!("../fixtures/persisted/launch_spec_with_step_images_before_removal.json");
+let pinned = serde_json::from_str::<serde_json::Value>(stored).unwrap()["digest"]
+    .as_str()
+    .unwrap()
+    .to_owned();
+let spec: TaskLaunchSpec = serde_json::from_str(stored).expect("the stored spec loads");
+assert!(spec.digest_is_valid());
+assert_eq!(spec.check_pinned_digest(&pinned), Ok(()));
+```
+
 A removed CLI option is a plain clap error (exit code `2`). Test it with
 `Cli::try_parse_from`, because the test helper panics on parse errors:
 
@@ -123,4 +193,6 @@ assert_eq!(error.exit_code(), 2);
   a different serde persistence question (a runtime-only field that must
   stay out of stored definitions).
 
-Sources: PR glakartur/narsor#112, commit 4b79dd3.
+Sources: PR glakartur/narsor#112. Hashed-field section:
+review fix on branch `refactor/k8s-deployment-security-policy` (PR not
+merged as of this writing).

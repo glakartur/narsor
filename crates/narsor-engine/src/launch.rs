@@ -13,12 +13,11 @@
 //!   fills in `backend` before resolution, else the configured
 //!   `server.defaults.backend`. An existing task never re-resolves, so changing the
 //!   default moves no task.
-//! * **Base image** — a step's `image` wins over the workflow's
-//!   `globals.image`, which wins over the repository's `base_image` (R15,
-//!   deprecated: it logs a warning). On a backend that runs images the
-//!   global task image of `runtime.yaml` is the last fallback, and only
-//!   when it has no components (KTD9). The step overrides are recorded
-//!   separately, each with its [`ImageSource`].
+//! * **Base image** — the workflow's `globals.image` wins over the
+//!   repository's `base_image` (R15, deprecated: it logs a warning). On a
+//!   backend that runs images the global task image of `runtime.yaml` is
+//!   the last fallback, and only when it has no components (KTD9). The
+//!   choice is recorded with its [`ImageSource`].
 //! * **Task image** — a task on a backend that runs no images seals the
 //!   global task image of `runtime.yaml`, scripts included, when the
 //!   catalogue defines one (KTD8).
@@ -64,9 +63,6 @@ use narsor_protocol::display::without_unsafe_chars;
 
 use crate::environment::backend::{BackendRecord, SlotReleaseTimings};
 use crate::environment::catalog::{EnvironmentCatalog, LocatedRuntime};
-use crate::environment::image::NoTagResolution;
-
-use crate::environment::image::ImageResolver;
 use crate::environment::profile::{ProfileRecord, TaskImageConfig, DEFAULT_PROFILE};
 use crate::environment::resolver::{LaunchError, LaunchIntent, LaunchResolver, ResolvedLaunch};
 
@@ -179,7 +175,6 @@ pub struct CatalogLaunchResolver {
     workflows: WorkflowResolver,
     owner: OwnerDefaults,
     harness: Arc<dyn HarnessDefaults>,
-    images: Arc<dyn ImageResolver>,
 }
 
 impl fmt::Debug for CatalogLaunchResolver {
@@ -187,15 +182,13 @@ impl fmt::Debug for CatalogLaunchResolver {
         f.debug_struct("CatalogLaunchResolver")
             .field("catalog_root", &self.catalog_root)
             .field("owner", &self.owner)
-            .field("images", &self.images)
             .finish_non_exhaustive()
     }
 }
 
 impl CatalogLaunchResolver {
     /// A resolver over `catalog_root`, finding workflows through
-    /// `workflows`. Image tags are not resolved until
-    /// [`Self::with_image_resolver`] says how.
+    /// `workflows`.
     pub fn new(
         catalog_root: impl Into<PathBuf>,
         workflows: WorkflowResolver,
@@ -210,7 +203,6 @@ impl CatalogLaunchResolver {
             workflows,
             owner,
             harness,
-            images: Arc::new(NoTagResolution),
         }
     }
 
@@ -218,12 +210,6 @@ impl CatalogLaunchResolver {
     /// task on `local` is refused at creation (R13).
     pub fn without_builtin_local(mut self) -> Self {
         self.catalog = self.catalog.without_builtin_local();
-        self
-    }
-
-    /// Resolves `resolve`-policy tags through `images`.
-    pub fn with_image_resolver(mut self, images: Arc<dyn ImageResolver>) -> Self {
-        self.images = images;
         self
     }
 
@@ -372,28 +358,14 @@ impl CatalogLaunchResolver {
         spec: &ImageSpec,
         source: ImageSource,
     ) -> Result<ResolvedImage, LaunchError> {
-        let reference = spec.check().map_err(|error| LaunchError::InvalidImage {
+        let (reference, digest) = spec.check().map_err(|error| LaunchError::InvalidImage {
             field: field.to_string(),
             error,
         })?;
-        let (digest, tag_resolved) = match &reference.digest {
-            Some(digest) => (digest.clone(), false),
-            None => {
-                let digest = self.images.resolve_tag(&reference).map_err(|reason| {
-                    LaunchError::UnresolvedImage {
-                        field: field.to_string(),
-                        reference: spec.reference.clone(),
-                        reason,
-                    }
-                })?;
-                (digest, true)
-            }
-        };
         Ok(ResolvedImage {
             reference: spec.reference.clone(),
             pinned: reference.pinned(&digest),
             digest,
-            tag_resolved,
             source,
         })
     }
@@ -904,23 +876,6 @@ impl CatalogLaunchResolver {
             _ => None,
         };
 
-        let mut state_ids: Vec<_> = definition.states.keys().collect();
-        state_ids.sort();
-        let mut step_images = BTreeMap::new();
-        for state_id in state_ids {
-            if let Some(image) = &definition.states[state_id].image {
-                let resolved = self.resolve_image(
-                    &format!("states.{state_id}.image"),
-                    image,
-                    ImageSource::Step {
-                        workflow: definition.id.clone(),
-                        state: state_id.clone(),
-                    },
-                )?;
-                step_images.insert(state_id.clone(), resolved);
-            }
-        }
-
         let profile = self.profile(profile_id, absent_is_empty)?;
         let bundle = runtime.and_then(|runtime| runtime.bundle.as_ref());
         let runtime_bundle = match (bundle, backend.kind.runs_container_images()) {
@@ -956,17 +911,15 @@ impl CatalogLaunchResolver {
             )?;
         }
 
-        let environment = ResolvedEnvironment {
+        let environment = ResolvedEnvironment::unsealed(
             base_image,
-            step_images,
             runtime_bundle,
             tools,
-            profile: profile.resolve(),
-            harness: String::new(),
-            secrets: secrets.0.into_values().collect(),
-            task_image: sealed_task_image,
-            identity: String::new(),
-        };
+            profile.resolve(),
+            String::new(),
+            secrets.0.into_values().collect(),
+            sealed_task_image,
+        );
         Ok((environment, profile))
     }
 }

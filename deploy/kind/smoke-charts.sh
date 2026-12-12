@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Smoke test of the Helm charts (deploy/helm) on a kind cluster: installs
-# narsor-platform and two instances (alice, bob), enrolls alice's
-# controller through the internal Service, and checks the listeners, the
-# shared admission bindings and that the seeded objects survive upgrades.
-# For a test only.
+# Smoke test of the Helm charts (deploy/helm) on a kind cluster: delivers
+# the cluster contract the way a cluster administrator would (a task
+# StorageClass and the test admission policies of tests/kind/policies),
+# installs two instances (alice, bob) into namespaces prepared with the
+# vanilla site profile, enrolls alice's controller through the internal
+# Service, and checks the listeners, the admission bindings and that the
+# seeded objects survive upgrades. For a test only.
 #
 #   deploy/kind/smoke-charts.sh [--keep]
 #
@@ -128,19 +130,40 @@ build_images() {
     ok "images pushed by digest"
 }
 
-# 3. The platform chart.
-install_platform() {
-    step "narsor-platform"
-    helm --kube-context "$CONTEXT" upgrade --install narsor-platform deploy/helm/narsor-platform \
-        -n "$SYSTEM_NS" --create-namespace \
-        --set storageClass.provisioner=rancher.io/local-path >/dev/null
-    ok "narsor-platform installed"
+# 3. The cluster administrator's part of the cluster contract.
+install_cluster_contract() {
+    step "Cluster contract"
+    local provisioner
+    provisioner="$(kube get storageclass standard -o jsonpath='{.provisioner}')"
+    kube apply -f - >/dev/null <<EOF
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: narsor-delete
+provisioner: $provisioner
+reclaimPolicy: Delete
+volumeBindingMode: WaitForFirstConsumer
+EOF
+    kube apply -f tests/kind/policies >/dev/null
+    kube create namespace "$SYSTEM_NS" --dry-run=client -o yaml | kube apply -f - >/dev/null
+    ok "task StorageClass, admission policies and $SYSTEM_NS"
+}
+
+# The instance namespace as the vanilla site profile makes it: the label
+# the admission bindings select and the profile's manifests.
+prepare_namespace() {
+    local ns="$1"
+    kube create namespace "$ns" --dry-run=client -o yaml \
+        | kube label -f - --local -o yaml narsor.dev/policy=enforce \
+        | kube apply -f - >/dev/null
+    kube -n "$ns" apply -f deploy/site-profiles/vanilla/manifests >/dev/null
 }
 
 # 4. Two instances, each with a development OIDC issuer beside its server.
 install_instance() {
     local user="$1" ns="narsor-u-$1"
     step "narsor-$user"
+    prepare_namespace "$ns"
     cat > "$WORK/values-$user.yaml" <<EOF
 images:
   server: $SERVER_IMAGE
@@ -256,8 +279,8 @@ check_public_port() {
     stop_forward
 }
 
-# 8. The shared bindings deny a foreign Pod, and deny everything without
-# parameters.
+# 8. The bindings deny a foreign Pod of the controller in a labelled
+# namespace and leave other namespaces alone.
 check_admission() {
     local ns=narsor-u-bob output
     step "Admission in $ns"
@@ -274,10 +297,6 @@ check_admission() {
     output="$(probe 1)"
     [[ "$output" == *"narsor-task-pods"*"denied"* ]] || fail "busybox as the controller: $output"
     ok "$ns: a foreign Pod of the controller is denied by narsor-task-pods"
-    kube -n "$ns" delete configmap narsor-admission >/dev/null
-    output="$(probe 2)"
-    [[ "$output" == *"no params found"* ]] || fail "without narsor-admission: $output"
-    ok "$ns: without narsor-admission the Pod is denied (missing parameters)"
     output="$(kube -n default run probe-default --image=busybox --restart=Never --dry-run=server 2>&1)" \
         || fail "a Pod outside the Narsor namespaces was refused: $output"
     ok "default: a Pod outside the Narsor namespaces is admitted"
@@ -294,10 +313,8 @@ check_seed_kept() {
             -n "$SYSTEM_NS" --reuse-values --set seed="$seed" >/dev/null
         [[ "$(kube -n "$ns" get configmap narsor-catalog -o jsonpath='{.data.notes\.txt}')" \
             == "edited by the user" ]] || fail "the catalogue edit is gone after the upgrade with seed=$seed"
-        for name in narsor-admission narsor-controller-config; do
-            kube -n "$ns" get configmap "$name" >/dev/null 2>&1 \
-                || fail "$name is gone after the upgrade with seed=$seed"
-        done
+        kube -n "$ns" get configmap narsor-controller-config >/dev/null 2>&1 \
+            || fail "narsor-controller-config is gone after the upgrade with seed=$seed"
         ok "$ns: the user's catalogue edit survives helm upgrade with seed=$seed"
     done
 }
@@ -308,7 +325,7 @@ mkdir -p "$WORK/oidc"
 
 create_cluster
 build_images
-install_platform
+install_cluster_contract
 install_instance alice
 install_instance bob
 check_ready alice

@@ -10,6 +10,7 @@ pub mod images;
 pub mod names;
 pub mod output;
 pub mod secrets;
+pub mod task_pod;
 pub mod values;
 
 pub use error::{AdminError, Result};

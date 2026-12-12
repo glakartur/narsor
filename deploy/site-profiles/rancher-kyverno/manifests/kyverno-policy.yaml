@@ -1,0 +1,117 @@
+# The cluster contract's admission rules as a namespaced Kyverno Policy: it
+# acts only in the namespace it is applied to, so a project owner can
+# create it. Each rule acts only on requests authenticated as the
+# namespace's `narsor-controller` ServiceAccount, so the Deployment
+# controller and the namespace owner still create and delete the server
+# and controller Pods and their state PVCs.
+#
+# `narsor-admin doctor` proves the result on the cluster with server-side
+# dry-runs as the controller: a privileged Pod (no-privileged-pods), a
+# hostPath Pod (no-host-path) and a delete of the controller's state PVC
+# (controller-protected) must be denied.
+apiVersion: kyverno.io/v1
+kind: Policy
+metadata:
+  name: narsor-cluster-contract
+spec:
+  validationFailureAction: Enforce
+  # The rules read the request's user, which exists only at admission.
+  background: false
+  rules:
+    - name: task-pods-no-host-access
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              operations: [CREATE, UPDATE]
+      preconditions:
+        all:
+          - key: "{{ request.userInfo.username }}"
+            operator: Equals
+            value: "system:serviceaccount:{{ request.namespace }}:narsor-controller"
+      validate:
+        message: >-
+          task Pods may not be privileged, use host namespaces, host ports or
+          hostPath volumes, or allow privilege escalation
+        pattern:
+          spec:
+            =(hostNetwork): "false"
+            =(hostPID): "false"
+            =(hostIPC): "false"
+            =(volumes):
+              - X(hostPath): "null"
+            =(ephemeralContainers):
+              - =(securityContext):
+                  =(privileged): "false"
+            =(initContainers):
+              - =(securityContext):
+                  =(privileged): "false"
+                  allowPrivilegeEscalation: "false"
+                =(ports):
+                  - =(hostPort): 0
+            containers:
+              - =(securityContext):
+                  =(privileged): "false"
+                  allowPrivilegeEscalation: "false"
+                =(ports):
+                  - =(hostPort): 0
+    - name: task-storage-uses-the-task-class
+      match:
+        any:
+          - resources:
+              kinds: [PersistentVolumeClaim]
+              operations: [CREATE]
+      preconditions:
+        all:
+          - key: "{{ request.userInfo.username }}"
+            operator: Equals
+            value: "system:serviceaccount:{{ request.namespace }}:narsor-controller"
+      validate:
+        message: >-
+          task storage uses the task StorageClass and binds no pre-existing
+          volume
+        pattern:
+          spec:
+            # The task_storage_class of admin.yaml.
+            storageClassName: ceph04-CHANGE-ME
+            X(dataSource): "null"
+            X(dataSourceRef): "null"
+            X(volumeName): "null"
+    - name: controller-deletes-only-task-pods
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              operations: [DELETE]
+      preconditions:
+        all:
+          - key: "{{ request.userInfo.username }}"
+            operator: Equals
+            value: "system:serviceaccount:{{ request.namespace }}:narsor-controller"
+      validate:
+        message: "the controller may delete only Narsor task Pods"
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.oldObject.metadata.labels.\"narsor.dev/component\" || '' }}"
+                operator: AnyNotIn
+                value: [workload, reader]
+    - name: controller-deletes-only-task-storage
+      match:
+        any:
+          - resources:
+              kinds: [PersistentVolumeClaim]
+              operations: [DELETE]
+      preconditions:
+        all:
+          - key: "{{ request.userInfo.username }}"
+            operator: Equals
+            value: "system:serviceaccount:{{ request.namespace }}:narsor-controller"
+      validate:
+        message: "the controller may delete only Narsor task PVCs"
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.oldObject.metadata.labels.\"narsor.dev/component\" || '' }}"
+                operator: AnyNotIn
+                value: [storage]

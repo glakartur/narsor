@@ -888,22 +888,13 @@ fn is_blank(value: Option<&str>) -> bool {
 // Environment: image overrides (R15)
 // ---------------------------------------------------------------------------
 
-/// A step image must parse and satisfy its digest policy, and only a state
-/// that runs something may carry one.
-///
-/// Checked here rather than when the file is deserialized so that a bad
-/// reference is one entry in the full report, beside every other problem,
-/// instead of a file that does not load. Whether a `resolve`-policy tag
-/// actually resolves is a question for task creation, not for the file.
+/// A task runs in one image, so a step cannot set its own. Refused here
+/// rather than when the file is deserialized, so the report names the step
+/// beside every other problem.
 fn validate_state_image(state: &State, errors: &mut Vec<ValidationError>) {
-    let Some(image) = &state.image else {
-        return;
-    };
-    if state.terminal {
-        errors.push(ValidationError::ImageOnTerminalState(state.id.clone()));
-        return;
+    if state.declares_image {
+        errors.push(ValidationError::StepImage(state.id.clone()));
     }
-    validate_image(&format!("states.{}.image", state.id), image, errors);
 }
 
 fn validate_image(field: &str, image: &ImageSpec, errors: &mut Vec<ValidationError>) {

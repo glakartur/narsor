@@ -39,9 +39,7 @@ use crate::domain::{
     ResolvedEnvironment, ResourceProfile, TaskRepository, TaskRepositorySource, TaskWorkspace,
 };
 use crate::engine::{ActionExecutor, ActionKind, ActionOutcome, ActionRequest, UsageReporter};
-use narsor_protocol::controller::{
-    AttentionKind, GateWatch, GateWatchChoice, GateWatchVariable, OperatorCommand,
-};
+use narsor_protocol::controller::{AttentionKind, OperatorCommand, ReportedGate};
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -4297,33 +4295,14 @@ terminal_states:
 
 const MR_URL: &str = "https://git.example.com/a/-/merge_requests/17";
 
-/// The gate watch [`WATCHED_GATE`] reports, its params rendered.
-fn expected_gate_watch() -> GateWatch {
-    GateWatch {
+/// The gate [`WATCHED_GATE`] reports: its step and its params rendered.
+fn expected_gate_watch() -> ReportedGate {
+    ReportedGate {
         step: "review".to_string(),
-        queue: "mr-review".to_string(),
         params: [("label", "w CR"), ("mr_url", MR_URL)]
             .into_iter()
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect(),
-        choices: vec![
-            GateWatchChoice {
-                name: "approve".to_string(),
-                description: Some("Merge it.".to_string()),
-                requires_variables: Vec::new(),
-            },
-            GateWatchChoice {
-                name: "revise".to_string(),
-                description: None,
-                requires_variables: vec!["comment".to_string()],
-            },
-        ],
-        variables: vec![GateWatchVariable {
-            name: "comment".to_string(),
-            variable_type: Some("text".to_string()),
-            description: Some("What to change.".to_string()),
-            options: Vec::new(),
-        }],
     }
 }
 
@@ -4348,9 +4327,10 @@ async fn waiting_at_the_watched_gate(root: &TempRoot, storage: &Path, pod: &str)
     fixture
 }
 
-/// Key Flow 1: the snapshot carries the gate's watch, params rendered when
-/// the gate started, beside the pending input whose id is the episode; the
-/// wire form keeps it.
+/// Key Flow 1: the snapshot carries the gate's step and its params rendered
+/// when the gate started, beside the pending input whose id is the episode.
+/// The wire form holds only those: the queue, the choices and the variables
+/// are the server's to take from the pinned workflow.
 #[tokio::test]
 async fn a_watched_gate_reports_its_rendered_watch_beside_the_pending_input() {
     let root = TempRoot::new();
@@ -4367,8 +4347,10 @@ async fn a_watched_gate_reports_its_rendered_watch_beside_the_pending_input() {
     let request = snapshot.to_request().expect("encode the snapshot");
     assert_eq!(request.gate_watch, Some(expected_gate_watch()));
     let wire = serde_json::to_value(&request).unwrap();
-    assert_eq!(wire["gate_watch"]["queue"], "mr-review");
-    assert_eq!(wire["gate_watch"]["params"]["mr_url"], MR_URL);
+    assert_eq!(
+        wire["gate_watch"],
+        json!({ "step": "review", "params": { "label": "w CR", "mr_url": MR_URL } })
+    );
     let decoded: narsor_protocol::controller::RunnerSnapshotRequest =
         serde_json::from_value(wire).unwrap();
     assert_eq!(

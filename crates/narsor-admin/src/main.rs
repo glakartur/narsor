@@ -1,5 +1,6 @@
 //! `narsor-admin`: add, list and remove Narsor instances on a Kubernetes
-//! cluster, and upgrade the fleet.
+//! cluster, check them against the cluster contract, and upgrade the
+//! fleet.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -9,7 +10,7 @@ use std::io::IsTerminal;
 use clap::{Args, Parser, Subcommand};
 use narsor_admin::cluster::cli::CliCluster;
 use narsor_admin::commands::upgrade::{self, Selection};
-use narsor_admin::commands::{add, claim_code, list, remove};
+use narsor_admin::commands::{add, claim_code, doctor, list, remove};
 use narsor_admin::config::AdminConfig;
 use narsor_admin::images::{ImageSet, ImagesSource};
 use narsor_admin::values::Subject;
@@ -34,14 +35,25 @@ enum Command {
     /// Upgrade instances to a release: servers before controllers,
     /// sleeping instances without waking them.
     Upgrade(UpgradeArgs),
+    /// Check an installed instance: its backend configuration and the
+    /// cluster contract's outcomes, with the outcomes accepted at install.
+    Doctor {
+        /// The user name.
+        user: String,
+    },
 }
 
 #[derive(Subcommand)]
 enum InstanceCommand {
     /// Install a user's instance and print its URL and claim code.
     Add {
-        /// The user name (namespace narsor-u-<user>).
+        /// The user name (Helm release narsor-u-<user>).
         user: String,
+        /// The instance namespace (default: narsor-u-<user>). With the
+        /// site profile's namespace mode `existing`, the platform must
+        /// have created it.
+        #[arg(long)]
+        namespace: Option<String>,
         /// Who may administer the namespace: User:<name>, Group:<name> or
         /// ServiceAccount:<namespace>/<name>; repeatable.
         #[arg(long = "subject", required = true)]
@@ -50,10 +62,15 @@ enum InstanceCommand {
         /// configuration).
         #[arg(long)]
         images: Option<String>,
-        /// Install into a Namespace, and keep Secrets, that narsor-admin
-        /// did not create.
+        /// Install into a Namespace (in namespace mode create), and keep
+        /// Secrets, that narsor-admin did not create.
         #[arg(long)]
         adopt: bool,
+        /// A hardening outcome of the cluster contract the cluster does
+        /// not deliver and you accept (for example no-privileged-pods);
+        /// recorded in the registry; repeatable.
+        #[arg(long = "accept", value_name = "OUTCOME")]
+        accept: Vec<String>,
     },
     /// List the instances.
     List,
@@ -105,18 +122,26 @@ fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Instance(InstanceCommand::Add {
             user,
+            namespace,
             subjects,
             images,
             adopt,
+            accept,
         }) => {
             let subjects = subjects
                 .iter()
                 .map(|subject| Subject::parse(subject))
                 .collect::<Result<Vec<_>>>()?;
             let images = load_images(&config, images.as_deref())?;
-            add::run(
-                &cluster, &config, &user, &subjects, &images, adopt, &mut out,
-            )
+            let request = add::AddRequest {
+                user: &user,
+                namespace: namespace.as_deref(),
+                subjects: &subjects,
+                images: &images,
+                adopt,
+                accept: &accept,
+            };
+            add::run(&cluster, &config, &request, &mut out)
         }
         Command::Instance(InstanceCommand::List) => list::run(&cluster, &mut out),
         Command::Instance(InstanceCommand::Remove { user, yes }) => {
@@ -134,6 +159,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Instance(InstanceCommand::ClaimCode { user }) => {
             claim_code::run(&cluster, &user, &mut out)
         }
+        Command::Doctor { user } => doctor::run(&cluster, &user, &mut out),
         Command::Upgrade(args) => {
             // Refused before anything changes: a wrong version or a tag
             // instead of a digest.

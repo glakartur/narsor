@@ -1,58 +1,105 @@
 //! `instance add`: install a user's instance and hand out its claim code.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
 use narsor_protocol::internal::{BootstrapState, BootstrapStatus};
+use serde_json::{json, Value};
 
+use super::doctor::{self, InstanceConfig, OutcomeId};
 use super::status::{fetch_bootstrap_status, GATEWAY_SECRET};
-use crate::cluster::{Cluster, CREATED_BY, CREATED_BY_LABEL};
-use crate::config::AdminConfig;
+use crate::cluster::{
+    created_by_narsor_admin, Cluster, RegistryEntry, CREATED_BY, CREATED_BY_LABEL,
+};
+use crate::config::{AdminConfig, NamespaceMode};
 use crate::images::ImageSet;
 use crate::names::InstanceName;
 use crate::output::sanitize;
 use crate::secrets::{bootstrap_code, gateway_secret};
-use crate::values::{instance_values, Subject, BOOTSTRAP_SECRET};
+use crate::values::{instance_values, set_path, Subject, BOOTSTRAP_SECRET};
 use crate::{AdminError, Result};
 
 /// How often the controller's state is read while waiting.
 const POLL: Duration = Duration::from_secs(2);
+/// The chart value that renders the server and the controller with
+/// 0 replicas until `doctor`'s verdict.
+const HELD: &str = "held";
 
-/// Installs `user`'s instance and prints its URL and claim code.
+/// What the administrator asked `instance add` for.
+pub struct AddRequest<'a> {
+    /// The user name.
+    pub user: &'a str,
+    /// The instance namespace (`--namespace`); `None` is the registered
+    /// one, else `narsor-u-<user>`.
+    pub namespace: Option<&'a str>,
+    /// Who may administer the namespace.
+    pub subjects: &'a [Subject],
+    /// The images to install.
+    pub images: &'a ImageSet,
+    /// Install into a Namespace, and keep Secrets, narsor-admin did not
+    /// create.
+    pub adopt: bool,
+    /// The hardening outcomes the operator accepts as not delivered
+    /// (`--accept`).
+    pub accept: &'a [String],
+}
+
+/// Installs the user's instance and prints its URL and claim code.
 ///
-/// A rerun after a failure continues: the Namespace, the Secrets and the
-/// admission parameters it already made are kept, so the bootstrap code
-/// stays the one the server registers.
+/// `doctor` checks the configuration and the storage before anything is
+/// written, then the rest of the cluster contract against the chart
+/// installed with its workloads held at 0 replicas. Only when every
+/// outcome is delivered or accepted do the workloads start and the
+/// instance enter the registry.
+///
+/// A rerun after a failure continues: the Namespace and the Secrets it
+/// already made are kept, so the bootstrap code stays the one the server
+/// registers.
 pub fn run(
     cluster: &dyn Cluster,
     config: &AdminConfig,
-    user: &str,
-    subjects: &[Subject],
-    images: &ImageSet,
-    adopt: bool,
+    request: &AddRequest,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let name = InstanceName::new(user)?;
+    let user = request.user;
+    let name = instance_name(cluster, config, request)?;
+    check_adoption(config.namespace.mode, &name, request.adopt)?;
+    let earlier_acceptance = cluster
+        .registry()?
+        .remove(user)
+        .map(|entry| entry.accepted)
+        .unwrap_or_default();
+    let mut accepting = doctor::accepted_outcomes(&earlier_acceptance);
+    for outcome in request.accept {
+        accepting.insert(OutcomeId::parse(outcome)?);
+    }
     let installed = cluster
         .release(&name.release)?
         .is_some_and(|release| release.status == "deployed");
-    if let Some(other) = cluster
-        .registry()?
-        .get(user)
-        .filter(|namespace| **namespace != name.namespace)
-    {
-        return Err(AdminError::Invalid(format!(
-            "the registry maps {user} to the namespace {other}, not {}",
-            name.namespace
+    let mut values = instance_values(config, &name, request.subjects, request.images, true);
+    set_path(&mut values, HELD, json!(true));
+
+    let checked = doctor::check_configuration(&InstanceConfig::rendered(
+        &cluster.render_chart(&name.release, &values)?,
+    )?)?;
+    let mut outcomes = doctor::pre_install(cluster, &checked);
+    let verdict = doctor::verdict(&outcomes, &accepting);
+    if !verdict.blocking.is_empty() {
+        doctor::print_report(out, &name.namespace, &outcomes, &earlier_acceptance)?;
+        return Err(AdminError::Failed(format!(
+            "{} is not installed, nothing was written: {}",
+            name.namespace,
+            doctor::blocking_reason(&verdict.blocking)
         )));
     }
 
     let write = |error: std::io::Error| AdminError::Failed(error.to_string());
     if installed {
-        // A rerun after the chart was installed (the registry, the rollout
-        // or the wait failed), or an add of a finished instance: the chart
-        // is not touched again; only `upgrade` changes it.
+        // A rerun after the chart was installed (the verdict, the
+        // registry, the rollout or the wait failed), or an add of a
+        // finished instance: the chart is not changed again; only
+        // `upgrade` changes it.
         writeln!(
             out,
             "{} is already installed; its images and subjects stay as they are \
@@ -61,9 +108,35 @@ pub fn run(
         )
         .map_err(write)?;
     } else {
-        install(cluster, config, &name, subjects, images, adopt)?;
+        install(cluster, config, &name, request, &values)?;
     }
-    cluster.registry_set(user, &name.namespace)?;
+
+    outcomes.extend(doctor::post_install(cluster, &name.namespace, &checked));
+    let verdict = doctor::verdict(&outcomes, &accepting);
+    let acceptance = acceptance_times(&verdict.accepted, &earlier_acceptance);
+    doctor::print_report(out, &name.namespace, &outcomes, &acceptance)?;
+    let held = cluster.release_values(&name.release)?[HELD] == true;
+    if !verdict.blocking.is_empty() {
+        let state = if held {
+            "stays at 0 replicas"
+        } else {
+            "is not changed"
+        };
+        return Err(AdminError::Failed(format!(
+            "{} {state}: {}; rerun the same command to go on",
+            name.namespace,
+            doctor::blocking_reason(&verdict.blocking)
+        )));
+    }
+    if held {
+        release_hold(cluster, &name)?;
+    }
+    let entry = RegistryEntry {
+        namespace: name.namespace.clone(),
+        mode: config.namespace.mode,
+        accepted: acceptance,
+    };
+    cluster.registry_set(user, &entry)?;
 
     let timeout = Duration::from_secs(config.ready_timeout_secs);
     cluster.rollout_status(&name.namespace, "narsor-server", timeout)?;
@@ -79,30 +152,106 @@ pub fn run(
         name.namespace
     )
     .map_err(write)?;
-    if !config.network_policies_enforced {
-        writeln!(
-            out,
-            "Warning: NetworkPolicies are only a default: confirm that the cluster's network \
-             plugin enforces them (set network_policies_enforced: true)"
-        )
-        .map_err(write)?;
+    Ok(())
+}
+
+/// The time of each accepted outcome: when it was first accepted, else
+/// now.
+fn acceptance_times(
+    accepted: &[OutcomeId],
+    earlier: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    accepted
+        .iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|outcome| {
+            let name = outcome.name().to_string();
+            let at = earlier.get(&name).cloned().unwrap_or_else(|| now.clone());
+            (name, at)
+        })
+        .collect()
+}
+
+/// Starts the held workloads: the release's own values without the hold.
+fn release_hold(cluster: &dyn Cluster, name: &InstanceName) -> Result<()> {
+    let mut values: Value = cluster.release_values(&name.release)?;
+    set_path(&mut values, HELD, json!(false));
+    let description = cluster
+        .release(&name.release)?
+        .map(|release| release.description)
+        .unwrap_or_default();
+    cluster.helm_upgrade(&name.release, &values, &description, false)
+}
+
+/// The names of the instance: in `--namespace`, else in the registered
+/// namespace, else in `narsor-u-<user>`. Refuses a namespace other than
+/// the registered one, and the system namespace.
+fn instance_name(
+    cluster: &dyn Cluster,
+    config: &AdminConfig,
+    request: &AddRequest,
+) -> Result<InstanceName> {
+    let user = request.user;
+    let registered = cluster
+        .registry()?
+        .remove(user)
+        .map(|entry| entry.namespace);
+    let name = match request.namespace.or(registered.as_deref()) {
+        Some(namespace) => InstanceName::in_namespace(user, namespace)?,
+        None => InstanceName::new(user)?,
+    };
+    if let Some(registered) = registered.filter(|namespace| *namespace != name.namespace) {
+        return Err(AdminError::Invalid(format!(
+            "the registry maps {user} to the namespace {registered}, not {}",
+            name.namespace
+        )));
+    }
+    if name.namespace == config.system_namespace {
+        return Err(AdminError::Invalid(format!(
+            "{} is the system namespace; an instance needs a namespace of its own",
+            name.namespace
+        )));
+    }
+    Ok(name)
+}
+
+/// Refuses, before any change, `--adopt` in `create` mode for a namespace
+/// other than the default `narsor-u-<user>`: the adopted Namespace would
+/// be marked as narsor-admin's own and `instance remove` would delete it.
+fn check_adoption(mode: NamespaceMode, name: &InstanceName, adopt: bool) -> Result<()> {
+    let default = InstanceName::new(&name.user)?.namespace;
+    if adopt && mode == NamespaceMode::Create && name.namespace != default {
+        return Err(AdminError::Invalid(format!(
+            "--adopt takes over only the default namespace {default}, not {}: in the create \
+             mode `instance remove` deletes the namespace it installed into",
+            name.namespace
+        )));
     }
     Ok(())
 }
 
-/// Makes the instance's Namespace, Secrets and admission parameters, then
-/// installs the chart.
+/// Prepares the instance's Namespace, applies the site profile's
+/// manifests, makes the Secrets, then installs the chart with `values`
+/// (its workloads held).
 fn install(
     cluster: &dyn Cluster,
     config: &AdminConfig,
     name: &InstanceName,
-    subjects: &[Subject],
-    images: &ImageSet,
-    adopt: bool,
+    request: &AddRequest,
+    values: &Value,
 ) -> Result<()> {
-    refuse_foreign_objects(cluster, name, adopt)?;
-    let (labels, annotations) = namespace_metadata(config, name);
-    cluster.ensure_namespace(name, &labels, &annotations)?;
+    check_namespace(cluster, config.namespace.mode, name, request.adopt)?;
+    check_secrets(cluster, name, request.adopt)?;
+    if config.namespace.mode == NamespaceMode::Create {
+        let mut labels = config.namespace.labels.clone();
+        labels.insert(CREATED_BY_LABEL.to_string(), CREATED_BY.to_string());
+        cluster.ensure_namespace(&name.namespace, &labels, &config.namespace.annotations)?;
+    }
+    if let Some(manifests) = &config.manifests {
+        cluster.apply_manifests(&name.namespace, manifests)?;
+    }
     cluster.create_secret_if_absent(
         &name.namespace,
         BOOTSTRAP_SECRET,
@@ -115,40 +264,51 @@ fn install(
         "secret",
         &gateway_secret(),
     )?;
-    let values = instance_values(config, name, subjects, images, true);
-    // Before any Pod or PVC: the admission bindings deny them without it.
-    cluster.ensure_admission_params(name, &values)?;
     cluster.helm_upgrade(
         &name.release,
-        &values,
-        &format!("narsor {}", images.version),
+        values,
+        &format!("narsor {}", request.images.version),
         true,
     )?;
     Ok(())
 }
 
-/// Refuses, before any change, a Namespace or Secret of the instance that
-/// narsor-admin did not create (no [`CREATED_BY_LABEL`]), unless `adopt`:
-/// then the Namespace is taken over and the Secrets are kept as they are.
-fn refuse_foreign_objects(cluster: &dyn Cluster, name: &InstanceName, adopt: bool) -> Result<()> {
-    if adopt {
-        return Ok(());
-    }
-    let ours = |labels: &BTreeMap<String, String>| {
-        labels.get(CREATED_BY_LABEL).map(String::as_str) == Some(CREATED_BY)
-    };
-    if let Some(labels) = cluster.namespace_labels(&name.namespace)? {
-        if !ours(&labels) {
-            return Err(AdminError::Invalid(format!(
+/// Refuses, before any change, an absent namespace in `existing` mode,
+/// and in `create` mode a Namespace narsor-admin did not create (no
+/// [`CREATED_BY_LABEL`]) unless `adopt`.
+fn check_namespace(
+    cluster: &dyn Cluster,
+    mode: NamespaceMode,
+    name: &InstanceName,
+    adopt: bool,
+) -> Result<()> {
+    let labels = cluster.namespace_labels(&name.namespace)?;
+    match (mode, labels) {
+        (NamespaceMode::Existing, None) => Err(AdminError::Invalid(format!(
+            "the namespace {} does not exist; the site profile's namespace mode is existing, \
+             so the platform creates it: create it there first",
+            name.namespace
+        ))),
+        (NamespaceMode::Create, Some(labels)) if !adopt && !created_by_narsor_admin(&labels) => {
+            Err(AdminError::Invalid(format!(
                 "the namespace {} exists and narsor-admin did not create it; check whose it is, \
                  then pass --adopt to install the instance into it",
                 name.namespace
-            )));
+            )))
         }
+        _ => Ok(()),
+    }
+}
+
+/// Refuses, before any change, a Secret of the instance narsor-admin did
+/// not create, unless `adopt`: then the Secrets are kept as they are.
+fn check_secrets(cluster: &dyn Cluster, name: &InstanceName, adopt: bool) -> Result<()> {
+    if adopt {
+        return Ok(());
     }
     for secret in [BOOTSTRAP_SECRET, GATEWAY_SECRET] {
         if let Some(labels) = cluster.secret_labels(&name.namespace, secret)? {
-            if !ours(&labels) {
+            if !created_by_narsor_admin(&labels) {
                 return Err(AdminError::Invalid(format!(
                     "the Secret {secret} in {} exists and narsor-admin did not create it; \
                      delete it, or pass --adopt to keep and use it",
@@ -205,38 +365,4 @@ fn wait_until_ready(
         timeout.as_secs(),
         name.namespace
     )))
-}
-
-/// The labels and annotations of the instance Namespace: the admin's
-/// `namespaceLabels`/`namespaceAnnotations`, then the ones the chart
-/// renders and the admission bindings select.
-pub fn namespace_metadata(
-    config: &AdminConfig,
-    name: &InstanceName,
-) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
-    let strings = |value: &serde_json::Value| -> BTreeMap<String, String> {
-        value
-            .as_object()
-            .map(|map| {
-                map.iter()
-                    .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let mut labels = strings(&config.values["namespaceLabels"]);
-    for (key, value) in [
-        ("app.kubernetes.io/part-of", "narsor"),
-        ("app.kubernetes.io/instance", name.release.as_str()),
-        ("narsor.dev/user", name.user.as_str()),
-        ("pod-security.kubernetes.io/enforce", "restricted"),
-        ("pod-security.kubernetes.io/enforce-version", "latest"),
-        ("narsor.dev/admission", "enforce"),
-        (CREATED_BY_LABEL, CREATED_BY),
-    ] {
-        labels.insert(key.to_string(), value.to_string());
-    }
-    let mut annotations = strings(&config.values["namespaceAnnotations"]);
-    annotations.insert("helm.sh/resource-policy".to_string(), "keep".to_string());
-    (labels, annotations)
 }

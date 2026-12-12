@@ -1,7 +1,8 @@
+{{- include "narsor-instance.validate" . }}
 {{- $ns := include "narsor-instance.namespace" . }}
 {{- if include "narsor-instance.seeded" (dict "root" . "name" "narsor-controller-config") }}
 # The controller's backend configuration. Seeded once, then owned by the
-# user: keep it in step with the ConfigMap narsor-admission.
+# user.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -21,13 +22,6 @@ data:
     run_as_user: 1000
     run_as_group: 1000
     fs_group: 1000
-    allowed_registries:
-      {{- include "narsor-instance.allowedRegistries" . | fromJsonArray | toYaml | nindent 6 }}
-    allowed_secrets:
-      {{- if .Values.backend.allowedSecrets }}
-      {{- toYaml .Values.backend.allowedSecrets | nindent 6 }}
-      {{- else }} []
-      {{- end }}
     start_timeout_secs: {{ int .Values.backend.startTimeoutSecs }}
     {{- with .Values.backend.profileSecret }}
     # The Claude Code profile every Claude Code task Pod mounts read-only.
@@ -43,7 +37,7 @@ metadata:
   namespace: {{ $ns }}
   labels:
     {{- include "narsor-instance.labels" . | nindent 4 }}
-  # The controller's identity: kept on uninstall, like the namespace.
+  # The controller's identity: kept on uninstall.
   annotations:
     {{- include "narsor-instance.kept" . | nindent 4 }}
 spec:
@@ -64,9 +58,12 @@ metadata:
     {{- include "narsor-instance.labels" . | nindent 4 }}
     app.kubernetes.io/name: narsor-controller
 spec:
-  # No replicas: the default is one, and the gateway scales the Deployment
-  # to zero while the instance sleeps; a rendered count would wake it at
-  # every upgrade. Recreate: the old Pod releases the lease and the state
+  {{- if .Values.held }}
+  replicas: 0
+  {{- end }}
+  # No replicas otherwise: the default is one, and the gateway scales the
+  # Deployment to zero while the instance sleeps; a rendered count would
+  # wake it at every upgrade. Recreate: the old Pod releases the lease and the state
   # volume before the new one starts.
   strategy:
     type: Recreate

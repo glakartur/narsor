@@ -281,9 +281,6 @@ async fn run_kubernetes(args: KubernetesArgs) -> Result<(), ControllerError> {
     }
     let access = cluster_access(&args.cluster, config.namespace.clone())?;
     let backend = KubernetesBackend::new(&access, config).map_err(ControllerError::usage)?;
-    backend.preflight().await.map_err(|error| {
-        ControllerError::failure(format!("the Kubernetes backend is not usable: {error}"))
-    })?;
 
     let client = load_or_enroll(
         &connection.control_plane,
@@ -300,26 +297,24 @@ async fn run_kubernetes(args: KubernetesArgs) -> Result<(), ControllerError> {
     Ok(())
 }
 
-/// Reads and checks the backend configuration file.
+/// Reads and parses the backend configuration file. Its rules are not
+/// checked: the cluster's admission policy enforces them, and
+/// `narsor_shared::kubernetes_backend::config_problems` reports them.
 pub fn read_backend_config(path: &Path) -> Result<KubernetesBackendConfig, ControllerError> {
     let text = fs::read_to_string(path).map_err(|error| {
         ControllerError::usage(format!("cannot read {}: {error}", path.display()))
     })?;
-    let config: KubernetesBackendConfig = serde_yaml::from_str(&text).map_err(|error| {
+    parse_backend_config(&text).map_err(|error| {
         ControllerError::usage(format!(
             "{} is not a valid configuration: {error}",
             path.display()
         ))
-    })?;
-    let problems = config.problems();
-    if !problems.is_empty() {
-        return Err(ControllerError::usage(format!(
-            "{}: {}",
-            path.display(),
-            problems.join("; ")
-        )));
-    }
-    Ok(config)
+    })
+}
+
+/// Parses the backend configuration text.
+pub fn parse_backend_config(text: &str) -> Result<KubernetesBackendConfig, serde_yaml::Error> {
+    serde_yaml::from_str(text)
 }
 
 fn cluster_access(
@@ -396,5 +391,13 @@ mod tests {
             "{}",
             error.message
         );
+    }
+
+    #[test]
+    fn a_backend_config_naming_a_removed_setting_is_refused_by_name() {
+        let error = parse_backend_config("storage_class: narsor-delete\nallowed_secrets: [a/b]\n")
+            .unwrap_err();
+
+        assert!(error.to_string().contains("allowed_secrets"), "{error}");
     }
 }

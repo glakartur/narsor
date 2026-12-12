@@ -226,7 +226,7 @@ impl ContainerRunners {
     }
 
     /// Refuses a task the Docker mode cannot run, naming the fix: no sealed
-    /// task image, step images, Docker missing, unreachable or rootless, a
+    /// task image, Docker missing, unreachable or rootless, a
     /// host path it cannot mount, a secret missing from the store. Returns
     /// the task image.
     pub(super) fn preflight(
@@ -243,21 +243,6 @@ impl ContainerRunners {
                  sealed), or set controller.local.mode to 'process'"
             ))
         })?;
-        if !spec.environment.step_images.is_empty() {
-            let steps: Vec<String> = spec
-                .environment
-                .step_images
-                .keys()
-                .map(|step| format!("'{step}'"))
-                .collect();
-            return Err(BackendError::rejected(format!(
-                "the workflow sets its own image for step {} (states.<step>.image), which the \
-                 docker work mode does not support: a task runs in one container from \
-                 runtime.yaml task_image. Remove the step image or set controller.local.mode to \
-                 'process'",
-                steps.join(", ")
-            )));
-        }
         let docker = self
             .docker()
             .map_err(|error| BackendError::rejected(error.message))?;

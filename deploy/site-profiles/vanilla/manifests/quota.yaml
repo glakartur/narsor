@@ -1,0 +1,14 @@
+# The namespace's share of the cluster. It must admit the largest task the
+# controller may start (backend maxResources) next to the server and the
+# controller: `narsor-admin doctor` checks this as quota-fits-task.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: narsor-quota
+spec:
+  hard:
+    requests.cpu: "4"
+    requests.memory: 8Gi
+    requests.storage: 200Gi
+    persistentvolumeclaims: "20"
+    pods: "20"

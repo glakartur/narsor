@@ -6,9 +6,8 @@ use serde_json::Value;
 
 use crate::api::{ExecutionStatusDto, Timeline};
 use crate::controller::{
-    AttentionItem, CommandActor, ConversationAvailability, ExecutionCursor, GateWatch,
-    HarnessUnavailable, OwnerCommand, RunnerDirective, RunnerProblem, RunnerState,
-    TaskDefaultHarness,
+    AttentionItem, CommandActor, ConversationAvailability, ExecutionCursor, HarnessUnavailable,
+    OwnerCommand, ReportedGate, RunnerDirective, RunnerProblem, RunnerState, TaskDefaultHarness,
 };
 use crate::display::WorkspaceHeader;
 
@@ -34,10 +33,11 @@ pub struct RunnerSnapshotRequest {
     pub event_cursor: u64,
     #[serde(default)]
     pub pending_input: Option<PendingInputRefView>,
-    /// The rendered `watch` block of the `decision` gate the pending input
-    /// belongs to, when the gate has one. Its episode is `pending_input.id`.
+    /// The step and the rendered `watch` params of the `decision` gate the
+    /// pending input belongs to, when the gate has one. Its episode is
+    /// `pending_input.id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gate_watch: Option<GateWatch>,
+    pub gate_watch: Option<ReportedGate>,
     #[serde(default)]
     pub conversation: ConversationAvailability,
     #[serde(default)]

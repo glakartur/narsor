@@ -1,0 +1,10 @@
+# Defaults for containers that set no requests or limits.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: narsor-limits
+spec:
+  limits:
+    - type: Container
+      defaultRequest: {cpu: 100m, memory: 128Mi}
+      default: {cpu: "1", memory: 1Gi}

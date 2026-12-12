@@ -952,25 +952,7 @@ terminal_states: [done]
 /// Creates task `id` sealed with the workflow `yaml` and drives it to
 /// `Running` through the controller holding `lease`.
 fn running_with_workflow(fx: &Fixture, id: &str, yaml: &str, lease: &BackendLease) {
-    let definition = narsor_engine::workflow::load_from_str(yaml).unwrap();
-    let spec = TaskLaunchSpec::new(
-        definition.id.clone(),
-        definition.version,
-        serde_json::json!({}),
-        git_workspace(),
-        narsor_engine::domain::ResolvedEnvironment::harness_only("claude-code"),
-        narsor_engine::domain::ResourceProfile::new(1000, 2048),
-    )
-    .with_definition(&definition)
-    .unwrap();
-    fx.control
-        .create_task(NewTask::new(
-            task(id),
-            OwnerRef::new("oidc:https://issuer|artur"),
-            backend_id("k8s"),
-            spec,
-        ))
-        .unwrap();
+    create_with_workflow(fx, id, yaml);
     fx.observe(id, lease, Observation::StartAccepted).unwrap();
     fx.observe(id, lease, Observation::RunnerReady).unwrap();
 }
@@ -6181,19 +6163,78 @@ fn an_accepted_safe_point_ends_when_the_task_leaves_the_pause_another_way() {
 // Watched gate episodes (R16, R17)
 // ---------------------------------------------------------------------------
 
-/// The `watch` of the gate `review_work`, on the queue `mr-review`.
-fn review_watch() -> narsor_protocol::controller::GateWatch {
-    narsor_protocol::controller::GateWatch {
+/// A workflow whose gate `review_work` waits on the queue `mr-review`, and
+/// whose gate `implement` no queue watches.
+const WATCHED_REVIEW: &str = r#"
+schema: v2
+name: watched-review
+version: 1
+states:
+  implement:
+    action:
+      type: decision
+      by: human
+      message: Implement it.
+    choices:
+      ready:
+        next: review_work
+  review_work:
+    action:
+      type: decision
+      by: human
+      message: Review it.
+      watch:
+        queue: mr-review
+        params: { mr: "42" }
+    variables:
+      - name: note
+        type: text
+        description: What to change.
+      - name: stage
+        source: workflow
+    choices:
+      approve:
+        description: Merge it.
+        next: done
+      revise:
+        requires_variables: [note]
+        next: implement
+  done:
+    description: Finished.
+terminal_states:
+  done: completed
+"#;
+
+/// The gate `review_work` as its runner reports it: the step and the
+/// rendered params.
+fn review_watch() -> narsor_protocol::controller::ReportedGate {
+    narsor_protocol::controller::ReportedGate {
         step: "review_work".into(),
-        queue: "mr-review".into(),
-        params: [(
-            "mr_url".to_string(),
-            "https://git.example.com/mr/1".to_string(),
-        )]
-        .into(),
-        choices: Vec::new(),
-        variables: Vec::new(),
+        params: [("mr".to_string(), "42".to_string())].into(),
     }
+}
+
+/// Creates task `id` sealed with the workflow `yaml`.
+fn create_with_workflow(fx: &Fixture, id: &str, yaml: &str) {
+    let definition = narsor_engine::workflow::load_from_str(yaml).unwrap();
+    let spec = TaskLaunchSpec::new(
+        definition.id.clone(),
+        definition.version,
+        serde_json::json!({}),
+        git_workspace(),
+        narsor_engine::domain::ResolvedEnvironment::harness_only("claude-code"),
+        narsor_engine::domain::ResourceProfile::new(1000, 2048),
+    )
+    .with_definition(&definition)
+    .unwrap();
+    fx.control
+        .create_task(NewTask::new(
+            task(id),
+            OwnerRef::new("oidc:https://issuer|artur"),
+            backend_id("k8s"),
+            spec,
+        ))
+        .unwrap();
 }
 
 /// The runner of the task's current launch reports a snapshot: with its
@@ -6236,12 +6277,11 @@ fn episode_of(gate: &Option<narsor_engine::orchestration::WatchedGate>) -> Optio
 fn a_snapshot_says_which_watched_episode_it_ended_and_which_it_began() {
     let fx = Fixture::new();
     let lease = long_lease(&fx, "controller-a");
-    fx.running("task-1", &lease);
+    running_with_workflow(&fx, "task-1", WATCHED_REVIEW, &lease);
 
     let entered = gate_report(&fx, "task-1", true, Some(("ask-1", true)));
     assert_eq!(episode_of(&entered.gate_change.ended), None);
     assert_eq!(episode_of(&entered.gate_change.began), Some("ask-1"));
-    assert_eq!(entered.gate_change.began.unwrap().watch, review_watch());
     assert_eq!(episode_of(&entered.task.watched_gate), Some("ask-1"));
 
     let same = gate_report(&fx, "task-1", true, Some(("ask-1", true)));
@@ -6272,7 +6312,7 @@ fn a_snapshot_says_which_watched_episode_it_ended_and_which_it_began() {
 fn a_redelivered_snapshot_changes_no_episode() {
     let fx = Fixture::new();
     let lease = long_lease(&fx, "controller-a");
-    fx.running("task-1", &lease);
+    running_with_workflow(&fx, "task-1", WATCHED_REVIEW, &lease);
     let record = fx.control.task(&task("task-1")).unwrap();
     let launch_generation = launch_generation_of(&record);
     let mut snapshot = safe_point_snapshot(1);
@@ -6421,7 +6461,10 @@ fn pause_loss_and_restarts_keep_the_watched_episode() {
     // reports no wait, and that is not an exit from the gate.
     let fx = Fixture::new();
     let lease = long_lease(&fx, "controller-a");
-    run_in_single_slot(&fx, "task-1", &lease);
+    create_with_workflow(&fx, "task-1", WATCHED_REVIEW);
+    fx.control.schedule(&k8s(), &limit(1)).unwrap();
+    report_now(&fx, "task-1", &lease, Observation::StartAccepted).unwrap();
+    report_now(&fx, "task-1", &lease, Observation::RunnerReady).unwrap();
     gate_report(&fx, "task-1", true, Some(("ask-1", true)));
     let kept = |fx: &Fixture| {
         let record = fx.control.task(&task("task-1")).unwrap();
@@ -6472,39 +6515,194 @@ fn pause_loss_and_restarts_keep_the_watched_episode() {
     kept(&fx);
 }
 
+/// The runner of task `id` reports that it waits in `episode` at the
+/// gate `watch` names.
+fn wait_at_gate(
+    fx: &Fixture,
+    id: &str,
+    episode: &str,
+    watch: narsor_protocol::controller::ReportedGate,
+) -> narsor_engine::orchestration::RunnerReportOutcome {
+    let record = fx.control.task(&task(id)).unwrap();
+    let mut snapshot = safe_point_snapshot(
+        record
+            .runner
+            .as_ref()
+            .map_or(1, |runner| runner.snapshot.snapshot_sequence + 1),
+    );
+    snapshot.safe_point = false;
+    snapshot.execution_status = ExecutionStatus::InputNeeded;
+    snapshot.execution_cursor.execution_id = Some("exec-1".into());
+    snapshot.pending_input = Some(pending_input(episode));
+    snapshot.gate_watch = Some(watch);
+    send_snapshot(fx, id, snapshot).expect("runner snapshot")
+}
+
+/// The gate `review_work` of [`WATCHED_REVIEW`] as the server puts it on
+/// its queue: the declared queue, choices and variables, and the params
+/// the runner rendered.
+fn declared_review_watch() -> narsor_protocol::controller::GateWatch {
+    use narsor_protocol::controller::{GateWatch, GateWatchChoice, GateWatchVariable};
+    GateWatch {
+        step: "review_work".into(),
+        queue: "mr-review".into(),
+        params: [("mr".to_string(), "42".to_string())].into(),
+        choices: vec![
+            GateWatchChoice {
+                name: "approve".into(),
+                description: Some("Merge it.".into()),
+                requires_variables: Vec::new(),
+            },
+            GateWatchChoice {
+                name: "revise".into(),
+                description: None,
+                requires_variables: vec!["note".into()],
+            },
+        ],
+        variables: vec![GateWatchVariable {
+            name: "note".into(),
+            variable_type: Some("text".into()),
+            description: Some("What to change.".into()),
+            options: Vec::new(),
+        }],
+    }
+}
+
 #[test]
-fn a_gate_step_and_queue_from_the_runner_are_cleaned() {
+fn a_watched_episode_takes_queue_choices_and_variables_from_the_pinned_definition() {
     let fx = Fixture::new();
     let lease = long_lease(&fx, "controller-a");
-    fx.running("task-1", &lease);
-    let record = fx.control.task(&task("task-1")).unwrap();
-    let launch_generation = launch_generation_of(&record);
+    running_with_workflow(&fx, "task-1", WATCHED_REVIEW, &lease);
+
+    let entered = wait_at_gate(&fx, "task-1", "ask-1", review_watch());
+
+    let began = entered.gate_change.began.expect("an episode began");
+    assert_eq!(began.watch, declared_review_watch());
+    assert_eq!(entered.task.watched_gate, Some(began));
+}
+
+#[test]
+fn a_snapshot_from_an_older_runner_with_queue_choices_and_variables_is_accepted_and_ignored() {
+    let fx = Fixture::new();
+    let lease = long_lease(&fx, "controller-a");
+    running_with_workflow(&fx, "task-1", WATCHED_REVIEW, &lease);
     let mut snapshot = safe_point_snapshot(1);
     snapshot.safe_point = false;
+    snapshot.execution_status = ExecutionStatus::InputNeeded;
     snapshot.execution_cursor.execution_id = Some("exec-1".into());
     snapshot.pending_input = Some(pending_input("ask-1"));
-    let mut watch = review_watch();
-    watch.step = "review\u{1b}[31m_work".into();
-    watch.queue = "mr-\u{7}review".into();
-    snapshot.gate_watch = Some(watch);
+    snapshot.gate_watch = Some(review_watch());
+    let mut wire = serde_json::to_value(snapshot.to_request().unwrap()).unwrap();
+    let old_runner_fields = serde_json::json!({
+        "queue": "other-queue",
+        "choices": [{ "name": "approve" }],
+        "variables": [{ "name": "unknown" }],
+    });
+    for (name, value) in old_runner_fields.as_object().unwrap() {
+        wire["gate_watch"][name] = value.clone();
+        wire["pending_input"]["form"]["gate_watch"][name] = value.clone();
+    }
+    wire["pending_input"]["form"]["gate_watch"]["step"] = "review_work".into();
 
-    let outcome = fx
-        .control
-        .record_runner_snapshot(
-            &task("task-1"),
-            &format!("pod-g{launch_generation}"),
-            launch_generation,
-            snapshot,
-        )
-        .unwrap();
+    let request = serde_json::from_value(wire).expect("the old snapshot decodes");
+    let decoded = RunnerSnapshot::from_request(request).expect("the old snapshot converts");
+    let entered = send_snapshot(&fx, "task-1", decoded).expect("runner snapshot");
 
-    let gate = outcome.task.watched_gate.unwrap();
-    assert!(!gate.watch.step.contains('\u{1b}'), "{:?}", gate.watch.step);
-    assert!(
-        !gate.watch.queue.contains('\u{7}'),
-        "{:?}",
-        gate.watch.queue
+    let began = entered.gate_change.began.expect("an episode began");
+    assert_eq!(began.watch, declared_review_watch());
+    let stored = stored_json(&fx, "task-1");
+    let reported = &stored["runner"]["snapshot"]["gate_watch"];
+    assert_eq!(
+        reported,
+        &serde_json::json!({ "step": "review_work", "params": { "mr": "42" } })
     );
+}
+
+#[test]
+fn a_reported_step_the_pinned_definition_does_not_watch_starts_no_episode() {
+    // (workflow of the task, step the runner reports)
+    let cases = [
+        (Some(WATCHED_REVIEW), "implement"),
+        (Some(WATCHED_REVIEW), "no_such_step"),
+        (Some(WATCHED_REVIEW), "review\u{1b}[31m_work"),
+        (None, "review_work"),
+    ];
+    for (workflow, step) in cases {
+        let fx = Fixture::new();
+        let lease = long_lease(&fx, "controller-a");
+        match workflow {
+            Some(yaml) => running_with_workflow(&fx, "task-1", yaml, &lease),
+            None => {
+                fx.running("task-1", &lease);
+            }
+        }
+        let mut reported = review_watch();
+        reported.step = step.into();
+
+        let outcome = wait_at_gate(&fx, "task-1", "ask-1", reported);
+
+        assert!(outcome.gate_change.is_empty(), "{workflow:?} {step:?}");
+        assert_eq!(outcome.task.watched_gate, None, "{workflow:?} {step:?}");
+    }
+}
+
+#[test]
+fn an_episode_stored_with_another_queue_takes_the_definitions_at_recovery() {
+    // A gate stored before the server derived it keeps what the runner
+    // named until the control plane starts again.
+    let fx = Fixture::new();
+    let lease = long_lease(&fx, "controller-a");
+    running_with_workflow(&fx, "task-1", WATCHED_REVIEW, &lease);
+    wait_at_gate(&fx, "task-1", "ask-1", review_watch());
+    rewrite_stored(&fx, "task-1", |record| {
+        record["watched_gate"]["watch"]["queue"] = "other-queue".into();
+        record["watched_gate"]["watch"]["choices"] = serde_json::json!([]);
+    });
+
+    fx.reopen().recover().unwrap();
+
+    let gate = fx.control.task(&task("task-1")).unwrap().watched_gate;
+    let gate = gate.expect("the episode is kept");
+    assert_eq!(gate.episode, "ask-1");
+    assert_eq!(gate.watch, declared_review_watch());
+}
+
+#[test]
+fn gates_outlive_an_unreadable_pinned_definition_at_recovery() {
+    let fx = Fixture::new();
+    let lease = long_lease(&fx, "controller-a");
+    running_with_workflow(&fx, "task-1", WATCHED_REVIEW, &lease);
+    wait_at_gate(&fx, "task-1", "ask-1", review_watch());
+    rewrite_stored(&fx, "task-1", |record| {
+        let mut exiting = record["watched_gate"].clone();
+        exiting["episode"] = "ask-0".into();
+        record.insert("exiting_gates".into(), serde_json::json!([exiting]));
+        record["launch_spec"]["definition"] = "not a workflow".into();
+    });
+    let before = fx.control.task(&task("task-1")).unwrap();
+
+    fx.reopen().recover().unwrap();
+
+    let after = fx.control.task(&task("task-1")).unwrap();
+    assert_eq!(episode_of(&after.watched_gate), Some("ask-1"));
+    assert_eq!(after.watched_gate, before.watched_gate);
+    assert_eq!(after.exiting_gates, before.exiting_gates);
+    assert_eq!(after.exiting_gates.len(), 1);
+}
+
+#[test]
+fn a_gate_the_readable_definition_no_longer_watches_is_dropped_at_recovery() {
+    let fx = Fixture::new();
+    let lease = long_lease(&fx, "controller-a");
+    running_with_workflow(&fx, "task-1", WATCHED_REVIEW, &lease);
+    wait_at_gate(&fx, "task-1", "ask-1", review_watch());
+    rewrite_stored(&fx, "task-1", |record| {
+        record["watched_gate"]["watch"]["step"] = "implement".into();
+    });
+
+    fx.reopen().recover().unwrap();
+
+    assert_eq!(fx.control.task(&task("task-1")).unwrap().watched_gate, None);
 }
 
 // ---------------------------------------------------------------------------

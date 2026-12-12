@@ -86,32 +86,8 @@ pub fn launch_secret(workload: &str, incarnation: &str) -> String {
     format!("{workload}{LAUNCH_INFIX}{}", &sha256_hex(incarnation)[..12])
 }
 
-/// Whether `name` is a DNS-1123 label.
-pub fn is_dns_label(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 63
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        && !name.starts_with('-')
-        && !name.ends_with('-')
-}
-
-/// Whether `name` is a DNS-1123 subdomain (the form of a Secret's name).
-pub fn is_dns_subdomain(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 253
-        && name.split('.').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-                && !part.starts_with('-')
-                && !part.ends_with('-')
-        })
-}
-
 pub use narsor_shared::claude_profile::is_secret_key;
+pub use narsor_shared::dns_name::{is_dns_label, is_dns_subdomain};
 
 #[cfg(test)]
 mod tests {
@@ -153,13 +129,7 @@ mod tests {
     }
 
     #[test]
-    fn dns_checks() {
-        assert!(is_dns_label("narsor-a-1"));
-        assert!(!is_dns_label("Narsor"));
-        assert!(!is_dns_label("-a"));
-        assert!(!is_dns_label(&"a".repeat(64)));
-        assert!(is_dns_subdomain("narsor-github.tokens"));
-        assert!(!is_dns_subdomain("a..b"));
+    fn secret_keys_are_file_names() {
         assert!(is_secret_key("token.json"));
         assert!(!is_secret_key("a/b"));
         assert!(!is_secret_key(".."));

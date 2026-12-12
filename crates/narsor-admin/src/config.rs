@@ -1,5 +1,6 @@
 //! `admin.yaml`: what every instance of the fleet shares.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -38,9 +39,17 @@ pub struct AdminConfig {
     /// Where a release tag's `images.json` is fetched; `{tag}` is replaced.
     #[serde(default = "default_release_images_url")]
     pub release_images_url: String,
-    /// The administrator confirms the cluster enforces NetworkPolicies.
+    /// The instance namespace: who creates it and its metadata.
     #[serde(default)]
-    pub network_policies_enforced: bool,
+    pub namespace: NamespaceProfile,
+    /// The StorageClass of task storage (chart value `storageClass`);
+    /// `None` keeps the chart's default.
+    #[serde(default)]
+    pub task_storage_class: Option<String>,
+    /// The directory of manifests applied to every instance namespace;
+    /// a relative path is relative to `admin.yaml`.
+    #[serde(default)]
+    pub manifests: Option<PathBuf>,
     /// How long `instance add` waits for the controller.
     #[serde(default = "default_ready_timeout_secs")]
     pub ready_timeout_secs: u64,
@@ -52,6 +61,40 @@ pub struct AdminConfig {
     #[serde(default)]
     pub gateway: Option<GatewayRelease>,
 }
+
+/// Who creates the instance namespace.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NamespaceMode {
+    /// `narsor-admin` creates the namespace and removes it with the
+    /// instance.
+    #[default]
+    Create,
+    /// The platform created the namespace; `narsor-admin` never writes or
+    /// deletes it.
+    Existing,
+}
+
+/// The instance namespace of the site profile.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamespaceProfile {
+    /// Who creates the namespace.
+    #[serde(default)]
+    pub mode: NamespaceMode,
+    /// The labels `narsor-admin` writes on a namespace it creates.
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
+    /// The annotations `narsor-admin` writes on a namespace it creates.
+    #[serde(default)]
+    pub annotations: BTreeMap<String, String>,
+}
+
+/// Settings an older `admin.yaml` may still name, with why they went.
+const REMOVED_SETTINGS: &[(&str, &str)] = &[(
+    "network_policies_enforced",
+    "the cluster's own policies and `narsor-admin doctor` decide what the cluster enforces",
+)];
 
 /// The `narsor-gateway` Helm release in the system namespace.
 #[derive(Debug, Clone, Deserialize)]
@@ -130,12 +173,17 @@ impl AdminConfig {
         let text = std::fs::read_to_string(&path).map_err(|error| {
             AdminError::Config(format!("cannot read {}: {error}", path.display()))
         })?;
-        Self::parse(&text)
-            .map_err(|error| AdminError::Config(format!("{}: {error}", path.display())))
+        let mut config = Self::parse(&text)
+            .map_err(|error| AdminError::Config(format!("{}: {error}", path.display())))?;
+        if let (Some(manifests), Some(dir)) = (&config.manifests, path.parent()) {
+            config.manifests = Some(dir.join(manifests));
+        }
+        Ok(config)
     }
 
     /// Parses and checks the text of an `admin.yaml`.
     pub fn parse(text: &str) -> Result<Self> {
+        refuse_removed_settings(text)?;
         let config: Self =
             serde_yaml::from_str(text).map_err(|error| AdminError::Config(error.to_string()))?;
         let refuse = |why: &str| Err(AdminError::Config(why.to_string()));
@@ -153,6 +201,13 @@ impl AdminConfig {
         }
         if !config.values.is_object() {
             return refuse("values must be a mapping of chart values");
+        }
+        if config
+            .task_storage_class
+            .as_deref()
+            .is_some_and(|class| class.trim().is_empty())
+        {
+            return refuse("task_storage_class is empty; name a StorageClass or leave it out");
         }
         if let Some(gateway) = &config.gateway {
             let release = gateway.release.as_bytes();
@@ -177,6 +232,21 @@ impl AdminConfig {
     pub fn instance_url_for(&self, user: &str) -> String {
         self.instance_url.replace("{user}", user)
     }
+}
+
+/// Refuses a setting an older `admin.yaml` may still name, by its name.
+fn refuse_removed_settings(text: &str) -> Result<()> {
+    let Ok(serde_yaml::Value::Mapping(document)) = serde_yaml::from_str(text) else {
+        return Ok(());
+    };
+    for (setting, why) in REMOVED_SETTINGS {
+        if document.contains_key(*setting) {
+            return Err(AdminError::Config(format!(
+                "{setting} was removed: {why}; delete it from the configuration"
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -206,6 +276,31 @@ mod tests {
             .expect_err("unknown key")
             .to_string();
         assert!(error.contains("colour"), "{error}");
+
+        let removed = format!("{BASE}network_policies_enforced: true\n");
+        let error = AdminConfig::parse(&removed)
+            .expect_err("removed setting")
+            .to_string();
+        assert!(
+            error.contains("network_policies_enforced was removed"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_example_site_profiles_load_with_their_manifests() {
+        let profiles = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/site-profiles");
+        for (profile, mode) in [
+            ("vanilla", NamespaceMode::Create),
+            ("rancher-kyverno", NamespaceMode::Existing),
+        ] {
+            let config = AdminConfig::load(Some(&profiles.join(profile).join("admin.yaml")))
+                .unwrap_or_else(|error| panic!("{profile}: {error}"));
+            assert_eq!(config.namespace.mode, mode, "{profile}");
+            assert!(config.task_storage_class.is_some(), "{profile}");
+            let manifests = config.manifests.expect("a manifests directory");
+            assert!(manifests.is_dir(), "{profile}: {}", manifests.display());
+        }
     }
 
     #[test]

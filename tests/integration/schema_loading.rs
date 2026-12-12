@@ -5,8 +5,8 @@
 
 use narsor_engine::domain::{
     ActionConfig, DecisionActionConfig, DecisionMaker, ExecutionStatus, HumanInputType, ParamType,
-    SchemaVersion, State, StepWorkspace, TerminalStatus, VariableScope, VariableSource,
-    VariableType, WorkflowDefinition, WorkspaceAccess, WorkspaceSpec, EXIT_LABEL,
+    SchemaVersion, State, StepWorkspace, TerminalStatus, ValidationError, VariableScope,
+    VariableSource, VariableType, WorkflowDefinition, WorkspaceAccess, WorkspaceSpec, EXIT_LABEL,
 };
 use narsor_engine::engine::terminal_status;
 use narsor_engine::workflow::{
@@ -1423,19 +1423,23 @@ fn an_output_object_without_a_label_is_rejected_with_the_state() {
 const PINNED: &str =
     "ghcr.io/acme/dev@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
+/// The file still loads with a step `image` of any shape, so that
+/// validation can name the step: per-step images are not supported.
 #[test]
-fn workflow_and_step_images_load_in_both_spellings_and_stay_separate() {
-    let yaml = format!(
-        r#"
+fn a_step_image_loads_but_fails_validation_naming_the_step() {
+    for step_image in [
+        format!("\"{PINNED}\""),
+        "\n      reference: ghcr.io/acme/builder:2026.10\n      digest_policy: resolve".into(),
+    ] {
+        let yaml = format!(
+            r#"
 name: images
 version: 1
 globals:
   image: "{PINNED}"
 states:
   build:
-    image:
-      reference: ghcr.io/acme/builder:2026.10
-      digest_policy: resolve
+    image: {step_image}
     action:
       type: script
       command: make
@@ -1446,38 +1450,30 @@ states:
     description: finished
 terminal_states: [done]
 "#
-    );
-    let definition = load_from_str(&yaml).expect("loads");
+        );
+        let definition = load_from_str(&yaml).expect("loads");
 
-    let workflow_image = definition.globals.image.as_ref().expect("globals.image");
-    assert_eq!(
-        workflow_image,
-        &narsor_engine::domain::ImageSpec::pinned(PINNED)
-    );
-    let step = state(&definition, "build")
-        .image
-        .as_ref()
-        .expect("step image");
-    assert_eq!(
-        step,
-        &narsor_engine::domain::ImageSpec::resolve("ghcr.io/acme/builder:2026.10")
-    );
-    assert!(
-        state(&definition, "done").image.is_none(),
-        "the workflow image is not copied into the states: provenance needs both"
-    );
-    assert!(definition.validate().is_ok());
+        assert_eq!(
+            definition.globals.image,
+            Some(narsor_engine::domain::ImageSpec::pinned(PINNED))
+        );
+        let errors = definition.validate().expect_err("a step image is refused");
+        assert!(
+            matches!(errors.as_slice(), [ValidationError::StepImage(state)] if state == "build"),
+            "{errors:?}"
+        );
+    }
 }
 
 #[test]
-fn a_misspelled_image_policy_key_does_not_load() {
+fn an_image_mapping_with_a_digest_policy_does_not_load() {
     let yaml = r#"
 name: images
 version: 1
 globals:
   image:
     reference: ubuntu:24.04
-    digest_polcy: resolve
+    digest_policy: resolve
 states:
   done:
     description: finished
