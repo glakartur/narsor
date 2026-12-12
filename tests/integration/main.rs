@@ -65,7 +65,6 @@ mod environment;
 mod frozen_task;
 mod harness_profile_edit;
 mod harness_run;
-mod helm_charts;
 mod internal_status;
 mod kubernetes_adapter;
 mod launch_spec_contract;

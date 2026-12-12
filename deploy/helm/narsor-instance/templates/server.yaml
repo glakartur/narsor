@@ -20,7 +20,7 @@ metadata:
   namespace: {{ $ns }}
   labels:
     {{- include "narsor-instance.labels" . | nindent 4 }}
-  # The instance's data: kept on uninstall, like the namespace.
+  # The instance's data: kept on uninstall.
   annotations:
     {{- include "narsor-instance.kept" . | nindent 4 }}
 spec:

@@ -7,8 +7,8 @@
 #   credential only; the runner fetches its launch spec from the control
 #   plane), owned by its Pod so the garbage collector
 #   deletes it; it can neither list nor delete a Secret. Creating Pods is
-#   still a secret-injection capability — the admission policy is what
-#   limits which Secrets a Pod may mount;
+#   still a secret-injection capability — the cluster's admission policy
+#   is what limits which Secrets a Pod may mount;
 # * no right at all to the optional Claude profile Secret: the kubelet
 #   mounts it read-only into task Pods, and the user edits it on their own
 #   computer with `narsor-cli harness-profile edit` and their own kube
@@ -56,35 +56,3 @@ subjects:
   - kind: ServiceAccount
     name: narsor-controller
     namespace: narsor-user
----
-# The one cluster-scoped read: the controller checks that the task storage
-# class deletes volumes with their claims before it creates or deletes a PVC
-# (archive must destroy the task storage, R34).
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: narsor-controller-storageclasses
-rules:
-  - apiGroups: ["storage.k8s.io"]
-    resources: ["storageclasses"]
-    # Only the task storage class (backend.yaml storage_class).
-    resourceNames: ["narsor-delete"]
-    verbs: ["get"]
----
-# One shared binding for every controller (installed once per cluster, also
-# by the narsor-platform chart). The group includes every ServiceAccount of
-# the cluster; the ClusterRole's resourceNames limits it to reading the task
-# storage class. Task Pods mount no token (an admission rule), so the task
-# account cannot use the grant.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: narsor-controller-storageclasses
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: narsor-controller-storageclasses
-subjects:
-  - kind: Group
-    name: system:serviceaccounts
-    apiGroup: rbac.authorization.k8s.io

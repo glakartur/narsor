@@ -1,14 +1,9 @@
 # Required: the user's name, the suffix of the namespace narsor-u-<user>
 # (lowercase letters, digits and '-', at most 54 characters).
 user: ""
-# The instance namespace; empty is narsor-u-<user>. It must not be the
-# release namespace: the chart owns the Namespace object and keeps it on
-# uninstall.
+# The instance namespace; empty is narsor-u-<user>. It must exist and must
+# not be the release namespace. The chart does not create it.
 namespace: ""
-# Added to the Namespace. The Pod Security labels and
-# narsor.dev/admission cannot be overridden.
-namespaceLabels: {}
-namespaceAnnotations: {}
 
 # Required, each by digest (<name>@sha256:<64 hex>): the images of the
 # release (dist/images/build.sh prints them).
@@ -61,8 +56,8 @@ persistence:
   serverSize: 1Gi
   controllerSize: 16Mi
 
-# The StorageClass of task storage (reclaimPolicy: Delete), from the
-# narsor-platform chart.
+# The StorageClass of task storage. It must have reclaimPolicy: Delete:
+# archive destroys the task storage.
 storageClass: narsor-delete
 
 # The Kubernetes backend of the seeded configuration.
@@ -74,10 +69,6 @@ backend:
   storageMib: 10240
   harnesses: [claude-code]
   startTimeoutSecs: 900
-  # Added to the registry prefixes of images.runtime and images.taskBase.
-  allowedRegistries: []
-  # `secret-name/key` pairs a task may mount.
-  allowedSecrets: []
   # Optional name of the read-only Claude profile Secret.
   profileSecret: ""
 
@@ -86,7 +77,7 @@ backend:
 catalog:
   files: {}
 
-# Render the objects the user owns (narsor-catalog, narsor-admission,
+# Render the objects the user owns (narsor-catalog,
 # narsor-controller-config) when they do not exist yet. They are never
 # overwritten and are kept on uninstall.
 seed: true
@@ -112,29 +103,8 @@ gateway:
   podLabels:
     app.kubernetes.io/name: narsor-gateway
 
-quota:
-  enabled: true
-  hard:
-    requests.cpu: "4"
-    requests.memory: 8Gi
-    requests.storage: 200Gi
-    persistentvolumeclaims: "20"
-    pods: "20"
-
-limitRange:
-  enabled: true
-  defaultRequest: {cpu: 100m, memory: 128Mi}
-  default: {cpu: "1", memory: 1Gi}
-
 networkPolicies:
   # Effective only when the cluster's network plugin enforces them.
   enabled: true
   # NetworkPolicyPeers allowed to the public port; empty is the gateway.
   publicFrom: []
-  taskEgress:
-    blockedCidrs: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10]
-    # Extra egress rules for tasks (internal Git hosts, for example). Rules
-    # are a union: an ipBlock here re-opens what the blocked lists close,
-    # cloud metadata (169.254.0.0/16) included.
-    extraTo: []
-  dnsNamespace: kube-system

@@ -8,8 +8,8 @@
 //! * Adapter-level scenarios against the mock (deletions, retention,
 //!   storage classes, foreign objects) and end-to-end acceptance examples
 //!   AE1, AE4, AE5, AE8, AE9 and AE11.
-//! * The deployment manifests under `deploy/kubernetes/`: RBAC and
-//!   admission rules, parsed and checked.
+//! * The deployment manifests under `deploy/kubernetes/`: RBAC and the
+//!   controller Deployment, parsed and checked.
 //!
 //! An optional smoke test against a real cluster is `#[ignore]`d and
 //! gated by environment variables.
@@ -872,26 +872,6 @@ fn the_reader_pod_mounts_the_storage_read_only_and_carries_nothing_for_work() {
         volumes[2]["secret"]["secretName"],
         names::launch_secret(&task.reader, &launch.incarnation).as_str()
     );
-}
-
-/// The admission policy lets a `-reader` Pod mount its task's claim only
-/// read-only, and lets the controller delete it like any task Pod.
-#[test]
-fn the_admission_policy_admits_a_read_only_reader_pod() {
-    let documents = deploy_documents();
-    let policies = of_kind(&documents, "ValidatingAdmissionPolicy");
-    let pods = policies
-        .iter()
-        .find(|p| p["metadata"]["name"] == "narsor-task-pods")
-        .expect("the Pod policy");
-    let rules = pods["spec"]["validations"].to_string();
-    assert!(rules.contains("-reader"), "{rules}");
-    assert!(rules.contains("readOnly"), "{rules}");
-    let guard = policies
-        .iter()
-        .find(|p| p["metadata"]["name"] == "narsor-controller-delete-guard")
-        .expect("the delete guard");
-    assert!(guard["spec"]["validations"].to_string().contains("reader"));
 }
 
 /// The adapter starts, observes and stops the reader as a Pod of its own:
@@ -1852,12 +1832,9 @@ fn controller_rbac_is_namespaced_and_minimal() {
         );
     }
 
-    // The only cluster-wide grant: reading storage classes.
-    for cluster_role in of_kind(&documents, "ClusterRole") {
-        for rule in cluster_role["rules"].as_array().unwrap() {
-            assert_eq!(rule["resources"], serde_json::json!(["storageclasses"]));
-            assert_eq!(rule["verbs"], serde_json::json!(["get"]));
-        }
+    // No cluster-wide grant at all.
+    for kind in ["ClusterRole", "ClusterRoleBinding"] {
+        assert!(of_kind(&documents, kind).is_empty(), "a {kind} is shipped");
     }
     for binding in of_kind(&documents, "RoleBinding") {
         assert_eq!(binding["metadata"]["namespace"], NAMESPACE);
@@ -1876,7 +1853,6 @@ fn controller_rbac_is_namespaced_and_minimal() {
     assert_eq!(task["automountServiceAccountToken"], false);
     let bound: Vec<&Value> = of_kind(&documents, "RoleBinding")
         .into_iter()
-        .chain(of_kind(&documents, "ClusterRoleBinding"))
         .filter(|b| {
             b["subjects"]
                 .as_array()
@@ -1886,183 +1862,9 @@ fn controller_rbac_is_namespaced_and_minimal() {
     assert!(bound.is_empty(), "the task account has zero RBAC");
 }
 
-/// The admission policy rejects every Pod shape but the generated one:
-/// foreign image or registry, privilege and host fields, a foreign service
-/// account, unapproved volumes, claims and secret mappings. There is one
-/// shared binding per policy for every Narsor namespace (label
-/// `narsor.dev/admission: enforce`), with the parameters taken from the
-/// requesting namespace and a missing `narsor-admission` denied. Each policy
-/// matches only requests authenticated as that namespace's Narsor
-/// controller, so a compromised controller cannot evade the policy by
-/// dropping its labels.
-#[test]
-fn the_admission_policy_covers_the_pod_contract() {
-    let documents = deploy_documents();
-    let policies = of_kind(&documents, "ValidatingAdmissionPolicy");
-    let pod_policy = policies
-        .iter()
-        .find(|p| p["metadata"]["name"] == "narsor-task-pods")
-        .expect("the Pod policy");
-    assert_eq!(pod_policy["spec"]["failurePolicy"], "Fail");
-    let rules = pod_policy["spec"]["matchConstraints"]["resourceRules"]
-        .as_array()
-        .unwrap();
-    assert!(rules.iter().any(|r| r["resources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|x| x == "pods")
-        && r["resources"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|x| x == "pods/ephemeralcontainers")
-        && r["operations"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|o| o == "CREATE")
-        && r["operations"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|o| o == "UPDATE")));
-    let expressions: String = ["variables", "validations"]
-        .iter()
-        .flat_map(|key| pod_policy["spec"][key].as_array().unwrap().iter())
-        .map(|v| v["expression"].as_str().unwrap().to_string())
-        .collect::<Vec<_>>()
-        .join("\n");
-    for needle in [
-        "serviceAccountName",
-        "automountServiceAccountToken",
-        "hostNetwork",
-        "hostPID",
-        "hostIPC",
-        "restartPolicy",
-        "ephemeralContainers",
-        "@sha256:",
-        "allowedRegistries",
-        "privileged",
-        "allowPrivilegeEscalation",
-        "capabilities",
-        "hostPort",
-        "runAsNonRoot",
-        "hostPath",
-        "persistentVolumeClaim",
-        "-storage",
-        "-launch-",
-        "allowedSecrets",
-        "valueFrom",
-        "app.kubernetes.io/managed-by",
-        "narsor.dev/component",
-    ] {
-        assert!(expressions.contains(needle), "no rule mentions {needle}");
-    }
-    assert!(pod_policy["spec"]["paramKind"]["kind"] == "ConfigMap");
-
-    let pvc_policy = policies
-        .iter()
-        .find(|p| p["metadata"]["name"] == "narsor-task-storage")
-        .expect("the PVC policy");
-    assert!(pvc_policy["spec"]["validations"]
-        .to_string()
-        .contains("storageClassName"));
-
-    let bindings = of_kind(&documents, "ValidatingAdmissionPolicyBinding");
-    for policy in ["narsor-task-pods", "narsor-task-storage"] {
-        let binding = bindings
-            .iter()
-            .find(|b| b["spec"]["policyName"] == policy)
-            .unwrap_or_else(|| panic!("a binding of {policy}"));
-        assert_eq!(
-            binding["spec"]["validationActions"],
-            serde_json::json!(["Deny"])
-        );
-        assert_eq!(
-            binding["spec"]["paramRef"]["parameterNotFoundAction"],
-            "Deny"
-        );
-        assert!(binding["spec"]["paramRef"]["namespace"].is_null());
-        // Only the Narsor namespaces: a namespace without parameters is
-        // denied, so an unscoped binding would deny every Pod in the
-        // cluster.
-        assert_eq!(
-            binding["spec"]["matchResources"],
-            serde_json::json!({
-                "namespaceSelector": {"matchLabels": {"narsor.dev/admission": "enforce"}}
-            })
-        );
-
-        let policy = policies
-            .iter()
-            .find(|p| p["metadata"]["name"] == policy)
-            .unwrap_or_else(|| panic!("the {policy} policy"));
-        let conditions = policy["spec"]["matchConditions"]
-            .as_array()
-            .expect("controller identity match condition");
-        assert!(conditions.iter().any(|condition| {
-            condition["expression"].as_str().is_some_and(|expression| {
-                expression.contains("request.userInfo.username")
-                    && expression.contains("request.namespace")
-                    && expression.contains("narsor-controller")
-            })
-        }));
-    }
-
-    let delete_guard = policies
-        .iter()
-        .find(|p| p["metadata"]["name"] == "narsor-controller-delete-guard")
-        .expect("the controller delete guard");
-    assert!(delete_guard["spec"]["matchConstraints"]["resourceRules"]
-        .to_string()
-        .contains("DELETE"));
-    let delete_expression = delete_guard["spec"]["validations"].to_string();
-    for needle in ["oldObject", "workload", "storage"] {
-        assert!(
-            delete_expression.contains(needle),
-            "delete guard misses {needle}"
-        );
-    }
-    let delete_binding = bindings
-        .iter()
-        .find(|b| b["spec"]["policyName"] == "narsor-controller-delete-guard")
-        .expect("a delete-guard binding");
-    assert!(delete_binding["spec"]["matchResources"].is_null());
-    let namespace = of_kind(&documents, "Namespace")[0];
-    assert_eq!(
-        namespace["metadata"]["labels"]["narsor.dev/admission"], "enforce",
-        "the namespace is one the shared bindings select"
-    );
-    assert_eq!(
-        delete_binding["spec"]["validationActions"],
-        serde_json::json!(["Deny"])
-    );
-
-    // The policy's parameters and the controller's configuration agree.
-    let params = of_kind(&documents, "ConfigMap")
-        .into_iter()
-        .find(|c| c["metadata"]["name"] == "narsor-admission")
-        .expect("the policy parameters");
-    let config_map = of_kind(&documents, "ConfigMap")
-        .into_iter()
-        .find(|c| c["metadata"]["name"] == "narsor-controller-config")
-        .expect("the controller configuration");
-    let config: KubernetesBackendConfig =
-        serde_yaml::from_str(config_map["data"]["backend.yaml"].as_str().unwrap()).unwrap();
-    assert!(config.problems().is_empty(), "{:?}", config.problems());
-    assert_eq!(
-        params["data"]["workloadServiceAccount"],
-        config.workload_service_account.as_str()
-    );
-    assert_eq!(
-        params["data"]["storageClass"],
-        config.storage_class.as_str()
-    );
-}
-
 /// The controller Deployment runs the controller as a non-root, single
-/// replica, with its credential on its own small volume.
+/// replica, with its credential on its own small volume, and its
+/// configuration is one the controller accepts.
 #[test]
 fn the_controller_deployment_is_locked_down() {
     let documents = deploy_documents();
@@ -2086,6 +1888,14 @@ fn the_controller_deployment_is_locked_down() {
     );
     assert_eq!(container["securityContext"]["readOnlyRootFilesystem"], true);
     assert!(container["image"].as_str().unwrap().contains("@sha256:"));
+
+    let config_map = of_kind(&documents, "ConfigMap")
+        .into_iter()
+        .find(|c| c["metadata"]["name"] == "narsor-controller-config")
+        .expect("the controller configuration");
+    let config: KubernetesBackendConfig =
+        serde_yaml::from_str(config_map["data"]["backend.yaml"].as_str().unwrap()).unwrap();
+    assert!(config.problems().is_empty(), "{:?}", config.problems());
 }
 
 // ---------------------------------------------------------------------------

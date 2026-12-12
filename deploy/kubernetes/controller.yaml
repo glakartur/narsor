@@ -6,8 +6,6 @@
 #     Pods reach the control plane under another URL). In a cluster with the
 #     narsor-instance chart the URL is the server's internal Service,
 #     http://narsor-server.<ns>.svc:8081;
-#   * keep backend.yaml in step with the admission parameters
-#     (admission-policy.yaml, ConfigMap narsor-admission);
 #   * create the one-time enrollment code Secret (first start only). The code
 #     reaches the controller only through NARSOR_ENROLLMENT_CODE (or
 #     --enrollment-code-file), never as a command-line argument:
@@ -39,9 +37,7 @@ data:
     start_timeout_secs: 900
     # Optional: the Claude Code profile every Claude Code task Pod mounts
     # read-only as one directory; each Secret key is a file name in Claude's
-    # configuration directory (settings.json, .credentials.json, ...). Keep
-    # the name in step with controller-rbac.yaml and the admission
-    # ConfigMap's profileSecret.
+    # configuration directory (settings.json, .credentials.json, ...).
     # claude_profile_secret: narsor-claude-profile
   # Optional. The controller forwards only this key to runner Pods; it does
   # not parse or rewrite the value. Each list item is one argv token.

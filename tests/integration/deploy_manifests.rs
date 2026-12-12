@@ -1,7 +1,7 @@
 //! The Kubernetes manifests carry the runner contract variable by its exact
-//! name: the controller forwards only it to runner Pods, and the admission
-//! policy lets only it through (U5). A rename that misses one of them stops
-//! runners from receiving `runner.agent_args` without any error.
+//! name: the controller forwards only it to runner Pods. A rename that misses
+//! the manifest stops runners from receiving `runner.agent_args` without any
+//! error.
 
 use narsor_engine::config::AGENT_ARGS_ENV;
 
@@ -26,67 +26,24 @@ fn narsor_words(text: &str) -> Vec<&str> {
 }
 
 #[test]
-fn the_manifests_name_the_runner_variable_exactly_and_never_a_prefix() {
-    for name in ["admission-policy.yaml", "controller.yaml"] {
-        let text = manifest(name);
-        let words = narsor_words(&text);
-        assert!(
-            words.contains(&AGENT_ARGS_ENV),
-            "{name} does not name {AGENT_ARGS_ENV}"
-        );
-        for word in words {
-            assert!(
-                !word.ends_with('_'),
-                "{name}: '{word}' reads like a prefix match"
-            );
-            assert!(
-                word == AGENT_ARGS_ENV || !word.contains("AGENT_ARGS"),
-                "{name}: '{word}' is not the runner variable's current name"
-            );
-        }
-    }
-
-    // The policy's allowlist holds that one variable and nothing else.
-    let policy = manifest("admission-policy.yaml");
+fn the_controller_manifest_names_the_runner_variable_exactly_and_never_a_prefix() {
+    let name = "controller.yaml";
+    let text = manifest(name);
+    let words = narsor_words(&text);
     assert!(
-        narsor_words(&policy)
-            .iter()
-            .all(|word| *word == AGENT_ARGS_ENV),
-        "{:?}",
-        narsor_words(&policy)
+        words.contains(&AGENT_ARGS_ENV),
+        "{name} does not name {AGENT_ARGS_ENV}"
     );
-    assert!(!policy.contains("NARSOR_*") && !policy.contains("startsWith('NARSOR"));
-}
-
-/// The `ValidatingAdmissionPolicy` and `ValidatingAdmissionPolicyBinding`
-/// documents of a YAML file, in their order.
-fn admission_documents(path: &std::path::Path) -> Vec<serde_json::Value> {
-    let text =
-        std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    serde_yaml::Deserializer::from_str(&text)
-        .map(|document| {
-            let value: serde_yaml::Value = serde::Deserialize::deserialize(document)
-                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-            serde_json::to_value(value).unwrap()
-        })
-        .filter(|document| {
-            document["kind"] == "ValidatingAdmissionPolicy"
-                || document["kind"] == "ValidatingAdmissionPolicyBinding"
-        })
-        .collect()
-}
-
-/// The platform chart installs exactly the reference policies and shared
-/// bindings that the Kubernetes adapter tests check, so the two cannot
-/// drift; the chart file is plain YAML that Helm passes through unchanged.
-#[test]
-fn the_platform_chart_carries_the_reference_admission_policies() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let chart = root.join("deploy/helm/narsor-platform/templates/admission-policies.yaml");
-    let reference = admission_documents(&root.join("deploy/kubernetes/admission-policy.yaml"));
-    assert_eq!(reference.len(), 6, "three policies and three bindings");
-    assert_eq!(admission_documents(&chart), reference);
-    assert!(!std::fs::read_to_string(&chart).unwrap().contains("{{"));
+    for word in words {
+        assert!(
+            !word.ends_with('_'),
+            "{name}: '{word}' reads like a prefix match"
+        );
+        assert!(
+            word == AGENT_ARGS_ENV || !word.contains("AGENT_ARGS"),
+            "{name}: '{word}' is not the runner variable's current name"
+        );
+    }
 }
 
 /// The documents of a manifest or a chart template, with every Helm

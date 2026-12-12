@@ -1,7 +1,8 @@
+{{- include "narsor-instance.validate" . }}
 {{- $ns := include "narsor-instance.namespace" . }}
 {{- if include "narsor-instance.seeded" (dict "root" . "name" "narsor-controller-config") }}
 # The controller's backend configuration. Seeded once, then owned by the
-# user: keep it in step with the ConfigMap narsor-admission.
+# user.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -36,7 +37,7 @@ metadata:
   namespace: {{ $ns }}
   labels:
     {{- include "narsor-instance.labels" . | nindent 4 }}
-  # The controller's identity: kept on uninstall, like the namespace.
+  # The controller's identity: kept on uninstall.
   annotations:
     {{- include "narsor-instance.kept" . | nindent 4 }}
 spec:
