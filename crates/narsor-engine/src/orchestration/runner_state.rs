@@ -25,12 +25,14 @@ use super::model::{
 use super::store::TimelineWrite;
 use crate::automations::HookPhase;
 use crate::domain::display::bounded_detail;
+use crate::domain::{gate_watch, GateWatchConfig, WorkflowDefinition};
 use crate::domain::{one_line_label, without_unsafe_chars, TaskId, GENERATED_TITLE_MAX_CHARS};
 use crate::environment::backend::DEFAULT_SLOT_RELEASE_GRACE_SECS;
 use crate::observers::secs_duration;
 use chrono::{DateTime, Duration, Utc};
 use narsor_protocol::api::{ConversationState, EventLink, Timeline};
-use narsor_protocol::controller::ResumeMessage;
+use narsor_protocol::controller::{GateWatch, ResumeMessage};
+use std::collections::BTreeMap;
 
 /// For a queue, the automations whose entry (`in`) and exit (`out`)
 /// scripts run for an episode that enters it, as the catalogue says now.
@@ -108,12 +110,6 @@ impl ControlPlane {
         }
         if let Some(reason) = &mut snapshot.conductor_unavailable_reason {
             *reason = without_unsafe_chars(reason);
-        }
-        // The gate's step and queue reach the task's history and the
-        // observers' scripts.
-        if let Some(watch) = &mut snapshot.gate_watch {
-            watch.step = without_unsafe_chars(&watch.step);
-            watch.queue = without_unsafe_chars(&watch.queue);
         }
         if let Some(unavailable) = &mut snapshot.default_harness_unavailable {
             unavailable.harness = without_unsafe_chars(&unavailable.harness);
@@ -1025,33 +1021,39 @@ fn retry_delay(attempts: u32, max_attempts: u32) -> Option<Duration> {
 
 /// Keeps [`TaskRecord::watched_gate`] in step with a snapshot of a runner
 /// with an execution, and says which watched episode ended and which
-/// began. The episode is the id of the pending input request; a gate
-/// without `watch` (or no gate) is no watched episode.
+/// began. The episode is the id of the pending input request. The runner
+/// says only at which step it waits and with which rendered params; the
+/// queue, the choices and the variables come from the gate the task's
+/// pinned workflow declares there. A step the definition declares no gate
+/// with `watch` at (or no gate) is no watched episode.
 fn follow_watched_gate(
     record: &mut TaskRecord,
     snapshot: &RunnerSnapshot,
     now: DateTime<Utc>,
     entry_scripts: Option<&EntryScripts<'_>>,
 ) -> GateChange {
-    let current = match (&snapshot.pending_input, &snapshot.gate_watch) {
-        (Some(pending), Some(watch)) => Some(WatchedGate {
-            episode: pending.id.clone(),
-            watch: watch.clone(),
-            began_at: Some(now),
-            automation: None,
-        }),
-        _ => None,
-    };
+    let reported = snapshot
+        .pending_input
+        .as_ref()
+        .zip(snapshot.gate_watch.as_ref());
     let known = record.watched_gate.as_ref().map(|gate| &gate.episode);
-    if known == current.as_ref().map(|gate| &gate.episode) {
+    if known == reported.map(|(pending, _)| &pending.id) {
         return GateChange::default();
     }
     // Only here, where the episode begins: a snapshot of the same episode
-    // returned above, so a pause or a restart never runs `in` again (R19).
-    let current = current.map(|mut gate| {
-        gate.automation =
-            entry_scripts.map(|scripts| GateAutomation::entering(scripts(&gate.watch.queue)));
-        gate
+    // returned above, so a pause or a restart never reads the definition
+    // or runs `in` again.
+    let current = reported.and_then(|(pending, reported)| {
+        let definition = pinned_definition(record)?;
+        let watch = declared_gate(&definition, &reported.step, &reported.params)?;
+        let automation =
+            entry_scripts.map(|scripts| GateAutomation::entering(scripts(&watch.queue)));
+        Some(WatchedGate {
+            episode: pending.id.clone(),
+            watch,
+            began_at: Some(now),
+            automation,
+        })
     });
     let ended = std::mem::replace(&mut record.watched_gate, current.clone());
     // The runner left with exit scripts still to run: no exit was held
@@ -1064,6 +1066,64 @@ fn follow_watched_gate(
         ended,
         began: current,
     }
+}
+
+/// The workflow definition pinned in the task's launch spec, `None` (and
+/// logged) when it has none this build can read.
+fn pinned_definition(record: &TaskRecord) -> Option<WorkflowDefinition> {
+    record
+        .launch_spec
+        .definition()
+        .inspect_err(|error| {
+            tracing::warn!(task = %record.task_id, %error, "watched gate: the task's workflow definition cannot be read; no episode is followed");
+        })
+        .ok()
+}
+
+/// What the gate `definition` declares at `step` waits with, its params
+/// those `params` rendered; `None` when `step` is no gate with `watch`.
+fn declared_gate(
+    definition: &WorkflowDefinition,
+    step: &str,
+    params: &BTreeMap<String, String>,
+) -> Option<GateWatch> {
+    let state = definition.states.get(step)?;
+    let watch = state.watched_gate()?;
+    Some(gate_watch(
+        state,
+        &GateWatchConfig {
+            queue: watch.queue.clone(),
+            params: params.clone(),
+        },
+    ))
+}
+
+/// The gates of `record` (the one it waits at, and those whose exit
+/// scripts still run) as its pinned workflow declares them, `true` when
+/// one changed. A gate the definition no longer declares with `watch` is
+/// dropped. Gates stored before the control plane derived them hold what
+/// the runner named.
+pub(super) fn redeclare_gates(record: &mut TaskRecord) -> bool {
+    if record.watched_gate.is_none() && record.exiting_gates.is_empty() {
+        return false;
+    }
+    let definition = pinned_definition(record);
+    let redeclared = |gate: &WatchedGate| {
+        let watch = declared_gate(definition.as_ref()?, &gate.watch.step, &gate.watch.params)?;
+        Some(WatchedGate {
+            watch,
+            ..gate.clone()
+        })
+    };
+    let watched_gate = record.watched_gate.as_ref().and_then(redeclared);
+    let exiting_gates: Vec<WatchedGate> =
+        record.exiting_gates.iter().filter_map(redeclared).collect();
+    if watched_gate == record.watched_gate && exiting_gates == record.exiting_gates {
+        return false;
+    }
+    record.watched_gate = watched_gate;
+    record.exiting_gates = exiting_gates;
+    true
 }
 
 /// `gate`, which the runner left, when its exit scripts have not all

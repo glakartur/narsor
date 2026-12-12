@@ -29,7 +29,7 @@ use crate::orchestration::{
     Clock, ControlPlane, ExecutionCursor, NewTask, OwnerRef, PendingInputRef, RunnerSnapshot,
 };
 use crate::persistence::ServerStatePaths;
-use narsor_protocol::controller::{GateWatch, GateWatchChoice};
+use narsor_protocol::controller::GateWatch;
 
 /// A clock the test moves by hand.
 #[derive(Debug)]
@@ -242,7 +242,8 @@ impl Fixture {
         self.service.observers().list_failures(key).unwrap()
     }
 
-    /// A queued task an entry can point at.
+    /// A queued task an entry can point at, waiting at the gate
+    /// `review_work` on `mr-review` when it waits.
     pub(in crate::controller_protocol::service) fn task(&self, id: &str) -> TaskId {
         let workspace = TaskWorkspace::single(TaskRepository::new(
             "narsor",
@@ -255,14 +256,17 @@ impl Fixture {
                 credential: None,
             })),
         ));
+        let definition = crate::workflow::load_from_str(REVIEW_WORKFLOW).unwrap();
         let spec = TaskLaunchSpec::new(
-            "steps",
-            1,
+            definition.id.clone(),
+            definition.version,
             json!({}),
             workspace,
             ResolvedEnvironment::harness_only("claude-code"),
             ResourceProfile::new(1000, 2048),
-        );
+        )
+        .with_definition(&definition)
+        .unwrap();
         let task_id = TaskId::parse(id).unwrap();
         self.service
             .control_plane()
@@ -276,15 +280,14 @@ impl Fixture {
         task_id
     }
 
-    /// Makes `task_id` wait at the gate `review_work` in episode `episode`,
-    /// its `watch` naming `queue`: the runner's snapshot adds the entry.
+    /// Makes `task_id` wait at the gate `review_work` in episode `episode`:
+    /// the runner's snapshot adds the entry on `mr-review`.
     pub(in crate::controller_protocol::service) fn entry(
         &self,
-        queue: &str,
         task_id: &TaskId,
         episode: &str,
     ) -> QueueEntry {
-        self.report_gate(task_id, Some((episode, review_gate(queue, task_id))));
+        self.report_gate(task_id, Some((episode, review_gate(task_id))));
         self.service
             .observers()
             .queue_entry(&queue_entry_id(task_id, episode))
@@ -363,20 +366,39 @@ impl Fixture {
     }
 }
 
-/// The `watch` of the gate `review_work` of `task_id`, on `queue`.
-pub(in crate::controller_protocol::service) fn review_gate(
-    queue: &str,
-    task_id: &TaskId,
-) -> GateWatch {
+/// The workflow of [`Fixture::task`]: the gate `review_work` on the queue
+/// `mr-review`.
+const REVIEW_WORKFLOW: &str = r#"
+schema: v2
+name: review
+version: 1
+states:
+  review_work:
+    action:
+      type: decision
+      by: human
+      message: Review the merge request
+      watch:
+        queue: mr-review
+        params: { mr_url: "https://x" }
+    choices:
+      check_feedback:
+        description: Read the feedback
+        next: done
+  done:
+    description: Finished.
+terminal_states:
+  done: completed
+"#;
+
+/// The `watch` of the gate `review_work` of `task_id`, as its runner
+/// reports it.
+pub(in crate::controller_protocol::service) fn review_gate(task_id: &TaskId) -> GateWatch {
     GateWatch {
         step: "review_work".into(),
-        queue: queue.into(),
+        queue: "mr-review".into(),
         params: [("mr_url".to_string(), format!("https://x/{task_id}"))].into(),
-        choices: vec![GateWatchChoice {
-            name: "check_feedback".into(),
-            description: Some("Read the feedback".into()),
-            requires_variables: Vec::new(),
-        }],
+        choices: Vec::new(),
         variables: Vec::new(),
     }
 }
@@ -668,9 +690,9 @@ fn each_run_checks_one_entry_of_the_queue_with_its_episode() {
     fx.queue("mr-review", "gitlab-mr-label", ObserverMode::OnEpisodes);
     let first_task = fx.task("task-first");
     let second_task = fx.task("task-second");
-    fx.entry("mr-review", &first_task, "input-3");
+    fx.entry(&first_task, "input-3");
     fx.advance(1);
-    fx.entry("mr-review", &second_task, "input-1");
+    fx.entry(&second_task, "input-1");
 
     fx.service.observer_pass();
     let first = fx.claim().unwrap();
@@ -710,7 +732,7 @@ fn a_run_whose_phase_is_not_check_has_no_effect() {
     let fx = Fixture::new();
     fx.queue("mr-review", "gitlab-mr-label", ObserverMode::OnEpisodes);
     let task = fx.task("task-1");
-    fx.entry("mr-review", &task, "input-1");
+    fx.entry(&task, "input-1");
     fx.service.observer_pass();
     let run = fx.claim().unwrap();
     let pair = key("mr-review", "gitlab-mr-label");
@@ -761,7 +783,7 @@ fn the_queue_views_list_catalogue_queues_bad_files_and_pair_state() {
         "automations: [missing]\nmode: on_episodes\nschedule: {interval_secs: 300}\n",
     );
     let task = fx.task("task-1");
-    fx.entry("mr-review", &task, "input-1");
+    fx.entry(&task, "input-1");
     fx.service.observer_pass();
     let run = fx.claim().unwrap();
     fx.finish(&run, exited(2, ""));

@@ -100,7 +100,7 @@ impl Engine {
                     watched_gate = decision
                         .watch
                         .as_ref()
-                        .map(|watch| gate_watch(state, watch));
+                        .map(|watch| crate::domain::gate_watch(state, watch));
                     rendered = ActionConfig::Human(HumanActionConfig {
                         instruction: decision.message.to_string(),
                         inputs: decision_fields(state),

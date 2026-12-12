@@ -1346,13 +1346,14 @@ pub struct RunnerReportOutcome {
 }
 
 /// A wait episode of a `decision` gate with a `watch` block: the episode
-/// (the id of the gate's pending input request) and the gate's rendered
-/// `watch`.
+/// (the id of the gate's pending input request) and what the gate waits
+/// with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchedGate {
     /// The episode: the id of the pending input request.
     pub episode: String,
-    /// The gate's `watch`, as the runner rendered it.
+    /// The queue, choices and variables the task's pinned workflow
+    /// declares for the gate, and the params the runner rendered.
     pub watch: GateWatch,
     /// When the control plane first saw the episode. An entry added back
     /// later keeps it as its start, so a script still sees what changed
