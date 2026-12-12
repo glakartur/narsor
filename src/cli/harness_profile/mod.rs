@@ -126,8 +126,8 @@ pub async fn edit_with_environment(
     if let Some(namespace) = &args.namespace {
         check_namespace(namespace, "--namespace")?;
     }
-    let secret_name = args.secret.clone();
-    if !is_dns_subdomain(&secret_name) {
+    let secret_name = &args.secret;
+    if !is_dns_subdomain(secret_name) {
         return Err(CliError::usage(format!(
             "--secret {secret_name:?} is not a Secret name"
         )));
@@ -137,9 +137,9 @@ pub async fn edit_with_environment(
         context: args.context.clone(),
         namespace: args.namespace.clone(),
     };
-    let stored = kubectl.get("secret", &secret_name)?;
+    let stored = kubectl.get("secret", secret_name)?;
     let current = match &stored {
-        Some(secret) => secret_data(secret, &secret_name)?,
+        Some(secret) => secret_data(secret, secret_name)?,
         None => BTreeMap::new(),
     };
     // Claude Code runs this computer's programs as the stored profile says:
@@ -202,7 +202,7 @@ pub async fn edit_with_environment(
     }
     match stored {
         Some(secret) => kubectl.replace(&updated_secret(secret, &changes.updated))?,
-        None => kubectl.create(&new_secret(&secret_name, &changes.updated))?,
+        None => kubectl.create(&new_secret(secret_name, &changes.updated))?,
     }
     eprintln!(
         "Saved {} key(s) to Secret '{secret_name}'; task Pods take it at their next start.",

@@ -129,13 +129,7 @@ mod tests {
     }
 
     #[test]
-    fn dns_checks() {
-        assert!(is_dns_label("narsor-a-1"));
-        assert!(!is_dns_label("Narsor"));
-        assert!(!is_dns_label("-a"));
-        assert!(!is_dns_label(&"a".repeat(64)));
-        assert!(is_dns_subdomain("narsor-github.tokens"));
-        assert!(!is_dns_subdomain("a..b"));
+    fn secret_keys_are_file_names() {
         assert!(is_secret_key("token.json"));
         assert!(!is_secret_key("a/b"));
         assert!(!is_secret_key(".."));

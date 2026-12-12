@@ -90,9 +90,9 @@ impl Engine {
             .render_action(action, &location)
             .map_err(|error| AttemptFailure::permanent(error.to_string()))?;
         // A decision for the operator is asked as a form: the step's
-        // variables are its fields, and the step with the `watch` params
-        // (rendered above) goes with the request. One for the conductor is no action to run:
-        // the caller asks the conductor.
+        // variables are its fields, and the step with its rendered `watch`
+        // params goes with the request. A decision for the conductor runs no
+        // action: the caller asks the conductor.
         let mut watched_gate = None;
         if let ActionConfig::Decision(decision) = &rendered {
             match decision.by {
