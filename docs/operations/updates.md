@@ -29,6 +29,7 @@ Stored tasks need no migration: their launch specs still load and verify.
 | `narsor-cli harness-profile edit` | Read the controller's ConfigMap (`--config-map`, `--backend-config`). | Takes `--secret <name>` and `--namespace <ns>` directly. |
 | Workflows | A state could set its own `image`; `globals.image` could be `{ reference, digest_policy: resolve }`. | A state's `image` is a validation error; an image is always a reference pinned by digest, and the `digest_policy` form no longer loads. |
 | Watched gates | The runner reported the queue, choices and variables. | The runner reports the step and the rendered params; the server takes the rest from the pinned definition. |
+| `narsor-admin` | Created the labelled Namespace and `narsor-admission`; `admin.yaml` had `network_policies_enforced`. | Applies your site profile (`namespace`, `task_storage_class`, `manifests` in `admin.yaml`) and checks the cluster contract with `doctor`. `network_policies_enforced` is refused. |
 
 ### Before the update
 
@@ -49,11 +50,17 @@ Stored tasks need no migration: their launch specs still load and verify.
    controller's deletes, and, where you want them, a quota and a task
    egress NetworkPolicy (see the
    [example site profiles](../../deploy/site-profiles/README.md)). The
-   update does not delete the objects the old chart created: the
-   admission policies and their bindings, the StorageClass, the
-   ClusterRole `narsor-controller-storageclasses`, the namespace labels,
-   `narsor-admission`, the quota, the LimitRange and `narsor-task-egress`
-   stay until you remove or replace them.
+   update does not delete the cluster-scoped objects of the old platform
+   chart: the admission policies and their bindings, the StorageClass and
+   the ClusterRole `narsor-controller-storageclasses` stay until you
+   remove or replace them, and so do the namespace labels. The first
+   upgrade of an instance with the new chart deletes the namespaced
+   objects the old instance chart rendered: `narsor-admission`, the
+   ResourceQuota, the LimitRange and `narsor-task-egress`. The old
+   admission bindings deny the Pods and PVCs of a namespace labelled
+   `narsor.dev/admission: enforce` that has no `narsor-admission`
+   (`parameterNotFoundAction: Deny`), so remove those bindings, or that
+   namespace label, before you upgrade the instances.
 4. **Fix the workflows.** A workflow whose state sets its own `image`, or
    whose `globals.image` uses `digest_policy: resolve`, no longer loads.
    Move the image to `globals.image` and pin it by digest
@@ -64,6 +71,47 @@ Stored tasks need no migration: their launch specs still load and verify.
 1. Update the control plane (`narsor-server`).
 2. Update the controllers, with `backend.yaml` already cleaned.
 3. Update the clients (`narsor-cli`) together with the server.
+
+### Existing instances
+
+`narsor-admin upgrade` changes only the chart: it does not apply the site
+profile's manifests or namespace labels, and it does not check the cluster
+contract. For the instances you already run:
+
+1. **Write the site profile into `admin.yaml`.** Delete
+   `network_policies_enforced`: `narsor-admin` refuses a file that names
+   it. Add the keys of a site profile (see
+   [Site profile keys](administration.md#site-profile-keys)):
+   - `namespace.mode: create` for the namespaces `narsor-admin` created. A
+     registry entry without a namespace mode is read as `create`.
+     `namespace.labels`: the label your new admission bindings select.
+   - `task_storage_class`: the task StorageClass. The chart's default,
+     `narsor-delete`, is the class the old platform chart made.
+   - `manifests`: a directory with the quota, the LimitRange and the task
+     egress NetworkPolicy you want in each namespace. Copy them from the
+     [example site profiles](../../deploy/site-profiles/README.md).
+2. **Upgrade the instances**, as
+   [Administering Narsor on Kubernetes](administration.md#narsor-admin-upgrade---all--user---images-filetag)
+   describes.
+3. **Apply the profile to each instance namespace.** Run
+   `kubectl apply -n NAMESPACE -f MANIFESTS_DIR`, and
+   `kubectl label namespace NAMESPACE KEY=VALUE` for each label of
+   `namespace.labels`. Replace `NAMESPACE` with the instance namespace
+   (`narsor-admin instance list` shows it) and `MANIFESTS_DIR` with your
+   `manifests` directory.
+4. **Run `narsor-admin doctor <user>`** for each instance. It checks the
+   backend configuration and every outcome of the
+   [cluster contract](cluster-contract.md). The registry of an existing
+   instance accepts no outcome, so every outcome that is not delivered is
+   reported.
+5. **Fix or accept each reported outcome.** Fix an outcome needed to
+   function (`task-storage-deletes`, `quota-fits-task`) on the cluster or
+   in the profile. For a hardening outcome, fix it or accept it:
+   `narsor-admin instance add <user> --subject <kind:name> --accept <outcome>`.
+   The release is already installed, so `add` does not change the chart;
+   it checks the outcomes again and records the acceptance in the
+   registry. Run it while the instance is awake. Then run `doctor` again:
+   it exits with 0 when every outcome is delivered or accepted.
 
 ### Running tasks
 

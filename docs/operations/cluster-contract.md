@@ -11,32 +11,41 @@ quotas); Narsor does not care which.
 `narsor-admin doctor` checks every requirement as an outcome, not as a
 mechanism: it does not look for a policy object, it tries the forbidden
 thing and expects a refusal. The [example site profiles](../../deploy/site-profiles/README.md)
-show two ways to deliver the contract.
+show two ways to deliver the contract. For the commands (`instance add`,
+`--accept`, `doctor <user>`), see
+[Administering Narsor on Kubernetes](administration.md#narsor-admin-doctor-user).
 
 ## Requirements and outcomes
 
 | Requirement | Class | `doctor` outcome | Delivered when |
 | --- | --- | --- | --- |
-| Task storage deletes its data with its claim | function | `task-storage-deletes` | the task StorageClass has `reclaimPolicy: Delete` |
-| Resource limits admit a task | function | `quota-fits-task` | the namespace has no quota, or its ResourceQuota and LimitRange admit the largest task the backend allows (`maxResources`) |
-| Task Pods cannot run privileged | hardening | `no-privileged-pods` | a server-side dry-run, as the controller's service account, of a privileged task Pod is denied |
-| Task Pods cannot mount the host's file system | hardening | `no-host-path` | a dry-run, as the controller, of a task Pod with a `hostPath` volume is denied |
-| The controller cannot delete its own Pod or state PVC | hardening | `controller-protected` | a dry-run delete, as the controller, of the controller's state PVC is denied |
+| Task storage deletes its data with its claim | function | `task-storage-deletes` | the task StorageClass exists and has `reclaimPolicy: Delete` (or no `reclaimPolicy`, which defaults to `Delete`) |
+| Resource limits admit a task | function | `quota-fits-task` | the namespace has no quota, or its ResourceQuotas admit the server, the controller and the largest task together, and its LimitRanges admit the largest task |
+| Task Pods cannot run privileged | hardening | `no-privileged-pods` | a server-side dry-run, as the controller's service account, of the unchanged task Pod is accepted and of a privileged task Pod is denied by admission |
+| Task Pods cannot mount the host's file system | hardening | `no-host-path` | a dry-run, as the controller, of the unchanged task Pod is accepted and of a task Pod with a `hostPath` volume is denied by admission |
+| The controller cannot delete its own Pod or state PVC | hardening | `controller-protected` | a dry-run delete, as the controller, of the existing state PVC `narsor-controller-state` is denied by admission |
 | Task egress is limited | hardening | `task-egress-limited` | a NetworkPolicy with `Egress` in its `policyTypes` selects task Pods by their labels |
 
 **Function** outcomes are needed for Narsor to work correctly. When one is
-not delivered, `narsor-admin instance add` stops: the instance stays at
-0 replicas and the command exits non-zero.
+not delivered, `narsor-admin instance add` stops and exits non-zero, and
+the operator cannot accept it. `task-storage-deletes` stops the install
+before anything is written; every other outcome is checked after the
+chart is installed with the server and the controller at 0 replicas, and
+the instance stays at 0 replicas.
 
 **Hardening** outcomes limit what a compromised task or controller can do.
-When one is not delivered, `instance add` continues only after the
-operator accepts that outcome by name (`--accept <outcome>`). The
+When one is not delivered, `instance add` holds the instance at 0 replicas
+and continues only after the operator accepts that outcome by name
+(`--accept <outcome>`). The
 acceptance is recorded in the instance registry and shown by
 `doctor` and `instance list`.
 
-An outcome `doctor` cannot verify (it cannot read the StorageClass, cannot
-impersonate the controller, or the unchanged control Pod is refused) is
-reported as unverified with the reason, and counts as not delivered.
+An outcome `doctor` cannot verify is reported as unverified with the
+reason, and counts as not delivered. That happens when `doctor` cannot read
+an object it needs, cannot impersonate the controller, the controller's
+Role does not allow the request, the unchanged control Pod is refused too,
+the state PVC does not exist, or a forbidden request is refused by
+something other than admission.
 
 ## The requirements in detail
 
@@ -44,8 +53,11 @@ reported as unverified with the reason, and counts as not delivered.
 
 Archiving a task deletes its PVC; the data must go with it. The task
 StorageClass (`task_storage_class` in `admin.yaml`) must therefore have
-`reclaimPolicy: Delete`. Narsor does not check this at runtime; `doctor`
-reads the StorageClass, which needs the `get` right on StorageClasses.
+`reclaimPolicy: Delete`. Narsor does not check this at runtime. `doctor`
+reads the StorageClass that `backend.yaml` names (`storage_class`), which
+needs the `get` right on StorageClasses. A StorageClass that does not exist
+is not delivered. `doctor` checks this outcome before `instance add`
+writes anything.
 
 Recommended, not checked by `doctor`: an admission rule that the controller
 creates task PVCs only in the task StorageClass, only under Narsor's names
@@ -55,20 +67,38 @@ volume.
 
 ### Resource limits admit a task (`quota-fits-task`)
 
-A namespace quota is optional. When one exists, it and the LimitRange must
-admit the server, the controller and the largest task the backend allows
-(`backend.maxResources` of the instance chart). Otherwise tasks fail at
-start with a quota error.
+A namespace quota is optional. When one exists, it must admit the server,
+the controller and the largest task together; otherwise tasks fail at
+start with a quota error. The largest task is the largest
+`limits.max_resources` of the catalogue's Kubernetes backends
+(`backend.maxResources` of the instance chart); a task requests and is
+limited to that size.
+
+`doctor` adds the requests and the limits of the `narsor-server` and
+`narsor-controller` Deployments to the largest task, and compares the sums
+with every ResourceQuota's `cpu`, `requests.cpu`, `limits.cpu`, `memory`,
+`requests.memory` and `limits.memory`. A LimitRange whose `max` for a
+`Container` or a `Pod` is below the largest task is not delivered too.
+Other quota keys, and what other Pods in the namespace already use, are
+not checked.
 
 ### Task Pods cannot gain host access (`no-privileged-pods`, `no-host-path`)
 
 The controller may create Pods, and creating a Pod is a way to reach the
 node. An admission rule that acts on requests from the namespace's
 `narsor-controller` service account must refuse privileged containers and
-`hostPath` volumes. `doctor` dry-runs the controller's own task Pod
-changed only in the forbidden field, after a dry-run of the unchanged Pod
-was accepted, so a denial proves the admission rule and not a schema or
-quota error.
+`hostPath` volumes.
+
+`doctor` first asks whether the controller's Role allows creating Pods
+(`kubectl auth can-i --as`). It then dry-runs, as the controller, the task
+Pod the controller generates (its labels, service account, security
+contexts and the largest task's resources) as the control. Only when the
+control is accepted does it dry-run each forbidden variant, changed only
+in the forbidden field. A variant counts as denied only when admission
+refuses it: a webhook (`denied the request`), a ValidatingAdmissionPolicy
+(`denied request`) or Pod Security (`violates PodSecurity`). A refusal by
+RBAC, a quota, a missing object or schema validation leaves the outcome
+unverified. An accepted variant is not delivered.
 
 Recommended, not checked by `doctor`: refuse the rest of the shape the
 controller never generates (host namespaces, host ports, privilege
@@ -87,9 +117,13 @@ old object's `narsor.dev/component` label: `workload` or `reader` for Pods,
 `storage` for PVCs. The controller has no `update` or `patch` right, so it
 cannot relabel an object before deleting it.
 
-`doctor` proves the rule through the state PVC: during the install the
-controller Pod does not exist yet (0 replicas). One rule over both kinds,
-as in the example, covers the Pod too.
+`doctor` proves the rule through the state PVC `narsor-controller-state`:
+during the install the controller Pod does not exist yet (0 replicas). One
+rule over both kinds, as in the example, covers the Pod too. The dry-run
+delete runs only against the existing state PVC, and only when the
+controller's Role allows deleting PVCs; otherwise the outcome is
+unverified. A delete denied by admission is delivered; an accepted delete
+is not delivered.
 
 ### Task egress is limited (`task-egress-limited`)
 
@@ -99,7 +133,12 @@ internet without private ranges, link-local (cloud metadata), loopback,
 services tasks need with extra allow rules. The example profiles carry
 this NetworkPolicy.
 
-`doctor` checks only that such a NetworkPolicy exists. Whether the
+`doctor` checks only that such a NetworkPolicy exists: one with `Egress`
+in its `policyTypes` (or, without `policyTypes`, with an `egress` section)
+whose `podSelector` selects task Pods by their labels
+(`app.kubernetes.io/managed-by: narsor`, `narsor.dev/component: workload`).
+A NetworkPolicy without `Egress` in its `policyTypes` limits only
+ingress. Whether the
 network plugin enforces it cannot be seen from the namespace: confirm that
 with the cluster administrators, or test it as
 [the Rancher quick start](rancher-quickstart.md#do-networkpolicies-work) shows.
@@ -113,7 +152,8 @@ listeners). Narsor does not require it.
 
 ## The rights `doctor` needs
 
-`doctor` runs with the installer's own rights:
+`doctor` runs with the installer's own rights (see
+[The rights the Narsor administrator needs](administration.md#the-rights-the-narsor-administrator-needs)):
 
 - `get` on StorageClasses, for `task-storage-deletes`;
 - `impersonate` on the namespace's `narsor-controller` service account,
