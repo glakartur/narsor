@@ -276,10 +276,56 @@ wrong transition, which is worse than a failure an operator can see. The state's
 `retry_policy` gives a hallucinating agent another attempt (D20); escalating to
 a person afterwards is the state's own business.
 
-## Installing a prebuilt Linux release
+## Tests against a real Kubernetes cluster
 
-Prebuilt binaries for x86_64 Linux are installed with the release installer;
-see [Linux installation and server operation](../operations/installation.md).
+The ordinary test suite needs no cluster. Against a real cluster:
+
+1. **Reachability check** (creates nothing):
+
+   ```bash
+   export NARSOR_K8S_SMOKE_API_SERVER=https://<api-server>
+   export NARSOR_K8S_SMOKE_NAMESPACE=<disposable namespace>
+   export NARSOR_K8S_SMOKE_TOKEN_FILE=<token with the controller's Role>
+   export NARSOR_K8S_SMOKE_CA_FILE=<cluster CA PEM>
+   export NARSOR_K8S_SMOKE_STORAGE_CLASS=narsor-delete
+   cargo test --test integration kubernetes_adapter::live_cluster_smoke -- --ignored
+   ```
+
+2. **The Helm charts on kind** (needs docker, kind, kubectl, helm ≥ 3.14,
+   python3 with `cryptography`; builds the release and its images):
+
+   ```bash
+   deploy/kind/smoke-charts.sh          # --keep leaves the cluster running
+   ```
+
+   It creates a kind cluster with a local registry, delivers the cluster
+   contract (a task StorageClass and the test admission policies of
+   `tests/kind/policies/`), installs two instances into namespaces prepared
+   with the vanilla site profile, enrolls a controller through the internal
+   Service, checks both listeners and that the admission policies deny a
+   foreign Pod of the controller, and checks that the user's edit of the catalogue survives
+   `helm upgrade` with `seed=false` and `seed=true`. Each check prints
+   `ok`; the script exits non-zero at the first failure.
+   `NARSOR_KIND_CLUSTER`, `NARSOR_KIND_REGISTRY` and `NARSOR_RELEASE_DIR`
+   change the cluster, the registry and the release archives.
+
+3. **Full cycle, by hand, in a disposable namespace** (before exposing a
+   network deployment): install one instance as
+   [The instance chart](../operations/instance-chart.md) describes, with the namespace and StorageClass
+   names changed, enroll a controller, then
+
+   ```bash
+   narsor-cli task create <workflow> --backend <backend> --task-id smoke-1
+   narsor-cli task show smoke-1          # Running; one Pod and one PVC labelled for the task
+   narsor-cli task pause smoke-1         # Paused; the Pod is gone, the PVC remains
+   narsor-cli task resume smoke-1        # Running again on the same PVC
+   narsor-cli task archive smoke-1       # Archived; Pod and PVC deleted
+   kubectl -n <ns> get pods,pvc -l app.kubernetes.io/managed-by=narsor
+   ```
+
+   Also check: a second identity cannot read tasks (`403`), a revoked
+   controller is fenced, and a non-proxied or non-https request is refused.
+   Delete only resources labelled for the test, then the namespace.
 
 ## Known limitations
 
@@ -288,10 +334,10 @@ of its own:
 
 - **Agent decisions** (`decision: { type: agent }`) — they return an explicit
   "not available" error instead of quietly behaving like a rule-based decision.
-- **Containerisation of local tasks** — a task started by `narsor-controller
-  local` runs as the user's account without a container, so isolation rests on
-  filesystem permissions, which protects against a mistake and not against a
-  malicious agent. Do not run untrusted workflows locally. (The Kubernetes
-  backend runs tasks in pods; see [Remote execution backends](../operations/remote-backends.md).)
-- **A web UI, metrics and distributed tracing** are not provided. (Server
-  authentication through OIDC exists; see the operations guide.)
+- **Isolation of local tasks in `process` mode** — a task started by
+  `narsor-controller local` in the default `process` work mode runs as the
+  user's account without a container, so isolation rests on filesystem
+  permissions, which protects against a mistake and not against a malicious
+  agent. Do not run untrusted workflows in that mode; use the
+  [Docker work mode](../user/local-docker.md) or the Kubernetes backend.
+- **Metrics and distributed tracing** are not provided.

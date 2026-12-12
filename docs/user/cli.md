@@ -8,7 +8,7 @@ Reference for the `narsor-cli` command line: global options, the most-used comma
 |---|---|---|
 | `--root <DIRECTORY>` | `./.narsor` | Sets `global.root`, the base directory of the installation; a relative `server.state` is resolved against it (see [Configuration](configuration.md#directories-relative-to-the-root)). Used by the TUI and by CLI commands that need local state. |
 | `--config <FILE>` | searched for | The configuration file to read instead of searching. A path that is not there is a usage error, not a fall-through. |
-| `--server <URL>` | `NARSOR_SERVER`, else the local server | The control plane for `narsor` and `narsor-cli`: `https://` (plain `http://` only for loopback). See [Remote tasks](remote.md#remote-tasks-and-backends). |
+| `--server <URL>` | `NARSOR_SERVER`, else the local server | The control plane for `narsor` and `narsor-cli`: `https://` (plain `http://` only for loopback). See [Connect to a server](connecting.md). |
 | `--token-file <FILE>`, `--token-command <CMD>` | `NARSOR_TOKEN_FILE`, `NARSOR_TOKEN_COMMAND`, `NARSOR_TOKEN`, else the login of `auth login` | Where the OIDC token for `--server` comes from; a file, command or login is read again after a `401`. Never a command-line value. |
 | `--help`, `--version` | — | Help and version. |
 
@@ -133,8 +133,8 @@ read, `show --details` prints the task record's part and one line that tells
 why.
 
 Every execution runs in a runner process under its task. To restart a failed
-step, talk to the conductor or change the task, use the `narsor-cli task …`
-commands ([Remote backends](remote.md)).
+step, talk to the conductor or change the task, use the
+[`narsor-cli task …` commands](#task-commands).
 
 ```console
 $ narsor-cli show 4f1c8f0e-...-9b21
@@ -259,6 +259,80 @@ Input delivered to execution 4f1c8f0e-...-9b21.
 Status: completed
 Current state: completed
 ```
+
+### Task commands
+
+The `task` commands create and steer tasks through the control plane: the
+local daemon without `--server`, a remote server with it. What the commands
+do to a task (the lifecycle, the queue, slots) is described in
+[Tasks](tasks.md). `narsor-cli task <command> --help` lists every option.
+
+```bash
+# the installation
+narsor-cli backend default                         # which backend new tasks get; also: set <backend>, reset
+narsor-cli harness default [--json]                # the default agent harness, for new and running tasks; also: set <harness>, reset
+narsor-cli usage [--json]                          # reported Claude/Copilot limits (in memory only; expire after 15 min)
+narsor-cli task workflows                          # the catalogue: source, description, inputs
+narsor-cli task validate <path>                    # every violation of a workflow file (local daemon only)
+narsor-cli task capabilities                       # what this server offers
+narsor-cli task repo list | add <id> --remote <url> | remove <id>   # the control plane's repository registry
+
+# create
+narsor-cli task create implement-feature --input ticket=NAR-1 \
+  [--backend k8s] [--profile default] [--harness codex] \
+  [--repository code=api --commit code=<sha>] [--branch code=develop] \
+  [--workflow-version 1] [--task-id my-id] [--ticket NAR-1] [--title "Fix login"]
+narsor-cli task create --file ./workflow.yaml --input name=value   # a workflow file (local daemon only), checked first
+printf '%s' '{"workflow": "implement-feature", "inputs": {"ticket": "NAR-1"}}' |
+  narsor-cli task create --stdin                   # the parameters as JSON; options given as well override it
+
+# look
+narsor-cli task list [--archived] [--json]         # queue order: `?`/`!` attention mark, backend, runner state, title; --archived: the history
+narsor-cli task show <task> [--json [--drift]]     # title, links, what it waits on, observations, timeline; --drift: environment drift
+narsor-cli task steps <task>                       # the step timeline
+narsor-cli task state <task>                       # every value the workflow sees now
+narsor-cli task conversation <task> [<attempt>] [--from N]
+narsor-cli task events <task> [--follow]
+narsor-cli task watch [--cursor C]                 # every task, reconnecting from the cursor
+
+# steer
+narsor-cli task pause|resume|start|archive <task> [--expected-generation N]   # archive (only at a terminal state) deletes the workload and its storage
+narsor-cli task move <task> --before <other> | --after <other> | --top | --bottom
+narsor-cli task refresh-env <task>                 # a stopped task takes the environment the catalogue resolves to now
+narsor-cli task input <task> --field reason=ok [--artifact name=path] [--variable k=v] \
+  [--label approved] [--comment …] [--waiting-id <id>]
+narsor-cli task interrupt <task> [--wait-secs N]
+narsor-cli task transition <task> <state> [--override --reason <why>] [--wait-secs N]
+narsor-cli task restart-step <task> [--note <text>] [--failure-key K] [--wait-secs N]
+narsor-cli task select-step <task> <step> [--note <text>]   # a stopped task goes on from this step
+
+# conductor and materials
+narsor-cli task conductor chat <task> <text> | history <task> [--after N]
+narsor-cli task conductor confirm|reject <task> <proposal>
+narsor-cli task materials upload <task> <path>... [--id ID] [--label T] [--ttl-secs N]
+narsor-cli task materials list|show <task> [<material>]
+narsor-cli task materials download <task> <material> <dest-dir> [--force]
+narsor-cli task materials delete <task> <material>
+
+# the server (owner)
+narsor-cli auth login [--device] [--no-browser] | logout | whoami | claim <code>
+narsor-cli controller enroll-code <backend> | list | revoke <id>
+```
+
+For an archived task, `task show` prints the run kept at archive: the total
+usage (`Usage      total $…`) and one line per step (label, status, action
+type, start → end), with an indented line for the harness, model, effort,
+tokens, subagents, cost and conductor cost the harness reported. A figure the
+harness did not report is left out, never shown as `$0`. A task archived
+without any reported timeline prints `Timeline   storage deleted at archive,
+no steps were kept`.
+
+Every action of the TUI and the browser interface is one of these commands:
+`move` (`+` / `-`), `pause` / `resume`, `interrupt`, `transition`, `start`,
+`archive` (the action panel, `.`), `input` and `restart-step` (the answer
+panel), `conductor …` (the *Dyrygent* tab), `create` (`N`), `list
+--archived` (the *Historia* view), `repo …` (the *Repozytoria* view), and
+*Harness* in the view menu (`harness default set` / `reset`).
 
 ### `task conductor chat|history|threads <TASK_ID>`
 
@@ -447,7 +521,7 @@ and `{catalog}/queues/`). They create tasks, or serve the decision gates
 that wait on their queue. The control plane keeps the schedule;
 `narsor-observer-worker`, which the server starts when its configuration
 enables it, runs the scripts (see
-[installation](../operations/installation.md#run-the-observer-worker)). How
+[installation](../operations/observer-worker.md)). How
 to write an automation and a queue is in [Automations and queues](observers.md).
 
 The `queue` commands are read-only: no command creates, changes, approves,
@@ -567,7 +641,7 @@ the namespace) and Claude Code (`--claude-command`). A stored profile that
 makes Claude Code run programs starts only after you confirm it (or with
 `--trust-stored-profile`); a change that does so is saved only after you
 confirm it, never with `--yes`.
-See [Remote execution backends](../operations/remote-backends.md#56-user-owned-objects).
+See [Remote execution backends](kubernetes.md#the-claude-code-profile).
 
 ## Exit codes
 

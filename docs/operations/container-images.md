@@ -1,0 +1,127 @@
+# Container images
+
+Every release publishes the images that a Kubernetes installation needs.
+This page describes the images, how to check and mirror them, how to build
+your own, and the contract a task image must meet. The installation steps
+are in [Install on Kubernetes](../install/kubernetes.md).
+
+## The release images
+
+Every release publishes the images a Kubernetes installation needs to GitHub
+Container Registry, as `ghcr.io/OWNER/narsor-<component>` (`OWNER` is the
+GitHub owner of the Narsor repository, in lower case), tagged with the
+version and attested with build provenance. Narsor on Kubernetes refers to
+images by digest only, so the release also has an asset `images.json`:
+
+```json
+{
+  "schema": 1,
+  "version": "1.4.0",
+  "images": {
+    "server":     "ghcr.io/OWNER/narsor-server@sha256:…",
+    "controller": "ghcr.io/OWNER/narsor-controller@sha256:…",
+    "runtime":    "ghcr.io/OWNER/narsor-runtime@sha256:…",
+    "task-base":  "ghcr.io/OWNER/narsor-task-base@sha256:…",
+    "gateway":    "ghcr.io/OWNER/narsor-gateway@sha256:…"
+  }
+}
+```
+
+| Image | Holds | Runs as |
+| --- | --- | --- |
+| `narsor-server` | `narsor-server`, `narsor-observer-worker`, `narsor-cli` on `PATH`, and `curl`, `jq`, `git` for automation scripts | 65532 |
+| `narsor-controller` | `narsor-controller` and a CA bundle, nothing else | 65532 |
+| `narsor-runtime` | the runtime bundle: a statically linked `narsor-runner` at `/narsor/bin/` (see [The runtime bundle image](#the-runtime-bundle-image)) | the task Pod's user |
+| `narsor-task-base` | a minimal task base image: `/bin/sh`, `git`, a CA bundle, user 1000 with a home | 1000 |
+| `narsor-gateway` | `narsor-gateway` and a CA bundle, nothing else | 65532 |
+
+**Visibility.** GHCR makes a new package private. The owner of the
+repository makes the five `narsor-*` packages public once; otherwise every
+cluster needs an `imagePullSecret` with read access to them (a mirror, below,
+avoids that).
+
+**No image contains a harness.** Narsor does not depend on Claude Code,
+Codex or any other harness. Put the harness your tasks use in your own task
+base image (the workflow's `globals.image`) or deliver it as a tool image of
+your own.
+
+## Check, mirror or build
+
+**Check the provenance** of an image before you use it:
+
+```bash
+gh attestation verify oci://ghcr.io/OWNER/narsor-server@sha256:… --repo OWNER/narsor
+```
+
+**Mirror to your own registry.** A mirror must keep the digests, because
+`images.json` and the catalogue name images by digest:
+
+```bash
+skopeo copy --all --preserve-digests \
+  docker://ghcr.io/OWNER/narsor-server@sha256:… \
+  docker://registry.example.com/narsor/narsor-server:1.4.0
+# or: crane copy ghcr.io/OWNER/narsor-server@sha256:… registry.example.com/narsor/narsor-server:1.4.0
+```
+
+Then write your own `images.json` with the mirror's names and the same
+digests. When your cluster's admission policy allows images only from
+certain registries, add the mirror there; Narsor itself has no registry
+allowlist.
+
+**Build your own.** The images copy release binaries; nothing is compiled.
+From a checkout of the release's tag, with the two release archives
+(`narsor-linux-x86_64-gnu.tar.gz`, `narsor-runner-linux-x86_64-musl.tar.gz`)
+and their `.sha256` files in one directory:
+
+```bash
+dist/images/build.sh <release-dir> registry.example.com/narsor 1.4.0 --push \
+  | dist/images/images-json.sh 1.4.0 > images.json
+dist/images/build.sh <release-dir> narsor-test dev | dist/images/test-images.sh   # local check, no push
+```
+
+`build.sh` verifies the archives' checksums and prints one
+`<component> <reference>` line per image. The base images are pinned by
+digest in `dist/images/Dockerfile`; change them there if your organisation
+requires its own.
+
+## The runtime bundle image
+
+The bundle image (`runtime.yaml` → `bundle`) carries what Narsor runs in a
+task under `/narsor`: at least `/narsor/bin/narsor-runner`. The init container
+runs `cp -a /narsor/. /opt/narsor/` as the backend's `run_as_user`, so the
+image needs `cp` and the payload must be self-contained (statically linked or
+carrying its own loader and libraries). Tool images are copied the same way
+under `/opt/narsor-tools`.
+
+The published bundle (`narsor-runtime`) holds a **statically linked** runner
+(musl) and nothing else — no harness. Because the runner brings no libc
+dependency, any task base image that meets the contract below works, whether
+it uses glibc of any version or musl (Alpine). A harness (Claude Code, Codex,
+…) is not part of any published image; bring it in the task base image or as
+a tool image of your own.
+
+## The task base image
+
+The main container runs the task's image (see [Task image precedence](../user/catalogue.md#task-image-precedence-and-digests)) with its command replaced
+by `/opt/narsor/bin/narsor-runner`. The runner checks the contract before any
+work and reports a readable `base_image_contract` problem otherwise:
+
+* supported platform and architecture, `/bin/sh` and basic tools;
+* `git` and a CA bundle (`/etc/ssl/certs/ca-certificates.crt` or equivalent);
+* runs as **non-root** — by default uid/gid 1000 (`run_as_user`,
+  `run_as_group`, `fs_group`);
+* a writable mounted `$HOME` (the runner always sets a private HOME on task
+  storage);
+* the start command can be overridden.
+
+Task start never installs packages and never logs in interactively.
+
+**Fixed `PATH`.** Kubernetes cannot append to an image's own `PATH`, so the
+main container's `PATH` is spelled out: the runtime bundle and tool
+directories first, then
+`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`. Tools an image
+installs elsewhere (e.g. `/opt/conda/bin`) are not on `PATH` unless the
+workflow uses absolute paths.
+
+One task runs in one container on one image. A workflow state cannot set
+its own `image`: such a workflow does not pass validation.

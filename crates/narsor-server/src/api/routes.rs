@@ -115,8 +115,8 @@ pub fn internal_router(control: Option<Arc<ProtocolService>>) -> Router {
 /// ([`crate::controller_protocol::http`]), never with the owner token. They
 /// stay on the public listener when there is an internal one too, so that a
 /// controller outside the cluster reaches its control plane through the
-/// public URL (remote-backends.md §14). The observer routes are not here:
-/// see [`router`] and [`internal_router`].
+/// public URL (docs/operations/server.md, "A computer as a backend"). The
+/// observer routes are not here: see [`router`] and [`internal_router`].
 ///
 /// `catalog_dir` is what workflow-reference resolution ([`WorkflowResolver`])
 /// needs — the daemon's own catalogue (`config::Resolved::catalog_dir`).

@@ -213,7 +213,7 @@ not settings (`NARSOR_SERVER`, `NARSOR_TOKEN`, `NARSOR_TOKEN_FILE`,
 are not part of the tree and keep their names.
 
 The `server.mode`, `server.oidc` and `server.tls` settings are described in
-[Remote execution backends](../operations/remote-backends.md#network-mode).
+[The control plane](../operations/server.md#network-mode).
 In network mode the server needs `server.oidc.issuer`,
 `server.oidc.audience`, `server.tls.termination: proxy` and
 `server.tls.trusted_proxies`. In trusted mode the server refuses these
@@ -227,7 +227,7 @@ browser's). `web.token` is this choice of mode, not a token.
 
 The `server.observer` group tells the server whether to start the observer
 worker, which runs the scripts of the catalogue's automations, and how; see
-[installation](../operations/installation.md#run-the-observer-worker).
+[The observer worker](../operations/observer-worker.md).
 `server.observer.secrets_dir` is one flat directory with one file per secret
 name (`{secrets_dir}/{name}`), accessible to its owner only (`0700`). A
 script gets only the secrets its automation declares in `automation.yaml`
@@ -254,8 +254,8 @@ machine refuses to start in Docker mode.
 is used before the controller checks its component versions again; `none`
 never checks again. See [Local tasks in Docker](local-docker.md) for the
 task image, the token store and the limits of the Docker mode, and
-[Remote execution backends](../operations/remote-backends.md) for a
-controller started by hand.
+[A computer as a backend](../operations/server.md#a-computer-as-a-backend)
+for a controller started by hand.
 
 For Kubernetes runners, put `NARSOR_RUNNER__AGENT_ARGS` in the controller
 ConfigMap (`narsor-controller-config`). The controller forwards this one key

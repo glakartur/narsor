@@ -1,39 +1,102 @@
 # Narsor documentation
 
-Start with the [project README](../README.md) for what Narsor is and how to
-install it.
+Start with the [project README](../README.md) for what Narsor is. Then
+follow the part that matches what you want to do.
 
-## User guides (`docs/user/`)
+| I want to… | Read |
+| --- | --- |
+| try Narsor on my computer | [Install on Linux](install/linux.md), then the [quick start](../README.md#quick-start) |
+| choose how to deploy Narsor | [Install Narsor: choose a setup](install/README.md) |
+| connect to an instance I was given | [Connect to a server](user/connecting.md) |
+| write or run a workflow | [Workflows](user/workflows.md), [Running AI agents](user/agents.md) |
+| give each developer an instance on Kubernetes | [Install on Kubernetes](install/kubernetes.md) |
+| work on Narsor itself | [CONTRIBUTING.md](../CONTRIBUTING.md), [Building and testing](dev/building-and-testing.md) |
 
-- [Command-line interface](user/cli.md) — `narsor-cli`, global options, exit codes.
+## Install (`docs/install/`)
+
+Only installation: each guide ends when Narsor runs and you can connect.
+
+- [Choose a setup](install/README.md) — the setups, their requirements, how
+  the parts fit, known limitations.
+- [Install on Linux](install/linux.md) — the release installer: roles
+  `local`, `frontend`, `server`, `admin`; unattended install; uninstall.
+- [Install a network server](install/server.md) — a control plane on a VM
+  behind a corporate proxy, with the VM as its backend.
+- [Install on Kubernetes](install/kubernetes.md) — a multi-user platform,
+  step by step, for plain Kubernetes and for a Rancher project with Kyverno.
+
+## Use Narsor (`docs/user/`)
+
+Getting started:
+
+- [Connect to a server](user/connecting.md) — sign in, claim, tokens, a
+  sleeping instance.
+- [Command-line interface](user/cli.md) — `narsor-cli`: options, commands,
+  exit codes.
 - [Terminal interface](user/tui.md) — the `narsor` TUI.
 - [Browser interface](user/web.md) — the same in a web browser (`narsor-web`).
-- [Workflows](user/workflows.md) — YAML contract in brief, built-in workflows.
+
+Running work:
+
+- [Workflows](user/workflows.md) — the YAML contract in brief, built-in
+  workflows.
 - [Running AI agents](user/agents.md) — `AgentAction`, sessions, permissions.
-- [The conductor](user/conductor.md) — the per-execution assistant.
-- [Remote tasks and backends](user/remote.md) — the control plane from the user's side.
-- [Automations and queues](user/observers.md) — catalogue scripts that create tasks from Jira and serve decision gates of PR/MR reviews (entry, check and exit scripts).
-- [Configuration](user/configuration.md) — the config file and the on-disk layout.
-- [Local tasks in Docker](user/local-docker.md) — the Docker work mode of the local backend: task image, tokens, limits.
+- [The conductor](user/conductor.md) — the per-task assistant.
+- [Tasks](user/tasks.md) — lifecycle, queue and slots, usage-limit waits,
+  materials.
+- [Automations and queues](user/observers.md) — catalogue scripts that
+  create tasks from Jira and answer the decision gates of PR/MR reviews.
 
-## Operations (`docs/operations/`)
+Configuring:
 
-- [Linux installation and server operation](operations/installation.md)
-- [Remote execution backends](operations/remote-backends.md)
-- [Administering Narsor on Kubernetes](operations/administration.md) — `narsor-admin`: one instance per user, fleet upgrades.
-- [Quick start: Narsor on a Rancher project](operations/rancher-quickstart.md)
-- [The gateway and sleeping instances](operations/gateway.md)
-- [OIDC login](operations/oidc-login.md) — `narsor-cli auth login` with any OIDC provider.
-- [Updates](operations/updates.md) — update order for changes of the protocol or the stored data.
+- [Configuration](user/configuration.md) — the configuration file and the
+  on-disk layout.
+- [The catalogue](user/catalogue.md) — backends, profiles, task images,
+  secrets.
+- [Local tasks in Docker](user/local-docker.md) — the Docker work mode: task
+  image, tokens, limits.
+- [Your instance on Kubernetes](user/kubernetes.md) — what you configure in
+  your own namespace, the Claude Code profile.
 
-## Development (`docs/dev/`)
+## Operate (`docs/operations/`)
 
-- [Building and testing](dev/building-and-testing.md) — also known limitations.
+Reference for the people who run Narsor for others.
+
+- [The control plane](operations/server.md) — trusted and network mode,
+  controller identities, a computer as a backend.
+- [The observer worker](operations/observer-worker.md) — runs the scripts of
+  automations: settings, secrets, isolation.
+- [Login configuration](operations/oidc-login.md) — the OIDC client for
+  `narsor-cli auth login`.
+- [Updates](operations/updates.md) — what to do for updates that change the
+  protocol or the stored data.
+
+Kubernetes:
+
+- [`narsor-admin` reference](operations/narsor-admin.md) — `admin.yaml`, add,
+  doctor, list, remove, upgrade.
+- [Cluster contract](operations/cluster-contract.md) — what the cluster must
+  deliver, and how `doctor` checks it.
+- [The gateway and sleeping instances](operations/gateway.md) — routing,
+  sleep and wake, values.
+- [The instance chart](operations/instance-chart.md) — chart values, objects,
+  manual install, upgrade and enrollment.
+- [Container images](operations/container-images.md) — release images,
+  mirroring, building, the task image contract.
+- [Example site profiles](../deploy/site-profiles/README.md).
+
+## Develop (`docs/dev/`)
+
+- [Building and testing](dev/building-and-testing.md) — also tests against a
+  real cluster and known limitations.
 - [Architecture decisions](dev/architecture.md)
-- [Components](dev/components.md) — the crates, the binaries and their dependencies.
-- [Runner report contract](dev/runner-report-contract.md) — what a runner sends to the control plane, and what it gets back.
+- [Components](dev/components.md) — the crates, the binaries and the runtime
+  processes.
+- [Runner report contract](dev/runner-report-contract.md) — what a runner
+  sends to the control plane, and what it gets back.
 - [Domain model](dev/domain-model.md)
 - [Workflow schema](dev/workflow-schema.md)
+- [Conductor chat: security notes](dev/conductor-chat-security.md)
 - [CONTRIBUTING.md](../CONTRIBUTING.md)
 
 ## Working artifacts

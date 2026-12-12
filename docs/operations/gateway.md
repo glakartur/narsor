@@ -63,21 +63,9 @@ The gateway matches exactly one DNS label before the base domain
 ## Install
 
 Install the gateway once per cluster, with the image of the same release
-(`images.json`, key `gateway`) and the OIDC values every instance has:
-
-```bash
-helm upgrade --install narsor-gateway deploy/helm/narsor-gateway -n narsor-system \
-  --set image=ghcr.io/OWNER/narsor-gateway@sha256:… \
-  --set oidc.issuer=https://issuer.example.com \
-  --set oidc.audience=narsor-api \
-  --set trustedProxies='{10.42.0.0/16}' \
-  --set routing.baseDomain=narsor.example.com \
-  --set ingress.enabled=true --set ingress.className=nginx \
-  --set ingress.tls.secretName=narsor-wildcard-tls
-```
-
-The Ingress then serves `*.narsor.example.com`; the Secret holds a wildcard
-certificate. In `admin.yaml` set `instance_url: https://{user}.narsor.example.com`.
+(`images.json`, key `gateway`) and the OIDC values every instance has. The
+command is in [Install on Kubernetes](../install/kubernetes.md#6-install-the-gateway);
+in `admin.yaml` set `instance_url: https://{user}.<baseDomain>`.
 
 Run exactly one gateway replica: its connection counts and transitions live
 in its memory, and two gateways would put an instance to sleep under each
@@ -86,7 +74,8 @@ other's open connections.
 The registry ConfigMap `narsor-instances` (user → namespace) belongs to
 `narsor-admin`; this chart never renders it. Add `gateway: {chart: …}` to
 `admin.yaml` and `narsor-admin upgrade --all` moves the gateway release to
-each new release's image (see [Administering Narsor](administration.md)).
+each new release's image (see
+[`narsor-admin upgrade`](narsor-admin.md#narsor-admin-upgrade---all--user---images-filetag)).
 
 ## Values
 
@@ -114,6 +103,18 @@ each new release's image (see [Administering Narsor](administration.md)).
 | `podLabels` | `{}` | extra labels of the gateway Pod |
 
 ## When an instance sleeps
+
+```mermaid
+stateDiagram-v2
+    Awake --> Asleep: server idle, no client connection,<br/>no request for idlePeriod,<br/>next timer further than minSleepWindow
+    Asleep --> Waking: owner's request,<br/>or next timer minus startMargin
+    Waking --> Awake: server ready
+    note right of Asleep
+        server and controller at 0 replicas;
+        owner and wake-at kept in
+        ConfigMap narsor-gateway-state
+    end note
+```
 
 The gateway asks the server (`GET /internal/v1/sleep-status` on the internal
 port, with the gateway secret) every poll interval. The server answers
@@ -156,6 +157,28 @@ token with the server's own rules (issuer, audience, keys) and compares
 `(iss, sub)` with the owner it wrote at sleep time. No token answers `401`,
 another user's token `403`; the instance stays asleep. An instance with no
 recorded owner (scaled down by hand) wakes for any valid token.
+
+```mermaid
+sequenceDiagram
+    participant C as client (CLI, TUI, web)
+    participant G as narsor-gateway
+    participant K as Kubernetes API
+    participant S as narsor-server
+    C->>G: request with the owner's token
+    G->>G: verify the token, compare (iss, sub)<br/>with the recorded owner
+    G->>K: scale narsor-server to 1
+    G->>K: scale narsor-controller to 1
+    loop until ready or wakeWait
+        G->>S: GET /internal/v1/ready
+    end
+    alt ready in time
+        G->>S: forward the request
+        S-->>C: answer
+    else not ready
+        G-->>C: 503 instance_waking, Retry-After
+        Note over C: the client shows "Waking the instance…"<br/>and sends the request again
+    end
+```
 
 The request waits up to `sleep.wakeWait` — or less, when the client sends
 `Prefer: wait=<seconds>` — while the gateway scales the server to 1, then

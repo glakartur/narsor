@@ -25,7 +25,7 @@ task and each answer came from.
 The words *observer* and *observer worker* are still in the names of the
 settings and of the program that runs the scripts
 (`narsor-observer-worker`). How the server starts the worker is in
-[installation](../operations/installation.md#run-the-observer-worker). The
+[installation](../operations/observer-worker.md). The
 `watch` block of a `decision` gate is in
 [the workflow schema](../dev/workflow-schema.md) (§3.3.D).
 
@@ -36,20 +36,21 @@ settings and of the program that runs the scripts
 
 ## 1. How it works
 
-```text
-control plane                      worker                       script
--------------                      ------                       ------
-a gate episode enters the queue
-  or a tick of the schedule ────▶  claims the run
-                                   (worker key)
-                                   starts `sh` with the input
-                                   on stdin and the run token  ─▶ reads or changes the source
-                                                                  narsor-cli task create …
-              ◀────────────────────────────────────────────────── narsor-cli task decide …
-                                   reads the exit code,        ◀─ prints {"state": …}
-                                   stdout and stderr              (only to create tasks)
-saves the result ◀──────────────  reports the result
-or records an error                (secrets masked)
+```mermaid
+sequenceDiagram
+    participant CP as control plane
+    participant W as observer worker
+    participant S as script
+    participant X as source (Jira, GitHub, GitLab)
+    Note over CP: a gate episode enters the queue,<br/>or the schedule ticks
+    W->>CP: claim a due run (worker key)
+    CP-->>W: the run, its input and run token
+    W->>S: start sh, input on stdin,<br/>run token and secrets in the environment
+    S->>X: read or change the source
+    S->>CP: narsor-cli task create / task decide (run token)
+    S-->>W: exit code, stdout {"state": …}, stderr
+    W->>CP: report the result (secrets masked)
+    Note over CP: saves the result,<br/>or records an error
 ```
 
 1. The control plane decides when a script runs. The unit of scheduling is
@@ -587,7 +588,7 @@ An automation names its secrets in `automation.yaml`
 values are files in the secrets directory of the worker (the setting
 `server.observer.secrets_dir`), one file for each name, in one flat directory:
 `{secrets directory}/{name}` (see
-[installation](../operations/installation.md#run-the-observer-worker)).
+[installation](../operations/observer-worker.md)).
 
 - The script gets a secret only as the variable `env`, and only the
   secrets that its automation declares. It does not get the environment of

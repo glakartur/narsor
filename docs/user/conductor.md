@@ -214,7 +214,7 @@ Push uses the git access of the runner, the same one that cloned the
 workspace. On a local host this is your git configuration. In a pinned remote
 task it is the pinned token, if that token can write. A merge or pull request
 needs more. The task must get these as secrets with env delivery (see
-[the profile secrets](../operations/remote-backends.md)):
+[the profile secrets](catalogue.md#secrets)):
 
 | Variable | Meaning |
 |---|---|
