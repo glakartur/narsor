@@ -1,6 +1,6 @@
 # The observer worker
 
-The [automations](../user/observers.md) of the catalogue read external
+The [automations](../user/automations.md) of the catalogue read external
 sources (Jira, GitHub, GitLab) with shell scripts, on the schedule of their
 queue or when a gate enters or leaves the queue. The control plane decides
 when a script runs; a worker process, `narsor-observer-worker`, claims the
@@ -8,7 +8,7 @@ runs that are due, runs their scripts and reports the results. The server
 starts the worker and supervises it.
 
 This page is for the operator of the server. How to write an automation
-and a queue is in [Automations and queues](../user/observers.md).
+and a queue is in [Automations and queues](../user/automations.md).
 
 ## Enable the worker
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # gitlab-mr-label, phase `in`: puts the review label on the merge request
 # when the gate starts to wait. See automation.yaml for the condition and
-# the params, and docs/user/observers.md for the contract.
+# the params, and docs/user/automations.md for the contract.
 #
 # Idempotent: when the merge request already has the label, the script
 # changes nothing. Narsor can run it again (a retry, a restart of the gate).

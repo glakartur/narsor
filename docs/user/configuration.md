@@ -241,7 +241,7 @@ worker, which runs the scripts of the catalogue's automations, and how; see
 `server.observer.secrets_dir` is one flat directory with one file per secret
 name (`{secrets_dir}/{name}`), accessible to its owner only (`0700`). A
 script gets only the secrets its automation declares in `automation.yaml`
-(see [Automations and queues](observers.md#10-secrets)). The automations
+(see [Automations and queues](automations.md#10-secrets)). The automations
 and queues themselves are files of the catalogue (`{catalog}/automations/`,
 `{catalog}/queues/`), not settings.
 

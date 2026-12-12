@@ -182,7 +182,7 @@ interface does not know opens *Tasks*.
   tasks that wait on it. The page has no forms: to change a queue or an
   automation, change its file in the catalogue. A task with a queue entry
   has one mark on its row. See
-  [Automations and queues](observers.md#9-queue-views).
+  [Automations and queues](automations.md#9-queue-views).
 - **Repositories** (a page): the registered repositories; add one or remove
   the selected one.
 - **A gate that watches a queue:** while a `human` gate waits, *Actions*
@@ -192,7 +192,7 @@ interface does not know opens *Tasks*.
   of the queue failed after its last retry, the gate step shows the status
   `failure` on *Progress*, and each attempt of an entry or exit script is
   an event of the step there. You can still answer the gate. See
-  [Automations and queues](observers.md#4-entry-and-exit-scripts).
+  [Automations and queues](automations.md#4-entry-and-exit-scripts).
 
 Below 900 px of width the list (or the History table) and the details are
 shown one at a time; the `←` button in the details goes back to the list

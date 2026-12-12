@@ -45,7 +45,7 @@ Press `?` at any time to see the keys that work where you are.
 |---|---|---|
 | *Tasks* | `Alt+1` | The task list and the details of the selected task. |
 | *History* | `Alt+2` | Archived tasks: outcome, dates, cost, steps. |
-| *Automations* | `Alt+3` | The queues and their automations (read only). See [Automations and queues](observers.md#9-queue-views). |
+| *Automations* | `Alt+3` | The queues and their automations (read only). See [Automations and queues](automations.md#9-queue-views). |
 | *Repositories* | `Alt+4` | The registered repositories. `a` adds, `d` removes. |
 
 The **view menu** lists the views and also *Harness*, *Limit*, *Help* and

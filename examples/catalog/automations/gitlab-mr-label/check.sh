@@ -1,7 +1,7 @@
 #!/bin/sh
 # gitlab-mr-label, phase `check`: answers the gate when the reviewer removed
 # the review label from the merge request. See automation.yaml for the
-# condition and the params, and docs/user/observers.md for the contract.
+# condition and the params, and docs/user/automations.md for the contract.
 #
 # One run checks one queue entry (the input's `entry`). The run starts only
 # after in.sh put the label on the merge request. When the merge request is
