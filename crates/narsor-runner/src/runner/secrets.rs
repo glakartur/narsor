@@ -345,7 +345,7 @@ mod tests {
         let error = secrets.materialize(&environment, None).unwrap_err();
         assert!(
             error.to_string().contains("private HOME"),
-            "the refusal says why: {error}"
+            "the refusal says a private HOME is needed"
         );
     }
 
@@ -386,7 +386,10 @@ mod tests {
             .with_grants(grants)
             .materialize(&environment, None)
             .unwrap_err();
-        assert!(error.to_string().contains("gitlab-token"), "{error}");
+        assert!(
+            error.to_string().contains("gitlab-token"),
+            "the refusal names gitlab-token"
+        );
     }
 
     #[test]

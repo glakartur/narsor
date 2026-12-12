@@ -213,7 +213,7 @@ mod tests {
                 .expect_err(&path);
             assert!(
                 error.contains("storage") || error.contains("exist"),
-                "{error}"
+                "the refusal says the path is outside the storage or missing"
             );
         }
         assert!(server.check(&spec(TaskWorkspace::none(), vec![])).is_ok());
@@ -262,7 +262,7 @@ mod tests {
             "https://github.com\\@evil.example/app.git",
         ] {
             let error = server.check(&spec(git(remote), vec![])).expect_err(remote);
-            assert!(error.contains("https://"), "{error}");
+            assert!(error.contains("https://"), "the refusal names https://");
         }
     }
 
@@ -275,7 +275,7 @@ mod tests {
             .repositories
             .extend(git("/home/me/secret-repo").repositories);
         let error = server.check(&spec(workspace, vec![])).unwrap_err();
-        assert!(error.contains("https://"), "{error}");
+        assert!(error.contains("https://"), "the refusal names https://");
     }
 
     #[test]
@@ -299,7 +299,10 @@ mod tests {
             "https://[::ffff:10.0.0.1]/acme/app.git",
         ] {
             let error = server.check(&spec(git(remote), vec![])).expect_err(remote);
-            assert!(error.contains("private network"), "{error}");
+            assert!(
+                error.contains("private network"),
+                "the refusal names the private network"
+            );
         }
         assert!(server
             .check(&spec(git("https://140.82.112.3/acme/app.git"), vec![]))
@@ -317,7 +320,10 @@ mod tests {
             "user:s3cret@github.com:acme/app.git",
         ] {
             let error = server.check(&spec(git(remote), vec![])).expect_err(remote);
-            assert!(!error.contains("s3cret"), "{error}");
+            assert!(
+                !error.contains("s3cret"),
+                "the refusal never echoes the password"
+            );
         }
     }
 
@@ -331,7 +337,10 @@ mod tests {
                     vec![SecretDelivery::Env(name.into())],
                 ))
                 .expect_err(name);
-            assert!(error.contains("--allow-env"), "{error}");
+            assert!(
+                error.contains("--allow-env"),
+                "the refusal names --allow-env"
+            );
         }
         for name in ALLOWED_SECRET_ENVS {
             assert!(server(&dir, &[])
@@ -441,7 +450,10 @@ mod tests {
             ),
         ] {
             let error = check(image).expect_err(case);
-            assert!(error.contains(expected), "{case}: {error}");
+            assert!(
+                error.contains(expected),
+                "{case}: the refusal names {expected}"
+            );
         }
     }
 
