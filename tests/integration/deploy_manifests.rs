@@ -211,3 +211,86 @@ fn every_site_profile_manifest_is_a_namespaced_object_for_any_namespace() {
         }
     }
 }
+
+/// The controller Deployment mounts the catalogue where its settings
+/// (`backend.yaml`) look for it, and its settings file where
+/// `NARSOR_KUBERNETES_CONFIG` names it. No mount sits inside another: a
+/// mount point inside a read-only ConfigMap volume cannot be created, and
+/// the Pod would never start.
+#[test]
+fn the_controller_mounts_the_catalogue_where_its_settings_look_for_it() {
+    use narsor_shared::kubernetes_backend::{config_problems, KubernetesBackendConfig};
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for file in [
+        "deploy/kubernetes/controller.yaml",
+        "deploy/helm/narsor-instance/templates/controller.yaml",
+    ] {
+        let documents = yaml_documents(&root.join(file));
+        let settings = documents
+            .iter()
+            .find(|document| document["metadata"]["name"] == "narsor-controller-config")
+            .and_then(|document| document["data"]["backend.yaml"].as_str())
+            .unwrap_or_else(|| panic!("{file}: no backend.yaml"));
+        let settings_yaml: serde_json::Value = serde_yaml::from_str(settings).unwrap();
+        let catalog_dir = settings_yaml["catalog_dir"].as_str().map_or_else(
+            || KubernetesBackendConfig::new("x").catalog_dir,
+            str::to_string,
+        );
+        if file.starts_with("deploy/kubernetes") {
+            // The chart's copy holds template values; this one is complete.
+            assert_eq!(config_problems(settings), Vec::<String>::new(), "{file}");
+        }
+
+        let pod = &documents
+            .iter()
+            .find(|document| document["kind"] == "Deployment")
+            .unwrap_or_else(|| panic!("{file}: no Deployment"))["spec"]["template"]["spec"];
+        let container = &pod["containers"][0];
+        let mount_of = |config_map: &str| -> String {
+            let volume = pod["volumes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|volume| volume["configMap"]["name"] == config_map)
+                .unwrap_or_else(|| panic!("{file}: no volume of ConfigMap {config_map}"));
+            let mount = container["volumeMounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|mount| mount["name"] == volume["name"])
+                .unwrap_or_else(|| panic!("{file}: ConfigMap {config_map} is not mounted"));
+            assert_eq!(mount["readOnly"], true, "{file}: {config_map}");
+            mount["mountPath"].as_str().unwrap().to_string()
+        };
+
+        assert_eq!(mount_of("narsor-catalog"), catalog_dir, "{file}");
+        let settings_path = container["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|variable| variable["name"] == "NARSOR_KUBERNETES_CONFIG")
+            .and_then(|variable| variable["value"].as_str())
+            .unwrap_or_else(|| panic!("{file}: no NARSOR_KUBERNETES_CONFIG"));
+        assert_eq!(
+            settings_path,
+            format!("{}/backend.yaml", mount_of("narsor-controller-config")),
+            "{file}"
+        );
+
+        let paths: Vec<&str> = container["volumeMounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mount| mount["mountPath"].as_str().unwrap())
+            .collect();
+        for outer in &paths {
+            for inner in &paths {
+                assert!(
+                    !inner.starts_with(&format!("{outer}/")),
+                    "{file}: {inner} is mounted inside {outer}"
+                );
+            }
+        }
+    }
+}

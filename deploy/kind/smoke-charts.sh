@@ -200,6 +200,26 @@ EOF
     ok "narsor-$user installed"
 }
 
+# 4b. The rendered chart gives the controller its environment settings: the
+# catalogue mount, task resources and the task Secret in backend.yaml, the
+# slot limit in the server configuration, and no catalogue backend key.
+check_rendered() {
+    local rendered="$WORK/rendered-alice.yaml" expected
+    helm template narsor-alice deploy/helm/narsor-instance \
+        -n "$SYSTEM_NS" -f "$WORK/values-alice.yaml" \
+        --set user=alice --set oidc.issuer=http://127.0.0.1 --set oidc.audience=narsor-api \
+        --set 'server.trustedProxies={127.0.0.1/32}' >"$rendered"
+    for expected in 'max_concurrent_tasks: 2' 'catalog_dir: /etc/narsor/catalog' \
+        'task_secret: "narsor-task-secrets"' 'max_task_resources:' 'default_task_resources:' \
+        'mountPath: /etc/narsor/catalog' 'value: /etc/narsor/controller/backend.yaml'; do
+        grep -qF -- "$expected" "$rendered" || fail "the rendered chart has no '$expected'"
+    done
+    if grep -qE '^  backend-[^:]*\.yaml:' "$rendered"; then
+        fail "the rendered catalogue still has a backend key"
+    fi
+    ok "the rendered chart carries the controller's environment settings"
+}
+
 # 5. The server is ready on its internal listener.
 check_ready() {
     local ns="narsor-u-$1"
@@ -327,6 +347,7 @@ create_cluster
 build_images
 install_cluster_contract
 install_instance alice
+check_rendered
 install_instance bob
 check_ready alice
 check_ready bob

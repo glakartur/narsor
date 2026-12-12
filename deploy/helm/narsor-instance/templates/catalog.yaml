@@ -1,9 +1,9 @@
 {{- if include "narsor-instance.seeded" (dict "root" . "name" "narsor-catalog") }}
-{{- $b := .Values.backend }}
-# The server's catalogue, seeded once and then owned by the user (key scheme
-# in files/catalog-init.sh). The server copies it at every start; edit it
-# with kubectl and restart the server (kubectl rollout restart
-# deploy/narsor-server).
+# The catalogue, seeded once and then owned by the user (key scheme in
+# files/catalog-init.sh). The server copies it at every start; edit it with
+# kubectl and restart the server (kubectl rollout restart
+# deploy/narsor-server). The controller reads runtime.yaml and the
+# profile-<id>.yaml keys from its read-only mount at every task start.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -14,19 +14,6 @@ metadata:
   annotations:
     {{- include "narsor-instance.kept" . | nindent 4 }}
 data:
-  backend-{{ $b.id }}.yaml: |
-    kind: kubernetes
-    capabilities:
-      pause_resume: true
-      persistent_storage: true
-      archive: true
-    limits:
-      max_concurrent_tasks: {{ int $b.maxConcurrentTasks }}
-      default_resources: { cpu_millicores: {{ int $b.defaultResources.cpuMillicores }}, memory_mib: {{ int $b.defaultResources.memoryMib }} }
-      max_resources: { cpu_millicores: {{ int $b.maxResources.cpuMillicores }}, memory_mib: {{ int $b.maxResources.memoryMib }} }
-    {{- with $b.harnesses }}
-    harnesses: {{ toJson . }}
-    {{- end }}
   profile-default.yaml: |
     version: 1
   runtime.yaml: |

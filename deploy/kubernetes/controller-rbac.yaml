@@ -1,5 +1,5 @@
 # The controller's permissions in its owner's dedicated namespace, and only
-# what the adapter calls (src/backends/kubernetes). In particular:
+# what the adapter calls (crates/narsor-controller/src/kubernetes). In particular:
 #
 # * no pods/exec, pods/attach, pods/portforward or pods/ephemeralcontainers —
 #   the controller never enters a workload (KTD3);

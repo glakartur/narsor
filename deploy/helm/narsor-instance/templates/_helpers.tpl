@@ -93,9 +93,9 @@ server:
   state: state
   work: work
   mode: network
-  # The controller Deployment enrolls from outside; the catalogue holds its
-  # one backend (backend.id).
+  # The controller Deployment enrolls from outside.
   controller: external
+  max_concurrent_tasks: {{ int .Values.backend.maxConcurrentTasks }}
   bind: "0.0.0.0:{{ .Values.server.publicPort }}"
   # Controllers, runners and the observer worker; no proxy check.
   internal:
