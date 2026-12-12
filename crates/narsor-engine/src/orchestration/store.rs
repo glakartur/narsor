@@ -1,5 +1,5 @@
 //! Durable files of the control plane: task records, their event logs and
-//! backend leases.
+//! the controller lease.
 //!
 //! ```text
 //! {state}/orchestration/tasks/create.lock
@@ -12,10 +12,9 @@
 //! {state}/orchestration/archive/index.jsonl            one line per archived task
 //! {state}/orchestration/archive/index.lock             serializes the index appends
 //! {state}/orchestration/archive/pending/{task}         a write to an archived task
-//! {state}/orchestration/backends/{backend}/lease.json  BackendLease
-//! {state}/orchestration/backends/{backend}/lease.lock
-//! {state}/orchestration/backends/{backend}/schedule.lock  admission lock (U10)
-//! {state}/orchestration/default-backend.json           owner default backend (U10)
+//! {state}/orchestration/lease.json                    BackendLease, the server's one
+//! {state}/orchestration/lease.lock
+//! {state}/orchestration/schedule.lock                 admission lock (U10)
 //! {state}/orchestration/tasks/{task}/runner-session.json   runner credential (U2)
 //! {state}/orchestration/controllers/{id}/controller.json  controller identity (U2)
 //! {state}/orchestration/enrollments/{id}.json             one-time enrollment (U2)
@@ -24,16 +23,21 @@
 //! The last three belong to `crate::controller_protocol`, which uses this
 //! store's locks and atomic writes but owns their shapes.
 //!
+//! An older server kept a lease and a schedule lock per backend in
+//! `orchestration/backends/{backend}/`, and an owner's default backend in
+//! `orchestration/default-backend.json`. Both are ignored: the server has one
+//! queue and one lease, and the next controller start takes that lease.
+//!
 //! # Queue order and record versions
 //!
-//! A task's `position_key` orders it among the tasks of its backend, lowest
-//! first, and is only ever written under that backend's `schedule.lock`.
+//! A task's `position_key` orders it among the server's tasks, lowest
+//! first, and is only ever written under the `schedule.lock`.
 //! An older record is migrated on first read, under that same lock.
 //! [`OrchestrationStore::lock_task`] and
 //! [`OrchestrationStore::lock_schedule`] migrate *before* they lock, so code
 //! that holds either lock never meets an older record and the migration
 //! never waits on a lock its own caller holds. (An older record that
-//! appears behind a backend already declared migrated is refused with
+//! appears after the queue was declared migrated is refused with
 //! [`OrchestrationError::LegacyRecordAppeared`] rather than migrated under a
 //! lock the caller may hold.)
 //!
@@ -63,7 +67,7 @@
 //! line in the archive index, in one rename at the end of the mutation.
 //! [`OrchestrationStore::list_tasks`], and so every scan, reads only the
 //! folder of active tasks; what the reads of active tasks need of archived
-//! ones (the stream cursor, the queue number, the order of backends) is in
+//! ones (the stream cursor, the queue number) is in
 //! the index ([`OrchestrationStore::archive_index`]). A task is looked up in
 //! the folder of active tasks first, then in the archive. A crash before the
 //! move leaves the task readable where it is, and the next start completes
@@ -87,12 +91,11 @@ use super::error::{OrchestrationError, Result};
 use super::history::{self, PreparedTimeline};
 use super::model::OwnerRef;
 use super::model::{
-    archived_timeline, ArchivedRun, BackendLease, DefaultBackendSelection, TaskEvent, TaskRecord,
-    BACKEND_LEASE_VERSION, DEFAULT_BACKEND_SELECTION_VERSION, QUEUE_KEY_VERSION,
-    TASK_RECORD_VERSION,
+    archived_timeline, ArchivedRun, BackendLease, TaskEvent, TaskRecord, BACKEND_LEASE_VERSION,
+    QUEUE_KEY_VERSION, TASK_RECORD_VERSION,
 };
 use super::position::{key_after, key_at};
-use crate::domain::{BackendId, TaskId};
+use crate::domain::TaskId;
 use crate::engine::Timeline;
 use crate::persistence::atomic::{
     cleanup_orphaned_temp_files, read_json, subdirectories, write_json_atomic,
@@ -109,6 +112,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The control plane's file store. Holds no state of its own beyond paths, so
@@ -117,11 +121,11 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug, Clone)]
 pub struct OrchestrationStore {
     paths: ServerStatePaths,
-    /// Backends this process has seen with every record at the current
-    /// version, so that [`Self::lock_schedule`] does not scan them again. Only
-    /// a build that predates version 3 writes older records, so a backend
-    /// does not become legacy again while handles to it are alive.
-    migrated: Arc<Mutex<HashSet<BackendId>>>,
+    /// Whether this process has seen every record at the current version,
+    /// so that [`Self::lock_schedule`] does not scan them again. Only a build
+    /// that predates version 3 writes older records, so the queue does not
+    /// become legacy again while handles to it are alive.
+    migrated: Arc<AtomicBool>,
     /// Archived tasks this process already warned it leaves out of scans,
     /// so a poll every few seconds does not repeat the warning.
     skipped_archives: Arc<Mutex<HashSet<TaskId>>>,
@@ -132,17 +136,18 @@ pub struct OrchestrationStore {
 
 /// One line of the archive index: what the reads of active tasks need of an
 /// archived task, without opening its folder.
+///
+/// A line written before the server had one backend also holds a
+/// `backend_id`; it is read and ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchiveRow {
     /// The task.
     pub task_id: TaskId,
     /// Its owner.
     pub owner: OwnerRef,
-    /// Its backend.
-    pub backend_id: BackendId,
     /// Its number in the order of creation.
     pub queue_sequence: u64,
-    /// Its key in its backend's order.
+    /// Its key in the queue's order.
     pub position_key: u64,
     /// The revision of its record when the line was written.
     pub revision: u64,
@@ -216,20 +221,18 @@ impl OrchestrationStore {
         if record.record_version >= QUEUE_KEY_VERSION {
             return Ok(record);
         }
-        let backend_id = &record.assignment.backend_id;
-        // A backend this process already declared migrated is one whose
+        // A queue this process already declared migrated is one whose
         // schedule lock the caller may hold, and migrating waits for that
         // lock. An older record that turned up since (a restored backup,
         // a copy from another host) is therefore refused instead — and the
-        // backend forgotten, so that the next `lock_schedule` migrates it
+        // declaration forgotten, so that the next `lock_schedule` migrates it
         // before locking.
-        if self.migrated_backends().remove(backend_id) {
+        if self.migrated.swap(false, Ordering::SeqCst) {
             return Err(OrchestrationError::LegacyRecordAppeared {
                 task_id: task_id.clone(),
-                backend_id: backend_id.clone(),
             });
         }
-        self.migrate_backend(backend_id)?;
+        self.migrate_queue()?;
         self.load_task_unmigrated(task_id)
     }
 
@@ -517,9 +520,8 @@ impl OrchestrationStore {
         Ok(ids)
     }
 
-    /// Every task record in the folder of active tasks, grouped by backend
-    /// and in key order within each (creation order among equal keys, which
-    /// only legacy data can have). A task archived and moved into the
+    /// Every task record in the folder of active tasks, in key order
+    /// (creation order among equal keys, which only legacy data can have). A task archived and moved into the
     /// archive is not listed ([`Self::archived_tasks`]); one still
     /// archiving is listed at its key, but is not part of the queue.
     pub fn list_tasks(&self) -> Result<Vec<TaskRecord>> {
@@ -527,8 +529,7 @@ impl OrchestrationStore {
         for task_id in self.task_ids_on_disk()? {
             tasks.extend(self.scanned(&task_id, self.load_task(&task_id))?);
         }
-        let order = BackendOrder::of(&tasks, &[]);
-        sort_for_listing(&mut tasks, &order);
+        tasks.sort_by(queue_order);
         Ok(tasks)
     }
 
@@ -549,18 +550,19 @@ impl OrchestrationStore {
         Ok(tasks)
     }
 
-    /// Gives position keys to a backend whose records are not all at the
-    /// current version, in the order its queue has now. Idempotent.
-    fn migrate_backend(&self, backend_id: &BackendId) -> Result<()> {
-        let _schedule =
-            FileLock::acquire(self.paths.backend_schedule_lock_file(backend_id.as_str()))?;
+    /// Gives position keys to the records that are not all at the current
+    /// version, in the order the queue has now. Idempotent.
+    ///
+    /// An older server kept one queue per backend; the records of all of
+    /// them join the one queue here, each queue's records in their order.
+    fn migrate_queue(&self) -> Result<()> {
+        let _schedule = FileLock::acquire(self.paths.schedule_lock_file())?;
         let mut records = Vec::new();
         for task_id in self.task_ids_on_disk()? {
             records.extend(self.scanned(&task_id, self.load_task_unmigrated(&task_id))?);
         }
         let (mut legacy, mut current): (Vec<_>, Vec<_>) = records
             .into_iter()
-            .filter(|record| record.assignment.backend_id == *backend_id)
             .partition(|record| record.record_version < QUEUE_KEY_VERSION);
         legacy.sort_by_key(|record| {
             (
@@ -591,13 +593,12 @@ impl OrchestrationStore {
         Ok(())
     }
 
-    /// Migrates `backend_id` if any of its records is still at an older
-    /// version.
+    /// Migrates the queue if any record is still at an older version.
     ///
-    /// Scans the records once per backend and process; the backend is then
-    /// remembered as migrated.
-    fn migrate_backend_if_legacy(&self, backend_id: &BackendId) -> Result<()> {
-        if self.migrated_backends().contains(backend_id) {
+    /// Scans the records once per process; the queue is then remembered as
+    /// migrated.
+    fn migrate_if_legacy(&self) -> Result<()> {
+        if self.migrated.load(Ordering::SeqCst) {
             return Ok(());
         }
         let mut legacy = false;
@@ -605,17 +606,15 @@ impl OrchestrationStore {
             let Some(record) = self.scanned(&task_id, self.load_task_unmigrated(&task_id))? else {
                 continue;
             };
-            if record.assignment.backend_id == *backend_id
-                && record.record_version < QUEUE_KEY_VERSION
-            {
+            if record.record_version < QUEUE_KEY_VERSION {
                 legacy = true;
                 break;
             }
         }
         if legacy {
-            self.migrate_backend(backend_id)?;
+            self.migrate_queue()?;
         }
-        self.migrated_backends().insert(backend_id.clone());
+        self.migrated.store(true, Ordering::SeqCst);
         Ok(())
     }
 
@@ -646,12 +645,6 @@ impl OrchestrationStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(task_id.clone())
-    }
-
-    fn migrated_backends(&self) -> std::sync::MutexGuard<'_, HashSet<BackendId>> {
-        self.migrated
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The events of a task with a sequence greater than `after`, in order.
@@ -738,9 +731,9 @@ impl OrchestrationStore {
         Ok(events)
     }
 
-    /// Loads the lease of a backend, if one was ever acquired.
-    pub fn load_lease(&self, backend_id: &BackendId) -> Result<Option<BackendLease>> {
-        let path = self.paths.backend_lease_file(backend_id.as_str());
+    /// Loads the server's controller lease, if one was ever acquired.
+    pub fn load_lease(&self) -> Result<Option<BackendLease>> {
+        let path = self.paths.controller_lease_file();
         if !path.exists() {
             return Ok(None);
         }
@@ -754,35 +747,34 @@ impl OrchestrationStore {
         Ok(Some(lease))
     }
 
-    /// Atomically replaces a backend's lease. Call only under its lock.
+    /// Atomically replaces the lease. Call only under [`Self::lock_lease`].
     pub(crate) fn save_lease(&self, lease: &BackendLease) -> Result<()> {
-        let path = self.paths.backend_lease_file(lease.backend_id.as_str());
-        Ok(write_json_atomic(&path, lease)?)
-    }
-
-    /// Loads the owner's default-backend override, if one was ever set.
-    pub fn load_default_backend(&self) -> Result<Option<DefaultBackendSelection>> {
-        let path = self.paths.default_backend_file();
-        if !path.exists() {
-            return Ok(None);
-        }
-        let selection: DefaultBackendSelection = read_json(&path)?;
-        if selection.record_version > DEFAULT_BACKEND_SELECTION_VERSION {
-            return Err(OrchestrationError::UnsupportedRecordVersion {
-                what: path.display().to_string(),
-                version: selection.record_version,
-            });
-        }
-        Ok(Some(selection))
-    }
-
-    /// Atomically replaces the default-backend override. Call only under
-    /// [`Self::lock_default_backend`].
-    pub(crate) fn save_default_backend(&self, selection: &DefaultBackendSelection) -> Result<()> {
         Ok(write_json_atomic(
-            &self.paths.default_backend_file(),
-            selection,
+            &self.paths.controller_lease_file(),
+            lease,
         )?)
+    }
+
+    /// The highest lease epoch the active tasks know of: the floor of the
+    /// first epoch of a new lease.
+    ///
+    /// An older server kept one lease per backend, and its tasks remember
+    /// the epochs of those leases. A lease starting below them would be
+    /// fenced by every such task (`last_report_epoch`).
+    pub(crate) fn highest_known_epoch(&self) -> Result<u64> {
+        Ok(self
+            .list_tasks()?
+            .iter()
+            .flat_map(|task| {
+                [
+                    task.last_report_epoch,
+                    task.workload_epoch,
+                    task.observed.as_ref().map(|observed| observed.lease_epoch),
+                ]
+            })
+            .flatten()
+            .max()
+            .unwrap_or(0))
     }
 
     /// Removes orphaned `.tmp` files of interrupted writes anywhere below
@@ -799,9 +791,6 @@ impl OrchestrationStore {
             removed.extend(cleanup_orphaned_temp_files(
                 &task_dir.join(crate::persistence::paths::EVENTS_DIR),
             )?);
-        }
-        for backend_dir in subdirectories(&self.paths.orchestration_backends_dir())? {
-            removed.extend(cleanup_orphaned_temp_files(&backend_dir)?);
         }
         for controller_dir in subdirectories(&self.paths.orchestration_controllers_dir())? {
             removed.extend(cleanup_orphaned_temp_files(&controller_dir)?);
@@ -1003,7 +992,6 @@ impl OrchestrationStore {
         let row = ArchiveRow {
             task_id: record.task_id.clone(),
             owner: record.owner.clone(),
-            backend_id: record.assignment.backend_id.clone(),
             queue_sequence: record.queue_sequence,
             position_key: record.position_key,
             revision: record.revision,
@@ -1088,28 +1076,15 @@ impl OrchestrationStore {
         FileLock::acquire(self.paths.orchestration_create_lock_file()).map_err(Into::into)
     }
 
-    /// Exclusive lock for one backend's lease.
-    pub(crate) fn lock_backend(&self, backend_id: &BackendId) -> Result<FileLock> {
-        FileLock::acquire(self.paths.backend_lease_lock_file(backend_id.as_str()))
-            .map_err(Into::into)
+    /// Exclusive lock for the controller lease.
+    pub(crate) fn lock_lease(&self) -> Result<FileLock> {
+        FileLock::acquire(self.paths.controller_lease_lock_file()).map_err(Into::into)
     }
 
-    /// Exclusive lock for one backend's scheduling decisions (U10).
-    pub(crate) fn lock_schedule(&self, backend_id: &BackendId) -> Result<FileLock> {
-        self.migrate_backend_if_legacy(backend_id)?;
-        FileLock::acquire(self.paths.backend_schedule_lock_file(backend_id.as_str()))
-            .map_err(Into::into)
-    }
-
-    /// Exclusive lock for admission decisions across all backends, taken
-    /// before any backend's schedule lock.
-    pub(crate) fn lock_global_schedule(&self) -> Result<FileLock> {
-        FileLock::acquire(self.paths.global_schedule_lock_file()).map_err(Into::into)
-    }
-
-    /// Exclusive lock for changing the default-backend override.
-    pub(crate) fn lock_default_backend(&self) -> Result<FileLock> {
-        FileLock::acquire(self.paths.default_backend_lock_file()).map_err(Into::into)
+    /// Exclusive lock for the scheduling decisions of the queue (U10).
+    pub(crate) fn lock_schedule(&self) -> Result<FileLock> {
+        self.migrate_if_legacy()?;
+        FileLock::acquire(self.paths.schedule_lock_file()).map_err(Into::into)
     }
 
     /// Exclusive lock for mutating one controller identity record.
@@ -1123,50 +1098,6 @@ impl OrchestrationStore {
     }
 }
 
-/// The order of the backends in a listing: each backend by its oldest
-/// task, of every owner and in every state, archived ones counted through
-/// their line in the index. Build it from every record, before a filter.
-pub struct BackendOrder(std::collections::HashMap<String, u64>);
-
-impl BackendOrder {
-    /// The order of the backends of `tasks` and of `index`.
-    pub fn of(tasks: &[TaskRecord], index: &[ArchiveRow]) -> Self {
-        let mut oldest: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
-        let created = index
-            .iter()
-            .map(|row| (&row.backend_id, row.queue_sequence))
-            .chain(
-                tasks
-                    .iter()
-                    .map(|task| (&task.assignment.backend_id, task.queue_sequence)),
-            );
-        for (backend, queue_sequence) in created {
-            let seen = oldest.entry(backend.to_string()).or_insert(queue_sequence);
-            *seen = (*seen).min(queue_sequence);
-        }
-        Self(oldest)
-    }
-
-    fn rank(&self, task: &TaskRecord) -> u64 {
-        self.0
-            .get(task.assignment.backend_id.as_str())
-            .copied()
-            .unwrap_or(task.queue_sequence)
-    }
-}
-
-/// Sorts `tasks` for a listing: backends in `order` — stable, so a new
-/// task never reorders another backend's rows — and each backend's tasks
-/// in queue order.
-pub fn sort_for_listing(tasks: &mut [TaskRecord], order: &BackendOrder) {
-    tasks.sort_by(|left, right| {
-        order
-            .rank(left)
-            .cmp(&order.rank(right))
-            .then_with(|| queue_order(left, right))
-    });
-}
-
 /// What a save does with the files of a task's timeline.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum TimelineWrite<'a> {
@@ -1177,7 +1108,7 @@ pub(crate) enum TimelineWrite<'a> {
     Report(Option<&'a PreparedTimeline>),
 }
 
-/// Queue order within one backend: by key, creation order among equal keys.
+/// Queue order: by key, creation order among equal keys.
 pub(crate) fn queue_order(left: &TaskRecord, right: &TaskRecord) -> std::cmp::Ordering {
     left.position_key
         .cmp(&right.position_key)
@@ -1344,12 +1275,7 @@ mod tests {
             ResourceProfile::new(1000, 2048),
         );
         control
-            .create_task(NewTask::new(
-                task_id.clone(),
-                OwnerRef::new("owner"),
-                BackendId::parse("k8s").unwrap(),
-                spec,
-            ))
+            .create_task(NewTask::new(task_id.clone(), OwnerRef::new("owner"), spec))
             .unwrap();
     }
 

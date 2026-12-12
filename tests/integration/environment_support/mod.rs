@@ -14,16 +14,16 @@ use std::sync::Arc;
 
 use narsor_engine::domain::{ImageSpec, ResourceProfile, SecretDelivery};
 use narsor_engine::environment::{
-    BackendKind, BackendLimits, BackendRecord, BackendSecret, EnvironmentCatalog, LaunchResolver,
-    RuntimeCatalog, SecretDeliveryMode, TrustScope,
+    BackendLimits, BackendRecord, BackendSecret, EnvironmentCatalog, LaunchResolver, RecordKind,
+    RuntimeCatalog, SecretDeliveryMode, ServerController,
 };
 use narsor_engine::launch::{
     CatalogLaunchResolver, HarnessDefaults, OwnerDefaults, StaticHarnessDefaults,
 };
 use narsor_engine::workflows::WorkflowResolver;
 
-/// Backends seeded by [`seed_catalog`].
-pub const BACKENDS: [&str; 4] = ["k8s", "backend-a", "backend-b", "other-backend"];
+/// The one backend seeded by [`seed_catalog`]: a server has one backend.
+pub const BACKEND: &str = "k8s";
 
 /// Workflows seeded by [`seed_catalog`], all at version 1.
 pub const WORKFLOWS: [&str; 2] = ["implement-feature", "wf"];
@@ -42,8 +42,7 @@ pub fn workflow_image() -> String {
 pub fn backend(id: &str) -> BackendRecord {
     let mut record = BackendRecord::new(
         id,
-        BackendKind::Kubernetes,
-        TrustScope::Dedicated,
+        RecordKind::Kubernetes,
         BackendLimits::new(
             ResourceProfile::new(1000, 2048),
             Some(ResourceProfile::new(4000, 8192)),
@@ -59,20 +58,23 @@ pub fn backend(id: &str) -> BackendRecord {
     record
 }
 
-/// A workflow with one script step and a pinned image.
 /// Saves a local workstation backend `id` that names no harnesses into the
-/// catalogue at `root`: a task on it needs no image and no runtime bundle.
+/// catalogue at `root` as the server's one backend, removing every other
+/// backend file: a task on it needs no image and no runtime bundle.
 pub fn local_backend(root: &Path, id: &str) {
-    let mut local = BackendRecord::new(
-        id,
-        BackendKind::Local,
-        TrustScope::Workstation,
-        backend("x").limits,
-    );
+    let catalog = EnvironmentCatalog::new(root);
+    for other in catalog.backend_ids().unwrap() {
+        for extension in ["yaml", "yml"] {
+            let _ =
+                std::fs::remove_file(root.join("backends").join(format!("{other}.{extension}")));
+        }
+    }
+    let mut local = BackendRecord::new(id, RecordKind::Local, backend("x").limits);
     local.harnesses = Vec::new();
-    EnvironmentCatalog::new(root).save_backend(&local).unwrap();
+    catalog.save_backend(&local).unwrap();
 }
 
+/// A workflow with one script step and a pinned image.
 pub fn workflow_yaml(name: &str, image: Option<&str>) -> String {
     let globals = image
         .map(|image| format!("globals:\n  image: \"{image}\"\n"))
@@ -87,9 +89,9 @@ pub fn workflow_yaml(name: &str, image: Option<&str>) -> String {
 /// Writes backends, the runtime catalogue and the workflows under `root`.
 pub fn seed_catalog(root: &Path) {
     let catalog = EnvironmentCatalog::new(root);
-    for id in BACKENDS {
-        catalog.save_backend(&backend(id)).expect("save backend");
-    }
+    catalog
+        .save_backend(&backend(BACKEND))
+        .expect("save backend");
     catalog
         .save_runtime(&RuntimeCatalog {
             bundle: Some(ImageSpec::pinned(format!(
@@ -116,7 +118,8 @@ pub fn seed_catalog(root: &Path) {
     }
 }
 
-/// The catalogue resolver over `root`, defaulting to backend `k8s`.
+/// The catalogue resolver over `root`, for a server whose tasks an external
+/// controller runs: its one backend is the one file in `backends/`.
 pub fn resolver(root: &Path) -> CatalogLaunchResolver {
     resolver_with_local_roots(root, vec![root.to_path_buf()])
 }
@@ -145,12 +148,12 @@ pub fn resolver_with(
         root,
         WorkflowResolver::with_user_dir(root, None),
         OwnerDefaults {
-            default_backend: "k8s".to_string(),
             default_profile: "default".to_string(),
             local_workspace_roots,
         },
         harness,
     )
+    .with_controller(ServerController::External)
 }
 
 /// Seeds `root` and returns its resolver, ready for `ProtocolService::new`.

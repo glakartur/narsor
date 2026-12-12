@@ -11,9 +11,8 @@
 //!
 //! | What | Where |
 //! | --- | --- |
-//! | owner default backend (R10) | `PUT /control/v1/default-backend`, else setting `server.defaults.backend` |
 //! | owner default profile (R16) | setting `server.defaults.profile` |
-//! | backends (R3) | `{catalog}/backends/{id}.yaml` — [`BackendRecord`] |
+//! | the server's backend (R3) | `{catalog}/backends/{id}.yaml` — [`BackendRecord`], one per server ([`ServerController`]) |
 //! | profiles (R16) | `{catalog}/profiles/{id}.yaml` — [`ProfileRecord`] |
 //! | runtime bundle, tools, task image (R20) | `{catalog}/runtime/runtime.yaml` — [`RuntimeCatalog`]; its scripts beside it in `{catalog}/runtime/components/` |
 //! | repository base image (R15) | `{catalog}/repositories/{id}.yaml` `base_image` |
@@ -36,11 +35,10 @@ pub mod profile;
 pub mod resolver;
 
 pub use backend::{
-    BackendCapabilities, BackendKind, BackendLimits, BackendRecord, BackendSecret,
-    SecretDeliveryMode, SlotReleaseTimings, TrustScope,
+    BackendLimits, BackendRecord, BackendSecret, RecordKind, SecretDeliveryMode, SlotReleaseTimings,
 };
-pub use catalog::{CatalogError, EnvironmentCatalog, LocatedRuntime};
+pub use catalog::{CatalogError, EnvironmentCatalog, LocatedRuntime, ServerController};
 pub use profile::{ProfileRecord, RuntimeCatalog, DEFAULT_PROFILE};
 pub use resolver::{
-    LaunchError, LaunchIntent, LaunchResolver, ResolvedLaunch, TaskDefaultHarness, WorkspaceRequest,
+    LaunchError, LaunchIntent, LaunchResolver, TaskDefaultHarness, WorkspaceRequest,
 };

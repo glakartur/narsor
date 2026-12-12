@@ -94,10 +94,12 @@ pub const NO_LIMIT: &str = "none";
 /// `r`, rarely enough that an idle interface does not hammer the daemon.
 pub const DEFAULT_TUI_REFRESH_SECS: u64 = 10;
 
-/// The backend a task goes to when neither its request nor the operator names
-/// one: the existing local daemon path (U4's local adapter), which is what an
-/// installation without any remote backend has always used.
-pub const DEFAULT_BACKEND: &str = "local";
+/// `server.controller`: the server starts its own local controller.
+pub const SERVER_CONTROLLER_LOCAL: &str = "local";
+
+/// `server.controller`: a controller enrolls from outside (on another
+/// machine, in a container or in the cluster).
+pub const SERVER_CONTROLLER_EXTERNAL: &str = "external";
 
 /// Where a local task's tools find HOME when nothing says otherwise: the
 /// daemon's own, so a harness runs with the subscription login it has on
@@ -238,7 +240,29 @@ impl fmt::Display for Section {
 
 /// Keys of the flat layout that were removed rather than moved (R22): no
 /// setting replaces them.
-pub const REMOVED_FLAT_KEYS: [&str; 2] = ["agent_timeout", "escalation_threshold"];
+pub const REMOVED_FLAT_KEYS: [&str; 3] =
+    ["agent_timeout", "escalation_threshold", "default_backend"];
+
+/// Keys of the tree that were removed, each with what replaces it: ignored
+/// with a warning at start, never refused.
+pub const REMOVED_KEYS: [(&str, &str); 2] = [
+    (
+        "server.defaults.backend",
+        "the server has one backend: server.controller says which controller runs its tasks",
+    ),
+    (
+        "server.bootstrap_enrollment.backend",
+        "the bootstrap code enrolls the server's one controller: server.bootstrap_enrollment.code_file \
+         alone turns it on",
+    ),
+];
+
+/// The environment variable of the dotted path `key` (see
+/// [`SettingKey::env_var`]).
+pub fn env_var_of(key: &str) -> String {
+    let segments: Vec<String> = key.split('.').map(str::to_uppercase).collect();
+    format!("{ENV_PREFIX}{}", segments.join("__"))
+}
 
 /// Every setting this version has.
 ///
@@ -268,9 +292,6 @@ pub enum SettingKey {
     AgentHarness,
     /// Most tasks processed at once, across all backends; `none` for no limit.
     MaxConcurrentTasks,
-    /// The execution backend a new remote task is pinned to when its request
-    /// names none (R10). Changing it never moves an existing task.
-    DefaultBackend,
     /// The user profile a new remote task uses when its request names none
     /// (R16).
     DefaultProfile,
@@ -281,6 +302,10 @@ pub enum SettingKey {
     LocalWorkspaceRoots,
     /// `trusted` (loopback, random token) or `network` (OIDC, one owner).
     ServerMode,
+    /// Which controller runs the server's tasks: `local` (the server starts
+    /// its own local controller) or `external` (one enrolls from outside).
+    /// A trusted server defaults to `local`; a network server has no default.
+    ServerController,
     /// The address the daemon's API listens on.
     ServerBind,
     /// The address of the second, internal listener in network mode
@@ -311,9 +336,6 @@ pub enum SettingKey {
     /// Browser origins allowed to call the API; empty denies every
     /// cross-origin request.
     CorsAllowedOrigins,
-    /// The backend whose first controller enrolls with a pre-shared code
-    /// (network mode); empty means no bootstrap enrollment.
-    BootstrapEnrollmentBackend,
     /// The name the bootstrap-enrolled controller identity gets.
     BootstrapEnrollmentName,
     /// The file holding the pre-shared bootstrap enrollment code.
@@ -354,6 +376,12 @@ pub enum SettingKey {
     /// How the local backend runs a task's runner: `process` (on the host)
     /// or `docker` (in a container). Read when the controller starts.
     LocalMode,
+    /// `true` lets the local controller a network server starts run tasks
+    /// in the process work mode.
+    LocalInsecureProcessMode,
+    /// Host directories a task of this local controller may use as its
+    /// workspace; not set: `server.local_workspace_roots`.
+    LocalControllerWorkspaceRoots,
     /// How long a built task image is used before the controller checks
     /// its component versions again (Docker mode); `none` never checks.
     LocalDockerUpdateInterval,
@@ -383,7 +411,7 @@ pub enum SettingKey {
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 45] = [
+    pub const ALL: [SettingKey; 46] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
         SettingKey::CatalogDir,
@@ -391,10 +419,10 @@ impl SettingKey {
         SettingKey::WorkDir,
         SettingKey::AgentHarness,
         SettingKey::MaxConcurrentTasks,
-        SettingKey::DefaultBackend,
         SettingKey::DefaultProfile,
         SettingKey::LocalWorkspaceRoots,
         SettingKey::ServerMode,
+        SettingKey::ServerController,
         SettingKey::ServerBind,
         SettingKey::ServerInternalBind,
         SettingKey::OidcIssuer,
@@ -407,7 +435,6 @@ impl SettingKey {
         SettingKey::TlsTermination,
         SettingKey::TrustedProxies,
         SettingKey::CorsAllowedOrigins,
-        SettingKey::BootstrapEnrollmentBackend,
         SettingKey::BootstrapEnrollmentName,
         SettingKey::BootstrapEnrollmentCodeFile,
         SettingKey::GatewaySecretFile,
@@ -421,6 +448,8 @@ impl SettingKey {
         SettingKey::LocalClaudeConfigDir,
         SettingKey::LocalClaudeProfileSource,
         SettingKey::LocalMode,
+        SettingKey::LocalInsecureProcessMode,
+        SettingKey::LocalControllerWorkspaceRoots,
         SettingKey::LocalDockerUpdateInterval,
         SettingKey::AgentArgs,
         SettingKey::ConductorModel,
@@ -452,10 +481,10 @@ impl SettingKey {
             SettingKey::WorkDir => "server.work",
             SettingKey::AgentHarness => "server.agent_harness",
             SettingKey::MaxConcurrentTasks => "server.max_concurrent_tasks",
-            SettingKey::DefaultBackend => "server.defaults.backend",
             SettingKey::DefaultProfile => "server.defaults.profile",
             SettingKey::LocalWorkspaceRoots => "server.local_workspace_roots",
             SettingKey::ServerMode => "server.mode",
+            SettingKey::ServerController => "server.controller",
             SettingKey::ServerBind => "server.bind",
             SettingKey::ServerInternalBind => "server.internal.bind",
             SettingKey::OidcIssuer => "server.oidc.issuer",
@@ -468,7 +497,6 @@ impl SettingKey {
             SettingKey::TlsTermination => "server.tls.termination",
             SettingKey::TrustedProxies => "server.tls.trusted_proxies",
             SettingKey::CorsAllowedOrigins => "server.cors_allowed_origins",
-            SettingKey::BootstrapEnrollmentBackend => "server.bootstrap_enrollment.backend",
             SettingKey::BootstrapEnrollmentName => "server.bootstrap_enrollment.name",
             SettingKey::BootstrapEnrollmentCodeFile => "server.bootstrap_enrollment.code_file",
             SettingKey::GatewaySecretFile => "server.gateway_secret_file",
@@ -482,6 +510,8 @@ impl SettingKey {
             SettingKey::LocalClaudeConfigDir => "controller.local.claude_config_dir",
             SettingKey::LocalClaudeProfileSource => "controller.local.claude_profile_source",
             SettingKey::LocalMode => "controller.local.mode",
+            SettingKey::LocalInsecureProcessMode => "controller.local.insecure_process_mode",
+            SettingKey::LocalControllerWorkspaceRoots => "controller.local.workspace_roots",
             SettingKey::LocalDockerUpdateInterval => "controller.local.docker.update_interval",
             SettingKey::AgentArgs => "runner.agent_args",
             SettingKey::ConductorModel => "runner.conductor.model",
@@ -507,11 +537,13 @@ impl SettingKey {
             | SettingKey::OidcClientScopes
             | SettingKey::OidcClientExtraParams
             | SettingKey::OidcClientRedirectUri
-            | SettingKey::BootstrapEnrollmentBackend
+            | SettingKey::ServerController
             | SettingKey::BootstrapEnrollmentName
             | SettingKey::BootstrapEnrollmentCodeFile
             | SettingKey::GatewaySecretFile
             | SettingKey::LocalMode
+            | SettingKey::LocalInsecureProcessMode
+            | SettingKey::LocalControllerWorkspaceRoots
             | SettingKey::LocalDockerUpdateInterval => return None,
             SettingKey::LogLevel => "log_level",
             SettingKey::CatalogDir => "catalog_dir",
@@ -519,7 +551,6 @@ impl SettingKey {
             SettingKey::WorkDir => "work_dir",
             SettingKey::AgentHarness => "agent_harness",
             SettingKey::MaxConcurrentTasks => "max_concurrent_tasks",
-            SettingKey::DefaultBackend => "default_backend",
             SettingKey::DefaultProfile => "default_profile",
             SettingKey::LocalWorkspaceRoots => "local_workspace_roots",
             SettingKey::ServerMode => "server_mode",
@@ -583,8 +614,7 @@ impl SettingKey {
     /// Derived mechanically from the path so that the mapping is total (R6)
     /// and so that a new setting cannot arrive without one.
     pub fn env_var(self) -> String {
-        let segments: Vec<String> = self.segments().map(str::to_uppercase).collect();
-        format!("{ENV_PREFIX}{}", segments.join("__"))
+        env_var_of(self.key())
     }
 
     /// Whether the value is masked when printed.
@@ -601,10 +631,10 @@ impl SettingKey {
             | SettingKey::WorkDir
             | SettingKey::AgentHarness
             | SettingKey::MaxConcurrentTasks
-            | SettingKey::DefaultBackend
             | SettingKey::DefaultProfile
             | SettingKey::LocalWorkspaceRoots
             | SettingKey::ServerMode
+            | SettingKey::ServerController
             | SettingKey::ServerBind
             | SettingKey::ServerInternalBind
             | SettingKey::OidcIssuer
@@ -617,7 +647,6 @@ impl SettingKey {
             | SettingKey::TlsTermination
             | SettingKey::TrustedProxies
             | SettingKey::CorsAllowedOrigins
-            | SettingKey::BootstrapEnrollmentBackend
             | SettingKey::BootstrapEnrollmentName
             | SettingKey::BootstrapEnrollmentCodeFile
             | SettingKey::GatewaySecretFile
@@ -631,6 +660,8 @@ impl SettingKey {
             | SettingKey::LocalClaudeConfigDir
             | SettingKey::LocalClaudeProfileSource
             | SettingKey::LocalMode
+            | SettingKey::LocalInsecureProcessMode
+            | SettingKey::LocalControllerWorkspaceRoots
             | SettingKey::LocalDockerUpdateInterval
             | SettingKey::AgentArgs
             | SettingKey::ConductorModel
@@ -665,7 +696,6 @@ impl SettingKey {
             SettingKey::TuiRefreshInterval => {
                 SettingValue::Duration(Some(DEFAULT_TUI_REFRESH_SECS))
             }
-            SettingKey::DefaultBackend => SettingValue::Text(DEFAULT_BACKEND.to_string()),
             SettingKey::DefaultProfile => SettingValue::Text("default".to_string()),
             SettingKey::ServerMode => SettingValue::Text(SERVER_MODE_TRUSTED.to_string()),
             SettingKey::ServerBind => SettingValue::Text(DEFAULT_SERVER_BIND.to_string()),
@@ -675,7 +705,9 @@ impl SettingKey {
             SettingKey::LocalDockerUpdateInterval => {
                 SettingValue::Duration(Some(DEFAULT_DOCKER_UPDATE_INTERVAL_SECS))
             }
-            SettingKey::ObserverEnabled | SettingKey::ObserverInsecureSameUser => {
+            SettingKey::ObserverEnabled
+            | SettingKey::ObserverInsecureSameUser
+            | SettingKey::LocalInsecureProcessMode => {
                 SettingValue::Text("false".to_string())
             }
             SettingKey::WebBind => SettingValue::Text(DEFAULT_WEB_BIND.to_string()),
@@ -691,7 +723,9 @@ impl SettingKey {
             | SettingKey::OidcClientRedirectUri
             | SettingKey::OwnerSubject
             | SettingKey::ServerInternalBind
-            | SettingKey::BootstrapEnrollmentBackend
+            // Not set: a trusted server's `local`; a network server refuses
+            // to start (`narsor-server`'s configuration step).
+            | SettingKey::ServerController
             | SettingKey::BootstrapEnrollmentName
             | SettingKey::BootstrapEnrollmentCodeFile
             | SettingKey::GatewaySecretFile
@@ -701,6 +735,7 @@ impl SettingKey {
             | SettingKey::TrustedProxies
             | SettingKey::CorsAllowedOrigins
             | SettingKey::LocalWorkspaceRoots
+            | SettingKey::LocalControllerWorkspaceRoots
             | SettingKey::LocalCodexHome
             | SettingKey::LocalClaudeConfigDir
             | SettingKey::LocalClaudeProfileSource
@@ -718,6 +753,7 @@ impl SettingKey {
             SettingKey::TrustedProxies
                 | SettingKey::CorsAllowedOrigins
                 | SettingKey::LocalWorkspaceRoots
+                | SettingKey::LocalControllerWorkspaceRoots
                 | SettingKey::OidcClientScopes
                 | SettingKey::OidcClientExtraParams
         )
@@ -737,7 +773,9 @@ impl SettingKey {
     pub fn is_bool(self) -> bool {
         matches!(
             self,
-            SettingKey::ObserverEnabled | SettingKey::ObserverInsecureSameUser
+            SettingKey::ObserverEnabled
+                | SettingKey::ObserverInsecureSameUser
+                | SettingKey::LocalInsecureProcessMode
         )
     }
 }

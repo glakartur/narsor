@@ -34,27 +34,26 @@ pub use narsor_protocol::controller::{
     ControlEventEnvelope, ControllerListResponse, ControllerPresence, ControllerView,
     ConversationAttemptSummary, ConversationPageAccepted, ConversationPageQuery,
     ConversationPageRequest, ConversationResponse, ConversationUnavailableReason,
-    CreateEnrollmentRequest, CreateRepositoryRequest, CreateTaskRequest, DefaultBackendView,
-    DeliveredInput, DeliveredOperatorCommand, DesiredAction, DesiredCommand, EnrollRequest,
-    EnrollResponse, EnrollmentResponse, EnvironmentDiff, EnvironmentDrift,
-    EnvironmentRefreshResult, ExecutionCursor, ExecutionDetails, ExecutionDetailsRequest,
-    ExecutionDetailsResponse, ExecutionEventsPage, ExecutionEventsQuery, ExecutionEventsRequest,
-    ExecutionEventsResponse, ExecutionEventsSource, ExecutionState, ExecutionStateRequest,
-    ExecutionStateResponse, Freshness, GateExitView, GateHookAttemptView, GateHookView,
-    HarnessUnavailable, HeartbeatResponse, InputAckRequest, InputAckResponse, InputUpdate,
-    InputView, LaunchRequest, LaunchSpecQuery, LeaseEpochRequest, LeaseView, MaterialChange,
-    MoveTaskRequest, MoveTaskTarget, ObservationView, ObservedSummary, ObserverDecideRequest,
-    ObserverEffectOutcome, ObserverEffectResponse, OperatorCommand, OperatorCommandAckRequest,
-    OperatorCommandAckResponse, OperatorCommandView, OwnerCommand, OwnerCommandRequest,
-    OwnerCommandResponse, OwnerRef, PanelChoice, PanelForm, PanelFormKind, PanelOffer, PauseReason,
-    PendingInputRefView, QueueView, RefreshEnvironmentRequest, RefreshEnvironmentResponse,
-    RelayFailure, ReportRequest, ReportResponse, RepositoryBranchesResponse,
-    RepositoryListResponse, RepositoryView, ResourceIdentity, ResourceProfileRequest,
-    ResumeExhaustion, ResumeState, RotateKeyRequest, RotateKeyResponse, RunnerCredentialRequest,
-    RunnerCredentialResponse, RunnerDirective, RunnerLaunchView, RunnerPollQuery,
-    RunnerPollResponse, RunnerProblem, RunnerProgress, RunnerRenewResponse, RunnerSnapshotRequest,
-    RunnerSnapshotResponse, RunnerState, RunnerView, SetConcurrencyLimitRequest,
-    SetDefaultBackendRequest, StateSection, StepKind, StepView, SubmitCommentRequest,
+    CreateEnrollmentRequest, CreateRepositoryRequest, CreateTaskRequest, DeliveredInput,
+    DeliveredOperatorCommand, DesiredAction, DesiredCommand, EnrollRequest, EnrollResponse,
+    EnrollmentResponse, EnvironmentDiff, EnvironmentDrift, EnvironmentRefreshResult,
+    ExecutionCursor, ExecutionDetails, ExecutionDetailsRequest, ExecutionDetailsResponse,
+    ExecutionEventsPage, ExecutionEventsQuery, ExecutionEventsRequest, ExecutionEventsResponse,
+    ExecutionEventsSource, ExecutionState, ExecutionStateRequest, ExecutionStateResponse,
+    Freshness, GateExitView, GateHookAttemptView, GateHookView, HarnessUnavailable,
+    HeartbeatResponse, InputAckRequest, InputAckResponse, InputUpdate, InputView, LaunchRequest,
+    LaunchSpecQuery, LeaseEpochRequest, LeaseView, MaterialChange, MoveTaskRequest, MoveTaskTarget,
+    ObservationView, ObservedSummary, ObserverDecideRequest, ObserverEffectOutcome,
+    ObserverEffectResponse, OperatorCommand, OperatorCommandAckRequest, OperatorCommandAckResponse,
+    OperatorCommandView, OwnerCommand, OwnerCommandRequest, OwnerCommandResponse, OwnerRef,
+    PanelChoice, PanelForm, PanelFormKind, PanelOffer, PauseReason, PendingInputRefView, QueueView,
+    RefreshEnvironmentRequest, RefreshEnvironmentResponse, RelayFailure, ReportRequest,
+    ReportResponse, RepositoryBranchesResponse, RepositoryListResponse, RepositoryView,
+    ResourceIdentity, ResourceProfileRequest, ResumeExhaustion, ResumeState, RotateKeyRequest,
+    RotateKeyResponse, RunnerCredentialRequest, RunnerCredentialResponse, RunnerDirective,
+    RunnerLaunchView, RunnerPollQuery, RunnerPollResponse, RunnerProblem, RunnerProgress,
+    RunnerRenewResponse, RunnerSnapshotRequest, RunnerSnapshotResponse, RunnerState, RunnerView,
+    SetConcurrencyLimitRequest, StateSection, StepKind, StepView, SubmitCommentRequest,
     SubmitCommentResponse, SubmitInputRequest, SubmitInputResponse, SubmitOperatorCommandRequest,
     SubmitOperatorCommandResponse, TaskActionId, TaskActionOffer, TaskActionOption, TaskEvent,
     TaskEventKind, TaskGateAutomationView, TaskListResponse, TaskOutcomeKind, TaskOutcomeView,
@@ -68,6 +67,7 @@ pub use narsor_protocol::controller::{
 };
 
 use narsor_model::domain::TaskId;
+pub use narsor_protocol::controller::TaskDefaultHarness;
 pub use narsor_protocol::controller::{
     usage_window_length, HarnessUsageReport, HarnessUsageResponse, HarnessUsageView, UsageLimit,
     UsageStatus, MAX_USAGE_LIMITS, USAGE_STATE_LIFETIME,
@@ -78,9 +78,6 @@ pub use narsor_protocol::controller::{
     ObserverRunOutcome, ObserverRunReport, ObserverRunResultResponse, ObserverSecretRef,
     ObserverWorkerRun, QueueAutomationView, QueueEntryAutomationView, QueueEntryErrorView,
     QueueEntryView, OBSERVER_WORKER_KEY_ENV,
-};
-pub use narsor_protocol::controller::{
-    TaskDefaultHarness, WORKSTATION_RISK, WORKSTATION_RISK_NOT_ACCEPTED,
 };
 
 /// Version of this protocol; part of every path (`…/v1/…`).

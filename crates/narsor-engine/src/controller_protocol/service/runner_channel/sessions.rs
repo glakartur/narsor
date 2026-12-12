@@ -11,7 +11,7 @@ impl ProtocolService {
     /// Issues the credential of a new runner incarnation, replacing the
     /// task's previous one (KTD3).
     ///
-    /// Only the backend's current lease holder may, only for the task's
+    /// Only the current lease holder may, only for the task's
     /// current generation, and only while a runner may be launched
     /// (Provisioning or Running).
     pub fn issue_runner_credential(
@@ -47,7 +47,7 @@ impl ProtocolService {
         role: RunnerRole,
         gate: impl FnOnce(&TaskRecord) -> ProtocolResult<()>,
     ) -> ProtocolResult<RunnerCredentialResponse> {
-        let record = self.backend_task(identity, task_id)?;
+        let record = self.controller_task(identity, task_id)?;
         let lease = self.require_lease(identity)?;
         if lease.epoch != request.lease_epoch {
             return Err(ProtocolError::conflict(

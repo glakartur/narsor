@@ -1,4 +1,4 @@
-//! The backend lease a controller holds while it serves a backend.
+//! The server's one lease a controller holds while it runs the tasks.
 
 mod grant;
 

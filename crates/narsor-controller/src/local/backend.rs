@@ -43,9 +43,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Once};
 
 use narsor_controller_runtime::backend::{
-    ArchiveProgress, BackendCapabilities, BackendError, BackendKind, BackendResult,
-    ExecutionBackend, Provisioned, ReaderStart, Removal, StorageState, TaskObservation,
-    TaskResources, WakeListener, WakeSignal, WorkloadLaunch, WorkloadState,
+    ArchiveProgress, BackendError, BackendResult, ExecutionBackend, Provisioned, ReaderStart,
+    Removal, StorageState, TaskObservation, TaskResources, WakeListener, WakeSignal,
+    WorkloadLaunch, WorkloadState,
 };
 use narsor_controller_runtime::LaunchSpecs;
 use narsor_model::domain::{TaskId, TaskLaunchSpec};
@@ -439,18 +439,6 @@ impl LocalBackend {
 }
 
 impl ExecutionBackend for LocalBackend {
-    fn kind(&self) -> BackendKind {
-        BackendKind::Local
-    }
-
-    fn capabilities(&self) -> BackendCapabilities {
-        BackendCapabilities {
-            pause_resume: true,
-            persistent_storage: true,
-            archive: true,
-        }
-    }
-
     fn launch_specs(&self) -> Option<LaunchSpecs> {
         Some(self.launch_specs.clone())
     }

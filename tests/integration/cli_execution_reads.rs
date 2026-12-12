@@ -28,21 +28,22 @@ use narsor_engine::conductor::{
     Annotation, ConductorState, ConductorStore, FailureOutcome, FailureReport, PendingInvocation,
     QueuedRequest,
 };
+use narsor_engine::controller_protocol::wire::{AcquireLeaseRequest, CreateEnrollmentRequest};
 use narsor_engine::controller_protocol::{
     ControllerIdentity, ExecutionEventsPage, ExecutionStateResponse, ProtocolConfig,
     ProtocolService, RunnerCredentialRequest, RunnerDirective, RunnerIdentity, RunnerPollQuery,
     LOCAL_OWNER,
 };
 use narsor_engine::domain::{
-    BackendId, ConductorPurpose, ConductorTrigger, Context, Event, EventData, ExecutionStatus,
-    GitIdentity, RepositoryInfo, ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec,
-    TaskRepository, TaskRepositorySource, TaskWorkspace, WorkflowExecution, Workspace,
+    ConductorPurpose, ConductorTrigger, Context, Event, EventData, ExecutionStatus, GitIdentity,
+    RepositoryInfo, ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec, TaskRepository,
+    TaskRepositorySource, TaskWorkspace, WorkflowExecution, Workspace,
 };
 use narsor_engine::engine::{current_timeline, PendingHumanInput};
 use narsor_engine::orchestration::{
-    BackendAvailability, BackendLease, CommandRequest, ControlPlane, ControllerReport,
-    ConversationAttemptSummary, ConversationAvailability, ExecutionCursor, NewTask, Observation,
-    ObservedSummary, OwnerCommand, OwnerRef, RunnerSnapshot, SchedulingPolicy,
+    BackendLease, CommandRequest, ControlPlane, ControllerReport, ConversationAttemptSummary,
+    ConversationAvailability, ExecutionCursor, NewTask, Observation, ObservedSummary, OwnerCommand,
+    OwnerRef, RunnerSnapshot, SchedulingPolicy,
 };
 use narsor_engine::persistence::conversation::ConversationSource;
 use narsor_engine::persistence::{ExecutionStore, ServerStatePaths};
@@ -74,7 +75,7 @@ struct Fixture {
     /// Serves while the fixture lives.
     _server: ApiHandle,
     client: ApiClient,
-    leases: Mutex<HashMap<String, BackendLease>>,
+    lease: Mutex<Option<BackendLease>>,
     runners: Mutex<HashMap<String, JoinHandle<()>>>,
 }
 
@@ -115,7 +116,7 @@ impl Fixture {
             service,
             _server: server,
             client,
-            leases: Mutex::new(HashMap::new()),
+            lease: Mutex::new(None),
             runners: Mutex::new(HashMap::new()),
         }
     }
@@ -130,15 +131,15 @@ impl Fixture {
         store
     }
 
-    /// The controller's lease of `backend`.
-    fn lease(&self, backend: &BackendId) -> BackendLease {
-        let mut leases = self.leases.lock().unwrap();
-        leases
-            .entry(backend.to_string())
-            .or_insert_with(|| {
+    /// The controller's lease of the server.
+    fn lease(&self) -> BackendLease {
+        self.lease
+            .lock()
+            .unwrap()
+            .get_or_insert_with(|| {
                 self.service
                     .control_plane()
-                    .acquire_lease(backend, CONTROLLER, chrono::Duration::days(1))
+                    .acquire_lease(CONTROLLER, chrono::Duration::days(1))
                     .unwrap()
             })
             .clone()
@@ -166,11 +167,10 @@ impl Fixture {
 
     /// A runner credential of `role` for task `id`, as its controller gets
     /// it.
-    fn credential(&self, id: &str, backend: &BackendId, reader: bool) -> RunnerIdentity {
-        let lease = self.lease(backend);
+    fn credential(&self, id: &str, reader: bool) -> RunnerIdentity {
+        let lease = self.lease();
         let controller = ControllerIdentity {
             controller_id: CONTROLLER.to_string(),
-            backend_id: backend.clone(),
         };
         let request = RunnerCredentialRequest {
             lease_epoch: lease.epoch,
@@ -196,33 +196,27 @@ impl Fixture {
             .expect("the credential authenticates")
     }
 
-    /// The task `id` of `owner` on `backend`, running: its runner reported
-    /// the execution in its storage and answers the reads of it.
-    fn running_task(&self, id: &str, owner: &str, backend: &str) {
+    /// The task `id` of `owner`, running: its runner reported the execution
+    /// in its storage and answers the reads of it.
+    fn running_task(&self, id: &str, owner: &str) {
         let task_id = TaskId::parse(id).unwrap();
-        let backend_id = BackendId::parse(backend).unwrap();
         let control = self.service.control_plane();
         control
             .create_task(NewTask::new(
                 task_id.clone(),
                 OwnerRef::new(owner),
-                backend_id.clone(),
                 launch_spec(),
             ))
             .unwrap();
-        let lease = self.lease(&backend_id);
+        let lease = self.lease();
         control
-            .schedule(
-                &backend_id,
-                &SchedulingPolicy {
-                    backend: BackendAvailability::Available,
-                    max_concurrent_tasks: Some(16),
-                },
-            )
+            .schedule(&SchedulingPolicy {
+                max_concurrent_tasks: Some(16),
+            })
             .unwrap();
         self.report(&task_id, &lease, Observation::StartAccepted);
         self.report(&task_id, &lease, Observation::RunnerReady);
-        let runner = self.credential(id, &backend_id, false);
+        let runner = self.credential(id, false);
         let store = self.storage(id);
         self.service
             .record_runner_snapshot(
@@ -244,9 +238,8 @@ impl Fixture {
 
     /// Pauses the running task `id`: its runner acknowledges a safe point
     /// and goes away, and the task is `Stopped`.
-    fn stop(&self, id: &str, backend: &str) {
+    fn stop(&self, id: &str) {
         let task_id = TaskId::parse(id).unwrap();
-        let backend_id = BackendId::parse(backend).unwrap();
         let control = self.service.control_plane();
         let launch_generation = control.task(&task_id).unwrap().generation;
         control
@@ -264,25 +257,20 @@ impl Fixture {
                 chrono::Duration::hours(1),
             )
             .expect("safe-point snapshot");
-        self.report(
-            &task_id,
-            &self.lease(&backend_id),
-            Observation::PausedAtSafePoint,
-        );
+        self.report(&task_id, &self.lease(), Observation::PausedAtSafePoint);
         if let Some(runner) = self.runners.lock().unwrap().remove(id) {
             runner.abort();
         }
     }
 
-    /// Stands in for the controller of `backend`: once a read of the stopped
-    /// task `id` leases a reader, starts a read-only runner on its storage.
-    fn start_readers(&self, id: &str, backend: &str) -> JoinHandle<()> {
+    /// Stands in for the controller: once a read of the stopped task `id`
+    /// leases a reader, starts a read-only runner on its storage.
+    fn start_readers(&self, id: &str) -> JoinHandle<()> {
         let service = Arc::clone(&self.service);
         let task_id = TaskId::parse(id).unwrap();
-        let backend_id = BackendId::parse(backend).unwrap();
         // Credentials are issued here, not in the task: the lease is the
         // fixture's.
-        let lease = self.lease(&backend_id);
+        let lease = self.lease();
         let store = self.storage(id);
         let execution = execution_of(id);
         tokio::spawn(async move {
@@ -293,7 +281,6 @@ impl Fixture {
                         .issue_reader_credential(
                             &ControllerIdentity {
                                 controller_id: CONTROLLER.to_string(),
-                                backend_id: backend_id.clone(),
                             },
                             task_id.as_str(),
                             RunnerCredentialRequest {
@@ -688,9 +675,80 @@ async fn assert_prints_the_execution(fx: &Fixture) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_enrollment_code_names_no_backend_and_the_list_shows_the_lease_holder() {
+    let fx = Fixture::new().await;
+    let code = fx
+        .client
+        .create_enrollment(&CreateEnrollmentRequest {
+            name: Some("kind".into()),
+            ttl_secs: None,
+        })
+        .await
+        .expect("the server makes a code without a backend");
+    let enrolled = fx
+        .service
+        .enroll(narsor_engine::auth::pop::signed_enrollment_request(
+            &code.enrollment_code,
+            &narsor_engine::auth::ControllerKey::generate(),
+        ))
+        .expect("the code enrolls");
+    let identity = ControllerIdentity {
+        controller_id: enrolled.controller_id.clone(),
+    };
+    fx.service
+        .acquire_lease(&identity, AcquireLeaseRequest::default())
+        .expect("the lease");
+
+    let listing = fx.client.controllers().await.expect("the list");
+    let [holder] = listing.controllers.as_slice() else {
+        panic!("one controller: {listing:?}");
+    };
+    assert_eq!(holder.controller_id, enrolled.controller_id);
+    assert_eq!(holder.name.as_deref(), Some("kind"));
+    assert!(holder.holds_lease);
+}
+
+/// An external controller of a `local` backend needs no risk consent; an
+/// older client that still sends `accept_workstation_risk` gets its code
+/// too (the request type ignores unknown fields).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_backend_enrolls_its_external_controller_without_a_risk_consent() {
+    let fx = Fixture::new().await;
+    crate::environment_support::local_backend(&fx.root.join("state"), "laptop");
+
+    let code = fx
+        .client
+        .create_enrollment(&CreateEnrollmentRequest::default())
+        .await
+        .expect("no consent is asked for");
+    fx.service
+        .enroll(narsor_engine::auth::pop::signed_enrollment_request(
+            &code.enrollment_code,
+            &narsor_engine::auth::ControllerKey::generate(),
+        ))
+        .expect("the code enrolls");
+
+    let older_client = reqwest::Client::new()
+        .post(format!(
+            "http://{}/control/v1/enrollments",
+            fx._server.addr()
+        ))
+        .bearer_auth(fx._server.token())
+        .json(&serde_json::json!({ "accept_workstation_risk": true }))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        older_client.status().is_success(),
+        "{}",
+        older_client.status()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_lists_and_shows_the_execution_of_a_local_task() {
     let fx = Fixture::new().await;
-    fx.running_task("task-1", LOCAL_OWNER, "local");
+    fx.running_task("task-1", LOCAL_OWNER);
 
     let list = execution_list_lines(&fx.client).await.unwrap();
     assert_eq!(
@@ -715,21 +773,19 @@ async fn cli_lists_and_shows_the_execution_of_a_local_task() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cli_shows_the_steps_events_and_conversation_of_a_running_task_of_any_backend() {
-    for backend in ["local", "k8s"] {
-        let fx = Fixture::new().await;
-        fx.running_task("task-1", LOCAL_OWNER, backend);
+async fn cli_shows_the_steps_events_and_conversation_of_a_running_task() {
+    let fx = Fixture::new().await;
+    fx.running_task("task-1", LOCAL_OWNER);
 
-        assert_prints_the_execution(&fx).await;
-    }
+    assert_prints_the_execution(&fx).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_reads_a_stopped_local_task_through_a_reader_started_on_demand() {
     let fx = Fixture::new().await;
-    fx.running_task("task-1", LOCAL_OWNER, "local");
-    fx.stop("task-1", "local");
-    let reader = fx.start_readers("task-1", "local");
+    fx.running_task("task-1", LOCAL_OWNER);
+    fx.stop("task-1");
+    let reader = fx.start_readers("task-1");
 
     assert_prints_the_execution(&fx).await;
     reader.abort();
@@ -761,10 +817,10 @@ async fn show_details_adds_what_the_task_storage_holds_of_a_running_or_stopped_t
     for (name, prepare, stopped, expected) in cases {
         let fx = Fixture::new().await;
         prepare(&fx.storage("task-1"), EXECUTION);
-        fx.running_task("task-1", LOCAL_OWNER, "local");
+        fx.running_task("task-1", LOCAL_OWNER);
         let reader = stopped.then(|| {
-            fx.stop("task-1", "local");
-            fx.start_readers("task-1", "local")
+            fx.stop("task-1");
+            fx.start_readers("task-1")
         });
 
         let show = without_times(execution_show_lines(&fx.client, EXECUTION).await.unwrap());
@@ -791,8 +847,8 @@ async fn show_details_adds_what_the_task_storage_holds_of_a_running_or_stopped_t
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stopped_task_whose_reader_does_not_start_is_a_readable_error() {
     let fx = Fixture::new().await;
-    fx.running_task("task-1", LOCAL_OWNER, "local");
-    fx.stop("task-1", "local");
+    fx.running_task("task-1", LOCAL_OWNER);
+    fx.stop("task-1");
 
     let wait = Duration::from_millis(300);
     let events = execution_event_lines(&fx.client, EXECUTION, wait)
@@ -844,8 +900,8 @@ async fn a_stopped_task_whose_reader_does_not_start_is_a_readable_error() {
 async fn listing_stopped_tasks_starts_no_reader() {
     let fx = Fixture::new().await;
     for id in ["task-1", "task-2", "task-3"] {
-        fx.running_task(id, LOCAL_OWNER, "local");
-        fx.stop(id, "local");
+        fx.running_task(id, LOCAL_OWNER);
+        fx.stop(id);
     }
 
     let list = execution_list_lines(&fx.client).await.unwrap();
@@ -863,7 +919,7 @@ async fn listing_stopped_tasks_starts_no_reader() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_execution_of_a_task_the_caller_does_not_own_is_refused_like_its_task() {
     let fx = Fixture::new().await;
-    fx.running_task("task-1", "someone-else", "local");
+    fx.running_task("task-1", "someone-else");
 
     let refusals = [
         execution_show_lines(&fx.client, EXECUTION)
@@ -983,10 +1039,10 @@ async fn task_state_prints_every_value_the_workflow_sees_of_a_running_or_stopped
     for stopped in [false, true] {
         let fx = Fixture::new().await;
         give_the_execution_state(&fx.storage("task-1"), EXECUTION);
-        fx.running_task("task-1", LOCAL_OWNER, "local");
+        fx.running_task("task-1", LOCAL_OWNER);
         let reader = stopped.then(|| {
-            fx.stop("task-1", "local");
-            fx.start_readers("task-1", "local")
+            fx.stop("task-1");
+            fx.start_readers("task-1")
         });
 
         let lines = task_state_lines(&fx.client, "task-1", READER_WAIT, false)
@@ -1038,7 +1094,7 @@ async fn the_state_reaches_the_owner_without_terminal_controls_and_with_its_line
         json!("one\u{1b}[2J\ntwo\u{202e}"),
     );
     store.save_execution(&record).unwrap();
-    fx.running_task("task-1", LOCAL_OWNER, "local");
+    fx.running_task("task-1", LOCAL_OWNER);
 
     let ExecutionStateResponse::Available { state, read_at, .. } =
         fx.client.control_execution_state("task-1").await.unwrap()
@@ -1069,7 +1125,7 @@ async fn the_state_reaches_the_owner_without_terminal_controls_and_with_its_line
 // AE4: an archived task says its storage was deleted and prints no rows.
 async fn task_state_says_why_when_the_state_cannot_be_read() {
     let fx = Fixture::new().await;
-    fx.running_task("task-1", LOCAL_OWNER, "local");
+    fx.running_task("task-1", LOCAL_OWNER);
     fs::remove_file(fx.storage("task-1").paths().state_file(EXECUTION)).unwrap();
     let error = task_state_lines(&fx.client, "task-1", READER_WAIT, false)
         .await
@@ -1086,8 +1142,8 @@ async fn task_state_says_why_when_the_state_cannot_be_read() {
     );
 
     let fx = Fixture::new().await;
-    fx.running_task("task-1", LOCAL_OWNER, "local");
-    fx.stop("task-1", "local");
+    fx.running_task("task-1", LOCAL_OWNER);
+    fx.stop("task-1");
     fx.service
         .apply_command(
             &TaskId::parse("task-1").unwrap(),
@@ -1108,7 +1164,6 @@ async fn task_state_says_why_when_the_state_cannot_be_read() {
         .create_task(NewTask::new(
             TaskId::parse("task-2").unwrap(),
             OwnerRef::new(LOCAL_OWNER),
-            BackendId::parse("local").unwrap(),
             launch_spec(),
         ))
         .unwrap();
@@ -1124,8 +1179,8 @@ async fn task_state_says_why_when_the_state_cannot_be_read() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_state_request_is_answered_only_by_the_runner_of_its_task_and_times_out_without_it() {
     let fx = Fixture::with_page_timeout(Duration::from_millis(600)).await;
-    fx.running_task("task-a", LOCAL_OWNER, "local");
-    fx.running_task("task-b", LOCAL_OWNER, "local");
+    fx.running_task("task-a", LOCAL_OWNER);
+    fx.running_task("task-b", LOCAL_OWNER);
     // Neither runner answers by itself: the test plays them.
     for (_, runner) in fx.runners.lock().unwrap().drain() {
         runner.abort();
@@ -1134,7 +1189,7 @@ async fn a_state_request_is_answered_only_by_the_runner_of_its_task_and_times_ou
     let service = Arc::clone(&fx.service);
     let read = tokio::spawn(async move { service.execution_state(&owner, "task-a").await });
 
-    let runner_a = fx.credential("task-a", &BackendId::parse("local").unwrap(), false);
+    let runner_a = fx.credential("task-a", false);
     let polled = Arc::clone(&fx.service)
         .runner_poll(
             &runner_a,
@@ -1148,7 +1203,7 @@ async fn a_state_request_is_answered_only_by_the_runner_of_its_task_and_times_ou
         .unwrap();
     let request_id = polled.execution_states[0].request_id.clone();
 
-    let runner_b = fx.credential("task-b", &BackendId::parse("local").unwrap(), false);
+    let runner_b = fx.credential("task-b", false);
     let state_of_b = execution_state(&fx.storage("task-b"), &execution_of("task-b")).unwrap();
     let accepted = fx
         .service

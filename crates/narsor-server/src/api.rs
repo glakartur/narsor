@@ -122,6 +122,7 @@ impl std::error::Error for ApiStartError {
 pub struct ApiHandle {
     addr: SocketAddr,
     internal_addr: Option<SocketAddr>,
+    local_controller_addr: Option<SocketAddr>,
     token: String,
     tasks: Vec<JoinHandle<()>>,
     shutdown: watch::Sender<bool>,
@@ -137,6 +138,13 @@ impl ApiHandle {
     /// `server.internal.bind`), `None` when there is none.
     pub fn internal_addr(&self) -> Option<SocketAddr> {
         self.internal_addr
+    }
+
+    /// The address of the local controller's own loopback listener
+    /// ([`ApiServices::local_controller_listener`]), `None` when there is
+    /// none.
+    pub fn local_controller_addr(&self) -> Option<SocketAddr> {
+        self.local_controller_addr
     }
 
     /// The bearer token every request must present — trusted mode only;
@@ -230,6 +238,7 @@ pub async fn start_with_harness_selector(
             branch_lister: None,
             internal_routes: None,
             oidc_client: None,
+            local_controller_listener: false,
         },
     )
     .await
@@ -263,6 +272,9 @@ pub struct ApiServices {
     /// The login configuration published on `GET /auth/v1/client-config`
     /// (public listener, no token); `None` answers `404`.
     pub oidc_client: Option<OidcClientConfig>,
+    /// Whether to open a `127.0.0.1` listener with only the controller and
+    /// runner routes, for the local controller a network server starts.
+    pub local_controller_listener: bool,
 }
 
 impl fmt::Debug for ApiServices {
@@ -276,6 +288,7 @@ impl fmt::Debug for ApiServices {
             .field("branch_lister", &self.branch_lister.is_some())
             .field("internal_routes", &self.internal_routes.is_some())
             .field("oidc_client", &self.oidc_client)
+            .field("local_controller_listener", &self.local_controller_listener)
             .finish()
     }
 }
@@ -317,18 +330,6 @@ pub enum ServerSecurity {
 }
 
 impl ServerSecurity {
-    /// Whether the daemon runs its built-in `local` backend controller.
-    ///
-    /// Only in trusted mode. That controller and its runners reach the API
-    /// directly on the bind address, but in network mode every request must
-    /// come through a trusted proxy that reports HTTPS, so their enrollment
-    /// would be refused and the daemon would not start. A network control
-    /// plane serves remote backends only; a task sent to `local` waits as
-    /// `controller_offline`.
-    pub fn runs_local_controller(&self) -> bool {
-        matches!(self, Self::Trusted { .. })
-    }
-
     /// Trusted mode on a system-chosen loopback port.
     pub fn trusted_loopback() -> Self {
         Self::Trusted {
@@ -387,6 +388,16 @@ pub async fn serve(
         None => None,
     };
     let internal_addr = internal.as_ref().map(|(_, addr)| *addr);
+    let local_controller = if services.local_controller_listener {
+        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .map_err(ApiStartError)?;
+        let addr = listener.local_addr().map_err(ApiStartError)?;
+        Some((listener, addr))
+    } else {
+        None
+    };
+    let local_controller_addr = local_controller.as_ref().map(|(_, addr)| *addr);
 
     // With an internal listener, the observer routes move there; without
     // one, the one listener serves everything (behind the proxy check).
@@ -413,16 +424,22 @@ pub async fn serve(
     // The internal app has no proxy check and no CORS layer: no browser
     // and no proxy is meant to reach it (D91).
     if let Some((listener, _)) = internal {
-        let mut app = routes::internal_router(control);
+        let mut app = routes::internal_router(control.clone());
         if let Some(extra) = internal_routes {
             app = app.merge(extra);
         }
+        tasks.push(spawn_serving(listener, app, shutdown.subscribe()));
+    }
+    // Loopback only, so no proxy check and no CORS layer either.
+    if let Some((listener, _)) = local_controller {
+        let app = routes::local_controller_router(control);
         tasks.push(spawn_serving(listener, app, shutdown.subscribe()));
     }
 
     Ok(ApiHandle {
         addr,
         internal_addr,
+        local_controller_addr,
         token,
         tasks,
         shutdown,

@@ -100,6 +100,19 @@ pub fn internal_router(control: Option<Arc<ProtocolService>>) -> Router {
     router
 }
 
+/// The routes of the local controller's own loopback listener
+/// ([`super::ApiServices::local_controller_listener`]): the controller and
+/// runner routes (with a control plane), nothing else.
+pub fn local_controller_router(control: Option<Arc<ProtocolService>>) -> Router {
+    let mut router = Router::new();
+    if let Some(control) = control {
+        router = router
+            .merge(protocol_http::controller_routes(Arc::clone(&control)))
+            .merge(protocol_http::runner_routes(control));
+    }
+    router
+}
+
 /// Builds the public router: `POST /tasks` and the default-harness setting behind
 /// the owner gate (`auth`: the process token, or the owner's OIDC token).
 /// Every execution lives on a backend's storage and is driven and read by

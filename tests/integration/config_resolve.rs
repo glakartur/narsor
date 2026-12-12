@@ -409,17 +409,17 @@ fn resolving_writes_nothing_and_needs_no_writable_home() {
 }
 
 #[test]
-fn the_default_backend_and_profile_come_from_the_server_defaults_group() {
+fn the_default_profile_comes_from_the_server_defaults_group_and_the_removed_backend_is_skipped() {
     let root = TempRoot::new();
     let resolved = root.resolve(&Flags::default(), &[], Scope::SERVER);
-    assert_eq!(resolved.default_backend(), "local");
     assert_eq!(resolved.default_profile(), "default");
 
     root.user_config("server:\n  defaults:\n    backend: k8s-prod\n    profile: \"a b\"\n");
     let resolved = root.resolve(&Flags::default(), &[], Scope::SERVER);
+    // The removed `server.defaults.backend` is no error: the server warns
+    // about it instead (`legacy::removed_keys_warning`).
     let keys: Vec<_> = resolved.errors().iter().filter_map(|e| e.key()).collect();
     assert_eq!(keys, vec!["server.defaults.profile"]);
-    assert_eq!(resolved.default_backend(), "k8s-prod");
     assert_eq!(
         resolved.default_profile(),
         "default",

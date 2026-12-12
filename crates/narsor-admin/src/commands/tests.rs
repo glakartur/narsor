@@ -39,7 +39,6 @@ pub(crate) fn status(claimed: bool, state: BootstrapState) -> BootstrapStatus {
         claimed,
         claim_code: (!claimed).then(|| "claim-code-1".to_string()),
         controller: Some(BootstrapControllerStatus {
-            backend: "k8s".to_string(),
             state,
             detail: Some("the code waits".to_string()),
         }),

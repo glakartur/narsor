@@ -24,6 +24,42 @@ installer and chart changes that Phase A needs ship with Phase A.
 
 ---
 
+## Decisions before Phases B and C (2026-12-12)
+
+Phase A (U1–U5, U13) shipped in PR #209. The owner decided the following
+before Phases B and C. Where this section and a later section disagree,
+this section wins; the affected sections are already edited to match.
+
+- **One backend only, in practice.** The owner runs a trusted server on a
+  laptop and a network server on a VM (with the web frontend). Kubernetes
+  and the external local controller stay supported and tested, but get no
+  migration aids: no `updates.md` steps, no upgrade warnings.
+- **No upgrade warnings and no update notes.** An old `backends/` directory
+  in the catalogue and removed configuration keys are ignored silently.
+  `updates.md` gets no section for this change (R20 and R22 reduced). The
+  Phase A removed-keys warning (`legacy::removed_keys_warning`,
+  `ParsedFile.removed`, its call in `narsor-server` and its test) is
+  removed in Phase B too; the keys stay ignored.
+- **Drift only at refresh.** No drift report from the read-only runner
+  and no stored drift baseline. `task refresh-env` re-assembles the
+  environment at the next start and records "environment refreshed" (with
+  the old and new identity and the difference) or "environment unchanged".
+  `task show --drift` either shows that last refresh result or is removed;
+  pick the smaller change (R14 reduced).
+- **Old tasks: as planned.** The R25 compatibility path for specs with a
+  server-assembled environment stays as U6 describes, with its follow-up
+  document.
+- **The Phase A backend record goes completely in U9.** Remove
+  `BackendRecord`, `RecordKind`, `ServerController`-based record selection
+  (`server_backend`, `CatalogError::NoServerBackend`, the `local.yaml`
+  special case, `check_server_backend` at start), the retained
+  `IgnoredAny` fields for `trust_scope`/`capabilities`, and the per-call
+  catalogue reads of the record on the runner-poll and slot-release paths.
+  `SecretReference.backend` keeps its stored bytes for old specs only;
+  new references carry no backend.
+
+---
+
 ## Problem Frame
 
 See origin: the multi-backend model is unused but shapes every layer, and
@@ -41,7 +77,7 @@ Carried from origin (R-IDs as in the origin document):
 - R6–R9. A network server set to `local` starts its own local controller; Docker is the default there; process needs a consent setting; an external local controller stays with its untrusted-server checks; the workstation trust scope and enrollment consent go.
 - R10–R14. The server seals the task definition; the controller assembles the environment of its kind from its own configuration (`runtime.yaml`, profiles, secrets, resources, local workspace folder) for every kind; the runner verifies both parts; an environment that cannot be assembled stops the task at start with a readable problem; refresh-env, drift and environment identity come from the controller.
 - R15–R19. No catalogue backend file; task resources in the Kubernetes controller settings; slot and usage-wait periods in the server configuration; no harness allowlist; one Kubernetes Secret keyed by secret name.
-- R20–R22. Old backend files and removed keys ignored with one warning; old records, specs and events keep working without migration; `updates.md` describes the update.
+- R20–R22. Old backend files and removed keys ignored silently (no warning, see "Decisions before Phases B and C"); old records, specs and events keep working without migration; no `updates.md` section.
 - R23–R24. No `fake` backend kind; documentation and architecture decisions updated.
 
 Plan-local requirement:
@@ -105,15 +141,15 @@ None. The repository has strong local patterns for every part of this work.
 
 - **Phased delivery, one PR per phase.** Phase A is releasable on its own; Phase B changes the runner and controller protocol and is easier to review alone.
 - **No backend id in new data; old data read through ignored fields.** Stored records (`TaskRecord`, `ArchiveRow`, `ControllerRecord`, `EnrollmentRecord`, `BackendLease`) drop `backend_id` and read old files unchanged. Hashed data (`SecretReference.backend`, `.key` inside `ResolvedEnvironment`) keeps its stored bytes through a private retained field, as `stored_step_images` does.
-- **One lease and schedule location per server.** The lease and schedule files move from `orchestration/backends/{id}/` to one server-level location. An old directory is ignored; the next controller start takes a new lease. Controller identities stay valid: their stored backend id is ignored. Because an identity enrolled for another backend could now take the one lease, the server logs a warning at start when more than one controller identity is active, and `updates.md` tells the owner to run `controller list` and revoke every identity but the intended one.
+- **One lease and schedule location per server.** The lease and schedule files move from `orchestration/backends/{id}/` to one server-level location. An old directory is ignored; the next controller start takes a new lease. Controller identities stay valid: their stored backend id is ignored. Because an identity enrolled for another backend could now take the one lease, only the lease holder acts on tasks. (The planned start warning for several active identities was removed after Phase A: the owner runs one controller.)
 - **`server.controller: local | external`.** A trusted server defaults to `local` and refuses `external`. A network server has no default: it refuses to start without the setting and names it, because an existing VM install (a hand-started controller, today's `server` role) would otherwise start a second controller after the update. The installer writes `local`, the chart writes `external`. It replaces the decision made today by the security mode alone (`runs_local_controller`).
 - **The local controller of a network server gets a dedicated loopback listener.** The server opens a listener on `127.0.0.1` with a system-chosen port, serving only the controller and runner routes, and gives its child that URL, whatever `server.bind` and `server.internal.bind` are. The child is therefore trusted by its own checks, and the Docker refusal does not apply to it. The process-mode consent setting lives in the `controller.local` section, so `config show` and the server's pre-start check of the controller section report it.
 - **The environment code moves to `narsor-controller-runtime`.** Moves: the profile reader, the reader of `runtime/` and `profiles/`, image resolution, task-image sealing and secret declarations. Stays in `narsor-engine`: definition assembly, the repository registry, workflows and automations. The persistence helpers they share (`write_atomic`, catalogue paths) move to `narsor-shared`. The server keeps the task definition (workflow, inputs, repositories, workspace choice, title, ticket, harness and profile requests by name).
-- **Two seals; the server keeps the pinned environment as opaque data.** The server seals the task definition (today's digest, over the spec without the environment). At a task's first start the controller assembles the environment, seals it with its own digest and reports it to the server, which stores it per task generation without interpreting it. Later starts fetch the stored environment, re-check it with the controller's own checks, and re-assemble only after a recorded refresh. The runner verifies the definition digest and the environment digest against the server's record. This keeps D83 (the environment is fixed between starts) and gives drift a baseline.
+- **Two seals; the server keeps the pinned environment as opaque data.** The server seals the task definition (today's digest, over the spec without the environment). At a task's first start the controller assembles the environment, seals it with its own digest and reports it to the server, which stores it per task generation without interpreting it. Later starts fetch the stored environment, re-check it with the controller's own checks, and re-assemble only after a recorded refresh. The runner verifies the definition digest and the environment digest against the server's record. This keeps D83 (the environment is fixed between starts).
 - **Old specs: the stored environment is the pinned environment.** A spec that still carries a server-assembled environment is treated as that task's pinned environment until the owner refreshes it: the controller applies its own checks to it (digest-only images on Kubernetes, the untrusted-server checks of an external local controller), mounts its stored Secret references unchanged, and launches the runner with today's single-digest arguments, which the server serves on the old route for such specs. This path is accepted only for tasks whose records predate Phase B, and is marked as temporary (R25). The server logs at start how many unarchived tasks still use it; that count reaching zero is the removal trigger.
 - **Environment failures are task problems at start.** A new controller-to-server report, "environment problem", names what is missing; the server records it as a task event, and the task stops and shows it. A missing key of the Kubernetes task Secret is found by the runner, not the controller: the Secret is mounted with optional items, the runner checks every declared secret before work and reports the missing one. The controller keeps no right to read Secrets.
-- **Refresh-env is asynchronous.** `task refresh-env` answers "requested" and marks the pinned environment for re-assembly; at the next start the controller re-assembles it and the server records an "environment refreshed" or "environment unchanged" event with the identities and the difference.
-- **Removed keys:** `server.defaults.backend` and `server.bootstrap_enrollment.backend` are ignored with a warning (D79 style); the catalogue's `backends/` directory is ignored with one warning. The Kubernetes controller settings only gain keys in this change (task resources); its existing refuse-by-name list is unchanged.
+- **Refresh-env is asynchronous.** `task refresh-env` answers "requested" and marks the pinned environment for re-assembly; at the next start the controller re-assembles it and the server records an "environment refreshed" or "environment unchanged" event with the identities and the difference. This event is the only drift report.
+- **Removed keys:** `server.defaults.backend` and `server.bootstrap_enrollment.backend` are ignored silently; the catalogue's `backends/` directory is ignored silently. The Kubernetes controller settings only gain keys in this change (task resources); its existing refuse-by-name list is unchanged.
 - **Phase A keeps one backend record.** Until U9, the server still assembles the environment from a catalogue backend record, chosen without an id: with `controller: local` the built-in local record (or `backends/local.yaml` when present); with `external` the single file in `backends/`, and the server refuses to start when there are none or several. The record's kind is the stand-in for "runs container images" until U7.
 - **Untrusted-server checks cover environment assembly.** An external local controller with a remote control plane resolves only profiles and secrets present in its own configuration and token store, never user credentials, and applies its existing checks to every environment it starts.
 - **`BackendKind`, `BackendCapabilities` and the `kind()` / `capabilities()` trait methods are removed.** Only `runs_container_images()` used the kind, and that decision moves into the controllers. The fake adapter of the contract tests stays as an `ExecutionBackend` implementation.
@@ -265,7 +301,7 @@ flowchart LR
 **Approach:**
 - Remove `/control/v1/default-backend` and `/control/v1/backends/{id}/limit`; the enrollment route becomes `/control/v1/enrollments`; the slot limit route becomes server-level.
 - `CreateTaskRequest` no longer has `backend_id`; a request that still sends it is refused (`deny_unknown_fields`) with a clear message.
-- `TaskSummary` drops `backend_id`; `updates.md` (U12) states that old clients must be upgraded with the server.
+- `TaskSummary` drops `backend_id`; old clients must be upgraded with the server.
 - Remove `narsor-cli backend`, `task create --backend` and the `<backend>` argument of `controller enroll-code`.
 - TUI and web: remove the backend column, info row and per-backend slot grouping.
 
@@ -445,7 +481,7 @@ flowchart LR
 
 **Approach:**
 - `task refresh-env` answers "requested" and marks the pinned environment for re-assembly; at the next start the controller assembles it again and the server records an "environment refreshed" or "environment unchanged" event.
-- Drift: when the controller starts a read-only runner for a stopped task (D63), it compares the pinned environment with what its configuration assembles now and reports the result; `task show --drift` shows the last report.
+- No separate drift report: the refresh event is the drift report. `task show --drift` shows the last refresh result or is removed (smaller change wins); remove the server-side drift computation it replaces.
 
 **Test scenarios:**
 - Happy path: change `runtime.yaml`, refresh a stopped task, resume it: the new environment is used and an event records the old and new identity.
@@ -468,11 +504,12 @@ flowchart LR
 
 **Approach:**
 - Slot-release and usage-wait periods become `server.*` settings with today's defaults and limits (1–86400), read at every decision as today.
-- A catalogue with a `backends/` directory starts with one warning that names where resources, periods and secrets live now.
+- A catalogue with a `backends/` directory starts and ignores it silently.
 - Remove the harness allowlist and its refusal.
+- Remove the Phase A backend record and its selection completely (see "Decisions before Phases B and C"), and the Phase A removed-keys warning.
 
 **Test scenarios:**
-- Covers AE6. Edge case: a catalogue with `backends/k8s.yaml` starts with one warning and ignores it.
+- Covers AE6. Edge case: a catalogue with `backends/k8s.yaml` starts and ignores it.
 - Happy path: a non-default slot grace period set in the server configuration is used by the slot release policy.
 - Error path: a period of 0 is refused by the configuration check with the setting's name.
 - Happy path: a task that requests a harness the removed allowlist would have refused is accepted and starts.
@@ -495,7 +532,7 @@ flowchart LR
 
 **Approach:**
 - Chart: drop `backend.id` and the `backend-<id>.yaml` catalogue key; move task resources into the controller settings; add the task Secret name; mount `narsor-catalog` read-only into the controller.
-- `catalog-init.sh` ignores a `backend-*` key with a log line.
+- `catalog-init.sh` ignores a `backend-*` key silently.
 
 **Test scenarios:**
 - Happy path: the rendered chart contains no backend id, mounts the catalogue into the controller and sets task resources in the controller settings.
@@ -526,21 +563,21 @@ flowchart LR
 
 **Goal:** The documentation describes the new setups and the split of responsibility.
 
-**Requirements:** R22, R24
+**Requirements:** R24 (R22 dropped)
 
 **Dependencies:** U10, U11
 
 **Files:**
-- Modify: `docs/install/{README.md,server.md,kubernetes.md}`, `docs/operations/{server.md,instance-chart.md,updates.md,narsor-admin.md}`, `docs/user/{catalogue.md,tasks.md,cli.md,configuration.md,kubernetes.md,local-docker.md}`, `docs/dev/{architecture.md,components.md}`, `README.md`
+- Modify: `docs/install/{README.md,server.md,kubernetes.md}`, `docs/operations/{server.md,instance-chart.md,narsor-admin.md}`, `docs/user/{catalogue.md,tasks.md,cli.md,configuration.md,kubernetes.md,local-docker.md}`, `docs/dev/{architecture.md,components.md}`, `README.md`
 
 **Approach:**
 - Remove the mixed-backend paragraph and the backend sections; describe `server.controller`, the Docker default, the consent and the external controller.
-- `updates.md`: what moves where, the update order (all binaries together), that a network server now needs `server.controller` (and a VM install stops its hand-started controller and sets `local`), reviewing `controller list` and revoking extra identities, the Kubernetes task Secret move (keep the old Secrets until every pre-Phase-B task is refreshed or archived), and that old clients must be upgraded with the server.
+- No `updates.md` section (owner decision); describe the current setups only, not the upgrade.
 - Amend D65, D68, D81, D82, D83, D84 and D96 in `docs/dev/architecture.md`, and add a decision row for this change.
 
 **Test expectation:** none -- documentation; the link check script used for the documentation restructuring must report no broken links.
 
-**Verification:** No document mentions a backend id, `--backend` or the catalogue backend file except `updates.md` and history.
+**Verification:** No document mentions a backend id, `--backend` or the catalogue backend file except history.
 
 ---
 
@@ -560,12 +597,12 @@ flowchart LR
 | Risk | Mitigation |
 |------|------------|
 | Old launch specs stop verifying after a type change | U1 fixtures with non-empty secret references; retained bytes for hashed fields |
-| Environment errors surface later than before | Problems name the missing item; documented in `updates.md` and the catalogue guide |
-| Existing Kubernetes instances lose task secrets | `updates.md` step to move keys into the task Secret; problem names the Secret |
+| Environment errors surface later than before | Problems name the missing item; documented in the catalogue guide |
+| Existing Kubernetes instances lose task secrets | Not used by the owner; the problem names the missing key and the Secret |
 | The Docker work mode under a network server meets an untested path | Contract tests with the fake Docker transport; loopback URL for the child |
-| Old clients against the new server | All binaries upgrade together; stated in `updates.md` |
+| Old clients against the new server | All binaries upgrade together |
 | Security of removing the workstation consent | The external controller's checks stay; review the enrollment change with a security specialist |
-| An old controller identity takes the one server lease | Start warning for several active identities; `updates.md` step to review and revoke |
+| An old controller identity takes the one server lease | Not relevant: the owner runs one controller; only the lease holder acts on tasks |
 | A hostile server dictates an environment through the old-spec path | Path limited to pre-Phase-B tasks; the controller's own checks apply to stored environments |
 
 ---
@@ -573,7 +610,7 @@ flowchart LR
 ## Phased Delivery
 
 - **Phase A (U1–U5, U13), PR 1:** one backend, `server.controller`, network-server local controller, no workstation scope, installer and chart. Releasable alone; the server still assembles the environment from the single backend record.
-- **Phase B (U6–U9), PR 2:** spec split, environment in controllers, refresh and drift from the controller, catalogue backend file removed.
+- **Phase B (U6–U9), PR 2:** spec split, environment in controllers, refresh (the only drift report) from the controller, catalogue backend file and the Phase A backend record removed.
 - **Phase C (U10–U12), PR 3:** chart and kind for the controller-owned environment, `narsor-admin`, documentation.
 
 ---

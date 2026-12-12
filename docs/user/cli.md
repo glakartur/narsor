@@ -1,6 +1,6 @@
 # Command-line interface
 
-Reference for the `narsor-cli` command line: global options, the most-used commands, and exit codes. Run `narsor-cli --help` for the full list (also `task`, `workflow`, `backend`, `harness`, `usage`, `auth`, `controller`, `init`, `purge` and `connection-profile`). For the full-screen interface see [the TUI guide](tui.md).
+Reference for the `narsor-cli` command line: global options, the most-used commands, and exit codes. Run `narsor-cli --help` for the full list (also `task`, `workflow`, `harness`, `usage`, `auth`, `controller`, `init`, `purge` and `connection-profile`). For the full-screen interface see [the TUI guide](tui.md).
 
 ## Global options
 
@@ -269,7 +269,6 @@ do to a task (the lifecycle, the queue, slots) is described in
 
 ```bash
 # the installation
-narsor-cli backend default                         # which backend new tasks get; also: set <backend>, reset
 narsor-cli harness default [--json]                # the default agent harness, for new and running tasks; also: set <harness>, reset
 narsor-cli usage [--json]                          # reported Claude/Copilot limits (in memory only; expire after 15 min)
 narsor-cli task workflows                          # the catalogue: source, description, inputs
@@ -279,7 +278,7 @@ narsor-cli task repo list | add <id> --remote <url> | remove <id>   # the contro
 
 # create
 narsor-cli task create implement-feature --input ticket=NAR-1 \
-  [--backend k8s] [--profile default] [--harness codex] \
+  [--profile default] [--harness codex] \
   [--repository code=api --commit code=<sha>] [--branch code=develop] \
   [--workflow-version 1] [--task-id my-id] [--ticket NAR-1] [--title "Fix login"]
 narsor-cli task create --file ./workflow.yaml --input name=value   # a workflow file (local daemon only), checked first
@@ -287,7 +286,7 @@ printf '%s' '{"workflow": "implement-feature", "inputs": {"ticket": "NAR-1"}}' |
   narsor-cli task create --stdin                   # the parameters as JSON; options given as well override it
 
 # look
-narsor-cli task list [--archived] [--json]         # queue order: `?`/`!` attention mark, backend, runner state, title; --archived: the history
+narsor-cli task list [--archived] [--json]         # queue order: `?`/`!` attention mark, runner state, title; --archived: the history
 narsor-cli task show <task> [--json [--drift]]     # title, links, what it waits on, observations, timeline; --drift: environment drift
 narsor-cli task steps <task>                       # the step timeline
 narsor-cli task state <task>                       # every value the workflow sees now
@@ -316,7 +315,7 @@ narsor-cli task materials delete <task> <material>
 
 # the server (owner)
 narsor-cli auth login [--device] [--no-browser] | logout | whoami | claim <code>
-narsor-cli controller enroll-code <backend> | list | revoke <id>
+narsor-cli controller enroll-code | list | revoke <id>
 ```
 
 For an archived task, `task show` prints the run kept at archive: the total
@@ -584,8 +583,8 @@ printf '%s' "$JSON" | narsor-cli task decide TASK_ID --episode EPISODE --stdin [
 
 `--stdin` of both commands reads one JSON object, shaped as the options:
 `{"workflow", "workflow_version", "inputs", "workspaces": {NAME:
-{"repository", "branch", "commit"}}, "ticket", "title", "backend",
-"profile", "harness", "task_id"}` for `task create`, `{"choice", "reason",
+{"repository", "branch", "commit"}}, "ticket", "title", "profile",
+"harness", "task_id"}` for `task create`, `{"choice", "reason",
 "variables"}` for `task decide`. The options given as well override it: a value
 replaces the object's; an input, a workspace choice or a variable replaces
 the object's of the same name.

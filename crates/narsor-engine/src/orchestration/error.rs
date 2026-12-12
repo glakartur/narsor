@@ -1,7 +1,7 @@
 //! Errors of the orchestration control plane.
 
 use super::model::{Observation, OwnerCommand, RunnerState};
-use crate::domain::{BackendId, InvalidIdentifier, TaskId};
+use crate::domain::{InvalidIdentifier, TaskId};
 use crate::persistence::PersistenceError;
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -25,7 +25,7 @@ pub enum OrchestrationError {
     TaskNotFound(TaskId),
 
     /// A task with this identifier exists, created from a different request.
-    #[error("task '{0}' already exists with a different launch specification, owner or backend")]
+    #[error("task '{0}' already exists with a different launch specification or owner")]
     TaskConflict(TaskId),
 
     /// The launch specification does not match its own digest.
@@ -41,14 +41,12 @@ pub enum OrchestrationError {
         version: u32,
     },
 
-    /// A version 1 record appeared in a backend this process had already
-    /// migrated. Nothing was changed; retrying migrates the backend first.
-    #[error("task '{task_id}' of backend '{backend_id}' is a legacy record that appeared after startup; retry")]
+    /// An older record appeared after this process had migrated the queue.
+    /// Nothing was changed; retrying migrates the queue first.
+    #[error("task '{task_id}' is a legacy record that appeared after startup; retry")]
     LegacyRecordAppeared {
         /// The task.
         task_id: TaskId,
-        /// Its backend.
-        backend_id: BackendId,
     },
 
     /// An idempotency key was reused for a different command.
@@ -120,11 +118,9 @@ pub enum OrchestrationError {
         generation: u64,
     },
 
-    /// The backend lease is held by another, unexpired controller.
-    #[error("backend '{backend_id}' lease is held by '{holder}' until {expires_at}")]
+    /// The lease is held by another, unexpired controller.
+    #[error("the controller lease is held by '{holder}' until {expires_at}")]
     LeaseHeld {
-        /// The backend.
-        backend_id: BackendId,
         /// Current holder.
         holder: String,
         /// When its lease expires.
@@ -133,10 +129,8 @@ pub enum OrchestrationError {
 
     /// The presented lease was superseded, never existed or names another
     /// controller.
-    #[error("backend '{backend_id}' lease epoch {presented} of '{controller_id}' is fenced (current epoch {current:?})")]
+    #[error("controller lease epoch {presented} of '{controller_id}' is fenced (current epoch {current:?})")]
     StaleLease {
-        /// The backend.
-        backend_id: BackendId,
         /// The controller presenting it.
         controller_id: String,
         /// The epoch presented.
@@ -146,25 +140,12 @@ pub enum OrchestrationError {
     },
 
     /// The presented lease is current but expired; renew before reporting.
-    #[error("backend '{backend_id}' lease epoch {epoch} expired at {expires_at}")]
+    #[error("controller lease epoch {epoch} expired at {expires_at}")]
     LeaseExpired {
-        /// The backend.
-        backend_id: BackendId,
         /// The epoch.
         epoch: u64,
         /// When it expired.
         expires_at: DateTime<Utc>,
-    },
-
-    /// The controller reported on a task assigned to another backend.
-    #[error("task '{task_id}' is assigned to backend '{assigned}', not '{presented}'")]
-    WrongBackend {
-        /// The task.
-        task_id: TaskId,
-        /// Its backend.
-        assigned: BackendId,
-        /// The lease's backend.
-        presented: BackendId,
     },
 
     /// The runner's launch was superseded by a newer start or resume, or the
@@ -329,15 +310,6 @@ pub enum OrchestrationError {
     #[error("task '{0}' has not been admitted by the scheduler yet")]
     NotAdmitted(TaskId),
 
-    /// The backend cannot take tasks right now (not registered, misconfigured).
-    #[error("backend '{backend_id}' is unavailable: {detail}")]
-    BackendUnavailable {
-        /// The backend.
-        backend_id: BackendId,
-        /// Why.
-        detail: String,
-    },
-
     /// Only a queued task can be moved: the queue order decides who is
     /// admitted next, it never touches a task that already holds compute.
     #[error("task '{task_id}' is {runner_state:?}; only a queued task can be moved")]
@@ -356,7 +328,7 @@ pub enum OrchestrationError {
         task_id: TaskId,
     },
 
-    /// A move names a task that is not on the same backend, or the moved
+    /// A move names a task that is not in the queue, or the moved
     /// task itself, as its anchor.
     #[error("task '{task_id}' cannot be moved relative to '{anchor}': {reason}")]
     InvalidMoveAnchor {

@@ -63,8 +63,7 @@ curl -fsSL https://github.com/glakartur/narsor/releases/latest/download/install.
     --server-bind 10.20.0.5:8080 \
     --oidc-issuer https://login.example.com/realms/narsor \
     --oidc-audience narsor-api \
-    --trusted-proxy 10.20.0.12/32 \
-    --backend-id workstation
+    --trusted-proxy 10.20.0.12/32
 ```
 
 Replace the example addresses and identity settings with the values of the
@@ -72,8 +71,14 @@ network and identity operators. The `server` role needs:
 
 * `--server-bind`: an address the proxy can reach, not a loopback address;
 * `--oidc-issuer` (HTTPS) and `--oidc-audience`;
-* one or more `--trusted-proxy` IP addresses or CIDR ranges of the proxy;
-* `--backend-id`: a unique backend id other than `local`.
+* one or more `--trusted-proxy` IP addresses or CIDR ranges of the proxy.
+
+Tasks run in Docker containers (`controller.local.mode: docker`; see
+[Local Docker](../user/local-docker.md)). `--insecure-process-mode` runs them
+as processes instead: a task then runs as the server's account and can read
+the server's state, other tasks and the automation secrets. The installer
+then writes `controller.local.mode: process` and the consent
+`controller.local.insecure_process_mode: true`.
 
 `--with-frontend` also installs `narsor-cli`, which you need on the VM for
 the owner commands below and for automation scripts. The other options are
@@ -81,19 +86,20 @@ in [Install on Linux](linux.md#unattended-installation). Without
 `--non-interactive` the installer asks for these values.
 
 The installer configures `server.mode: network`, the `server.oidc` group,
-proxy TLS termination and the trusted proxy list (`server.tls`), and a
-`kind: local`, `trust_scope: workstation` backend in the catalogue. To let
+proxy TLS termination and the trusted proxy list (`server.tls`), and
+`server.controller: local`: the server starts its own local controller. To let
 users sign in with `narsor-cli auth login`, add the client settings of
 [the login configuration](../operations/oidc-login.md#2-the-settings).
 All network-mode settings are described in
 [The control plane](../operations/server.md#network-mode). Network policy
 that restricts the server to the corporate network is outside Narsor.
 
-## 2. Start the server and the controller
+## 2. Start the server
 
-The installer prints the commands that start the server with the selected
-configuration file, and the controller separately. It installs no systemd
-unit: the VM's own service manager starts and supervises both processes.
+The installer prints the command that starts the server with the selected
+configuration file. The server starts its own local controller. The
+installer installs no systemd unit: the VM's own service manager starts and
+supervises the server.
 
 The server finds `narsor-controller` and `narsor-observer-worker` only next
 to itself, never on `PATH`: keep all binaries in one directory.
@@ -118,12 +124,11 @@ token source instead (see [Tokens](../user/connecting.md#tokens)).
 
 ## 4. Connect a workstation controller
 
-Create the enrollment code as the owner. The server refuses it without the
-explicit risk acknowledgement (`400 workstation_risk_not_accepted`):
+Create the enrollment code as the owner:
 
 ```bash
 NARSOR_SERVER='https://narsor.example.com' \
-  narsor-cli controller enroll-code workstation --accept-workstation-risk
+  narsor-cli controller enroll-code
 ```
 
 On the VM, with `narsor-controller` and `narsor-runner` in one directory,
@@ -150,13 +155,11 @@ narsor-cli controller list
 ```
 
 The same steps connect any other computer (a laptop, another workstation)
-as a backend. Register it under its own id first, with
-`trust_scope: workstation`:
+as a backend. Register it under its own id first:
 
 ```yaml
 # {catalog}/backends/laptop.yaml
 kind: local
-trust_scope: workstation
 limits:
   max_concurrent_tasks: 1
   default_resources: { cpu_millicores: 1000, memory_mib: 2048 }

@@ -1,6 +1,5 @@
 //! Control-plane capabilities and owner settings DTOs.
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 /// Capabilities a control plane exposes to its owner clients.
@@ -11,24 +10,6 @@ pub struct CapabilitiesView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_paths_reason: Option<String>,
     pub local_repository_paths: bool,
-}
-
-/// Default backend selection as presented to an owner client.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DefaultBackendView {
-    pub configured: String,
-    #[serde(rename = "override")]
-    pub override_backend: Option<String>,
-    pub effective: String,
-    pub revision: u64,
-    pub updated_at: Option<DateTime<Utc>>,
-}
-
-/// Request to choose or clear the default backend for newly created tasks.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SetDefaultBackendRequest {
-    #[serde(default)]
-    pub backend_id: Option<String>,
 }
 
 /// Most concurrent tasks the `server.max_concurrent_tasks` setting may allow. A sanity

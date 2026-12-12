@@ -225,7 +225,7 @@ instance you installed by hand:
 2. As the owner, create a one-time code (shown once, expires, default 15 min):
 
    ```bash
-   narsor-cli controller enroll-code k8s --name prod-cluster
+   narsor-cli controller enroll-code --name prod-cluster
    ```
 
 3. Hand it to the controller (first start only). The instance chart's

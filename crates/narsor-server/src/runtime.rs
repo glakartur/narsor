@@ -33,12 +33,12 @@ use crate::local_controller::{controller_program, LocalController, LocalControll
 use crate::observer_worker::{
     worker_program, ObserverPlan, ObserverWorker, ObserverWorkerSettings,
 };
-use crate::settings::ServerSettings;
+use crate::settings::{LocalControllerPlan, ServerSettings};
 use narsor_engine::auth::{OidcVerifier, OwnerStore, SecurityPlan, StartupOwnership};
 use narsor_engine::config::{local_controller, Resolved, SettingKey};
 use narsor_engine::controller_protocol::{AutoResumePass, ProtocolService};
 use narsor_engine::engine::HarnessRegistry;
-use narsor_engine::environment::{BackendKind, BackendRecord, EnvironmentCatalog};
+use narsor_engine::environment::{EnvironmentCatalog, ServerController};
 use narsor_engine::launch::{CatalogLaunchResolver, HarnessDefaults};
 use narsor_engine::observers::ObserverStore;
 use narsor_engine::orchestration::ControlPlane;
@@ -107,13 +107,14 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     // Refused before anything starts, not after the controller enrolled.
     run.prepare()
         .map_err(|error| CliError::failure(error.to_string()))?;
-    let runs_local_controller = settings.runs_local_controller();
     let ServerSettings {
         security,
         observer,
         owner_defaults,
         bootstrap,
         gateway_secret_file,
+        controller,
+        local_controller: local_controller_plan,
     } = settings;
     // Taken out before `server_security` consumes the plan: the public
     // listener publishes it on `GET /auth/v1/client-config`.
@@ -125,11 +126,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
 
     let control_plane = recover_orchestration_at_startup(ControlPlane::new(paths.clone()));
 
-    if runs_local_controller {
-        ensure_local_backend(config.catalog_dir())?;
-    } else {
-        refuse_declared_local_backend(config.catalog_dir())?;
-    }
+    check_server_backend(config.catalog_dir(), controller)?;
     // A harness without a model for a tier is a configuration error found
     // here, not a step that fails hours into a task.
     HarnessRegistry::defaults()
@@ -150,26 +147,18 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     // Tasks resolve against the same catalogue and start on the same live
     // default harness a local harnessless step would use; their runners
     // follow it afterwards, through the control plane's answers (U7).
-    if !runs_local_controller && owner_defaults.default_backend == LOCAL_BACKEND_ID {
-        let key = SettingKey::DefaultBackend;
-        tracing::warn!(
-            "daemon: {key} is '{LOCAL_BACKEND_ID}', which a network server does not have; a \
-             task that names no backend is refused until {key} names another backend"
-        );
-    }
-    let launch = CatalogLaunchResolver::new(
-        config.catalog_dir(),
-        WorkflowResolver::new(config.catalog_dir()),
-        owner_defaults,
-        Arc::clone(&selector) as Arc<dyn HarnessDefaults>,
+    // The server's one backend record follows its controller
+    // (`server.controller`): with its own local controller the built-in
+    // `local` backend, else the one file in `backends/`.
+    let launch = Arc::new(
+        CatalogLaunchResolver::new(
+            config.catalog_dir(),
+            WorkflowResolver::new(config.catalog_dir()),
+            owner_defaults,
+            Arc::clone(&selector) as Arc<dyn HarnessDefaults>,
+        )
+        .with_controller(controller),
     );
-    // A network server has no local controller, so no built-in `local`
-    // backend either: a task sent there is refused at once (R13).
-    let launch = Arc::new(if runs_local_controller {
-        launch
-    } else {
-        launch.without_builtin_local()
-    });
     // A stopped task is read by a read-only runner its controller starts
     // (D63): the control plane reads no task storage, local backend or not.
     let mut service = ProtocolService::new(control_plane, launch.clone())
@@ -226,6 +215,9 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
             local_launch: Some(launch),
             internal_routes,
             oidc_client,
+            local_controller_listener: local_controller_plan
+                .as_ref()
+                .is_some_and(|plan| plan.network_server),
             ..ApiServices::default()
         },
         security,
@@ -250,8 +242,16 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     // plane URL.  Do not make the daemon discoverable until the controller
     // holds a lease of its own: otherwise a freshly connected local client
     // can create work in the gap before any controller can take it (R7).
-    let local_controller = if runs_local_controller {
-        let settings = local_controller_settings(config, &api_handle)?;
+    let local_controller = if let Some(plan) = local_controller_plan {
+        if plan.process_mode {
+            tracing::warn!(
+                "daemon: the local controller runs tasks in the process work mode ({}: true): \
+                 a task {}",
+                SettingKey::LocalInsecureProcessMode,
+                local_controller::PROCESS_MODE_RISK
+            );
+        }
+        let settings = local_controller_settings(config, &plan, &api_handle)?;
         Some(
             LocalController::start(settings, Arc::clone(&control))
                 .await
@@ -259,7 +259,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         )
     } else {
         tracing::info!(
-            "daemon: network mode serves remote backends only; the built-in local controller does not start"
+            "daemon: server.controller is 'external'; tasks wait as controller offline until a controller enrolls"
         );
         None
     };
@@ -337,61 +337,46 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     Ok(())
 }
 
-const LOCAL_BACKEND_ID: &str = BackendRecord::LOCAL_ID;
-
-/// Refuses to start when the catalogue declares a `local` backend that is
-/// not a local one. An undeclared `local` backend is built in and is never
-/// written to the (declaration-only) catalogue.
-fn ensure_local_backend(catalog_dir: &Path) -> Result<()> {
-    let record = EnvironmentCatalog::new(catalog_dir)
-        .backend(LOCAL_BACKEND_ID)
-        .map_err(|error| CliError::failure(format!("could not load local backend: {error}")))?
-        .unwrap_or_else(BackendRecord::builtin_local);
-    if record.kind == BackendKind::Local {
-        Ok(())
-    } else {
-        Err(CliError::failure(format!(
-            "backend '{LOCAL_BACKEND_ID}' is configured as {:?}, not a local backend",
-            record.kind
-        )))
-    }
-}
-
-/// Refuses to start a network server whose catalogue declares a backend
-/// `local`: the id is the trusted daemon's own (R13).
-fn refuse_declared_local_backend(catalog_dir: &Path) -> Result<()> {
-    let declared = EnvironmentCatalog::new(catalog_dir)
-        .declares_backend(LOCAL_BACKEND_ID)
-        .map_err(|error| CliError::failure(format!("could not read the catalogue: {error}")))?;
-    if declared {
-        return Err(CliError::failure(format!(
-            "backends/{LOCAL_BACKEND_ID}.yaml: the id '{LOCAL_BACKEND_ID}' is reserved for the \
-             built-in backend of a trusted daemon; give this backend another id (for example \
-             'laptop')"
-        )));
-    }
-    Ok(())
+/// Refuses to start when the catalogue gives the server no backend record
+/// for `controller`; the error names what it found.
+fn check_server_backend(catalog_dir: &Path, controller: ServerController) -> Result<()> {
+    EnvironmentCatalog::new(catalog_dir)
+        .server_backend(controller)
+        .map(|_| ())
+        .map_err(|error| CliError::failure(format!("daemon: {error}")))
 }
 
 /// What the daemon hands its local controller (KTD3): the state and work
-/// roots and the launch settings it resolved. The controller derives its
-/// own directories below the roots (KTD7).
+/// roots, the launch settings it resolved and the defaults of its `plan`.
+/// The controller derives its own directories below the roots (KTD7).
 fn local_controller_settings(
     config: &Resolved,
+    plan: &LocalControllerPlan,
     api: &ApiHandle,
 ) -> Result<LocalControllerSettings> {
     let program = controller_program().map_err(CliError::failure)?;
+    let mut config_args = local_controller::config_args(config.file().path());
+    config_args.extend(local_controller::default_args(
+        plan.network_server,
+        &config.list(SettingKey::LocalWorkspaceRoots),
+    ));
     Ok(LocalControllerSettings {
         program,
-        control_plane: format!("http://{}", api.addr()),
+        control_plane: local_controller_url(api.addr(), api.local_controller_addr()),
         state_root: config.state_dir().to_path_buf(),
         work_root: config.work_dir().to_path_buf(),
         // The controller reads its own section (R21) from the file this
         // daemon read, on every start: a restart reads the file again.
-        config_args: local_controller::config_args(config.file().path()),
+        config_args,
         forwarded_env_prefixes: local_controller::forwarded_prefixes(),
         log_directive: config.log_directive(),
     })
+}
+
+/// The control plane URL of the local controller: its own loopback
+/// listener when there is one, else the API's (loopback) address.
+fn local_controller_url(public: SocketAddr, own: Option<SocketAddr>) -> String {
+    format!("http://{}", own.unwrap_or(public))
 }
 
 /// What the daemon starts its observer worker with: the checked `plan`,
@@ -470,7 +455,7 @@ fn spawn_periodic_admission(control: Arc<ProtocolService>) -> tokio::task::JoinH
 /// time to live ran out (U9), the reader leases that ran idle (D63), and the
 /// observers' schedule. Returns what the resume policy did.
 pub fn run_periodic_pass(control: &ProtocolService) -> AutoResumePass {
-    control.reschedule_all();
+    control.reschedule();
     // Asks running tasks to stop while a backend holds more slots than its
     // limit allows, e.g. after the operator edited the backend file.
     control.limit_stop_pass();
@@ -762,5 +747,17 @@ mod worker_url_tests {
                 want
             );
         }
+    }
+
+    #[test]
+    fn the_local_controller_reaches_its_own_loopback_listener_when_there_is_one() {
+        let public: SocketAddr = "10.1.2.3:8080".parse().unwrap();
+        let own: SocketAddr = "127.0.0.1:4100".parse().unwrap();
+        assert_eq!(
+            local_controller_url(public, Some(own)),
+            "http://127.0.0.1:4100"
+        );
+        let trusted: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+        assert_eq!(local_controller_url(trusted, None), "http://127.0.0.1:4000");
     }
 }

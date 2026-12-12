@@ -1,7 +1,7 @@
-//! Durable, backend-neutral orchestration of remote tasks (KTD1, KTD3).
+//! Durable, platform-neutral orchestration of remote tasks (KTD1, KTD3).
 //!
 //! The control plane owns *assignment*, *desired runner state*, the *fenced
-//! controller leases* and the *last observed* backend/runner summary of every
+//! controller lease* and the *last observed* platform/runner summary of every
 //! task. It never reads or writes a `WorkflowExecution`: the runner's work
 //! state stays authoritative on task storage, and nothing here can be used to
 //! reconstruct it — or to recreate a workload — after a controller loss.
@@ -12,10 +12,10 @@
 //! * [`control_plane`] — the API owners and controllers mutate tasks through;
 //! * `runner_state` — runner snapshots and owner input on the same record;
 //! * [`resume`] — counting workload losses for the automatic resume;
-//! * `position` — the sparse keys that order a backend's queue, and the
+//! * `position` — the sparse keys that order the server's one queue, and the
 //!   planner of a move;
-//! * [`scheduler`] — admission of queued tasks under backend availability and
-//!   the global task budget (U10).
+//! * [`scheduler`] — admission of queued tasks under the controller's lease
+//!   and the task budget (U10).
 //!
 //! Records live under `{state}/orchestration/`, outside `executions/`, so
 //! local crash recovery (`engine::recovery`) never sees them; use

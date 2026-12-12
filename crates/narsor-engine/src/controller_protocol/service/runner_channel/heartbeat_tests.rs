@@ -9,10 +9,10 @@ use tokio::sync::broadcast::error::TryRecvError;
 use crate::controller_protocol::credentials::{RunnerIdentity, RunnerRole};
 use crate::controller_protocol::service::observers::tests::Fixture;
 use crate::controller_protocol::wire::RunnerSnapshotResponse;
-use crate::domain::{BackendId, ExecutionStatus, TaskId};
+use crate::domain::{ExecutionStatus, TaskId};
 use crate::orchestration::{
-    BackendAvailability, ControllerReport, ExecutionCursor, Observation, ObservedSummary,
-    RunnerSnapshot, SchedulingPolicy, TaskEventKind,
+    ControllerReport, ExecutionCursor, Observation, ObservedSummary, RunnerSnapshot,
+    SchedulingPolicy, TaskEventKind,
 };
 use narsor_protocol::controller::{
     AttentionItem, AttentionKind, Freshness, RunnerProblem, UsageLimitWait,
@@ -25,18 +25,13 @@ const HEARTBEAT_SECS: i64 = 25;
 fn running_task(fx: &Fixture) -> (TaskId, RunnerIdentity) {
     let task_id = fx.task("task-1");
     let control = fx.service.control_plane();
-    let backend = BackendId::parse("k8s").unwrap();
     let lease = control
-        .acquire_lease(&backend, "controller-a", Duration::days(1))
+        .acquire_lease("controller-a", Duration::days(1))
         .unwrap();
     control
-        .schedule(
-            &backend,
-            &SchedulingPolicy {
-                backend: BackendAvailability::Available,
-                max_concurrent_tasks: Some(16),
-            },
-        )
+        .schedule(&SchedulingPolicy {
+            max_concurrent_tasks: Some(16),
+        })
         .unwrap();
     for observation in [Observation::StartAccepted, Observation::RunnerReady] {
         control

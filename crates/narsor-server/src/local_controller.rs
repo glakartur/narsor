@@ -2,15 +2,14 @@
 //! child process the daemon starts, enrolls and supervises (R6-R12; KTD3,
 //! KTD5, KTD6, KTD9).
 //!
-//! The `local` backend is then like every other backend: its controller is
-//! a process of its own that enrolls and talks `/controller/v1` over HTTP.
+//! It is then like every other controller: a process of its own that enrolls and talks `/controller/v1` over HTTP.
 //! For the user nothing changes: the daemon still brings it up before it
 //! becomes discoverable, and takes it down when it stops.
 //!
 //! # Starting
 //!
 //! The daemon creates a short-lived one-time enrollment code in process for
-//! every start of the child, notes the `epoch` of the backend's current
+//! every start of the child, notes the `epoch` of the server's current
 //! lease, starts the child and waits — up to [`READY_TIMEOUT`] —
 //! for a lease of a larger epoch. Only a lease of the new incarnation
 //! proves the child works: after a `kill -9` of the previous daemon its
@@ -71,8 +70,6 @@ use std::time::{Duration, Instant};
 use narsor_controller_runtime::{ControllerConfig, Supervision, ENROLLMENT_CODE_ENV};
 use narsor_engine::config::local_controller;
 use narsor_engine::controller_protocol::ProtocolService;
-use narsor_engine::domain::BackendId;
-use narsor_engine::environment::BackendRecord;
 
 use crate::child_process::{self, Ended, RestartDelay, POLL_INTERVAL};
 
@@ -183,13 +180,12 @@ impl LocalController {
         settings: LocalControllerSettings,
         control: Arc<ProtocolService>,
     ) -> Result<Self, String> {
-        let backend = BackendId::parse(BackendRecord::LOCAL_ID).expect("a valid backend id");
         let epoch = |control: &ProtocolService| -> Result<Option<u64>, String> {
             control
                 .control_plane()
-                .lease(&backend)
+                .lease()
                 .map(|lease| lease.map(|lease| lease.epoch))
-                .map_err(|error| format!("cannot read the local backend's lease: {error}"))
+                .map_err(|error| format!("cannot read the controller lease: {error}"))
         };
         let before = epoch(&control)?;
         // The first code is made here, so a control plane that cannot make
@@ -244,7 +240,7 @@ impl LocalController {
             }
             if Instant::now() >= deadline {
                 break format!(
-                    "the local controller did not take the local backend's lease within {} s{}",
+                    "the local controller did not take the controller lease within {} s{}",
                     READY_TIMEOUT.as_secs(),
                     shared.stderr_tail()
                 );
@@ -270,7 +266,7 @@ impl LocalController {
 /// the child only when it has no credential.
 fn enrollment_code(control: &ProtocolService) -> Result<String, String> {
     control
-        .create_builtin_local_enrollment(ENROLLMENT_TTL)
+        .create_local_enrollment(ENROLLMENT_TTL)
         .map(|response| response.enrollment_code)
         .map_err(|error| {
             format!("could not create the local controller's enrollment code: {error}")

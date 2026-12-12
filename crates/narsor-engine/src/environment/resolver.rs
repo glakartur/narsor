@@ -1,5 +1,5 @@
 //! The launch resolver contract: what a create-task request asks for
-//! ([`LaunchIntent`]), what it resolves to ([`ResolvedLaunch`]), why it can
+//! ([`LaunchIntent`]), what it resolves to (a [`TaskLaunchSpec`]), why it can
 //! be refused ([`LaunchError`]), and the [`LaunchResolver`] trait the control
 //! plane calls.
 //!
@@ -21,19 +21,17 @@ use crate::automations::{
     AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
 };
 use crate::domain::{
-    BackendId, GitIdentityError, ImageError, InvalidIdentifier, ResolvedEnvironment,
-    ResourceProfile, TaskLaunchSpec, WorkflowDefinition,
+    GitIdentityError, ImageError, InvalidIdentifier, ResolvedEnvironment, ResourceProfile,
+    TaskLaunchSpec, WorkflowDefinition,
 };
 use crate::registry::RegistryError;
 
-use super::backend::{BackendRecord, SlotReleaseTimings};
+use super::backend::SlotReleaseTimings;
 use super::catalog::CatalogError;
 
 /// What the owner asked for, before anything is resolved.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LaunchIntent {
-    /// Explicit backend; the owner default when `None`.
-    pub backend: Option<String>,
     /// Workflow to run.
     pub workflow_id: String,
     /// The workflow version the owner expects.
@@ -56,36 +54,13 @@ pub struct LaunchIntent {
     pub title: Option<String>,
 }
 
-/// A request that resolved: where the task goes and what it runs.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ResolvedLaunch {
-    /// The backend the task is pinned to.
-    pub backend_id: BackendId,
-    /// The sealed launch spec.
-    pub spec: TaskLaunchSpec,
-}
-
 /// Why a request did not resolve. Every message is free of secret values —
 /// there are none to leak: only references are ever read.
 #[derive(Debug, Error)]
 pub enum LaunchError {
-    /// A malformed backend id.
+    /// A malformed identifier.
     #[error(transparent)]
     InvalidBackendId(#[from] InvalidIdentifier),
-    /// No backend with that id is registered.
-    #[error("backend '{0}' is not registered")]
-    UnknownBackend(String),
-    /// A network server has no built-in `local` backend (R13).
-    #[error(
-        "backend 'local' is not available: a network server has no built-in local backend{}; \
-         register a backend of kind 'local' under another id",
-        if *from_default { " (it is the configured 'server.defaults.backend'; set \
-         server.defaults.backend to another backend)" } else { "" }
-    )]
-    NoBuiltinLocal {
-        /// Whether the task named no backend and `server.defaults.backend` chose it.
-        from_default: bool,
-    },
     /// The backend record is unusable (limits, secrets, harnesses…).
     #[error("backend '{id}' is misconfigured: {}", problems.join("; "))]
     InvalidBackend {
@@ -262,9 +237,6 @@ impl LaunchError {
     pub fn code(&self) -> &'static str {
         match self {
             LaunchError::InvalidBackendId(_) => "invalid_identifier",
-            LaunchError::UnknownBackend(_) | LaunchError::NoBuiltinLocal { .. } => {
-                "unknown_backend"
-            }
             LaunchError::InvalidBackend { .. } => "invalid_backend",
             LaunchError::UnknownWorkflow { .. } => "unknown_workflow",
             LaunchError::InvalidWorkflow { .. } => "invalid_workflow",
@@ -302,13 +274,15 @@ impl LaunchError {
     }
 }
 
-/// Turns a create-task request into a backend and a launch spec.
+/// Turns a create-task request into a launch spec, against the server's one
+/// backend record (see [`super::ServerController`]).
 pub trait LaunchResolver: Send + Sync {
-    /// Resolves and validates `intent`, reading but never writing.
-    fn resolve(&self, intent: &LaunchIntent) -> Result<ResolvedLaunch, LaunchError>;
+    /// Resolves and validates `intent` into the sealed launch spec, reading
+    /// but never writing.
+    fn resolve(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, LaunchError>;
 
     /// Re-resolves only the catalogue-derived environment of the sealed
-    /// `spec` of an existing task on `backend`, with the rules of creation:
+    /// `spec` of an existing task, with the rules of creation:
     /// base image, the task image (sealed only on a backend that
     /// runs no images), the runtime bundle, tools, the profile by its stored
     /// id and its secret references, and the workspace's git credentials.
@@ -317,34 +291,19 @@ pub trait LaunchResolver: Send + Sync {
     /// identity. Refused with the same errors as a create request.
     fn resolve_environment(
         &self,
-        backend: &BackendId,
         spec: &TaskLaunchSpec,
     ) -> Result<ResolvedEnvironment, LaunchError>;
 
-    /// Whether `backend` is registered and usable, read fresh from
-    /// configuration on every call.
-    fn check_backend(&self, backend: &BackendId) -> Result<(), LaunchError>;
+    /// The slot-release periods of the server's backend record, read fresh
+    /// from configuration on every call.
+    fn slot_release_timings(&self) -> Result<SlotReleaseTimings, LaunchError>;
 
-    /// The slot-release periods of a registered, usable backend, read fresh
-    /// from configuration on every call, like [`Self::check_backend`].
-    fn slot_release_timings(&self, backend: &BackendId) -> Result<SlotReleaseTimings, LaunchError>;
-
-    /// The configured `server.defaults.backend` — the fallback when the owner has
-    /// not chosen one through the control plane (R10).
-    fn configured_default_backend(&self) -> String;
-
-    /// The record of `backend` as the catalogue declares it — the built-in
-    /// `local` included where it exists — usable or not; `None` when there
-    /// is no such backend.
-    fn backend_record(&self, backend: &BackendId) -> Result<Option<BackendRecord>, LaunchError>;
-
-    /// The installation's live default harness as it applies to a task on
-    /// `backend` (U7): the name when the backend runs it, why not when it
-    /// does not. `None` when there is no live default to follow (no
+    /// The installation's live default harness as it applies to the
+    /// server's tasks (U7): the name when the backend runs it, why not when
+    /// it does not. `None` when there is no live default to follow (no
     /// selector) or the backend's record cannot be read — never an error,
     /// so a runner's poll is never refused for it.
-    fn default_harness(&self, backend: &BackendId) -> Option<TaskDefaultHarness> {
-        let _ = backend;
+    fn default_harness(&self) -> Option<TaskDefaultHarness> {
         None
     }
 

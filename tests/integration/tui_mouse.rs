@@ -70,7 +70,7 @@ fn listed(count: usize) -> TaskApp {
     let tasks = (1..=count)
         .map(|n| {
             titled(
-                task(&format!("t{n}"), "local", "queued", n as u32),
+                task(&format!("t{n}"), "queued", n as u32),
                 &format!("NAR-{n}"),
             )
         })
@@ -93,7 +93,7 @@ fn asking_app() -> TaskApp {
         "requested_at": "2026-10-09T11:54:00Z"
     });
     let running = with_runner(
-        with_controller(task("a", "local", "running", 1)),
+        with_controller(task("a", "running", 1)),
         ExecutionStatus::InputNeeded,
         "review_scope",
     );
@@ -448,7 +448,7 @@ mod details {
     /// on *Conversation*.
     fn running_app() -> TaskApp {
         let running = with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::Running,
             "edit",
         );
@@ -698,7 +698,7 @@ mod progress {
     /// followed, its conversation not read yet.
     fn progress_app() -> TaskApp {
         let running = with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::Running,
             "implement",
         );
@@ -876,7 +876,7 @@ mod choosers {
     fn menu_app() -> TaskApp {
         let running = with_transitions(
             with_controller(with_runner(
-                task("a", "local", "running", 1),
+                task("a", "running", 1),
                 ExecutionStatus::Running,
                 "implement",
             )),
@@ -951,7 +951,7 @@ mod choosers {
         form["outputs"] = serde_json::json!([{ "label": "clean" }, { "label": "findings" }]);
         form["entry_limit"] = serde_json::json!({ "entries": 5, "max_entries": 5 });
         let waiting = with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::InputNeeded,
             "review_scope",
         );

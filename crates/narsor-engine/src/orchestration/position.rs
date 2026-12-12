@@ -32,7 +32,7 @@ pub(crate) struct NoSpace;
 
 /// The key writes that move `moved` to place `slot` of `order`.
 ///
-/// `order` is the backend's whole order, lowest key first, with `moved` at
+/// `order` is the queue's whole order, lowest key first, with `moved` at
 /// its old key. `slot` counts places in that order with `moved` taken out:
 /// 0 is before the first task, `order.len() - 1` after the last. `lower`
 /// and `upper` are the virtual keys before the first and after the last

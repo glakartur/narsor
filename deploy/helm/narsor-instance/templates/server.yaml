@@ -88,8 +88,6 @@ spec:
             - { name: RUST_LOG, value: narsor=info }
             # Bootstrap enrollment and the gateway secret (Secrets made by
             # narsor-admin; both optional, read from files).
-            - name: NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__BACKEND
-              value: {{ .Values.bootstrapEnrollment.backend | default .Values.backend.id | quote }}
             - name: NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__NAME
               value: {{ .Values.bootstrapEnrollment.name | quote }}
             - name: NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__CODE_FILE

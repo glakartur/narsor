@@ -93,6 +93,9 @@ server:
   state: state
   work: work
   mode: network
+  # The controller Deployment enrolls from outside; the catalogue holds its
+  # one backend (backend.id).
+  controller: external
   bind: "0.0.0.0:{{ .Values.server.publicPort }}"
   # Controllers, runners and the observer worker; no proxy check.
   internal:
@@ -125,8 +128,6 @@ server:
     termination: proxy
     trusted_proxies:
       {{- toYaml .Values.server.trustedProxies | nindent 6 }}
-  defaults:
-    backend: {{ .Values.backend.id | quote }}
   # All containers of the Pod run as one user, so the scripts cannot run as
   # a user of their own (a known limitation). The worker uses the internal
   # listener: no server_url.

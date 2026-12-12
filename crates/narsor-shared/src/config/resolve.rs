@@ -139,6 +139,7 @@ pub struct Resolved {
     values: BTreeMap<SettingKey, (SettingValue, Source)>,
     scope: Scope,
     file: Resolution,
+    removed_keys: Vec<&'static str>,
     errors: Vec<ConfigError>,
 }
 
@@ -176,6 +177,11 @@ impl Resolved {
     /// What the cascade found, for a listing that names the shadowed files.
     pub fn file(&self) -> &Resolution {
         &self.file
+    }
+
+    /// The removed keys the winning file sets, which were ignored.
+    pub fn removed_keys(&self) -> &[&'static str] {
+        &self.removed_keys
     }
 
     /// Everything that went wrong, in a deterministic order.
@@ -231,13 +237,6 @@ impl Resolved {
         self.value(SettingKey::TuiRefreshInterval)
             .as_duration()
             .expect("the refresh interval is a duration")
-    }
-
-    /// The backend a remote task goes to when its request names none (R10).
-    pub fn default_backend(&self) -> &str {
-        self.value(SettingKey::DefaultBackend)
-            .as_text()
-            .expect("the default backend is text")
     }
 
     /// The profile a remote task uses when its request names none (R16).
@@ -389,6 +388,7 @@ pub fn resolve_with(
 ) -> Resolved {
     let mut errors = Vec::new();
 
+    let mut removed_keys = Vec::new();
     let (file_resolution, file_values) = match cascade.resolve() {
         Ok(resolution) => match resolution.path() {
             Some(path) => {
@@ -397,6 +397,7 @@ pub fn resolve_with(
                 // not: `config show` prints the good rows beside the bad ones,
                 // and dropping them would make the table lie (D-D).
                 errors.extend(parsed.errors.into_iter().map(ConfigError::File));
+                removed_keys = parsed.removed;
                 (resolution.clone(), parsed.values)
             }
             // No file anywhere is a normal, silent state (R4).
@@ -429,6 +430,7 @@ pub fn resolve_with(
         values,
         scope,
         file: file_resolution,
+        removed_keys,
         errors,
     }
 }

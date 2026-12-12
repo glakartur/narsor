@@ -7,7 +7,7 @@
 //!   plane alone — but every command is idempotent by key and may carry the
 //!   generation it expects;
 //! * a **controller** reports what it observed ([`ControlPlane::report`]),
-//!   fenced by its backend's lease epoch, the task's current desired
+//!   fenced by the server's lease epoch, the task's current desired
 //!   generation and the resource's own version, so stale, reordered and
 //!   duplicated reports are refused or absorbed.
 //!
@@ -33,7 +33,7 @@ use super::resume::{
 };
 use super::runner_state::redeclare_gates;
 use super::store::{OrchestrationStore, TimelineWrite};
-use crate::domain::{BackendId, ResolvedEnvironment, TaskId};
+use crate::domain::{ResolvedEnvironment, TaskId};
 use crate::engine::Timeline;
 use crate::persistence::{ExecutionStore, ServerStatePaths};
 use chrono::{DateTime, Duration, Utc};
@@ -99,7 +99,7 @@ pub(crate) enum Mutation<T> {
     Changed(TaskEventKind, T),
 }
 
-/// Durable, backend-neutral task orchestration on the state root.
+/// Durable, platform-neutral task orchestration on the state root.
 #[derive(Debug, Clone)]
 pub struct ControlPlane {
     store: OrchestrationStore,
@@ -147,7 +147,7 @@ impl ControlPlane {
     /// Creates a queued task, idempotently.
     ///
     /// Repeating the same request returns the existing record unchanged; the
-    /// same task id with a different launch spec, owner or backend
+    /// same task id with a different launch spec or owner
     /// is a [`OrchestrationError::TaskConflict`] — a retry must never
     /// silently re-point an existing task.
     pub fn create_task(&self, request: NewTask) -> Result<TaskRecord> {
@@ -169,29 +169,21 @@ impl ControlPlane {
         // grows: no separate counter file that could drift from the records
         // it numbers. The active tasks first, the index second: a task
         // that moves between the two is counted at least once.
-        let _schedule = self.store.lock_schedule(&request.backend_id)?;
+        let _schedule = self.store.lock_schedule()?;
         let tasks = self.store.list_tasks()?;
         let archived = self.store.archive_index()?;
         let numbered = tasks
             .iter()
-            .map(|task| {
-                (
-                    &task.assignment.backend_id,
-                    task.queue_sequence,
-                    task.position_key,
-                )
-            })
+            .map(|task| (task.queue_sequence, task.position_key))
             .chain(
                 archived
                     .iter()
-                    .map(|row| (&row.backend_id, row.queue_sequence, row.position_key)),
+                    .map(|row| (row.queue_sequence, row.position_key)),
             );
         let (mut queue_sequence, mut last_key) = (0, None);
-        for (backend_id, sequence, key) in numbered {
+        for (sequence, key) in numbered {
             queue_sequence = queue_sequence.max(sequence);
-            if *backend_id == request.backend_id {
-                last_key = last_key.max(Some(key));
-            }
+            last_key = last_key.max(Some(key));
         }
         let queue_sequence = queue_sequence + 1;
         let now = self.clock.now();
@@ -207,7 +199,6 @@ impl ControlPlane {
             record_version: TASK_RECORD_VERSION,
             owner: request.owner,
             assignment: TaskAssignment {
-                backend_id: request.backend_id,
                 resource_key: request.task_id.to_string(),
             },
             launch_spec: request.launch_spec,
@@ -275,7 +266,7 @@ impl ControlPlane {
         self.store.load_task(task_id)
     }
 
-    /// Every task, grouped by backend and in queue order within each.
+    /// Every task, in queue order.
     pub fn list_tasks(&self) -> Result<Vec<TaskRecord>> {
         self.store.list_tasks()
     }
@@ -315,9 +306,9 @@ impl ControlPlane {
     /// [`Self::command`] with the scheduler's decision on where a resume of
     /// a `Stopped` task goes: `queue_resume` sends it back to the queue
     /// (`Queued`, no reservation) instead of straight to `Provisioning`,
-    /// because the backend has no free slot. The task keeps its position
+    /// because no slot is free. The task keeps its position
     /// key, so it waits at the place the owner gave it. Decided by the
-    /// caller under the backend's schedule lock.
+    /// caller under the schedule lock.
     pub(crate) fn command_routed(
         &self,
         task_id: &TaskId,
@@ -846,35 +837,36 @@ impl ControlPlane {
         Ok(announced.then_some(record))
     }
 
-    /// Acquires the backend's lease with a new, higher fencing epoch.
+    /// Acquires the server's lease with a new, higher fencing epoch.
     ///
     /// Granted when no lease exists, the current one expired, or the same
     /// controller asks again (a restarted controller fences its own previous
     /// incarnation). Refused with [`OrchestrationError::LeaseHeld`] while
     /// another controller holds an unexpired lease.
-    pub fn acquire_lease(
-        &self,
-        backend_id: &BackendId,
-        controller_id: &str,
-        ttl: Duration,
-    ) -> Result<BackendLease> {
-        let _lock = self.store.lock_backend(backend_id)?;
+    ///
+    /// The first lease of a server starts above every epoch its tasks know
+    /// of: a server that kept one lease per backend leaves tasks that
+    /// remember those epochs.
+    pub fn acquire_lease(&self, controller_id: &str, ttl: Duration) -> Result<BackendLease> {
+        let _lock = self.store.lock_lease()?;
         let now = self.clock.now();
-        let current = self.store.load_lease(backend_id)?;
+        let current = self.store.load_lease()?;
         if let Some(current) = &current {
             if current.controller_id != controller_id && now < current.expires_at {
                 return Err(OrchestrationError::LeaseHeld {
-                    backend_id: backend_id.clone(),
                     holder: current.controller_id.clone(),
                     expires_at: current.expires_at,
                 });
             }
         }
+        let previous = match &current {
+            Some(lease) => lease.epoch,
+            None => self.store.highest_known_epoch()?,
+        };
         let lease = BackendLease {
             record_version: BACKEND_LEASE_VERSION,
-            backend_id: backend_id.clone(),
             controller_id: controller_id.to_string(),
-            epoch: current.map_or(1, |lease| lease.epoch + 1),
+            epoch: previous + 1,
             acquired_at: now,
             expires_at: now + ttl,
         };
@@ -884,19 +876,19 @@ impl ControlPlane {
 
     /// Extends the current lease, keeping its epoch.
     ///
-    /// Allowed even after expiry as long as nobody took the backend over:
+    /// Allowed even after expiry as long as nobody took the lease over:
     /// expiry only *permits* a takeover, it does not fence by itself.
     pub fn renew_lease(&self, token: &LeaseToken, ttl: Duration) -> Result<BackendLease> {
-        let _lock = self.store.lock_backend(&token.backend_id)?;
+        let _lock = self.store.lock_lease()?;
         let mut lease = self.current_lease(token)?;
         lease.expires_at = self.clock.now() + ttl;
         self.store.save_lease(&lease)?;
         Ok(lease)
     }
 
-    /// The backend's lease, if one was ever acquired.
-    pub fn lease(&self, backend_id: &BackendId) -> Result<Option<BackendLease>> {
-        self.store.load_lease(backend_id)
+    /// The server's lease, if one was ever acquired.
+    pub fn lease(&self) -> Result<Option<BackendLease>> {
+        self.store.load_lease()
     }
 
     /// Gives the lease up voluntarily (a controller shutting down cleanly),
@@ -904,27 +896,23 @@ impl ControlPlane {
     /// expiry. The epoch stays; the next acquisition increments it, which
     /// fences every report still in flight under this one.
     pub fn release_lease(&self, token: &LeaseToken) -> Result<BackendLease> {
-        let _lock = self.store.lock_backend(&token.backend_id)?;
+        let _lock = self.store.lock_lease()?;
         let mut lease = self.current_lease(token)?;
         lease.expires_at = lease.expires_at.min(self.clock.now());
         self.store.save_lease(&lease)?;
         Ok(lease)
     }
 
-    /// Ends `controller_id`'s hold on the backend's lease, if it holds it —
+    /// Ends `controller_id`'s hold on the lease, if it holds it —
     /// the lease half of revoking a controller identity (R37).
     ///
     /// Expiring the lease is enough to fence it: reports under an expired
     /// lease are refused, and the revoked identity can no longer
     /// authenticate to renew it. Returns the lease as it is afterwards, or
     /// `None` when `controller_id` did not hold it.
-    pub fn revoke_lease(
-        &self,
-        backend_id: &BackendId,
-        controller_id: &str,
-    ) -> Result<Option<BackendLease>> {
-        let _lock = self.store.lock_backend(backend_id)?;
-        let Some(mut lease) = self.store.load_lease(backend_id)? else {
+    pub fn revoke_lease(&self, controller_id: &str) -> Result<Option<BackendLease>> {
+        let _lock = self.store.lock_lease()?;
+        let Some(mut lease) = self.store.load_lease()? else {
             return Ok(None);
         };
         if lease.controller_id != controller_id {
@@ -935,20 +923,16 @@ impl ControlPlane {
         Ok(Some(lease))
     }
 
-    /// The backend's lease if `controller_id` holds it unexpired.
-    pub fn held_lease(
-        &self,
-        backend_id: &BackendId,
-        controller_id: &str,
-    ) -> Result<Option<BackendLease>> {
-        Ok(self.store.load_lease(backend_id)?.filter(|lease| {
+    /// The lease if `controller_id` holds it unexpired.
+    pub fn held_lease(&self, controller_id: &str) -> Result<Option<BackendLease>> {
+        Ok(self.store.load_lease()?.filter(|lease| {
             lease.controller_id == controller_id && self.clock.now() < lease.expires_at
         }))
     }
 
     /// Accepts a controller observation.
     ///
-    /// Refused unless the lease is the backend's current, unexpired one and
+    /// Refused unless the lease is the current, unexpired one and
     /// not older than the last accepted report; the desired generation is the
     /// current one; the resource version is not older than the last accepted
     /// one of the same incarnation; and the observation is legal from the
@@ -964,18 +948,10 @@ impl ControlPlane {
     /// is counted only once a controller confirms the loss.
     pub fn report(&self, report: ControllerReport) -> Result<ReportOutcome> {
         let (task, applied) = self.mutate(&report.task_id, |record, now| {
-            let lease = self.valid_lease(&report.lease)?;
-            if record.assignment.backend_id != lease.backend_id {
-                return Err(OrchestrationError::WrongBackend {
-                    task_id: record.task_id.clone(),
-                    assigned: record.assignment.backend_id.clone(),
-                    presented: lease.backend_id.clone(),
-                });
-            }
+            self.valid_lease(&report.lease)?;
             if let Some(last) = record.last_report_epoch {
                 if report.lease.epoch < last {
                     return Err(OrchestrationError::StaleLease {
-                        backend_id: lease.backend_id.clone(),
                         controller_id: report.lease.controller_id.clone(),
                         presented: report.lease.epoch,
                         current: Some(last),
@@ -1288,10 +1264,10 @@ impl ControlPlane {
     }
 
     /// A command ordered a new launch: no runner of it was ready yet, and
-    /// it is ordered under the backend's current lease epoch.
+    /// it is ordered under the current lease epoch.
     fn order_launch(&self, record: &mut TaskRecord) -> Result<()> {
         record.running_since = None;
-        if let Some(lease) = self.store.load_lease(&record.assignment.backend_id)? {
+        if let Some(lease) = self.store.load_lease()? {
             record.workload_epoch = record.workload_epoch.max(Some(lease.epoch));
         }
         Ok(())
@@ -1386,9 +1362,9 @@ impl ControlPlane {
         }
     }
 
-    /// The backend's current lease if `token` is it; otherwise fenced.
+    /// The current lease if `token` is it; otherwise fenced.
     fn current_lease(&self, token: &LeaseToken) -> Result<BackendLease> {
-        let current = self.store.load_lease(&token.backend_id)?;
+        let current = self.store.load_lease()?;
         match current {
             Some(lease)
                 if lease.epoch == token.epoch && lease.controller_id == token.controller_id =>
@@ -1396,7 +1372,6 @@ impl ControlPlane {
                 Ok(lease)
             }
             other => Err(OrchestrationError::StaleLease {
-                backend_id: token.backend_id.clone(),
                 controller_id: token.controller_id.clone(),
                 presented: token.epoch,
                 current: other.map(|lease| lease.epoch),
@@ -1406,7 +1381,7 @@ impl ControlPlane {
 
     /// [`Self::current_lease`], additionally refusing an expired one.
     ///
-    /// Called under the task lock but without the backend lock: the lease
+    /// Called under the task lock but without the lease lock: the lease
     /// file is replaced atomically and its epoch only grows, so a report
     /// validated just before a takeover is ordered before it, and every
     /// report validated after it is fenced. `last_report_epoch` then keeps the
@@ -1415,7 +1390,6 @@ impl ControlPlane {
         let lease = self.current_lease(token)?;
         if self.clock.now() >= lease.expires_at {
             return Err(OrchestrationError::LeaseExpired {
-                backend_id: lease.backend_id,
                 epoch: lease.epoch,
                 expires_at: lease.expires_at,
             });
@@ -1515,9 +1489,7 @@ fn archive(
 
 /// Whether a stored record was created from exactly this request.
 fn same_creation(record: &TaskRecord, request: &NewTask) -> bool {
-    record.launch_spec == request.launch_spec
-        && record.owner == request.owner
-        && record.assignment.backend_id == request.backend_id
+    record.launch_spec == request.launch_spec && record.owner == request.owner
 }
 
 /// Whether the stored record was created from a request with the same

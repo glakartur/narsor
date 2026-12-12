@@ -1,10 +1,10 @@
 //! The task list: what it holds, how events patch it, how a row looks.
 //!
 //! The list is the queue (D-T3). The server hands the tasks over in queue
-//! order — grouped by backend, in `rank` order within each — and **the client
+//! order — the server's one queue, in `rank` order — and **the client
 //! never sorts** (KTD "The server computes the list order"): a runner state event
 //! changes a row's icon and label in place, and only a [`TaskEventKind::Moved`]
-//! event, which carries the backend's whole new order, reorders rows. State is
+//! event, which carries the queue's whole new order, reorders rows. State is
 //! an attribute of a row, never a reason for it to move (D-T2, D-T5).
 //!
 //! Three things make that safe:
@@ -334,7 +334,7 @@ fn id_label(task_id: &str) -> String {
     format!("id:{}", short_task_id(task_id))
 }
 
-/// Whether the task's backend has no controller holding its lease right now:
+/// Whether no controller holds the server's lease right now:
 /// a task that is expected to be worked on is not being.
 fn controller_offline(task: &TaskSummary) -> bool {
     task.controller
@@ -395,12 +395,12 @@ pub struct Counters {
     pub problems: usize,
 }
 
-/// Slot occupancy of a backend, for the header (`slots 2/3`).
+/// Slot occupancy of the server, for the header (`slots 2/3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Slots {
     /// Slots in use.
     pub used: usize,
-    /// The backend's limit, known only while a task waits for capacity: the
+    /// The server's limit, known only while a task waits for capacity: the
     /// scheduler's verdict is the one place the control plane tells it.
     pub limit: Option<usize>,
 }
@@ -714,7 +714,7 @@ impl TaskList {
         self.tasks.iter().filter(|task| is_done(task)).count()
     }
 
-    /// `n`th queued task of its backend, counted in list order, for each
+    /// `n`th queued task, counted in list order, for each
     /// queued task. Hidden or not: only finished tasks hide, and they are not
     /// queued.
     /// What the row of `tasks[index]` shows.
@@ -825,14 +825,13 @@ impl TaskList {
             })
     }
 
-    /// Slot occupancy of the selected task's backend (else the first one).
+    /// Slot occupancy of the server's one queue; `None` without tasks.
     pub fn slots(&self) -> Option<Slots> {
-        let backend = self
-            .selected()
-            .or_else(|| self.tasks.first())
-            .map(|task| &task.backend_id)?;
+        if self.tasks.is_empty() {
+            return None;
+        }
         let mut held = 0;
-        for task in self.tasks.iter().filter(|task| task.backend_id == *backend) {
+        for task in &self.tasks {
             if let Some(QueueView {
                 reason: QueueReason::WaitingForCapacity { running, limit, .. },
                 ..
@@ -999,8 +998,8 @@ impl TaskList {
     /// * runner state, generation and revision are always patched — that is what
     ///   the stream is for;
     /// * [`TaskEventKind::QueueChanged`] replaces the scheduler verdict;
-    /// * [`TaskEventKind::Moved`] reorders the task's backend to the order it
-    ///   carries and renumbers its rows;
+    /// * [`TaskEventKind::Moved`] reorders the queue to the order it carries
+    ///   and renumbers its rows;
     /// * [`TaskEventKind::InputQueued`] and [`TaskEventKind::RunnerReported`]
     ///   patch the attention of the row (and the runner's status), so a
     ///   question or an answer shows without a read; a report that changes
@@ -1035,7 +1034,7 @@ impl TaskList {
         }
         if event.sequence == revision {
             if let TaskEventKind::Moved { order, .. } = &event.kind {
-                self.apply_order(index, order);
+                self.apply_order(order);
                 return EventEffect {
                     applied: true,
                     ..EventEffect::default()
@@ -1067,7 +1066,7 @@ impl TaskList {
         }
 
         match &event.kind {
-            TaskEventKind::Moved { order, .. } => self.apply_order(index, order),
+            TaskEventKind::Moved { order, .. } => self.apply_order(order),
             kind @ (TaskEventKind::OperatorCommandQueued { .. }
             | TaskEventKind::OperatorCommandResolved { .. }) => {
                 let (refresh, resolved) =
@@ -1132,50 +1131,29 @@ impl TaskList {
         }
     }
 
-    /// Reorders the rows of the backend of `tasks[index]` to `order` and
-    /// numbers them by it. The rows keep to the places the backend's rows
-    /// already occupy; a task `order` does not name (created since) goes last.
-    fn apply_order(&mut self, index: usize, order: &[crate::domain::TaskId]) {
-        let backend = self.tasks[index].backend_id.clone();
+    /// Reorders the rows to `order` and numbers them by it; a task `order`
+    /// does not name (created since, or archived) goes last.
+    fn apply_order(&mut self, order: &[crate::domain::TaskId]) {
         let place: HashMap<&crate::domain::TaskId, usize> =
             order.iter().enumerate().map(|(at, id)| (id, at)).collect();
-        let mut group = Vec::new();
-        let mut layout: Vec<Option<TaskSummary>> = Vec::with_capacity(self.tasks.len());
-        for task in std::mem::take(&mut self.tasks) {
-            if task.backend_id == backend {
-                group.push(task);
-                layout.push(None);
-            } else {
-                layout.push(Some(task));
-            }
-        }
-        group.sort_by_cached_key(|task| place.get(&task.task_id).copied().unwrap_or(usize::MAX));
-        for task in &mut group {
+        self.tasks
+            .sort_by_cached_key(|task| place.get(&task.task_id).copied().unwrap_or(usize::MAX));
+        for task in &mut self.tasks {
             if let Some(&position) = place.get(&task.task_id) {
                 task.rank = u32::try_from(position + 1).unwrap_or(u32::MAX);
             }
         }
-        let mut ordered = group.into_iter();
-        self.tasks = layout
-            .into_iter()
-            .filter_map(|kept| kept.or_else(|| ordered.next()))
-            .collect();
     }
 
     // -----------------------------------------------------------------
     // Moving
     // -----------------------------------------------------------------
 
-    /// Where the selected task sits among the shown rows of its backend, and
-    /// those rows' indices, the task itself left out.
+    /// Where the selected task sits among the shown rows, and those rows'
+    /// indices, the task itself left out.
     fn group_without_selected(&self) -> Option<(usize, Vec<usize>)> {
         let id = self.selected.as_deref()?;
-        let task = self.selected()?;
-        let group: Vec<usize> = self
-            .visible()
-            .into_iter()
-            .filter(|&index| self.tasks[index].backend_id == task.backend_id)
-            .collect();
+        let group = self.visible();
         let origin = group
             .iter()
             .position(|&index| self.tasks[index].task_id.as_str() == id)?;
@@ -1185,7 +1163,7 @@ impl TaskList {
         Some((origin, rest.collect()))
     }
 
-    /// The row next to the selected one, in its backend: `up` is the one
+    /// The row next to the selected one: `up` is the one
     /// above, otherwise the one below.
     pub fn neighbour(&self, up: bool) -> Option<&TaskSummary> {
         let (origin, rest) = self.group_without_selected()?;

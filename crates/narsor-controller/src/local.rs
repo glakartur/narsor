@@ -186,6 +186,16 @@ pub struct LocalArgs {
     /// delivered as environment variable NAME (repeatable).
     #[arg(long = "allow-env", value_name = "NAME")]
     pub allow_env: Vec<String>,
+
+    /// Started by a network server: tasks run in Docker by default; the
+    /// process mode needs `controller.local.insecure_process_mode`.
+    #[arg(long, hide = true)]
+    pub network_server: bool,
+
+    /// A workspace root allowed when `controller.local.workspace_roots` is
+    /// not set (the server's `server.local_workspace_roots`).
+    #[arg(long = "default-workspace-root", hide = true, value_name = "DIRECTORY")]
+    pub default_workspace_roots: Vec<String>,
 }
 
 /// The hidden helper commands of `narsor-controller local`, which
@@ -383,6 +393,8 @@ pub struct LocalSetup {
     /// How long a built task image is used before its component versions
     /// are checked again (Docker mode); `None` never checks again.
     pub docker_update_interval: Option<Duration>,
+    /// The host directories a task may use as its workspace.
+    pub workspace_roots: Vec<String>,
 }
 
 /// The controller's configuration step: the work mode and the HOME
@@ -397,7 +409,14 @@ fn configure(
     place: ControlPlanePlace,
     config: &Resolved,
 ) -> Result<LocalSetup, ControllerError> {
-    let mode = config.local_mode();
+    // Checked again here: a restart after the file changed cannot skip
+    // the consent.
+    let mode = if args.network_server {
+        local_controller::network_child_mode(config)
+            .map_err(|problem| ControllerError::usage(problem.to_string()))?
+    } else {
+        local_controller::work_mode(config, LocalMode::Process)
+    };
     if mode == LocalMode::Docker {
         if place == ControlPlanePlace::Remote {
             return Err(ControllerError::usage(format!(
@@ -415,7 +434,7 @@ fn configure(
             )));
         }
     }
-    if let Some(problem) = local_controller::problems(config).into_iter().next() {
+    if let Some(problem) = local_controller::problems(config, mode).into_iter().next() {
         return Err(ControllerError::usage(problem.to_string()));
     }
     let mut home = resolve_home(args, place, config)?;
@@ -428,6 +447,7 @@ fn configure(
         docker_update_interval: config
             .local_docker_update_interval()
             .map(Duration::from_secs),
+        workspace_roots: local_controller::workspace_roots(config, &args.default_workspace_roots),
     })
 }
 
@@ -536,7 +556,8 @@ pub fn check_command(file: Option<&Path>) -> ! {
     let resolved = resolve_config(file, false);
     let mut problems = narsor_shared::config::Problem::of_resolution(&resolved);
     if resolved.is_ok() {
-        problems.extend(local_controller::problems(&resolved));
+        let mode = local_controller::work_mode(&resolved, LocalMode::Process);
+        problems.extend(local_controller::problems(&resolved, mode));
     }
     narsor_shared::config::CheckReport::build("narsor-controller", &resolved, &problems)
         .print_and_exit()
@@ -691,8 +712,8 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
     if place == ControlPlanePlace::Remote {
         match client.heartbeat().await {
             Ok(heartbeat) => eprintln!(
-                "narsor-controller: serving backend '{}' as controller {}.",
-                heartbeat.backend_id, heartbeat.controller_id
+                "narsor-controller: serving the control plane as controller {}.",
+                heartbeat.controller_id
             ),
             Err(error) => tracing::warn!(%error, "controller: the first heartbeat failed"),
         }
@@ -961,6 +982,8 @@ mod tests {
             config: None,
             accept_host_home: false,
             allow_env: Vec::new(),
+            network_server: false,
+            default_workspace_roots: Vec::new(),
         }
     }
 
@@ -1074,5 +1097,48 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_controller_the_server_starts_uses_its_defaults_unless_the_configuration_sets_them() {
+        #[derive(clap::Parser)]
+        struct Command {
+            #[command(flatten)]
+            local: LocalArgs,
+        }
+        // The arguments exactly as the server hands them over.
+        let given = local_controller::default_args(true, &["/srv/repos".into()]);
+        let started =
+            <Command as clap::Parser>::try_parse_from(std::iter::once("local".into()).chain(given))
+                .unwrap()
+                .local;
+        let configure = |local: Option<&str>| {
+            configure(
+                &started,
+                ControlPlanePlace::Loopback,
+                &configuration(local, &[]),
+            )
+        };
+
+        let setup = configure(None).unwrap();
+        assert_eq!(setup.mode, LocalMode::Docker);
+        assert_eq!(setup.home.mode, HomeMode::Private);
+        assert_eq!(setup.workspace_roots, ["/srv/repos"]);
+
+        let set = "    mode: process\n    insecure_process_mode: true\n    workspace_roots: []\n";
+        let setup = configure(Some(set)).unwrap();
+        assert_eq!(setup.mode, LocalMode::Process);
+        assert!(setup.workspace_roots.is_empty(), "an empty list set counts");
+
+        // The file was edited to `process` while the server ran: the
+        // restarted child checks the consent itself.
+        let refused = configure(Some("    mode: process\n")).unwrap_err();
+        assert!(
+            refused
+                .message
+                .contains(SettingKey::LocalInsecureProcessMode.key()),
+            "{}",
+            refused.message
+        );
     }
 }

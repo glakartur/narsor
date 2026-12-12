@@ -16,8 +16,7 @@ use chrono::Duration;
 use narsor_engine::controller_protocol::error::ProtocolError;
 use narsor_engine::controller_protocol::{ProtocolConfig, ProtocolService, LOCAL_OWNER};
 use narsor_engine::domain::{
-    BackendId, ExecutionStatus, ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec,
-    TaskWorkspace,
+    ExecutionStatus, ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec, TaskWorkspace,
 };
 use narsor_engine::environment::EnvironmentCatalog;
 use narsor_engine::orchestration::{
@@ -44,10 +43,6 @@ impl Drop for Plane {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
     }
-}
-
-fn backend() -> BackendId {
-    BackendId::parse("k8s").unwrap()
 }
 
 fn launch_spec() -> TaskLaunchSpec {
@@ -88,7 +83,7 @@ impl Plane {
         .with_max_concurrent_tasks(Some(1));
         let lease = service
             .control_plane()
-            .acquire_lease(&backend(), "controller-a", Duration::minutes(5))
+            .acquire_lease("controller-a", Duration::minutes(5))
             .unwrap();
         let plane = Self {
             root,
@@ -103,7 +98,6 @@ impl Plane {
                 .create_task(NewTask::new(
                     TaskId::parse(id).unwrap(),
                     plane.owner.clone(),
-                    backend(),
                     launch_spec(),
                 ))
                 .unwrap();
@@ -232,7 +226,7 @@ impl Plane {
 
     /// The waiting task has no slot: the scheduler ran, and it holds none.
     fn assert_waiting_task_has_no_slot(&self, when: &str) {
-        self.service.reschedule(&backend());
+        self.service.reschedule();
         let waiting = self.record("waiting");
         assert!(
             waiting.reservation.is_none() && !waiting.holds_capacity(),
@@ -261,7 +255,7 @@ impl Plane {
 fn archive_stop_and_pause_do_not_free_the_slot_of_a_task_whose_snapshots_are_refused() {
     for earlier_snapshot in [false, true] {
         let plane = Plane::with_frozen_and_waiting_tasks();
-        plane.service.reschedule(&backend());
+        plane.service.reschedule();
         plane.launch_runner("frozen");
         if earlier_snapshot {
             plane.apply_one_good_snapshot("frozen");
@@ -322,7 +316,7 @@ fn ending_the_runner_by_hand_never_frees_the_slot_and_only_a_higher_limit_starts
 /// one through before it grew past the limit.
 fn workaround_of_the_operator(earlier_snapshot: bool) {
     let plane = Plane::with_frozen_and_waiting_tasks();
-    plane.service.reschedule(&backend());
+    plane.service.reschedule();
     plane.launch_runner("frozen");
     if earlier_snapshot {
         plane.apply_one_good_snapshot("frozen");

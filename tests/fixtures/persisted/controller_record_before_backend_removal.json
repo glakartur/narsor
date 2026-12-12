@@ -1,0 +1,12 @@
+{
+  "record_version": 2,
+  "controller_id": "ctl-18dcc5dc2916404f8410a8a5284e6ee1",
+  "backend_id": "k8s",
+  "name": "cluster-controller",
+  "public_key": "_udbBgtkvvXOw28YU9-h3GncUUwJNSv2YRQdyfK8SJM",
+  "enrolled_at": "2026-12-12T12:00:00Z",
+  "key_rotated_at": null,
+  "revoked_at": null,
+  "last_heartbeat_at": null,
+  "acknowledged": {}
+}

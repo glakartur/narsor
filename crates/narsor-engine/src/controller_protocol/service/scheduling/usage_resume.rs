@@ -9,10 +9,8 @@
 //! slot at once; this pass only acts on what is due. It runs on the
 //! daemon's scheduler tick, beside the resume policy's pass.
 
-use std::collections::{BTreeSet, HashMap};
-
 use crate::controller_protocol::service::ProtocolService;
-use crate::domain::{BackendId, TaskId};
+use crate::domain::TaskId;
 use crate::orchestration::{
     usage_resume_key, CommandActor, CommandRequest, OrchestrationError, OwnerCommand, TaskRecord,
 };
@@ -25,13 +23,13 @@ pub struct UsageResumePass {
 impl ProtocolService {
     /// Resumes every task whose wait for the usage limit is due.
     ///
-    /// A task is resumed only while a controller holds its backend's lease,
+    /// A task is resumed only while a controller holds the server's lease,
     /// like the resume policy does: otherwise the wait stays due and the
     /// next pass with the controller back takes it. Each resume is a
     /// `Resume` of the policy keyed [`usage_resume_key`] of the waiting
     /// generation and expecting it, so two passes write one receipt and an
     /// owner command that came first wins silently. The resume takes a
-    /// slot like the owner's does: on a full backend the task goes back to
+    /// slot like the owner's does: with no slot free the task goes back to
     /// the queue at its own place (D84).
     ///
     /// Failures are logged; the next pass retries.
@@ -45,34 +43,29 @@ impl ProtocolService {
         };
         let now = self.control.now();
         let mut pass = UsageResumePass::default();
-        let mut online: HashMap<BackendId, bool> = HashMap::new();
-        let mut resumed_on = BTreeSet::new();
+        let mut online: Option<bool> = None;
+        let mut resumed = false;
         for task in tasks.iter().filter(|task| task.usage_resume_due(now)) {
-            let backend_id = &task.assignment.backend_id;
-            let controller_online = *online
-                .entry(backend_id.clone())
-                .or_insert_with(|| self.controller_online(backend_id));
+            let controller_online = *online.get_or_insert_with(|| self.controller_online());
             if controller_online && self.usage_resume(task) {
                 pass.resumed.push(task.task_id.clone());
-                resumed_on.insert(backend_id.clone());
+                resumed = true;
             }
         }
-        for backend_id in resumed_on {
-            self.reschedule(&backend_id);
+        if resumed {
+            self.reschedule();
         }
         pass
     }
 
     fn usage_resume(&self, task: &TaskRecord) -> bool {
-        let backend_id = &task.assignment.backend_id;
         let request = CommandRequest::new(OwnerCommand::Resume, usage_resume_key(task.generation))
             .expecting_generation(task.generation)
             .issued_by(CommandActor::Policy);
         match self
             .control
-            .command_with_capacity_from(&task.task_id, request, || {
-                self.scheduling_policy(backend_id)
-            }) {
+            .command_with_capacity_from(&task.task_id, request, || self.scheduling_policy())
+        {
             Ok(outcome) if outcome.replayed => false,
             Ok(_) => {
                 tracing::info!(task = %task.task_id, "usage wait: resumed at the planned time");

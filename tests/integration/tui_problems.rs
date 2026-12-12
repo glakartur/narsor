@@ -20,7 +20,7 @@ use crate::task_app_support::{event, interrupted, listing, task, titled};
 /// A server on a free loopback port: the timeline of `t1` never comes,
 /// moving `t1` works, and every other path is a `404`.
 async fn stub() -> SocketAddr {
-    let moved = serde_json::to_value(task("t1", "local", "queued", 1)).unwrap();
+    let moved = serde_json::to_value(task("t1", "queued", 1)).unwrap();
     let app = axum::Router::new()
         .route(
             "/control/v1/tasks/t1/timeline",
@@ -48,7 +48,7 @@ async fn nothing_listening() -> SocketAddr {
 
 fn app_over(address: SocketAddr) -> TaskApp {
     let mut app = TaskApp::new(ApiClient::new(address, "token"), "local", None);
-    app.load(listing(vec![task("t1", "local", "running", 1)], "c1"));
+    app.load(listing(vec![task("t1", "running", 1)], "c1"));
     app
 }
 

@@ -2,7 +2,7 @@
 //!
 //! [`ProtocolService`] is the one door owners, controllers and runners go
 //! through to the [`ControlPlane`]: it scopes every request to the caller
-//! (an owner sees only its tasks, a controller only its backend's, a runner
+//! (an owner sees only its tasks, a controller the server's, a runner
 //! only its own incarnation's), turns records into the normalized wire
 //! views, and announces every accepted mutation on an in-process channel —
 //! which is what wakes long-polls and live event streams.
@@ -25,6 +25,8 @@ mod scheduling;
 mod sleep;
 pub use sleep::{BusyReason, SleepVerdict};
 mod tasks;
+#[cfg(test)]
+mod test_launches;
 #[cfg(test)]
 mod tests;
 
@@ -208,7 +210,7 @@ pub struct ProtocolService {
     /// shutdown). See [`ProtocolService::claim_observer_run_waiting`].
     observer_claims: watch::Sender<bool>,
     harness_usages: scheduling::HarnessUsages,
-    /// Most tasks processed at once across all backends; `None` for no limit.
+    /// Most tasks processed at once; `None` for no limit.
     max_concurrent_tasks: Mutex<Option<u32>>,
     /// The desired state delivered to each controller, in memory only.
     deliveries: runner_channel::Deliveries,

@@ -50,6 +50,6 @@ pub use security_validation::{
 };
 pub use settings::{
     agent_args_for, agent_args_key, render_value, AgentArgs, Section, SettingKey, SettingValue,
-    Source, AGENT_ARGS_ENV, DEFAULT_BACKEND, DEFAULT_TUI_REFRESH_SECS, EFFORT_SCALE, ENV_PREFIX,
-    MASK, MODEL_TIERS, NO_LIMIT, REMOVED_FLAT_KEYS,
+    Source, AGENT_ARGS_ENV, DEFAULT_TUI_REFRESH_SECS, EFFORT_SCALE, ENV_PREFIX, MASK, MODEL_TIERS,
+    NO_LIMIT, REMOVED_FLAT_KEYS, REMOVED_KEYS, SERVER_CONTROLLER_EXTERNAL, SERVER_CONTROLLER_LOCAL,
 };

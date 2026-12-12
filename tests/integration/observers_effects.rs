@@ -236,12 +236,13 @@ fn an_installation_with_no_owner_yet_creates_no_task() {
 
 #[test]
 fn a_refused_request_creates_nothing_and_a_later_call_tries_again() {
-    // The request pins a backend the catalogue does not have (yet), then
-    // names a workflow the catalogue does not have.
+    // The catalogue has no backend (yet), then the request names a workflow
+    // the catalogue does not have.
     let fx = Fixture::new();
     let run = fx.claim();
-    let mut on_later_backend = issue("ABC-1");
-    on_later_backend["backend_id"] = json!("later-backend");
+    let backend_file = fx.root.join("backends/k8s.yaml");
+    std::fs::remove_file(&backend_file).unwrap();
+    let on_later_backend = issue("ABC-1");
     let mut unknown_workflow = issue("ABC-1");
     unknown_workflow["launch"]["workflow_id"] = json!("no-such-workflow");
 
@@ -258,7 +259,7 @@ fn a_refused_request_creates_nothing_and_a_later_call_tries_again() {
     );
     assert_eq!(fx.tasks(), 0);
     EnvironmentCatalog::new(&fx.root)
-        .save_backend(&crate::environment_support::backend("later-backend"))
+        .save_backend(&crate::environment_support::backend("k8s"))
         .unwrap();
     let created = fx.create(&run, on_later_backend).unwrap();
     assert_eq!(created.outcome, ObserverEffectOutcome::Created);

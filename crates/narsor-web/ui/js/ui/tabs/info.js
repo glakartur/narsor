@@ -73,7 +73,6 @@ export function Info({ api, task }) {
   return html`<div class="info">
     <${Sheet} title="Sealed inputs" rows=${[
       ['task', task.task_id],
-      ['backend', task.backend_id],
       ['created', `${new Date(task.created_at).toLocaleString('en-GB')} (${ago(task, task.created_at)})`],
       ['launch digest', task.launch_digest],
       ['environment', task.environment_identity],
@@ -110,6 +109,6 @@ export function Info({ api, task }) {
       ['state', controller.freshness === 'live' ? 'online' : 'offline', controller.freshness === 'live' ? 'live' : 'attention'],
       ['heartbeat', controller.last_heartbeat_at ? ago(task, controller.last_heartbeat_at) : 'never', 'done'],
       ['lease epoch', String(controller.lease_epoch), 'done'],
-    ] : [['controller', 'none holds the backend lease', 'attention']]} />
+    ] : [['controller', 'none holds the lease', 'attention']]} />
   </div>`;
 }

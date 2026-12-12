@@ -7,7 +7,6 @@ use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::lease::lease_view;
 use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::*;
-use crate::domain::BackendId;
 
 impl ProtocolService {
     /// Every controller identity.
@@ -28,8 +27,8 @@ impl ProtocolService {
             .revoke_controller(controller_id)?
             .ok_or(ProtocolError::NotFound)?;
         // Its lease expired with it: new starts are withheld until another
-        // controller holds the backend, and the waiting tasks say so.
-        self.reschedule(&record.backend_id);
+        // controller holds the lease, and the waiting tasks say so.
+        self.reschedule();
         self.controller_view(&record)
     }
 
@@ -63,12 +62,9 @@ impl ProtocolService {
         self.credentials
             .record_heartbeat(&identity.controller_id)?
             .ok_or(ProtocolError::Unauthorized)?;
-        let lease = self
-            .control
-            .held_lease(&identity.backend_id, &identity.controller_id)?;
+        let lease = self.control.held_lease(&identity.controller_id)?;
         Ok(HeartbeatResponse {
             controller_id: identity.controller_id.clone(),
-            backend_id: identity.backend_id.clone(),
             server_time: self.control.now(),
             lease: lease.map(lease_view),
         })
@@ -76,10 +72,9 @@ impl ProtocolService {
 
     pub(crate) fn controller_presence(
         &self,
-        backend_id: &BackendId,
         now: DateTime<Utc>,
     ) -> ProtocolResult<Option<ControllerPresence>> {
-        let Some(lease) = self.control.lease(backend_id)? else {
+        let Some(lease) = self.control.lease()? else {
             return Ok(None);
         };
         let record = self.credentials.controller(&lease.controller_id)?;
@@ -104,13 +99,9 @@ impl ProtocolService {
     }
 
     fn controller_view(&self, record: &ControllerRecord) -> ProtocolResult<ControllerView> {
-        let holds_lease = self
-            .control
-            .held_lease(&record.backend_id, &record.controller_id)?
-            .is_some();
+        let holds_lease = self.control.held_lease(&record.controller_id)?.is_some();
         Ok(ControllerView {
             controller_id: record.controller_id.clone(),
-            backend_id: record.backend_id.to_string(),
             name: record.name.clone(),
             enrolled_at: record.enrolled_at,
             revoked_at: record.revoked_at,

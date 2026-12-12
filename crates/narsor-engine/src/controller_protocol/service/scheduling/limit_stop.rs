@@ -1,19 +1,16 @@
 //! Asking running tasks to stop when the limit of concurrent tasks is
 //! exceeded.
 //!
-//! The limit is the daemon's `server.max_concurrent_tasks` setting, shared by all
-//! backends. It can only be exceeded when the setting was lowered and the
-//! daemon restarted over tasks already holding slots, or when a backend that
-//! was unusable comes back. A backend the configuration cannot supply — it
-//! is unknown or unusable — admits nothing.
+//! The limit is the daemon's `server.max_concurrent_tasks` setting. It can
+//! only be exceeded when the setting was lowered and the daemon restarted
+//! over tasks already holding slots, or lowered while it runs.
 //!
 //! See [`crate::orchestration::ControlPlane::decide_limit_stop`] for which
 //! safe points are accepted.
 
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
-use crate::domain::BackendId;
-use crate::orchestration::{BackendAvailability, OrchestrationError, SchedulingPolicy};
+use crate::orchestration::{OrchestrationError, SchedulingPolicy};
 use narsor_protocol::controller::{ConcurrencyLimitView, MAX_CONCURRENT_TASKS_LIMIT};
 
 impl ProtocolService {
@@ -105,15 +102,9 @@ impl ProtocolService {
         }
     }
 
-    /// Backend availability and the global task budget are separate inputs
-    /// to the scheduler; neither is derived from the other's current load.
-    pub(crate) fn scheduling_policy(&self, backend_id: &BackendId) -> SchedulingPolicy {
-        let backend = match self.launch.check_backend(backend_id) {
-            Ok(()) => BackendAvailability::Available,
-            Err(error) => BackendAvailability::Unavailable(error.to_string()),
-        };
+    /// The scheduler's input: the task budget as it is now.
+    pub(crate) fn scheduling_policy(&self) -> SchedulingPolicy {
         SchedulingPolicy {
-            backend,
             max_concurrent_tasks: self.shared_limit(),
         }
     }

@@ -268,13 +268,13 @@ mod tests {
     use crate::domain::BackendId;
 
     fn reference(name: &str, delivery: SecretDelivery) -> SecretReference {
-        SecretReference {
-            backend: BackendId::parse("k8s").unwrap(),
-            name: name.to_string(),
-            tool: "tool".to_string(),
-            key: format!("secret/{name}"),
+        SecretReference::new(
+            BackendId::parse("k8s").unwrap(),
+            name,
+            "tool",
+            format!("secret/{name}"),
             delivery,
-        }
+        )
     }
 
     /// A secrets directory that deletes itself.

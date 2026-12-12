@@ -2340,11 +2340,10 @@ mod task_app_list {
 
     fn controlled(
         id: &str,
-        backend: &str,
         runner_state: &str,
         rank: u32,
     ) -> narsor_engine::controller_protocol::TaskSummary {
-        with_controller(task(id, backend, runner_state, rank))
+        with_controller(task(id, runner_state, rank))
     }
 
     /// The read the application does after an event: the task as the control
@@ -2377,9 +2376,9 @@ mod task_app_list {
             let queued_all = || {
                 listing(
                     vec![
-                        controlled("a", "local", "queued", 1),
-                        controlled("b", "local", "queued", 2),
-                        controlled("c", "local", "queued", 3),
+                        controlled("a", "queued", 1),
+                        controlled("b", "queued", 2),
+                        controlled("c", "queued", 3),
                     ],
                     "c0",
                 )
@@ -2455,7 +2454,7 @@ mod task_app_list {
         #[test]
         fn a_stale_event_does_not_undo_a_newer_read() {
             let mut app = app();
-            let mut running = controlled("a", "local", "running", 1);
+            let mut running = controlled("a", "running", 1);
             running.revision = 7;
             app.load(listing(vec![running], "c7"));
             app.on_stream(event(
@@ -2479,10 +2478,10 @@ mod task_app_list {
             let mut app = app();
             app.load(listing(
                 vec![
-                    controlled("done", "local", "running", 1),
-                    controlled("queue", "local", "queued", 2),
-                    controlled("fail", "local", "interrupted", 3),
-                    controlled("run", "local", "running", 4),
+                    controlled("done", "running", 1),
+                    controlled("queue", "queued", 2),
+                    controlled("fail", "interrupted", 3),
+                    controlled("run", "running", 4),
                 ],
                 "c",
             ));
@@ -2567,7 +2566,7 @@ mod task_app_list {
             queued.queue = Some(queue_view(QueueReason::Admitted));
             let queue_since = queued.queue.as_ref().unwrap().since;
 
-            let mut waiting = task("waiting", "local", "running", 2);
+            let mut waiting = task("waiting", "running", 2);
             waiting.state = TaskState::HumanNeeded;
             let attention_since = now - chrono::Duration::minutes(12);
             waiting
@@ -2579,16 +2578,16 @@ mod task_app_list {
                     waiting_id: "approval-1".into(),
                 });
 
-            let mut provisioning = task("provisioning", "local", "provisioning", 3);
+            let mut provisioning = task("provisioning", "provisioning", 3);
             provisioning.state_since = Some(now - chrono::Duration::seconds(30));
             provisioning.queue = Some(queue_view(QueueReason::Admitted));
             let provisioning_since = provisioning.state_since;
 
-            let mut running = task("running", "local", "running", 4);
+            let mut running = task("running", "running", 4);
             running.state_since = Some(now - chrono::Duration::minutes(5));
             let running_since = running.state_since;
 
-            let mut finished = task("finished", "local", "stopped", 5);
+            let mut finished = task("finished", "stopped", 5);
             finished.state = TaskState::Finished;
             finished.state_since = Some(now - chrono::Duration::minutes(9));
 
@@ -2621,10 +2620,7 @@ mod task_app_list {
         #[test]
         fn queue_changes_and_answers_patch_the_row_without_a_read() {
             let mut app = app();
-            let mut waiting_task = waiting(
-                controlled("a", "local", "running", 1),
-                AttentionKind::Question,
-            );
+            let mut waiting_task = waiting(controlled("a", "running", 1), AttentionKind::Question);
             waiting_task.runner = Some(narsor_runner());
             app.load(listing(vec![waiting_task, queued("b", 2)], "c"));
             assert_eq!(row(&app, "a").0, StateIcon::NeedsReply);
@@ -2683,7 +2679,7 @@ mod task_app_list {
 
         fn running_app(with_runner: bool) -> TaskApp {
             let mut app = app();
-            let mut task = controlled("a", "local", "running", 1);
+            let mut task = controlled("a", "running", 1);
             if with_runner {
                 task.runner = Some(narsor_runner());
             }
@@ -2734,11 +2730,7 @@ mod task_app_list {
             ));
             assert!(app.refresh_wanted(), "a question appeared");
 
-            let item = waiting(
-                controlled("a", "local", "running", 1),
-                AttentionKind::Question,
-            )
-            .attention[0]
+            let item = waiting(controlled("a", "running", 1), AttentionKind::Question).attention[0]
                 .clone();
             let mut app = running_app(true);
             app.on_stream(report(
@@ -2774,10 +2766,7 @@ mod task_app_list {
         fn a_problem_wins_over_a_question_in_the_attention_column() {
             let mut app = app();
             let both = waiting(
-                waiting(
-                    controlled("a", "local", "running", 1),
-                    AttentionKind::Question,
-                ),
+                waiting(controlled("a", "running", 1), AttentionKind::Question),
                 AttentionKind::FailedStep,
             );
             app.load(listing(vec![both], "c"));
@@ -2795,16 +2784,10 @@ mod task_app_list {
             let mut app = app();
             app.load(listing(
                 vec![
-                    controlled("a", "local", "running", 1),
-                    waiting(
-                        controlled("b", "local", "running", 2),
-                        AttentionKind::Question,
-                    ),
-                    controlled("c", "local", "running", 3),
-                    waiting(
-                        controlled("d", "local", "running", 4),
-                        AttentionKind::Problem,
-                    ),
+                    controlled("a", "running", 1),
+                    waiting(controlled("b", "running", 2), AttentionKind::Question),
+                    controlled("c", "running", 3),
+                    waiting(controlled("d", "running", 4), AttentionKind::Problem),
                 ],
                 "c",
             ));
@@ -2821,7 +2804,7 @@ mod task_app_list {
         #[test]
         fn space_with_nobody_waiting_says_so() {
             let mut app = app();
-            app.load(listing(vec![controlled("a", "local", "running", 1)], "c"));
+            app.load(listing(vec![controlled("a", "running", 1)], "c"));
             ch(&mut app, ' ');
             assert_eq!(app.list().selected_id(), Some("a"));
             assert!(note(&app).contains("waits for"));
@@ -2832,15 +2815,12 @@ mod task_app_list {
             let mut app = app();
             app.load(listing(
                 vec![
+                    waiting(controlled("a", "running", 1), AttentionKind::Approval),
                     waiting(
-                        controlled("a", "local", "running", 1),
-                        AttentionKind::Approval,
-                    ),
-                    waiting(
-                        controlled("b", "local", "running", 2),
+                        controlled("b", "running", 2),
                         AttentionKind::ProvisioningFailed,
                     ),
-                    controlled("c", "local", "running", 3),
+                    controlled("c", "running", 3),
                     waiting_for_capacity(queued("d", 4), 1, 2, 3),
                 ],
                 "c",
@@ -2856,9 +2836,9 @@ mod task_app_list {
             let mut app = app();
             app.load(listing(
                 vec![
-                    controlled("a", "local", "running", 1),
-                    controlled("b", "local", "paused", 2),
-                    controlled("c", "local", "provisioning", 3),
+                    controlled("a", "running", 1),
+                    controlled("b", "paused", 2),
+                    controlled("c", "provisioning", 3),
                 ],
                 "c",
             ));
@@ -2981,9 +2961,9 @@ mod task_app_list {
             assert_eq!(app.detail().tab(), DetailTab::Progress);
 
             let mut moved = vec![
-                controlled("a", "local", "running", 1),
-                controlled("b", "local", "queued", 2),
-                controlled("c", "local", "queued", 3),
+                controlled("a", "running", 1),
+                controlled("b", "queued", 2),
+                controlled("c", "queued", 3),
             ];
             moved[1].revision = 4;
             app.load(listing(moved, "c2"));
@@ -3000,7 +2980,7 @@ mod task_app_list {
             let mut app = app();
             let done = |id: &str, rank| {
                 with_runner(
-                    controlled(id, "local", "running", rank),
+                    controlled(id, "running", rank),
                     ExecutionStatus::Completed,
                     "done",
                 )
@@ -3028,7 +3008,7 @@ mod task_app_list {
         fn hiding_the_selected_finished_task_moves_the_selection_to_the_row_below() {
             let mut app = app();
             let done = with_runner(
-                controlled("x", "local", "running", 2),
+                controlled("x", "running", 2),
                 ExecutionStatus::Completed,
                 "done",
             );
@@ -3181,7 +3161,7 @@ mod task_app_list {
 
         fn running(id: &str) -> narsor_protocol::controller::TaskSummary {
             with_runner(
-                with_controller(task(id, "local", "running", 1)),
+                with_controller(task(id, "running", 1)),
                 ExecutionStatus::Running,
                 "review",
             )
@@ -3269,7 +3249,7 @@ mod task_app_list {
 
         fn running(id: &str, revision: u64) -> narsor_protocol::controller::TaskSummary {
             let mut task = with_runner(
-                with_controller(task(id, "local", "running", 1)),
+                with_controller(task(id, "running", 1)),
                 ExecutionStatus::Running,
                 "review",
             );
@@ -3459,7 +3439,7 @@ mod task_app_list {
         fn minus_on_a_running_task_says_so_and_sends_nothing() {
             let mut app = app();
             app.load(listing(
-                vec![queued("a", 1), controlled("b", "local", "running", 2)],
+                vec![queued("a", 1), controlled("b", "running", 2)],
                 "c",
             ));
             press(&mut app, KeyCode::Down);
@@ -3592,7 +3572,7 @@ mod task_app_detail {
 
     fn running(id: &str, rank: u32) -> narsor_engine::controller_protocol::TaskSummary {
         with_runner(
-            with_controller(task(id, "local", "running", rank)),
+            with_controller(task(id, "running", rank)),
             ExecutionStatus::Running,
             "review",
         )
@@ -4416,7 +4396,7 @@ mod task_app_detail {
 
         #[test]
         fn an_archived_task_says_its_storage_went_with_the_archiving() {
-            let archived = task("a", "local", "archived", 1);
+            let archived = task("a", "archived", 1);
             assert_eq!(readiness(&archived), Readiness::Archived);
             assert_eq!(
                 unstarted_message(&archived).as_deref(),
@@ -4438,7 +4418,7 @@ mod task_app_detail {
             let kept = timeline("a", vec![position("plan", PositionStatus::Succeeded)], None);
             progress.apply(3, Ok(kept));
             assert_eq!(closed_run_message(&progress), None);
-            let provisioning = task("b", "local", "provisioning", 2);
+            let provisioning = task("b", "provisioning", 2);
             assert_eq!(
                 unstarted_message(&provisioning).as_deref(),
                 Some("not started yet, queued")
@@ -4476,7 +4456,7 @@ mod task_app_detail {
                 drift_text(drift).map(|(text, _)| text)
             };
             let mut app = app();
-            app.load(listing(vec![task("a", "local", "stopped", 1)], "c"));
+            app.load(listing(vec![task("a", "stopped", 1)], "c"));
             app.sync_detail().await;
             assert!(app
                 .detail()
@@ -4491,7 +4471,7 @@ mod task_app_detail {
                 "the server cannot be reached"
             );
 
-            let mut differs = task("a", "local", "stopped", 1);
+            let mut differs = task("a", "stopped", 1);
             differs.environment_drift = Some(EnvironmentDrift::Differs {
                 catalogue_identity: "env-2".to_string(),
             });
@@ -4501,7 +4481,7 @@ mod task_app_detail {
                 Some("differs from the catalogue — use the action \"Refresh the environment\"")
             );
 
-            let mut refreshed = task("a", "local", "stopped", 1);
+            let mut refreshed = task("a", "stopped", 1);
             refreshed.generation = 2;
             refreshed.revision = 2;
             app.load(listing(vec![refreshed], "c2"));
@@ -6055,7 +6035,7 @@ mod task_app_waiting {
 
     fn running(id: &str, rank: u32) -> narsor_engine::controller_protocol::TaskSummary {
         with_runner(
-            with_controller(task(id, "local", "running", rank)),
+            with_controller(task(id, "running", rank)),
             ExecutionStatus::InputNeeded,
             "review_scope",
         )
@@ -6555,11 +6535,7 @@ mod task_app_waiting {
     #[test]
     fn write_to_the_agent_is_offered_on_a_failed_step_with_the_servers_description() {
         let failed = waiting_on(
-            with_runner(
-                task("a", "local", "stopped", 1),
-                ExecutionStatus::Failed,
-                "work",
-            ),
+            with_runner(task("a", "stopped", 1), ExecutionStatus::Failed, "work"),
             AttentionKind::FailedStep,
             "fk1",
             Some("work"),
@@ -6739,7 +6715,7 @@ mod task_app_waiting {
     #[test]
     fn a_paste_does_not_answer_a_confirmation_window() {
         let failed = waiting_on(
-            task("a", "local", "interrupted", 1),
+            task("a", "interrupted", 1),
             AttentionKind::ProvisioningFailed,
             "provisioning-1",
             None,
@@ -7426,7 +7402,7 @@ mod task_app_waiting {
     #[test]
     fn a_failed_provisioning_starts_again_or_archives_after_the_confirmation_window() {
         let failed = waiting_on(
-            task("a", "local", "interrupted", 1),
+            task("a", "interrupted", 1),
             AttentionKind::ProvisioningFailed,
             "provisioning-1",
             None,
@@ -8042,7 +8018,7 @@ mod task_app_actions {
 
     fn running(id: &str, rank: u32) -> TaskSummary {
         with_runner(
-            with_controller(task(id, "local", "running", rank)),
+            with_controller(task(id, "running", rank)),
             ExecutionStatus::Running,
             "review",
         )
@@ -8050,14 +8026,14 @@ mod task_app_actions {
 
     fn finished(id: &str, rank: u32) -> TaskSummary {
         with_runner(
-            with_controller(task(id, "local", "running", rank)),
+            with_controller(task(id, "running", rank)),
             ExecutionStatus::Completed,
             "done",
         )
     }
 
     fn runner_state(word: &str) -> TaskSummary {
-        with_controller(task("a", "local", word, 1))
+        with_controller(task("a", word, 1))
     }
 
     /// A title for the row, and nothing else: the actions the test put on the
@@ -9862,7 +9838,7 @@ mod task_app_conductor {
 
     fn running(id: &str, rank: u32) -> TaskSummary {
         with_conductor(with_runner(
-            with_controller(task(id, "local", "running", rank)),
+            with_controller(task(id, "running", rank)),
             ExecutionStatus::Running,
             "review",
         ))
@@ -13949,7 +13925,7 @@ mod task_app_harness {
 
     fn running(id: &str) -> narsor_engine::controller_protocol::TaskSummary {
         with_runner(
-            with_controller(task(id, "local", "running", 1)),
+            with_controller(task(id, "running", 1)),
             ExecutionStatus::Running,
             "review",
         )
@@ -14559,7 +14535,7 @@ mod task_app_state_icons {
 
     fn running(id: &str) -> TaskSummary {
         with_controller(with_runner(
-            task(id, "local", "running", 1),
+            task(id, "running", 1),
             ExecutionStatus::Running,
             "edit",
         ))
@@ -14623,7 +14599,7 @@ mod task_app_state_icons {
 
     #[test]
     fn a_task_being_provisioned_is_starting_not_queued() {
-        let starting = with_controller(task("a", "local", "provisioning", 1));
+        let starting = with_controller(task("a", "provisioning", 1));
         assert_eq!(starting.state, TaskState::Queued);
         assert_eq!(state_icon(&starting), StateIcon::Starting);
     }
@@ -14647,17 +14623,14 @@ mod task_app_state_icons {
     #[test]
     fn pausing_and_a_stop_by_hand_differ_and_a_policy_pause_is_running() {
         let pausing = in_state(
-            with_controller(task("a", "local", "pause_requested", 1)),
+            with_controller(task("a", "pause_requested", 1)),
             TaskState::Paused,
         );
         assert_eq!(state_icon(&pausing), StateIcon::Pausing);
-        let stopped = in_state(
-            with_controller(task("a", "local", "stopped", 1)),
-            TaskState::Paused,
-        );
+        let stopped = in_state(with_controller(task("a", "stopped", 1)), TaskState::Paused);
         assert_eq!(state_icon(&stopped), StateIcon::Stopped);
         let by_policy = in_state(
-            with_controller(task("a", "local", "pause_requested", 1)),
+            with_controller(task("a", "pause_requested", 1)),
             TaskState::Running,
         );
         assert_eq!(state_icon(&by_policy), StateIcon::Running);
@@ -14765,10 +14738,7 @@ mod task_app_state_icons {
                 titled(in_state(running("c"), TaskState::Finished), "finished"),
                 titled(in_state(running("d"), TaskState::Error), "failed"),
                 titled(
-                    in_state(
-                        with_controller(task("e", "local", "stopped", 4)),
-                        TaskState::Paused,
-                    ),
+                    in_state(with_controller(task("e", "stopped", 4)), TaskState::Paused),
                     "stopped",
                 ),
             ],
@@ -15030,7 +15000,7 @@ mod task_app_state {
 
     fn running(revision: u64) -> TaskSummary {
         let mut task = with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::Running,
             "review",
         );

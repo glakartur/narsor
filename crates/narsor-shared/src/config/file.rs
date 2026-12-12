@@ -202,6 +202,8 @@ pub struct ParsedFile {
     pub values: FileValues,
     /// Every complaint, sorted by key.
     pub errors: Vec<FileError>,
+    /// The removed keys the file sets, skipped ([`settings::REMOVED_KEYS`]).
+    pub removed: Vec<&'static str>,
 }
 
 impl ParsedFile {
@@ -222,8 +224,8 @@ impl ParsedFile {
     /// A whole-file failure: nothing could be read at all.
     fn failed(error: FileError) -> Self {
         Self {
-            values: FileValues::default(),
             errors: vec![error],
+            ..Self::default()
         }
     }
 }
@@ -325,6 +327,7 @@ pub fn parse(path: &Path, contents: &str, scope: &Scope) -> ParsedFile {
         path,
         values: BTreeMap::new(),
         errors: Vec::new(),
+        removed: Vec::new(),
     };
 
     for (raw_key, raw_value) in &mapping {
@@ -347,7 +350,10 @@ pub fn parse(path: &Path, contents: &str, scope: &Scope) -> ParsedFile {
     }
 
     let Walk {
-        values, mut errors, ..
+        values,
+        mut errors,
+        removed,
+        ..
     } = walk;
 
     // Sorted by path so that the same file always produces the same report,
@@ -361,6 +367,7 @@ pub fn parse(path: &Path, contents: &str, scope: &Scope) -> ParsedFile {
     ParsedFile {
         values: FileValues { values },
         errors,
+        removed,
     }
 }
 
@@ -369,6 +376,7 @@ struct Walk<'a> {
     path: &'a Path,
     values: BTreeMap<SettingKey, SettingValue>,
     errors: Vec<FileError>,
+    removed: Vec<&'static str>,
 }
 
 impl Walk<'_> {
@@ -394,6 +402,10 @@ impl Walk<'_> {
                     };
                     if SettingKey::from_key(&child).is_some() || SettingKey::is_group(&child) {
                         self.node(child, raw_value);
+                    } else if let Some(&(removed, _)) =
+                        settings::REMOVED_KEYS.iter().find(|(key, _)| *key == child)
+                    {
+                        self.removed.push(removed);
                     } else {
                         self.errors.push(FileError::UnknownKey {
                             path: self.path.to_path_buf(),
@@ -605,10 +617,6 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
             duration_value(setting, seconds)
         }
 
-        SettingKey::DefaultBackend => BackendId::parse(text)
-            .map(|id| SettingValue::Text(id.to_string()))
-            .map_err(|error| error.to_string()),
-
         SettingKey::DefaultProfile => BackendId::parse(text)
             .map(|_| SettingValue::Text(text.to_string()))
             // The same character set as a backend id; only the word differs.
@@ -618,6 +626,19 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
             text,
             "server mode",
             &[settings::SERVER_MODE_TRUSTED, settings::SERVER_MODE_NETWORK],
+        ),
+
+        // Empty text is "not set" (see `SettingKey::built_in`).
+        SettingKey::ServerController if text.trim().is_empty() => {
+            Ok(SettingValue::Text(String::new()))
+        }
+        SettingKey::ServerController => one_of(
+            text,
+            "server controller",
+            &[
+                settings::SERVER_CONTROLLER_LOCAL,
+                settings::SERVER_CONTROLLER_EXTERNAL,
+            ],
         ),
 
         SettingKey::TlsTermination => one_of(
@@ -782,7 +803,7 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
             super::security_validation::parse_redirect_uri(text).map(SettingValue::Text)
         }
 
-        SettingKey::LocalWorkspaceRoots => {
+        SettingKey::LocalWorkspaceRoots | SettingKey::LocalControllerWorkspaceRoots => {
             let items = split_list(text);
             let mut roots = Vec::with_capacity(items.len());
             for item in &items {
@@ -801,9 +822,9 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
 
         SettingKey::LocalMode => one_of(text, "local work mode", &settings::LOCAL_MODES),
 
-        SettingKey::ObserverEnabled | SettingKey::ObserverInsecureSameUser => {
-            one_of(text, "boolean", &["false", "true"])
-        }
+        SettingKey::ObserverEnabled
+        | SettingKey::ObserverInsecureSameUser
+        | SettingKey::LocalInsecureProcessMode => one_of(text, "boolean", &["false", "true"]),
 
         SettingKey::ObserverServerUrl => {
             let written = text.trim();
@@ -844,14 +865,6 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
             }
             Ok(SettingValue::Text(written.to_string()))
         }
-
-        // Empty text is "no bootstrap enrollment".
-        SettingKey::BootstrapEnrollmentBackend if text.trim().is_empty() => {
-            Ok(SettingValue::Text(String::new()))
-        }
-        SettingKey::BootstrapEnrollmentBackend => BackendId::parse(text.trim())
-            .map(|id| SettingValue::Text(id.to_string()))
-            .map_err(|error| error.to_string()),
 
         SettingKey::BootstrapEnrollmentName => Ok(SettingValue::Text(text.trim().to_string())),
 

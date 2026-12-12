@@ -1,13 +1,11 @@
 //! Finding an owner's tasks.
 
-use std::collections::HashMap;
-
 use chrono::{DateTime, Utc};
 
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::*;
-use crate::domain::{BackendId, TaskId};
+use crate::domain::TaskId;
 use crate::orchestration::{OwnerRef, TaskRecord};
 
 impl ProtocolService {
@@ -35,10 +33,8 @@ impl ProtocolService {
         let all = self.control.list_tasks()?;
         let store = self.control.store();
         let index = store.archive_index()?;
-        // Positions count every owner's tasks: the queue is the backend's.
+        // Positions count every owner's tasks: the queue is the server's.
         let positions = crate::orchestration::scheduler::queue_positions(&all);
-        // So does the order of backends: every owner's oldest task counts.
-        let order = crate::orchestration::store::BackendOrder::of(&all, &index);
         let listed: std::collections::HashSet<TaskId> =
             all.iter().map(|record| record.task_id.clone()).collect();
         for record in all {
@@ -65,8 +61,7 @@ impl ProtocolService {
                 kept.push(record);
             }
         }
-        // Backends keep the order of their oldest task, archived or not.
-        crate::orchestration::store::sort_for_listing(&mut kept, &order);
+        kept.sort_by(crate::orchestration::store::queue_order);
         if archived == Some(true) {
             kept.sort_by(|a, b| {
                 archived_at(b)
@@ -75,20 +70,11 @@ impl ProtocolService {
             });
         }
         let now = self.control.now();
-        let mut presences: HashMap<&BackendId, Option<ControllerPresence>> = HashMap::new();
+        let controller = self.controller_presence(now)?;
         let mut tasks = Vec::with_capacity(kept.len());
         for record in &kept {
-            let backend_id = &record.assignment.backend_id;
-            let controller = match presences.get(backend_id) {
-                Some(controller) => controller.clone(),
-                None => {
-                    let controller = self.controller_presence(backend_id, now)?;
-                    presences.insert(backend_id, controller.clone());
-                    controller
-                }
-            };
             let rank = positions.get(&record.task_id).copied().unwrap_or(0);
-            tasks.push(self.summarize_with(record, now, controller, rank)?);
+            tasks.push(self.summarize_with(record, now, controller.clone(), rank)?);
         }
         Ok(TaskListResponse {
             tasks,

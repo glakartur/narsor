@@ -19,7 +19,7 @@ use narsor_engine::config::Scope;
 use narsor_engine::controller_protocol::{
     OwnerCommandRequest, ProtocolService, RefreshEnvironmentRequest,
 };
-use narsor_engine::domain::{BackendId, TaskId};
+use narsor_engine::domain::TaskId;
 use narsor_engine::orchestration::{
     ControlPlane, ControllerReport, LeaseToken, Observation, ObservedSummary, OwnerCommand,
 };
@@ -104,10 +104,11 @@ impl Fixture {
         let catalog = root.join("catalog");
         fs::create_dir_all(&state).unwrap();
         fs::create_dir_all(&catalog).unwrap();
+        let resolver = crate::environment_support::seeded_resolver(&state);
         crate::environment_support::local_backend(&state, BACKEND);
         let service = Arc::new(ProtocolService::new(
             ControlPlane::new(ServerStatePaths::new(&state)),
-            crate::environment_support::seeded_resolver(&state),
+            resolver,
         ));
         let server = start_with_services(
             catalog,
@@ -135,7 +136,6 @@ impl Fixture {
         self.client
             .create_control_task(&CreateTaskRequest {
                 task_id: Some(TASK.to_string()),
-                backend_id: Some(BACKEND.to_string()),
                 launch: LaunchRequest {
                     workflow_id: "wf".to_string(),
                     workflow_version: 1,
@@ -153,14 +153,13 @@ impl Fixture {
     }
 
     fn start(&self) -> LeaseToken {
-        let backend = BackendId::parse(BACKEND).unwrap();
         let lease = self
             .service
             .control_plane()
-            .acquire_lease(&backend, "controller-sweep", Duration::days(1))
+            .acquire_lease("controller-sweep", Duration::days(1))
             .expect("acquire lease")
             .token();
-        self.service.reschedule(&backend);
+        self.service.reschedule();
         self.report(&lease, Observation::StartAccepted);
         lease
     }

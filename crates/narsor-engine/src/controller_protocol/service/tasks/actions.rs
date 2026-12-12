@@ -1146,7 +1146,6 @@ mod tests {
     fn summary(runner_state: &str, state: &str, holds_slot: bool) -> TaskSummary {
         serde_json::from_value(json!({
             "task_id": "task-1",
-            "backend_id": "backend-a",
             "runner_state": runner_state,
             "state": state,
             "holds_slot": holds_slot,
@@ -1708,65 +1707,6 @@ mod tests {
         assert_eq!(unknown, TaskActionId::Unrecognized);
     }
 
-    /// A launch resolver for a service that creates no task through it.
-    struct NoLaunches;
-
-    impl crate::environment::LaunchResolver for NoLaunches {
-        fn resolve(
-            &self,
-            _intent: &crate::environment::LaunchIntent,
-        ) -> Result<crate::environment::ResolvedLaunch, crate::environment::LaunchError> {
-            Err(crate::environment::LaunchError::UnknownBackend(
-                "k8s".to_string(),
-            ))
-        }
-
-        fn resolve_environment(
-            &self,
-            backend: &crate::domain::BackendId,
-            _spec: &crate::domain::TaskLaunchSpec,
-        ) -> Result<crate::domain::ResolvedEnvironment, crate::environment::LaunchError> {
-            Err(crate::environment::LaunchError::UnknownBackend(
-                backend.to_string(),
-            ))
-        }
-
-        fn check_backend(
-            &self,
-            backend: &crate::domain::BackendId,
-        ) -> Result<(), crate::environment::LaunchError> {
-            Err(crate::environment::LaunchError::UnknownBackend(
-                backend.to_string(),
-            ))
-        }
-
-        fn slot_release_timings(
-            &self,
-            backend: &crate::domain::BackendId,
-        ) -> Result<crate::environment::SlotReleaseTimings, crate::environment::LaunchError>
-        {
-            Err(crate::environment::LaunchError::UnknownBackend(
-                backend.to_string(),
-            ))
-        }
-
-        fn configured_default_backend(&self) -> String {
-            "k8s".to_string()
-        }
-
-        fn backend_record(
-            &self,
-            _backend: &crate::domain::BackendId,
-        ) -> Result<Option<crate::environment::BackendRecord>, crate::environment::LaunchError>
-        {
-            Ok(None)
-        }
-
-        fn has_repository(&self, _id: &str) -> Result<bool, crate::environment::LaunchError> {
-            Ok(false)
-        }
-    }
-
     /// A service over a real control plane in `root`, and a task of it in
     /// `runner_state`, without a runner.
     fn service_and_record(
@@ -1774,7 +1714,7 @@ mod tests {
         runner_state: RunnerState,
     ) -> (ProtocolService, TaskRecord) {
         use crate::domain::{
-            BackendId, GitIdentity, ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec,
+            GitIdentity, ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec,
             TaskRepository, TaskRepositorySource, TaskWorkspace,
         };
         use crate::orchestration::{ControlPlane, NewTask, OwnerRef};
@@ -1805,12 +1745,16 @@ mod tests {
             .create_task(NewTask::new(
                 TaskId::parse("task-1").unwrap(),
                 OwnerRef::new("oidc:https://issuer|owner"),
-                BackendId::parse("k8s").unwrap(),
                 spec,
             ))
             .unwrap();
         record.runner_state = runner_state;
-        let service = ProtocolService::new(control, std::sync::Arc::new(NoLaunches));
+        let service = ProtocolService::new(
+            control,
+            std::sync::Arc::new(
+                crate::controller_protocol::service::test_launches::NoLaunches::default(),
+            ),
+        );
         (service, record)
     }
 
@@ -2242,31 +2186,27 @@ terminal_states: { completed: completed, cancelled: cancelled }
 
     #[test]
     fn clients_see_the_position_among_the_tasks_that_are_not_archived() {
-        // The queue is the backend's: another owner's task ahead in it
-        // counts, a task on another backend does not.
-        use crate::domain::{BackendId, TaskId};
+        // The queue is the server's: another owner's task ahead in it
+        // counts.
+        use crate::domain::TaskId;
         use crate::orchestration::{CommandRequest, NewTask, OwnerRef, TaskEventKind};
         use narsor_protocol::controller::{MoveTaskRequest, MoveTaskTarget};
         let root = temp_root();
         let (service, first) = service_and_record(&root, RunnerState::Queued);
         let owner = first.owner.clone();
         let other_owner = OwnerRef::new("oidc:https://issuer|other");
-        let backend = first.assignment.backend_id.clone();
-        let other_backend = BackendId::parse("local").unwrap();
         let id = |id: &str| TaskId::parse(id).unwrap();
-        for (task_id, task_owner, task_backend) in [
-            ("elsewhere-1", &owner, &other_backend),
-            ("task-2", &owner, &backend),
-            ("other-1", &other_owner, &backend),
-            ("task-3", &owner, &backend),
-            ("task-4", &owner, &backend),
+        for (task_id, task_owner) in [
+            ("task-2", &owner),
+            ("other-1", &other_owner),
+            ("task-3", &owner),
+            ("task-4", &owner),
         ] {
             service
                 .control
                 .create_task(NewTask::new(
                     id(task_id),
                     task_owner.clone(),
-                    task_backend.clone(),
                     first.launch_spec.clone(),
                 ))
                 .unwrap();
@@ -2290,7 +2230,6 @@ terminal_states: { completed: completed, cancelled: cancelled }
         assert_eq!(
             ranks,
             [
-                ("elsewhere-1".to_string(), 1),
                 ("task-1".to_string(), 1),
                 ("task-2".to_string(), 0),
                 ("task-3".to_string(), 3),

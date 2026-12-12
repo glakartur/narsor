@@ -63,7 +63,6 @@ async fn instance(secret_file: Option<&str>) -> Instance {
     let report = register(
         &control,
         &BootstrapPlan {
-            backend: "k8s".to_string(),
             name: Some("narsor-controller".to_string()),
             code_file,
         },
@@ -164,7 +163,6 @@ async fn the_bootstrap_status_follows_claim_and_enrollment() {
     assert_eq!(state_of(&status(&instance).await), BootstrapState::Enrolled);
     let identity = ControllerIdentity {
         controller_id: enrolled.controller_id,
-        backend_id: enrolled.backend_id,
     };
     instance
         .control

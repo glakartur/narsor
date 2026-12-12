@@ -9,17 +9,16 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use serde_json::json;
 
 use super::*;
-use crate::automations::{
-    AutomationCatalog, AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
-};
+use crate::automations::HookPhase;
 use crate::controller_protocol::credentials::{RunnerIdentity, RunnerRole};
 use crate::controller_protocol::error::ProtocolError;
+use crate::controller_protocol::service::test_launches::NoLaunches;
 use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::ObserverDecideRequest;
 use crate::domain::ExecutionStatus;
 use crate::domain::{
-    BackendId, GitIdentity, ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec,
-    TaskRepository, TaskRepositorySource, TaskWorkspace, WorkflowDefinition,
+    GitIdentity, ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec, TaskRepository,
+    TaskRepositorySource, TaskWorkspace, WorkflowDefinition,
 };
 use crate::observers::{
     queue_entry_id, AutomationKey, AutomationRecord, AutomationState, LastRun, ObserverMode,
@@ -38,89 +37,6 @@ pub(in crate::controller_protocol::service) struct ManualClock(Mutex<DateTime<Ut
 impl Clock for ManualClock {
     fn now(&self) -> DateTime<Utc> {
         *self.0.lock().unwrap()
-    }
-}
-
-/// Resolves no launch: the schedule never launches anything. Serves the
-/// automation catalogue under `catalog`.
-struct NoLaunches {
-    catalog: PathBuf,
-}
-
-impl crate::environment::LaunchResolver for NoLaunches {
-    fn resolve(
-        &self,
-        _intent: &crate::environment::LaunchIntent,
-    ) -> Result<crate::environment::ResolvedLaunch, crate::environment::LaunchError> {
-        Err(crate::environment::LaunchError::UnknownBackend(
-            "k8s".to_string(),
-        ))
-    }
-
-    fn resolve_environment(
-        &self,
-        backend: &crate::domain::BackendId,
-        _spec: &crate::domain::TaskLaunchSpec,
-    ) -> Result<crate::domain::ResolvedEnvironment, crate::environment::LaunchError> {
-        Err(crate::environment::LaunchError::UnknownBackend(
-            backend.to_string(),
-        ))
-    }
-
-    fn check_backend(&self, backend: &BackendId) -> Result<(), crate::environment::LaunchError> {
-        Err(crate::environment::LaunchError::UnknownBackend(
-            backend.to_string(),
-        ))
-    }
-
-    fn slot_release_timings(
-        &self,
-        backend: &BackendId,
-    ) -> Result<crate::environment::SlotReleaseTimings, crate::environment::LaunchError> {
-        Err(crate::environment::LaunchError::UnknownBackend(
-            backend.to_string(),
-        ))
-    }
-
-    fn configured_default_backend(&self) -> String {
-        "k8s".to_string()
-    }
-
-    fn backend_record(
-        &self,
-        _backend: &BackendId,
-    ) -> Result<Option<crate::environment::BackendRecord>, crate::environment::LaunchError> {
-        Ok(None)
-    }
-
-    fn workflow_definition(
-        &self,
-        workflow_id: &str,
-    ) -> Result<WorkflowDefinition, crate::environment::LaunchError> {
-        if workflow_id == "triage" {
-            Ok(triage_workflow())
-        } else {
-            Err(crate::environment::LaunchError::UnknownWorkflow {
-                workflow: workflow_id.to_string(),
-                message: "not in the catalogue".to_string(),
-            })
-        }
-    }
-
-    fn has_repository(&self, _id: &str) -> Result<bool, crate::environment::LaunchError> {
-        Ok(false)
-    }
-
-    fn automation_catalog(&self) -> AutomationCatalogLoad {
-        AutomationCatalog::new(&self.catalog).load()
-    }
-
-    fn automation_script(
-        &self,
-        automation: &str,
-        phase: HookPhase,
-    ) -> Result<AutomationScript, AutomationCatalogError> {
-        AutomationCatalog::new(&self.catalog).script(automation, phase)
     }
 }
 
@@ -152,7 +68,8 @@ impl Fixture {
         let service = ProtocolService::new(
             control,
             Arc::new(NoLaunches {
-                catalog: root.join("catalog"),
+                catalog: Some(root.join("catalog")),
+                workflows: vec![triage_workflow()],
             }),
         );
         Self {
@@ -270,12 +187,7 @@ impl Fixture {
         let task_id = TaskId::parse(id).unwrap();
         self.service
             .control_plane()
-            .create_task(NewTask::new(
-                task_id.clone(),
-                owner(),
-                BackendId::parse("k8s").unwrap(),
-                spec,
-            ))
+            .create_task(NewTask::new(task_id.clone(), owner(), spec))
             .unwrap();
         task_id
     }

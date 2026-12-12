@@ -245,7 +245,7 @@ check_enrollment() {
     step "Enrollment in $ns"
     forward "$ns"
     python3 deploy/kind/dev-oidc.py mint "$WORK/oidc" --port "$OIDC_PORT" --out "$WORK/token" >&2
-    status="$(public POST /control/v1/backends/k8s/enrollments true '{"name": "kind"}')"
+    status="$(public POST /control/v1/enrollments true '{"name": "kind"}')"
     [[ "$status" == 200 || "$status" == 201 ]] \
         || fail "enrollment code: HTTP $status $(cat "$WORK/body")"
     code="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["enrollment_code"])' "$WORK/body")"

@@ -16,14 +16,11 @@ use crate::{
         commands::{controller_program, CliError, Result},
         prompt,
     },
-    config::{self, ConfigCascade, Scope, Section, SettingKey, SettingValue},
-    domain::BackendId,
+    config::{
+        self, local_controller::PROCESS_MODE_RISK, ConfigCascade, Scope, Section, SettingKey,
+        SettingValue,
+    },
 };
-
-struct WorkstationBackend {
-    id: BackendId,
-    catalog_dir: PathBuf,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum InitRole {
@@ -115,14 +112,18 @@ pub struct InitOptions {
     #[arg(long = "trusted-proxy", value_name = "IP_OR_CIDR")]
     trusted_proxies: Vec<String>,
 
-    /// Unique catalogue ID for the same-VM workstation backend.
-    #[arg(long, value_name = "ID")]
-    backend_id: Option<String>,
-
     /// How local tasks run (local role): process (on the host as your user)
-    /// or docker (in a hardened container; needs rootful Docker).
+    /// or docker (in a hardened container; needs rootful Docker). The server
+    /// role runs docker; its process mode needs --insecure-process-mode.
     #[arg(long, value_enum, value_name = "MODE")]
     local_mode: Option<LocalWorkMode>,
+
+    /// Server role: run tasks as processes on the host instead of in Docker.
+    /// A task then runs as the server's account and can read the server's
+    /// state, other tasks and the automation secrets. Writes the consent
+    /// controller.local.insecure_process_mode: true.
+    #[arg(long)]
+    insecure_process_mode: bool,
 }
 
 #[derive(Debug, Default, Args)]
@@ -174,6 +175,7 @@ fn run_with(
     let local_mode = select_local_mode(
         role,
         options.local_mode,
+        options.insecure_process_mode,
         existing.as_ref().and_then(existing_local_mode),
         options.non_interactive,
         docker_check,
@@ -198,24 +200,27 @@ fn run_with(
                 SettingKey::CatalogDir,
             )?)
         }
+        // Process mode only with the consent; its description is the risk comment.
+        LocalWorkMode::Process if role == InitRole::Server => {
+            let mapping = config
+                .as_mapping_mut()
+                .expect("configuration mapping checked");
+            insert_text(mapping, SettingKey::LocalMode, "process");
+            insert_setting(
+                mapping,
+                SettingKey::LocalInsecureProcessMode,
+                Value::Bool(true),
+            );
+            None
+        }
         LocalWorkMode::Process => None,
     };
-    let workstation_backend = if role == InitRole::Server {
-        Some(configure_server(
-            &mut config,
-            &parsed,
-            &options,
-            options.non_interactive,
-        )?)
-    } else {
-        None
-    };
+    if role == InitRole::Server {
+        configure_server(&mut config, &parsed, &options, options.non_interactive)?;
+    }
 
     let contents = validate_config(&target, &config)?.0;
     prepare_config_directory(&target)?;
-    if let Some(backend) = &workstation_backend {
-        write_workstation_backend(backend)?;
-    }
     if keep_existing {
         replace_file(&target, contents.as_bytes())?;
     } else {
@@ -237,8 +242,8 @@ fn run_with(
     } else {
         println!("Configuration: {}", target.display());
     }
-    if let Some(backend) = &workstation_backend {
-        print_server_commands(backend, &target)?;
+    if role == InitRole::Server {
+        print_server_steps(local_mode, &target);
     }
     if let Some((runtime, written)) = &task_image {
         print_docker_steps(runtime, *written);
@@ -257,10 +262,8 @@ fn path_exists(path: &Path) -> Result<bool> {
     }
 }
 
-/// The work mode of local tasks. Only the local role runs the built-in
-/// local controller; the server role's workstation controller serves the
-/// network server, which the docker work mode refuses (it needs the local
-/// daemon as the control plane).
+/// The work mode of local tasks; the server role's is
+/// [`select_server_mode`], the frontend role runs no tasks.
 ///
 /// Without `--local-mode`, the mode the existing configuration sets
 /// (`existing`) is the default: preselected at the prompt and used as it
@@ -271,25 +274,26 @@ fn path_exists(path: &Path) -> Result<bool> {
 fn select_local_mode(
     role: InitRole,
     selected: Option<LocalWorkMode>,
+    insecure_process_mode: bool,
     existing: Option<LocalWorkMode>,
     non_interactive: bool,
     docker_check: DockerCheck<'_>,
 ) -> Result<LocalWorkMode> {
+    if insecure_process_mode && role != InitRole::Server {
+        return Err(CliError::usage(
+            "--insecure-process-mode applies to the server role; the local role chooses its work \
+             mode with --local-mode",
+        ));
+    }
     match (role, selected) {
         (InitRole::Local, _) => {}
-        (InitRole::Frontend, Some(_)) => {
-            return Err(CliError::usage(
-                "--local-mode applies to the local role; the frontend role runs no tasks",
-            ))
+        (InitRole::Frontend, Some(_)) => return Err(CliError::usage(
+            "--local-mode applies to the local and server roles; the frontend role runs no tasks",
+        )),
+        (InitRole::Frontend, None) => return Ok(LocalWorkMode::Process),
+        (InitRole::Server, _) => {
+            return select_server_mode(selected, insecure_process_mode, docker_check)
         }
-        (InitRole::Server, Some(LocalWorkMode::Docker)) => {
-            return Err(CliError::usage(
-                "--local-mode docker applies to the local role: the server role's workstation \
-                 controller serves the network server, and the docker work mode needs the local \
-                 daemon as the control plane",
-            ))
-        }
-        (InitRole::Frontend | InitRole::Server, _) => return Ok(LocalWorkMode::Process),
     }
     let ask = selected.is_none() && !non_interactive && prompt::is_available();
     let mode = match selected {
@@ -320,6 +324,13 @@ fn select_local_mode(
     if mode == LocalWorkMode::Process {
         return Ok(mode);
     }
+    confirm_docker(docker_check, ask)
+}
+
+/// The docker mode once Docker was checked. When Docker is not ready, `ask`
+/// offers the process mode instead; without it the docker mode is kept,
+/// with a warning.
+fn confirm_docker(docker_check: DockerCheck<'_>, ask: bool) -> Result<LocalWorkMode> {
     match docker_check() {
         Ok(version) => {
             println!("Docker {version} is ready for the docker work mode.");
@@ -343,11 +354,29 @@ fn select_local_mode(
         }
         Err(reason) => {
             eprintln!("warning: Docker is not ready: {reason}");
-            eprintln!(
-                "warning: the docker mode is written as asked; local tasks do not start until Docker works"
-            );
+            eprintln!("warning: the docker mode is written; tasks do not start until Docker works");
             Ok(LocalWorkMode::Docker)
         }
+    }
+}
+
+/// The work mode of a network server's local controller: docker, or
+/// process with `--insecure-process-mode` only.
+fn select_server_mode(
+    selected: Option<LocalWorkMode>,
+    insecure_process_mode: bool,
+    docker_check: DockerCheck<'_>,
+) -> Result<LocalWorkMode> {
+    match (selected, insecure_process_mode) {
+        (Some(LocalWorkMode::Docker), true) => Err(CliError::usage(
+            "--insecure-process-mode contradicts --local-mode docker",
+        )),
+        (_, true) => Ok(LocalWorkMode::Process),
+        (Some(LocalWorkMode::Process), false) => Err(CliError::usage(format!(
+            "the server role runs tasks as processes only with --insecure-process-mode: a task \
+             {PROCESS_MODE_RISK}"
+        ))),
+        (_, false) => confirm_docker(docker_check, false),
     }
 }
 
@@ -696,11 +725,6 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         "Seconds between automatic TUI refreshes, or none.",
     ),
     (
-        SettingKey::DefaultBackend,
-        "local",
-        "Backend a new task goes to when it names none.",
-    ),
-    (
         SettingKey::DefaultProfile,
         "default",
         "Profile a new task uses when it names none.",
@@ -736,6 +760,19 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         "How local tasks run: process (on the host) or docker (in a container; HOME is private).",
     ),
     (
+        SettingKey::LocalInsecureProcessMode,
+        "false",
+        "true lets the local controller of a network server run tasks as processes: a task then \
+         runs as the server's account and can read the server's state, other tasks and the \
+         automation secrets.",
+    ),
+    (
+        SettingKey::LocalControllerWorkspaceRoots,
+        "[]",
+        "Host directories a task of this local controller may use as workspace; not set: \
+         server.local_workspace_roots.",
+    ),
+    (
         SettingKey::LocalDockerUpdateInterval,
         "24h",
         "How long a built task image is used before its component versions are checked again, or none.",
@@ -749,6 +786,12 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         SettingKey::ServerMode,
         "trusted",
         "trusted (loopback) or network (OIDC); see the server role.",
+    ),
+    (
+        SettingKey::ServerController,
+        "local",
+        "local (the server starts its own local controller) or external (a controller enrolls from \
+         outside); a network server needs it set.",
     ),
     (
         SettingKey::ServerBind,
@@ -781,11 +824,6 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         "Loopback redirect URI of the CLI login; empty is http://127.0.0.1/callback on any port.",
     ),
     (
-        SettingKey::BootstrapEnrollmentBackend,
-        "\"\"",
-        "Backend whose first controller enrolls with a pre-shared code (network mode); empty is none.",
-    ),
-    (
         SettingKey::BootstrapEnrollmentName,
         "\"\"",
         "Name of the bootstrap-enrolled controller identity.",
@@ -793,7 +831,7 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
     (
         SettingKey::BootstrapEnrollmentCodeFile,
         "\"\"",
-        "File with the pre-shared bootstrap enrollment code; read only until the backend has a controller.",
+        "File with the pre-shared bootstrap enrollment code (network mode); empty is none. Read only until the server has a controller.",
     ),
     (
         SettingKey::GatewaySecretFile,
@@ -1101,7 +1139,7 @@ fn configure_server(
     parsed: &config::FileValues,
     options: &InitOptions,
     non_interactive: bool,
-) -> Result<WorkstationBackend> {
+) -> Result<()> {
     if non_interactive {
         let mut missing = Vec::new();
         for (setting, provided, label) in [
@@ -1130,9 +1168,6 @@ fn configure_server(
         {
             missing.push("--trusted-proxy".to_string());
         }
-        if options.backend_id.is_none() {
-            missing.push("--backend-id".to_string());
-        }
         if !missing.is_empty() {
             return Err(CliError::usage(format!(
                 "non-interactive server installation is missing: {}",
@@ -1157,6 +1192,14 @@ fn configure_server(
         SettingKey::TlsTermination,
         "proxy",
         "server.tls.termination",
+    )?;
+    // The network server starts its own local controller.
+    require_fixed_setting(
+        mapping,
+        parsed,
+        SettingKey::ServerController,
+        "local",
+        "server.controller",
     )?;
 
     let bind = get_or_prompt(
@@ -1257,21 +1300,7 @@ fn configure_server(
         );
     }
 
-    let backend_id = select_backend_id(options.backend_id.as_deref(), non_interactive)?;
-    let catalog_dir = resolved_directory(parsed, SettingKey::CatalogDir)?;
-    let backend_path = catalog_dir
-        .join("backends")
-        .join(format!("{backend_id}.yaml"));
-    if backend_path.exists() {
-        return Err(CliError::failure(format!(
-            "workstation backend file '{}' already exists; choose a different --backend-id",
-            backend_path.display()
-        )));
-    }
-    Ok(WorkstationBackend {
-        id: backend_id,
-        catalog_dir,
-    })
+    Ok(())
 }
 
 /// A server directory as the server will use it: a relative value is joined
@@ -1411,34 +1440,6 @@ fn reject_loopback_bind(bind: &str) -> Result<()> {
     Ok(())
 }
 
-fn select_backend_id(provided: Option<&str>, non_interactive: bool) -> Result<BackendId> {
-    let value = match provided {
-        Some(value) => value.to_string(),
-        None if non_interactive => {
-            return Err(CliError::usage(
-                "non-interactive server installation requires --backend-id",
-            ))
-        }
-        None => prompt_with_default("Workstation backend ID [workstation]: ", "workstation")?,
-    };
-    let id = BackendId::parse(&value).map_err(|error| CliError::usage(error.to_string()))?;
-    if id.as_str() == "local" {
-        return Err(CliError::usage(
-            "the workstation backend ID must not be 'local'; that ID belongs to the trusted local daemon",
-        ));
-    }
-    Ok(id)
-}
-
-fn write_workstation_backend(backend: &WorkstationBackend) -> Result<()> {
-    let path = backend
-        .catalog_dir
-        .join("backends")
-        .join(format!("{}.yaml", backend.id));
-    let contents = "kind: local\ntrust_scope: workstation\nlimits:\n  default_resources: { cpu_millicores: 1000, memory_mib: 2048 }\n";
-    write_new_atomic(&path, contents.as_bytes(), 0o644)
-}
-
 fn replace_file(path: &Path, contents: &[u8]) -> Result<()> {
     let parent = path.parent().ok_or_else(|| {
         CliError::failure(format!(
@@ -1559,28 +1560,18 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn print_server_commands(backend: &WorkstationBackend, config_path: &Path) -> Result<()> {
+fn print_server_steps(mode: LocalWorkMode, config_path: &Path) {
+    if mode == LocalWorkMode::Process {
+        eprintln!(
+            "warning: tasks run as processes ({}: true): a task {PROCESS_MODE_RISK}",
+            SettingKey::LocalInsecureProcessMode
+        );
+    }
     println!(
-        "\nWorkstation tasks run as the VM account, without a container, and can access files that account can read."
-    );
-    println!(
-        "Start the network server separately: narsor-server --config {}",
+        "Start the network server: narsor-server --config {}",
         shell_quote(&config_path.to_string_lossy())
     );
-    println!(
-        "Create the workstation enrollment code (explicit risk consent required):\n  NARSOR_SERVER='https://<corporate-server>' narsor-cli controller enroll-code {} --accept-workstation-risk",
-        backend.id
-    );
-    println!(
-        "Start its separate outbound controller process (replace the placeholders):\n  NARSOR_ENROLLMENT_CODE='<code>' narsor-controller local --control-plane 'https://<corporate-server>' --work-root {}",
-        shell_quote(
-            &backend
-                .catalog_dir
-                .join("workstation-controller")
-                .to_string_lossy()
-        )
-    );
-    Ok(())
+    println!("It starts its own local controller; no controller is started by hand.");
 }
 
 fn prompt_required(label: &str, name: &str) -> Result<String> {
@@ -1906,16 +1897,15 @@ mod tests {
             oidc_issuer: Some("https://id.example.com".to_string()),
             oidc_audience: Some("narsor".to_string()),
             trusted_proxies: vec!["127.0.0.1".to_string(), "10.0.0.12".to_string()],
-            backend_id: Some("workstation".to_string()),
             ..InitOptions::default()
         };
 
-        let backend = configure_server(&mut config, &parsed, &options, true).unwrap();
+        configure_server(&mut config, &parsed, &options, true).unwrap();
         let (text, written) = validate_config(Path::new(PATH), &config).unwrap();
 
-        assert_eq!(backend.catalog_dir, Path::new("/srv/narsor/catalog"));
         for setting in [
             SettingKey::ServerMode,
+            SettingKey::ServerController,
             SettingKey::ServerBind,
             SettingKey::OidcIssuer,
             SettingKey::OidcAudience,
@@ -2025,30 +2015,45 @@ mod tests {
             self.root.join("data/catalog")
         }
 
-        fn init(
-            &self,
-            role: InitRole,
-            local_mode: Option<LocalWorkMode>,
-            docker_check: DockerCheck<'_>,
-        ) -> Result<()> {
-            let options = InitOptions {
+        fn options(&self, role: InitRole, local_mode: Option<LocalWorkMode>) -> InitOptions {
+            InitOptions {
                 role: Some(role),
                 non_interactive: true,
                 data_dir: Some(self.root.join("data")),
                 config_file: Some(self.config()),
                 local_mode,
                 ..InitOptions::default()
-            };
-            run_with(options, None, docker_check)
+            }
         }
 
-        /// The local work mode the written file sets, if any.
-        fn written_mode(&self, file: &Path) -> Option<SettingValue> {
+        /// Options of a non-interactive server installation with every
+        /// required network setting.
+        fn server_options(&self, insecure_process_mode: bool) -> InitOptions {
+            InitOptions {
+                server_bind: Some("10.0.0.5:8080".to_string()),
+                oidc_issuer: Some("https://id.example.com".to_string()),
+                oidc_audience: Some("narsor".to_string()),
+                trusted_proxies: vec!["10.0.0.12".to_string()],
+                insecure_process_mode,
+                ..self.options(InitRole::Server, None)
+            }
+        }
+
+        fn init(
+            &self,
+            role: InitRole,
+            local_mode: Option<LocalWorkMode>,
+            docker_check: DockerCheck<'_>,
+        ) -> Result<()> {
+            run_with(self.options(role, local_mode), None, docker_check)
+        }
+
+        fn written(&self, file: &Path, setting: SettingKey) -> Option<SettingValue> {
             let text = fs::read_to_string(file).unwrap();
             config::file::parse(file, &text, &Scope::ALL)
                 .into_result()
                 .unwrap()
-                .get(SettingKey::LocalMode)
+                .get(setting)
                 .cloned()
         }
     }
@@ -2084,7 +2089,7 @@ mod tests {
                 .unwrap();
 
             assert_eq!(
-                install.written_mode(&install.config()),
+                install.written(&install.config(), SettingKey::LocalMode),
                 Some(SettingValue::Text("docker".to_string())),
                 "{case}"
             );
@@ -2156,7 +2161,7 @@ mod tests {
             assert!(!install.catalog().exists(), "{existing}: default catalogue");
             assert_eq!(fs::read_to_string(install.config()).unwrap(), config);
             assert_eq!(
-                install.written_mode(&install.root.join("config.yaml.new")),
+                install.written(&install.root.join("config.yaml.new"), SettingKey::LocalMode),
                 Some(SettingValue::Text("docker".to_string()))
             );
         }
@@ -2180,7 +2185,7 @@ mod tests {
             install.init(InitRole::Local, flag, &docker_ready).unwrap();
 
             assert_eq!(
-                install.written_mode(&install.root.join("config.yaml.new")),
+                install.written(&install.root.join("config.yaml.new"), SettingKey::LocalMode),
                 written,
                 "{flag:?}"
             );
@@ -2201,20 +2206,84 @@ mod tests {
             .init(InitRole::Local, None, &docker_never_checked)
             .unwrap();
 
-        assert_eq!(install.written_mode(&install.config()), None);
+        assert_eq!(
+            install.written(&install.config(), SettingKey::LocalMode),
+            None
+        );
         assert!(!install.catalog().exists());
     }
 
     #[test]
-    fn docker_mode_is_refused_for_roles_without_the_local_controller() {
-        for role in [InitRole::Server, InitRole::Frontend] {
+    fn server_role_starts_its_own_controller_in_docker_unless_the_process_risk_is_accepted() {
+        let text = |value: &str| Some(SettingValue::Text(value.to_string()));
+        for (insecure, check, mode, consent) in [
+            (false, docker_ready as fn() -> _, "docker", None),
+            (true, docker_never_checked, "process", text("true")),
+        ] {
+            let install = Installation::new(&format!("server-{mode}"));
+
+            run_with(install.server_options(insecure), None, &check).unwrap();
+
+            let config = install.config();
+            assert_eq!(
+                install.written(&config, SettingKey::ServerController),
+                text("local")
+            );
+            assert_eq!(
+                install.written(&config, SettingKey::LocalMode),
+                text(mode),
+                "{mode}"
+            );
+            assert_eq!(
+                install.written(&config, SettingKey::LocalInsecureProcessMode),
+                consent,
+                "{mode}"
+            );
+            if insecure {
+                let written = fs::read_to_string(&config).unwrap();
+                assert!(written.contains(PROCESS_MODE_RISK), "{written}");
+            }
+            assert!(!install.catalog().join("backends").exists(), "{mode}");
+        }
+    }
+
+    #[test]
+    fn work_mode_options_outside_their_role_are_refused() {
+        for (role, mode, insecure, expected) in [
+            (
+                InitRole::Frontend,
+                Some(LocalWorkMode::Docker),
+                false,
+                "--local-mode",
+            ),
+            (
+                InitRole::Server,
+                Some(LocalWorkMode::Process),
+                false,
+                "--insecure-process-mode",
+            ),
+            (
+                InitRole::Server,
+                Some(LocalWorkMode::Docker),
+                true,
+                "--insecure-process-mode",
+            ),
+            (InitRole::Local, None, true, "--insecure-process-mode"),
+        ] {
             let install = Installation::new(&format!("refused-{}", role_name(role)));
+            let options = InitOptions {
+                insecure_process_mode: insecure,
+                ..install.server_options(false)
+            };
+            let options = InitOptions {
+                role: Some(role),
+                local_mode: mode,
+                ..options
+            };
 
-            let error = install
-                .init(role, Some(LocalWorkMode::Docker), &docker_never_checked)
-                .unwrap_err();
+            let error = run_with(options, None, &docker_never_checked).unwrap_err();
 
-            assert!(error.message.contains("--local-mode"), "{}", error.message);
+            assert!(error.message.contains(expected), "{}", error.message);
             assert!(!install.config().exists());
         }
     }

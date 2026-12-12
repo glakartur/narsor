@@ -27,9 +27,7 @@ impl ProtocolService {
                 ProtocolError::bad_request("invalid_runner_snapshot", error.to_string())
             })?;
         let current = self.control.task(&identity.task_id)?;
-        let grace = self
-            .slot_release_timings(&current.assignment.backend_id)
-            .grace;
+        let grace = self.slot_release_timings().grace;
         // A runner at a safe point that a lowered limit asked for: the
         // control plane decides first whether the stop is still wanted, so
         // the acknowledgement below never lets compute go for nothing.
@@ -37,9 +35,9 @@ impl ProtocolService {
             && current.pause_requested_by_limit()
             && !current.supersedes_launch(identity.launch_generation)
         {
-            let decision = self.control.decide_limit_stop(&identity.task_id, || {
-                self.scheduling_policy(&current.assignment.backend_id)
-            })?;
+            let decision = self
+                .control
+                .decide_limit_stop(&identity.task_id, || self.scheduling_policy())?;
             if decision != crate::orchestration::scheduler::LimitStopDecision::NotApplicable {
                 self.notify(&identity.task_id);
             }
@@ -152,7 +150,7 @@ impl ProtocolService {
         if !reported || task.usage_wait.is_some() {
             return None;
         }
-        let timings = self.slot_release_timings(&task.assignment.backend_id);
+        let timings = self.slot_release_timings();
         match self.control.schedule_usage_wait(
             &task.task_id,
             chrono_duration(timings.usage_wait_retry),
@@ -168,8 +166,8 @@ impl ProtocolService {
 
     /// The installation's default harness as it applies to the task of
     /// `record`, for its runner; `None` when there is none to follow.
-    fn default_harness_of(&self, record: &TaskRecord) -> Option<TaskDefaultHarness> {
-        self.launch.default_harness(&record.assignment.backend_id)
+    fn default_harness_of(&self, _record: &TaskRecord) -> Option<TaskDefaultHarness> {
+        self.launch.default_harness()
     }
 
     /// The runner's long-poll: answers as soon as there is an answer to

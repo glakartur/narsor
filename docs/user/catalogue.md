@@ -51,7 +51,7 @@ flowchart LR
 | Repository base image (deprecated) | `{catalog}/repositories/{id}.yaml`, key `base_image` |
 | Workflow image | workflow `globals.image` |
 | Global task image (fallback) | `{catalog}/runtime/runtime.yaml`, key `task_image`; its scripts in `{catalog}/runtime/components/` |
-| Default backend / profile | settings `server.defaults.backend` (default `local`), `server.defaults.profile` (default `default`); the owner can override the backend at runtime |
+| Default profile | setting `server.defaults.profile` (default `default`); the server has one backend, chosen by `server.controller` |
 | Automations and queues | `{catalog}/automations/{name}/` (`automation.yaml`, `check.sh`, optional `in.sh`, `out.sh`), `{catalog}/queues/{name}.yaml`; read at every run, not sealed into a task (see [Automations and queues](observers.md#2-the-catalogue-files)) |
 
 ## Backend
@@ -59,7 +59,6 @@ flowchart LR
 ```yaml
 # {catalog}/backends/k8s.yaml
 kind: kubernetes            # kubernetes | local | fake
-trust_scope: dedicated      # workstation | dedicated | shared
 capabilities:
   pause_resume: true
   persistent_storage: true

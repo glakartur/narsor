@@ -72,19 +72,13 @@ fn controller_status(
     control: &ProtocolService,
     report: &BootstrapReport,
 ) -> Result<BootstrapControllerStatus, String> {
-    let status = |state, detail: Option<String>| BootstrapControllerStatus {
-        backend: report.backend.clone(),
-        state,
-        detail,
-    };
-    let controllers = control.controllers().map_err(|error| error.to_string())?;
-    let mut of_backend = controllers
-        .controllers
-        .iter()
-        .filter(|view| view.backend_id == report.backend)
-        .peekable();
-    if of_backend.peek().is_some() {
-        return Ok(if of_backend.any(|view| view.holds_lease) {
+    let status = |state, detail: Option<String>| BootstrapControllerStatus { state, detail };
+    let controllers = control
+        .controllers()
+        .map_err(|error| error.to_string())?
+        .controllers;
+    if !controllers.is_empty() {
+        return Ok(if controllers.iter().any(|view| view.holds_lease) {
             status(BootstrapState::Ready, None)
         } else {
             status(

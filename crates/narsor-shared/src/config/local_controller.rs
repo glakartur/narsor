@@ -23,6 +23,11 @@ use super::settings::{SettingKey, Source, ENV_PREFIX};
 /// The controller's scope.
 pub const SCOPE: Scope = Scope::CONTROLLER;
 
+/// What a task of a network server's controller in the process work mode
+/// can do; follows "a task".
+pub const PROCESS_MODE_RISK: &str = "runs as the server's account and can read the server's \
+                                     state, other tasks and the automation secrets";
+
 /// The prefixes of the variables the server forwards to its controller:
 /// one per section of [`SCOPE`].
 pub fn forwarded_prefixes() -> Vec<String> {
@@ -116,26 +121,79 @@ impl LocalMode {
     }
 }
 
+/// The `narsor-controller local` defaults the server passes: `--network-server`
+/// and one `--default-workspace-root` per root.
+pub fn default_args(network_server: bool, workspace_roots: &[String]) -> Vec<OsString> {
+    let mut args = Vec::new();
+    if network_server {
+        args.push("--network-server".into());
+    }
+    for root in workspace_roots {
+        args.push("--default-workspace-root".into());
+        args.push(root.into());
+    }
+    args
+}
+
+/// `controller.local.mode` when something set it, else `default`.
+pub fn work_mode(config: &Resolved, default: LocalMode) -> LocalMode {
+    match config.source(SettingKey::LocalMode) {
+        Source::BuiltIn => default,
+        _ => config.local_mode(),
+    }
+}
+
+/// `controller.local.workspace_roots` when something set it (an empty list
+/// too), else `default`.
+pub fn workspace_roots(config: &Resolved, default: &[String]) -> Vec<String> {
+    match config.source(SettingKey::LocalControllerWorkspaceRoots) {
+        Source::BuiltIn => default.to_vec(),
+        _ => config.list(SettingKey::LocalControllerWorkspaceRoots),
+    }
+}
+
+/// The work mode of a network server's local controller: Docker by default
+/// (R7); the process mode needs the consent (R8), else `Err`.
+pub fn network_child_mode(config: &Resolved) -> Result<LocalMode, Problem> {
+    let mode = work_mode(config, LocalMode::Docker);
+    let consent = SettingKey::LocalInsecureProcessMode;
+    if mode == LocalMode::Process && config.text(consent) != Some("true") {
+        return Err(Problem::at(
+            consent,
+            format!(
+                "{} is 'process' (from {}) for the local controller of a network server: a \
+                 task {PROCESS_MODE_RISK}. Remove {} to run tasks in Docker, or accept the risk \
+                 with {consent}: true",
+                SettingKey::LocalMode,
+                config.source(SettingKey::LocalMode),
+                SettingKey::LocalMode,
+            ),
+        ));
+    }
+    Ok(mode)
+}
+
 /// The rules between the controller's settings that need nothing but the
-/// configuration: the controller refuses to start on them, its
-/// `--check-config` reports them, and a trusted server checks them before
-/// it starts its controller.
+/// configuration and the work mode the controller uses (see [`work_mode`]):
+/// the controller refuses to start on them, its `--check-config` reports
+/// them, and a server checks them before it starts its controller.
 ///
 /// A container always runs with a private HOME on task storage (KTD5), so a
 /// `host` HOME somebody set explicitly cannot go with Docker mode. The
 /// built-in `host` does not count: Docker mode replaces it.
-pub fn problems(config: &Resolved) -> Vec<Problem> {
+pub fn problems(config: &Resolved, mode: LocalMode) -> Vec<Problem> {
     let mut problems = Vec::new();
     let home_source = config.source(SettingKey::LocalHome);
-    if config.local_mode() == LocalMode::Docker
+    if mode == LocalMode::Docker
         && config.text(SettingKey::LocalHome) == Some("host")
         && !matches!(home_source, Source::BuiltIn)
     {
         problems.push(Problem::at(
             SettingKey::LocalHome,
             format!(
-                "{} is 'docker' but {} is 'host' (from {home_source}): a container always runs \
-                 with a private HOME on task storage. Remove {} or set it to 'private'",
+                "the work mode is 'docker' ({}) but {} is 'host' (from {home_source}): a \
+                 container always runs with a private HOME on task storage. Remove {} or set \
+                 it to 'private'",
                 SettingKey::LocalMode,
                 SettingKey::LocalHome,
                 SettingKey::LocalHome,

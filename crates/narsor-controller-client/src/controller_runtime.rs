@@ -87,7 +87,7 @@ impl EnrollmentClient for ProtocolEnrollment<'_> {
             let credential = client
                 .credential()
                 .ok_or_else(|| "enrollment returned no credential".to_string())?;
-            tracing::info!(controller_id = %enrolled.controller_id, backend = %enrolled.backend_id, "controller: enrolled");
+            tracing::info!(controller_id = %enrolled.controller_id, "controller: enrolled");
             Ok((client, credential))
         })
     }

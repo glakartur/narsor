@@ -312,13 +312,6 @@ pub enum Command {
         command: queue::QueueCommand,
     },
 
-    /// The backends of remote tasks: the default backend of new tasks.
-    Backend {
-        /// What to do.
-        #[command(subcommand)]
-        command: remote::BackendCommand,
-    },
-
     /// The default agent harness of the daemon: which agent CLI runs new
     /// agent steps.
     Harness {
@@ -544,7 +537,6 @@ impl Command {
             | Command::Workflow { .. }
             | Command::Repo { .. }
             | Command::Task { .. }
-            | Command::Backend { .. }
             | Command::Harness { .. }
             | Command::Usage { .. }
             | Command::Auth { .. }
@@ -682,7 +674,6 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
             let observer_run = std::env::var(observer_effect::OBSERVER_RUN_ENV).ok();
             remote::task(command, &target, observer_run.as_deref(), &state, &flags).await
         }
-        Command::Backend { command } => remote::backend(command, &target, &state, &flags).await,
         Command::Queue { command } => queue::queue(command, &target, &state, &flags).await,
         Command::Harness { command } => remote::harness(command, &target, &state, &flags).await,
         Command::Usage { json } => remote::usage(json, &target, &state, &flags).await,
@@ -740,6 +731,45 @@ mod tests {
             assert_eq!(target, "implement");
             assert_eq!(note.as_deref(), expected);
         }
+    }
+
+    #[test]
+    fn backend_selection_is_gone_from_the_command_line() {
+        // The server has one backend: choosing one is a usage error.
+        for removed in [
+            vec!["narsor-cli", "task", "create", "hello", "--backend", "k8s"],
+            vec!["narsor-cli", "backend", "default"],
+            vec!["narsor-cli", "controller", "enroll-code", "k8s"],
+            // No consent to give: the trust scope it was for is gone.
+            vec![
+                "narsor-cli",
+                "controller",
+                "enroll-code",
+                "--accept-workstation-risk",
+            ],
+            // The server role starts its own local controller.
+            vec![
+                "narsor-cli",
+                "init",
+                "--role",
+                "server",
+                "--backend-id",
+                "workstation",
+            ],
+        ] {
+            let error = Cli::try_parse_from(&removed).unwrap_err();
+            assert_eq!(error.exit_code(), 2, "{removed:?}: {error}");
+        }
+        let cli =
+            Cli::try_parse_from(["narsor-cli", "controller", "enroll-code", "--name", "kind"])
+                .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Controller(ControllerCli {
+                admin: Some(remote::ControllerAdminCommand::EnrollCode { .. }),
+                ..
+            })
+        ));
     }
 
     #[test]

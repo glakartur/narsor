@@ -232,10 +232,6 @@ where
             get(get_clone_draft),
         )
         .route(
-            "/control/v1/default-backend",
-            get(get_default_backend).put(put_default_backend),
-        )
-        .route(
             "/control/v1/concurrency-limit",
             get(get_concurrency_limit).put(put_concurrency_limit),
         )
@@ -284,10 +280,7 @@ where
         )
         .route("/control/v1/tasks/{task_id}/events", get(get_events))
         .route("/control/v1/events/stream", get(get_stream))
-        .route(
-            "/control/v1/backends/{backend_id}/enrollments",
-            post(post_enrollment),
-        )
+        .route("/control/v1/enrollments", post(post_enrollment))
         .route("/control/v1/controllers", get(list_controllers))
         .route(
             "/control/v1/controllers/{controller_id}/revoke",
@@ -801,23 +794,6 @@ async fn get_clone_draft(
     ))
 }
 
-async fn get_default_backend(
-    State(service): State<Service>,
-    Extension(_owner): Extension<OwnerRef>,
-) -> ProtocolResult<Json<DefaultBackendView>> {
-    Ok(Json(blocking(&service, |s| s.default_backend()).await?))
-}
-
-async fn put_default_backend(
-    State(service): State<Service>,
-    Extension(_owner): Extension<OwnerRef>,
-    Json(request): Json<SetDefaultBackendRequest>,
-) -> ProtocolResult<Json<DefaultBackendView>> {
-    Ok(Json(
-        blocking(&service, move |s| s.set_default_backend(request)).await?,
-    ))
-}
-
 async fn get_concurrency_limit(
     State(service): State<Service>,
     Extension(_owner): Extension<OwnerRef>,
@@ -982,11 +958,10 @@ async fn get_events(
 async fn post_enrollment(
     State(service): State<Service>,
     operator: Option<Extension<Operator>>,
-    Path(backend_id): Path<String>,
     Json(request): Json<CreateEnrollmentRequest>,
 ) -> ProtocolResult<(StatusCode, Json<EnrollmentResponse>)> {
     require_operator(operator)?;
-    let response = blocking(&service, move |s| s.create_enrollment(&backend_id, request)).await?;
+    let response = blocking(&service, move |s| s.create_enrollment(request)).await?;
     Ok((StatusCode::CREATED, Json(response)))
 }
 

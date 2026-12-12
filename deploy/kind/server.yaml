@@ -51,6 +51,8 @@ data:
       state: state
       work: work
       mode: network
+      # The Kubernetes controller enrolls from outside the server.
+      controller: external
       bind: 127.0.0.1:8080
       owner_subject: kind-owner
       oidc:
@@ -60,8 +62,6 @@ data:
         termination: proxy
         trusted_proxies:
           - 127.0.0.1
-      defaults:
-        backend: k8s
       # Observer worker. All containers of this Pod run as one user, so the
       # scripts cannot run as a user of their own: insecure_same_user is for
       # this test only. The worker reaches the API through the proxy.

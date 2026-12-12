@@ -40,22 +40,21 @@ pub struct QueueView {
     pub since: DateTime<Utc>,
 }
 
-/// Normalized, backend-neutral summary of an owned task.
+/// Normalized summary of an owned task.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TaskSummary {
     pub task_id: crate::identifier::TaskId,
-    pub backend_id: crate::identifier::BackendId,
     #[serde(alias = "lifecycle")]
     pub runner_state: RunnerState,
     /// What the owner sees; see [`TaskState`].
     #[serde(default)]
     pub state: TaskState,
-    /// Whether the task occupies one of its backend's capacity slots.
+    /// Whether the task occupies one of the server's capacity slots.
     #[serde(default)]
     pub holds_slot: bool,
     pub generation: u64,
     pub revision: u64,
-    /// 1-based position among the backend's tasks that are not archived,
+    /// 1-based position in the server's queue of tasks that are not archived,
     /// computed by the server; 0 for an archived task.
     pub rank: u32,
     pub created_at: DateTime<Utc>,
@@ -372,6 +371,8 @@ pub enum QueueReason {
         limit: u32,
     },
     ControllerOffline,
+    /// No longer produced: the server has one backend. Kept so that a
+    /// stored event or record of an older server still reads.
     BackendUnknown {
         detail: String,
     },

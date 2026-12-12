@@ -132,10 +132,7 @@ fn app_reading(usage: &Arc<UsageDouble>) -> TaskApp {
 fn app_reading_with_list(usage: &Arc<UsageDouble>) -> TaskApp {
     let mut app = app_reading(usage);
     app.load(listing(
-        vec![
-            task("t1", "local", "running", 1),
-            task("t2", "local", "running", 2),
-        ],
+        vec![task("t1", "running", 1), task("t2", "running", 2)],
         "c1",
     ));
     app

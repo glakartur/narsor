@@ -173,7 +173,7 @@ fn asking() -> TaskApp {
         "requested_at": "2026-10-09T11:54:00Z"
     });
     let running = with_runner(
-        with_controller(task("a", "local", "running", 1)),
+        with_controller(task("a", "running", 1)),
         ExecutionStatus::InputNeeded,
         "review_scope",
     );
@@ -189,7 +189,7 @@ fn asking() -> TaskApp {
 fn running_app() -> TaskApp {
     let mut app = app();
     let running = with_conductor(with_runner(
-        with_controller(task("a", "local", "running", 1)),
+        with_controller(task("a", "running", 1)),
         ExecutionStatus::Running,
         "review",
     ));

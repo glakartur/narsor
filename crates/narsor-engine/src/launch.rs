@@ -1,4 +1,4 @@
-//! Resolving a create-task request into a backend and a sealed launch spec.
+//! Resolving a create-task request into a sealed launch spec.
 //!
 //! [`CatalogLaunchResolver`] is the one place configuration, the repository
 //! registry, the workflow and the owner's request meet. It only *reads*:
@@ -8,11 +8,8 @@
 //!
 //! # Precedence
 //!
-//! * **Backend** — the request's explicit `backend`, else the owner default
-//!   (R10): the override the owner chose through the control plane, which
-//!   fills in `backend` before resolution, else the configured
-//!   `server.defaults.backend`. An existing task never re-resolves, so changing the
-//!   default moves no task.
+//! * **Backend** — none to choose: the server's one record, read through
+//!   [`ServerController`].
 //! * **Base image** — the workflow's `globals.image` wins over the
 //!   repository's `base_image` (R15, deprecated: it logs a warning). On a
 //!   backend that runs images the global task image of `runtime.yaml` is
@@ -25,7 +22,7 @@
 //!   harness selection. Since U7 this is only the task's *fallback* (R42
 //!   reversed): a running task follows the installation's live default,
 //!   which the control plane hands its runner with every answer
-//!   ([`LaunchResolver::default_harness`]) as long as the task's backend
+//!   ([`LaunchResolver::default_harness`]) as long as the server's backend
 //!   runs it. Only a workflow's own `harness:` pins an action.
 //! * **Profile** — the request, else `server.defaults.profile`.
 //! * **Resources** — the request, else the backend's default, never above
@@ -62,9 +59,9 @@ use crate::workspace::provisioner::check_ref;
 use narsor_protocol::display::without_unsafe_chars;
 
 use crate::environment::backend::{BackendRecord, SlotReleaseTimings};
-use crate::environment::catalog::{EnvironmentCatalog, LocatedRuntime};
+use crate::environment::catalog::{EnvironmentCatalog, LocatedRuntime, ServerController};
 use crate::environment::profile::{ProfileRecord, TaskImageConfig, DEFAULT_PROFILE};
-use crate::environment::resolver::{LaunchError, LaunchIntent, LaunchResolver, ResolvedLaunch};
+use crate::environment::resolver::{LaunchError, LaunchIntent, LaunchResolver};
 
 /// The harness registry and the live default harness.
 pub trait HarnessDefaults: Send + Sync {
@@ -140,11 +137,9 @@ impl HarnessDefaults for DefaultHarnessSelector {
     }
 }
 
-/// The owner's configured defaults (R10, R16).
+/// The owner's configured defaults (R16).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerDefaults {
-    /// Backend of a task that names none.
-    pub default_backend: String,
     /// Profile of a task that names none.
     pub default_profile: String,
     /// Host directories a local task may take as its workspace. Empty
@@ -156,7 +151,6 @@ impl OwnerDefaults {
     /// The defaults from resolved configuration.
     pub fn from_config(config: &crate::config::Resolved) -> Self {
         Self {
-            default_backend: config.default_backend().to_string(),
             default_profile: config.default_profile().to_string(),
             local_workspace_roots: config
                 .list(crate::config::SettingKey::LocalWorkspaceRoots)
@@ -175,6 +169,7 @@ pub struct CatalogLaunchResolver {
     workflows: WorkflowResolver,
     owner: OwnerDefaults,
     harness: Arc<dyn HarnessDefaults>,
+    controller: ServerController,
 }
 
 impl fmt::Debug for CatalogLaunchResolver {
@@ -182,13 +177,15 @@ impl fmt::Debug for CatalogLaunchResolver {
         f.debug_struct("CatalogLaunchResolver")
             .field("catalog_root", &self.catalog_root)
             .field("owner", &self.owner)
+            .field("controller", &self.controller)
             .finish_non_exhaustive()
     }
 }
 
 impl CatalogLaunchResolver {
     /// A resolver over `catalog_root`, finding workflows through
-    /// `workflows`.
+    /// `workflows`, for a server that starts its own local controller (see
+    /// [`Self::with_controller`]).
     pub fn new(
         catalog_root: impl Into<PathBuf>,
         workflows: WorkflowResolver,
@@ -203,51 +200,30 @@ impl CatalogLaunchResolver {
             workflows,
             owner,
             harness,
+            controller: ServerController::Local,
         }
     }
 
-    /// The resolver of a network server: no built-in `local` backend, so a
-    /// task on `local` is refused at creation (R13).
-    pub fn without_builtin_local(mut self) -> Self {
-        self.catalog = self.catalog.without_builtin_local();
+    /// The same resolver for a server whose tasks `controller` runs, which
+    /// decides the server's backend record.
+    pub fn with_controller(mut self, controller: ServerController) -> Self {
+        self.controller = controller;
         self
     }
 
-    fn backend(&self, intent: &LaunchIntent) -> Result<(BackendId, BackendRecord), LaunchError> {
-        let requested = intent
-            .backend
-            .clone()
-            .unwrap_or_else(|| self.owner.default_backend.clone());
-        let backend_id = BackendId::parse(requested)?;
-        let record = self
-            .usable_backend(&backend_id)
-            .map_err(|error| match error {
-                LaunchError::UnknownBackend(id)
-                    if !self.catalog.has_builtin_local() && id == BackendRecord::LOCAL_ID =>
-                {
-                    LaunchError::NoBuiltinLocal {
-                        from_default: intent.backend.is_none(),
-                    }
-                }
-                error => error,
-            })?;
-        Ok((backend_id, record))
-    }
-
-    /// The registered record of `backend_id`, refused when it is unusable.
-    fn usable_backend(&self, backend_id: &BackendId) -> Result<BackendRecord, LaunchError> {
-        let record = self
-            .catalog
-            .backend(backend_id.as_str())?
-            .ok_or_else(|| LaunchError::UnknownBackend(backend_id.to_string()))?;
+    /// The server's backend record and its id, read now, refused when it
+    /// is unusable. The id is written into new secret references and names
+    /// the record in refusals; nothing else reads it.
+    fn usable_backend(&self) -> Result<(BackendId, BackendRecord), LaunchError> {
+        let record = self.catalog.server_backend(self.controller)?;
         let problems = record.problems();
         if !problems.is_empty() {
             return Err(LaunchError::InvalidBackend {
-                id: backend_id.to_string(),
+                id: record.id,
                 problems,
             });
         }
-        Ok(record)
+        Ok((BackendId::parse(record.id.clone())?, record))
     }
 
     /// The canonical form of a host directory a local task may work on.
@@ -621,7 +597,6 @@ impl CatalogLaunchResolver {
         intent: &LaunchIntent,
         profile: &ProfileRecord,
         definition: &WorkflowDefinition,
-        backend_id: &BackendId,
         backend: &BackendRecord,
     ) -> Result<String, LaunchError> {
         let supported = self.harness.supported();
@@ -649,7 +624,7 @@ impl CatalogLaunchResolver {
                     harness,
                 });
             }
-            if let Some(reason) = backend.harness_refusal(backend_id, &harness) {
+            if let Some(reason) = backend.harness_refusal(&harness) {
                 return Err(LaunchError::UnsupportedHarness { reason, harness });
             }
         }
@@ -687,8 +662,8 @@ impl CatalogLaunchResolver {
         &self,
         intent: &LaunchIntent,
         definition: WorkflowDefinition,
-    ) -> Result<ResolvedLaunch, LaunchError> {
-        let (backend_id, backend) = self.backend(intent)?;
+    ) -> Result<TaskLaunchSpec, LaunchError> {
+        let (backend_id, backend) = self.usable_backend()?;
         let mut secrets = SecretSet::default();
         let (repository, workspace) =
             self.workspace(intent, &definition, &backend_id, &backend, &mut secrets)?;
@@ -710,14 +685,14 @@ impl CatalogLaunchResolver {
             absent_is_empty,
             secrets,
         })?;
-        environment.harness = self.harness(intent, &profile, &definition, &backend_id, &backend)?;
+        environment.harness = self.harness(intent, &profile, &definition, &backend)?;
         let environment = environment.sealed();
         let resources = self.resources(intent, &backend_id, &backend)?;
         let inputs = match &intent.inputs {
             Value::Null => Value::Object(Default::default()),
             other => other.clone(),
         };
-        let spec = TaskLaunchSpec::new(
+        TaskLaunchSpec::new(
             definition.id.clone(),
             definition.version,
             inputs,
@@ -729,13 +704,12 @@ impl CatalogLaunchResolver {
         .map_err(|error| LaunchError::InvalidWorkflow {
             workflow: definition.id.clone(),
             problems: vec![format!("the definition cannot be snapshotted: {error}")],
-        })?
-        .with_labels(intent.ticket.clone(), intent.title.clone());
-        Ok(ResolvedLaunch { backend_id, spec })
+        })
+        .map(|spec| spec.with_labels(intent.ticket.clone(), intent.title.clone()))
     }
 
     /// Re-resolves the catalogue-derived environment of the sealed `spec` of
-    /// a task on `backend_id`, with the rules of creation (see
+    /// a task, with the rules of creation (see
     /// [`LaunchResolver::resolve_environment`]).
     ///
     /// Everything the task chose at creation stays: the definition snapshot
@@ -744,10 +718,9 @@ impl CatalogLaunchResolver {
     /// fallback harness is kept as it is.
     fn refreshed_environment(
         &self,
-        backend_id: &BackendId,
         spec: &TaskLaunchSpec,
     ) -> Result<ResolvedEnvironment, LaunchError> {
-        let backend = self.usable_backend(backend_id)?;
+        let (backend_id, backend) = self.usable_backend()?;
         let definition = spec
             .definition()
             .map_err(|error| LaunchError::InvalidWorkflow {
@@ -783,7 +756,7 @@ impl CatalogLaunchResolver {
         let absent_is_empty = profile_id == DEFAULT_PROFILE;
         let (mut environment, _) = self.environment(EnvironmentRequest {
             definition: &definition,
-            backend_id,
+            backend_id: &backend_id,
             backend: &backend,
             repository: repository.as_ref(),
             profile_id,
@@ -1151,33 +1124,20 @@ impl SecretSet {
 }
 
 impl LaunchResolver for CatalogLaunchResolver {
-    fn check_backend(&self, backend: &BackendId) -> Result<(), LaunchError> {
-        self.usable_backend(backend).map(|_| ())
+    fn slot_release_timings(&self) -> Result<SlotReleaseTimings, LaunchError> {
+        Ok(self.usable_backend()?.1.limits.slot_release_timings())
     }
 
-    fn slot_release_timings(&self, backend: &BackendId) -> Result<SlotReleaseTimings, LaunchError> {
-        Ok(self.usable_backend(backend)?.limits.slot_release_timings())
-    }
-
-    fn configured_default_backend(&self) -> String {
-        self.owner.default_backend.clone()
-    }
-
-    fn backend_record(&self, backend: &BackendId) -> Result<Option<BackendRecord>, LaunchError> {
-        Ok(self.catalog.backend(backend.as_str())?)
-    }
-
-    fn default_harness(&self, backend: &BackendId) -> Option<TaskDefaultHarness> {
+    fn default_harness(&self) -> Option<TaskDefaultHarness> {
         let harness = self.harness.live_default()?;
-        let record = match self.catalog.backend(backend.as_str()) {
-            Ok(Some(record)) => record,
-            Ok(None) => return None,
+        let record = match self.catalog.server_backend(self.controller) {
+            Ok(record) => record,
             Err(error) => {
-                tracing::warn!(%backend, %error, "cannot read the backend to check the default harness");
+                tracing::warn!(%error, "cannot read the backend to check the default harness");
                 return None;
             }
         };
-        Some(match record.harness_refusal(backend, &harness) {
+        Some(match record.harness_refusal(&harness) {
             None => TaskDefaultHarness::Available { harness },
             Some(reason) => TaskDefaultHarness::Unavailable { reason, harness },
         })
@@ -1187,17 +1147,16 @@ impl LaunchResolver for CatalogLaunchResolver {
         self.harness.live_changes()
     }
 
-    fn resolve(&self, intent: &LaunchIntent) -> Result<ResolvedLaunch, LaunchError> {
+    fn resolve(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, LaunchError> {
         let definition = self.workflow(intent)?;
         self.resolve_definition(intent, definition)
     }
 
     fn resolve_environment(
         &self,
-        backend: &BackendId,
         spec: &TaskLaunchSpec,
     ) -> Result<ResolvedEnvironment, LaunchError> {
-        self.refreshed_environment(backend, spec)
+        self.refreshed_environment(spec)
     }
 
     fn workflow_definition(&self, workflow_id: &str) -> Result<WorkflowDefinition, LaunchError> {

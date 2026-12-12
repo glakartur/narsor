@@ -65,7 +65,7 @@ impl ProtocolService {
                     expected_generation,
                     actor: CommandActor::Owner,
                 },
-                || self.scheduling_policy(&record.assignment.backend_id),
+                || self.scheduling_policy(),
             )?;
             self.notify(&record.task_id);
             // The pause moved the generation the owner saw.

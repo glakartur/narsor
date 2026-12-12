@@ -53,7 +53,7 @@ export function TaskList({ store, state, rows, now, filterRef, onOpen, onMove, o
   const all = state.tasks ?? [];
   const hidden = all.filter(isDone).length;
   const stale = state.connection.state !== 'live' && state.connection.lastData !== null;
-  const queuedOf = (task) => rows.filter((row) => row.runner_state === 'queued' && row.backend_id === task.backend_id);
+  const queued = rows.filter((row) => row.runner_state === 'queued');
   let body;
   if (state.tasks === null) body = html`<p class="empty">loading tasks…</p>`;
   else if (rows.length === 0) body = html`<p class="empty">${state.connection.state === 'live' ? 'no tasks' : 'no data'}</p>`;
@@ -62,11 +62,10 @@ export function TaskList({ store, state, rows, now, filterRef, onOpen, onMove, o
       <ul class="task-list" role="listbox" aria-label="Tasks" tabindex="0"
         aria-activedescendant=${state.selectedTaskId ? `task-${state.selectedTaskId}` : undefined}>
         ${rows.map((task) => {
-          const queue = queuedOf(task);
-          const index = queue.indexOf(task);
+          const index = queued.indexOf(task);
           return html`<${Row} key=${task.task_id} task=${task} now=${now} stale=${stale}
             selected=${task.task_id === state.selectedTaskId}
-            canMoveUp=${index > 0} canMoveDown=${index >= 0 && index < queue.length - 1}
+            canMoveUp=${index > 0} canMoveDown=${index >= 0 && index < queued.length - 1}
             onSelect=${(id) => (window.matchMedia('(max-width: 900px)').matches ? onOpen(id) : store.select(id))} onOpen=${onOpen} onMove=${onMove} />`;
         })}
       </ul>`;

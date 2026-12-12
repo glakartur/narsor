@@ -216,10 +216,6 @@ pub const ARCHIVE_INDEX_LOCK_FILE: &str = "index.lock";
 /// index line may not be, inside [`ORCHESTRATION_ARCHIVE_DIR`].
 pub const ARCHIVE_PENDING_DIR: &str = "pending";
 
-/// Directory of one sub-directory per backend (its controller lease), inside
-/// [`ORCHESTRATION_DIR`].
-pub const ORCHESTRATION_BACKENDS_DIR: &str = "backends";
-
 /// The orchestration record of one task.
 pub const TASK_RECORD_FILE: &str = "task.json";
 
@@ -239,29 +235,25 @@ pub fn task_history_file_name(generation: u64) -> String {
 /// Advisory lock serializing task creation (identifier and queue sequence).
 pub const TASKS_CREATE_LOCK_FILE: &str = "create.lock";
 
-/// The fenced controller lease of one backend (KTD3).
-pub const BACKEND_LEASE_FILE: &str = "lease.json";
+/// The server's one fenced controller lease (KTD3), inside
+/// [`ORCHESTRATION_DIR`]. An older server kept one lease per backend in
+/// `orchestration/backends/{id}/`; that directory is ignored, and the next
+/// controller start takes this lease.
+pub const CONTROLLER_LEASE_FILE: &str = "lease.json";
 
-/// Advisory lock serializing lease acquisition and renewal of one backend.
-pub const BACKEND_LEASE_LOCK_FILE: &str = "lease.lock";
+/// Advisory lock serializing acquisition and renewal of
+/// [`CONTROLLER_LEASE_FILE`].
+pub const CONTROLLER_LEASE_LOCK_FILE: &str = "lease.lock";
 
-/// Advisory lock serializing the scheduling decisions of one backend (U10).
-pub const BACKEND_SCHEDULE_LOCK_FILE: &str = "schedule.lock";
-
-/// The owner's durable default-backend override (R10), inside
-/// [`ORCHESTRATION_DIR`].
-pub const DEFAULT_BACKEND_FILE: &str = "default-backend.json";
-
-/// Advisory lock serializing changes of [`DEFAULT_BACKEND_FILE`].
-pub const DEFAULT_BACKEND_LOCK_FILE: &str = "default-backend.lock";
-/// The lock serializing admission across all backends.
-pub const GLOBAL_SCHEDULE_LOCK_FILE: &str = "global-schedule.lock";
+/// Advisory lock serializing the scheduling decisions of the server's one
+/// queue (U10), inside [`ORCHESTRATION_DIR`].
+pub const SCHEDULE_LOCK_FILE: &str = "schedule.lock";
 
 /// Directory of one sub-directory per enrolled controller identity (R37),
 /// inside [`ORCHESTRATION_DIR`].
 pub const ORCHESTRATION_CONTROLLERS_DIR: &str = "controllers";
 
-/// The record of one controller identity: backend scope, credential hash,
+/// The record of one controller identity: credential hash,
 /// revocation, heartbeat and acknowledged generations.
 pub const CONTROLLER_RECORD_FILE: &str = "controller.json";
 
@@ -713,47 +705,19 @@ impl ServerStatePaths {
             .join(event_file_name(sequence))
     }
 
-    /// `{state}/narsor-server/orchestration/backends`
-    pub fn orchestration_backends_dir(&self) -> PathBuf {
-        self.orchestration_dir().join(ORCHESTRATION_BACKENDS_DIR)
+    /// `{state}/narsor-server/orchestration/lease.json`
+    pub fn controller_lease_file(&self) -> PathBuf {
+        self.orchestration_dir().join(CONTROLLER_LEASE_FILE)
     }
 
-    /// `{state}/narsor-server/orchestration/backends/{backend_id}`
-    pub fn orchestration_backend_dir(&self, backend_id: &str) -> PathBuf {
-        self.orchestration_backends_dir().join(backend_id)
+    /// `{state}/narsor-server/orchestration/lease.lock`
+    pub fn controller_lease_lock_file(&self) -> PathBuf {
+        self.orchestration_dir().join(CONTROLLER_LEASE_LOCK_FILE)
     }
 
-    /// `{state}/narsor-server/orchestration/backends/{backend_id}/lease.json`
-    pub fn backend_lease_file(&self, backend_id: &str) -> PathBuf {
-        self.orchestration_backend_dir(backend_id)
-            .join(BACKEND_LEASE_FILE)
-    }
-
-    /// `{state}/narsor-server/orchestration/backends/{backend_id}/lease.lock`
-    pub fn backend_lease_lock_file(&self, backend_id: &str) -> PathBuf {
-        self.orchestration_backend_dir(backend_id)
-            .join(BACKEND_LEASE_LOCK_FILE)
-    }
-
-    /// `{state}/narsor-server/orchestration/backends/{backend_id}/schedule.lock`
-    pub fn backend_schedule_lock_file(&self, backend_id: &str) -> PathBuf {
-        self.orchestration_backend_dir(backend_id)
-            .join(BACKEND_SCHEDULE_LOCK_FILE)
-    }
-
-    /// `{state}/narsor-server/orchestration/default-backend.json`
-    pub fn default_backend_file(&self) -> PathBuf {
-        self.orchestration_dir().join(DEFAULT_BACKEND_FILE)
-    }
-
-    /// `{state}/narsor-server/orchestration/default-backend.lock`
-    pub fn default_backend_lock_file(&self) -> PathBuf {
-        self.orchestration_dir().join(DEFAULT_BACKEND_LOCK_FILE)
-    }
-
-    /// `{state}/narsor-server/orchestration/global-schedule.lock`
-    pub fn global_schedule_lock_file(&self) -> PathBuf {
-        self.orchestration_dir().join(GLOBAL_SCHEDULE_LOCK_FILE)
+    /// `{state}/narsor-server/orchestration/schedule.lock`
+    pub fn schedule_lock_file(&self) -> PathBuf {
+        self.orchestration_dir().join(SCHEDULE_LOCK_FILE)
     }
 
     /// `{state}/narsor-server/orchestration/tasks/{task_id}/runner-session.json`
