@@ -1,0 +1,55 @@
+# Task Pods may reach the server's internal port, DNS, and the internet
+# without the private ranges. Link-local (cloud metadata), loopback,
+# "this network" and multicast stay blocked unless another egress rule
+# allows them: NetworkPolicy rules are a union, so an allow rule below
+# re-opens what the except-list closes.
+#
+# Enforced only when the cluster's network plugin enforces NetworkPolicies.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: narsor-task-egress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/managed-by: narsor
+    matchExpressions:
+      - key: narsor.dev/component
+        operator: In
+        values: [workload, reader]
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: narsor-server
+      ports:
+        - port: 8081
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.0.0/16
+              - 127.0.0.0/8
+              - 0.0.0.0/8
+              - 224.0.0.0/4
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+    # Your Git hosts and other internal services tasks need, when they sit
+    # in a blocked range. Uncomment and replace the CIDR and ports.
+    # - to:
+    #     - ipBlock:
+    #         cidr: 10.20.30.40/32
+    #   ports:
+    #     - { port: 443, protocol: TCP }
+    #     - { port: 22, protocol: TCP }

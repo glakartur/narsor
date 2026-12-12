@@ -9,7 +9,8 @@
 //!   storage classes, foreign objects) and end-to-end acceptance examples
 //!   AE1, AE4, AE5, AE8, AE9 and AE11.
 //! * The deployment manifests under `deploy/kubernetes/`: RBAC and the
-//!   controller Deployment, parsed and checked.
+//!   controller Deployment, parsed and checked; and the cluster contract's
+//!   admission policies the kind test cluster enforces (`tests/kind/policies/`).
 //!
 //! An optional smoke test against a real cluster is `#[ignore]`d and
 //! gated by environment variables.
@@ -872,6 +873,27 @@ fn the_reader_pod_mounts_the_storage_read_only_and_carries_nothing_for_work() {
         volumes[2]["secret"]["secretName"],
         names::launch_secret(&task.reader, &launch.incarnation).as_str()
     );
+}
+
+/// The cluster contract's Pod policy lets a `-reader` Pod mount its task's
+/// claim only read-only, and the delete guard lets the controller delete it
+/// like any task Pod.
+#[test]
+fn the_admission_policy_admits_a_read_only_reader_pod() {
+    let documents = kind_policy_documents();
+    let policies = of_kind(&documents, "ValidatingAdmissionPolicy");
+    let pods = policies
+        .iter()
+        .find(|p| p["metadata"]["name"] == "narsor-task-pods")
+        .expect("the Pod policy");
+    let rules = pods["spec"]["validations"].to_string();
+    assert!(rules.contains("-reader"), "{rules}");
+    assert!(rules.contains("readOnly"), "{rules}");
+    let guard = policies
+        .iter()
+        .find(|p| p["metadata"]["name"] == "narsor-controller-delete-guard")
+        .expect("the delete guard");
+    assert!(guard["spec"]["validations"].to_string().contains("reader"));
 }
 
 /// The adapter starts, observes and stops the reader as a Pod of its own:
@@ -1737,9 +1759,20 @@ fn deploy_dir() -> PathBuf {
 
 /// Every YAML document under `deploy/kubernetes/`, as JSON.
 fn deploy_documents() -> Vec<Value> {
+    yaml_documents_in(&deploy_dir())
+}
+
+/// The cluster contract's admission policies the kind test cluster
+/// enforces (`tests/kind/policies/`), as JSON.
+fn kind_policy_documents() -> Vec<Value> {
+    yaml_documents_in(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/kind/policies"))
+}
+
+/// Every YAML document of the `.yaml` files directly in `dir`, as JSON.
+fn yaml_documents_in(dir: &Path) -> Vec<Value> {
     let mut documents = Vec::new();
-    let mut files: Vec<PathBuf> = std::fs::read_dir(deploy_dir())
-        .expect("deploy/kubernetes")
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|e| e == "yaml"))
         .collect();
@@ -1860,6 +1893,129 @@ fn controller_rbac_is_namespaced_and_minimal() {
         })
         .collect();
     assert!(bound.is_empty(), "the task account has zero RBAC");
+}
+
+/// The cluster contract's admission policies reject every Pod shape but
+/// the generated one: unpinned images, privilege and host fields, a foreign
+/// service account, unapproved volumes and claims. Task storage is pinned to
+/// the task StorageClass, and the controller may delete only task objects,
+/// judged by the old object. Each policy matches only requests
+/// authenticated as the requesting namespace's Narsor controller, so a
+/// compromised controller cannot evade it by dropping its labels, and each
+/// binding denies within the namespaces labelled for Narsor.
+#[test]
+fn the_admission_policy_covers_the_pod_contract() {
+    let documents = kind_policy_documents();
+    let policies = of_kind(&documents, "ValidatingAdmissionPolicy");
+    let policy = |name: &str| {
+        *policies
+            .iter()
+            .find(|p| p["metadata"]["name"] == name)
+            .unwrap_or_else(|| panic!("the {name} policy"))
+    };
+    let pod_policy = policy("narsor-task-pods");
+    assert_eq!(pod_policy["spec"]["failurePolicy"], "Fail");
+    let rules = pod_policy["spec"]["matchConstraints"]["resourceRules"].to_string();
+    for needle in ["\"pods\"", "pods/ephemeralcontainers", "CREATE", "UPDATE"] {
+        assert!(
+            rules.contains(needle),
+            "the Pod policy does not match {needle}"
+        );
+    }
+    let expressions: String = ["variables", "validations"]
+        .iter()
+        .flat_map(|key| pod_policy["spec"][key].as_array().unwrap().iter())
+        .map(|v| v["expression"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for needle in [
+        "serviceAccountName",
+        "automountServiceAccountToken",
+        "hostNetwork",
+        "hostPID",
+        "hostIPC",
+        "restartPolicy",
+        "ephemeralContainers",
+        "@sha256:",
+        "privileged",
+        "allowPrivilegeEscalation",
+        "capabilities",
+        "hostPort",
+        "runAsNonRoot",
+        "hostPath",
+        "persistentVolumeClaim",
+        "-storage",
+        "valueFrom",
+        "app.kubernetes.io/managed-by",
+        "narsor.dev/component",
+    ] {
+        assert!(expressions.contains(needle), "no rule mentions {needle}");
+    }
+
+    let storage = policy("narsor-task-storage")["spec"]["validations"].to_string();
+    assert!(storage.contains("storageClassName"), "{storage}");
+    let delete_guard = policy("narsor-controller-delete-guard");
+    assert!(delete_guard["spec"]["matchConstraints"]["resourceRules"]
+        .to_string()
+        .contains("DELETE"));
+    let delete_rules = delete_guard["spec"]["validations"].to_string();
+    for needle in ["oldObject", "workload", "storage"] {
+        assert!(
+            delete_rules.contains(needle),
+            "delete guard misses {needle}"
+        );
+    }
+
+    let bindings = of_kind(&documents, "ValidatingAdmissionPolicyBinding");
+    for name in [
+        "narsor-task-pods",
+        "narsor-task-storage",
+        "narsor-controller-delete-guard",
+    ] {
+        let conditions = policy(name)["spec"]["matchConditions"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: no controller identity match condition"));
+        assert!(conditions.iter().any(|condition| {
+            condition["expression"].as_str().is_some_and(|expression| {
+                expression.contains("request.userInfo.username")
+                    && expression.contains("request.namespace")
+                    && expression.contains("narsor-controller")
+            })
+        }));
+        let binding = bindings
+            .iter()
+            .find(|b| b["spec"]["policyName"] == name)
+            .unwrap_or_else(|| panic!("a binding of {name}"));
+        assert_eq!(
+            binding["spec"]["validationActions"],
+            serde_json::json!(["Deny"])
+        );
+        assert_eq!(
+            binding["spec"]["matchResources"],
+            serde_json::json!({
+                "namespaceSelector": {"matchLabels": {"narsor.dev/policy": "enforce"}}
+            })
+        );
+    }
+}
+
+/// The cluster contract's policies take no parameters: a namespace needs
+/// no parameter object for them to work.
+#[test]
+fn no_admission_policy_fixture_declares_parameters() {
+    let documents = kind_policy_documents();
+    assert!(!documents.is_empty());
+    for document in &documents {
+        let name = &document["metadata"]["name"];
+        assert!(
+            document["spec"]["paramKind"].is_null(),
+            "{name} declares paramKind"
+        );
+        assert!(
+            document["spec"]["paramRef"].is_null(),
+            "{name} declares paramRef"
+        );
+    }
 }
 
 /// The controller Deployment runs the controller as a non-root, single
