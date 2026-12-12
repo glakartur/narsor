@@ -17,7 +17,7 @@
 //! | profiles (R16) | `{catalog}/profiles/{id}.yaml` — [`ProfileRecord`] |
 //! | runtime bundle, tools, task image (R20) | `{catalog}/runtime/runtime.yaml` — [`RuntimeCatalog`]; its scripts beside it in `{catalog}/runtime/components/` |
 //! | repository base image (R15) | `{catalog}/repositories/{id}.yaml` `base_image` |
-//! | workflow / step image (R15) | workflow `globals.image`, state `image` |
+//! | workflow image (R15) | workflow `globals.image` |
 //!
 //! Secrets are configured as references on the backend that holds them
 //! (R19); profiles and repositories name them; the control plane never sees

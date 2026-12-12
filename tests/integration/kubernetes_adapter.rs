@@ -841,7 +841,7 @@ fn tool_bundles_are_materialized_by_init_containers_onto_path() {
 }
 
 /// Missing digest, foreign registry, missing base image (AE11), missing
-/// bundle, per-step images, invalid resources and unapproved secrets are
+/// bundle, invalid resources and unapproved secrets are
 /// refused before any API call (U5 scenario "rejected before creation").
 #[tokio::test]
 async fn invalid_launches_are_rejected_before_any_api_call() {
@@ -875,21 +875,6 @@ async fn invalid_launches_are_rejected_before_any_api_call() {
         environment.runtime_bundle = None;
         environment.sealed()
     };
-    let step_images = {
-        let mut environment = environment();
-        environment.step_images.insert(
-            "work".into(),
-            image(
-                "registry.test/acme/other",
-                'd',
-                ImageSource::Step {
-                    workflow: "w".into(),
-                    state: "work".into(),
-                },
-            ),
-        );
-        environment.sealed()
-    };
     let unapproved = {
         let mut environment = environment();
         let mut secret = github_secret();
@@ -920,11 +905,6 @@ async fn invalid_launches_are_rejected_before_any_api_call() {
             "no runtime bundle",
             spec_with(no_bundle, ResourceProfile::new(1000, 1024)),
             "runtime bundle",
-        ),
-        (
-            "per-step images",
-            spec_with(step_images, ResourceProfile::new(1000, 1024)),
-            "per-step images",
         ),
         (
             "invalid resources",

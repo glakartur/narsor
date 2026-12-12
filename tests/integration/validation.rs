@@ -298,7 +298,7 @@ fn initial_state_that_does_not_exist_is_rejected() {
             terminal_status: None,
             allow_manual_override: false,
             workspace: None,
-            image: None,
+            declares_image: false,
         },
     );
 
@@ -986,7 +986,7 @@ terminal_states: [done]
 }
 
 #[test]
-fn every_unusable_image_is_reported_at_once() {
+fn image_problems_and_step_images_are_reported_at_once() {
     let yaml = image_workflow(
         "  image: ubuntu:24.04",
         "    image: Not/A/Valid:ref",
@@ -1003,19 +1003,14 @@ fn every_unusable_image_is_reported_at_once() {
         )),
         "a tag under the default pinned policy is refused: {report}"
     );
-    assert!(
-        errors.iter().any(|error| matches!(
-            error,
-            ValidationError::InvalidImage { field, .. } if field == "states.build.image"
-        )),
-        "{report}"
-    );
-    assert!(
-        errors.iter().any(
-            |error| matches!(error, ValidationError::ImageOnTerminalState(state) if state == "done")
-        ),
-        "{report}"
-    );
+    for step in ["build", "done"] {
+        assert!(
+            errors
+                .iter()
+                .any(|error| matches!(error, ValidationError::StepImage(state) if state == step)),
+            "a step image is refused, naming the step: {report}"
+        );
+    }
 }
 
 #[test]

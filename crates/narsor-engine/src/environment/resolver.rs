@@ -320,7 +320,7 @@ pub trait LaunchResolver: Send + Sync {
 
     /// Re-resolves only the catalogue-derived environment of the sealed
     /// `spec` of an existing task on `backend`, with the rules of creation:
-    /// base and step images, the task image (sealed only on a backend that
+    /// base image, the task image (sealed only on a backend that
     /// runs no images), the runtime bundle, tools, the profile by its stored
     /// id and its secret references, and the workspace's git credentials.
     /// The workspace, inputs, definition, resources, labels and fallback

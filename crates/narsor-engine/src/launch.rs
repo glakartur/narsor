@@ -13,12 +13,11 @@
 //!   fills in `backend` before resolution, else the configured
 //!   `server.defaults.backend`. An existing task never re-resolves, so changing the
 //!   default moves no task.
-//! * **Base image** — a step's `image` wins over the workflow's
-//!   `globals.image`, which wins over the repository's `base_image` (R15,
-//!   deprecated: it logs a warning). On a backend that runs images the
-//!   global task image of `runtime.yaml` is the last fallback, and only
-//!   when it has no components (KTD9). The step overrides are recorded
-//!   separately, each with its [`ImageSource`].
+//! * **Base image** — the workflow's `globals.image` wins over the
+//!   repository's `base_image` (R15, deprecated: it logs a warning). On a
+//!   backend that runs images the global task image of `runtime.yaml` is
+//!   the last fallback, and only when it has no components (KTD9). The
+//!   choice is recorded with its [`ImageSource`].
 //! * **Task image** — a task on a backend that runs no images seals the
 //!   global task image of `runtime.yaml`, scripts included, when the
 //!   catalogue defines one (KTD8).
@@ -904,23 +903,6 @@ impl CatalogLaunchResolver {
             _ => None,
         };
 
-        let mut state_ids: Vec<_> = definition.states.keys().collect();
-        state_ids.sort();
-        let mut step_images = BTreeMap::new();
-        for state_id in state_ids {
-            if let Some(image) = &definition.states[state_id].image {
-                let resolved = self.resolve_image(
-                    &format!("states.{state_id}.image"),
-                    image,
-                    ImageSource::Step {
-                        workflow: definition.id.clone(),
-                        state: state_id.clone(),
-                    },
-                )?;
-                step_images.insert(state_id.clone(), resolved);
-            }
-        }
-
         let profile = self.profile(profile_id, absent_is_empty)?;
         let bundle = runtime.and_then(|runtime| runtime.bundle.as_ref());
         let runtime_bundle = match (bundle, backend.kind.runs_container_images()) {
@@ -958,7 +940,6 @@ impl CatalogLaunchResolver {
 
         let environment = ResolvedEnvironment {
             base_image,
-            step_images,
             runtime_bundle,
             tools,
             profile: profile.resolve(),

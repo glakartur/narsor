@@ -272,9 +272,7 @@ pub struct GlobalsConfig {
     #[serde(default)]
     pub retry_policy: Option<RetryPolicy>,
 
-    /// Base-image override for the whole workflow (`globals.image`). Not
-    /// propagated to the states: provenance (R18) has to tell a workflow
-    /// override from a step override, so each keeps its own field.
+    /// Base-image override for the whole workflow (`globals.image`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<ImageSpec>,
 
@@ -464,10 +462,10 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<StepWorkspace>,
 
-    /// Base-image override for this step (R15): wins over `globals.image`
-    /// and over the repository's base image.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image: Option<ImageSpec>,
+    /// The step sets its own `image`, which validation refuses: per-step
+    /// images are not supported.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub declares_image: bool,
 }
 
 impl State {
@@ -1570,8 +1568,11 @@ pub enum ValidationError {
     #[error("Field '{field}' has an unusable image: {reason}")]
     InvalidImage { field: String, reason: String },
 
-    #[error("Terminal state '{0}' cannot override the image: it runs nothing")]
-    ImageOnTerminalState(StateId),
+    #[error(
+        "State '{0}' sets its own image: per-step images are not supported, set \
+         'globals.image' instead"
+    )]
+    StepImage(StateId),
 }
 
 #[cfg(test)]

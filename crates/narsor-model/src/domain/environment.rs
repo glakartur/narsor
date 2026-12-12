@@ -437,8 +437,8 @@ impl<'de> Deserialize<'de> for ImageSpec {
 
 /// Where a resolved image was chosen from (R18).
 ///
-/// For the base image this is the precedence outcome — a step override wins
-/// over a workflow override, which wins over the repository (R15).
+/// For the base image this is the precedence outcome: a workflow override
+/// wins over the repository.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ImageSource {
@@ -451,13 +451,6 @@ pub enum ImageSource {
     Workflow {
         /// Workflow id.
         workflow: String,
-    },
-    /// One state's `image`.
-    Step {
-        /// Workflow id.
-        workflow: String,
-        /// State id.
-        state: String,
     },
     /// The Narsor runtime bundle (R20).
     RuntimeBundle,
@@ -927,14 +920,13 @@ pub struct HomeSource {
 /// configuration change affects only tasks created after it (R18). The
 /// harness is the exception: it is only the fallback, a running task follows
 /// the live default harness (D56).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Serialized by hand: see the `Serialize` impl.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ResolvedEnvironment {
     /// The base image the main container runs, `None` only on a backend that
     /// runs no images (the local adapter).
     pub base_image: Option<ResolvedImage>,
-    /// Per-state overrides of the base image, by state id.
-    #[serde(default)]
-    pub step_images: BTreeMap<String, ResolvedImage>,
     /// The Narsor runtime bundle the init container materializes (R20).
     pub runtime_bundle: Option<ResolvedImage>,
     /// Tool packages, by tool name.
@@ -965,7 +957,6 @@ impl ResolvedEnvironment {
     pub fn harness_only(harness: impl Into<String>) -> Self {
         Self {
             base_image: None,
-            step_images: BTreeMap::new(),
             runtime_bundle: None,
             tools: BTreeMap::new(),
             profile: ResolvedProfile {
@@ -1005,16 +996,11 @@ impl ResolvedEnvironment {
         self.identity == self.compute_identity()
     }
 
-    /// The image `state` runs in: its override, else the base image.
-    pub fn image_for_state(&self, state: &str) -> Option<&ResolvedImage> {
-        self.step_images.get(state).or(self.base_image.as_ref())
-    }
-
     /// What changed from this environment to `newer`, part by part (R9).
     ///
     /// Covers what a refresh re-resolves from the catalogue: the task image
     /// (base, components, image-level secrets), the secret references, the
-    /// base and step images, the runtime bundle, the tools and the profile.
+    /// base image, the runtime bundle, the tools and the profile.
     /// The harness is kept by a refresh and is not compared.
     pub fn diff(&self, newer: &Self) -> EnvironmentDiff {
         let (old_components, old_image_secrets) = task_image_parts(&self.task_image);
@@ -1036,10 +1022,6 @@ impl ResolvedEnvironment {
                 by_name(&newer.secrets, |secret| &secret.name),
             ),
             base_image: value_change(pinned(&self.base_image), pinned(&newer.base_image)),
-            step_images: named_changes(
-                self.step_images.iter().collect(),
-                newer.step_images.iter().collect(),
-            ),
             runtime_bundle: value_change(
                 pinned(&self.runtime_bundle),
                 pinned(&newer.runtime_bundle),
@@ -1047,6 +1029,51 @@ impl ResolvedEnvironment {
             tools: named_changes(self.tools.iter().collect(), newer.tools.iter().collect()),
             profile: profile_change(&self.profile, &newer.profile),
         }
+    }
+}
+
+/// The serialized form keeps the empty `step_images` map that per-step
+/// images, now removed, left in every stored environment. The environment
+/// identity and the launch-spec digest hash these bytes, so writing the
+/// constant keeps every stored task verifying. Reading ignores the key.
+impl Serialize for ResolvedEnvironment {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            base_image: &'a Option<ResolvedImage>,
+            step_images: BTreeMap<String, ResolvedImage>,
+            runtime_bundle: &'a Option<ResolvedImage>,
+            tools: &'a BTreeMap<String, ResolvedImage>,
+            profile: &'a ResolvedProfile,
+            harness: &'a str,
+            secrets: &'a [SecretReference],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            task_image: &'a Option<TaskImage>,
+            identity: &'a str,
+        }
+        // Destructured, so a new field cannot be left out of the wire form.
+        let Self {
+            base_image,
+            runtime_bundle,
+            tools,
+            profile,
+            harness,
+            secrets,
+            task_image,
+            identity,
+        } = self;
+        Wire {
+            base_image,
+            step_images: BTreeMap::new(),
+            runtime_bundle,
+            tools,
+            profile,
+            harness,
+            secrets,
+            task_image,
+            identity,
+        }
+        .serialize(serializer)
     }
 }
 
@@ -1340,7 +1367,6 @@ mod tests {
                     before: old.base_image.as_ref().map(|image| image.pinned.clone()),
                     after: new.base_image.as_ref().map(|image| image.pinned.clone()),
                 }),
-                step_images: NamedChanges::default(),
                 runtime_bundle: None,
                 tools: names(&[], &["gh"], &[]),
                 profile: Some(ValueChange {

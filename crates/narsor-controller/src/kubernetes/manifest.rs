@@ -41,7 +41,7 @@
 //!
 //! [`plan`] refuses, before a single API call, everything the adapter cannot
 //! run faithfully: an image without a digest or from a registry outside the
-//! allow list, a missing base image or runtime bundle, per-step images, an
+//! allow list, a missing base image or runtime bundle, an
 //! unusable resource profile, a secret mapping the operator did not
 //! approve. [`check_pod_shape`] then re-checks the *generated* Pod against
 //! the very rules the cluster's admission policy enforces
@@ -435,14 +435,6 @@ pub fn plan(
         )
     })?;
     let base_image = check_image("base image", base_image, config)?;
-    if !environment.step_images.is_empty() {
-        let states: Vec<&str> = environment.step_images.keys().map(String::as_str).collect();
-        return Err(rejected(format!(
-            "per-step images ({}) are not supported on Kubernetes: one task runs in one Pod \
-             on one base image",
-            states.join(", ")
-        )));
-    }
     let bundle = environment
         .runtime_bundle
         .as_ref()

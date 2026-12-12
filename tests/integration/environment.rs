@@ -85,10 +85,10 @@ fn intent(workflow: &str) -> LaunchIntent {
 }
 
 /// A workflow that works on repository `app` and pins no image itself.
-fn repository_workflow(image_line: &str, step_image_line: &str) -> String {
+fn repository_workflow(image_line: &str) -> String {
     format!(
         "name: on-app\nversion: 1\nglobals:\n  workspace:\n    type: git\n    repository: app\n\
-         {image_line}states:\n  work:\n{step_image_line}    action:\n      type: script\n      \
+         {image_line}states:\n  work:\n    action:\n      type: script\n      \
          command: \"true\"\n    choices: [success]\n    transitions:\n      success: done\n  \
          done:\n    description: finished\nterminal_states: [done]\n"
     )
@@ -133,7 +133,7 @@ fn a_repository_without_a_base_image_is_refused_before_anything_exists() {
     root.registry()
         .add(RepositoryEntry::new("app", "https://example.com/app.git"))
         .unwrap();
-    root.write_workflow("on-app", &repository_workflow("", ""));
+    root.write_workflow("on-app", &repository_workflow(""));
 
     let error = root.resolve(&on_app()).expect_err("no image anywhere");
     assert!(
@@ -184,7 +184,7 @@ fn a_workflow_image_wins_over_the_repository_image() {
         .unwrap();
     root.write_workflow(
         "on-app",
-        &repository_workflow(&format!("  image: \"{}\"\n", pinned('e')), ""),
+        &repository_workflow(&format!("  image: \"{}\"\n", pinned('e'))),
     );
 
     let environment = root.resolve(&on_app()).unwrap().spec.environment;
@@ -195,41 +195,6 @@ fn a_workflow_image_wins_over_the_repository_image() {
         ImageSource::Workflow {
             workflow: "on-app".to_string()
         }
-    );
-    assert!(environment.step_images.is_empty());
-}
-
-#[test]
-fn a_step_image_wins_over_the_workflow_and_the_repository() {
-    let root = TempRoot::new();
-    root.registry()
-        .add(
-            RepositoryEntry::new("app", "https://example.com/app.git")
-                .with_base_image(ImageSpec::pinned(pinned('d'))),
-        )
-        .unwrap();
-    root.write_workflow(
-        "on-app",
-        &repository_workflow(
-            &format!("  image: \"{}\"\n", pinned('e')),
-            &format!("    image: \"{}\"\n", pinned('f')),
-        ),
-    );
-
-    let environment = root.resolve(&on_app()).unwrap().spec.environment;
-    let step = environment.image_for_state("work").expect("step image");
-    assert_eq!(step.digest.as_str(), digest('f'));
-    assert_eq!(
-        step.source,
-        ImageSource::Step {
-            workflow: "on-app".to_string(),
-            state: "work".to_string()
-        }
-    );
-    assert_eq!(
-        environment.image_for_state("done").unwrap().digest.as_str(),
-        digest('e'),
-        "a state without an override runs the workflow image"
     );
 }
 
@@ -896,7 +861,7 @@ fn unregistered_secret_references_are_refused() {
                 .with_git_credential("gitlab-token"),
         )
         .unwrap();
-    root.write_workflow("on-app", &repository_workflow("", ""));
+    root.write_workflow("on-app", &repository_workflow(""));
     let error = root.resolve(&on_app()).expect_err("unknown credential");
     assert_eq!(error.code(), "unregistered_secret", "{error}");
 }
@@ -960,7 +925,7 @@ fn a_local_backend_pins_an_unpinned_workspace_at_admission_not_creation() {
             "https://example.invalid/app.git",
         ))
         .unwrap();
-    root.write_workflow("on-app", &repository_workflow("", ""));
+    root.write_workflow("on-app", &repository_workflow(""));
 
     // No commit, and a remote that cannot even be reached: creation must not
     // touch the network, so it still succeeds and leaves the commit open.
@@ -1009,7 +974,7 @@ fn resolve_git_on_local(
     intent_commit: Option<&str>,
 ) -> narsor_engine::domain::GitIdentity {
     root.registry().add(entry).unwrap();
-    root.write_workflow("on-app", &repository_workflow(ref_line, ""));
+    root.write_workflow("on-app", &repository_workflow(ref_line));
     let launch = root
         .resolve(&LaunchIntent {
             backend: Some("local".to_string()),
@@ -1074,7 +1039,7 @@ fn an_explicit_workflow_ref_wins_over_the_repository_branch() {
 fn a_repository_or_branch_for_a_workspace_the_workflow_names_is_refused() {
     let root = TempRoot::new();
     root.registry().add(app_entry()).unwrap();
-    root.write_workflow("on-app", &repository_workflow("", ""));
+    root.write_workflow("on-app", &repository_workflow(""));
     for choice in [
         WorkspaceRequest {
             repository: Some("app".to_string()),
@@ -1150,7 +1115,7 @@ fn a_chosen_commit_must_be_a_full_commit_id() {
                 .with_git_credential("github-token"),
         )
         .unwrap();
-    root.write_workflow("on-app", &repository_workflow("", ""));
+    root.write_workflow("on-app", &repository_workflow(""));
 
     let short = root
         .resolve(&LaunchIntent {
@@ -1179,7 +1144,7 @@ fn a_chosen_commit_must_be_a_full_commit_id() {
 
     root.write_workflow(
         "on-nowhere",
-        &repository_workflow("", "").replace("repository: app", "repository: nowhere"),
+        &repository_workflow("").replace("repository: app", "repository: nowhere"),
     );
     let unknown = root
         .resolve(&LaunchIntent {
@@ -1634,7 +1599,7 @@ fn an_image_backend_leaves_an_unpinned_primary_to_the_runner_like_a_local_one() 
                 .with_base_image(ImageSpec::pinned(pinned('d'))),
         )
         .unwrap();
-    root.write_workflow("on-app", &repository_workflow("", ""));
+    root.write_workflow("on-app", &repository_workflow(""));
 
     let launch = root.resolve(&intent("on-app")).unwrap();
 
@@ -1954,7 +1919,7 @@ fn an_unchanged_catalogue_refreshes_to_the_identity_sealed_at_creation() {
                         .with_base_image(ImageSpec::pinned(pinned('d'))),
                 )
                 .unwrap();
-            root.write_workflow("on-app", &repository_workflow("", ""));
+            root.write_workflow("on-app", &repository_workflow(""));
             on_app()
         }),
         ("named profile and a repository credential", |root| {
@@ -1967,7 +1932,7 @@ fn an_unchanged_catalogue_refreshes_to_the_identity_sealed_at_creation() {
                 .unwrap();
             root.write_workflow(
                 "on-app",
-                &repository_workflow(&format!("  image: \"{}\"\n", pinned('e')), ""),
+                &repository_workflow(&format!("  image: \"{}\"\n", pinned('e'))),
             );
             LaunchIntent {
                 profile: Some("dev".to_string()),

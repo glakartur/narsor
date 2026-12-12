@@ -1527,7 +1527,6 @@ fn environment_diff_lines(diff: &EnvironmentDiff) -> Vec<String> {
         ("task image components", &diff.task_image_components),
         ("task image secrets", &diff.task_image_secrets),
         ("secrets", &diff.secrets),
-        ("step images", &diff.step_images),
         ("tools", &diff.tools),
     ]
     .into_iter()

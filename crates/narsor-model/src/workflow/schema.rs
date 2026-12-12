@@ -748,9 +748,9 @@ pub struct StateSchema {
     /// (legacy shape only).
     pub allow_manual_override: bool,
 
-    /// Base image for this step only, overriding `globals.image` and the
-    /// repository's (R15).
-    pub image: Option<crate::domain::ImageSpec>,
+    /// The state sets its own `image`. Per-step images are not supported:
+    /// the key is still read so that validation can name the step.
+    pub declares_image: bool,
 
     /// Repositories the step gets (`schema: v2` only). Without it the step
     /// gets all of them, the primary one writable.
@@ -786,7 +786,7 @@ struct LegacyStateSchema {
     #[serde(default)]
     allow_manual_override: bool,
     #[serde(default)]
-    image: Option<crate::domain::ImageSpec>,
+    image: Option<de::IgnoredAny>,
     #[serde(default, rename = "workspaces")]
     workspace: Option<StepWorkspaceSchema>,
 }
@@ -811,7 +811,7 @@ impl From<LegacyStateSchema> for StateSchema {
             retry_policy: state.retry_policy,
             initial: state.initial,
             allow_manual_override: state.allow_manual_override,
-            image: state.image,
+            declares_image: state.image.is_some(),
             workspace: state.workspace,
         }
     }
@@ -846,7 +846,7 @@ struct UnifiedStateSchema {
     #[serde(default)]
     initial: bool,
     #[serde(default)]
-    image: Option<crate::domain::ImageSpec>,
+    image: Option<de::IgnoredAny>,
     #[serde(default, rename = "workspaces")]
     workspace: Option<StepWorkspaceSchema>,
 }
@@ -904,7 +904,7 @@ impl UnifiedStateSchema {
             retry_policy: self.retry_policy,
             initial: self.initial,
             allow_manual_override: false,
-            image: self.image,
+            declares_image: self.image.is_some(),
             workspace: self.workspace,
         })
     }

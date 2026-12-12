@@ -147,12 +147,12 @@ An optional section defining default behavior for the whole workflow.
         containing secrets or credentials (e.g. `.env`), because that very file would end up in
         plain form in the checkpoint (R33).
 *   `image`: The base image in which a remote backend runs the task; it overrides the registry
-    repository's `base_image` (deprecated). A step can override it with its own `image` field.
-    Precedence on a backend that runs images: step > workflow > repository `base_image` > the
+    repository's `base_image` (deprecated). A step cannot set its own `image`: that is a
+    validation error. Precedence on a backend that runs images: workflow > repository `base_image` > the
     `base` of the global `task_image` in `runtime/runtime.yaml`, which counts only when it has no
     `components` (with components the task is refused: such an image must be built, and only the
-    local backend's Docker mode builds images). The local backend ignores `image` in process mode
-    and refuses a step `image` in Docker mode, where every task runs in the image built from
+    local backend's Docker mode builds images). The local backend ignores `image` in process mode;
+    in Docker mode every task runs in the image built from
     `task_image` (see `docs/user/local-docker.md`). Written as a reference with a digest
     (`ghcr.io/acme/dev@sha256:…`) or as a map
     `{ reference: ghcr.io/acme/dev:2026.10, digest_policy: resolve }` — in which case the tag is
@@ -323,7 +323,6 @@ has a different form for the same job.
     max_attempts: 3
     backoff: 5s
   max_entries: 5                     # entry limit; waiting for an operator decision
-  image: <image>                      # Override of the base image for this step (§3.2)
   allow_manual_override: false        # Legacy shape only (§3.7.8)
 ```
 
@@ -988,7 +987,6 @@ The unified shape has no `human` action (use a decision step, §3.7.3). The lega
   timeout: <duration>
   retry_policy: { ... }
   max_entries: <int>
-  image: <image>
   workspaces: { ... }           # §3.2.1
   initial: <boolean>
 ```
@@ -1627,8 +1625,8 @@ Before a workflow is run, the definition must pass validation:
     *   A step variable is not named `workspace`. This is a load error.
 
 6.  **Images:**
-    *   `globals.image` and a step's `image` must be a valid OCI reference with an explicit tag or digest; under the `pinned` policy a digest is mandatory.
-    *   A terminal state must not override the image — it runs nothing.
+    *   `globals.image` must be a valid OCI reference with an explicit tag or digest; under the `pinned` policy a digest is mandatory.
+    *   A state must not set its own `image`: per-step images are not supported.
 
 7.  **Unified shape (§3.7):**
     *   A step has `exit` or `choices`, never both. A terminal state has neither.
