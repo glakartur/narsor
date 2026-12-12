@@ -529,18 +529,27 @@ impl ExecutionBackend for LocalBackend {
         if !self.config.own_environments_only {
             return Ok(());
         }
+        let pinned = self.store.pinned_environment(task_id).map_err(|error| {
+            format!("the record of the pinned environment cannot be read: {error}")
+        })?;
         // R25: old-spec compatibility — remove when every task created before
         // Phase B is archived or refreshed; see
         // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+        // A task this controller already pinned an environment for is no
+        // longer an old one: an old-shape spec for it is a downgrade.
         if !spec.is_controller_environment() {
-            return Ok(());
+            return match pinned {
+                None => Ok(()),
+                Some(_) => Err(format!(
+                    "the control plane served task {task_id} in the shape of a task created \
+                     before Phase B, but this controller already pinned an environment for it; \
+                     refresh the task's environment (narsor-cli task refresh-env {task_id})"
+                )),
+            };
         }
         let Some(environment) = spec.pinned_environment() else {
             return Ok(());
         };
-        let pinned = self.store.pinned_environment(task_id).map_err(|error| {
-            format!("the record of the pinned environment cannot be read: {error}")
-        })?;
         if environment.identity_is_valid()
             && pinned.as_deref() == Some(environment.identity.as_str())
         {
