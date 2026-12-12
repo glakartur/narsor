@@ -14,9 +14,9 @@ use serde::Serialize;
 
 use crate::api::{ClientError, HarnessSelectionSnapshot};
 use crate::controller_protocol::{
-    ConversationResponse, ConversationUnavailableReason, DefaultBackendView, ExecutionEventsSource,
-    Freshness, OwnerCommandResponse, QueueView, TaskSummary, TimelineResponse,
-    CONVERSATION_RECORD_UNREADABLE, CONVERSATION_RECORD_UNREADABLE_PREFIX,
+    ConversationResponse, ConversationUnavailableReason, ExecutionEventsSource, Freshness,
+    OwnerCommandResponse, QueueView, TaskSummary, TimelineResponse, CONVERSATION_RECORD_UNREADABLE,
+    CONVERSATION_RECORD_UNREADABLE_PREFIX,
 };
 use crate::domain::{without_unsafe_chars, without_unsafe_chars_json};
 use crate::task_usage_text::{self, step_cells};
@@ -290,7 +290,7 @@ pub fn status_badge(task: &TaskSummary) -> ToneLine {
     ToneLine::new(state, tone)
 }
 
-/// One row of `narsor task list`: id, backend, the attention mark (`?` asks,
+/// One row of `narsor task list`: id, the attention mark (`?` asks,
 /// `!` is wrong), the status and the title, or else the task id. The place in
 /// the queue is not shown: the order of the rows, which the server sets, is
 /// the queue.
@@ -302,9 +302,8 @@ pub fn list_line(task: &TaskSummary) -> String {
         format!(" — {title}")
     };
     without_unsafe_chars(&format!(
-        "{:<28} {:<14} {} {}{title}",
+        "{:<28} {} {}{title}",
         task.task_id,
-        task.backend_id,
         attention_of(task).glyph(),
         status_badge(task).text
     ))
@@ -523,7 +522,7 @@ pub fn state_hint(task: &TaskSummary) -> Option<ToneLine> {
         ),
         TaskState::HumanNeeded => ToneLine::new(
             "the task waits for your answer and holds no slot; answering resumes it, and it \
-             queues first when the backend is full",
+             queues first when every slot is taken",
             Tone::Warning,
         ),
         // Lost while pausing: no attempt is planned, the owner decides.
@@ -701,7 +700,7 @@ fn gate_hook_line(hook: &GateHookView, now: DateTime<Utc>) -> ToneLine {
 /// as the TUI tells it ([`loss_state`]).
 fn interrupted_hint(task: &TaskSummary) -> ToneLine {
     const OWNER_CHOICES: &str =
-        "it still holds its backend slot — resume (u), start afresh (s) or archive (a)";
+        "it still holds its slot — resume (u), start afresh (s) or archive (a)";
     match loss_state(task.runner_state, &task.resume) {
         Some(LossState::AutoResume { attempt, limit }) => ToneLine::new(
             format!(
@@ -751,7 +750,6 @@ pub fn detail_lines(
     let now = task.as_of;
     let mut lines = vec![
         ToneLine::new(format!("Task       {}", task.task_id), Tone::Normal),
-        ToneLine::new(format!("Backend    {}", task.backend_id), Tone::Normal),
         ToneLine::new(
             format!(
                 "State      {}{} (generation {})",
@@ -799,7 +797,7 @@ pub fn detail_lines(
             Tone::Warning,
         )),
         None => lines.push(ToneLine::new(
-            "Controller none holds this backend's lease",
+            "Controller none holds the lease",
             Tone::Warning,
         )),
     }
@@ -1560,19 +1558,8 @@ pub fn command_name(command: OwnerCommand) -> &'static str {
     }
 }
 
-/// The default-backend line of the header.
-pub fn default_backend_line(view: &DefaultBackendView) -> String {
-    match &view.override_backend {
-        Some(backend) => format!(
-            "default backend: {backend} (override; configured {})",
-            view.configured
-        ),
-        None => format!("default backend: {} (configured)", view.effective),
-    }
-}
-
 /// The one-line state of the daemon's default agent harness: the effective
-/// value and where it comes from, like [`default_backend_line`].
+/// value and where it comes from.
 pub fn default_harness_line(selection: &HarnessSelectionSnapshot) -> String {
     match &selection.override_harness {
         Some(harness) => format!(

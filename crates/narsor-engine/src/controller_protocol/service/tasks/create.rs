@@ -50,10 +50,6 @@ impl ProtocolService {
             Ok(_) | Err(crate::orchestration::OrchestrationError::TaskNotFound(_)) => {}
             Err(error) => return Err(error.into()),
         }
-        // The server has one backend: a `backend_id` an older client still
-        // sends is not read. The protocol drops the field (plan
-        // `2026-12-12-1522-refactor-one-server-one-backend`, U3).
-        //
         // Resolution reads configuration only; a refusal here returns before
         // the control plane is asked to store anything, so an invalid backend
         // limit, an unregistered secret, an unsupported harness or a missing

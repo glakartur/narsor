@@ -10,7 +10,6 @@ const NOW = '2026-11-13T12:00:00Z';
 function task(fields = {}) {
   return {
     task_id: 'task-0123456789abcdef',
-    backend_id: 'local',
     runner_state: 'running',
     state: 'running',
     controller: { freshness: 'live' },
@@ -105,9 +104,9 @@ test('the activity of a task starts where its state says', () => {
 test('the slots come from a waiting task, else from the slots held', () => {
   const waiting = task({ queue: { reason: { reason: 'waiting_for_capacity', running: 2, limit: 3 } } });
 
-  assert.deepEqual(model.slots([task({ holds_slot: true }), waiting], null), { used: 2, limit: 3 });
-  assert.deepEqual(model.slots([task({ holds_slot: true }), task({})], null), { used: 1, limit: null });
-  assert.equal(model.slots([], null), null);
+  assert.deepEqual(model.slots([task({ holds_slot: true }), waiting]), { used: 2, limit: 3 });
+  assert.deepEqual(model.slots([task({ holds_slot: true }), task({})]), { used: 1, limit: null });
+  assert.equal(model.slots([]), null);
 });
 
 test('the filter looks in the ticket, the title and the full id', () => {

@@ -146,7 +146,7 @@ on any backend use the same owner API.
 
 Each controller has its own identity scoped to one backend. A controller
 enrolls once with a one-time code that the owner creates
-(`narsor-cli controller enroll-code <backend>`, shown once, valid 15 minutes
+(`narsor-cli controller enroll-code`, shown once, valid 15 minutes
 by default). On its first start it generates an Ed25519 key, redeems the
 code by proving possession of it, and writes its credential
 `nsk.<controller-id>.<seed>` with mode `0600` to its state directory. Later
@@ -160,7 +160,7 @@ sequenceDiagram
     participant O as owner (narsor-cli)
     participant S as narsor-server
     participant C as narsor-controller
-    O->>S: controller enroll-code <backend>
+    O->>S: controller enroll-code
     S-->>O: one-time code (shown once, 15 min)
     O->>C: NARSOR_ENROLLMENT_CODE (environment or file)
     C->>C: generate an Ed25519 key

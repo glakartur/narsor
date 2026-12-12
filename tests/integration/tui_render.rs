@@ -999,12 +999,7 @@ mod task_app_render {
     fn busy_app() -> TaskApp {
         let mut app = app();
         let controlled = |id: &str, runner_state: &str, rank| {
-            with_controller(crate::task_app_support::task(
-                id,
-                "local",
-                runner_state,
-                rank,
-            ))
+            with_controller(crate::task_app_support::task(id, runner_state, rank))
         };
         app.load(listing(
             vec![
@@ -1365,7 +1360,7 @@ mod task_app_render {
         let mut app = app();
         let finished = without_slot(titled(
             with_runner(
-                with_controller(task("a", "local", "running", 1)),
+                with_controller(task("a", "running", 1)),
                 ExecutionStatus::Completed,
                 "done",
             ),
@@ -1373,7 +1368,7 @@ mod task_app_render {
         ));
         let running = titled(
             with_runner(
-                with_controller(task("b", "local", "running", 2)),
+                with_controller(task("b", "running", 2)),
                 ExecutionStatus::Running,
                 "edit",
             ),
@@ -1420,12 +1415,7 @@ mod task_app_render {
             .enumerate()
             .map(|(index, (state, _))| {
                 let mut one = titled(
-                    with_controller(task(
-                        &format!("t{index}"),
-                        "local",
-                        "running",
-                        index as u32 + 1,
-                    )),
+                    with_controller(task(&format!("t{index}"), "running", index as u32 + 1)),
                     &format!("TASK-{index}"),
                 );
                 one.state = *state;
@@ -1457,8 +1447,8 @@ mod task_app_render {
     #[test]
     fn a_summary_without_a_state_is_drawn_neutral() {
         use crate::task_app_support::task;
-        let mut value = serde_json::to_value(titled(task("a", "local", "running", 1), "NAR-1"))
-            .expect("a summary");
+        let mut value =
+            serde_json::to_value(titled(task("a", "running", 1), "NAR-1")).expect("a summary");
         let object = value.as_object_mut().unwrap();
         object.remove("state");
         object.remove("holds_slot");
@@ -1668,7 +1658,7 @@ mod task_app_render {
         let mut app = app();
         let mut long = titled(
             with_runner(
-                with_controller(crate::task_app_support::task("a", "local", "running", 1)),
+                with_controller(crate::task_app_support::task("a", "running", 1)),
                 ExecutionStatus::Running,
                 "review",
             ),
@@ -1701,7 +1691,7 @@ mod task_app_render {
         let title = "Bardzo długi tytuł zadania który nie mieści się w kolumnie";
         let long = titled(
             with_runner(
-                with_controller(crate::task_app_support::task("a", "local", "running", 1)),
+                with_controller(crate::task_app_support::task("a", "running", 1)),
                 ExecutionStatus::Running,
                 "a long implementation label that fills the row",
             ),
@@ -1791,7 +1781,7 @@ mod task_app_render {
         let running = |id: &str, rank, step: &str, title: &str| {
             titled(
                 with_runner(
-                    with_controller(crate::task_app_support::task(id, "local", "running", rank)),
+                    with_controller(crate::task_app_support::task(id, "running", rank)),
                     ExecutionStatus::Running,
                     step,
                 ),
@@ -1858,7 +1848,7 @@ mod task_app_render {
         use narsor_engine::orchestration::TaskState;
 
         let now = Utc.with_ymd_and_hms(2026, 10, 28, 12, 12, 0).unwrap();
-        let mut subject = crate::task_app_support::task("task-abcdef1234", "local", "running", 1);
+        let mut subject = crate::task_app_support::task("task-abcdef1234", "running", 1);
         subject.ticket = Some("NAR-42".into());
         subject.title = Some("Refaktor parser".into());
         subject.state = TaskState::HumanNeeded;
@@ -1902,7 +1892,6 @@ mod task_app_render {
         let subject = titled(
             with_controller(crate::task_app_support::task(
                 "task-abcdef1234",
-                "local",
                 "running",
                 1,
             )),
@@ -1925,7 +1914,7 @@ mod task_app_render {
         let mut app = app();
         let offline = titled(
             with_runner(
-                crate::task_app_support::task("a", "local", "running", 1),
+                crate::task_app_support::task("a", "running", 1),
                 ExecutionStatus::Running,
                 "implement",
             ),
@@ -1933,7 +1922,7 @@ mod task_app_render {
         );
         let step = titled(
             with_runner(
-                with_controller(crate::task_app_support::task("b", "local", "running", 2)),
+                with_controller(crate::task_app_support::task("b", "running", 2)),
                 ExecutionStatus::Running,
                 "review",
             ),
@@ -2008,7 +1997,7 @@ mod task_app_render {
     fn the_third_line_is_the_step_and_the_time() {
         let now = Utc.with_ymd_and_hms(2026, 10, 28, 12, 12, 0).unwrap();
         let mut running = with_runner(
-            with_controller(crate::task_app_support::task("a", "local", "running", 1)),
+            with_controller(crate::task_app_support::task("a", "running", 1)),
             ExecutionStatus::Running,
             "Review",
         );
@@ -2029,7 +2018,7 @@ mod task_app_render {
     fn a_narrow_list_cuts_the_step_and_keeps_the_time() {
         let now = Utc.with_ymd_and_hms(2026, 10, 28, 12, 12, 0).unwrap();
         let mut running = with_runner(
-            with_controller(crate::task_app_support::task("a", "local", "running", 1)),
+            with_controller(crate::task_app_support::task("a", "running", 1)),
             ExecutionStatus::Running,
             "a long implementation label that fills the row",
         );
@@ -2052,16 +2041,12 @@ mod task_app_render {
     fn the_header_of_the_details_says_the_state_of_the_icon() {
         use crate::task_app_support::task;
         use narsor_engine::orchestration::TaskState;
-        let mut offline = with_runner(
-            task("a", "local", "running", 1),
-            ExecutionStatus::Running,
-            "edit",
-        );
+        let mut offline = with_runner(task("a", "running", 1), ExecutionStatus::Running, "edit");
         offline.controller = None;
-        let mut failed = with_controller(task("a", "local", "running", 1));
+        let mut failed = with_controller(task("a", "running", 1));
         failed.state = TaskState::Error;
         let asking = waiting(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             AttentionKind::Question,
         );
         let resuming = with_controller(crate::task_app_support::interrupted(
@@ -2070,7 +2055,7 @@ mod task_app_render {
             1,
             true,
         ));
-        let starting = with_controller(task("a", "local", "provisioning", 1));
+        let starting = with_controller(task("a", "provisioning", 1));
         let cases = [
             (offline, "⊘ blocked"),
             (failed, "! failed"),
@@ -2079,7 +2064,7 @@ mod task_app_render {
             (starting, "⟳ starting"),
             (
                 with_runner(
-                    with_controller(task("a", "local", "running", 1)),
+                    with_controller(task("a", "running", 1)),
                     ExecutionStatus::Running,
                     "edit",
                 ),
@@ -2101,7 +2086,6 @@ mod task_app_render {
                     with_runner(
                         with_controller(crate::task_app_support::task(
                             &format!("t{rank}"),
-                            "local",
                             "running",
                             rank,
                         )),
@@ -2272,7 +2256,7 @@ mod task_app_detail_render {
     fn running_app() -> TaskApp {
         let mut app = app();
         let running = with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::Running,
             "review",
         );
@@ -2493,7 +2477,7 @@ mod task_app_detail_render {
     fn app_with_workspaces(workspaces: Vec<narsor_protocol::display::WorkspaceHeader>) -> TaskApp {
         let mut app = app();
         let running = with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::Running,
             "review",
         );
@@ -2816,7 +2800,7 @@ mod task_app_detail_render {
     ) -> TaskApp {
         let mut app = app();
         let mut running = with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::Running,
             "review",
         );
@@ -2832,7 +2816,7 @@ mod task_app_detail_render {
     #[test]
     fn the_header_of_a_finished_task_without_a_slot_does_not_say_so_but_info_does() {
         let mut app = app();
-        let mut finished = with_controller(task("a", "local", "stopped", 1));
+        let mut finished = with_controller(task("a", "stopped", 1));
         finished.state = narsor_engine::orchestration::TaskState::Finished;
         finished.holds_slot = false;
         app.load(listing(vec![titled(finished, "NAR-12")], "c"));
@@ -2882,7 +2866,7 @@ mod task_app_detail_render {
     fn a_fitted_title_keeps_the_task_id_visible() {
         let mut app = app();
         let running = with_runner(
-            with_controller(task("RUN-1", "local", "running", 1)),
+            with_controller(task("RUN-1", "running", 1)),
             ExecutionStatus::Running,
             "review",
         );
@@ -3050,7 +3034,7 @@ mod task_app_detail_render {
         let mut app = app();
         let id = "A".repeat(128);
         let running = with_runner(
-            with_controller(task(&id, "local", "running", 1)),
+            with_controller(task(&id, "running", 1)),
             ExecutionStatus::Running,
             "review",
         );
@@ -3078,7 +3062,7 @@ mod task_app_detail_render {
         let mut app = app();
         let running = with_harness_unavailable(
             with_runner(
-                with_controller(task("a", "k8s", "running", 1)),
+                with_controller(task("a", "running", 1)),
                 ExecutionStatus::Running,
                 "review",
             ),
@@ -3214,7 +3198,7 @@ mod task_app_detail_render {
     ) -> TaskApp {
         let mut app = app();
         let mut running = with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::Running,
             steps.last().expect("a step").0,
         );
@@ -3397,7 +3381,7 @@ mod task_app_detail_render {
         let mut app = app();
         let running = in_step_of_kind(
             with_runner(
-                with_controller(task("a", "local", "running", 1)),
+                with_controller(task("a", "running", 1)),
                 ExecutionStatus::Running,
                 "review",
             ),
@@ -3432,7 +3416,7 @@ mod task_app_detail_render {
         let mut app = app();
         let running = in_step_of_kind(
             with_runner(
-                with_controller(task("a", "local", "running", 1)),
+                with_controller(task("a", "running", 1)),
                 ExecutionStatus::Running,
                 "review",
             ),
@@ -3605,7 +3589,7 @@ mod task_app_detail_render {
         ] {
             let mut app = app();
             let running = with_runner(
-                with_controller(task("a", "local", "running", 1)),
+                with_controller(task("a", "running", 1)),
                 ExecutionStatus::Running,
                 "review",
             );
@@ -3701,7 +3685,7 @@ mod task_app_detail_render {
     #[test]
     fn an_archived_task_says_its_storage_is_gone() {
         let mut app = app();
-        app.load(listing(vec![task("a", "local", "archived", 1)], "c"));
+        app.load(listing(vec![task("a", "archived", 1)], "c"));
         press(&mut app, KeyCode::Enter);
         let screen = screen(&render(&mut app, &Styles::new(false)));
         assert!(screen.contains("storage deleted at archive"), "{screen}");
@@ -4220,7 +4204,7 @@ mod task_app_detail_render {
         let mut app = app();
         let hostile = |text: &str| text.replace('@', "\u{1b}[31m\u{202e}");
         let running = with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::Running,
             "review",
         );
@@ -4310,7 +4294,7 @@ mod task_app_detail_render {
     fn recorded_app(entries: Vec<TranscriptEntry>) -> TaskApp {
         let mut app = app();
         let running = with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::Running,
             "review",
         );
@@ -4434,7 +4418,7 @@ mod task_app_detail_render {
     fn the_selected_step_and_its_rules_stay_in_view_on_a_small_screen() {
         let mut app = app();
         let running = with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::Running,
             "s5",
         );
@@ -5058,7 +5042,7 @@ mod task_app_detail_render {
     fn labelled_app(ticket: Option<&str>, title: Option<&str>) -> TaskApp {
         let mut app = app();
         let mut running = with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::Running,
             "review",
         );
@@ -5190,7 +5174,7 @@ mod task_app_detail_render {
         title: Option<&str>,
         width: u16,
     ) -> narsor::tui::style::PanelEdge {
-        let mut summary = task("a", "local", "running", 1);
+        let mut summary = task("a", "running", 1);
         summary.task_id = narsor_engine::domain::TaskId::parse("6a7ceacfdc604d52").unwrap();
         summary.ticket = ticket.map(str::to_string);
         summary.title = title.map(str::to_string);
@@ -5210,7 +5194,7 @@ mod task_app_detail_render {
 
     #[test]
     fn the_list_row_and_the_edge_show_the_same_title() {
-        let mut summary = titled(task("a", "local", "running", 1), "Task description");
+        let mut summary = titled(task("a", "running", 1), "Task description");
         summary.title = Some("Zmiana API zamówień".into());
         let edge = narsor::tui::task_app::detail::edge_layout(&summary, 200, 4, false, None);
         let mut app = app();
@@ -5257,7 +5241,7 @@ mod task_app_detail_render {
 
     /// The edge of a task whose id is `id`, titled `title`, `width` wide.
     fn edge_of_id(id: &str, title: &str, width: u16) -> narsor::tui::style::PanelEdge {
-        let mut summary = task("a", "local", "running", 1);
+        let mut summary = task("a", "running", 1);
         summary.task_id = narsor_engine::domain::TaskId::parse(id).unwrap();
         summary.title = Some(title.to_string());
         narsor::tui::task_app::detail::edge_layout(&summary, width, 4, false, None)
@@ -5295,7 +5279,7 @@ mod task_app_detail_render {
     #[test]
     fn the_title_row_appears_only_when_the_edge_cuts_the_title() {
         let title = "Przebudowa obsługi zamówień hurtowych";
-        let mut summary = task("a", "local", "running", 1);
+        let mut summary = task("a", "running", 1);
         summary.task_id = narsor_engine::domain::TaskId::parse("task-1234567890abcdef").unwrap();
         summary.title = Some(title.to_string());
         let wide = narsor::tui::task_app::detail::edge_layout(&summary, 120, 4, false, None);
@@ -5346,7 +5330,7 @@ mod task_app_detail_render {
 
     #[test]
     fn a_loading_task_keeps_its_marker_after_a_cut_title() {
-        let mut summary = task("a", "local", "running", 1);
+        let mut summary = task("a", "running", 1);
         summary.task_id = narsor_engine::domain::TaskId::parse("6a7ceacfdc604d52").unwrap();
         summary.title = Some("Przebudowa obsługi zamówień hurtowych".to_string());
         let edge = narsor::tui::task_app::detail::edge_layout(&summary, 30, 4, true, Some("⠋"));
@@ -5436,7 +5420,7 @@ mod task_app_waiting_render {
 
     fn running() -> narsor_engine::controller_protocol::TaskSummary {
         with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::InputNeeded,
             "review_scope",
         )
@@ -6009,7 +5993,7 @@ mod task_app_waiting_render {
     #[test]
     fn a_failed_provisioning_and_a_hostile_diagnosis_are_drawn_safely() {
         let failed = waiting_on(
-            task("a", "local", "interrupted", 1),
+            task("a", "interrupted", 1),
             AttentionKind::ProvisioningFailed,
             "provisioning-1",
             None,
@@ -6056,7 +6040,7 @@ mod task_app_actions_render {
 
     fn running() -> TaskSummary {
         with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::Running,
             "review",
         )
@@ -6272,7 +6256,7 @@ mod task_app_actions_render {
         assert!(rows[frame_row + 1].contains("Stop"), "{screen}");
 
         let finished = with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::Completed,
             "done",
         );
@@ -6437,7 +6421,7 @@ mod task_app_conductor_render {
 
     fn running() -> narsor_engine::controller_protocol::TaskSummary {
         with_conductor(with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::Running,
             "review",
         ))
@@ -9626,7 +9610,7 @@ mod task_app_usage_render {
         let running = |id: &str, rank, title: &str| {
             titled(
                 with_runner(
-                    with_controller(crate::task_app_support::task(id, "local", "running", rank)),
+                    with_controller(crate::task_app_support::task(id, "running", rank)),
                     ExecutionStatus::Running,
                     "edit",
                 ),
@@ -10085,7 +10069,7 @@ mod task_app_state_render {
     fn opened() -> TaskApp {
         let mut app = new_app();
         let running = with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::Running,
             "review",
         );
@@ -10211,11 +10195,7 @@ mod popup_padding {
     }
 
     fn running(status: ExecutionStatus, state: &str) -> TaskSummary {
-        with_runner(
-            with_controller(task("a", "local", "running", 1)),
-            status,
-            state,
-        )
+        with_runner(with_controller(task("a", "running", 1)), status, state)
     }
 
     fn asking() -> TaskSummary {

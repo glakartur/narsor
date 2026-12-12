@@ -17,20 +17,18 @@ impl ProtocolService {
         let now = self.control.now();
         let controller = self.controller_presence(now)?;
         let rank = self.control.queue_position(record)?;
-        self.summarize_with(record, now, controller, rank, &self.wire_backend_id())
+        self.summarize_with(record, now, controller, rank)
     }
 
     /// [`Self::summarize`] with the server's controller already looked up,
-    /// as of `now`, the record's 1-based position in the queue (0 for an
-    /// archived task), and the backend id the wire view still carries until
-    /// the protocol drops it (U3).
+    /// as of `now`, and the record's 1-based position in the queue (0 for an
+    /// archived task).
     pub(super) fn summarize_with(
         &self,
         record: &TaskRecord,
         now: DateTime<Utc>,
         controller: Option<ControllerPresence>,
         rank: u32,
-        backend_id: &crate::domain::BackendId,
     ) -> ProtocolResult<TaskSummary> {
         let controller_freshness = controller
             .as_ref()
@@ -75,7 +73,6 @@ impl ProtocolService {
         };
         let mut summary = TaskSummary {
             task_id: record.task_id.clone(),
-            backend_id: backend_id.clone(),
             runner_state: record.runner_state,
             state: record.task_state(),
             holds_slot: record.holds_capacity(),

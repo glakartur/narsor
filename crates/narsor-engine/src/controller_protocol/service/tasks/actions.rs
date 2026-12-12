@@ -1146,7 +1146,6 @@ mod tests {
     fn summary(runner_state: &str, state: &str, holds_slot: bool) -> TaskSummary {
         serde_json::from_value(json!({
             "task_id": "task-1",
-            "backend_id": "backend-a",
             "runner_state": runner_state,
             "state": state,
             "holds_slot": holds_slot,

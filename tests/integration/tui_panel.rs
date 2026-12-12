@@ -57,7 +57,7 @@ fn typed(app: &mut TaskApp, text: &str) {
 
 fn running() -> TaskSummary {
     with_runner(
-        with_controller(task("a", "local", "running", 1)),
+        with_controller(task("a", "running", 1)),
         ExecutionStatus::InputNeeded,
         "review_scope",
     )
@@ -391,7 +391,7 @@ fn a_second_send_waits_for_the_first_to_settle() {
 fn a_new_default_takes_the_view_and_the_chat_draft_stays() {
     // The operator writes in the chat of a paused task; the agent then asks.
     let paused = with_panel(with_runner(
-        with_controller(task("a", "local", "stopped", 1)),
+        with_controller(task("a", "stopped", 1)),
         ExecutionStatus::Running,
         "review_scope",
     ));
@@ -412,7 +412,7 @@ fn a_new_default_takes_the_view_and_the_chat_draft_stays() {
 #[test]
 fn a_working_agent_has_no_panel() {
     let working = with_panel(with_runner(
-        with_controller(task("a", "local", "running", 1)),
+        with_controller(task("a", "running", 1)),
         ExecutionStatus::Running,
         "review_scope",
     ));
@@ -430,7 +430,7 @@ fn a_working_agent_has_no_panel() {
 #[test]
 fn with_one_form_the_page_keys_change_nothing_and_the_panel_stays() {
     let paused = with_panel(with_runner(
-        with_controller(task("a", "local", "stopped", 1)),
+        with_controller(task("a", "stopped", 1)),
         ExecutionStatus::Running,
         "review_scope",
     ));
@@ -483,7 +483,7 @@ fn esc_in_a_confirmation_closes_only_the_confirmation() {
 #[test]
 fn a_new_waiting_unfolds_the_folded_panel() {
     let paused = with_panel(with_runner(
-        with_controller(task("a", "local", "stopped", 1)),
+        with_controller(task("a", "stopped", 1)),
         ExecutionStatus::Running,
         "review_scope",
     ));
@@ -583,7 +583,7 @@ fn the_panel_shows_the_definition_of_the_server_and_not_a_copy_of_its_own() {
 /// A task with a manual action form that offers `action` and nothing else.
 fn action_task(action: TaskActionId, runner_state: &str) -> TaskSummary {
     let mut task = with_panel(with_runner(
-        with_controller(task("a", "local", runner_state, 1)),
+        with_controller(task("a", runner_state, 1)),
         ExecutionStatus::Running,
         "review_scope",
     ));
@@ -647,7 +647,7 @@ fn a_wait_the_server_gave_no_definition_for_shows_no_content() {
 #[test]
 fn the_chat_box_grows_with_the_text_up_to_half_the_details() {
     let paused = with_panel(with_runner(
-        with_controller(task("a", "local", "stopped", 1)),
+        with_controller(task("a", "stopped", 1)),
         ExecutionStatus::Running,
         "review_scope",
     ));
@@ -794,7 +794,7 @@ fn nothing_is_sent_from_a_form_that_has_no_entry() {
 #[test]
 fn an_action_the_owner_panel_does_not_have_is_refused() {
     let task = waiting_on(
-        task("a", "local", "interrupted", 1),
+        task("a", "interrupted", 1),
         AttentionKind::ProvisioningFailed,
         "provisioning-1",
         None,
@@ -812,7 +812,7 @@ fn an_action_the_owner_panel_does_not_have_is_refused() {
 fn an_action_the_operator_panel_does_not_have_is_refused() {
     let task = waiting_on(
         with_runner(
-            with_controller(task("a", "local", "stopped", 1)),
+            with_controller(task("a", "stopped", 1)),
             ExecutionStatus::Running,
             "test",
         ),
@@ -831,7 +831,7 @@ fn an_action_the_operator_panel_does_not_have_is_refused() {
 fn a_wait_of_a_kind_the_client_does_not_know_has_no_content_to_send() {
     let task = waiting_on(
         with_runner(
-            with_controller(task("a", "local", "stopped", 1)),
+            with_controller(task("a", "stopped", 1)),
             ExecutionStatus::Running,
             "test",
         ),
@@ -862,7 +862,7 @@ fn an_empty_message_is_not_sent() {
 /// first and the irreversible `Archive` after it.
 fn provisioning_failed() -> TaskSummary {
     waiting_on(
-        task("a", "local", "interrupted", 1),
+        task("a", "interrupted", 1),
         AttentionKind::ProvisioningFailed,
         "provisioning-1",
         None,
@@ -1347,7 +1347,7 @@ const EXITS: [(&str, &str, Option<&str>); 2] = [
 fn working_with_exits() -> TaskSummary {
     with_panel(task_app_support::with_transitions(
         with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::Running,
             "review_scope",
         ),
@@ -1362,7 +1362,7 @@ fn working_with_exits() -> TaskSummary {
 fn stopped_with_exits() -> TaskSummary {
     with_panel(task_app_support::with_transitions(
         with_runner(
-            with_controller(task("a", "local", "stopped", 1)),
+            with_controller(task("a", "stopped", 1)),
             ExecutionStatus::Running,
             "review_scope",
         ),
@@ -1457,7 +1457,7 @@ fn the_form_asked_for_goes_with_a_note_when_the_exits_leave_the_offer() {
     choose_exit_choice(&mut app);
 
     let finished = with_panel(with_runner(
-        with_controller(task("a", "local", "running", 1)),
+        with_controller(task("a", "running", 1)),
         ExecutionStatus::Running,
         "review_scope",
     ));
@@ -1578,7 +1578,7 @@ fn the_menu_entry_opens_the_wait_for_an_output_on_its_action_form() {
 fn a_server_text_with_control_codes_in_an_exit_is_made_safe() {
     let task = with_panel(task_app_support::with_transitions(
         with_runner(
-            with_controller(task("a", "local", "running", 1)),
+            with_controller(task("a", "running", 1)),
             ExecutionStatus::Running,
             "review_scope",
         ),

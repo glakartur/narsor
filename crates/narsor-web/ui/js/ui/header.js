@@ -8,8 +8,7 @@ export function Header({ state, now, onHelp, onSignOut, onDialog }) {
   const conn = connectionText(connection, now);
   const age = staleLabel(connection, now);
   const list = tasks ?? [];
-  const selected = list.find((task) => task.task_id === state.selectedTaskId);
-  const slot = slots(list, selected);
+  const slot = slots(list);
   const { questions, problems } = counters(list);
   const usage = usageGroups(state.usage, now);
   return html`

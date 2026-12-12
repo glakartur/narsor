@@ -152,14 +152,14 @@ fn runner_text_never_reaches_a_terminal_as_control_sequences() {
 
 #[test]
 fn a_list_row_shows_the_attention_mark_the_status_and_the_title() {
-    let calm = titled(task("t-1", "local", "paused", 1), "NAR-1 login");
+    let calm = titled(task("t-1", "paused", 1), "NAR-1 login");
     let line = list_line(&calm);
     assert!(line.starts_with("t-1"), "{line}");
     assert!(!line.contains('#'), "the row order is the queue: {line}");
     assert!(line.contains("paused · no slot — NAR-1 login"), "{line}");
 
     let asking = waiting_on(
-        task("t-2", "local", "paused", 2),
+        task("t-2", "paused", 2),
         AttentionKind::Question,
         "q-1",
         Some("review"),
@@ -172,7 +172,7 @@ fn a_list_row_shows_the_attention_mark_the_status_and_the_title() {
     );
 
     let wrong = waiting_on(
-        task("t-3", "local", "paused", 3),
+        task("t-3", "paused", 3),
         AttentionKind::FailedStep,
         "f-1",
         None,
@@ -182,10 +182,7 @@ fn a_list_row_shows_the_attention_mark_the_status_and_the_title() {
 
 #[test]
 fn a_list_row_never_carries_what_a_terminal_would_act_on() {
-    let hostile = titled(
-        task("t-1", "local", "paused", 1),
-        "x\u{1b}]0;pwned\u{7}y\u{202e}z",
-    );
+    let hostile = titled(task("t-1", "paused", 1), "x\u{1b}]0;pwned\u{7}y\u{202e}z");
     let line = list_line(&hostile);
     assert!(
         !line.contains('\u{1b}') && !line.contains('\u{202e}'),
@@ -198,7 +195,7 @@ fn the_details_name_the_title_the_workspaces_and_what_the_task_waits_on() {
     let subject = with_header_workspaces(
         titled(
             waiting_on(
-                task("t-1", "local", "paused", 1),
+                task("t-1", "paused", 1),
                 AttentionKind::Approval,
                 "pending-7",
                 Some("review"),
@@ -233,13 +230,13 @@ fn the_details_name_the_title_the_workspaces_and_what_the_task_waits_on() {
         has("Waiting    ? approval in 'review' for 0s (id pending-7)"),
         "{text:#?}"
     );
-    assert!(header_lines(&task("t-2", "local", "paused", 1)).is_empty());
-    assert!(attention_lines(&task("t-2", "local", "paused", 1)).is_empty());
+    assert!(header_lines(&task("t-2", "paused", 1)).is_empty());
+    assert!(attention_lines(&task("t-2", "paused", 1)).is_empty());
 }
 
 #[test]
 fn a_pull_request_address_that_is_not_http_is_not_printed() {
-    let mut subject = task("t-1", "local", "paused", 1);
+    let mut subject = task("t-1", "paused", 1);
     let mut code = header_workspace("code", "orders-api", "feat/x");
     code.pr = Some("42".into());
     code.pr_url = Some("javascript:alert(1)".into());
@@ -273,7 +270,7 @@ fn the_next_waiting_task_follows_the_list_and_wraps_round() {
 
 #[test]
 fn json_output_is_valid_and_free_of_invisible_characters() {
-    let hostile = titled(task("t-1", "local", "paused", 1), "a\u{202e}b\u{1b}c");
+    let hostile = titled(task("t-1", "paused", 1), "a\u{202e}b\u{1b}c");
     let text = safe_json(&vec![hostile]).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(parsed[0]["task_id"], "t-1");
@@ -319,11 +316,7 @@ fn the_default_harness_line_drops_invisible_characters() {
 
 #[test]
 fn the_details_say_when_the_task_cannot_follow_the_default_harness() {
-    let mut subject = with_runner(
-        task("t-1", "k8s", "running", 1),
-        ExecutionStatus::Running,
-        "build",
-    );
+    let mut subject = with_runner(task("t-1", "running", 1), ExecutionStatus::Running, "build");
     let lines = |subject: &narsor_engine::controller_protocol::TaskSummary| {
         detail_lines(subject, None, None)
             .into_iter()
@@ -428,7 +421,7 @@ fn a_conversation_from_the_runner_is_live() {
 /// contact `contact` seconds ago (or has no contact time).
 fn quiet_runner_task(contact: Option<i64>) -> narsor_engine::controller_protocol::TaskSummary {
     let mut subject = with_runner(
-        task("t-1", "local", "running", 1),
+        task("t-1", "running", 1),
         ExecutionStatus::Running,
         "review",
     );
@@ -748,7 +741,7 @@ fn show_on_an_interrupted_task_tells_what_it_waits_for() {
     );
     assert_eq!(pausing.tone, Tone::Error);
 
-    let older = hint(task("t-1", "local", "interrupted", 1));
+    let older = hint(task("t-1", "interrupted", 1));
     assert!(
         older
             .text
@@ -779,7 +772,7 @@ fn the_task_text_shows_the_state_and_whether_a_slot_is_held() {
 
     let finished = without_slot(titled(
         with_runner(
-            task("t-1", "local", "running", 1),
+            task("t-1", "running", 1),
             ExecutionStatus::Completed,
             "done",
         ),
@@ -796,11 +789,7 @@ fn the_task_text_shows_the_state_and_whether_a_slot_is_held() {
         "{detail:?}"
     );
 
-    let running = with_runner(
-        task("t-2", "local", "running", 2),
-        ExecutionStatus::Running,
-        "edit",
-    );
+    let running = with_runner(task("t-2", "running", 2), ExecutionStatus::Running, "edit");
     assert!(list_line(&running).contains("running"), "running");
     assert!(!list_line(&running).contains("no slot"));
     let detail = detail_lines(&running, None, None);
@@ -812,7 +801,7 @@ fn the_task_text_shows_the_state_and_whether_a_slot_is_held() {
     );
 
     let asking = without_slot(task_app_support::with_pending(
-        task("t-3", "local", "running", 3),
+        task("t-3", "running", 3),
         serde_json::json!({
             "execution_id": "exec-1",
             "state_id": "plan",
@@ -865,7 +854,7 @@ fn a_pause_reason_this_version_does_not_know_reads_as_a_plain_pause() {
         1,
         json!({ "kind": "credit_exhausted", "until": at() }),
     );
-    let plain = task("t-1", "local", "stopped", 1);
+    let plain = task("t-1", "stopped", 1);
     let hint = state_hint(&unknown).expect("a hint");
     assert_eq!(Some(hint.clone()), state_hint(&plain));
     assert!(hint.text.starts_with("paused at a safe point"), "{hint:?}");
@@ -873,7 +862,7 @@ fn a_pause_reason_this_version_does_not_know_reads_as_a_plain_pause() {
 
 #[test]
 fn a_summary_without_a_state_reads_as_unknown_and_never_panics() {
-    let mut value = serde_json::to_value(task("t-1", "local", "running", 1)).unwrap();
+    let mut value = serde_json::to_value(task("t-1", "running", 1)).unwrap();
     let object = value.as_object_mut().unwrap();
     object.remove("state");
     object.remove("holds_slot");
@@ -888,7 +877,7 @@ fn a_summary_without_a_state_reads_as_unknown_and_never_panics() {
 fn a_resume_that_waits_for_a_slot_says_so() {
     use narsor_engine::orchestration::TaskState;
 
-    let mut resumed = task("t-1", "local", "queued", 1);
+    let mut resumed = task("t-1", "queued", 1);
     resumed.state = TaskState::Queued;
     let response = |queued_for_slot| narsor_engine::controller_protocol::OwnerCommandResponse {
         receipt: serde_json::from_value(serde_json::json!({
@@ -988,7 +977,7 @@ fn the_details_show_where_the_gate_scripts_stand_and_what_the_owner_can_do() {
         ),
     ];
     for (ended, phase, hooks, exit, expected, hint) in cases {
-        let mut subject = task("t-1", "local", "running", 1);
+        let mut subject = task("t-1", "running", 1);
         if let Some(status) = ended {
             subject = with_runner(subject, status, "review_work");
         }
@@ -1115,7 +1104,7 @@ fn an_archived_task_without_a_timeline_says_its_storage_was_deleted() {
 fn show_names_the_refresh_when_the_environment_differs_and_a_catalogue_problem_is_not_drift() {
     use narsor_protocol::controller::EnvironmentDrift;
     let shown = |runner_state: &str, drift: EnvironmentDrift| {
-        let mut subject = task("t-1", "local", runner_state, 1);
+        let mut subject = task("t-1", runner_state, 1);
         subject.environment_drift = Some(drift);
         detail_lines(&subject, None, None)
             .into_iter()

@@ -4,13 +4,12 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::controller::LeaseView;
-use crate::identifier::{BackendId, TaskId};
+use crate::identifier::TaskId;
 
 /// A controller's protocol-visible identity after enrollment.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EnrollResponse {
     pub controller_id: String,
-    pub backend_id: BackendId,
     pub protocol_version: u32,
 }
 
@@ -42,7 +41,6 @@ pub struct RotateKeyResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HeartbeatResponse {
     pub controller_id: String,
-    pub backend_id: BackendId,
     pub server_time: DateTime<Utc>,
     pub lease: Option<LeaseView>,
 }
@@ -94,11 +92,10 @@ pub struct CreateEnrollmentRequest {
     pub accept_workstation_risk: bool,
 }
 
-/// One-time controller enrollment code and its backend scope.
+/// One-time controller enrollment code.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EnrollmentResponse {
     pub enrollment_code: String,
-    pub backend_id: String,
     pub expires_at: DateTime<Utc>,
 }
 
@@ -106,7 +103,6 @@ pub struct EnrollmentResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ControllerView {
     pub controller_id: String,
-    pub backend_id: String,
     pub name: Option<String>,
     pub enrolled_at: DateTime<Utc>,
     pub revoked_at: Option<DateTime<Utc>>,

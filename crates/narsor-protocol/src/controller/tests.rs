@@ -5,16 +5,15 @@ use super::{usage_window_length, HarnessUsageReport, UsageLimit, UsageStatus};
 use super::{
     AttentionItem, AttentionKind, CapabilitiesView, ConductorReadQuery, ControllerListResponse,
     ControllerView, ConversationPageQuery, ConversationUnavailableReason, CreateEnrollmentRequest,
-    CreateRepositoryRequest, CreateTaskRequest, DefaultBackendView, EnrollmentResponse,
-    ExecutionEventsQuery, ExecutionEventsResponse, ExecutionEventsSource, Freshness, InputStatus,
-    InputView, LaunchRequest, MoveTaskRequest, MoveTaskTarget, Observation, ObservationView,
-    ObservedSummary, OperatorCommand, OperatorCommandStatus, OperatorCommandView, OwnerCommand,
-    OwnerCommandRequest, QueueReason, QueueView, RepositoryListResponse, RepositoryView,
-    ResourceIdentity, ResourceProfileRequest, RunnerState, SetDefaultBackendRequest,
-    SubmitInputRequest, SubmitInputResponse, SubmitOperatorCommandRequest,
-    SubmitOperatorCommandResponse, TaskDefaultHarness, TimelineResponse, ValidateWorkflowRequest,
-    ValidateWorkflowResponse, WorkflowInputType, WorkflowInputView, WorkflowListResponse,
-    WorkflowSource, WorkflowView, WorkspaceRequest,
+    CreateRepositoryRequest, CreateTaskRequest, EnrollmentResponse, ExecutionEventsQuery,
+    ExecutionEventsResponse, ExecutionEventsSource, Freshness, InputStatus, InputView,
+    LaunchRequest, MoveTaskRequest, MoveTaskTarget, Observation, ObservationView, ObservedSummary,
+    OperatorCommand, OperatorCommandStatus, OperatorCommandView, OwnerCommand, OwnerCommandRequest,
+    QueueReason, QueueView, RepositoryListResponse, RepositoryView, ResourceIdentity,
+    ResourceProfileRequest, RunnerState, SubmitInputRequest, SubmitInputResponse,
+    SubmitOperatorCommandRequest, SubmitOperatorCommandResponse, TaskDefaultHarness,
+    TimelineResponse, ValidateWorkflowRequest, ValidateWorkflowResponse, WorkflowInputType,
+    WorkflowInputView, WorkflowListResponse, WorkflowSource, WorkflowView, WorkspaceRequest,
 };
 
 #[test]
@@ -66,7 +65,6 @@ fn entry_limit_attention_kind_round_trips_and_unknown_kinds_fall_back() {
 fn task_summary_state_since_is_optional_on_the_wire() {
     let value = serde_json::json!({
         "task_id": "task-1",
-        "backend_id": "local",
         "runner_state": "queued",
         "generation": 1,
         "revision": 1,
@@ -492,25 +490,6 @@ fn capabilities_keep_optional_reason_omitted_when_absent() {
 }
 
 #[test]
-fn default_backend_keeps_the_override_wire_name_and_value() {
-    let value = serde_json::to_value(DefaultBackendView {
-        configured: "local".into(),
-        override_backend: Some("k8s".into()),
-        effective: "k8s".into(),
-        revision: 3,
-        updated_at: None,
-    })
-    .unwrap();
-
-    assert_eq!(value["override"], "k8s");
-    assert!(value.get("override_backend").is_none());
-    assert_eq!(
-        serde_json::to_value(SetDefaultBackendRequest { backend_id: None }).unwrap(),
-        serde_json::json!({ "backend_id": null })
-    );
-}
-
-#[test]
 fn workflow_input_keeps_the_wire_type_field_and_snake_case_value() {
     let value = serde_json::to_value(WorkflowInputView {
         name: "count".into(),
@@ -622,15 +601,13 @@ fn workflow_validation_keeps_the_path_request_and_result_fields() {
 }
 
 #[test]
-fn controller_enrollment_and_listing_use_string_backend_ids() {
+fn controller_enrollment_and_listing_carry_no_backend() {
     let enrollment = EnrollmentResponse {
         enrollment_code: "once".into(),
-        backend_id: "k8s".into(),
         expires_at: Utc::now(),
     };
     let view = ControllerView {
         controller_id: "ctrl-1".into(),
-        backend_id: "k8s".into(),
         name: None,
         enrolled_at: Utc::now(),
         revoked_at: None,
@@ -643,8 +620,20 @@ fn controller_enrollment_and_listing_use_string_backend_ids() {
     })
     .unwrap();
 
-    assert_eq!(value["backend_id"], "k8s");
-    assert_eq!(list["controllers"][0]["backend_id"], "k8s");
+    assert!(value.get("backend_id").is_none());
+    assert!(list["controllers"][0].get("backend_id").is_none());
+    // An older server still sends the id: a new client reads past it.
+    let older: ControllerView = serde_json::from_value(serde_json::json!({
+        "controller_id": "ctrl-1",
+        "backend_id": "k8s",
+        "name": null,
+        "enrolled_at": "2026-10-03T12:00:00Z",
+        "revoked_at": null,
+        "last_heartbeat_at": null,
+        "holds_lease": true
+    }))
+    .unwrap();
+    assert!(older.holds_lease);
     assert_eq!(
         serde_json::to_value(CreateEnrollmentRequest::default()).unwrap(),
         serde_json::json!({ "name": null, "ttl_secs": null })
@@ -761,7 +750,6 @@ fn owner_request_values_keep_their_wire_shape() {
 fn task_creation_contract_uses_only_protocol_values() {
     let request = CreateTaskRequest {
         task_id: Some("task-1".into()),
-        backend_id: Some("local".into()),
         launch: LaunchRequest {
             workflow_id: "hello".into(),
             workflow_version: 2,
@@ -792,6 +780,19 @@ fn task_creation_contract_uses_only_protocol_values() {
     assert_eq!(value["launch"]["workspaces"]["code"]["branch"], "develop");
     assert_eq!(value["launch"]["resources"]["cpu_millicores"], 1500);
     assert_eq!(value["launch"]["resources"]["memory_mib"], 2048);
+}
+
+#[test]
+fn a_create_request_that_still_names_a_backend_is_refused() {
+    let old_client = serde_json::json!({
+        "backend_id": "k8s",
+        "launch": {"workflow_id": "hello", "workflow_version": 1}
+    });
+    let error = serde_json::from_value::<CreateTaskRequest>(old_client).unwrap_err();
+    assert!(
+        error.to_string().contains("unknown field `backend_id`"),
+        "{error}"
+    );
 }
 
 #[test]

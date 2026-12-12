@@ -1245,7 +1245,6 @@ impl TaskApp {
             Sending::Catalogue { name, version } => {
                 CreateHow::Catalogue(Box::new(CreateTaskRequest {
                     task_id: Some(task_id.clone()),
-                    backend_id: None,
                     launch: LaunchRequest {
                         workflow_id: name,
                         workflow_version: version,

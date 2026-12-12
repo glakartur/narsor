@@ -71,7 +71,7 @@ export function attentionOf(task) {
   return kinds.some((kind) => QUESTION_KINDS.has(kind)) ? 'question' : null;
 }
 
-/** Whether no live controller holds the task's backend. */
+/** Whether no live controller holds the server's lease. */
 export function controllerOffline(task) {
   return !task.controller || task.controller.freshness !== 'live';
 }
@@ -274,16 +274,14 @@ export function queueText(task) {
   }
 }
 
-/** The slots of the backend of `selected` (or of the first task). */
-export function slots(tasks, selected) {
-  const backend = (selected ?? tasks[0])?.backend_id;
-  if (backend === undefined) return null;
-  const own = tasks.filter((task) => task.backend_id === backend);
-  for (const task of own) {
+/** The slots of the server's one queue; `null` without tasks. */
+export function slots(tasks) {
+  if (tasks.length === 0) return null;
+  for (const task of tasks) {
     const reason = task.queue?.reason;
     if (reason?.reason === 'waiting_for_capacity') return { used: reason.running, limit: reason.limit };
   }
-  return { used: own.filter((task) => task.holds_slot).length, limit: null };
+  return { used: tasks.filter((task) => task.holds_slot).length, limit: null };
 }
 
 export function pauseReasonText(task) {

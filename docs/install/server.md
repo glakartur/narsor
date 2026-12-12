@@ -123,7 +123,7 @@ explicit risk acknowledgement (`400 workstation_risk_not_accepted`):
 
 ```bash
 NARSOR_SERVER='https://narsor.example.com' \
-  narsor-cli controller enroll-code workstation --accept-workstation-risk
+  narsor-cli controller enroll-code --accept-workstation-risk
 ```
 
 On the VM, with `narsor-controller` and `narsor-runner` in one directory,

@@ -103,7 +103,6 @@ impl Fixture {
         self.client
             .create_control_task(&CreateTaskRequest {
                 task_id: Some(TASK.to_string()),
-                backend_id: Some(BACKEND.to_string()),
                 launch: LaunchRequest {
                     workflow_id: "wf".to_string(),
                     workflow_version: 1,

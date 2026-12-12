@@ -11,10 +11,6 @@ use crate::environment::RecordKind;
 
 impl ProtocolService {
     /// Creates a one-time code enrolling one controller of the server.
-    ///
-    /// The backend id of the route (`/control/v1/backends/{id}/enrollments`)
-    /// is not read: the route goes with the protocol change (plan
-    /// `2026-12-12-1522-refactor-one-server-one-backend`, U3).
     pub fn create_enrollment(
         &self,
         request: CreateEnrollmentRequest,
@@ -54,7 +50,6 @@ impl ProtocolService {
         let (record, code) = self.credentials.create_enrollment_replacing_expired(ttl)?;
         Ok(EnrollmentResponse {
             enrollment_code: code.expose().to_string(),
-            backend_id: self.wire_backend_id().to_string(),
             expires_at: record.expires_at,
         })
     }
@@ -109,7 +104,6 @@ impl ProtocolService {
         let (record, code) = self.credentials.create_enrollment(request.name, ttl)?;
         Ok(EnrollmentResponse {
             enrollment_code: code.expose().to_string(),
-            backend_id: self.wire_backend_id().to_string(),
             expires_at: record.expires_at,
         })
     }
@@ -127,7 +121,6 @@ impl ProtocolService {
             .ok_or(ProtocolError::Unauthorized)?;
         Ok(EnrollResponse {
             controller_id: record.controller_id,
-            backend_id: self.wire_backend_id(),
             protocol_version: PROTOCOL_VERSION,
         })
     }

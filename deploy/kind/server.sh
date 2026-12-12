@@ -223,7 +223,7 @@ deploy_controller() {
     # A controller that has a credential already keeps it; it needs no code.
     if ! kube exec deploy/narsor-controller -- test -f /var/lib/narsor-controller/controller.credential 2>/dev/null; then
         local code
-        code="$(with_forward "$cli" controller enroll-code k8s --name "kind-$CLUSTER" | sed -n 's/^Enrollment code: //p')"
+        code="$(with_forward "$cli" controller enroll-code --name "kind-$CLUSTER" | sed -n 's/^Enrollment code: //p')"
         [[ -n "$code" ]] || die "no enrollment code in the output of narsor-cli controller enroll-code"
         kube create secret generic narsor-controller-enrollment \
             --from-literal=code="$code" --dry-run=client -o yaml | kube apply -f -

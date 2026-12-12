@@ -81,13 +81,13 @@ use crate::controller_protocol::ConductorReadResponse;
 use narsor_protocol::controller::{
     CapabilitiesView, ConcurrencyLimitView, ConductorReadQuery, ControllerListResponse,
     ControllerView, ConversationPageQuery, CreateEnrollmentRequest, CreateRepositoryRequest,
-    CreateTaskRequest, DefaultBackendView, EnrollmentResponse, ExecutionDetailsResponse,
-    ExecutionEventsQuery, ExecutionEventsResponse, ExecutionStateResponse, HarnessUsageResponse,
-    ObserverClaimResponse, ObserverDecideRequest, ObserverEffectResponse, ObserverRunReport,
-    ObserverRunResultResponse, ObserverWorkerRun, OwnerCommandRequest, RepositoryBranchesResponse,
-    RepositoryListResponse, RepositoryView, SetConcurrencyLimitRequest, SetDefaultBackendRequest,
-    SubmitInputRequest, SubmitOperatorCommandRequest, ValidateWorkflowRequest,
-    ValidateWorkflowResponse, WorkflowListResponse, WorkflowSourceRequest, WorkflowSourceResponse,
+    CreateTaskRequest, EnrollmentResponse, ExecutionDetailsResponse, ExecutionEventsQuery,
+    ExecutionEventsResponse, ExecutionStateResponse, HarnessUsageResponse, ObserverClaimResponse,
+    ObserverDecideRequest, ObserverEffectResponse, ObserverRunReport, ObserverRunResultResponse,
+    ObserverWorkerRun, OwnerCommandRequest, RepositoryBranchesResponse, RepositoryListResponse,
+    RepositoryView, SetConcurrencyLimitRequest, SubmitInputRequest, SubmitOperatorCommandRequest,
+    ValidateWorkflowRequest, ValidateWorkflowResponse, WorkflowListResponse, WorkflowSourceRequest,
+    WorkflowSourceResponse,
 };
 use narsor_protocol::controller::{ObserverQueueListResponse, ObserverQueueView};
 
@@ -690,7 +690,7 @@ impl ApiClient {
         self.post_json(&url, request).await
     }
 
-    /// Moves a queued remote task within its backend's queue (R1);
+    /// Moves a queued remote task within the server's queue (R1);
     /// repeating a move that already holds is a no-op.
     pub async fn control_move_task(
         &self,
@@ -720,22 +720,6 @@ impl ApiClient {
     pub async fn control_clone_draft(&self, task_id: &str) -> Result<CloneDraft, ClientError> {
         let url = format!("{}/control/v1/tasks/{task_id}/clone-draft", self.base_url);
         self.get_json(&url).await
-    }
-
-    /// The default backend of new remote tasks (R10).
-    pub async fn control_default_backend(&self) -> Result<DefaultBackendView, ClientError> {
-        let url = format!("{}/control/v1/default-backend", self.base_url);
-        self.get_json(&url).await
-    }
-
-    /// Chooses (or with `backend_id: None` clears) the default backend of
-    /// new remote tasks; existing tasks never move.
-    pub async fn control_set_default_backend(
-        &self,
-        request: &SetDefaultBackendRequest,
-    ) -> Result<DefaultBackendView, ClientError> {
-        let url = format!("{}/control/v1/default-backend", self.base_url);
-        self.put_json(&url, request).await
     }
 
     /// The limit of tasks processed at once and what the tasks hold.
@@ -1025,16 +1009,12 @@ impl ApiClient {
         Ok((view, blobs))
     }
 
-    /// Creates a one-time code that enrolls one controller for `backend_id`.
+    /// Creates a one-time code that enrolls one controller of the server.
     pub async fn create_enrollment(
         &self,
-        backend_id: &str,
         request: &CreateEnrollmentRequest,
     ) -> Result<EnrollmentResponse, ClientError> {
-        let url = format!(
-            "{}/control/v1/backends/{backend_id}/enrollments",
-            self.base_url
-        );
+        let url = format!("{}/control/v1/enrollments", self.base_url);
         self.post_json(&url, request).await
     }
 

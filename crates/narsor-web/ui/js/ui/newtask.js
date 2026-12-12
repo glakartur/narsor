@@ -136,7 +136,7 @@ export function NewTask({ store, clone = null, onClose, onCreated }) {
         ...(built.launch.ticket ? { ticket: built.launch.ticket } : {}),
         ...(built.launch.title ? { title: built.launch.title } : {}),
       } }
-      : { kind: 'catalogue', body: { task_id: taskId, backend_id: null, launch: built.launch } });
+      : { kind: 'catalogue', body: { task_id: taskId, launch: built.launch } });
     setSending({ taskId, request, state: 'sending' });
     try {
       await store.mutate(

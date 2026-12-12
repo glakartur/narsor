@@ -67,15 +67,14 @@ pub struct LaunchRequest {
     pub title: Option<String>,
 }
 
-/// `POST /control/v1/tasks`.
+/// `POST /control/v1/tasks`. Unknown fields are refused: a client that
+/// still sends the removed `backend_id` learns that it is gone.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct CreateTaskRequest {
     /// Client-chosen id; repeating the identical request is safe.
     #[serde(default)]
     pub task_id: Option<String>,
-    /// Backend to pin the task to; the owner's default when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub backend_id: Option<String>,
     /// What to run.
     pub launch: LaunchRequest,
 }

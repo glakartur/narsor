@@ -1853,7 +1853,6 @@ mod tests {
 
     fn lease(epoch: u64) -> LeaseView {
         LeaseView {
-            backend_id: narsor_protocol::identifier::BackendId::parse("b").unwrap(),
             controller_id: "c".into(),
             epoch,
             acquired_at: Utc::now(),

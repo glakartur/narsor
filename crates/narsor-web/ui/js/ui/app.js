@@ -58,7 +58,7 @@ export function App({ store, onSignOut }) {
   const selected = (state.tasks ?? []).find((task) => task.task_id === state.selectedTaskId) ?? null;
 
   const move = (task, delta) => {
-    const queue = rows.filter((row) => row.runner_state === 'queued' && row.backend_id === task.backend_id);
+    const queue = rows.filter((row) => row.runner_state === 'queued');
     const index = queue.indexOf(task);
     const anchor = queue[index + delta];
     if (!anchor) {

@@ -150,7 +150,7 @@ interface does not know opens *Tasks*.
   before you create the task. The new task uses the workflow version that is
   in the catalogue now; when it differs from the version of the source task,
   the form says so. Inputs the workflow no longer declares, repositories that
-  are no longer registered, and the profile, harness, resources and backend
+  are no longer registered, and the profile, harness and resources
   are not copied; the form names what it left out. When the workflow is no
   longer in the catalogue, *Clone* is refused with the reason. The new task
   shares no storage, conversation or history with the source.

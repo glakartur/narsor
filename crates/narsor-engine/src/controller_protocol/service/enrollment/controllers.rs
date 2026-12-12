@@ -93,7 +93,6 @@ impl ProtocolService {
         let lease = self.control.held_lease(&identity.controller_id)?;
         Ok(HeartbeatResponse {
             controller_id: identity.controller_id.clone(),
-            backend_id: self.wire_backend_id(),
             server_time: self.control.now(),
             lease: lease.map(|lease| self.lease_view(lease)),
         })
@@ -131,7 +130,6 @@ impl ProtocolService {
         let holds_lease = self.control.held_lease(&record.controller_id)?.is_some();
         Ok(ControllerView {
             controller_id: record.controller_id.clone(),
-            backend_id: self.wire_backend_id().to_string(),
             name: record.name.clone(),
             enrolled_at: record.enrolled_at,
             revoked_at: record.revoked_at,

@@ -232,10 +232,6 @@ where
             get(get_clone_draft),
         )
         .route(
-            "/control/v1/default-backend",
-            get(get_default_backend).put(put_default_backend),
-        )
-        .route(
             "/control/v1/concurrency-limit",
             get(get_concurrency_limit).put(put_concurrency_limit),
         )
@@ -284,10 +280,7 @@ where
         )
         .route("/control/v1/tasks/{task_id}/events", get(get_events))
         .route("/control/v1/events/stream", get(get_stream))
-        .route(
-            "/control/v1/backends/{backend_id}/enrollments",
-            post(post_enrollment),
-        )
+        .route("/control/v1/enrollments", post(post_enrollment))
         .route("/control/v1/controllers", get(list_controllers))
         .route(
             "/control/v1/controllers/{controller_id}/revoke",
@@ -715,11 +708,29 @@ async fn runner_gate(
 // Owner handlers
 // ---------------------------------------------------------------------------
 
+/// Parses a request body, refusing a malformed one, or one with a field the
+/// caller may not set, with a coded `400` naming what is wrong.
+pub(super) fn parse_json<T: serde::de::DeserializeOwned>(
+    body: &Bytes,
+    what: &str,
+) -> ProtocolResult<T> {
+    serde_json::from_slice(body).map_err(|error| {
+        HttpProtocolError(ProtocolError::bad_request(
+            "invalid_request",
+            format!("invalid {what}: {error}"),
+        ))
+    })
+}
+
+/// Creates a task. The body is parsed here, not by the `Json` extractor, so
+/// that a field the request no longer has (an older client's `backend_id`)
+/// is a coded `400` that names it.
 async fn create_task(
     State(service): State<Service>,
     Extension(owner): Extension<OwnerRef>,
-    Json(request): Json<CreateTaskRequest>,
+    body: Bytes,
 ) -> ProtocolResult<(StatusCode, Json<TaskSummary>)> {
+    let request: CreateTaskRequest = parse_json(&body, "task create request")?;
     let summary = blocking(&service, move |s| s.create_task(&owner, request)).await?;
     Ok((StatusCode::CREATED, Json(summary)))
 }
@@ -798,23 +809,6 @@ async fn get_clone_draft(
 ) -> ProtocolResult<Json<CloneDraft>> {
     Ok(Json(
         blocking(&service, move |s| s.clone_draft(&owner, &task_id)).await?,
-    ))
-}
-
-async fn get_default_backend(
-    State(service): State<Service>,
-    Extension(_owner): Extension<OwnerRef>,
-) -> ProtocolResult<Json<DefaultBackendView>> {
-    Ok(Json(blocking(&service, |s| s.default_backend()).await?))
-}
-
-async fn put_default_backend(
-    State(service): State<Service>,
-    Extension(_owner): Extension<OwnerRef>,
-    Json(request): Json<SetDefaultBackendRequest>,
-) -> ProtocolResult<Json<DefaultBackendView>> {
-    Ok(Json(
-        blocking(&service, move |s| s.set_default_backend(request)).await?,
     ))
 }
 
@@ -979,13 +973,9 @@ async fn get_events(
     ))
 }
 
-/// The backend id of the path is not read: the server has one backend. The
-/// route becomes `/control/v1/enrollments` with the protocol change (plan
-/// `2026-12-12-1522-refactor-one-server-one-backend`, U3).
 async fn post_enrollment(
     State(service): State<Service>,
     operator: Option<Extension<Operator>>,
-    Path(_backend_id): Path<String>,
     Json(request): Json<CreateEnrollmentRequest>,
 ) -> ProtocolResult<(StatusCode, Json<EnrollmentResponse>)> {
     require_operator(operator)?;

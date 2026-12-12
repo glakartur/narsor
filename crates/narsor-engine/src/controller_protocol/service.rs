@@ -326,21 +326,6 @@ impl ProtocolService {
         self.changes.subscribe()
     }
 
-    /// The backend id the wire views still carry until the protocol drops
-    /// it (plan `2026-12-12-1522-refactor-one-server-one-backend`, U3): the
-    /// id of the server's one backend record, `local` when it cannot be
-    /// read. The engine never reads it back.
-    pub(crate) fn wire_backend_id(&self) -> crate::domain::BackendId {
-        self.launch
-            .backend_record()
-            .ok()
-            .and_then(|record| crate::domain::BackendId::parse(record.id).ok())
-            .unwrap_or_else(|| {
-                crate::domain::BackendId::parse(crate::environment::BackendRecord::LOCAL_ID)
-                    .expect("a valid backend id")
-            })
-    }
-
     /// Announces that `task_id`'s record changed. Public so an in-process
     /// writer that mutates the [`ControlPlane`] directly (U4's local
     /// adapter) wakes streams and long-polls too.

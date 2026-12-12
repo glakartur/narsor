@@ -81,7 +81,6 @@ impl ProtocolService {
     /// The wire view of `lease`.
     pub(crate) fn lease_view(&self, lease: BackendLease) -> LeaseView {
         LeaseView {
-            backend_id: self.wire_backend_id(),
             controller_id: lease.controller_id,
             epoch: lease.epoch,
             acquired_at: lease.acquired_at,

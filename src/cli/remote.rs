@@ -1,5 +1,5 @@
-//! Commands on the remote-aware control plane (U8): `task`, `backend`,
-//! `auth` and the operator half of `controller`.
+//! Commands on the remote-aware control plane (U8): `task`, `auth` and the
+//! operator half of `controller`.
 //!
 //! Every one of them talks to the control plane's owner API only
 //! (`/control/v1`, `/auth/v1`): a task is named by its id, never by a
@@ -26,7 +26,7 @@ use serde_json::{Map, Value};
 
 use super::task_text::{
     age, awaiting_input, command_outcome, conversation_lines, conversation_origin,
-    default_backend_line, default_harness_line, detail_lines, event_line, list_line, next_waiting,
+    default_harness_line, detail_lines, event_line, list_line, next_waiting,
     record_unreadable_detail, refresh_outcome_lines, safe_json, status_badge, task_state_name,
     waiting_summary, PAGE_BYTE_BUDGET,
 };
@@ -41,8 +41,8 @@ use crate::config::Flags;
 use crate::controller_protocol::{
     ConductorReadQuery, ConductorReadResponse, ConversationPageQuery, CreateEnrollmentRequest,
     CreateTaskRequest, ExecutionEventsQuery, ExecutionEventsResponse, LaunchRequest,
-    MoveTaskRequest, OwnerCommandRequest, SetDefaultBackendRequest, SubmitInputRequest,
-    SubmitOperatorCommandRequest, TaskSummary, WorkspaceRequest, WORKSTATION_RISK,
+    MoveTaskRequest, OwnerCommandRequest, SubmitInputRequest, SubmitOperatorCommandRequest,
+    TaskSummary, WorkspaceRequest, WORKSTATION_RISK,
 };
 use crate::domain::without_unsafe_chars;
 use crate::materials::{snapshot_paths, write_files, MaterialLimits, WriteMode};
@@ -212,10 +212,10 @@ pub(super) async fn workflow(
     }
 }
 
-/// `narsor task …` — remote tasks on any backend.
+/// `narsor task …` — the tasks of the control plane.
 #[derive(Debug, Subcommand)]
 pub enum TaskCommand {
-    /// Creates a task and queues it on a backend: from a workflow of the
+    /// Creates a task and queues it on the server: from a workflow of the
     /// catalogue, or — on a local daemon — from a workflow file (`--file`).
     Create {
         /// Workflow to run (its id in the control plane's catalogue).
@@ -227,13 +227,13 @@ pub enum TaskCommand {
         workflow: Option<String>,
         /// A workflow definition on the local daemon's disk, instead of a
         /// catalogue workflow: validated first (every violation is listed),
-        /// then queued on the local backend. Not accepted by any other
+        /// then queued on the local daemon. Not accepted by any other
         /// server (see `capabilities`).
         #[arg(
             long,
             value_name = "PATH",
             conflicts_with_all = [
-                "workflow_version", "backend", "profile", "harness"
+                "workflow_version", "profile", "harness"
             ]
         )]
         file: Option<PathBuf>,
@@ -257,9 +257,6 @@ pub enum TaskCommand {
         /// (repeatable).
         #[arg(long = "commit", value_name = "WORKSPACE=SHA")]
         commits: Vec<String>,
-        /// Backend to pin the task to; the default backend when omitted.
-        #[arg(long, value_name = "BACKEND")]
-        backend: Option<String>,
         /// Environment profile; the owner default when omitted.
         #[arg(long, value_name = "PROFILE")]
         profile: Option<String>,
@@ -279,7 +276,7 @@ pub enum TaskCommand {
         /// Read the parameters as one JSON object on stdin, shaped as the
         /// options: `{"workflow", "workflow_version", "inputs": {NAME:
         /// VALUE}, "workspaces": {NAME: {"repository", "branch",
-        /// "commit"}}, "ticket", "title", "backend", "profile", "harness",
+        /// "commit"}}, "ticket", "title", "profile", "harness",
         /// "task_id"}`. WORKFLOW and the options given as well override it:
         /// a value replaces the object's, an input or a workspace choice
         /// replaces the object's of the same name.
@@ -317,7 +314,7 @@ pub enum TaskCommand {
         #[arg(long)]
         stdin: bool,
     },
-    /// Lists your tasks with backend, runner state and queue state, the
+    /// Lists your tasks with runner state and queue state, the
     /// attention mark (`?` asks, `!` is wrong) and the title.
     List {
         /// Only the archived tasks, newest archive first (the TUI's history).
@@ -350,7 +347,7 @@ pub enum TaskCommand {
     Start(CommandArgs),
     /// Deletes the task's workload and storage. Cannot be undone.
     Archive(CommandArgs),
-    /// Moves a queued task within its backend's queue.
+    /// Moves a queued task within the server's queue.
     #[command(group(clap::ArgGroup::new("target").required(true).multiple(false)))]
     Move {
         /// The task id.
@@ -724,33 +721,6 @@ pub struct OperatorCommandArgs {
     pub wait_secs: u64,
 }
 
-/// `narsor backend …`.
-#[derive(Debug, Subcommand)]
-pub enum BackendCommand {
-    /// Shows or changes the default backend of new tasks.
-    Default {
-        /// What to do; `get` when omitted.
-        #[command(subcommand)]
-        action: Option<DefaultBackendAction>,
-    },
-}
-
-/// `narsor backend default …`.
-#[derive(Debug, Subcommand)]
-pub enum DefaultBackendAction {
-    /// Prints the effective default, the configured fallback and the
-    /// override.
-    Get,
-    /// Makes `BACKEND` the default of tasks created from now on.
-    Set {
-        /// A registered backend id.
-        #[arg(value_name = "BACKEND")]
-        backend: String,
-    },
-    /// Removes the override: the configured default applies again.
-    Reset,
-}
-
 /// `narsor harness …`.
 #[derive(Debug, Subcommand)]
 pub enum HarnessCommand {
@@ -866,11 +836,8 @@ pub struct LoginSummary {
 /// `narsor-cli controller …` for the installation operator.
 #[derive(Debug, Subcommand)]
 pub enum ControllerAdminCommand {
-    /// Creates a one-time code that enrolls one controller for `BACKEND`.
+    /// Creates a one-time code that enrolls one controller of the server.
     EnrollCode {
-        /// The backend the controller will be scoped to.
-        #[arg(value_name = "BACKEND")]
-        backend: String,
         /// Label for the controller.
         #[arg(long, value_name = "NAME")]
         name: Option<String>,
@@ -985,7 +952,6 @@ pub(super) fn failure(what: &str, error: ClientError) -> CliError {
 /// What `task create` prints about the task it queued.
 pub(super) fn print_created(task: &TaskSummary) {
     println!("Created task: {}", task.task_id);
-    println!("Backend: {}", task.backend_id);
     print_status(task);
 }
 
@@ -1108,8 +1074,6 @@ struct CreateParams {
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
-    backend: Option<String>,
-    #[serde(default)]
     profile: Option<String>,
     #[serde(default)]
     harness: Option<String>,
@@ -1126,7 +1090,6 @@ impl CreateParams {
         })?;
         let request = CreateTaskRequest {
             task_id: self.task_id,
-            backend_id: self.backend,
             launch: LaunchRequest {
                 workflow_id: workflow,
                 workflow_version: self.workflow_version.unwrap_or_default(),
@@ -1163,7 +1126,6 @@ pub fn create_request(
         repositories,
         branches,
         commits,
-        backend,
         profile,
         harness,
         task_id,
@@ -1199,7 +1161,6 @@ pub fn create_request(
         workspaces,
         ticket: given_or(ticket, base.ticket),
         title: given_or(title, base.title),
-        backend: given_or(backend, base.backend),
         profile: given_or(profile, base.profile),
         harness: given_or(harness, base.harness),
         task_id: given_or(task_id, base.task_id),
@@ -1401,7 +1362,7 @@ pub async fn task(
                 )
                 .await
                 .map_err(|error| failure("Task not moved", error))?;
-            println!("{} moved in its backend's queue.", task.task_id);
+            println!("{} moved in the queue.", task.task_id);
             Ok(())
         }
         TaskCommand::RefreshEnv { task_id } => {
@@ -2243,48 +2204,8 @@ pub(super) fn split_pair<'a>(flag: &str, pair: &'a str) -> Result<(&'a str, &'a 
 }
 
 // ---------------------------------------------------------------------------
-// backend, auth, controller
+// auth, controller
 // ---------------------------------------------------------------------------
-
-/// Runs one `narsor backend` command.
-pub async fn backend(
-    command: BackendCommand,
-    target: &ServerTarget,
-    state: &Path,
-    flags: &Flags,
-) -> Result<()> {
-    let client = client(target, state, flags).await?;
-    let action = match command {
-        BackendCommand::Default { action } => action,
-    };
-    let view = match action.unwrap_or(DefaultBackendAction::Get) {
-        DefaultBackendAction::Get => client.control_default_backend().await,
-        DefaultBackendAction::Set { backend } => {
-            client
-                .control_set_default_backend(&SetDefaultBackendRequest {
-                    backend_id: Some(backend),
-                })
-                .await
-        }
-        DefaultBackendAction::Reset => {
-            client
-                .control_set_default_backend(&SetDefaultBackendRequest { backend_id: None })
-                .await
-        }
-    }
-    .map_err(|error| failure("Default backend", error))?;
-    println!("{}", default_backend_line(&view));
-    println!("Effective: {}", view.effective);
-    println!("Configured: {}", view.configured);
-    println!(
-        "Override: {}",
-        view.override_backend
-            .as_ref()
-            .map_or("-".to_string(), ToString::to_string)
-    );
-    println!("Applies to tasks created from now on; existing tasks never move.");
-    Ok(())
-}
 
 /// Runs one `narsor harness` command.
 pub async fn harness(
@@ -2654,7 +2575,6 @@ pub async fn controller_admin(
     let client = client(target, state, flags).await?;
     match command {
         ControllerAdminCommand::EnrollCode {
-            backend,
             name,
             ttl_secs,
             accept_workstation_risk,
@@ -2665,14 +2585,13 @@ pub async fn controller_admin(
                 accept_workstation_risk,
             };
             let code = client
-                .create_enrollment(&backend, &request)
+                .create_enrollment(&request)
                 .await
                 .map_err(|error| failure("Could not create an enrollment code", error))?;
             if accept_workstation_risk {
                 eprintln!("WARNING: {WORKSTATION_RISK}.");
             }
             println!("Enrollment code: {}", code.enrollment_code);
-            println!("Backend: {}", code.backend_id);
             println!("Expires: {}", code.expires_at.to_rfc3339());
             eprintln!(
                 "Shown once. Hand it to the controller as NARSOR_ENROLLMENT_CODE; it is spent on \
@@ -2696,9 +2615,8 @@ pub async fn controller_admin(
                     (None, false) => "no lease".to_string(),
                 };
                 println!(
-                    "{:<40} {:<14} {:<20} heartbeat {}",
+                    "{:<40} {:<20} heartbeat {}",
                     controller.controller_id,
-                    controller.backend_id,
                     state,
                     controller
                         .last_heartbeat_at
@@ -2713,8 +2631,8 @@ pub async fn controller_admin(
                 .await
                 .map_err(|error| failure("Could not revoke the controller", error))?;
             println!(
-                "Revoked controller {} of backend {}; its lease is fenced.",
-                view.controller_id, view.backend_id
+                "Revoked controller {}; its lease is fenced.",
+                view.controller_id
             );
             Ok(())
         }

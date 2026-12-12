@@ -691,8 +691,8 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
     if place == ControlPlanePlace::Remote {
         match client.heartbeat().await {
             Ok(heartbeat) => eprintln!(
-                "narsor-controller: serving backend '{}' as controller {}.",
-                heartbeat.backend_id, heartbeat.controller_id
+                "narsor-controller: serving the control plane as controller {}.",
+                heartbeat.controller_id
             ),
             Err(error) => tracing::warn!(%error, "controller: the first heartbeat failed"),
         }

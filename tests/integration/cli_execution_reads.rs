@@ -28,6 +28,7 @@ use narsor_engine::conductor::{
     Annotation, ConductorState, ConductorStore, FailureOutcome, FailureReport, PendingInvocation,
     QueuedRequest,
 };
+use narsor_engine::controller_protocol::wire::{AcquireLeaseRequest, CreateEnrollmentRequest};
 use narsor_engine::controller_protocol::{
     ControllerIdentity, ExecutionEventsPage, ExecutionStateResponse, ProtocolConfig,
     ProtocolService, RunnerCredentialRequest, RunnerDirective, RunnerIdentity, RunnerPollQuery,
@@ -671,6 +672,41 @@ async fn assert_prints_the_execution(fx: &Fixture) {
         conversation[1].starts_with("    2  <T>"),
         "{conversation:#?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_enrollment_code_names_no_backend_and_the_list_shows_the_lease_holder() {
+    let fx = Fixture::new().await;
+    let code = fx
+        .client
+        .create_enrollment(&CreateEnrollmentRequest {
+            name: Some("kind".into()),
+            ttl_secs: None,
+            accept_workstation_risk: true,
+        })
+        .await
+        .expect("the server makes a code without a backend");
+    let enrolled = fx
+        .service
+        .enroll(narsor_engine::auth::pop::signed_enrollment_request(
+            &code.enrollment_code,
+            &narsor_engine::auth::ControllerKey::generate(),
+        ))
+        .expect("the code enrolls");
+    let identity = ControllerIdentity {
+        controller_id: enrolled.controller_id.clone(),
+    };
+    fx.service
+        .acquire_lease(&identity, AcquireLeaseRequest::default())
+        .expect("the lease");
+
+    let listing = fx.client.controllers().await.expect("the list");
+    let [holder] = listing.controllers.as_slice() else {
+        panic!("one controller: {listing:?}");
+    };
+    assert_eq!(holder.controller_id, enrolled.controller_id);
+    assert_eq!(holder.name.as_deref(), Some("kind"));
+    assert!(holder.holds_lease);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

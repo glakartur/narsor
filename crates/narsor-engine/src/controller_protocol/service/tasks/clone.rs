@@ -20,8 +20,8 @@ use crate::orchestration::OwnerRef;
 use narsor_protocol::display::without_unsafe_chars;
 
 /// What the draft never copies, said once in every draft.
-const NOT_COPIED: &str = "profile, harness, resources and backend are not copied; the new task \
-                          uses the current defaults";
+const NOT_COPIED: &str =
+    "profile, harness and resources are not copied; the new task uses the current defaults";
 
 impl ProtocolService {
     /// The draft of a new task made from the owner's task `task_id`, active

@@ -23,12 +23,11 @@ pub fn at() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 10, 9, 12, 0, 0).unwrap()
 }
 
-/// A task of `backend` in `runner_state` (a snake_case word) at queue position
-/// `rank`, revision 1, generation 1.
-pub fn task(id: &str, backend: &str, runner_state: &str, rank: u32) -> TaskSummary {
+/// A task in `runner_state` (a snake_case word) at queue position `rank`,
+/// revision 1, generation 1.
+pub fn task(id: &str, runner_state: &str, rank: u32) -> TaskSummary {
     serde_json::from_value(serde_json::json!({
         "task_id": id,
-        "backend_id": backend,
         "runner_state": runner_state,
         "generation": 1,
         "revision": 1,
@@ -115,7 +114,7 @@ pub fn without_slot(mut task: TaskSummary) -> TaskSummary {
 }
 
 pub fn queued(id: &str, rank: u32) -> TaskSummary {
-    task(id, "local", "queued", rank)
+    task(id, "queued", rank)
 }
 
 pub fn titled(mut task: TaskSummary, title: &str) -> TaskSummary {
@@ -152,7 +151,7 @@ pub fn runner(status: ExecutionStatus, step: &str) -> RunnerView {
     .expect("a runner view")
 }
 
-/// A live controller holds the task's backend.
+/// A live controller holds the server's lease.
 pub fn with_controller(mut task: TaskSummary) -> TaskSummary {
     task.controller = Some(
         serde_json::from_value(serde_json::json!({
@@ -698,7 +697,7 @@ pub fn registry(repositories: Vec<RepositoryView>) -> RepositoryListResponse {
 /// An archived task, archived `hours` hours after the fixed moment of the
 /// fixtures.
 pub fn archived(id: &str, title: &str, hours: i64) -> TaskSummary {
-    let mut task = titled(task(id, "local", "archived", 1), title);
+    let mut task = titled(task(id, "archived", 1), title);
     let requested_at = at() + chrono::Duration::hours(hours);
     task.archive = Some(ArchiveTombstone {
         idempotency_key: format!("archive-{id}"),
@@ -761,7 +760,7 @@ pub const HARNESSES: [&str; 4] = ["claude-code", "codex", "github-copilot", "ope
 /// An `Interrupted` task whose loss the control plane counted as `losses`
 /// in a row, lost from `from`; `planned` says an automatic resume is due.
 pub fn interrupted(id: &str, from: RunnerState, losses: u32, planned: bool) -> TaskSummary {
-    let mut task = task(id, "local", "interrupted", 1);
+    let mut task = task(id, "interrupted", 1);
     task.resume = ResumeState {
         consecutive_losses: losses,
         next_attempt_at: planned.then(at),
@@ -839,7 +838,7 @@ pub fn stub_definition(form: &serde_json::Value) -> narsor_protocol::panel::Pane
 }
 
 pub fn usage_waiting(id: &str, rank: u32, reason: serde_json::Value) -> TaskSummary {
-    let mut value = serde_json::to_value(task(id, "local", "stopped", rank)).expect("a summary");
+    let mut value = serde_json::to_value(task(id, "stopped", rank)).expect("a summary");
     value["pause_reason"] = reason;
     let mut task: TaskSummary = serde_json::from_value(value).expect("a paused summary");
     task.state = served_state(&task);

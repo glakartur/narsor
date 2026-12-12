@@ -114,7 +114,6 @@ impl Fixture {
         self.client
             .create_control_task(&CreateTaskRequest {
                 task_id: Some(task_id.to_string()),
-                backend_id: Some(BACKEND.to_string()),
                 launch,
             })
             .await

@@ -71,11 +71,10 @@ impl ProtocolService {
         }
         let now = self.control.now();
         let controller = self.controller_presence(now)?;
-        let backend_id = self.wire_backend_id();
         let mut tasks = Vec::with_capacity(kept.len());
         for record in &kept {
             let rank = positions.get(&record.task_id).copied().unwrap_or(0);
-            tasks.push(self.summarize_with(record, now, controller.clone(), rank, &backend_id)?);
+            tasks.push(self.summarize_with(record, now, controller.clone(), rank)?);
         }
         Ok(TaskListResponse {
             tasks,

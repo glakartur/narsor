@@ -208,7 +208,6 @@ pub fn lines(
 
     sheet.heading("Sealed inputs");
     sheet.row("task", task.task_id.to_string(), Role::Calm);
-    sheet.row("backend", task.backend_id.to_string(), Role::Calm);
     sheet.row(
         "created",
         task.created_at.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
@@ -393,11 +392,7 @@ pub fn lines(
                 Role::Done,
             );
         }
-        None => sheet.row(
-            "controller",
-            "none holds the lease of the backend",
-            Role::Attention,
-        ),
+        None => sheet.row("controller", "none holds the lease", Role::Attention),
     }
     sheet.lines
 }
@@ -418,7 +413,7 @@ pub fn render(
     frame.render_widget(Paragraph::new(shown), area);
 }
 
-/// Whether the task holds a slot of its backend, and what that means for the
+/// Whether the task holds a slot, and what that means for the
 /// state it is in.
 fn slot_text(task: &TaskSummary) -> &'static str {
     if task.state == TaskState::Queued && task.runner.is_some() {
