@@ -117,6 +117,15 @@ async fn the_launch_spec_is_served_to_the_lease_holder_for_the_current_generatio
 
     let without_lease = client.fetch_launch_spec("task-1", generation).await;
     assert_eq!(code(without_lease.unwrap_err()), "lease_not_held");
+    // Every enrolled identity acts for the whole server, so the lease is
+    // the scope check for every task-addressed call, acknowledgements too.
+    let ack_without_lease = client
+        .acknowledge(vec![narsor_protocol::controller::CommandAck {
+            task_id: "task-1".into(),
+            generation,
+        }])
+        .await;
+    assert_eq!(code(ack_without_lease.unwrap_err()), "lease_not_held");
     client.acquire_lease(Some(30)).await.expect("lease");
     let stale = client.fetch_launch_spec("task-1", generation + 1).await;
     assert_eq!(code(stale.unwrap_err()), "stale_generation");

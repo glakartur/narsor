@@ -193,13 +193,16 @@ impl ProtocolService {
         Ok(record.launch_spec)
     }
 
-    /// A task of the server, or `NotFound`. Every enrolled controller
-    /// acts for the whole server; the lease fences all but one of them.
+    /// A task of the server, to the lease holder only, or `NotFound`.
+    /// Every enrolled controller acts for the whole server, so the lease
+    /// is the scope check: an identity without it (for example one kept
+    /// from an older per-backend enrollment) acts on no task.
     pub(super) fn controller_task(
         &self,
-        _identity: &ControllerIdentity,
+        identity: &ControllerIdentity,
         task_id: &str,
     ) -> ProtocolResult<TaskRecord> {
+        self.require_lease(identity)?;
         let task_id = TaskId::parse(task_id).map_err(|_| ProtocolError::NotFound)?;
         Ok(self.control.task(&task_id)?)
     }
