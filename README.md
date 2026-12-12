@@ -50,13 +50,14 @@ audited).
   - **local** — everything on your machine, each task as a local process;
   - **local with Docker** — each task in its own container, built from the
     base image and component scripts you choose;
+  - **network server** — a control plane on a dedicated VM behind your
+    HTTPS proxy, used from your own computers;
   - **Kubernetes with a local frontend** — an administrator gives each user
     an instance in its own namespace with one command; the TUI, CLI or
     browser interface stays on your machine and logs in with OIDC (any
     provider: Entra ID, CAS, Auth0 …); task runners start as Pods only when
     a task needs them, and an idle instance sleeps and wakes on demand, so
-    it costs nothing while nobody uses it;
-  - or mixed: a local server and controller with task runners on a cluster.
+    it costs nothing while nobody uses it.
 - **Cost under control** — tokens and cost are counted for each step and
   each task, and the subscription limits of Claude Code and GitHub Copilot
   are shown in the interface.
