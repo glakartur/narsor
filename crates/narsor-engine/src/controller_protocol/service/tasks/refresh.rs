@@ -22,11 +22,14 @@ impl ProtocolService {
     ) -> ProtocolResult<RefreshEnvironmentResponse> {
         let record = self.owned_task(owner, task_id)?;
         record.check_environment_refresh(request.expected_generation)?;
-        let (task, outcome) = self.control.request_environment_refresh(
+        let task = self.control.request_environment_refresh(
             &record.task_id,
             owner.clone(),
             request.expected_generation,
         )?;
+        let outcome = EnvironmentRefreshResult::Requested {
+            generation: task.generation,
+        };
         self.notify(&task.task_id);
         // A pending start or resume of the old generation is stale now; the
         // queue decides again at the new one.

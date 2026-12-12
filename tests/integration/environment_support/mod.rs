@@ -17,7 +17,7 @@ use narsor_controller_runtime::environment::{
     SecretLocator,
 };
 use narsor_engine::domain::{ImageSpec, ResourceProfile, TaskLaunchSpec};
-use narsor_engine::environment::{EnvironmentCatalog, LaunchResolver, RuntimeCatalog};
+use narsor_engine::environment::{LaunchResolver, ProfileRecord, RuntimeCatalog};
 use narsor_engine::launch::{
     CatalogLaunchResolver, HarnessDefaults, OwnerDefaults, StaticHarnessDefaults,
 };
@@ -48,11 +48,28 @@ pub fn workflow_yaml(name: &str, image: Option<&str>) -> String {
     )
 }
 
+/// Writes `entry` as YAML to `root/relative`, creating its directory.
+fn write_yaml(root: &Path, relative: &str, entry: &impl serde::Serialize) {
+    let path = root.join(relative);
+    std::fs::create_dir_all(path.parent().expect("a parent")).expect("catalogue dir");
+    std::fs::write(&path, serde_yaml::to_string(entry).expect("yaml")).expect("write entry");
+}
+
+/// Writes `profile` to `{root}/profiles/{id}.yaml`.
+pub fn write_profile(root: &Path, profile: &ProfileRecord) {
+    write_yaml(root, &format!("profiles/{}.yaml", profile.id), profile);
+}
+
+/// Writes `runtime` to `{root}/runtime/runtime.yaml`.
+pub fn write_runtime(root: &Path, runtime: &RuntimeCatalog) {
+    write_yaml(root, "runtime/runtime.yaml", runtime);
+}
+
 /// Writes the runtime catalogue and the workflows under `root`.
 pub fn seed_catalog(root: &Path) {
-    let catalog = EnvironmentCatalog::new(root);
-    catalog
-        .save_runtime(&RuntimeCatalog {
+    write_runtime(
+        root,
+        &RuntimeCatalog {
             bundle: Some(ImageSpec::pinned(format!(
                 "ghcr.io/narsor/runtime@{}",
                 digest('b')
@@ -64,8 +81,8 @@ pub fn seed_catalog(root: &Path) {
             .into_iter()
             .collect(),
             task_image: None,
-        })
-        .expect("save runtime");
+        },
+    );
     let workflows = root.join("workflows");
     std::fs::create_dir_all(&workflows).expect("workflows dir");
     for name in WORKFLOWS {

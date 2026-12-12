@@ -62,7 +62,6 @@ use crate::workflows::WorkflowResolver;
 use crate::workspace::provisioner::check_ref;
 use narsor_protocol::display::without_unsafe_chars;
 
-use crate::environment::profile::DEFAULT_PROFILE;
 use crate::environment::resolver::{LaunchError, LaunchIntent, LaunchResolver};
 use narsor_controller_runtime::environment as controller_environment;
 
@@ -506,14 +505,10 @@ impl CatalogLaunchResolver {
         let (repository, workspace) = self.workspace(intent, &definition)?;
         let base_image = self.base_image(&definition, repository.as_ref())?;
 
-        let profile = intent
-            .profile
-            .clone()
-            .unwrap_or_else(|| self.owner.default_profile.clone());
-        // Only the implicit default may be absent: a fresh installation runs
-        // without any profile file, but a profile someone *named* and nobody
-        // defined is a mistake worth reporting.
-        let required = intent.profile.is_some() || profile != DEFAULT_PROFILE;
+        let profile = match &intent.profile {
+            Some(profile) => ProfileRequest::new(profile.clone(), true),
+            None => ProfileRequest::new(self.owner.default_profile.clone(), false),
+        };
         let default_harness = self.harness.default_harness();
         self.check_harnesses(intent.harness.as_deref(), &default_harness, &definition)?;
         if let Some(resources) = intent.resources {
@@ -532,10 +527,7 @@ impl CatalogLaunchResolver {
             inputs,
             workspace,
             EnvironmentRequest {
-                profile: Some(ProfileRequest {
-                    id: profile,
-                    required,
-                }),
+                profile: Some(profile),
                 harness: intent.harness.clone(),
                 default_harness: Some(default_harness),
                 base_image,

@@ -82,11 +82,7 @@ pub fn task_image_secrets(global: &TaskImageConfig) -> Vec<DeclaredSecret> {
     image
         .chain(components)
         .filter_map(|(secret, tool, wanted_by)| {
-            let delivery = match (&secret.env, &secret.file) {
-                (Some(env), None) => SecretDelivery::Env(env.clone()),
-                (None, Some(file)) => SecretDelivery::File(file.clone()),
-                _ => return None,
-            };
+            let delivery = secret.delivery().ok()?;
             Some(DeclaredSecret {
                 name: secret.name.clone(),
                 delivery,

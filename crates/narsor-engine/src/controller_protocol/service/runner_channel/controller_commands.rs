@@ -190,13 +190,7 @@ impl ProtocolService {
                 ),
             ));
         }
-        let mut spec = record.launch_spec;
-        // A refresh was asked for: the controller assembles the environment
-        // again, so it is not served the pinned one.
-        if record.environment_refresh_requested.is_some() && spec.is_controller_environment() {
-            spec.environment = None;
-        }
-        Ok(spec)
+        Ok(record.launch_spec)
     }
 
     /// Pins the environment the lease holder assembled for a task whose
@@ -212,16 +206,7 @@ impl ProtocolService {
         report: EnvironmentReport,
     ) -> ProtocolResult<EnvironmentReportResponse> {
         let record = self.controller_task(identity, task_id)?;
-        let lease = self.require_lease(identity)?;
-        if lease.epoch != report.lease_epoch {
-            return Err(ProtocolError::conflict(
-                "stale_lease",
-                format!(
-                    "lease epoch {} is not the current epoch {}",
-                    report.lease_epoch, lease.epoch
-                ),
-            ));
-        }
+        self.require_lease_at(identity, report.lease_epoch)?;
         let environment: ResolvedEnvironment =
             serde_json::from_value(report.environment).map_err(|error| {
                 ProtocolError::bad_request(
@@ -236,9 +221,9 @@ impl ProtocolService {
         Ok(EnvironmentReportResponse {
             environment_identity: record
                 .launch_spec
-                .pinned_environment()
-                .map(|environment| environment.identity.clone())
-                .unwrap_or_default(),
+                .environment_identity()
+                .unwrap_or_default()
+                .to_owned(),
         })
     }
 

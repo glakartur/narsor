@@ -25,8 +25,8 @@ use narsor_engine::domain::{
     TASK_LAUNCH_SPEC_VERSION,
 };
 use narsor_engine::environment::{
-    EnvironmentCatalog, LaunchError, LaunchIntent, LaunchResolver, ProfileRecord, ProfileSecret,
-    RuntimeCatalog, WorkspaceRequest,
+    LaunchError, LaunchIntent, LaunchResolver, ProfileRecord, ProfileSecret, RuntimeCatalog,
+    WorkspaceRequest,
 };
 use narsor_engine::registry::{RepositoryEntry, RepositoryRegistry};
 
@@ -47,8 +47,8 @@ impl TempRoot {
         &self.path
     }
 
-    fn catalog(&self) -> EnvironmentCatalog {
-        EnvironmentCatalog::new(&self.path)
+    fn save_profile(&self, profile: &ProfileRecord) {
+        crate::environment_support::write_profile(&self.path, profile);
     }
 
     fn registry(&self) -> RepositoryRegistry {
@@ -776,9 +776,7 @@ fn profile(secrets: &[(&str, &str)], tools: &[&str]) -> ProfileRecord {
 #[test]
 fn a_profile_adds_tools_and_secret_references_keyed_in_the_task_secret() {
     let root = TempRoot::new();
-    root.catalog()
-        .save_profile(&profile(&[("github-token", "GH_TOKEN")], &["gh"]))
-        .unwrap();
+    root.save_profile(&profile(&[("github-token", "GH_TOKEN")], &["gh"]));
 
     let environment = root.resolve(&intent("wf")).unwrap().environment;
     assert_eq!(environment.as_ref().unwrap().profile.version, 2);
@@ -856,9 +854,7 @@ fn a_repository_git_credential_is_a_name_delivered_for_git_only() {
 #[test]
 fn an_unknown_tool_or_profile_is_refused() {
     let root = TempRoot::new();
-    root.catalog()
-        .save_profile(&profile(&[], &["kubectl"]))
-        .unwrap();
+    root.save_profile(&profile(&[], &["kubectl"]));
     let error = root.resolve(&intent("wf")).unwrap_err();
     assert_eq!(error.code(), "environment_problem");
     assert!(error.to_string().contains("kubectl"), "{error}");
@@ -1182,12 +1178,12 @@ fn the_environment_identity_changes_with_every_pinned_component() {
 
     // Through the catalogue, too: a profile edit that forgets to bump the
     // version still changes the identity, through the profile digest.
-    root.catalog().save_profile(&profile(&[], &[])).unwrap();
+    root.save_profile(&profile(&[], &[]));
     let edited = root.resolve(&intent("wf")).unwrap();
     assert_ne!(edited.pinned_environment().unwrap().identity, base.identity);
     let mut same_version = profile(&[], &[]);
     same_version.skills.push("another".to_string());
-    root.catalog().save_profile(&same_version).unwrap();
+    root.save_profile(&same_version);
     assert_ne!(
         root.resolve(&intent("wf"))
             .unwrap()
@@ -1770,7 +1766,7 @@ fn an_unchanged_catalogue_refreshes_to_the_identity_sealed_at_creation() {
             (on_app(), false)
         }),
         ("named profile and a repository credential", |root| {
-            root.catalog().save_profile(&dev_profile()).unwrap();
+            root.save_profile(&dev_profile());
             root.registry()
                 .add(
                     RepositoryEntry::new("app", "https://example.com/app.git")
@@ -1875,7 +1871,7 @@ fn a_refresh_on_an_image_backend_takes_a_new_bundle_and_seals_no_task_image() {
 fn a_refresh_against_a_broken_catalogue_is_refused_like_a_create() {
     // A profile the task was sealed with is gone: no default is substituted.
     let root = TempRoot::new();
-    root.catalog().save_profile(&dev_profile()).unwrap();
+    root.save_profile(&dev_profile());
     let launch = root
         .resolve(&LaunchIntent {
             profile: Some("dev".to_string()),
@@ -1902,9 +1898,7 @@ fn a_refresh_against_a_broken_catalogue_is_refused_like_a_create() {
 fn two_secrets_delivered_to_one_target_are_refused() {
     let root = two_repository_root(RepositoryEntry::new("app", "https://example.com/app.git"));
     // The profile delivers its github-token as GH_TOKEN.
-    root.catalog()
-        .save_profile(&profile(&[("github-token", "GH_TOKEN")], &[]))
-        .unwrap();
+    root.save_profile(&profile(&[("github-token", "GH_TOKEN")], &[]));
     let components = "  components:\n    - name: claude-code\n      \
                       install: { inline: \"echo claude\" }\n      \
                       secrets: [{ name: claude-token, env: GH_TOKEN }]\n";

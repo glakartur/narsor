@@ -48,16 +48,7 @@ impl ProtocolService {
         gate: impl FnOnce(&TaskRecord) -> ProtocolResult<()>,
     ) -> ProtocolResult<RunnerCredentialResponse> {
         let record = self.controller_task(identity, task_id)?;
-        let lease = self.require_lease(identity)?;
-        if lease.epoch != request.lease_epoch {
-            return Err(ProtocolError::conflict(
-                "stale_lease",
-                format!(
-                    "lease epoch {} is not the current epoch {}",
-                    request.lease_epoch, lease.epoch
-                ),
-            ));
-        }
+        let lease = self.require_lease_at(identity, request.lease_epoch)?;
         if request.generation != record.generation {
             return Err(ProtocolError::conflict(
                 "stale_generation",

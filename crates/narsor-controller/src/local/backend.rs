@@ -448,10 +448,10 @@ impl LocalBackend {
                 BackendError::transient(format!("a local backend call failed: {error}"))
             })?
     }
-}
 
-impl ExecutionBackend for LocalBackend {
-    fn assemble_environment(&self, spec: &TaskLaunchSpec) -> Result<ResolvedEnvironment, String> {
+    /// [`ExecutionBackend::assemble_environment`] on the calling thread: it
+    /// reads the catalogue and the token store.
+    fn assemble_here(&self, spec: &TaskLaunchSpec) -> Result<ResolvedEnvironment, String> {
         let config = self.config.environment.as_ref().ok_or_else(|| {
             format!(
                 "this local controller has no catalogue to assemble the task's environment \
@@ -463,9 +463,9 @@ impl ExecutionBackend for LocalBackend {
         if let Some(store) = &self.config.stored_secrets_only {
             for secret in &environment.secrets {
                 let stored = store
-                    .read(&secret.name)
+                    .contains(&secret.name)
                     .map_err(|error| format!("secret '{}': {error}", secret.name))?;
-                if stored.is_none() {
+                if !stored {
                     return Err(format!(
                         "secret '{}' is not in this controller's token store; a control plane \
                          beyond this machine gets only the secrets stored here",
@@ -479,6 +479,18 @@ impl ExecutionBackend for LocalBackend {
             check(&spec.clone().with_environment(environment.clone()))?;
         }
         Ok(environment)
+    }
+}
+
+impl ExecutionBackend for LocalBackend {
+    async fn assemble_environment(
+        &self,
+        spec: &TaskLaunchSpec,
+    ) -> Result<ResolvedEnvironment, String> {
+        let spec = spec.clone();
+        self.off_thread(move |backend| Ok(backend.assemble_here(&spec)))
+            .await
+            .map_err(|error| error.to_string())?
     }
 
     fn launch_specs(&self) -> Option<LaunchSpecs> {
@@ -582,8 +594,8 @@ mod tests {
     /// only from what it holds itself: a profile its catalogue does not
     /// define, or a secret its token store does not hold, is a problem and
     /// no environment (and no secret) comes of it.
-    #[test]
-    fn a_remote_control_plane_gets_only_the_profiles_and_secrets_held_here() {
+    #[tokio::test]
+    async fn a_remote_control_plane_gets_only_the_profiles_and_secrets_held_here() {
         use narsor_controller_runtime::environment::{
             CatalogLayout, ControllerKind, SecretLocator,
         };
@@ -616,10 +628,7 @@ mod tests {
                 serde_json::json!({}),
                 TaskWorkspace::none(),
                 EnvironmentRequest {
-                    profile: Some(ProfileRequest {
-                        id: profile.to_string(),
-                        required: true,
-                    }),
+                    profile: Some(ProfileRequest::new(profile, true)),
                     default_harness: Some("claude-code".to_string()),
                     ..EnvironmentRequest::default()
                 },
@@ -629,11 +638,13 @@ mod tests {
         let unknown = scratch
             .backend
             .assemble_environment(&spec("ops"))
+            .await
             .unwrap_err();
         assert!(unknown.contains("'ops'"), "{unknown}");
         let unstored = scratch
             .backend
             .assemble_environment(&spec("dev"))
+            .await
             .unwrap_err();
         assert!(
             unstored.contains("github-token") && unstored.contains("token store"),
@@ -644,6 +655,7 @@ mod tests {
         let environment = scratch
             .backend
             .assemble_environment(&spec("dev"))
+            .await
             .expect("held here");
         assert_eq!(environment.secrets[0].key, "github-token");
     }

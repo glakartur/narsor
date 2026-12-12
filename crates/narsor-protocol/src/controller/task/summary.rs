@@ -65,7 +65,10 @@ pub struct TaskSummary {
     pub workflow_id: String,
     pub workflow_version: u32,
     pub launch_digest: String,
-    pub environment_identity: String,
+    /// Identity of the task's environment; `None` until the controller
+    /// assembled it at the first start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_identity: Option<String>,
     pub archive: Option<ArchiveTombstone>,
     pub observation: Option<ObservationView>,
     pub runner: Option<RunnerView>,

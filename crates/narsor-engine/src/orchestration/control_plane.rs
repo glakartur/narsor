@@ -21,10 +21,10 @@ use super::lifecycle::{command_effect, observation_effect, CommandEffect, Observ
 use super::model::{
     archived_timeline, slot_release_extension_threshold, ArchiveTombstone, ArchivedRun,
     BackendLease, CommandActor, CommandOutcome, CommandReceipt, CommandRequest, ControllerReport,
-    LeaseToken, MaterialChange, NewTask, Observation, ObservedState, OwnerCommand, OwnerRef,
-    ReaderLease, ReportOutcome, ResumeState, RunnerState, SlotReleaseClass, SlotReleaseReason,
-    TaskAssignment, TaskEvent, TaskEventKind, TaskOutcome, TaskRecord, TaskUsageWait, WorkloadLoss,
-    BACKEND_LEASE_VERSION, TASK_RECORD_VERSION,
+    EnvironmentRefreshRequest, LeaseToken, MaterialChange, NewTask, Observation, ObservedState,
+    OwnerCommand, OwnerRef, ReaderLease, ReportOutcome, ResumeState, RunnerState, SlotReleaseClass,
+    SlotReleaseReason, TaskAssignment, TaskEvent, TaskEventKind, TaskOutcome, TaskRecord,
+    TaskUsageWait, WorkloadLoss, BACKEND_LEASE_VERSION, TASK_RECORD_VERSION,
 };
 use super::position::{key_after, key_at};
 use super::resume::{
@@ -37,7 +37,6 @@ use crate::domain::{ResolvedEnvironment, TaskId};
 use crate::engine::Timeline;
 use crate::persistence::{ExecutionStore, ServerStatePaths};
 use chrono::{DateTime, Duration, Utc};
-use narsor_protocol::controller::EnvironmentRefreshResult;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -89,9 +88,17 @@ pub struct OrchestrationRecovery {
     /// Tasks whose stored gates now hold what their pinned workflow
     /// declares: gates stored when the runner named the queue.
     pub redeclared_gates: Vec<TaskId>,
+    /// Unarchived tasks whose environment the server assembled before
+    /// Phase B: at zero the compatibility path for them can go.
+    // R25: old-spec compatibility — remove when every task created before
+    // Phase B is archived or refreshed; see
+    // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+    pub server_assembled_tasks: usize,
 }
 
 /// Whether a mutation changed the record.
+// A short-lived return value of one closure: boxing the event gains nothing.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Mutation<T> {
     /// Nothing to write; the value is returned as is.
     Unchanged(T),
@@ -588,37 +595,37 @@ impl ControlPlane {
     /// the spec again. The event names `requested_by`, the server-side owner
     /// reference, never a value from the request.
     ///
-    /// A spec the server assembled becomes a controller spec here
-    /// ([`crate::domain::TaskLaunchSpec::into_controller_spec`]): the controller assembles
-    /// its environment from then on.
+    /// The spec loses its environment until then; the request keeps it, so
+    /// the refresh event compares the two. A spec the server assembled
+    /// becomes a controller spec here
+    /// ([`crate::domain::TaskLaunchSpec::into_controller_spec`]): the
+    /// controller assembles its environment from then on.
     pub fn request_environment_refresh(
         &self,
         task_id: &TaskId,
         requested_by: OwnerRef,
         expected_generation: Option<u64>,
-    ) -> Result<(TaskRecord, EnvironmentRefreshResult)> {
-        self.mutate(task_id, |record, _now| {
+    ) -> Result<TaskRecord> {
+        let (record, ()) = self.mutate(task_id, |record, _now| {
             record.check_environment_refresh(expected_generation)?;
             // R25: old-spec compatibility — remove when every task created
             // before Phase B is archived or refreshed; see
             // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
             if !record.launch_spec.is_controller_environment() {
-                let previous = record.launch_spec.pinned_environment().cloned();
-                let mut converted = record.launch_spec.clone().into_controller_spec();
-                // The old environment stays pinned until the controller
-                // reports the new one: the refresh event compares them.
-                converted.environment = previous;
-                record.launch_spec = converted;
+                record.launch_spec = record.launch_spec.clone().into_controller_spec();
             }
-            record.environment_refresh_requested = Some(requested_by.clone());
+            let previous = record.launch_spec.environment.take();
+            record.environment_refresh_requested = Some(EnvironmentRefreshRequest {
+                requested_by: requested_by.clone(),
+                previous,
+            });
             record.generation += 1;
             Ok(Mutation::Changed(
                 TaskEventKind::EnvironmentRefreshRequested { requested_by },
-                EnvironmentRefreshResult::Requested {
-                    generation: record.generation,
-                },
+                (),
             ))
-        })
+        })?;
+        Ok(record)
     }
 
     /// Pins `environment`, which the lease holder assembled for the task's
@@ -645,48 +652,60 @@ impl ControlPlane {
         }
         let (record, ()) = self.mutate(task_id, |record, _now| {
             record.check_generation(generation)?;
-            let spec = &record.launch_spec;
-            if !spec.is_controller_environment() {
+            if !record.launch_spec.is_controller_environment() {
                 return Err(OrchestrationError::InvalidLaunchSpec(task_id.clone()));
             }
-            let current = spec.pinned_environment().cloned();
-            let event = match (current, record.environment_refresh_requested.take()) {
-                (None, requested) => {
-                    let identity = environment.identity.clone();
-                    match requested {
-                        // A converted old spec keeps none to compare with.
-                        Some(requested_by) => TaskEventKind::EnvironmentRefreshed {
-                            requested_by,
-                            old_identity: String::new(),
-                            new_identity: identity,
-                            diff: Box::default(),
-                        },
-                        None => TaskEventKind::EnvironmentAssembled { identity },
-                    }
-                }
-                (Some(current), None) if current.identity == environment.identity => {
+            let identity = environment.identity.clone();
+            let pinned = record.launch_spec.environment.as_ref();
+            let event = match (pinned, record.environment_refresh_requested.take()) {
+                (Some(pinned), _) if pinned.identity == identity => {
                     return Ok(Mutation::Unchanged(()));
                 }
-                (Some(current), None) => {
+                (Some(pinned), _) => {
                     return Err(OrchestrationError::EnvironmentPinned {
                         task_id: task_id.clone(),
-                        identity: current.identity,
+                        identity: pinned.identity.clone(),
                     });
                 }
-                (Some(current), Some(requested_by)) if current.identity == environment.identity => {
-                    TaskEventKind::EnvironmentUnchanged {
+                (None, None) => TaskEventKind::EnvironmentAssembled { identity },
+                (
+                    None,
+                    Some(EnvironmentRefreshRequest {
                         requested_by,
-                        identity: current.identity,
-                    }
-                }
-                (Some(current), Some(requested_by)) => TaskEventKind::EnvironmentRefreshed {
+                        previous: Some(previous),
+                    }),
+                ) if previous.identity == identity => TaskEventKind::EnvironmentUnchanged {
                     requested_by,
-                    old_identity: current.identity.clone(),
-                    new_identity: environment.identity.clone(),
-                    diff: Box::new(current.diff(&environment)),
+                    identity,
+                },
+                (
+                    None,
+                    Some(EnvironmentRefreshRequest {
+                        requested_by,
+                        previous: Some(previous),
+                    }),
+                ) => TaskEventKind::EnvironmentRefreshed {
+                    requested_by,
+                    old_identity: previous.identity.clone(),
+                    new_identity: identity,
+                    diff: Box::new(previous.diff(&environment)),
+                },
+                // A task without an environment before has none to compare.
+                (
+                    None,
+                    Some(EnvironmentRefreshRequest {
+                        requested_by,
+                        previous: None,
+                    }),
+                ) => TaskEventKind::EnvironmentRefreshed {
+                    requested_by,
+                    old_identity: String::new(),
+                    new_identity: identity,
+                    diff: Box::default(),
                 },
             };
-            record.launch_spec = record.launch_spec.clone().with_environment(environment);
+            // A controller spec's digest does not cover its environment.
+            record.launch_spec.environment = Some(environment);
             Ok(Mutation::Changed(event, ()))
         })?;
         Ok(record)
@@ -1206,6 +1225,7 @@ impl ControlPlane {
         let mut converted_records = Vec::new();
         let mut unconverted_records = Vec::new();
         let mut redeclared_gates = Vec::new();
+        let mut server_assembled_tasks = 0;
         // Nothing will run an archived record this build cannot read: it
         // goes into the archive as it is, so no scan opens it again.
         let mut archived_moves = self.store.move_unreadable_archives()?;
@@ -1258,6 +1278,13 @@ impl ControlPlane {
                     ),
                 }
             }
+            // R25: old-spec compatibility — remove with the field.
+            if record.archive.is_none()
+                && !record.runner_state.is_archival()
+                && !record.launch_spec.is_controller_environment()
+            {
+                server_assembled_tasks += 1;
+            }
             match self.adopt_loss(&mut record) {
                 Ok(true) => adopted_losses.push(task_id),
                 Ok(false) => {}
@@ -1295,6 +1322,7 @@ impl ControlPlane {
             converted_records,
             unconverted_records,
             redeclared_gates,
+            server_assembled_tasks,
         })
     }
 

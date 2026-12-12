@@ -114,7 +114,6 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         owner_defaults,
         bootstrap,
         gateway_secret_file,
-        controller: _,
         local_controller: local_controller_plan,
     } = settings;
     // Taken out before `server_security` consumes the plan: the public
@@ -127,7 +126,6 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
 
     let control_plane = recover_orchestration_at_startup(ControlPlane::new(paths.clone()));
 
-    log_server_assembled_tasks(&control_plane);
     // A harness without a model for a tier is a configuration error found
     // here, not a step that fails hours into a task.
     HarnessRegistry::defaults()
@@ -336,32 +334,6 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     cleanup_discovery_file(&daemon_file);
 
     Ok(())
-}
-
-/// Logs how many unarchived tasks still run in an environment the server
-/// assembled before Phase B: when it reaches zero, the compatibility path
-/// for them can go.
-// R25: old-spec compatibility — remove when every task created before
-// Phase B is archived or refreshed; see
-// docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
-fn log_server_assembled_tasks(control_plane: &ControlPlane) {
-    match control_plane.list_tasks() {
-        Ok(tasks) => {
-            let count = tasks
-                .iter()
-                .filter(|task| task.archive.is_none() && !task.runner_state.is_archival())
-                .filter(|task| !task.launch_spec.is_controller_environment())
-                .count();
-            tracing::info!(
-                count,
-                "daemon: unarchived tasks whose environment the server assembled (refresh or \
-                 archive them; at zero the compatibility path can be removed)"
-            );
-        }
-        Err(error) => {
-            tracing::warn!(%error, "daemon: cannot count the tasks on server-assembled environments")
-        }
-    }
 }
 
 /// What the daemon hands its local controller (KTD3): the state and work
@@ -590,6 +562,14 @@ pub fn recover_orchestration_at_startup(control: ControlPlane) -> ControlPlane {
                     "daemon: adopted a workload loss from before the resume policy"
                 );
             }
+            // R25: old-spec compatibility — remove when every task created
+            // before Phase B is archived or refreshed; see
+            // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+            tracing::info!(
+                count = recovery.server_assembled_tasks,
+                "daemon: unarchived tasks whose environment the server assembled (refresh or \
+                 archive them; at zero the compatibility path can be removed)"
+            );
         }
         Err(error) => {
             tracing::warn!(error = %error, "daemon: control-plane recovery failed");

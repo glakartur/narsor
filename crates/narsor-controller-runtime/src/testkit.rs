@@ -312,11 +312,11 @@ impl<B: ExecutionBackend> Probed<B> {
 }
 
 impl<B: ExecutionBackend> ExecutionBackend for Probed<B> {
-    fn assemble_environment(
+    async fn assemble_environment(
         &self,
         spec: &narsor_model::domain::TaskLaunchSpec,
     ) -> Result<narsor_model::domain::ResolvedEnvironment, String> {
-        self.inner.assemble_environment(spec)
+        self.inner.assemble_environment(spec).await
     }
 
     fn launch_specs(&self) -> Option<crate::launch_specs::LaunchSpecs> {

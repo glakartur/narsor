@@ -128,6 +128,17 @@ impl SecretStore {
         }
     }
 
+    /// Whether a value is stored under `name`; the value is not read.
+    pub fn contains(&self, name: &str) -> Result<bool, SecretError> {
+        check_name(name)?;
+        let path = self.dir.join(name);
+        match fs::metadata(&path) {
+            Ok(metadata) => Ok(metadata.is_file()),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(source) => Err(SecretError::Io { path, source }),
+        }
+    }
+
     /// Copies the entries `names` into `dir` (created with mode 0700, each
     /// file 0600), for a workload's `--secrets-dir`. Every name must be in
     /// the store: when some are not, nothing is copied and the error names

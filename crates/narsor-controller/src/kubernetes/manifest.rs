@@ -257,8 +257,9 @@ pub fn plan(
     }
 
     let controller_spec = spec.is_controller_environment();
+    let environment_config = environment_config(config);
     let resources = if controller_spec {
-        task_resources(&spec, &environment_config(config))
+        task_resources(&spec, &environment_config)
             .map_err(|problem| rejected(problem.to_string()))?
     } else {
         // R25: old-spec compatibility — remove when every task created
@@ -283,16 +284,19 @@ pub fn plan(
         spec.workspace
             .git_identities()
             .filter_map(|git| git.credential.clone())
-            .map(|mut credential| {
+            .map(|credential| {
                 // A spec the server assembled keeps the key it stored.
                 // R25: old-spec compatibility — remove when every task created before
                 // Phase B is archived or refreshed; see
                 // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
-                if controller_spec {
-                    credential.key =
-                        SecretLocator::InSecret(config.task_secret.clone()).key(&credential.name);
+                if !controller_spec {
+                    return credential;
                 }
-                credential
+                environment_config.secret_locator.reference(
+                    &credential.name,
+                    credential.tool,
+                    credential.delivery,
+                )
             }),
     );
     let mut secrets: BTreeMap<String, SecretFile> = BTreeMap::new();
@@ -343,7 +347,7 @@ pub fn plan(
     Ok(LaunchPlan {
         environment_identity: environment.identity.clone(),
         spec_digest: spec.compute_digest(),
-        environment_digest: controller_spec.then(|| environment.identity.clone()),
+        environment_digest: spec.environment_pin().map(str::to_owned),
         base_image,
         runtime_bundle,
         tools,

@@ -186,6 +186,9 @@ pub struct TaskLaunchSpec {
     pub digest: String,
 }
 
+/// The profile used when nothing names one and no file defines it.
+pub const DEFAULT_PROFILE: &str = "default";
+
 /// The profile a controller spec names (see [`TaskLaunchSpec::profile`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileRequest {
@@ -194,6 +197,20 @@ pub struct ProfileRequest {
     /// Whether a missing profile file is a problem. `false` only for the
     /// implicit default profile, which is then the empty profile.
     pub required: bool,
+}
+
+impl ProfileRequest {
+    /// A request for profile `id`. Only the implicit [`DEFAULT_PROFILE`] may
+    /// be absent: a fresh installation runs without any profile file, but a
+    /// profile someone named (`explicit`) or configured and nobody defined
+    /// is a mistake worth reporting.
+    pub fn new(id: impl Into<String>, explicit: bool) -> Self {
+        let id = id.into();
+        Self {
+            required: explicit || id != DEFAULT_PROFILE,
+            id,
+        }
+    }
 }
 
 /// What a controller spec asks of the environment the controller assembles;
@@ -344,6 +361,10 @@ impl TaskLaunchSpec {
     /// Builds a spec whose environment the server assembled, at the current
     /// schema version, and seals it with its digest. `environment` is sealed
     /// too, so its identity always matches.
+    ///
+    /// Builds the old (R25) shape only; production code makes controller
+    /// specs ([`Self::for_controller`]). Kept for tests of old records.
+    #[doc(hidden)]
     // R25: old-spec compatibility — remove when every task created before
     // Phase B is archived or refreshed; see
     // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
@@ -428,6 +449,26 @@ impl TaskLaunchSpec {
         self.environment.as_ref()
     }
 
+    /// The identity of [`Self::pinned_environment`]; `None` while it is not
+    /// assembled.
+    pub fn environment_identity(&self) -> Option<&str> {
+        self.environment
+            .as_ref()
+            .map(|environment| environment.identity.as_str())
+    }
+
+    /// The environment identity a launch is pinned to besides its digest
+    /// (`--environment-digest`): only a controller spec with an environment
+    /// has one, since its digest does not cover the environment. A spec the
+    /// server assembled is pinned by its digest alone.
+    pub fn environment_pin(&self) -> Option<&str> {
+        // R25: old-spec compatibility — remove when every task created before
+        // Phase B is archived or refreshed; see
+        // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+        self.environment_identity()
+            .filter(|_| self.is_controller_environment())
+    }
+
     /// Returns the spec with `definition` snapshotted into it, resealed.
     ///
     /// Stored as JSON rather than as the typed definition so the record stays
@@ -466,10 +507,10 @@ impl TaskLaunchSpec {
     /// The spec a refresh makes of a spec the server assembled: a controller
     /// spec with the same definition that asks the controller for what the
     /// stored environment holds — its profile (required unless it is the
-    /// implicit `default`), its harness, and a base image the workflow or
-    /// the repository chose — and keeps the resources as the request. The
-    /// environment is dropped and the definition digest resealed. A
-    /// controller spec is returned as it is.
+    /// implicit default), its harness, and a base image the workflow or the
+    /// repository chose — and keeps the resources as the request. The
+    /// environment stays as it is; the definition digest, which does not
+    /// cover it, is resealed. A controller spec is returned as it is.
     // R25: old-spec compatibility — remove when every task created before
     // Phase B is archived or refreshed; see
     // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
@@ -477,14 +518,9 @@ impl TaskLaunchSpec {
         if self.is_controller_environment() {
             return self;
         }
-        if let Some(environment) = self.environment.take() {
-            let profile = environment.profile.id.clone();
-            self.profile = Some(ProfileRequest {
-                required: profile != "default",
-                id: profile,
-            });
+        if let Some(environment) = &self.environment {
+            self.profile = Some(ProfileRequest::new(environment.profile.id.clone(), false));
             self.harness = Some(environment.harness.clone());
-            self.default_harness = Some(environment.harness.clone());
             self.base_image = environment.base_image.clone().filter(|image| {
                 matches!(
                     image.source,
@@ -612,10 +648,7 @@ mod tests {
             serde_json::json!({"ticket": "A-1"}),
             TaskWorkspace::none(),
             EnvironmentRequest {
-                profile: Some(ProfileRequest {
-                    id: "default".into(),
-                    required: false,
-                }),
+                profile: Some(ProfileRequest::new(DEFAULT_PROFILE, false)),
                 default_harness: Some("claude".into()),
                 ..EnvironmentRequest::default()
             },

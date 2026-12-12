@@ -85,12 +85,7 @@ impl ProtocolService {
             workflow_id: record.launch_spec.workflow_id.clone(),
             workflow_version: record.launch_spec.workflow_version,
             launch_digest: record.launch_spec.digest.clone(),
-            // Empty while a controller spec's environment is not assembled.
-            environment_identity: record
-                .launch_spec
-                .pinned_environment()
-                .map(|environment| environment.identity.clone())
-                .unwrap_or_default(),
+            environment_identity: record.launch_spec.environment_identity().map(str::to_owned),
             archive: record.archive.clone(),
             observation: record.observed.as_ref().map(|observed| ObservationView {
                 observation: observed.observation,

@@ -9,8 +9,6 @@
 //!
 //! [`assemble`] turns a controller spec and the controller's
 //! [`EnvironmentConfig`] into the sealed environment the task runs in.
-//! The server still reads the same files through `narsor_engine` for a spec
-//! it assembles itself.
 
 pub mod assemble;
 pub mod catalog;

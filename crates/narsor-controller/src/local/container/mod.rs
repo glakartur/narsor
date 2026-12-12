@@ -565,16 +565,7 @@ impl ContainerRunners {
             task.task_id.as_str(),
             &storage,
             dir,
-            // A spec the server assembled has one digest only.
-            // R25: old-spec compatibility — remove when every task created before
-            // Phase B is archived or refreshed; see
-            // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
-            (
-                &spec.compute_digest(),
-                spec.is_controller_environment()
-                    .then(|| spec.pinned_environment().map(|e| e.identity.as_str()))
-                    .flatten(),
-            ),
+            (&spec.compute_digest(), spec.environment_pin()),
             &container.control_plane,
             &record.incarnation,
         );

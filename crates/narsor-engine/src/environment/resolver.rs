@@ -25,8 +25,6 @@ use crate::domain::{
 };
 use crate::registry::RegistryError;
 
-use super::catalog::CatalogError;
-
 /// What the owner asked for, before anything is resolved.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LaunchIntent {
@@ -116,9 +114,6 @@ pub enum LaunchError {
     /// The requested resources are unusable.
     #[error("invalid resources: {0}")]
     InvalidResources(String),
-    /// A catalogue file is broken.
-    #[error(transparent)]
-    Catalog(#[from] CatalogError),
     /// A repository entry is broken.
     #[error(transparent)]
     Registry(#[from] RegistryError),
@@ -139,18 +134,14 @@ impl LaunchError {
             LaunchError::InvalidImage { .. } => "invalid_image",
             LaunchError::UnsupportedHarness { .. } => "unsupported_harness",
             LaunchError::InvalidResources(_) => "invalid_resources",
-            LaunchError::Catalog(_) | LaunchError::Registry(_) => "invalid_configuration",
+            LaunchError::Registry(_) => "invalid_configuration",
         }
     }
 
     /// Whether this is a server-side storage failure rather than something
     /// the owner or operator can fix by changing a request or a file.
     pub fn is_internal(&self) -> bool {
-        matches!(
-            self,
-            LaunchError::Catalog(CatalogError::Storage { .. })
-                | LaunchError::Registry(RegistryError::Storage { .. })
-        )
+        matches!(self, LaunchError::Registry(RegistryError::Storage { .. }))
     }
 }
 

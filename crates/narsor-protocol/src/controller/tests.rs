@@ -74,7 +74,6 @@ fn task_summary_state_since_is_optional_on_the_wire() {
         "workflow_id": "workflow",
         "workflow_version": 1,
         "launch_digest": "",
-        "environment_identity": "",
         "archive": null,
         "observation": null,
         "runner": null,

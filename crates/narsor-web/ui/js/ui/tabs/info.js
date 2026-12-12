@@ -57,7 +57,7 @@ export function Info({ task }) {
       ['task', task.task_id],
       ['created', `${new Date(task.created_at).toLocaleString('en-GB')} (${ago(task, task.created_at)})`],
       ['launch digest', task.launch_digest],
-      ['environment', task.environment_identity || 'not assembled yet: the controller assembles it at the first start'],
+      ['environment', task.environment_identity ?? 'not assembled yet: the controller assembles it at the first start'],
       ['ticket', task.ticket],
       ['title', task.title],
       ...(answers.length ? answers : [['answers', 'none', 'done']]),

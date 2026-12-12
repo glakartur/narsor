@@ -16,7 +16,6 @@ use narsor_engine::orchestration::{
 };
 use narsor_engine::persistence::paths::{temp_path_for, ServerStatePaths};
 use narsor_engine::persistence::ExecutionStore;
-use narsor_protocol::controller::EnvironmentRefreshResult;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -1505,7 +1504,15 @@ fn recovery_repairs_an_unpublished_event_and_removes_orphaned_temp_files() {
     assert!(paths
         .orchestration_task_event_file("task-1", record.revision)
         .exists());
-    assert_eq!(fx.control.recover().unwrap(), Default::default());
+    // The task was created before Phase B: the server assembled it.
+    assert_eq!(recovery.server_assembled_tasks, 1);
+    assert_eq!(
+        fx.control.recover().unwrap(),
+        narsor_engine::orchestration::OrchestrationRecovery {
+            server_assembled_tasks: 1,
+            ..Default::default()
+        }
+    );
 }
 
 /// The sequences of the event files of `id`, ascending.
@@ -6683,7 +6690,7 @@ fn refresh(
     fx: &Fixture,
     id: &str,
     expected_generation: Option<u64>,
-) -> Result<(TaskRecord, EnvironmentRefreshResult), OrchestrationError> {
+) -> Result<TaskRecord, OrchestrationError> {
     fx.control
         .request_environment_refresh(&task(id), owner(), expected_generation)
 }
@@ -6711,18 +6718,18 @@ fn a_refresh_asks_the_controller_for_a_new_environment_and_records_what_changed(
         .identity
         .clone();
 
-    let (record, outcome) = refresh(&fx, "task-1", Some(before.generation)).expect("requested");
+    let assembled = environment_with_task_image(&fx, "task-1");
+    let record = refresh(&fx, "task-1", Some(before.generation)).expect("requested");
 
-    assert_eq!(
-        outcome,
-        EnvironmentRefreshResult::Requested {
-            generation: before.generation + 1
-        }
-    );
     assert_eq!(record.generation, before.generation + 1);
     assert_eq!(record.runner_state, RunnerState::Stopped);
     assert_eq!(record.resume, before.resume);
-    assert_eq!(record.environment_refresh_requested, Some(owner()));
+    let request = record.environment_refresh_requested.as_ref().unwrap();
+    assert_eq!(request.requested_by, owner());
+    assert_eq!(
+        request.previous.as_ref().map(|previous| &previous.identity),
+        Some(&old_identity)
+    );
     // The refresh made it a controller spec of the same definition.
     let (old, new) = (&before.launch_spec, &record.launch_spec);
     assert!(new.is_controller_environment());
@@ -6775,7 +6782,6 @@ fn a_refresh_asks_the_controller_for_a_new_environment_and_records_what_changed(
         "{stale:?}"
     );
 
-    let assembled = environment_with_task_image(&fx, "task-1");
     let pinned = fx
         .control
         .pin_environment(&task("task-1"), record.generation, assembled.clone())
@@ -6820,7 +6826,7 @@ fn an_unchanged_environment_is_recorded_as_such_and_a_stale_generation_is_refuse
         matches!(stale, OrchestrationError::StaleGeneration { .. }),
         "{stale:?}"
     );
-    let (requested, _) = refresh(&fx, "task-1", Some(before.generation)).unwrap();
+    let requested = refresh(&fx, "task-1", Some(before.generation)).unwrap();
 
     let pinned = fx
         .control
@@ -7018,13 +7024,9 @@ fn a_queued_or_interrupted_task_is_refreshed_in_place_and_old_policy_commands_go
         setup(&fx, &lease);
         let before = fx.control.task(&task("task-1")).unwrap();
 
-        let (record, outcome) = refresh(&fx, "task-1", Some(before.generation))
+        let record = refresh(&fx, "task-1", Some(before.generation))
             .unwrap_or_else(|error| panic!("{case}: {error}"));
 
-        assert!(
-            matches!(outcome, EnvironmentRefreshResult::Requested { .. }),
-            "{case}"
-        );
         assert_eq!(record.runner_state, state, "{case}");
         assert_eq!(record.generation, before.generation + 1, "{case}");
         assert_eq!(record.resume, before.resume, "{case}");

@@ -595,29 +595,27 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
             }
         }
 
-        SettingKey::TuiRefreshInterval | SettingKey::LocalDockerUpdateInterval => {
-            // The spelled-out word means "no limit" (for the refresh: no
-            // periodic read at all; for the image: never check again), so a
-            // value inherited from /etc/narsor/ can be revoked and not only
-            // replaced.
-            if text.trim().eq_ignore_ascii_case(NO_LIMIT) {
-                return no_limit_value(setting);
-            }
-            let seconds = super::duration::parse_duration(text)
-                .map_err(|error| format!("{error}; or '{NO_LIMIT}' for no limit at all"))?;
-            duration_value(setting, seconds)
-        }
-
-        SettingKey::SlotReleaseGrace
+        SettingKey::TuiRefreshInterval
+        | SettingKey::LocalDockerUpdateInterval
+        | SettingKey::SlotReleaseGrace
         | SettingKey::SlotReleaseReadExtension
         | SettingKey::SlotReaderIdle
         | SettingKey::UsageWaitRetry
         | SettingKey::UsageWaitMargin => {
+            // The spelled-out word means "no limit" (for the refresh: no
+            // periodic read at all; for the image: never check again), so a
+            // value inherited from /etc/narsor/ can be revoked and not only
+            // replaced. A slot period refuses it.
             if text.trim().eq_ignore_ascii_case(NO_LIMIT) {
                 return no_limit_value(setting);
             }
-            let seconds =
-                super::duration::parse_duration(text).map_err(|error| error.to_string())?;
+            let seconds = super::duration::parse_duration(text).map_err(|error| {
+                if setting.is_slot_period() {
+                    error.to_string()
+                } else {
+                    format!("{error}; or '{NO_LIMIT}' for no limit at all")
+                }
+            })?;
             duration_value(setting, seconds)
         }
 

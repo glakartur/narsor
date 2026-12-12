@@ -314,10 +314,15 @@ async fn a_refresh_pins_the_environment_assembled_at_the_next_start_and_names_th
     assert_eq!(response.task.generation, generation);
     let requested = fx.record();
     assert_eq!(requested.runner_state, RunnerState::Interrupted);
+    assert!(requested.launch_spec.pinned_environment().is_none());
     assert_eq!(
-        requested.launch_spec.pinned_environment().unwrap().identity,
+        requested
+            .environment_refresh_requested
+            .and_then(|request| request.previous)
+            .unwrap()
+            .identity,
         old_identity,
-        "the old environment stays until the controller pins a new one"
+        "the request keeps the old environment until the controller pins a new one"
     );
     let command = fx.desired_command().await;
     assert_eq!(command.generation, generation);
@@ -435,11 +440,16 @@ async fn a_refresh_reads_no_catalogue_and_the_controller_names_a_broken_one_at_t
         "{problem}"
     );
     let record = fx.record();
-    assert!(record.environment_refresh_requested.is_some());
-    assert_eq!(
-        record.launch_spec.pinned_environment(),
-        before.launch_spec.pinned_environment(),
+    assert!(
+        record.launch_spec.pinned_environment().is_none(),
         "nothing is pinned until the controller assembles an environment"
+    );
+    assert_eq!(
+        record
+            .environment_refresh_requested
+            .and_then(|request| request.previous),
+        before.launch_spec.pinned_environment().cloned(),
+        "the request keeps the old environment"
     );
     fx.server.shutdown().await;
 }

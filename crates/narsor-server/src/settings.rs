@@ -19,16 +19,6 @@ use std::path::PathBuf;
 use crate::bootstrap::{bootstrap_plan, BootstrapPlan};
 use crate::observer_worker::{observer_plan, ObserverPlan};
 
-/// Which controller runs the server's tasks (the setting
-/// `server.controller`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ServerController {
-    /// The server starts its own local controller.
-    Local,
-    /// An enrolled controller runs the tasks.
-    External,
-}
-
 /// What the daemon starts with, every rule between the settings checked.
 #[derive(Debug)]
 pub struct ServerSettings {
@@ -43,9 +33,8 @@ pub struct ServerSettings {
     /// The file with the secret the internal status routes require, `None`
     /// when those routes do not exist.
     pub gateway_secret_file: Option<PathBuf>,
-    /// Which controller runs the server's tasks (`server.controller`).
-    pub controller: ServerController,
-    /// The local controller the daemon starts, `None` for `external`.
+    /// The local controller the daemon starts, `None` when an enrolled
+    /// controller runs the tasks (`server.controller: external`).
     pub local_controller: Option<LocalControllerPlan>,
 }
 
@@ -60,14 +49,16 @@ pub struct LocalControllerPlan {
     pub process_mode: bool,
 }
 
-/// `server.controller`: a trusted server defaults to `local` and refuses
-/// `external`; a network server has no default, because an installation
-/// with a controller started by hand would otherwise get a second one.
-fn server_controller(config: &Resolved, network: bool) -> Result<ServerController, Problem> {
+/// `server.controller`: whether the server starts its own local controller
+/// (`local`) or an enrolled one runs the tasks (`external`). A trusted
+/// server defaults to `local` and refuses `external`; a network server has
+/// no default, because an installation with a controller started by hand
+/// would otherwise get a second one.
+fn starts_local_controller(config: &Resolved, network: bool) -> Result<bool, Problem> {
     let key = SettingKey::ServerController;
     match (config.text(key), network) {
-        (Some(SERVER_CONTROLLER_LOCAL), _) | (None, false) => Ok(ServerController::Local),
-        (Some(SERVER_CONTROLLER_EXTERNAL), true) => Ok(ServerController::External),
+        (Some(SERVER_CONTROLLER_LOCAL), _) | (None, false) => Ok(true),
+        (Some(SERVER_CONTROLLER_EXTERNAL), true) => Ok(false),
         (Some(_), false) => Err(Problem::at(
             key,
             format!(
@@ -153,16 +144,14 @@ pub fn configure(
     let bootstrap = bootstrap_plan(config, network)
         .map_err(|found| problems.extend(found))
         .ok();
-    let controller = server_controller(config, network)
+    let starts_local = starts_local_controller(config, network)
         .map_err(|problem| problems.push(problem))
         .ok();
-    let local_controller = (controller == Some(ServerController::Local))
+    let local_controller = (starts_local == Some(true))
         .then(|| local_controller_plan(config, environment, network, &mut problems));
 
-    match (security, observer, bootstrap, controller) {
-        (Some(security), Some(observer), Some(bootstrap), Some(controller))
-            if problems.is_empty() =>
-        {
+    match (security, observer, bootstrap, starts_local) {
+        (Some(security), Some(observer), Some(bootstrap), Some(_)) if problems.is_empty() => {
             Ok(ServerSettings {
                 security,
                 observer,
@@ -171,7 +160,6 @@ pub fn configure(
                 gateway_secret_file: config
                     .text(SettingKey::GatewaySecretFile)
                     .map(PathBuf::from),
-                controller,
                 local_controller,
             })
         }

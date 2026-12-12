@@ -1447,83 +1447,80 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                     .fetch_launch_spec(task_id.as_str(), command.generation),
             )
             .await?;
-        let mut spec = match fetched {
+        let fetched = match fetched {
             Ok(spec) => spec,
             Err(reason) => {
                 tracing::debug!(task = %task_id, %reason, "controller: launch spec refused");
                 return Ok(Err(SpecMissing::Refused));
             }
         };
-        if let Err(problem) = verify_launch_spec(&spec, &command.launch_digest) {
-            tracing::error!(
-                task = %task_id,
-                generation = command.generation,
-                %problem,
-                "controller: refusing the task's launch spec; nothing is created"
-            );
-            return Ok(Err(SpecMissing::Invalid));
-        }
-        if let Some(missing) = self.assemble_if_missing(context, &spec).await? {
-            match missing {
-                Ok(environment) => spec["environment"] = environment,
-                Err(missing) => return Ok(Err(missing)),
+        let spec = match verify_launch_spec(fetched, &command.launch_digest) {
+            Ok(spec) => spec,
+            Err(problem) => {
+                tracing::error!(
+                    task = %task_id,
+                    generation = command.generation,
+                    %problem,
+                    "controller: refusing the task's launch spec; nothing is created"
+                );
+                return Ok(Err(SpecMissing::Invalid));
             }
-        }
+        };
+        let spec = match self.assemble_if_missing(context, spec).await? {
+            Ok(spec) => spec,
+            Err(missing) => return Ok(Err(missing)),
+        };
+        let spec = serde_json::to_value(&spec).expect("a launch spec always serializes");
         self.launch_specs
             .insert(task_id, command.generation, spec.clone());
         Ok(Ok(spec))
     }
 
-    /// The environment the backend assembles for the verified `spec`, once
-    /// the control plane pinned it, as JSON; `None` when the spec needs none
-    /// (the server assembled it, or it carries its pinned one).
+    /// The verified `spec` with the environment the backend assembles for
+    /// it, once the control plane pinned it. A spec that needs none (the
+    /// server assembled it, or it carries its pinned one) is returned as it
+    /// is.
     async fn assemble_if_missing(
         &self,
         context: &TaskContext<'_>,
-        spec: &Value,
-    ) -> Result<Option<Result<Value, SpecMissing>>, Interrupt> {
+        spec: TaskLaunchSpec,
+    ) -> Result<Result<TaskLaunchSpec, SpecMissing>, Interrupt> {
         let command = context.command;
         let task_id = &command.task_id;
-        let typed: TaskLaunchSpec = match serde_json::from_value(spec.clone()) {
-            Ok(typed) => typed,
-            // Verified a moment ago: it reads.
-            Err(_) => return Ok(Some(Err(SpecMissing::Invalid))),
-        };
         // A spec the server assembled is used as it is.
         // R25: old-spec compatibility — remove when every task created before
         // Phase B is archived or refreshed; see
         // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
-        if !typed.is_controller_environment() || typed.pinned_environment().is_some() {
-            return Ok(None);
+        if !spec.is_controller_environment() || spec.pinned_environment().is_some() {
+            return Ok(Ok(spec));
         }
-        let environment = match self.backend.assemble_environment(&typed) {
+        let environment = match self.backend.assemble_environment(&spec).await {
             Ok(environment) => environment,
             Err(problem) => {
                 tracing::warn!(task = %task_id, %problem, "controller: the task's environment cannot be assembled");
-                return Ok(Some(Err(SpecMissing::Environment(problem))));
+                return Ok(Err(SpecMissing::Environment(problem)));
             }
         };
-        let environment = match serde_json::to_value(&environment) {
-            Ok(environment) => environment,
+        let report = match serde_json::to_value(&environment) {
+            Ok(environment) => EnvironmentReport {
+                lease_epoch: context.epoch,
+                generation: command.generation,
+                environment,
+            },
             Err(error) => {
-                return Ok(Some(Err(SpecMissing::Environment(format!(
+                return Ok(Err(SpecMissing::Environment(format!(
                     "the environment cannot be written: {error}"
-                )))))
+                ))))
             }
-        };
-        let report = EnvironmentReport {
-            lease_epoch: context.epoch,
-            generation: command.generation,
-            environment: environment.clone(),
         };
         match self
             .call(self.link.report_environment(task_id.as_str(), &report))
             .await?
         {
-            Ok(_) => Ok(Some(Ok(environment))),
+            Ok(_) => Ok(Ok(spec.with_environment(environment))),
             Err(reason) => {
                 tracing::debug!(task = %task_id, %reason, "controller: the environment was not pinned");
-                Ok(Some(Err(SpecMissing::Refused)))
+                Ok(Err(SpecMissing::Refused))
             }
         }
     }
@@ -1800,7 +1797,7 @@ mod tests {
     }
 
     impl ExecutionBackend for StubBackend {
-        fn assemble_environment(
+        async fn assemble_environment(
             &self,
             _spec: &TaskLaunchSpec,
         ) -> Result<narsor_model::domain::ResolvedEnvironment, String> {

@@ -717,34 +717,30 @@ impl LaunchPin<'_> {
     /// the controller passed is.
     pub fn check(&self, spec: &TaskLaunchSpec) -> Result<(), String> {
         spec.check_pinned_digest(self.launch)?;
-        let environment = spec.pinned_environment();
+        let identity = spec.environment_identity();
         if spec.is_controller_environment() {
-            let pinned = self.environment.ok_or_else(|| {
-                "the controller assembles this task's environment but passed no \
-                 --environment-digest to check it with"
-                    .to_string()
-            })?;
-            let environment =
-                environment.ok_or_else(|| "the launch spec carries no environment".to_string())?;
-            if environment.identity != pinned {
-                return Err(format!(
-                    "the launch spec's environment {} is not the pinned environment {pinned}",
-                    environment.identity
-                ));
+            if self.environment.is_none() {
+                return Err(
+                    "the controller assembles this task's environment but passed no \
+                     --environment-digest to check it with"
+                        .to_string(),
+                );
+            }
+            if identity.is_none() {
+                return Err("the launch spec carries no environment".to_string());
             }
         }
+        // A spec the server assembled is pinned by its digest; an
+        // environment pin passed for one must still match.
         // R25: old-spec compatibility — remove when every task created
         // before Phase B is archived or refreshed; see
         // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
-        if let (Some(pinned), Some(environment)) = (self.environment, environment) {
-            if environment.identity != pinned {
-                return Err(format!(
-                    "the launch spec's environment {} is not the pinned environment {pinned}",
-                    environment.identity
-                ));
-            }
+        match (self.environment, identity) {
+            (Some(pinned), Some(identity)) if identity != pinned => Err(format!(
+                "the launch spec's environment {identity} is not the pinned environment {pinned}"
+            )),
+            _ => Ok(()),
         }
-        Ok(())
     }
 }
 

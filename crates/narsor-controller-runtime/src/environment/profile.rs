@@ -29,8 +29,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use narsor_model::domain::{canonical_sha256, is_reference_name, ResolvedProfile, SecretDelivery};
 
-/// The profile used when nothing names one and no file defines it.
-pub const DEFAULT_PROFILE: &str = "default";
+pub use narsor_model::domain::DEFAULT_PROFILE;
 
 /// One user profile.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

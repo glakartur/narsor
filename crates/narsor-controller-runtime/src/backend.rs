@@ -188,15 +188,18 @@ impl WorkloadLaunch {
         if !spec.is_controller_environment() {
             return Ok(None);
         }
-        let environment = spec
-            .pinned_environment()
+        let pin = spec
+            .environment_pin()
             .ok_or_else(|| BackendError::rejected("the task's environment is not assembled yet"))?;
-        if !environment.identity_is_valid() {
+        if !spec
+            .pinned_environment()
+            .is_some_and(|environment| environment.identity_is_valid())
+        {
             return Err(BackendError::rejected(
                 "the task's environment does not match its identity",
             ));
         }
-        Ok(Some(environment.identity.clone()))
+        Ok(Some(pin.to_owned()))
     }
 
     fn typed_spec(&self) -> BackendResult<TaskLaunchSpec> {
@@ -423,8 +426,11 @@ pub trait ExecutionBackend: Send + Sync + 'static {
     /// it to the controller, from the backend's own configuration
     /// (`crate::environment::assemble`). The error names what is missing
     /// or wrong, for the owner: the task stops with it and nothing is
-    /// created.
-    fn assemble_environment(&self, spec: &TaskLaunchSpec) -> Result<ResolvedEnvironment, String>;
+    /// created. It reads files, so a backend runs it off the async runtime.
+    fn assemble_environment(
+        &self,
+        spec: &TaskLaunchSpec,
+    ) -> impl Future<Output = Result<ResolvedEnvironment, String>> + Send;
 
     /// The launch-spec cache of a backend that needs a task's spec after
     /// [`Self::provision`] or [`Self::resume`] returned (KTD4). The

@@ -117,10 +117,9 @@ fn presence(present: bool) -> &'static str {
 
 /// The task's environment identity, or that it is not assembled yet.
 pub fn environment_text(task: &TaskSummary) -> String {
-    if task.environment_identity.is_empty() {
-        "not assembled yet — the controller assembles it at the first start".to_string()
-    } else {
-        task.environment_identity.clone()
+    match &task.environment_identity {
+        Some(identity) => identity.clone(),
+        None => "not assembled yet — the controller assembles it at the first start".to_string(),
     }
 }
 

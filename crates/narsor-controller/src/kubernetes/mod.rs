@@ -476,17 +476,20 @@ impl KubernetesBackend {
 }
 
 impl ExecutionBackend for KubernetesBackend {
-    fn assemble_environment(
+    async fn assemble_environment(
         &self,
         spec: &narsor_model::domain::TaskLaunchSpec,
     ) -> Result<narsor_model::domain::ResolvedEnvironment, String> {
         // Resources above this controller's limit are refused here too,
         // before the environment is pinned.
-        narsor_controller_runtime::environment::assemble(
-            spec,
-            &manifest::environment_config(&self.config),
-        )
-        .map_err(|problem| problem.to_string())
+        let spec = spec.clone();
+        let config = manifest::environment_config(&self.config);
+        tokio::task::spawn_blocking(move || {
+            narsor_controller_runtime::environment::assemble(&spec, &config)
+                .map_err(|problem| problem.to_string())
+        })
+        .await
+        .map_err(|error| format!("assembling the task's environment failed: {error}"))?
     }
 
     async fn changed(&self) {

@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 
 use narsor_model::domain::{
     ImageSource, ProfileRequest, ResolvedEnvironment, ResolvedImage, ResourceProfile,
-    SecretReference, TaskLaunchSpec, TaskRepositorySource,
+    SecretDelivery, SecretReference, TaskLaunchSpec, TaskRepositorySource,
 };
 
 use super::catalog::{CatalogLayout, CatalogReader, LocatedRuntime};
@@ -100,6 +100,16 @@ impl SecretLocator {
             Self::ByName => name.to_string(),
             Self::InSecret(secret) => format!("{secret}/{name}"),
         }
+    }
+
+    /// A reference to the secret `name`, at its [key](Self::key).
+    pub fn reference(
+        &self,
+        name: &str,
+        tool: impl Into<String>,
+        delivery: SecretDelivery,
+    ) -> SecretReference {
+        SecretReference::new(name, tool, self.key(name), delivery)
     }
 }
 
@@ -170,10 +180,9 @@ pub fn assemble(
                 ))
             })?;
             for declared in task_image_secrets(global) {
-                let reference = SecretReference::new(
+                let reference = config.secret_locator.reference(
                     &declared.name,
                     declared.tool,
-                    config.secret_locator.key(&declared.name),
                     declared.delivery,
                 );
                 secrets
@@ -224,12 +233,9 @@ pub fn assemble(
         let Some(delivery) = secret.delivery() else {
             continue; // Refused by the profile's problems.
         };
-        let reference = SecretReference::new(
-            &secret.name,
-            secret.tool(),
-            config.secret_locator.key(&secret.name),
-            delivery,
-        );
+        let reference = config
+            .secret_locator
+            .reference(&secret.name, secret.tool(), delivery);
         secrets
             .insert_unique(reference)
             .map_err(EnvironmentProblem::new)?;

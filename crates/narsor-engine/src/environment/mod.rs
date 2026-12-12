@@ -20,15 +20,12 @@
 //! name, and the control plane never sees a value.
 //!
 //! * [`profile`] — profiles and the runtime catalogue;
-//! * [`catalog`] — reading and writing those files;
 //! * [`resolver`] — the launch resolver contract: request + configuration →
 //!   launch spec. The implementation is `crate::launch`.
 
-pub mod catalog;
 pub mod profile;
 pub mod resolver;
 
-pub use catalog::{CatalogError, EnvironmentCatalog, LocatedRuntime};
 pub use profile::{ProfileRecord, ProfileSecret, RuntimeCatalog, DEFAULT_PROFILE};
 pub use resolver::{
     LaunchError, LaunchIntent, LaunchResolver, TaskDefaultHarness, WorkspaceRequest,

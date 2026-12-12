@@ -15,7 +15,7 @@ use narsor_engine::config::{legacy, local_controller, Scope, SettingKey, Source}
 use narsor_engine::controller_protocol::SlotReleaseTimings;
 use narsor_engine::runner::HomeMode;
 use narsor_server::child_process::variables_to_remove;
-use narsor_server::settings::{configure, ServerController};
+use narsor_server::settings::configure;
 
 /// A configuration file in a temporary directory that deletes itself.
 struct ConfigFile {
@@ -322,13 +322,12 @@ fn controller_outcome(contents: &str) -> ControllerOutcome {
     let file = ConfigFile::new(contents);
     let env = Environment::new();
     match configure(&file.resolve(Scope::SERVER, &env), &env) {
-        Ok(settings) => match (settings.controller, settings.local_controller) {
-            (ServerController::External, None) => ControllerOutcome::External,
-            (ServerController::Local, Some(plan)) => ControllerOutcome::Local {
+        Ok(settings) => match settings.local_controller {
+            None => ControllerOutcome::External,
+            Some(plan) => ControllerOutcome::Local {
                 network_server: plan.network_server,
                 process_mode: plan.process_mode,
             },
-            other => panic!("{contents}: {other:?}"),
         },
         Err(problems) => {
             let all = problems.iter().map(ToString::to_string).collect::<Vec<_>>();

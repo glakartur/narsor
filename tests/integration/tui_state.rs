@@ -4372,6 +4372,11 @@ mod task_app_detail {
             ] {
                 assert!(text.contains(expected), "{expected:?} in\n{text}");
             }
+
+            let mut unassembled = task;
+            unassembled.environment_identity = None;
+            let text = flatten(&info::lines(&unassembled, &Styles::new(false), false));
+            assert!(text.contains("not assembled yet"), "{text}");
         }
 
         #[tokio::test]

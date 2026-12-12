@@ -268,7 +268,10 @@ impl FakeBackend {
 impl ExecutionBackend for FakeBackend {
     /// The environment the fake runs every task in: the harness the spec
     /// asks for, else the server's default.
-    fn assemble_environment(&self, spec: &TaskLaunchSpec) -> Result<ResolvedEnvironment, String> {
+    async fn assemble_environment(
+        &self,
+        spec: &TaskLaunchSpec,
+    ) -> Result<ResolvedEnvironment, String> {
         let harness = spec
             .harness
             .clone()
