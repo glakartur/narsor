@@ -1,9 +1,11 @@
-//! Resolving a create-task request into a backend and a pinned environment
-//! (U6: R3, R10, R15-R21, R39, R42; KTD5).
+//! Resolving a create-task request into a sealed task definition, and the
+//! environment a controller assembles for it (U6, U7: R3, R10, R15-R21,
+//! R39, R42; KTD5).
 //!
-//! Every test runs the real [`CatalogLaunchResolver`] against a real
-//! catalogue in a temporary directory: the value of this layer is what the
-//! files on disk resolve to, and which of them wins.
+//! Every test runs the real [`CatalogLaunchResolver`] and the controller's
+//! real assembler against a real catalogue in a temporary directory: the
+//! value of this layer is what the files on disk resolve to, and which of
+//! them wins.
 
 use crate::environment_support;
 
@@ -12,9 +14,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use environment_support::{
-    backend, digest, resolver, resolver_with_local_roots, seed_catalog, workflow_image,
-    workflow_yaml,
+    digest, kubernetes_environment, local_environment, pinned as pinned_spec, resolver,
+    seed_catalog, workflow_image, workflow_yaml, TASK_SECRET,
 };
+use narsor_controller_runtime::environment::{assemble, task_resources, EnvironmentProblem};
 use narsor_engine::domain::{
     ComponentSecret, ImageDigest, ImageSource, ImageSpec, LaunchDefinitionError, RefOrigin,
     ResolvedEnvironment, ResourceProfile, SecretDelivery, TaskLaunchSpec, TaskRepository,
@@ -22,8 +25,8 @@ use narsor_engine::domain::{
     TASK_LAUNCH_SPEC_VERSION,
 };
 use narsor_engine::environment::{
-    BackendRecord, BackendSecret, EnvironmentCatalog, LaunchError, LaunchIntent, LaunchResolver,
-    ProfileRecord, RecordKind, RuntimeCatalog, ServerController, WorkspaceRequest,
+    LaunchError, LaunchIntent, LaunchResolver, ProfileRecord, ProfileSecret, RuntimeCatalog,
+    WorkspaceRequest,
 };
 use narsor_engine::registry::{RepositoryEntry, RepositoryRegistry};
 
@@ -44,8 +47,8 @@ impl TempRoot {
         &self.path
     }
 
-    fn catalog(&self) -> EnvironmentCatalog {
-        EnvironmentCatalog::new(&self.path)
+    fn save_profile(&self, profile: &ProfileRecord) {
+        crate::environment_support::write_profile(&self.path, profile);
     }
 
     fn registry(&self) -> RepositoryRegistry {
@@ -60,16 +63,67 @@ impl TempRoot {
         .expect("write workflow");
     }
 
-    fn resolve(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, LaunchError> {
-        resolver(&self.path).resolve(intent)
+    /// Resolves `intent` and pins the environment a Kubernetes controller
+    /// assembles for it from this catalogue.
+    fn resolve(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, Refusal> {
+        let spec = resolver(&self.path).resolve(intent)?;
+        Ok(pinned_spec(&spec, &kubernetes_environment(&self.path))?)
     }
 
-    /// Resolves `intent` on a server that starts its own local controller:
-    /// its backend is `backends/local.yaml`, else the built-in local one.
-    fn resolve_on_local(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, LaunchError> {
-        resolver(&self.path)
-            .with_controller(ServerController::Local)
-            .resolve(intent)
+    /// Resolves `intent` and pins the environment a local controller that
+    /// allows workspaces below the catalogue root assembles for it.
+    fn resolve_on_local(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, Refusal> {
+        self.resolve_on_local_within(intent, vec![self.path.clone()])
+    }
+
+    /// [`Self::resolve_on_local`] with the allowed workspace directories
+    /// `roots`.
+    fn resolve_on_local_within(
+        &self,
+        intent: &LaunchIntent,
+        roots: Vec<PathBuf>,
+    ) -> Result<TaskLaunchSpec, Refusal> {
+        let spec = resolver(&self.path).resolve(intent)?;
+        Ok(pinned_spec(&spec, &local_environment(&self.path, roots))?)
+    }
+}
+
+/// Why a task was refused: by the server when it was created, or by the
+/// controller when it assembled the environment.
+#[derive(Debug)]
+enum Refusal {
+    Launch(LaunchError),
+    Environment(EnvironmentProblem),
+}
+
+impl Refusal {
+    /// The server's reason code, `environment_problem` for the controller's.
+    fn code(&self) -> &'static str {
+        match self {
+            Refusal::Launch(error) => error.code(),
+            Refusal::Environment(_) => "environment_problem",
+        }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::Launch(error) => error.fmt(f),
+            Refusal::Environment(problem) => problem.fmt(f),
+        }
+    }
+}
+
+impl From<LaunchError> for Refusal {
+    fn from(error: LaunchError) -> Self {
+        Refusal::Launch(error)
+    }
+}
+
+impl From<EnvironmentProblem> for Refusal {
+    fn from(problem: EnvironmentProblem) -> Self {
+        Refusal::Environment(problem)
     }
 }
 
@@ -142,12 +196,8 @@ fn a_repository_without_a_base_image_is_refused_before_anything_exists() {
     root.write_workflow("on-app", &repository_workflow(""));
 
     let error = root.resolve(&on_app()).expect_err("no image anywhere");
-    assert!(
-        matches!(error, LaunchError::MissingBaseImage { .. }),
-        "{error}"
-    );
-    assert_eq!(error.code(), "missing_base_image");
-    assert!(error.to_string().contains("'app'"), "{error}");
+    assert_eq!(error.code(), "environment_problem");
+    assert!(error.to_string().contains("no base image"), "{error}");
 
     root.registry()
         .update(
@@ -156,7 +206,12 @@ fn a_repository_without_a_base_image_is_refused_before_anything_exists() {
         )
         .unwrap();
     let launch = root.resolve(&on_app()).expect("resolves now");
-    let base = launch.environment.base_image.expect("base image");
+    let base = launch
+        .pinned_environment()
+        .unwrap()
+        .base_image
+        .clone()
+        .expect("base image");
     assert_eq!(base.digest.as_str(), digest('d'));
     assert_eq!(
         base.source,
@@ -193,7 +248,12 @@ fn a_workflow_image_wins_over_the_repository_image() {
     );
 
     let environment = root.resolve(&on_app()).unwrap().environment;
-    let base = environment.base_image.expect("base image");
+    let base = environment
+        .as_ref()
+        .unwrap()
+        .base_image
+        .clone()
+        .expect("base image");
     assert_eq!(base.digest.as_str(), digest('e'));
     assert_eq!(
         base.source,
@@ -227,11 +287,16 @@ fn a_local_backend_needs_no_image_and_no_runtime_bundle() {
     let launch = root
         .resolve_on_local(&intent("bare"))
         .expect("local runs without an image");
-    assert!(launch.environment.base_image.is_none());
-    assert!(launch.environment.runtime_bundle.is_none());
+    assert!(launch.pinned_environment().unwrap().base_image.is_none());
+    assert!(launch
+        .pinned_environment()
+        .unwrap()
+        .runtime_bundle
+        .is_none());
 
     let error = root.resolve(&intent("bare")).expect_err("k8s needs one");
-    assert_eq!(error.code(), "missing_base_image");
+    assert_eq!(error.code(), "environment_problem");
+    assert!(error.to_string().contains("no base image"), "{error}");
 }
 
 // ---------------------------------------------------------------------------
@@ -263,7 +328,7 @@ fn a_local_task_seals_the_global_task_image_with_its_script_text() {
         .resolve_on_local(&on_local("bare"))
         .unwrap()
         .environment;
-    assert!(without.task_image.is_none());
+    assert!(without.as_ref().unwrap().task_image.is_none());
 
     fs::create_dir_all(root.path().join("runtime/components")).unwrap();
     fs::write(
@@ -284,7 +349,12 @@ fn a_local_task_seals_the_global_task_image_with_its_script_text() {
         .resolve_on_local(&on_local("bare"))
         .unwrap()
         .environment;
-    let task_image = environment.task_image.as_ref().expect("sealed task image");
+    let task_image = environment
+        .as_ref()
+        .unwrap()
+        .task_image
+        .as_ref()
+        .expect("sealed task image");
     assert_eq!(task_image.base, ImageSpec::pinned("debian:trixie-slim"));
     let sealed: Vec<_> = task_image
         .components
@@ -310,10 +380,13 @@ fn a_local_task_seals_the_global_task_image_with_its_script_text() {
         }]
     );
     assert!(
-        environment.base_image.is_none(),
+        environment.as_ref().unwrap().base_image.is_none(),
         "a local task runs no image"
     );
-    assert_ne!(environment.identity, without.identity);
+    assert_ne!(
+        environment.as_ref().unwrap().identity,
+        without.as_ref().unwrap().identity
+    );
 
     // A script that leaves the runtime directory through a link is refused,
     // also when the link stays inside the catalogue.
@@ -328,7 +401,7 @@ fn a_local_task_seals_the_global_task_image_with_its_script_text() {
     let error = root
         .resolve_on_local(&on_local("bare"))
         .expect_err("escaping script");
-    assert_eq!(error.code(), "invalid_runtime", "{error}");
+    assert_eq!(error.code(), "environment_problem", "{error}");
     assert!(
         error
             .to_string()
@@ -372,11 +445,16 @@ fn an_image_backend_falls_back_to_a_global_task_image_without_components() {
     global_task_image(&root, "");
 
     let launch = root.resolve(&intent("two")).expect("global image");
-    let base = launch.environment.base_image.expect("base image");
+    let base = launch
+        .pinned_environment()
+        .unwrap()
+        .base_image
+        .clone()
+        .expect("base image");
     assert_eq!(base.pinned, format!("ghcr.io/acme/global@{}", digest('7')));
     assert_eq!(base.source, ImageSource::GlobalTaskImage);
     assert!(
-        launch.environment.task_image.is_none(),
+        launch.pinned_environment().unwrap().task_image.is_none(),
         "an image backend runs the base, it does not build the definition"
     );
 }
@@ -393,6 +471,7 @@ fn a_workflow_or_repository_image_wins_over_the_global_task_image() {
         .resolve(&intent("two"))
         .unwrap()
         .environment
+        .unwrap()
         .base_image
         .expect("base image");
     assert_eq!(
@@ -413,6 +492,7 @@ fn a_workflow_or_repository_image_wins_over_the_global_task_image() {
         .resolve(&intent("two"))
         .unwrap()
         .environment
+        .unwrap()
         .base_image
         .expect("base image");
     assert_eq!(
@@ -447,24 +527,19 @@ fn a_global_task_image_on_an_image_backend_needs_a_current_build() {
     let with_home = "  components:\n    - { name: glab, install: { inline: \"echo glab\" }, \
                      home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }] }\n";
 
-    // (components, whether `built` carries the current fingerprint, expected code, text)
-    let cases: [(&str, Option<bool>, Option<&str>, &[&str]); 4] = [
+    // (components, whether `built` carries the current fingerprint, refused, texts)
+    let cases: [(&str, Option<bool>, bool, &[&str]); 4] = [
         (
             GLAB,
             None,
-            Some("task_image_needs_build"),
+            true,
             &["narsor-cli image build", "globals.image"],
         ),
-        (GLAB, Some(false), Some("task_image_stale"), &[&built_image]),
-        (GLAB, Some(true), None, &[]),
-        (
-            with_home,
-            Some(true),
-            Some("task_image_home_unsupported"),
-            &["glab"],
-        ),
+        (GLAB, Some(false), true, &[&built_image, "again"]),
+        (GLAB, Some(true), false, &[]),
+        (with_home, Some(true), true, &["glab", "HOME"]),
     ];
-    for (components, current, code, texts) in cases {
+    for (components, current, refused, texts) in cases {
         global_task_image(&root, components);
         if let Some(current) = current {
             let fingerprint = if current {
@@ -475,17 +550,22 @@ fn a_global_task_image_on_an_image_backend_needs_a_current_build() {
             global_task_image(&root, &format!("{components}{}", built_line(&fingerprint)));
         }
         let result = root.resolve(&intent("two"));
-        match code {
-            Some(code) => {
-                let error = result.expect_err(code);
-                assert_eq!(error.code(), code, "{error}");
+        match refused {
+            true => {
+                let error = result.expect_err(texts[0]);
+                assert_eq!(error.code(), "environment_problem", "{error}");
                 for text in texts {
                     assert!(error.to_string().contains(text), "{text}: {error}");
                 }
             }
-            None => {
+            false => {
                 let launch = result.expect("the current built image");
-                let base = launch.environment.base_image.expect("base image");
+                let base = launch
+                    .pinned_environment()
+                    .unwrap()
+                    .base_image
+                    .clone()
+                    .expect("base image");
                 assert_eq!(base.pinned, built_image);
                 assert_eq!(base.source, ImageSource::GlobalTaskImage);
             }
@@ -494,16 +574,8 @@ fn a_global_task_image_on_an_image_backend_needs_a_current_build() {
 }
 
 #[test]
-fn task_image_secrets_come_from_the_backend_with_the_image_delivery() {
+fn task_image_secrets_are_keys_of_the_task_secret_with_the_image_delivery() {
     let root = two_repository_root(RepositoryEntry::new("app", "https://example.com/app.git"));
-    let mut k8s = backend("k8s");
-    k8s.secrets.push(BackendSecret {
-        name: "claude-token".to_string(),
-        tool: "claude-code".to_string(),
-        key: "narsor-claude/token".to_string(),
-        delivery: SecretDelivery::Env("OTHER".to_string()),
-    });
-    root.catalog().save_backend(&k8s).unwrap();
     let components = "  components:\n    - name: claude-code\n      \
                       install: { inline: \"echo claude\" }\n      \
                       secrets: [{ name: claude-token, env: CLAUDE_CODE_OAUTH_TOKEN }]\n";
@@ -513,35 +585,18 @@ fn task_image_secrets_come_from_the_backend_with_the_image_delivery() {
         &format!("{components}{}", built_line(&current_fingerprint(&root))),
     );
 
-    let launch = root.resolve(&intent("two")).expect("registered secret");
+    let launch = root.resolve(&intent("two")).expect("assembled");
     let reference = launch
-        .environment
+        .pinned_environment()
+        .unwrap()
         .secrets
         .iter()
         .find(|reference| reference.name == "claude-token")
         .expect("the image's secret");
-    assert_eq!(reference.key, "narsor-claude/token");
+    assert_eq!(reference.key, format!("{TASK_SECRET}/claude-token"));
     assert_eq!(
         reference.delivery,
         SecretDelivery::Env("CLAUDE_CODE_OAUTH_TOKEN".to_string())
-    );
-
-    let components = "  components:\n    - name: glab\n      \
-                      install: { inline: \"echo glab\" }\n      \
-                      secrets: [{ name: gitlab-token, env: GITLAB_TOKEN }]\n";
-    global_task_image(&root, components);
-    global_task_image(
-        &root,
-        &format!("{components}{}", built_line(&current_fingerprint(&root))),
-    );
-    let error = root
-        .resolve(&intent("two"))
-        .expect_err("unregistered secret");
-    assert_eq!(error.code(), "unregistered_secret", "{error}");
-    assert!(
-        error.to_string().contains("gitlab-token")
-            && error.to_string().contains("component 'glab'"),
-        "{error}"
     );
 }
 
@@ -569,7 +624,7 @@ fn a_local_workspace_is_sealed_only_for_the_local_backend() {
         TaskWorkspace::single(TaskRepository::new(
             "source",
             TaskRepositorySource::Local {
-                path: source.canonicalize().unwrap().display().to_string()
+                path: source.display().to_string()
             }
         ))
     );
@@ -577,13 +632,12 @@ fn a_local_workspace_is_sealed_only_for_the_local_backend() {
     let error = root
         .resolve(&intent("local-folder"))
         .expect_err("a host directory cannot travel to k8s");
-    assert_eq!(error.code(), "unsupported_workspace");
+    assert_eq!(error.code(), "environment_problem");
+    assert!(error.to_string().contains("local folder"), "{error}");
 }
 
-/// A workflow on a local backend whose workspace is `path`.
+/// A workflow whose workspace is the local folder `path`.
 fn local_folder_task(root: &TempRoot, path: &str) {
-    let local = BackendRecord::new("local", RecordKind::Local, backend("x").limits);
-    root.catalog().save_backend(&local).unwrap();
     root.write_workflow(
         "local-folder",
         &format!(
@@ -593,138 +647,126 @@ fn local_folder_task(root: &TempRoot, path: &str) {
     );
 }
 
-fn resolve_local(root: &TempRoot, roots: Vec<PathBuf>) -> Result<TaskLaunchSpec, LaunchError> {
-    resolver_with_local_roots(&root.path, roots)
-        .with_controller(ServerController::Local)
-        .resolve(&intent("local-folder"))
+fn resolve_local(root: &TempRoot, roots: Vec<PathBuf>) -> Result<TaskLaunchSpec, Refusal> {
+    root.resolve_on_local_within(&intent("local-folder"), roots)
 }
 
 #[test]
-fn a_local_workspace_must_lie_inside_a_listed_root() {
+fn a_local_workspace_must_lie_inside_an_allowed_directory_of_the_controller() {
     let root = TempRoot::new();
     let allowed = root.path.join("allowed");
     let outside = root.path.join("outside");
     fs::create_dir_all(allowed.join("project")).unwrap();
     fs::create_dir_all(&outside).unwrap();
 
-    // Inside a listed root: sealed, in canonical form.
-    local_folder_task(&root, &allowed.join("project").display().to_string());
+    // Inside an allowed directory: sealed as the workflow names it.
+    let project = allowed.join("project").display().to_string();
+    local_folder_task(&root, &project);
     let launch = resolve_local(&root, vec![allowed.clone()]).expect("inside the root");
     assert_eq!(
         launch.workspace,
         TaskWorkspace::single(TaskRepository::new(
             "project",
-            TaskRepositorySource::Local {
-                path: allowed
-                    .join("project")
-                    .canonicalize()
-                    .unwrap()
-                    .display()
-                    .to_string()
-            }
+            TaskRepositorySource::Local { path: project }
         ))
     );
 
-    // The default — no roots — refuses every host directory.
+    // No allowed directory refuses every host directory.
     let refused = resolve_local(&root, Vec::new()).unwrap_err();
-    assert_eq!(refused.code(), "unsupported_workspace");
-    assert!(refused.to_string().contains("local_workspace_roots"));
+    assert_eq!(refused.code(), "environment_problem");
+    assert!(refused.to_string().contains("workspace_roots"), "{refused}");
 
-    // Outside every listed root.
-    local_folder_task(&root, &outside.display().to_string());
-    let refused = resolve_local(&root, vec![allowed.clone()]).unwrap_err();
-    assert_eq!(refused.code(), "unsupported_workspace");
-
-    // `..` cannot climb out of the root it starts in.
-    local_folder_task(
-        &root,
-        &allowed.join("project/../../outside").display().to_string(),
-    );
-    let refused = resolve_local(&root, vec![allowed.clone()]).unwrap_err();
-    assert_eq!(refused.code(), "unsupported_workspace");
-
-    // Nor can a symlink inside the root lead out of it.
+    // Outside, `..` out of the directory, a symlink out of it.
     std::os::unix::fs::symlink(&outside, allowed.join("escape")).unwrap();
-    local_folder_task(&root, &allowed.join("escape").display().to_string());
-    let refused = resolve_local(&root, vec![allowed.clone()]).unwrap_err();
-    assert_eq!(refused.code(), "unsupported_workspace");
+    for path in [
+        outside.clone(),
+        allowed.join("project/../../outside"),
+        allowed.join("escape"),
+    ] {
+        local_folder_task(&root, &path.display().to_string());
+        let refused = resolve_local(&root, vec![allowed.clone()]).unwrap_err();
+        assert_eq!(refused.code(), "environment_problem", "{}", path.display());
+    }
 
-    // A relative path names nothing definite.
+    // A relative path names nothing definite: the server refuses it.
     local_folder_task(&root, "project");
     let refused = resolve_local(&root, vec![allowed]).unwrap_err();
     assert_eq!(refused.code(), "unsupported_workspace");
 }
 
 // ---------------------------------------------------------------------------
-// Backend selection and limits (R3, R10)
+// An older catalogue's backend file (AE6, R18, R20)
 // ---------------------------------------------------------------------------
 
 #[test]
-fn invalid_backend_limits_are_refused_with_every_problem() {
+fn an_old_backend_file_is_ignored_and_its_harness_list_refuses_nothing() {
     let root = TempRoot::new();
+    fs::create_dir_all(root.path().join("backends")).unwrap();
     fs::write(
         root.path().join("backends/k8s.yaml"),
-        "kind: kubernetes\ntrust_scope: shared\nlimits:\n  \
+        "kind: kubernetes\nharnesses: [claude-code]\nlimits:\n  \
          default_resources: { cpu_millicores: 0, memory_mib: 512 }\n  \
-         max_resources: { cpu_millicores: 100, memory_mib: 256 }\n",
+         slot_release_grace_secs: 0\n",
     )
     .unwrap();
 
-    let error = root.resolve(&intent("wf")).expect_err("refused");
-    let LaunchError::InvalidBackend { problems, .. } = &error else {
-        panic!("expected invalid backend, got {error}");
-    };
-    assert_eq!(error.code(), "invalid_backend");
-    assert!(
-        problems.iter().any(|p| p.contains("cpu_millicores")),
-        "{problems:?}"
-    );
-    assert!(
-        problems.iter().any(|p| p.contains("exceed")),
-        "{problems:?}"
-    );
-
-    // The catalogue refuses to store such a record in the first place.
-    let mut bad = backend("k8s");
-    bad.limits.slot_release_grace_secs = 0;
-    assert!(root.catalog().save_backend(&bad).is_err());
+    let pinned = root
+        .resolve(&LaunchIntent {
+            harness: Some("codex".to_string()),
+            ..intent("wf")
+        })
+        .expect("the backend file is not read");
+    assert_eq!(pinned.pinned_environment().unwrap().harness, "codex");
 }
 
 #[test]
-fn resources_default_to_the_backend_and_never_exceed_its_maximum() {
+fn resources_default_to_the_controller_and_never_exceed_its_maximum() {
     let root = TempRoot::new();
+    let config = kubernetes_environment(root.path());
     let launch = root.resolve(&intent("wf")).unwrap();
-    assert_eq!(launch.resources, ResourceProfile::new(1000, 2048));
+    assert_eq!(launch.resources, None, "the owner asked for nothing");
+    assert_eq!(
+        task_resources(&launch, &config).unwrap(),
+        Some(ResourceProfile::new(1000, 2048))
+    );
 
     let bigger = LaunchIntent {
         resources: Some(ResourceProfile::new(4000, 8192)),
         ..intent("wf")
     };
+    let launch = root.resolve(&bigger).unwrap();
     assert_eq!(
-        root.resolve(&bigger).unwrap().resources,
-        ResourceProfile::new(4000, 8192)
+        task_resources(&launch, &config).unwrap(),
+        Some(ResourceProfile::new(4000, 8192))
     );
 
-    for resources in [ResourceProfile::new(4001, 1), ResourceProfile::new(0, 1)] {
-        let error = root
-            .resolve(&LaunchIntent {
-                resources: Some(resources),
-                ..intent("wf")
-            })
-            .expect_err("refused");
-        assert_eq!(error.code(), "invalid_resources", "{error}");
-    }
+    let above = LaunchIntent {
+        resources: Some(ResourceProfile::new(4001, 1)),
+        ..intent("wf")
+    };
+    let error = root.resolve(&above).expect_err("above the maximum");
+    assert_eq!(error.code(), "environment_problem", "{error}");
+    let invalid = LaunchIntent {
+        resources: Some(ResourceProfile::new(0, 1)),
+        ..intent("wf")
+    };
+    let error = root.resolve(&invalid).expect_err("no CPU");
+    assert_eq!(error.code(), "invalid_resources", "{error}");
 }
 
 // ---------------------------------------------------------------------------
 // Profiles, secrets and harnesses (R16, R19, R42)
 // ---------------------------------------------------------------------------
 
-fn profile(secrets: &[&str], tools: &[&str]) -> ProfileRecord {
+/// A profile `default` declaring `secrets` as `(name, environment variable)`.
+fn profile(secrets: &[(&str, &str)], tools: &[&str]) -> ProfileRecord {
     ProfileRecord {
         id: "default".to_string(),
         version: 2,
-        secrets: secrets.iter().map(ToString::to_string).collect(),
+        secrets: secrets
+            .iter()
+            .map(|(name, variable)| ProfileSecret::env(*name, *variable))
+            .collect(),
         tools: tools.iter().map(ToString::to_string).collect(),
         skills: vec!["code-review".to_string()],
         ..ProfileRecord::default()
@@ -732,46 +774,47 @@ fn profile(secrets: &[&str], tools: &[&str]) -> ProfileRecord {
 }
 
 #[test]
-fn a_profile_adds_tools_and_secret_references_from_the_backend_allow_list() {
+fn a_profile_adds_tools_and_secret_references_keyed_in_the_task_secret() {
     let root = TempRoot::new();
-    root.catalog()
-        .save_profile(&profile(&["github-token"], &["gh"]))
-        .unwrap();
+    root.save_profile(&profile(&[("github-token", "GH_TOKEN")], &["gh"]));
 
     let environment = root.resolve(&intent("wf")).unwrap().environment;
-    assert_eq!(environment.profile.version, 2);
-    assert_eq!(environment.profile.skills, vec!["code-review"]);
-    assert_eq!(environment.tools["gh"].digest.as_str(), digest('c'));
+    assert_eq!(environment.as_ref().unwrap().profile.version, 2);
     assert_eq!(
-        environment.runtime_bundle.unwrap().digest.as_str(),
+        environment.as_ref().unwrap().profile.skills,
+        vec!["code-review"]
+    );
+    assert_eq!(
+        environment.as_ref().unwrap().tools["gh"].digest.as_str(),
+        digest('c')
+    );
+    assert_eq!(
+        environment
+            .as_ref()
+            .unwrap()
+            .runtime_bundle
+            .clone()
+            .unwrap()
+            .digest
+            .as_str(),
         digest('b')
     );
-    assert_eq!(environment.secrets.len(), 1);
-    let secret = &environment.secrets[0];
+    assert_eq!(environment.as_ref().unwrap().secrets.len(), 1);
+    let secret = &environment.as_ref().unwrap().secrets[0];
     assert_eq!(secret.name, "github-token");
-    assert_eq!(
-        serde_json::to_value(secret).unwrap()["backend"],
-        "k8s",
-        "a new reference carries the id of the server's backend record"
+    assert!(
+        serde_json::to_value(secret)
+            .unwrap()
+            .get("backend")
+            .is_none(),
+        "a new reference carries no backend"
     );
-    assert_eq!(secret.key, "narsor-github/token");
+    assert_eq!(secret.key, format!("{TASK_SECRET}/github-token"));
     assert_eq!(secret.delivery, SecretDelivery::Env("GH_TOKEN".to_string()));
 }
 
 #[test]
-fn unregistered_secret_references_are_refused() {
-    let root = TempRoot::new();
-    root.catalog()
-        .save_profile(&profile(&["aws-key"], &[]))
-        .unwrap();
-    let error = root
-        .resolve(&intent("wf"))
-        .expect_err("not on the allow list");
-    assert_eq!(error.code(), "unregistered_secret", "{error}");
-    assert!(error.to_string().contains("aws-key"));
-
-    // The same reference is fine on a backend that registers it — and a
-    // repository's git credential is held to the same list.
+fn a_repository_git_credential_is_a_name_delivered_for_git_only() {
     let root = TempRoot::new();
     root.registry()
         .add(
@@ -781,27 +824,48 @@ fn unregistered_secret_references_are_refused() {
         )
         .unwrap();
     root.write_workflow("on-app", &repository_workflow(""));
-    let error = root.resolve(&on_app()).expect_err("unknown credential");
-    assert_eq!(error.code(), "unregistered_secret", "{error}");
+
+    let launch = root.resolve(&on_app()).expect("no allow list to pass");
+
+    let Some(TaskRepositorySource::Git(git)) = launch
+        .workspace
+        .primary()
+        .map(|repository| &repository.source)
+    else {
+        panic!("git workspace expected");
+    };
+    let credential = git.credential.as_ref().expect("the credential");
+    assert_eq!(
+        (
+            credential.name.as_str(),
+            credential.tool.as_str(),
+            credential.key.as_str()
+        ),
+        ("gitlab-token", "git", "gitlab-token")
+    );
+    assert!(launch
+        .pinned_environment()
+        .unwrap()
+        .secrets
+        .iter()
+        .all(|secret| secret.name != "gitlab-token"));
 }
 
 #[test]
 fn an_unknown_tool_or_profile_is_refused() {
     let root = TempRoot::new();
-    root.catalog()
-        .save_profile(&profile(&[], &["kubectl"]))
-        .unwrap();
-    assert_eq!(
-        root.resolve(&intent("wf")).unwrap_err().code(),
-        "unknown_tool"
-    );
+    root.save_profile(&profile(&[], &["kubectl"]));
+    let error = root.resolve(&intent("wf")).unwrap_err();
+    assert_eq!(error.code(), "environment_problem");
+    assert!(error.to_string().contains("kubectl"), "{error}");
     let error = root
         .resolve(&LaunchIntent {
             profile: Some("someone".to_string()),
             ..intent("wf")
         })
         .unwrap_err();
-    assert_eq!(error.code(), "unknown_profile");
+    assert_eq!(error.code(), "environment_problem");
+    assert!(error.to_string().contains("'someone'"), "{error}");
 }
 
 #[test]
@@ -815,20 +879,13 @@ fn an_unsupported_harness_is_refused() {
         .unwrap_err();
     assert_eq!(error.code(), "unsupported_harness", "{error}");
 
-    let mut restricted = backend("k8s");
-    restricted.harnesses = vec!["codex".to_string()];
-    root.catalog().save_backend(&restricted).unwrap();
-    let error = root.resolve(&intent("wf")).unwrap_err();
-    assert_eq!(error.code(), "unsupported_harness", "{error}");
-    assert!(error.to_string().contains("codex"), "{error}");
-
     let pinned = root
         .resolve(&LaunchIntent {
             harness: Some("codex".to_string()),
             ..intent("wf")
         })
         .unwrap();
-    assert_eq!(pinned.environment.harness, "codex");
+    assert_eq!(pinned.pinned_environment().unwrap().harness, "codex");
 }
 
 // ---------------------------------------------------------------------------
@@ -1040,10 +1097,9 @@ fn a_chosen_commit_must_be_a_full_commit_id() {
     };
     let credential = git.credential.as_ref().expect("credential reference");
     assert_eq!(credential.name, "github-token");
-    assert_eq!(
-        launch.environment.secrets,
-        vec![credential.clone()],
-        "the clone credential is injected like every other secret"
+    assert!(
+        launch.pinned_environment().unwrap().secrets.is_empty(),
+        "the clone credential is delivered for git only"
     );
 
     root.write_workflow(
@@ -1080,10 +1136,14 @@ fn the_environment_identity_changes_with_every_pinned_component() {
     let again = root.resolve(&intent("wf")).unwrap();
     assert_eq!(first, again, "resolution is deterministic");
     assert!(first.digest.starts_with("sha256:"));
-    assert!(first.environment.identity.starts_with("sha256:"));
+    assert!(first
+        .pinned_environment()
+        .unwrap()
+        .identity
+        .starts_with("sha256:"));
     assert!(first.digest_is_valid());
 
-    let base = first.environment.clone();
+    let base = first.environment.clone().unwrap();
     let mut variants: Vec<(&str, ResolvedEnvironment)> = Vec::new();
     let mut changed = base.clone();
     changed.base_image.as_mut().unwrap().digest = ImageDigest::parse(digest('1')).unwrap();
@@ -1103,6 +1163,7 @@ fn the_environment_identity_changes_with_every_pinned_component() {
         root.resolve(&intent("wf"))
             .unwrap()
             .environment
+            .unwrap()
             .base_image
             .unwrap(),
     );
@@ -1117,15 +1178,19 @@ fn the_environment_identity_changes_with_every_pinned_component() {
 
     // Through the catalogue, too: a profile edit that forgets to bump the
     // version still changes the identity, through the profile digest.
-    root.catalog().save_profile(&profile(&[], &[])).unwrap();
+    root.save_profile(&profile(&[], &[]));
     let edited = root.resolve(&intent("wf")).unwrap();
-    assert_ne!(edited.environment.identity, base.identity);
+    assert_ne!(edited.pinned_environment().unwrap().identity, base.identity);
     let mut same_version = profile(&[], &[]);
     same_version.skills.push("another".to_string());
-    root.catalog().save_profile(&same_version).unwrap();
+    root.save_profile(&same_version);
     assert_ne!(
-        root.resolve(&intent("wf")).unwrap().environment.identity,
-        edited.environment.identity
+        root.resolve(&intent("wf"))
+            .unwrap()
+            .pinned_environment()
+            .unwrap()
+            .identity,
+        edited.pinned_environment().unwrap().identity
     );
 }
 
@@ -1146,8 +1211,19 @@ fn two_tasks_for_one_repository_share_one_environment_identity() {
         })
         .unwrap();
     assert_ne!(one.digest, two.digest);
-    assert_eq!(one.environment.identity, two.environment.identity);
-    assert_eq!(one.environment.base_image.unwrap().pinned, workflow_image());
+    assert_eq!(
+        one.pinned_environment().unwrap().identity,
+        two.pinned_environment().unwrap().identity
+    );
+    assert_eq!(
+        one.pinned_environment()
+            .unwrap()
+            .base_image
+            .clone()
+            .unwrap()
+            .pinned,
+        workflow_image()
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1568,7 +1644,7 @@ fn a_launch_spec_round_trips_and_detects_a_tampered_environment() {
     assert_eq!(back, spec);
 
     let mut tampered = spec.clone();
-    tampered.environment.harness = "codex".to_string();
+    tampered.environment.as_mut().unwrap().harness = "codex".to_string();
     assert!(!tampered.digest_is_valid());
     let mut resealed_digest_only = tampered.clone();
     resealed_digest_only.digest = resealed_digest_only.compute_digest();
@@ -1638,125 +1714,28 @@ fn a_version_one_launch_spec_fails_clearly() {
     assert!(message.contains("create it again"), "{message}");
 }
 
-#[test]
-fn a_backend_record_round_trips_through_its_file() {
-    let root = TempRoot::new();
-    let mut record = backend("k8s");
-    record.description = Some("team cluster".to_string());
-    record.limits.slot_release_grace_secs = 5;
-    root.catalog().save_backend(&record).unwrap();
-    assert_eq!(root.catalog().backend("k8s").unwrap(), Some(record));
-    assert_eq!(root.catalog().backend("../k8s").unwrap(), None);
-}
-
-#[test]
-fn slot_release_timings_are_read_fresh_from_the_backend_file() {
-    use std::time::Duration;
-    let root = TempRoot::new();
-    let resolver = resolver(&root.path);
-
-    let mut record = backend("k8s");
-    root.catalog().save_backend(&record).unwrap();
-    let defaults = resolver.slot_release_timings().expect("defaults");
-    assert_eq!(defaults.grace, Duration::from_secs(300));
-    assert_eq!(defaults.read_extension, Duration::from_secs(180));
-    assert_eq!(defaults.reader_idle, Duration::from_secs(120));
-
-    record.limits.slot_release_grace_secs = 42;
-    root.catalog().save_backend(&record).unwrap();
-    let changed = resolver.slot_release_timings().expect("changed");
-    assert_eq!(changed.grace, Duration::from_secs(42));
-
-    let yaml = std::fs::read_to_string(root.path().join("backends/k8s.yaml")).unwrap();
-    std::fs::write(
-        root.path().join("backends/k8s.yaml"),
-        yaml.replace("slot_reader_idle_secs: 120", "slot_reader_idle_secs: 0"),
-    )
-    .unwrap();
-    let error = resolver.slot_release_timings().expect_err("refused");
-    assert_eq!(error.code(), "invalid_backend");
-}
-
-// ---------------------------------------------------------------------------
-// The server's one backend record (Phase A of one server, one backend)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn the_server_backend_follows_the_controller_and_needs_one_file_for_an_external_one() {
-    let root = TempRoot::new();
-    let catalog = root.catalog();
-
-    // A server with its own local controller takes the built-in record,
-    // whatever else `backends/` holds.
-    let local = catalog.server_backend(ServerController::Local).unwrap();
-    assert_eq!(local, BackendRecord::builtin_local());
-    // An external controller takes the one file there is.
-    let external = catalog.server_backend(ServerController::External).unwrap();
-    assert_eq!(external.id, "k8s");
-
-    // Two files: refused, naming both, so the server does not start.
-    catalog.save_backend(&backend("other")).unwrap();
-    let error = catalog
-        .server_backend(ServerController::External)
-        .expect_err("two backend files");
-    let message = error.to_string();
-    assert!(
-        message.contains("k8s, other") && message.contains("keep one"),
-        "{message}"
-    );
-
-    // None: refused too.
-    fs::remove_dir_all(root.path().join("backends")).unwrap();
-    let error = catalog
-        .server_backend(ServerController::External)
-        .expect_err("no backend file");
-    assert!(error.to_string().contains("holds none"), "{error}");
-}
-
-#[test]
-fn a_declared_local_backend_replaces_the_built_in_one_and_must_be_local() {
-    let root = TempRoot::new();
-    let mut declared = BackendRecord::new("local", RecordKind::Local, backend("x").limits);
-    declared.harnesses = vec!["claude-code".to_string()];
-    root.catalog().save_backend(&declared).unwrap();
-    assert_eq!(
-        root.catalog()
-            .server_backend(ServerController::Local)
-            .unwrap(),
-        declared
-    );
-
-    fs::write(
-        root.path().join("backends/local.yaml"),
-        "kind: kubernetes\ntrust_scope: dedicated\nlimits:\n  \
-         default_resources: { cpu_millicores: 1000, memory_mib: 2048 }\n",
-    )
-    .unwrap();
-    let error = root
-        .catalog()
-        .server_backend(ServerController::Local)
-        .expect_err("a local controller needs a local backend");
-    assert!(error.to_string().contains("kind 'local'"), "{error}");
-}
-
-#[test]
-fn a_declared_workstation_backend_resolves_on_a_network_server() {
-    let root = TempRoot::new();
-    root.write_workflow("bare", &workflow_yaml("bare", None));
-    environment_support::local_backend(root.path(), "laptop");
-    let launch = resolver(root.path())
-        .resolve(&intent("bare"))
-        .expect("the laptop takes tasks");
-    assert!(launch.environment.base_image.is_none());
-}
-
 // ---------------------------------------------------------------------------
 // Refreshing the environment of an existing task (R2, R3, R6)
 // ---------------------------------------------------------------------------
 
-/// The environment `launch`'s task gets when it is refreshed now.
-fn refresh(root: &TempRoot, launch: &TaskLaunchSpec) -> Result<ResolvedEnvironment, LaunchError> {
-    resolver(root.path()).resolve_environment(&launch)
+/// The environment a Kubernetes controller assembles for `launch`'s task
+/// when it is refreshed now.
+fn refresh(
+    root: &TempRoot,
+    launch: &TaskLaunchSpec,
+) -> Result<ResolvedEnvironment, EnvironmentProblem> {
+    assemble(launch, &kubernetes_environment(root.path()))
+}
+
+/// [`refresh`] on a local controller.
+fn refresh_on_local(
+    root: &TempRoot,
+    launch: &TaskLaunchSpec,
+) -> Result<ResolvedEnvironment, EnvironmentProblem> {
+    assemble(
+        launch,
+        &local_environment(root.path(), vec![root.path().to_path_buf()]),
+    )
 }
 
 /// A profile `dev` with the seeded tool and no secret, so a task's only
@@ -1770,10 +1749,11 @@ fn dev_profile() -> ProfileRecord {
 
 #[test]
 fn an_unchanged_catalogue_refreshes_to_the_identity_sealed_at_creation() {
-    type Setup = fn(&TempRoot) -> LaunchIntent;
+    // (case, the intent, whether a local controller runs it)
+    type Setup = fn(&TempRoot) -> (LaunchIntent, bool);
     let cases: [(&str, Setup); 4] = [
         ("implicit default profile without a profile file", |_| {
-            intent("wf")
+            (intent("wf"), false)
         }),
         ("repository base_image on an image backend", |root| {
             root.registry()
@@ -1783,10 +1763,10 @@ fn an_unchanged_catalogue_refreshes_to_the_identity_sealed_at_creation() {
                 )
                 .unwrap();
             root.write_workflow("on-app", &repository_workflow(""));
-            on_app()
+            (on_app(), false)
         }),
         ("named profile and a repository credential", |root| {
-            root.catalog().save_profile(&dev_profile()).unwrap();
+            root.save_profile(&dev_profile());
             root.registry()
                 .add(
                     RepositoryEntry::new("app", "https://example.com/app.git")
@@ -1797,51 +1777,63 @@ fn an_unchanged_catalogue_refreshes_to_the_identity_sealed_at_creation() {
                 "on-app",
                 &repository_workflow(&format!("  image: \"{}\"\n", pinned('e'))),
             );
-            LaunchIntent {
-                profile: Some("dev".to_string()),
-                ..on_app()
-            }
+            (
+                LaunchIntent {
+                    profile: Some("dev".to_string()),
+                    ..on_app()
+                },
+                false,
+            )
         }),
-        ("task image sealed on the local backend", |root| {
-            environment_support::local_backend(root.path(), "local");
+        ("task image sealed on a local controller", |root| {
             root.write_workflow("bare", &workflow_yaml("bare", None));
             write_task_image(
                 root,
                 "  base: debian:trixie-slim\n  components:\n    \
                  - { name: tools, install: { inline: \"echo tools\" } }\n",
             );
-            on_local("bare")
+            (on_local("bare"), true)
         }),
     ];
     for (case, setup) in cases {
         let root = TempRoot::new();
-        let launch = root.resolve(&setup(&root)).expect(case);
-        let refreshed = refresh(&root, &launch).expect(case);
-        assert_eq!(refreshed, launch.environment, "{case}");
+        let (intent, local) = setup(&root);
+        let (launch, refreshed) = if local {
+            let launch = root.resolve_on_local(&intent).expect(case);
+            let refreshed = refresh_on_local(&root, &launch).expect(case);
+            (launch, refreshed)
+        } else {
+            let launch = root.resolve(&intent).expect(case);
+            let refreshed = refresh(&root, &launch).expect(case);
+            (launch, refreshed)
+        };
+        assert_eq!(Some(refreshed), launch.environment, "{case}");
     }
 }
 
 #[test]
 fn a_refresh_seals_a_task_image_added_to_the_catalogue_since_creation() {
     let root = TempRoot::new();
-    environment_support::local_backend(root.path(), "local");
     root.write_workflow("bare", &workflow_yaml("bare", None));
     let launch = root.resolve_on_local(&on_local("bare")).unwrap();
-    assert!(launch.environment.task_image.is_none());
+    assert!(launch.pinned_environment().unwrap().task_image.is_none());
 
     write_task_image(
         &root,
         "  base: debian:trixie-slim\n  components:\n    \
          - { name: tools, install: { inline: \"echo tools\" } }\n",
     );
-    let refreshed = refresh(&root, &launch).expect("refresh");
+    let refreshed = refresh_on_local(&root, &launch).expect("refresh");
 
     let task_image = refreshed.task_image.as_ref().expect("sealed task image");
     assert_eq!(task_image.components[0].install, "echo tools");
-    assert_ne!(refreshed.identity, launch.environment.identity);
+    assert_ne!(
+        refreshed.identity,
+        launch.pinned_environment().unwrap().identity
+    );
     assert!(refreshed.identity_is_valid());
     assert_eq!(
-        refreshed,
+        Some(refreshed),
         root.resolve_on_local(&on_local("bare"))
             .unwrap()
             .environment,
@@ -1869,14 +1861,17 @@ fn a_refresh_on_an_image_backend_takes_a_new_bundle_and_seals_no_task_image() {
         digest('d')
     );
     assert!(refreshed.task_image.is_none());
-    assert_eq!(refreshed.base_image, launch.environment.base_image);
+    assert_eq!(
+        refreshed.base_image,
+        launch.pinned_environment().unwrap().base_image
+    );
 }
 
 #[test]
 fn a_refresh_against_a_broken_catalogue_is_refused_like_a_create() {
     // A profile the task was sealed with is gone: no default is substituted.
     let root = TempRoot::new();
-    root.catalog().save_profile(&dev_profile()).unwrap();
+    root.save_profile(&dev_profile());
     let launch = root
         .resolve(&LaunchIntent {
             profile: Some("dev".to_string()),
@@ -1885,7 +1880,6 @@ fn a_refresh_against_a_broken_catalogue_is_refused_like_a_create() {
         .unwrap();
     fs::remove_file(root.path().join("profiles/dev.yaml")).unwrap();
     let error = refresh(&root, &launch).expect_err("profile gone");
-    assert_eq!(error.code(), "unknown_profile", "{error}");
     assert!(error.to_string().contains("'dev'"), "{error}");
 
     // An unusable runtime catalogue.
@@ -1897,24 +1891,14 @@ fn a_refresh_against_a_broken_catalogue_is_refused_like_a_create() {
     )
     .unwrap();
     let error = refresh(&root, &launch).expect_err("invalid runtime");
-    assert!(matches!(error, LaunchError::InvalidRuntime(_)), "{error:?}");
+    assert!(error.to_string().contains("runtime.yaml"), "{error}");
 }
 
 #[test]
 fn two_secrets_delivered_to_one_target_are_refused() {
     let root = two_repository_root(RepositoryEntry::new("app", "https://example.com/app.git"));
-    let mut k8s = backend("k8s");
-    k8s.secrets.push(BackendSecret {
-        name: "claude-token".to_string(),
-        tool: "claude-code".to_string(),
-        key: "narsor-claude/token".to_string(),
-        delivery: SecretDelivery::Env("OTHER".to_string()),
-    });
-    root.catalog().save_backend(&k8s).unwrap();
-    // The profile's github-token is delivered as GH_TOKEN by the backend.
-    root.catalog()
-        .save_profile(&profile(&["github-token"], &[]))
-        .unwrap();
+    // The profile delivers its github-token as GH_TOKEN.
+    root.save_profile(&profile(&[("github-token", "GH_TOKEN")], &[]));
     let components = "  components:\n    - name: claude-code\n      \
                       install: { inline: \"echo claude\" }\n      \
                       secrets: [{ name: claude-token, env: GH_TOKEN }]\n";
@@ -1928,7 +1912,7 @@ fn two_secrets_delivered_to_one_target_are_refused() {
         .resolve(&intent("two"))
         .expect_err("one variable, two secrets");
 
-    assert_eq!(error.code(), "invalid_runtime", "{error}");
+    assert_eq!(error.code(), "environment_problem", "{error}");
     let message = error.to_string();
     for text in ["claude-token", "github-token", "GH_TOKEN"] {
         assert!(message.contains(text), "{text}: {message}");

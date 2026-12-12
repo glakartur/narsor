@@ -178,20 +178,23 @@ impl MountedSecrets {
         environment: &ResolvedEnvironment,
         home: Option<&Path>,
     ) -> Result<ProcessEnvironment, RunnerError> {
-        let references = environment
-            .secrets
-            .iter()
-            .map(|reference| (reference.name.as_str(), &reference.delivery));
+        let references = environment.secrets.iter().map(|reference| {
+            (
+                reference.name.as_str(),
+                &reference.delivery,
+                Some(reference.key.as_str()),
+            )
+        });
         let grants = self
             .grants
             .iter()
-            .map(|grant| (grant.name.as_str(), &grant.delivery));
+            .map(|grant| (grant.name.as_str(), &grant.delivery, None));
         self.materialize_named(references.chain(grants), home)
     }
 
     fn materialize_named<'a>(
         &self,
-        references: impl IntoIterator<Item = (&'a str, &'a SecretDelivery)>,
+        references: impl IntoIterator<Item = (&'a str, &'a SecretDelivery, Option<&'a str>)>,
         home: Option<&Path>,
     ) -> Result<ProcessEnvironment, RunnerError> {
         let mut process = ProcessEnvironment {
@@ -199,14 +202,16 @@ impl MountedSecrets {
             secrets: Vec::new(),
             task: Vec::new(),
         };
-        for (name, delivery) in references {
+        for (name, delivery, key) in references {
             if let Some(problem) = delivery.problem() {
                 return Err(RunnerError::Secret {
                     name: name.to_string(),
                     detail: problem,
                 });
             }
-            let file = self.named_file(name)?;
+            let file = self
+                .named_file(name)
+                .map_err(|error| in_secret(error, key))?;
             match delivery {
                 SecretDelivery::Env(name) => {
                     let value = fs::read_to_string(&file)
@@ -229,6 +234,19 @@ impl MountedSecrets {
             }
         }
         Ok(process)
+    }
+}
+
+/// `error` with where the controller takes the secret from, when its key
+/// names one key of a Kubernetes Secret (`secret-name/key`): the operator
+/// adds that key.
+fn in_secret(error: RunnerError, key: Option<&str>) -> RunnerError {
+    match (error, key.and_then(|key| key.split_once('/'))) {
+        (RunnerError::Secret { name, detail }, Some((secret, key))) => RunnerError::Secret {
+            name,
+            detail: format!("{detail}: add the key '{key}' to the Secret '{secret}'"),
+        },
+        (error, _) => error,
     }
 }
 
@@ -265,16 +283,9 @@ fn is_plain_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::BackendId;
 
     fn reference(name: &str, delivery: SecretDelivery) -> SecretReference {
-        SecretReference::new(
-            BackendId::parse("k8s").unwrap(),
-            name,
-            "tool",
-            format!("secret/{name}"),
-            delivery,
-        )
+        SecretReference::new(name, "tool", format!("secret/{name}"), delivery)
     }
 
     /// A secrets directory that deletes itself.
@@ -334,7 +345,7 @@ mod tests {
         let error = secrets.materialize(&environment, None).unwrap_err();
         assert!(
             error.to_string().contains("private HOME"),
-            "the refusal says why: {error}"
+            "the refusal says a private HOME is needed"
         );
     }
 
@@ -375,7 +386,10 @@ mod tests {
             .with_grants(grants)
             .materialize(&environment, None)
             .unwrap_err();
-        assert!(error.to_string().contains("gitlab-token"), "{error}");
+        assert!(
+            error.to_string().contains("gitlab-token"),
+            "the refusal names gitlab-token"
+        );
     }
 
     #[test]

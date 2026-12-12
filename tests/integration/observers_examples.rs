@@ -59,7 +59,7 @@ fn the_example_catalog_loads_with_no_problems() {
 /// with every script's text, in the order the image installs them.
 #[test]
 fn the_example_task_image_seals_with_its_scripts() {
-    let located = narsor_engine::environment::EnvironmentCatalog::new(example_catalog())
+    let located = narsor_controller_runtime::environment::CatalogReader::new(example_catalog())
         .runtime()
         .expect("runtime.yaml parses")
         .expect("runtime.yaml exists");

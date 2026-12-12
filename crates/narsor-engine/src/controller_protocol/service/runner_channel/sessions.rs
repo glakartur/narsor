@@ -48,16 +48,7 @@ impl ProtocolService {
         gate: impl FnOnce(&TaskRecord) -> ProtocolResult<()>,
     ) -> ProtocolResult<RunnerCredentialResponse> {
         let record = self.controller_task(identity, task_id)?;
-        let lease = self.require_lease(identity)?;
-        if lease.epoch != request.lease_epoch {
-            return Err(ProtocolError::conflict(
-                "stale_lease",
-                format!(
-                    "lease epoch {} is not the current epoch {}",
-                    request.lease_epoch, lease.epoch
-                ),
-            ));
-        }
+        let lease = self.require_lease_at(identity, request.lease_epoch)?;
         if request.generation != record.generation {
             return Err(ProtocolError::conflict(
                 "stale_generation",
@@ -119,6 +110,18 @@ impl ProtocolService {
         let record = self.control.task(&identity.task_id)?;
         if record.supersedes_launch(identity.launch_generation) {
             return Err(ProtocolError::Unauthorized);
+        }
+        // A controller starts a runner only after it reported the
+        // environment; a spec without one is not what the runner was
+        // started for.
+        if record.launch_spec.pinned_environment().is_none() {
+            return Err(ProtocolError::conflict(
+                "environment_not_assembled",
+                format!(
+                    "the environment of task '{}' is not assembled yet",
+                    record.task_id
+                ),
+            ));
         }
         Ok(record.launch_spec)
     }

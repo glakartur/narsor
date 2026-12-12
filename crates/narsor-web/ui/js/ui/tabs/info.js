@@ -1,13 +1,8 @@
 // *Info*: the sealed inputs, the workflow, the workspace, the runner and the
-// controller of the task (labels from `src/tui/task_app/tabs/info.rs`). The
-// task is read once more, with its environment compared with the catalogue,
-// once per generation (a refresh moves it): reopening the tab for the same
-// generation shows the comparison already read. A failed read is not kept.
+// controller of the task (labels from `src/tui/task_app/tabs/info.rs`).
 
 import { html } from '../../lib.js';
 import { pauseReasonText, secondsBetween, shortAge } from '../../model.js';
-import { driftRow } from '../../text.js';
-import { useRead } from '../read.js';
 
 const STATE_NAME = {
   queued: 'queued', running: 'running', human_needed: 'waiting for you', paused: 'paused',
@@ -52,20 +47,7 @@ function Sheet({ title, rows }) {
   </section>`;
 }
 
-/** The task read with its drift, by task id: `{ generation, read }`, the latest generation only. */
-const driftReads = new Map();
-
-async function taskWithDrift(api, task, signal) {
-  const cached = driftReads.get(task.task_id);
-  if (cached?.generation === task.generation) return cached.read;
-  const read = await api.taskWithDrift(task.task_id, signal);
-  driftReads.set(task.task_id, { generation: task.generation, read });
-  return read;
-}
-
-export function Info({ api, task }) {
-  const driftRead = useRead((signal) => taskWithDrift(api, task, signal), `${task.task_id}:${task.generation}`);
-  const drift = driftRow(driftRead);
+export function Info({ task }) {
   const runner = task.runner;
   const observation = task.observation;
   const controller = task.controller;
@@ -75,8 +57,7 @@ export function Info({ api, task }) {
       ['task', task.task_id],
       ['created', `${new Date(task.created_at).toLocaleString('en-GB')} (${ago(task, task.created_at)})`],
       ['launch digest', task.launch_digest],
-      ['environment', task.environment_identity],
-      ['catalog', drift?.text, drift?.role],
+      ['environment', task.environment_identity ?? 'not assembled yet: the controller assembles it at the first start'],
       ['ticket', task.ticket],
       ['title', task.title],
       ...(answers.length ? answers : [['answers', 'none', 'done']]),

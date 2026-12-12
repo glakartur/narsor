@@ -287,7 +287,7 @@ printf '%s' '{"workflow": "implement-feature", "inputs": {"ticket": "NAR-1"}}' |
 
 # look
 narsor-cli task list [--archived] [--json]         # queue order: `?`/`!` attention mark, runner state, title; --archived: the history
-narsor-cli task show <task> [--json [--drift]]     # title, links, what it waits on, observations, timeline; --drift: environment drift
+narsor-cli task show <task> [--json]               # title, links, what it waits on, observations, timeline
 narsor-cli task steps <task>                       # the step timeline
 narsor-cli task state <task>                       # every value the workflow sees now
 narsor-cli task conversation <task> [<attempt>] [--from N]
@@ -297,7 +297,7 @@ narsor-cli task watch [--cursor C]                 # every task, reconnecting fr
 # steer
 narsor-cli task pause|resume|start|archive <task> [--expected-generation N]   # archive (only at a terminal state) deletes the workload and its storage
 narsor-cli task move <task> --before <other> | --after <other> | --top | --bottom
-narsor-cli task refresh-env <task>                 # a stopped task takes the environment the catalogue resolves to now
+narsor-cli task refresh-env <task>                 # a stopped task gets its environment assembled again at the next start; `task events` shows whether it changed
 narsor-cli task input <task> --field reason=ok [--artifact name=path] [--variable k=v] \
   [--label approved] [--comment …] [--waiting-id <id>]
 narsor-cli task interrupt <task> [--wait-secs N]

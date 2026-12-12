@@ -85,7 +85,7 @@ impl ProtocolService {
             workflow_id: record.launch_spec.workflow_id.clone(),
             workflow_version: record.launch_spec.workflow_version,
             launch_digest: record.launch_spec.digest.clone(),
-            environment_identity: record.launch_spec.environment.identity.clone(),
+            environment_identity: record.launch_spec.environment_identity().map(str::to_owned),
             archive: record.archive.clone(),
             observation: record.observed.as_ref().map(|observed| ObservationView {
                 observation: observed.observation,
@@ -124,7 +124,6 @@ impl ProtocolService {
                     since: entry.created_at,
                 }),
             gate_automation: gate_automation(record),
-            environment_drift: None,
             archived_run: super::history::archived_run_totals(record),
             as_of: now,
         };
@@ -144,27 +143,6 @@ impl ProtocolService {
         // After the actions: the panel reads the same summary and the offer.
         summary.panel = super::panel::offer_forms(&summary);
         Ok(summary)
-    }
-
-    /// How the record's stored environment stands against the current
-    /// catalogue (R10, R11). It resolves the environment from the catalogue,
-    /// so only the single-task fetch asks for it, never a list.
-    pub(super) fn environment_drift(&self, record: &TaskRecord) -> EnvironmentDrift {
-        if record.has_ended() {
-            return EnvironmentDrift::NotApplicable;
-        }
-        match self.launch.resolve_environment(&record.launch_spec) {
-            Ok(environment) if environment.identity == record.launch_spec.environment.identity => {
-                EnvironmentDrift::Current
-            }
-            Ok(environment) => EnvironmentDrift::Differs {
-                catalogue_identity: environment.identity,
-            },
-            Err(error) => EnvironmentDrift::CatalogueProblem {
-                code: error.code().to_string(),
-                reason: error.to_string(),
-            },
-        }
     }
 
     /// Live only while the task expects a runner, the runner's launch is

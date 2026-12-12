@@ -109,6 +109,6 @@ pub use error::{ProtocolError, ProtocolResult};
 pub use service::{
     task_actions, task_panel, AutoResumePass, BootstrapOutcome, BusyReason, ClaimedObserverRun,
     ObserverPass, ProtocolConfig, ProtocolService, RunOutcome, RunReport, SleepVerdict,
-    SlotReleasePass, LOCAL_OWNER,
+    SlotReleasePass, SlotReleaseTimings, LOCAL_OWNER,
 };
 pub use wire::*;

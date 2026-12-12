@@ -98,6 +98,9 @@ use container::docker::{DockerCli, DockerTransport};
 use container::{image, secrets, ContainerMode};
 use narsor_controller_client::controller_runtime::load_or_enroll_with_options;
 use narsor_controller_client::{ClientOptions, ControllerClient};
+use narsor_controller_runtime::environment::{
+    CatalogLayout, ControllerKind, EnvironmentConfig, SecretLocator,
+};
 use narsor_controller_runtime::{Controller, ControllerConfig};
 use narsor_shared::config::local_controller::{self, LocalMode};
 use narsor_shared::config::{Flags, HarnessHome, HomeMode, Resolved, SettingKey, Source};
@@ -196,6 +199,11 @@ pub struct LocalArgs {
     /// not set (the server's `server.local_workspace_roots`).
     #[arg(long = "default-workspace-root", hide = true, value_name = "DIRECTORY")]
     pub default_workspace_roots: Vec<String>,
+
+    /// The catalogue used when `controller.local.catalog` is not set (the
+    /// server's `server.catalog`).
+    #[arg(long = "default-catalog", hide = true, value_name = "DIRECTORY")]
+    pub default_catalog: Option<PathBuf>,
 }
 
 /// The hidden helper commands of `narsor-controller local`, which
@@ -395,6 +403,9 @@ pub struct LocalSetup {
     pub docker_update_interval: Option<Duration>,
     /// The host directories a task may use as its workspace.
     pub workspace_roots: Vec<String>,
+    /// The catalogue the controller assembles environments from; `None`
+    /// when neither the configuration nor the server names one.
+    pub catalog: Option<PathBuf>,
 }
 
 /// The controller's configuration step: the work mode and the HOME
@@ -448,6 +459,7 @@ fn configure(
             .local_docker_update_interval()
             .map(Duration::from_secs),
         workspace_roots: local_controller::workspace_roots(config, &args.default_workspace_roots),
+        catalog: local_controller::catalog(config, args.default_catalog.as_deref()),
     })
 }
 
@@ -669,7 +681,17 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
         backend_config.runner_args.push("--config".into());
         backend_config.runner_args.push(path.as_os_str().into());
     }
+    backend_config.environment = setup.catalog.clone().map(|catalog_dir| EnvironmentConfig {
+        catalog_dir,
+        catalog_layout: CatalogLayout::Tree,
+        kind: ControllerKind::Local {
+            workspace_roots: setup.workspace_roots.iter().map(PathBuf::from).collect(),
+        },
+        secret_locator: SecretLocator::ByName,
+    });
     if place == ControlPlanePlace::Remote {
+        backend_config.stored_secrets_only = Some(secrets::SecretStore::of(&state));
+        backend_config.own_environments_only = true;
         backend_config.launch_check = Some(untrusted_check(&args, &work)?);
         if home.mode == HomeMode::Private {
             backend_config
@@ -984,6 +1006,7 @@ mod tests {
             allow_env: Vec::new(),
             network_server: false,
             default_workspace_roots: Vec::new(),
+            default_catalog: None,
         }
     }
 
@@ -1107,7 +1130,8 @@ mod tests {
             local: LocalArgs,
         }
         // The arguments exactly as the server hands them over.
-        let given = local_controller::default_args(true, &["/srv/repos".into()]);
+        let given =
+            local_controller::default_args(true, &["/srv/repos".into()], Path::new("/srv/catalog"));
         let started =
             <Command as clap::Parser>::try_parse_from(std::iter::once("local".into()).chain(given))
                 .unwrap()
@@ -1124,6 +1148,7 @@ mod tests {
         assert_eq!(setup.mode, LocalMode::Docker);
         assert_eq!(setup.home.mode, HomeMode::Private);
         assert_eq!(setup.workspace_roots, ["/srv/repos"]);
+        assert_eq!(setup.catalog, Some(PathBuf::from("/srv/catalog")));
 
         let set = "    mode: process\n    insecure_process_mode: true\n    workspace_roots: []\n";
         let setup = configure(Some(set)).unwrap();

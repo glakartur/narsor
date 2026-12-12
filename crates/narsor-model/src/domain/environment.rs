@@ -560,42 +560,43 @@ impl fmt::Display for SecretDelivery {
     }
 }
 
-/// A non-secret pointer to one credential on one backend (R19).
+/// A non-secret pointer to one credential (R19).
 ///
-/// `key` is the backend-native locator — for Kubernetes `secret-name/key` in
-/// the backend's trust namespace (KTD6) — and is safe to store, log and show.
-/// The value it points at never leaves the backend.
+/// `key` is the controller-native locator — for Kubernetes `secret-name/key`
+/// in the task namespace (KTD6), for the local controller the token store
+/// entry — and is safe to store, log and show. The value it points at never
+/// leaves the controller.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SecretReference {
-    /// The backend id the reference was written with: kept as stored and
-    /// written back unchanged, so the identity and launch-spec digest of a
-    /// stored task still verify. Never read. A reference made now carries
-    /// the id of the server's one backend record (see [`Self::new`]).
-    #[serde(rename = "backend")]
-    stored_backend: BackendId,
+    /// The backend id a reference made before Phase B was written with:
+    /// kept as stored and written back unchanged, so the identity and
+    /// launch-spec digest of a stored task still verify. Never read; `None`,
+    /// and absent from the stored form, for a new reference.
+    // R25: old-spec compatibility — remove when every task created before
+    // Phase B is archived or refreshed; see
+    // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+    #[serde(rename = "backend", default, skip_serializing_if = "Option::is_none")]
+    stored_backend: Option<BackendId>,
     /// Reference name profiles and repositories use.
     pub name: String,
     /// Tool the credential is for (`gh`, `claude-code`, `git`…).
     pub tool: String,
-    /// Backend-native locator of the value.
+    /// Controller-native locator of the value.
     pub key: String,
     /// How the controller delivers it.
     pub delivery: SecretDelivery,
 }
 
 impl SecretReference {
-    /// A reference to the credential `name`. `backend` is the id of the
-    /// backend record the server resolved it from; it is part of the stored
-    /// bytes only, nothing reads it.
+    /// A reference to the credential `name`.
     pub fn new(
-        backend: BackendId,
         name: impl Into<String>,
         tool: impl Into<String>,
         key: impl Into<String>,
         delivery: SecretDelivery,
     ) -> Self {
         Self {
-            stored_backend: backend,
+            stored_backend: None,
             name: name.into(),
             tool: tool.into(),
             key: key.into(),
@@ -1303,13 +1304,7 @@ mod tests {
     }
 
     fn secret(name: &str, variable: &str) -> SecretReference {
-        SecretReference::new(
-            BackendId::parse("local").unwrap(),
-            name,
-            "gh",
-            name,
-            SecretDelivery::Env(variable.to_string()),
-        )
+        SecretReference::new(name, "gh", name, SecretDelivery::Env(variable.to_string()))
     }
 
     #[test]
@@ -1386,6 +1381,17 @@ mod tests {
         assert_eq!(diff.change_count(), 2);
         let profile = diff.profile.expect("the profile content changed");
         assert_ne!(profile.before, profile.after);
+    }
+
+    #[test]
+    fn a_secret_reference_keeps_a_stored_backend_and_writes_none_for_a_new_one() {
+        let new = serde_json::to_value(secret("github", "GH_TOKEN")).unwrap();
+        assert!(new.get("backend").is_none(), "{new}");
+
+        let mut stored = new.clone();
+        stored["backend"] = "k8s".into();
+        let reread: SecretReference = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&reread).unwrap(), stored);
     }
 
     #[test]

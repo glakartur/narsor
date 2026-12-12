@@ -67,13 +67,6 @@ limits:
   max_concurrent_tasks: 3   # slots; see tasks.md
   default_resources: { cpu_millicores: 1000, memory_mib: 2048 }
   max_resources:     { cpu_millicores: 4000, memory_mib: 8192 }
-  # optional slot-release periods, in whole seconds (1 to 86400); defaults shown
-  slot_release_grace_secs: 300           # wait before a task in a transient state frees its slot
-  slot_release_read_extension_secs: 180  # what a read of the task's details adds to that wait
-  slot_reader_idle_secs: 120             # idle time after which the read-only runner of a stopped task is removed
-  usage_wait_retry_secs: 900            # a task stopped on a harness usage limit without a reset time tries again after this
-  usage_wait_margin_secs: 60             # what is added to a reported reset time before the task resumes
-harnesses: [claude-code, codex]   # optional allow list
 secret_delivery: platform         # none | platform
 secrets:
   - name: github-token            # what profiles and repositories refer to
@@ -82,8 +75,10 @@ secrets:
     delivery: !env GH_TOKEN       # or: !file .config/gh/token  (relative to the private HOME)
 ```
 
-The slot-release and usage-wait periods are described in
-[Slots and the queue](tasks.md#slots-and-the-queue). The Kubernetes
+The slot-release and usage-wait periods are server settings
+(`server.slot_release_grace_secs` and the others; see
+[Configuration](configuration.md)), not part of this file. They are
+described in [Slots and the queue](tasks.md#slots-and-the-queue). The Kubernetes
 controller has its own settings file, `backend.yaml`; see
 [The instance chart](../operations/instance-chart.md#user-owned-objects).
 
@@ -96,7 +91,8 @@ harness: claude-code       # optional
 settings: {}               # allowed settings
 skills: []
 tools: [gh]                # tool images from runtime/runtime.yaml
-secrets: [github-token]    # names of backend secrets this profile may use
+secrets:                   # each with its delivery: env or file (exactly one)
+  - { name: github-token, env: GH_TOKEN, tool: gh }   # tool is optional
 ```
 
 ## Runtime catalogue

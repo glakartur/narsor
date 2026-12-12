@@ -34,12 +34,12 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::domain::observer_name::{name_like_problem, param_name_problem, queue_name_problem};
-use crate::environment::catalog::EXTENSIONS;
 use crate::observers::store::script_digest;
 use crate::observers::{
     ObserverMode, ScheduleConfig, SecretRef, MAX_CONDITION_BYTES, MAX_SCRIPT_BYTES, MAX_SECRET_REFS,
 };
 use crate::persistence::CatalogPaths;
+use narsor_controller_runtime::environment::catalog::EXTENSIONS;
 
 /// The definition file inside an automation directory.
 pub const AUTOMATION_FILE: &str = "automation.yaml";

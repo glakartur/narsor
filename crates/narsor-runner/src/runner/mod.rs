@@ -316,6 +316,10 @@ pub struct RunnerConfig {
     /// must recompute to. Required on the first start, when the spec is
     /// fetched.
     pub launch_digest: Option<String>,
+    /// The identity of the environment the controller assembled
+    /// (`--environment-digest`): what the environment of a spec the
+    /// controller assembles must have, fetched or on storage.
+    pub environment_digest: Option<String>,
     /// The control plane's base URL.
     pub control_plane: String,
     /// The read-only file holding this incarnation's credential.
@@ -389,6 +393,18 @@ async fn work(
             .await)
         }
     };
+    // A controller spec reaches a runner only with the environment its
+    // controller assembled and the server pinned.
+    let Some(pinned_environment) = spec.pinned_environment().cloned() else {
+        return Ok(report_problem(
+            &storage,
+            &mut link,
+            &config.timing,
+            PROBLEM_LAUNCH_SPEC,
+            "the launch spec carries no environment yet".to_string(),
+        )
+        .await);
+    };
     let definition = match spec.definition() {
         Ok(definition) => Arc::new(definition),
         Err(error) => {
@@ -428,7 +444,7 @@ async fn work(
         MountedSecrets::new(config.secrets_dir.clone()).with_grants(config.secret_grants.clone());
     let private_home = storage.home_dir();
     let home = (config.harness_home.mode == HomeMode::Private).then_some(private_home.as_path());
-    let mut environment = match secrets.materialize(&spec.environment, home) {
+    let mut environment = match secrets.materialize(&pinned_environment, home) {
         Ok(environment) => environment,
         Err(error) => {
             return Ok(
@@ -666,7 +682,11 @@ fn starting_harness(storage: &TaskStorage, spec: &TaskLaunchSpec) -> String {
         tracing::warn!(%error, "the harness last switched to cannot be read; using the task's");
         None
     });
-    applied.unwrap_or_else(|| spec.environment.harness.clone())
+    applied.unwrap_or_else(|| {
+        spec.pinned_environment()
+            .map(|environment| environment.harness.clone())
+            .unwrap_or_default()
+    })
 }
 
 /// The launch spec a working runner goes on with, and whether it replaces
@@ -677,9 +697,56 @@ struct LoadedSpec {
     replacement: Option<AcceptedReplacement>,
 }
 
+/// What the controller pinned a launch to: the digest of the spec (of its
+/// definition, for a spec whose environment the controller assembles) and,
+/// for such a spec, the identity of its environment.
+#[derive(Debug, Clone, Copy)]
+pub struct LaunchPin<'a> {
+    /// `--launch-digest`.
+    pub launch: &'a str,
+    /// `--environment-digest`.
+    pub environment: Option<&'a str>,
+}
+
+impl LaunchPin<'_> {
+    /// Refuses `spec` unless it is the pinned launch: it recomputes to the
+    /// launch digest, and a spec whose environment the controller assembles
+    /// carries an environment of exactly the pinned identity, which matches
+    /// its content. The definition digest does not cover that environment,
+    /// so a self-consistent one is no proof by itself: only the identity
+    /// the controller passed is.
+    pub fn check(&self, spec: &TaskLaunchSpec) -> Result<(), String> {
+        spec.check_pinned_digest(self.launch)?;
+        let identity = spec.environment_identity();
+        if spec.is_controller_environment() {
+            if self.environment.is_none() {
+                return Err(
+                    "the controller assembles this task's environment but passed no \
+                     --environment-digest to check it with"
+                        .to_string(),
+                );
+            }
+            if identity.is_none() {
+                return Err("the launch spec carries no environment".to_string());
+            }
+        }
+        // A spec the server assembled is pinned by its digest; an
+        // environment pin passed for one must still match.
+        // R25: old-spec compatibility — remove when every task created
+        // before Phase B is archived or refreshed; see
+        // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+        match (self.environment, identity) {
+            (Some(pinned), Some(identity)) if identity != pinned => Err(format!(
+                "the launch spec's environment {identity} is not the pinned environment {pinned}"
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Proof that a served spec was accepted as an environment-only refresh of
-/// the storage's copy: it recomputes to the pinned digest, its digest field
-/// and environment identity match its content, and everything the task was
+/// the storage's copy: it is the pinned launch, its digest field and
+/// environment identity match its content, and everything the task was
 /// created with equals the copy. Only [`AcceptedReplacement::accept`] makes
 /// one, and only with one does [`initialize`] replace the copy and move the
 /// marker to the new launch.
@@ -690,21 +757,27 @@ pub struct AcceptedReplacement {
 }
 
 impl AcceptedReplacement {
-    /// Accepts `served`, which the control plane serves under `pinned`, as
-    /// the replacement of `stored`, the storage's copy that misses the pin
-    /// — the check a working runner makes before [`initialize`] replaces
-    /// the copy.
+    /// Accepts `served`, which the control plane serves for `pin`, as the
+    /// replacement of `stored`, the storage's copy that misses the pin —
+    /// the check a working runner makes before [`initialize`] replaces the
+    /// copy.
     pub fn accept(
         stored: &TaskLaunchSpec,
         served: &TaskLaunchSpec,
-        pinned: &str,
+        pin: LaunchPin<'_>,
     ) -> Result<Self, RunnerError> {
-        check_served_spec(served, pinned)?;
-        if !served.is_environment_refresh_of(stored) {
-            let problem = stored
-                .check_pinned_digest(pinned)
+        check_served_spec(served, pin)?;
+        // R25: old-spec compatibility — remove when every task created
+        // before Phase B is archived or refreshed; see
+        // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+        // A refresh made a controller spec of a spec the server assembled
+        // (a controller spec converts to itself).
+        let converted = served.is_environment_refresh_of(&stored.clone().into_controller_spec());
+        if !served.is_environment_refresh_of(stored) && !converted {
+            let problem = pin
+                .check(stored)
                 .err()
-                .unwrap_or_else(|| format!("it already is the pinned launch {pinned}"));
+                .unwrap_or_else(|| format!("it already is the pinned launch {}", pin.launch));
             return Err(RunnerError::LaunchSpec(format!(
                 "the storage's copy: {problem}"
             )));
@@ -716,10 +789,10 @@ impl AcceptedReplacement {
 }
 
 /// The task's launch spec: the storage's copy once it holds one, else the
-/// one the control plane serves (R5, KTD3). Either must recompute to the
-/// digest the controller passed; the spec's own `digest` field is never
-/// trusted alone. Nothing is written here: [`initialize`] copies a fetched
-/// spec onto the storage.
+/// one the control plane serves (R5, KTD3). Either must be the launch the
+/// controller pinned ([`LaunchPin::check`]); the spec's own `digest` field
+/// is never trusted alone. Nothing is written here: [`initialize`] copies a
+/// fetched spec onto the storage.
 ///
 /// A storage copy that misses the pin is the one exception: the task's
 /// environment may have been refreshed since the storage was initialized.
@@ -731,46 +804,48 @@ async fn load_spec(
     storage: &TaskStorage,
     link: &mut Link,
 ) -> Result<LoadedSpec, RunnerError> {
-    let pinned = config.launch_digest.as_deref();
+    let pin = config.launch_digest.as_deref().map(|launch| LaunchPin {
+        launch,
+        environment: config.environment_digest.as_deref(),
+    });
     if let Some(stored) = storage.store().load_task_launch_spec(&config.task_id)? {
         let unchanged = |spec| LoadedSpec {
             spec,
             replacement: None,
         };
-        let Some(pinned) = pinned else {
+        let Some(pin) = pin else {
             return Ok(unchanged(stored));
         };
-        if stored.check_pinned_digest(pinned).is_ok() {
+        if pin.check(&stored).is_ok() {
             return Ok(unchanged(stored));
         }
-        let served = fetch_pinned_spec(link, &config.timing, pinned).await?;
-        let replacement = AcceptedReplacement::accept(&stored, &served, pinned)?;
+        let served = fetch_pinned_spec(link, &config.timing, pin).await?;
+        let replacement = AcceptedReplacement::accept(&stored, &served, pin)?;
         return Ok(LoadedSpec {
             spec: served,
             replacement: Some(replacement),
         });
     }
-    let pinned = pinned.ok_or_else(|| {
+    let pin = pin.ok_or_else(|| {
         RunnerError::LaunchSpec(
             "the task storage was never initialized and no --launch-digest was given to fetch \
              the spec with"
                 .to_string(),
         )
     })?;
-    let spec = fetch_pinned_spec(link, &config.timing, pinned).await?;
+    let spec = fetch_pinned_spec(link, &config.timing, pin).await?;
     Ok(LoadedSpec {
         spec,
         replacement: None,
     })
 }
 
-/// The spec the control plane serves, accepted only when it recomputes to
-/// `pinned` and its digest field and environment identity match its
-/// content.
+/// The spec the control plane serves, accepted only when it is the pinned
+/// launch and its digest field and environment identity match its content.
 async fn fetch_pinned_spec(
     link: &mut Link,
     timing: &RunnerTiming,
-    pinned: &str,
+    pin: LaunchPin<'_>,
 ) -> Result<TaskLaunchSpec, RunnerError> {
     let fetched = fetch_launch_spec(link, timing).await?;
     let spec: TaskLaunchSpec = serde_json::from_value(fetched).map_err(|error| {
@@ -778,15 +853,17 @@ async fn fetch_pinned_spec(
             "the control plane served a malformed spec: {error}"
         ))
     })?;
-    check_served_spec(&spec, pinned)?;
+    check_served_spec(&spec, pin)?;
     Ok(spec)
 }
 
-/// Whether a spec the control plane served recomputes to `pinned` and its
+/// Whether a spec the control plane served is the pinned launch and its
 /// digest field and environment identity match its content.
-fn check_served_spec(spec: &TaskLaunchSpec, pinned: &str) -> Result<(), RunnerError> {
-    spec.check_pinned_digest(pinned).map_err(|problem| {
-        RunnerError::LaunchSpec(format!("the control plane served {problem}"))
+fn check_served_spec(spec: &TaskLaunchSpec, pin: LaunchPin<'_>) -> Result<(), RunnerError> {
+    pin.check(spec).map_err(|problem| {
+        RunnerError::LaunchSpec(format!(
+            "the control plane served a spec that is not the pinned launch: {problem}"
+        ))
     })?;
     if !spec.digest_is_valid() {
         return Err(RunnerError::LaunchSpec(

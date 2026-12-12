@@ -1,6 +1,8 @@
-//! Refreshing the environment of an existing task (U4 of the environment
-//! refresh): the owner route over HTTP in front of a real
-//! `ProtocolService` over a seeded catalogue.
+//! Refreshing the environment of an existing task (U8): the owner route
+//! over HTTP in front of a real `ProtocolService` over a seeded catalogue.
+//! The controller's part — assembling the environment at a start and
+//! pinning it — is played with the controller's own assembler over the
+//! same catalogue.
 
 use std::fs;
 use std::path::PathBuf;
@@ -10,7 +12,7 @@ use chrono::{Duration, Utc};
 use narsor_api_client::api::token::TokenSource;
 use narsor_api_client::api::{ApiClient, ClientError};
 use narsor_engine::controller_protocol::{
-    CommandsQuery, ControllerIdentity, DesiredCommand, EnvironmentRefreshResult,
+    CommandsQuery, ControllerIdentity, DesiredCommand, EnvironmentRefreshResult, EnvironmentReport,
     OwnerCommandRequest, ProtocolError, ProtocolService, RefreshEnvironmentRequest,
     RefreshEnvironmentResponse,
 };
@@ -20,13 +22,10 @@ use narsor_engine::orchestration::{
     OwnerRef, RunnerState, TaskEventKind, TaskRecord,
 };
 use narsor_engine::persistence::ServerStatePaths;
-use narsor_protocol::controller::{
-    CreateTaskRequest, EnvironmentDrift, LaunchRequest, TaskActionId, TaskSummary,
-};
+use narsor_protocol::controller::{CreateTaskRequest, LaunchRequest, TaskActionId, TaskSummary};
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 
 const TASK: &str = "task-refresh";
-const BACKEND: &str = "local";
 const CONTROLLER: &str = "controller-local";
 
 /// A seeded catalogue with a local backend, a service over it and the
@@ -56,7 +55,6 @@ impl Fixture {
         fs::create_dir_all(&state).unwrap();
         fs::create_dir_all(&catalog).unwrap();
         let resolver = crate::environment_support::seeded_resolver(&state);
-        crate::environment_support::local_backend(&state, BACKEND);
         let service = Arc::new(ProtocolService::new(
             ControlPlane::new(ServerStatePaths::new(&state)),
             resolver,
@@ -86,20 +84,32 @@ impl Fixture {
 
     /// Creates the task over HTTP while the catalogue has no task image,
     /// starts it through a controller and loses its workload: the task is
-    /// `Interrupted`, sealed without a task image.
-    async fn interrupted_task(&self) -> TaskRecord {
+    /// `Interrupted`, pinned without a task image.
+    async fn interrupted_task(&self) -> (TaskRecord, LeaseToken) {
         let lease = self.started_task().await;
         self.report(&lease, Observation::WorkloadLost { state_known: true });
         let record = self.record();
         assert_eq!(record.runner_state, RunnerState::Interrupted);
-        assert!(record.launch_spec.environment.task_image.is_none());
-        record
+        assert!(record
+            .launch_spec
+            .pinned_environment()
+            .unwrap()
+            .task_image
+            .is_none());
+        (record, lease)
     }
 
     /// Creates the task over HTTP and has a controller accept its start:
     /// the task holds its slot and runs. The lease comes back for later
     /// reports.
     async fn started_task(&self) -> LeaseToken {
+        let lease = self.accepted_task().await;
+        self.assemble(&lease).expect("the environment assembles");
+        lease
+    }
+
+    /// [`Self::started_task`] before the controller pinned an environment.
+    async fn accepted_task(&self) -> LeaseToken {
         self.client
             .create_control_task(&CreateTaskRequest {
                 task_id: Some(TASK.to_string()),
@@ -126,6 +136,70 @@ impl Fixture {
         self.service.reschedule();
         self.report(&lease, Observation::StartAccepted);
         lease
+    }
+
+    /// What the controller holding `lease` does at a start: it reads the
+    /// spec of the task's generation and, when the spec carries no
+    /// environment, assembles one from the catalogue and pins it.
+    fn assemble(&self, lease: &LeaseToken) -> Result<(), String> {
+        let identity = ControllerIdentity {
+            controller_id: CONTROLLER.to_string(),
+        };
+        let generation = self.record().generation;
+        let spec = self
+            .service
+            .launch_spec(&identity, TASK, generation)
+            .expect("the controller reads the spec");
+        if spec.pinned_environment().is_some() {
+            return Ok(());
+        }
+        let config = crate::environment_support::local_environment(&self.state, Vec::new());
+        let environment = narsor_controller_runtime::environment::assemble(&spec, &config)
+            .map_err(|problem| problem.to_string())?;
+        self.service
+            .report_environment(
+                &identity,
+                TASK,
+                EnvironmentReport {
+                    lease_epoch: lease.epoch,
+                    generation,
+                    environment: serde_json::to_value(environment).unwrap(),
+                },
+            )
+            .expect("the environment is pinned");
+        Ok(())
+    }
+
+    /// The owner resumes the task, and the controller holding `lease`
+    /// starts it.
+    async fn resume(&self, lease: &LeaseToken, key: &str) -> Result<(), String> {
+        self.client
+            .control_command(
+                TASK,
+                &OwnerCommandRequest {
+                    command: OwnerCommand::Resume,
+                    idempotency_key: key.to_string(),
+                    expected_generation: Some(self.record().generation),
+                },
+            )
+            .await
+            .expect("the task resumes");
+        self.service.reschedule();
+        if self.record().runner_state == RunnerState::Queued {
+            self.report(lease, Observation::StartAccepted);
+        }
+        self.assemble(lease)
+    }
+
+    /// The task's events after `revision`.
+    async fn events_after(&self, revision: u64) -> Vec<TaskEventKind> {
+        self.client
+            .control_events(TASK, revision)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|event| event.kind)
+            .collect()
     }
 
     /// A report of the controller holding `lease` on the task at its
@@ -193,9 +267,15 @@ fn task_id() -> TaskId {
 }
 
 #[tokio::test]
-async fn a_refresh_seals_the_new_task_image_for_the_next_start_and_names_the_authenticated_owner() {
+async fn a_refresh_pins_the_environment_assembled_at_the_next_start_and_names_the_owner() {
     let fx = Fixture::new().await;
-    let before = fx.interrupted_task().await;
+    let (before, lease) = fx.interrupted_task().await;
+    let old_identity = before
+        .launch_spec
+        .pinned_environment()
+        .unwrap()
+        .identity
+        .clone();
     fx.write_task_image(
         "  base: debian:trixie-slim\n  components:\n    \
          - { name: glab, install: { inline: \"apt-get install -y glab\" } }\n",
@@ -232,70 +312,120 @@ async fn a_refresh_seals_the_new_task_image_for_the_next_start_and_names_the_aut
         .await
         .unwrap();
 
-    let after = fx.record();
-    let EnvironmentRefreshResult::Refreshed {
-        old_identity,
-        new_identity,
-        generation,
-        change_count,
-        diff,
-    } = response.outcome
-    else {
-        panic!("the environment changed: {:?}", response.outcome);
-    };
-    assert_eq!(diff.task_image_components.added, vec!["glab".to_string()]);
-    assert_eq!(change_count, diff.change_count());
-    assert_eq!(old_identity, before.launch_spec.environment.identity);
-    assert_eq!(new_identity, after.launch_spec.environment.identity);
-    assert_eq!(generation, before.generation + 1);
+    let generation = before.generation + 1;
+    assert_eq!(
+        response.outcome,
+        EnvironmentRefreshResult::Requested { generation }
+    );
     assert_eq!(response.task.generation, generation);
-    assert_eq!(after.runner_state, RunnerState::Interrupted);
-    assert!(after.launch_spec.environment.task_image.is_some());
+    let requested = fx.record();
+    assert_eq!(requested.runner_state, RunnerState::Interrupted);
+    assert!(requested.launch_spec.pinned_environment().is_none());
+    assert_eq!(
+        requested
+            .environment_refresh_requested
+            .and_then(|request| request.previous)
+            .unwrap()
+            .identity,
+        old_identity,
+        "the request keeps the old environment until the controller pins a new one"
+    );
+    let command = fx.desired_command().await;
+    assert_eq!(command.generation, generation);
+    assert_eq!(command.launch_digest, before.launch_spec.digest);
 
-    let refreshed_by: Vec<OwnerRef> = fx
-        .client
-        .control_events(TASK, before.revision)
-        .await
+    fx.resume(&lease, "resume-1").await.expect("assembled");
+
+    let new_identity = fx
+        .record()
+        .launch_spec
+        .pinned_environment()
         .unwrap()
+        .identity
+        .clone();
+    assert_ne!(new_identity, old_identity);
+    let refreshed: Vec<_> = fx
+        .events_after(requested.revision)
+        .await
         .into_iter()
-        .filter_map(|event| match event.kind {
-            TaskEventKind::EnvironmentRefreshed { requested_by, .. } => Some(requested_by),
+        .filter_map(|kind| match kind {
+            TaskEventKind::EnvironmentRefreshed {
+                requested_by,
+                old_identity,
+                new_identity,
+                diff,
+            } => Some((requested_by, old_identity, new_identity, diff)),
             _ => None,
         })
         .collect();
-    assert_eq!(refreshed_by, vec![before.owner.clone()]);
+    let [(requested_by, reported_old, reported_new, diff)] = refreshed.as_slice() else {
+        panic!("one refresh event: {refreshed:?}");
+    };
+    assert_eq!(requested_by, &before.owner);
+    assert_eq!((reported_old, reported_new), (&old_identity, &new_identity));
+    assert_eq!(diff.task_image_components.added, vec!["glab".to_string()]);
 
-    let command = fx.desired_command().await;
-    assert_eq!(command.generation, generation);
-    assert_eq!(command.launch_digest, after.launch_spec.digest);
-    assert_ne!(command.launch_digest, before.launch_spec.digest);
-
-    // The catalogue has not moved since: nothing changes.
+    // The catalogue has not moved since: the next start says so.
+    fx.report(&lease, Observation::WorkloadLost { state_known: true });
     let again = fx
         .client
         .control_refresh_environment(TASK, &RefreshEnvironmentRequest::default())
         .await
         .unwrap();
-    assert_eq!(
+    assert!(matches!(
         again.outcome,
-        EnvironmentRefreshResult::Unchanged {
-            identity: new_identity
-        }
+        EnvironmentRefreshResult::Requested { .. }
+    ));
+    let revision = fx.record().revision;
+    fx.resume(&lease, "resume-2").await.expect("assembled");
+    assert!(fx
+        .events_after(revision)
+        .await
+        .contains(&TaskEventKind::EnvironmentUnchanged {
+            requested_by: before.owner.clone(),
+            identity: new_identity.clone(),
+        }));
+    assert_eq!(
+        fx.record()
+            .launch_spec
+            .pinned_environment()
+            .unwrap()
+            .identity,
+        new_identity
     );
-    assert_eq!(fx.record().revision, after.revision);
     fx.server.shutdown().await;
 }
 
 #[tokio::test]
-async fn a_catalogue_that_does_not_resolve_refuses_the_refresh_and_the_task_resumes_as_it_was() {
+async fn a_second_start_keeps_the_pinned_environment_after_the_catalogue_changed() {
     let fx = Fixture::new().await;
-    let before = fx.interrupted_task().await;
+    let (before, lease) = fx.interrupted_task().await;
+    let pinned = before.launch_spec.pinned_environment().unwrap().clone();
+    fx.write_task_image(
+        "  base: debian:trixie-slim\n  components:\n    \
+         - { name: glab, install: { inline: \"apt-get install -y glab\" } }\n",
+    );
+
+    fx.resume(&lease, "resume-1")
+        .await
+        .expect("nothing to assemble");
+
+    let after = fx.record();
+    assert!(after.generation > before.generation);
+    assert_eq!(after.launch_spec.pinned_environment(), Some(&pinned));
+    fx.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_refresh_reads_no_catalogue_and_the_controller_names_a_broken_one_at_the_next_start() {
+    let fx = Fixture::new().await;
+    let (before, lease) = fx.interrupted_task().await;
     fx.write_task_image(
         "  base: debian:trixie-slim\n  components:\n    \
          - { name: glab, install: components/missing.sh }\n",
     );
 
-    let error = fx
+    let response = fx
         .client
         .control_refresh_environment(
             TASK,
@@ -304,46 +434,28 @@ async fn a_catalogue_that_does_not_resolve_refuses_the_refresh_and_the_task_resu
             },
         )
         .await
-        .unwrap_err();
+        .expect("the refresh is only a request");
+    assert!(matches!(
+        response.outcome,
+        EnvironmentRefreshResult::Requested { .. }
+    ));
 
-    let ClientError::Request { code, message } = &error else {
-        panic!("a client error naming the catalogue problem: {error:?}");
-    };
-    assert_eq!(code, "invalid_runtime", "{message}");
+    let problem = fx.resume(&lease, "resume-1").await.unwrap_err();
     assert!(
-        message.contains("task_image.components[0].install"),
-        "{message}"
+        problem.contains("task_image.components[0].install"),
+        "{problem}"
     );
-    let unchanged = fx.record();
-    assert_eq!(
-        (
-            unchanged.generation,
-            unchanged.revision,
-            &unchanged.launch_spec.digest
-        ),
-        (
-            before.generation,
-            before.revision,
-            &before.launch_spec.digest
-        )
+    let record = fx.record();
+    assert!(
+        record.launch_spec.pinned_environment().is_none(),
+        "nothing is pinned until the controller assembles an environment"
     );
-
-    let resumed = fx
-        .client
-        .control_command(
-            TASK,
-            &OwnerCommandRequest {
-                command: OwnerCommand::Resume,
-                idempotency_key: "resume-1".to_string(),
-                expected_generation: Some(before.generation),
-            },
-        )
-        .await
-        .expect("the task resumes with its old spec");
-    assert_ne!(resumed.task.runner_state, RunnerState::Interrupted);
     assert_eq!(
-        fx.desired_command().await.launch_digest,
-        before.launch_spec.digest
+        record
+            .environment_refresh_requested
+            .and_then(|request| request.previous),
+        before.launch_spec.pinned_environment().cloned(),
+        "the request keeps the old environment"
     );
     fx.server.shutdown().await;
 }
@@ -392,64 +504,8 @@ async fn the_offer_and_the_refresh_refuse_a_running_task_and_allow_it_once_the_w
         .expect("the offered refresh is accepted");
     assert!(matches!(
         accepted.outcome,
-        EnvironmentRefreshResult::Unchanged { .. }
+        EnvironmentRefreshResult::Requested { .. }
     ));
-    fx.server.shutdown().await;
-}
-
-#[tokio::test]
-async fn the_single_task_view_says_whether_the_environment_still_matches_the_catalogue() {
-    let fx = Fixture::new().await;
-    let stored = fx.interrupted_task().await;
-    let drift = || async {
-        fx.client
-            .control_task_with_drift(TASK)
-            .await
-            .unwrap()
-            .environment_drift
-    };
-
-    assert_eq!(drift().await, Some(EnvironmentDrift::Current));
-    // Cost guard: only the single-task fetch that asks reads the catalogue.
-    let listed = fx.client.control_tasks().await.unwrap();
-    assert!(listed
-        .tasks
-        .iter()
-        .all(|task| task.environment_drift.is_none()));
-    assert_eq!(
-        fx.client
-            .control_task(TASK)
-            .await
-            .unwrap()
-            .environment_drift,
-        None
-    );
-
-    fx.write_task_image(
-        "  base: debian:trixie-slim\n  components:\n    \
-         - { name: glab, install: { inline: \"apt-get install -y glab\" } }\n",
-    );
-    match drift().await {
-        Some(EnvironmentDrift::Differs { catalogue_identity }) => {
-            assert_ne!(catalogue_identity, stored.launch_spec.environment.identity);
-        }
-        other => panic!("the catalogue added a component: {other:?}"),
-    }
-
-    fx.write_task_image(
-        "  base: debian:trixie-slim\n  components:\n    \
-         - { name: glab, install: components/missing.sh }\n",
-    );
-    match drift().await {
-        Some(EnvironmentDrift::CatalogueProblem { code, reason }) => {
-            assert_eq!(code, "invalid_runtime", "{reason}");
-            assert!(
-                reason.contains("task_image.components[0].install"),
-                "{reason}"
-            );
-        }
-        other => panic!("a broken runtime.yaml is a catalogue problem, not drift: {other:?}"),
-    }
     fx.server.shutdown().await;
 }
 
@@ -461,7 +517,7 @@ async fn the_single_task_view_says_whether_the_environment_still_matches_the_cat
 #[tokio::test]
 async fn a_refreshed_and_resumed_task_resumes_on_its_storage_with_the_new_spec() {
     use narsor_runner::runner::{
-        initialize, AcceptedReplacement, Initialization, MountedSecrets, TaskStorage,
+        initialize, AcceptedReplacement, Initialization, LaunchPin, MountedSecrets, TaskStorage,
     };
     use narsor_runner::workspace::GitAccess;
 
@@ -506,41 +562,34 @@ async fn a_refreshed_and_resumed_task_resumes_on_its_storage_with_the_new_spec()
         "  base: debian:trixie-slim\n  components:\n    \
          - { name: glab, install: { inline: \"apt-get install -y glab\" } }\n",
     );
-    let refreshed = fx
-        .client
+    fx.client
         .control_refresh_environment(TASK, &RefreshEnvironmentRequest::default())
         .await
         .expect("the refresh is accepted");
-    assert!(matches!(
-        refreshed.outcome,
-        EnvironmentRefreshResult::Refreshed { .. }
-    ));
-    fx.client
-        .control_command(
-            TASK,
-            &OwnerCommandRequest {
-                command: OwnerCommand::Resume,
-                idempotency_key: "resume-refreshed".to_string(),
-                expected_generation: Some(fx.record().generation),
-            },
-        )
+    fx.resume(&lease, "resume-refreshed")
         .await
-        .expect("the task resumes");
+        .expect("assembled");
     let command = fx.desired_command().await;
     let new = served(command.generation);
     assert_eq!(new.digest, command.launch_digest);
-    assert!(new.environment.task_image.is_some());
+    let environment = new.pinned_environment().unwrap();
+    assert!(environment.task_image.is_some());
 
-    // The runner on the storage: its copy misses the new pin, and the spec
-    // the control plane resealed is accepted as an environment refresh.
+    // The runner on the storage: its copy misses the environment the
+    // controller pinned, and the served spec is accepted as an environment
+    // refresh of it.
     let copy = storage
         .store()
         .load_task_launch_spec(&task_id())
         .unwrap()
         .expect("the storage's copy");
-    assert!(copy.check_pinned_digest(&command.launch_digest).is_err());
-    let replacement = AcceptedReplacement::accept(&copy, &new, &command.launch_digest)
-        .expect("the resealed spec is an environment refresh of the copy");
+    let pin = LaunchPin {
+        launch: &command.launch_digest,
+        environment: Some(&environment.identity),
+    };
+    assert!(pin.check(&copy).is_err());
+    let replacement = AcceptedReplacement::accept(&copy, &new, pin)
+        .expect("the served spec is an environment refresh of the copy");
     assert_eq!(
         initialize_with(&storage, &new, Some(&replacement)).unwrap(),
         Initialization::Resumed
@@ -553,4 +602,136 @@ async fn a_refreshed_and_resumed_task_resumes_on_its_storage_with_the_new_spec()
     let moved = storage.marker().unwrap().expect("the marker");
     assert_eq!(moved, marker.for_launch(&new.digest));
     fx.server.shutdown().await;
+}
+
+/// `PUT …/environment` pins only what the lease holder assembled for the
+/// task's current generation of a controller spec; every other report is
+/// refused with its code and leaves the task as it was.
+#[tokio::test]
+async fn an_environment_report_is_refused_unless_the_lease_holder_pins_the_current_generation() {
+    use narsor_engine::domain::{
+        ResolvedEnvironment, ResourceProfile, TaskLaunchSpec, TaskWorkspace,
+    };
+    use narsor_engine::orchestration::NewTask;
+
+    let fx = Fixture::new().await;
+    let lease = fx.accepted_task().await;
+    let generation = fx.record().generation;
+    let old_task = TaskId::parse("task-old").unwrap();
+    fx.service
+        .control_plane()
+        .create_task(NewTask::new(
+            old_task.clone(),
+            OwnerRef::new("owner"),
+            TaskLaunchSpec::new(
+                "wf",
+                1,
+                serde_json::json!({}),
+                TaskWorkspace::none(),
+                ResolvedEnvironment::harness_only("claude-code"),
+                ResourceProfile::new(1000, 2048),
+            ),
+        ))
+        .expect("a task created before Phase B");
+    let old_generation = fx
+        .service
+        .control_plane()
+        .task(&old_task)
+        .unwrap()
+        .generation;
+    let environment = ResolvedEnvironment::harness_only("claude-code");
+    let mut tampered = environment.clone();
+    tampered.harness = "codex".to_string();
+    let holder = CONTROLLER;
+    let cases = [
+        (
+            "a lease epoch that is not the current one",
+            holder,
+            TASK,
+            lease.epoch + 1,
+            generation,
+            &environment,
+            "stale_lease",
+        ),
+        (
+            "a controller without the lease",
+            "controller-other",
+            TASK,
+            lease.epoch,
+            generation,
+            &environment,
+            "lease_not_held",
+        ),
+        (
+            "an identity that does not match the content",
+            holder,
+            TASK,
+            lease.epoch,
+            generation,
+            &tampered,
+            "invalid_launch_spec",
+        ),
+        (
+            "a stale generation",
+            holder,
+            TASK,
+            lease.epoch,
+            generation - 1,
+            &environment,
+            "stale_generation",
+        ),
+        (
+            "a spec the server assembled",
+            holder,
+            "task-old",
+            lease.epoch,
+            old_generation,
+            &environment,
+            "invalid_launch_spec",
+        ),
+    ];
+    for (case, controller, task, lease_epoch, generation, environment, expected) in cases {
+        let task_id = TaskId::parse(task).unwrap();
+        let before = fx.service.control_plane().task(&task_id).unwrap();
+
+        let refused = fx
+            .service
+            .report_environment(
+                &ControllerIdentity {
+                    controller_id: controller.to_string(),
+                },
+                task,
+                EnvironmentReport {
+                    lease_epoch,
+                    generation,
+                    environment: serde_json::to_value(environment).unwrap(),
+                },
+            )
+            .expect_err(case);
+
+        let code = match &refused {
+            ProtocolError::BadRequest { code, .. } | ProtocolError::Conflict { code, .. } => *code,
+            other => panic!("{case}: {other:?}"),
+        };
+        assert_eq!(code, expected, "{case}: {refused:?}");
+        assert_eq!(
+            fx.service.control_plane().task(&task_id).unwrap(),
+            before,
+            "{case}"
+        );
+    }
+    // The same report from the lease holder at the current generation pins.
+    fx.service
+        .report_environment(
+            &ControllerIdentity {
+                controller_id: holder.to_string(),
+            },
+            TASK,
+            EnvironmentReport {
+                lease_epoch: lease.epoch,
+                generation,
+                environment: serde_json::to_value(&environment).unwrap(),
+            },
+        )
+        .expect("pinned");
 }

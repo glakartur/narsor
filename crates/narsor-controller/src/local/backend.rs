@@ -47,10 +47,12 @@ use narsor_controller_runtime::backend::{
     Removal, StorageState, TaskObservation, TaskResources, WakeListener, WakeSignal,
     WorkloadLaunch, WorkloadState,
 };
+use narsor_controller_runtime::environment::{assemble, EnvironmentConfig};
 use narsor_controller_runtime::LaunchSpecs;
-use narsor_model::domain::{TaskId, TaskLaunchSpec};
+use narsor_model::domain::{ResolvedEnvironment, TaskId, TaskLaunchSpec};
 
 use super::container::docker::DockerTransport;
+use super::container::secrets::SecretStore;
 use super::container::{ContainerMode, ContainerRunners};
 use super::paths::{ControllerStatePaths, ControllerWorkPaths};
 use super::process::ProcessRunners;
@@ -112,6 +114,19 @@ pub struct LocalBackendConfig {
     /// The Docker work mode: working runners run in containers. `None` runs
     /// them as host processes.
     pub container_mode: Option<ContainerMode>,
+    /// What the controller assembles a task's environment from: its
+    /// catalogue and its allowed workspace directories. `None` refuses every
+    /// task whose environment the controller assembles.
+    pub environment: Option<EnvironmentConfig>,
+    /// With a control plane beyond this machine: the token store every
+    /// secret an assembled environment declares must be in, so a task never
+    /// names a credential this controller does not hold (R17).
+    pub stored_secrets_only: Option<SecretStore>,
+    /// With a control plane beyond this machine: a pinned environment is
+    /// used only when this controller assembled it for the task itself, so
+    /// the server cannot hand it one of its own. Every identity assembled
+    /// is recorded in the state directory, and survives a restart.
+    pub own_environments_only: bool,
 }
 
 impl LocalBackendConfig {
@@ -146,6 +161,9 @@ impl LocalBackendConfig {
             withhold_user_credentials: false,
             docker: None,
             container_mode: None,
+            environment: None,
+            stored_secrets_only: None,
+            own_environments_only: false,
         }
     }
 }
@@ -419,6 +437,9 @@ impl LocalBackend {
         self.store
             .remove_task_record(task)
             .map_err(|error| io_error("delete the task record", error))?;
+        self.store
+            .remove_pinned_environment(&task.task_id)
+            .map_err(|error| io_error("delete the task's environment record", error))?;
         Ok(ArchiveProgress { workload, storage })
     }
 
@@ -436,9 +457,93 @@ impl LocalBackend {
                 BackendError::transient(format!("a local backend call failed: {error}"))
             })?
     }
+
+    /// [`ExecutionBackend::assemble_environment`] on the calling thread: it
+    /// reads the catalogue and the token store.
+    fn assemble_here(&self, spec: &TaskLaunchSpec) -> Result<ResolvedEnvironment, String> {
+        let config = self.config.environment.as_ref().ok_or_else(|| {
+            format!(
+                "this local controller has no catalogue to assemble the task's environment \
+                 from; set {}",
+                narsor_shared::config::SettingKey::LocalControllerCatalog
+            )
+        })?;
+        let environment = assemble(spec, config).map_err(|problem| problem.to_string())?;
+        if let Some(store) = &self.config.stored_secrets_only {
+            for secret in &environment.secrets {
+                let stored = store
+                    .contains(&secret.name)
+                    .map_err(|error| format!("secret '{}': {error}", secret.name))?;
+                if !stored {
+                    return Err(format!(
+                        "secret '{}' is not in this controller's token store; a control plane \
+                         beyond this machine gets only the secrets stored here",
+                        secret.name
+                    ));
+                }
+            }
+        }
+        // The checks of every launch run on the spec as it will start.
+        if let Some(LaunchCheck(check)) = &self.config.launch_check {
+            check(&spec.clone().with_environment(environment.clone()))?;
+        }
+        Ok(environment)
+    }
 }
 
 impl ExecutionBackend for LocalBackend {
+    async fn assemble_environment(
+        &self,
+        _task_id: &TaskId,
+        spec: &TaskLaunchSpec,
+    ) -> Result<ResolvedEnvironment, String> {
+        let spec = spec.clone();
+        self.off_thread(move |backend| Ok(backend.assemble_here(&spec)))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// With a control plane beyond this machine, records `identity` as the
+    /// task's one pinned environment before it is reported.
+    fn environment_pinned(&self, task_id: &TaskId, identity: &str) -> Result<(), String> {
+        if !self.config.own_environments_only {
+            return Ok(());
+        }
+        self.store
+            .record_pinned_environment(task_id, identity)
+            .map_err(|error| format!("the pinned environment cannot be recorded: {error}"))
+    }
+
+    /// With a control plane beyond this machine, only the environment this
+    /// controller last pinned for the task: neither one it never assembled
+    /// nor an earlier one it superseded.
+    fn check_pinned_environment(
+        &self,
+        task_id: &TaskId,
+        spec: &TaskLaunchSpec,
+    ) -> Result<(), String> {
+        if !self.config.own_environments_only {
+            return Ok(());
+        }
+        let Some(environment) = spec.pinned_environment() else {
+            return Ok(());
+        };
+        let pinned = self.store.pinned_environment(task_id).map_err(|error| {
+            format!("the record of the pinned environment cannot be read: {error}")
+        })?;
+        if environment.identity_is_valid()
+            && pinned.as_deref() == Some(environment.identity.as_str())
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "the control plane pinned environment {} for this task, which is not the one this \
+             controller last assembled for it; refresh the task's environment \
+             (narsor-cli task refresh-env {task_id})",
+            environment.identity
+        ))
+    }
+
     fn launch_specs(&self) -> Option<LaunchSpecs> {
         Some(self.launch_specs.clone())
     }
@@ -535,6 +640,151 @@ impl ExecutionBackend for LocalBackend {
 mod tests {
     use super::*;
     use crate::local::test_support::Scratch;
+
+    /// With a control plane beyond this machine the controller assembles
+    /// only from what it holds itself: a profile its catalogue does not
+    /// define, or a secret its token store does not hold, is a problem and
+    /// no environment (and no secret) comes of it.
+    #[tokio::test]
+    async fn a_remote_control_plane_gets_only_the_profiles_and_secrets_held_here() {
+        use narsor_controller_runtime::environment::{
+            CatalogLayout, ControllerKind, SecretLocator,
+        };
+        use narsor_model::domain::{EnvironmentRequest, ProfileRequest, TaskWorkspace};
+
+        let mut scratch = Scratch::new();
+        let catalog = scratch.root.join("catalog");
+        fs::create_dir_all(catalog.join("profiles")).unwrap();
+        fs::write(
+            catalog.join("profiles/dev.yaml"),
+            "version: 1\nsecrets:\n  - { name: github-token, env: GH_TOKEN, tool: gh }\n",
+        )
+        .unwrap();
+        let store = SecretStore::of(&scratch.backend.config.state);
+        let mut config = (*scratch.backend.config).clone();
+        config.environment = Some(EnvironmentConfig {
+            catalog_dir: catalog,
+            catalog_layout: CatalogLayout::Tree,
+            kind: ControllerKind::Local {
+                workspace_roots: Vec::new(),
+            },
+            secret_locator: SecretLocator::ByName,
+        });
+        config.stored_secrets_only = Some(store.clone());
+        scratch.backend = LocalBackend::new(config);
+        let spec = |profile: &str| {
+            TaskLaunchSpec::for_controller(
+                "wf",
+                1,
+                serde_json::json!({}),
+                TaskWorkspace::none(),
+                EnvironmentRequest {
+                    profile: Some(ProfileRequest::new(profile, true)),
+                    default_harness: Some("claude-code".to_string()),
+                    ..EnvironmentRequest::default()
+                },
+            )
+        };
+
+        let task_id = TaskId::parse("task-1").unwrap();
+        let unknown = scratch
+            .backend
+            .assemble_environment(&task_id, &spec("ops"))
+            .await
+            .unwrap_err();
+        assert!(unknown.contains("'ops'"), "{unknown}");
+        let unstored = scratch
+            .backend
+            .assemble_environment(&task_id, &spec("dev"))
+            .await
+            .unwrap_err();
+        assert!(
+            unstored.contains("github-token") && unstored.contains("token store"),
+            "{unstored}"
+        );
+
+        store.set("github-token", "ghp_test").unwrap();
+        let environment = scratch
+            .backend
+            .assemble_environment(&task_id, &spec("dev"))
+            .await
+            .expect("held here");
+        assert_eq!(environment.secrets[0].key, "github-token");
+    }
+
+    /// With a control plane beyond this machine a pinned environment is
+    /// used only when it is the one this controller last pinned for that
+    /// task — also after a restart — never one the server made up, took
+    /// from another task, or rolled back to after a newer pin.
+    #[tokio::test]
+    async fn only_the_environment_this_controller_last_pinned_for_the_task_is_used() {
+        use narsor_controller_runtime::environment::{
+            CatalogLayout, ControllerKind, SecretLocator,
+        };
+        use narsor_model::domain::{EnvironmentRequest, TaskWorkspace};
+
+        let mut scratch = Scratch::new();
+        let mut config = (*scratch.backend.config).clone();
+        config.environment = Some(EnvironmentConfig {
+            catalog_dir: scratch.root.join("catalog"),
+            catalog_layout: CatalogLayout::Tree,
+            kind: ControllerKind::Local {
+                workspace_roots: Vec::new(),
+            },
+            secret_locator: SecretLocator::ByName,
+        });
+        config.own_environments_only = true;
+        scratch.backend = LocalBackend::new(config.clone());
+        let spec = TaskLaunchSpec::for_controller(
+            "wf",
+            1,
+            serde_json::json!({}),
+            TaskWorkspace::none(),
+            EnvironmentRequest {
+                default_harness: Some("claude-code".to_string()),
+                ..EnvironmentRequest::default()
+            },
+        );
+        let (task_1, task_2) = (
+            TaskId::parse("task-1").unwrap(),
+            TaskId::parse("task-2").unwrap(),
+        );
+        let assembled = scratch
+            .backend
+            .assemble_environment(&task_1, &spec)
+            .await
+            .expect("assembled");
+        scratch
+            .backend
+            .environment_pinned(&task_1, &assembled.identity)
+            .expect("recorded");
+        let pinned = spec.clone().with_environment(assembled);
+
+        let restarted = LocalBackend::new(config);
+        assert_eq!(restarted.check_pinned_environment(&task_1, &pinned), Ok(()));
+        let made_up = spec.with_environment(ResolvedEnvironment::harness_only("codex"));
+        let newer = ResolvedEnvironment::harness_only("codex").sealed();
+        let (task_3, old_pin) = (TaskId::parse("task-3").unwrap(), pinned.clone());
+        restarted
+            .environment_pinned(&task_3, old_pin.environment_identity().unwrap())
+            .unwrap();
+        restarted
+            .environment_pinned(&task_3, &newer.identity)
+            .unwrap();
+        for (case, task_id, spec) in [
+            ("made up by the server", &task_1, &made_up),
+            ("assembled for another task", &task_2, &pinned),
+            ("superseded by a newer pin", &task_3, &old_pin),
+        ] {
+            let problem = restarted
+                .check_pinned_environment(task_id, spec)
+                .expect_err(case);
+            assert!(
+                problem.contains(&format!("narsor-cli task refresh-env {task_id}")),
+                "{case}: {problem}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn a_launch_the_check_refuses_creates_nothing() {

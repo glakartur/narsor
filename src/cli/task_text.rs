@@ -24,10 +24,10 @@ use crate::tui::task_app::list::{attention_of, Attention};
 use narsor_protocol::api::{Position, PositionStatus};
 use narsor_protocol::controller::{newer_of_contact, PendingInputRefView};
 use narsor_protocol::controller::{
-    AttentionItem, AttentionKind, ConversationAttemptSummary, EnvironmentDiff, EnvironmentDrift,
+    AttentionItem, AttentionKind, ConversationAttemptSummary, EnvironmentDiff,
     EnvironmentRefreshResult, GateAutomationPhase, GateHookView, InputStatus, NamedChanges,
     OperatorCommand, OwnerCommand, PauseReason, QueueReason, RunnerState, SlotReleaseReason,
-    TaskActionId, TaskEvent, TaskEventKind, TaskState,
+    TaskEvent, TaskEventKind, TaskState,
 };
 use narsor_protocol::display::{exhaustion_loss, loss_state, LossState, WorkspaceHeader};
 
@@ -568,38 +568,6 @@ pub fn state_hint(task: &TaskSummary) -> Option<ToneLine> {
     Some(hint)
 }
 
-/// Whether the task's stored environment differs from the catalogue, or the
-/// catalogue cannot say (R10, R11). `None` when it matches, when the task has
-/// ended, and when the summary did not carry the comparison.
-pub fn environment_drift_line(task: &TaskSummary) -> Option<ToneLine> {
-    match task.environment_drift.as_ref()? {
-        EnvironmentDrift::Differs { .. } => {
-            let mut text = format!(
-                "Environment differs from the catalogue — run `narsor-cli task refresh-env {}`",
-                task.task_id
-            );
-            let offered = task
-                .actions
-                .iter()
-                .flatten()
-                .any(|offer| offer.id == TaskActionId::RefreshEnvironment);
-            if !offered {
-                text.push_str(" once the task is paused");
-            }
-            Some(ToneLine::new(text, Tone::Warning))
-        }
-        EnvironmentDrift::CatalogueProblem { reason, .. } => Some(ToneLine::new(
-            format!(
-                "Environment cannot be compared with the catalogue: {}",
-                without_unsafe_chars(reason)
-            ),
-            Tone::Warning,
-        )),
-        EnvironmentDrift::Current | EnvironmentDrift::NotApplicable => None,
-        EnvironmentDrift::Unrecognized => None,
-    }
-}
-
 /// What the gate's entry or exit scripts mean for the owner, while they
 /// hold the gate of a task that still waits there (running, or waiting
 /// for an answer, not interrupted): an entry script failed for good, or an
@@ -773,9 +741,6 @@ pub fn detail_lines(
     lines.splice(1..1, header_lines(task));
     if let Some(hint) = state_hint(task) {
         lines.push(hint);
-    }
-    if let Some(drift) = environment_drift_line(task) {
-        lines.push(drift);
     }
     lines.extend(attention_lines(task));
     lines.extend(gate_lines(task));
@@ -1341,12 +1306,37 @@ pub fn event_line(event: &TaskEvent) -> String {
             old_identity,
             new_identity,
             diff,
+        } => {
+            let mut line = format!(
+                "environment refreshed by {}: {} change(s), {} → {}",
+                requested_by.0,
+                diff.change_count(),
+                short_identity(old_identity),
+                short_identity(new_identity)
+            );
+            let parts: Vec<String> = environment_diff_lines(diff)
+                .iter()
+                .map(|part| part.trim().to_string())
+                .collect();
+            if !parts.is_empty() {
+                line.push_str(&format!(" ({})", parts.join("; ")));
+            }
+            line
+        }
+        TaskEventKind::EnvironmentAssembled { identity } => {
+            format!("environment assembled: {}", short_identity(identity))
+        }
+        TaskEventKind::EnvironmentRefreshRequested { requested_by } => format!(
+            "environment refresh requested by {}; it is assembled again at the next start",
+            requested_by.0
+        ),
+        TaskEventKind::EnvironmentUnchanged {
+            requested_by,
+            identity,
         } => format!(
-            "environment refreshed by {}: {} change(s), {} → {}",
+            "environment refresh requested by {}: unchanged, {}",
             requested_by.0,
-            diff.change_count(),
-            short_identity(old_identity),
-            short_identity(new_identity)
+            short_identity(identity)
         ),
         TaskEventKind::Unrecognized => "an event this version does not know".to_string(),
     };
@@ -1464,39 +1454,23 @@ fn short_identity(identity: &str) -> String {
     digest.chars().take(12).collect()
 }
 
-/// What `task refresh-env` prints about the outcome of a refresh: the new
-/// generation, both identities and the difference part by part, or a single
-/// line when nothing changed.
+/// What `task refresh-env` prints about the outcome of a refresh request:
+/// the controller assembles the environment at the next start, and the
+/// task's events then say what changed.
 pub fn refresh_outcome_lines(task_id: &str, outcome: &EnvironmentRefreshResult) -> Vec<String> {
     let lines = match outcome {
-        EnvironmentRefreshResult::Refreshed {
-            old_identity,
-            new_identity,
-            generation,
-            change_count,
-            diff,
-        } => {
-            let mut lines = vec![
-                format!(
-                    "Environment of {task_id} refreshed: {change_count} change(s), now generation \
-                     {generation}."
-                ),
-                format!("  identity: {old_identity} → {new_identity}"),
-            ];
-            lines.extend(environment_diff_lines(diff));
-            lines.push("The task runs in it from its next start or resume.".to_string());
-            lines
-        }
-        EnvironmentRefreshResult::Unchanged { identity } => vec![format!(
-            "Environment of {task_id} is up to date, nothing changed ({identity})."
-        )],
+        EnvironmentRefreshResult::Requested { generation } => vec![
+            format!("Environment refresh of {task_id} requested, now generation {generation}."),
+            format!(
+                "The controller assembles the environment again at the next start or resume; \
+                 `narsor-cli task events {task_id}` then shows whether it changed."
+            ),
+        ],
         EnvironmentRefreshResult::Unrecognized => vec![format!(
             "The control plane refreshed {task_id} with an outcome this version does not know; \
              it is newer than this client. See `narsor-cli task show {task_id}`."
         )],
     };
-    // Names and values come from the catalogue: nothing a terminal would act
-    // on gets through.
     lines
         .iter()
         .map(|line| without_unsafe_chars(line))

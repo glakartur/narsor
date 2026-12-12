@@ -202,3 +202,36 @@ fn an_absorbed_heartbeat_still_plans_the_usage_wait_the_record_lacks() {
     let planned = control.task(&task_id).unwrap().usage_wait;
     assert_eq!(planned.map(|wait| wait.harness), Some("claude-code".into()));
 }
+
+#[test]
+fn the_configured_periods_decide_when_a_waiting_task_frees_its_slot_and_resumes() {
+    let timings = crate::controller_protocol::SlotReleaseTimings {
+        grace: std::time::Duration::from_secs(42),
+        usage_wait_retry: std::time::Duration::from_secs(60),
+        ..Default::default()
+    };
+    let fx = Fixture::with_config(crate::controller_protocol::ProtocolConfig {
+        slot_release_timings: timings,
+        ..Default::default()
+    });
+    let (task_id, identity) = running_task(&fx);
+    let control = fx.service.control_plane();
+
+    let mut failed = idle_snapshot(1, fx.now(), false);
+    failed.execution_status = ExecutionStatus::Failed;
+    send(&fx, &identity, &failed);
+    assert_eq!(
+        control.task(&task_id).unwrap().slot_release_due_at,
+        Some(fx.now() + Duration::seconds(42))
+    );
+
+    let mut waiting = idle_snapshot(2, fx.now(), false);
+    waiting.execution_status = ExecutionStatus::Paused;
+    waiting.usage_wait = Some(UsageLimitWait {
+        harness: "claude-code".into(),
+        resets_at: None,
+    });
+    send(&fx, &identity, &waiting);
+    let planned = control.task(&task_id).unwrap().usage_wait.expect("planned");
+    assert_eq!(planned.resume_at, fx.now() + Duration::seconds(60));
+}

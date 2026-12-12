@@ -264,7 +264,10 @@ impl ProcessRunners {
             launch.task_id.as_str(),
             storage,
             dir,
-            &launch.launch_digest()?,
+            (
+                &launch.launch_digest()?,
+                launch.environment_digest()?.as_deref(),
+            ),
             &launch.control_plane_url,
             &launch.incarnation,
         );
