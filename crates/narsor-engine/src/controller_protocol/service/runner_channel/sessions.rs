@@ -120,6 +120,18 @@ impl ProtocolService {
         if record.supersedes_launch(identity.launch_generation) {
             return Err(ProtocolError::Unauthorized);
         }
+        // A controller starts a runner only after it reported the
+        // environment; a spec without one is not what the runner was
+        // started for.
+        if record.launch_spec.pinned_environment().is_none() {
+            return Err(ProtocolError::conflict(
+                "environment_not_assembled",
+                format!(
+                    "the environment of task '{}' is not assembled yet",
+                    record.task_id
+                ),
+            ));
+        }
         Ok(record.launch_spec)
     }
 

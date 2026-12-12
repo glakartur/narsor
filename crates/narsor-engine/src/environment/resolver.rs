@@ -21,8 +21,8 @@ use crate::automations::{
     AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
 };
 use crate::domain::{
-    GitIdentityError, ImageError, InvalidIdentifier, ResolvedEnvironment, ResourceProfile,
-    TaskLaunchSpec, WorkflowDefinition,
+    GitIdentityError, ImageError, InvalidIdentifier, ResourceProfile, TaskLaunchSpec,
+    WorkflowDefinition,
 };
 use crate::registry::RegistryError;
 
@@ -110,63 +110,6 @@ pub enum LaunchError {
     /// A commit that is not a full object id.
     #[error(transparent)]
     InvalidCommit(#[from] GitIdentityError),
-    /// No base image anywhere, on a backend that runs images (R15, AE11).
-    #[error(
-        "no base image for backend '{backend}': set 'globals.image' in workflow '{workflow}', \
-         register one on repository {}, or define a global 'task_image' without components \
-         in runtime.yaml",
-        repository.as_deref().map(|id| format!("'{id}'")).unwrap_or_else(|| "(none)".to_string())
-    )]
-    MissingBaseImage {
-        /// Backend.
-        backend: String,
-        /// Repository, when there is one.
-        repository: Option<String>,
-        /// Workflow.
-        workflow: String,
-    },
-    /// The only image is the global task image, and it has components but
-    /// no built image for backends that run images (KTD9).
-    #[error(
-        "backend '{backend}' runs container images, but the only image for workflow \
-         '{workflow}' is the global task image in runtime.yaml, which has components and no \
-         built image: run `narsor-cli image build --push <registry-prefix>` and update the \
-         catalogue, or name an image in 'globals.image' of workflow '{workflow}'"
-    )]
-    TaskImageNeedsBuild {
-        /// Backend.
-        backend: String,
-        /// Workflow.
-        workflow: String,
-    },
-    /// The built task image was built from another definition: its base or
-    /// a component changed after the build.
-    #[error(
-        "backend '{backend}' cannot run workflow '{workflow}': the built task image '{image}' \
-         in runtime.yaml was built from another task_image (its base or components changed): \
-         run `narsor-cli image build --push <registry-prefix>` again and update the catalogue"
-    )]
-    TaskImageStale {
-        /// Backend.
-        backend: String,
-        /// Workflow.
-        workflow: String,
-        /// The recorded image.
-        image: String,
-    },
-    /// A component of the global task image copies host files into HOME,
-    /// which a backend that runs images cannot do.
-    #[error(
-        "component '{component}' copies host files into HOME ('home'), which backend \
-         '{backend}' cannot do: it has no host to copy from. Install the files in the image or \
-         deliver them as a secret file"
-    )]
-    TaskImageHomeUnsupported {
-        /// Backend.
-        backend: String,
-        /// Component.
-        component: String,
-    },
     /// An image reference is malformed or not pinned to a digest.
     #[error("{field}: {error}")]
     InvalidImage {
@@ -175,32 +118,7 @@ pub enum LaunchError {
         /// What is wrong.
         error: ImageError,
     },
-    /// A backend that runs images needs the runtime bundle (R20).
-    #[error("backend '{0}' runs images, but no runtime bundle is configured in runtime.yaml")]
-    MissingRuntimeBundle(String),
-    /// The runtime catalogue is unusable.
-    #[error("runtime.yaml is invalid: {}", .0.join("; "))]
-    InvalidRuntime(Vec<String>),
-    /// The profile does not exist.
-    #[error("profile '{0}' is not defined")]
-    UnknownProfile(String),
-    /// The profile is unusable.
-    #[error("profile '{id}' is invalid: {}", problems.join("; "))]
-    InvalidProfile {
-        /// Profile id.
-        id: String,
-        /// Every problem.
-        problems: Vec<String>,
-    },
-    /// A profile names a tool the runtime catalogue does not have.
-    #[error("profile '{profile}' needs tool '{tool}', which runtime.yaml does not provide")]
-    UnknownTool {
-        /// Profile id.
-        profile: String,
-        /// Tool name.
-        tool: String,
-    },
-    /// The harness is unknown to this build or to the backend.
+    /// The harness is unknown to this build.
     #[error("unsupported harness '{harness}': {reason}")]
     UnsupportedHarness {
         /// Harness name.
@@ -208,20 +126,7 @@ pub enum LaunchError {
         /// Why.
         reason: String,
     },
-    /// A secret reference not on the backend's allow list (R19).
-    #[error(
-        "{wanted_by} needs secret reference '{secret}', which backend '{backend}' does not \
-         register"
-    )]
-    UnregisteredSecret {
-        /// Reference name.
-        secret: String,
-        /// Backend.
-        backend: String,
-        /// Who asked for it.
-        wanted_by: String,
-    },
-    /// The requested resources are unusable or above the backend's limit.
+    /// The requested resources are unusable.
     #[error("invalid resources: {0}")]
     InvalidResources(String),
     /// A catalogue file is broken.
@@ -246,18 +151,8 @@ impl LaunchError {
             LaunchError::UnsupportedWorkspace(_) => "unsupported_workspace",
             LaunchError::InvalidWorkspaceChoice(_) => "invalid_workspace_choice",
             LaunchError::InvalidCommit(_) => "invalid_commit",
-            LaunchError::MissingBaseImage { .. } => "missing_base_image",
-            LaunchError::TaskImageNeedsBuild { .. } => "task_image_needs_build",
-            LaunchError::TaskImageStale { .. } => "task_image_stale",
-            LaunchError::TaskImageHomeUnsupported { .. } => "task_image_home_unsupported",
             LaunchError::InvalidImage { .. } => "invalid_image",
-            LaunchError::MissingRuntimeBundle(_) => "missing_runtime_bundle",
-            LaunchError::InvalidRuntime(_) => "invalid_runtime",
-            LaunchError::UnknownProfile(_) => "unknown_profile",
-            LaunchError::InvalidProfile { .. } => "invalid_profile",
-            LaunchError::UnknownTool { .. } => "unknown_tool",
             LaunchError::UnsupportedHarness { .. } => "unsupported_harness",
-            LaunchError::UnregisteredSecret { .. } => "unregistered_secret",
             LaunchError::InvalidResources(_) => "invalid_resources",
             LaunchError::Catalog(_) | LaunchError::Registry(_) => "invalid_configuration",
         }
@@ -280,19 +175,6 @@ pub trait LaunchResolver: Send + Sync {
     /// Resolves and validates `intent` into the sealed launch spec, reading
     /// but never writing.
     fn resolve(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, LaunchError>;
-
-    /// Re-resolves only the catalogue-derived environment of the sealed
-    /// `spec` of an existing task, with the rules of creation:
-    /// base image, the task image (sealed only on a backend that
-    /// runs no images), the runtime bundle, tools, the profile by its stored
-    /// id and its secret references, and the workspace's git credentials.
-    /// The workspace, inputs, definition, resources, labels and fallback
-    /// harness stay as sealed, so an unchanged catalogue yields the stored
-    /// identity. Refused with the same errors as a create request.
-    fn resolve_environment(
-        &self,
-        spec: &TaskLaunchSpec,
-    ) -> Result<ResolvedEnvironment, LaunchError>;
 
     /// The slot-release periods of the server's backend record, read fresh
     /// from configuration on every call.

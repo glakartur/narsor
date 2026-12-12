@@ -336,16 +336,17 @@ pub(super) fn write_credential(dir: &Path, credential: &RunnerCredential) -> io:
 
 /// The arguments every runner of a task gets: the credential file of its
 /// workload directory `dir`, its storage, the digest of the launch spec it
-/// fetches (or finds on storage) and whom it reports to.
+/// fetches (or finds on storage) — with the identity of its environment
+/// when the controller assembled it — and whom it reports to.
 pub(super) fn task_args(
     task_id: &str,
     storage: &Path,
     dir: &Path,
-    launch_digest: &str,
+    (launch_digest, environment_digest): (&str, Option<&str>),
     control_plane: &str,
     incarnation: &str,
 ) -> Vec<OsString> {
-    vec![
+    let mut args: Vec<OsString> = vec![
         "--task-id".into(),
         task_id.into(),
         "--task-storage".into(),
@@ -358,7 +359,11 @@ pub(super) fn task_args(
         dir.join("credential").into(),
         "--incarnation".into(),
         incarnation.into(),
-    ]
+    ];
+    if let Some(digest) = environment_digest {
+        args.extend(["--environment-digest".into(), digest.into()]);
+    }
+    args
 }
 
 pub(super) fn io_error(what: &str, error: io::Error) -> BackendError {

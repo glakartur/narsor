@@ -31,13 +31,6 @@ impl LaunchResolver for NoLaunches {
         Err(no_backend())
     }
 
-    fn resolve_environment(
-        &self,
-        _spec: &narsor_engine::domain::TaskLaunchSpec,
-    ) -> Result<narsor_engine::domain::ResolvedEnvironment, LaunchError> {
-        Err(no_backend())
-    }
-
     fn slot_release_timings(&self) -> Result<SlotReleaseTimings, LaunchError> {
         Err(no_backend())
     }

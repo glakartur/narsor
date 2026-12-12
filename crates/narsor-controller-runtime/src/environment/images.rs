@@ -39,16 +39,28 @@ pub struct ImageProblem {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum TaskImageProblem {
     /// The image has components and no built image is recorded.
-    #[error("the global task image has components and was never built")]
+    #[error(
+        "the global task image has components and was never built: run `narsor-cli image \
+         build --push <registry-prefix>` and update the catalogue, or name an image in \
+         'globals.image' of the workflow"
+    )]
     NeedsBuild,
     /// A component copies host configuration, which an image cannot carry.
-    #[error("task image component '{component}' copies host configuration ('home')")]
+    #[error(
+        "task image component '{component}' copies host files into HOME ('home'), which a \
+         task that runs in an image cannot do: install the files in the image or deliver them \
+         as a secret file"
+    )]
     HomeUnsupported {
         /// The component.
         component: String,
     },
     /// The recorded image was built from another definition.
-    #[error("the built task image '{image}' was built from another definition")]
+    #[error(
+        "the built task image '{image}' was built from another task_image (its base or \
+         components changed): run `narsor-cli image build --push <registry-prefix>` again and \
+         update the catalogue"
+    )]
     Stale {
         /// The recorded image.
         image: String,

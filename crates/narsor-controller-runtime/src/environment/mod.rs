@@ -22,7 +22,7 @@ pub use assemble::{
     assemble, task_resources, ControllerKind, EnvironmentConfig, EnvironmentProblem,
     ResourceLimits, SecretLocator,
 };
-pub use catalog::{CatalogReadError, CatalogReader, LocatedRuntime};
+pub use catalog::{CatalogLayout, CatalogReadError, CatalogReader, LocatedRuntime};
 pub use images::{global_task_image, resolve_image, ImageProblem, TaskImageProblem};
 pub use profile::{ProfileRecord, ProfileSecret, DEFAULT_PROFILE};
 pub use secrets::{task_image_secrets, DeclaredSecret, SecretSet};

@@ -195,7 +195,7 @@ function HistoryDetailsBody({ store, row, onClone, onBack }) {
         ? html`<${Timeline} timeline=${run.timeline} />`
         : html`<p class=${run.kind === 'error' ? 'role-problem' : 'muted'}>${run.text}</p>`}
       <p class="muted small-text">The conversations, the events and the conductor chat were removed with the storage when the task was archived.</p>
-      <${Info} api=${store.api} task=${task} />
+      <${Info} task=${task} />
     </div>
   </section>`;
 }

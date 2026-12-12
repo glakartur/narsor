@@ -11,7 +11,7 @@ use crate::controller_protocol::credentials::ControllerIdentity;
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::*;
-use crate::domain::{TaskId, TaskLaunchSpec};
+use crate::domain::{ResolvedEnvironment, TaskId, TaskLaunchSpec};
 use crate::orchestration::{RunnerState, TaskRecord};
 
 impl ProtocolService {
@@ -190,7 +190,56 @@ impl ProtocolService {
                 ),
             ));
         }
-        Ok(record.launch_spec)
+        let mut spec = record.launch_spec;
+        // A refresh was asked for: the controller assembles the environment
+        // again, so it is not served the pinned one.
+        if record.environment_refresh_requested.is_some() && spec.is_controller_environment() {
+            spec.environment = None;
+        }
+        Ok(spec)
+    }
+
+    /// Pins the environment the lease holder assembled for a task whose
+    /// spec leaves it to the controller, at the task's current generation
+    /// (`PUT /controller/v1/tasks/:task_id/environment`). Refused for a spec
+    /// the server assembled, an environment that does not read or whose
+    /// identity does not match its content, a stale generation and, without
+    /// a refresh request, another environment than the pinned one.
+    pub fn report_environment(
+        &self,
+        identity: &ControllerIdentity,
+        task_id: &str,
+        report: EnvironmentReport,
+    ) -> ProtocolResult<EnvironmentReportResponse> {
+        let record = self.controller_task(identity, task_id)?;
+        let lease = self.require_lease(identity)?;
+        if lease.epoch != report.lease_epoch {
+            return Err(ProtocolError::conflict(
+                "stale_lease",
+                format!(
+                    "lease epoch {} is not the current epoch {}",
+                    report.lease_epoch, lease.epoch
+                ),
+            ));
+        }
+        let environment: ResolvedEnvironment =
+            serde_json::from_value(report.environment).map_err(|error| {
+                ProtocolError::bad_request(
+                    "invalid_environment",
+                    format!("the environment does not read: {error}"),
+                )
+            })?;
+        let record =
+            self.control
+                .pin_environment(&record.task_id, report.generation, environment)?;
+        self.notify(&record.task_id);
+        Ok(EnvironmentReportResponse {
+            environment_identity: record
+                .launch_spec
+                .pinned_environment()
+                .map(|environment| environment.identity.clone())
+                .unwrap_or_default(),
+        })
     }
 
     /// A task of the server, to the lease holder only, or `NotFound`.

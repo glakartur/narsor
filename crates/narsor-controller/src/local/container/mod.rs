@@ -565,7 +565,16 @@ impl ContainerRunners {
             task.task_id.as_str(),
             &storage,
             dir,
-            &spec.compute_digest(),
+            // A spec the server assembled has one digest only.
+            // R25: old-spec compatibility — remove when every task created before
+            // Phase B is archived or refreshed; see
+            // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+            (
+                &spec.compute_digest(),
+                spec.is_controller_environment()
+                    .then(|| spec.pinned_environment().map(|e| e.identity.as_str()))
+                    .flatten(),
+            ),
             &container.control_plane,
             &record.incarnation,
         );
@@ -764,6 +773,14 @@ fn container_inputs(
             .iter()
             .flat_map(|environment| &environment.secrets)
             .map(|secret| secret.name.clone()),
+    );
+    // A repository's git credential is delivered for git only, by name:
+    // the token store entry of that name.
+    secret_names.extend(
+        spec.workspace
+            .git_identities()
+            .filter_map(|identity| identity.credential.as_ref())
+            .map(|credential| credential.name.clone()),
     );
     Ok(ContainerInputs {
         local_sources,

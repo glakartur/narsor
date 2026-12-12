@@ -203,7 +203,6 @@ impl Fixture {
             .into_iter()
             .chain(task_text::attention_lines(&task))
             .chain(task_text::state_hint(&task))
-            .chain(task_text::environment_drift_line(&task))
             .chain(task_text::detail_lines(&task, None, None));
         texts.extend(lines.map(|line| line.text));
         texts

@@ -382,6 +382,10 @@ pub enum SettingKey {
     /// Host directories a task of this local controller may use as its
     /// workspace; not set: `server.local_workspace_roots`.
     LocalControllerWorkspaceRoots,
+    /// The catalogue this local controller reads `runtime/runtime.yaml` and
+    /// `profiles/` from when it assembles a task's environment; empty: the
+    /// catalogue of the server that starts it (`server.catalog`).
+    LocalControllerCatalog,
     /// How long a built task image is used before the controller checks
     /// its component versions again (Docker mode); `none` never checks.
     LocalDockerUpdateInterval,
@@ -411,7 +415,7 @@ pub enum SettingKey {
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 46] = [
+    pub const ALL: [SettingKey; 47] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
         SettingKey::CatalogDir,
@@ -450,6 +454,7 @@ impl SettingKey {
         SettingKey::LocalMode,
         SettingKey::LocalInsecureProcessMode,
         SettingKey::LocalControllerWorkspaceRoots,
+        SettingKey::LocalControllerCatalog,
         SettingKey::LocalDockerUpdateInterval,
         SettingKey::AgentArgs,
         SettingKey::ConductorModel,
@@ -512,6 +517,7 @@ impl SettingKey {
             SettingKey::LocalMode => "controller.local.mode",
             SettingKey::LocalInsecureProcessMode => "controller.local.insecure_process_mode",
             SettingKey::LocalControllerWorkspaceRoots => "controller.local.workspace_roots",
+            SettingKey::LocalControllerCatalog => "controller.local.catalog",
             SettingKey::LocalDockerUpdateInterval => "controller.local.docker.update_interval",
             SettingKey::AgentArgs => "runner.agent_args",
             SettingKey::ConductorModel => "runner.conductor.model",
@@ -544,6 +550,7 @@ impl SettingKey {
             | SettingKey::LocalMode
             | SettingKey::LocalInsecureProcessMode
             | SettingKey::LocalControllerWorkspaceRoots
+            | SettingKey::LocalControllerCatalog
             | SettingKey::LocalDockerUpdateInterval => return None,
             SettingKey::LogLevel => "log_level",
             SettingKey::CatalogDir => "catalog_dir",
@@ -662,6 +669,7 @@ impl SettingKey {
             | SettingKey::LocalMode
             | SettingKey::LocalInsecureProcessMode
             | SettingKey::LocalControllerWorkspaceRoots
+            | SettingKey::LocalControllerCatalog
             | SettingKey::LocalDockerUpdateInterval
             | SettingKey::AgentArgs
             | SettingKey::ConductorModel
@@ -736,6 +744,7 @@ impl SettingKey {
             | SettingKey::CorsAllowedOrigins
             | SettingKey::LocalWorkspaceRoots
             | SettingKey::LocalControllerWorkspaceRoots
+            | SettingKey::LocalControllerCatalog
             | SettingKey::LocalCodexHome
             | SettingKey::LocalClaudeConfigDir
             | SettingKey::LocalClaudeProfileSource

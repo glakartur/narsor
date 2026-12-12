@@ -44,7 +44,9 @@ use narsor_controller_runtime::backend::{
 };
 use narsor_engine::api::ClientError;
 use narsor_engine::controller_protocol::{RunnerClient, RunnerDirective, RunnerPollQuery};
-use narsor_engine::domain::{ExecutionStatus, TaskId, TaskLaunchSpec, WorkflowDefinition};
+use narsor_engine::domain::{
+    ExecutionStatus, ResolvedEnvironment, TaskId, TaskLaunchSpec, WorkflowDefinition,
+};
 use narsor_engine::orchestration::RunnerSnapshot;
 use narsor_protocol::controller::OperatorCommand;
 
@@ -264,6 +266,17 @@ impl FakeBackend {
 }
 
 impl ExecutionBackend for FakeBackend {
+    /// The environment the fake runs every task in: the harness the spec
+    /// asks for, else the server's default.
+    fn assemble_environment(&self, spec: &TaskLaunchSpec) -> Result<ResolvedEnvironment, String> {
+        let harness = spec
+            .harness
+            .clone()
+            .or_else(|| spec.default_harness.clone())
+            .unwrap_or_else(|| "claude-code".to_string());
+        Ok(ResolvedEnvironment::harness_only(harness))
+    }
+
     async fn changed(&self) {
         self.listener.woken().await;
     }

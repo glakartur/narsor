@@ -3793,12 +3793,7 @@ mod task_app_detail {
             press(&mut app, KeyCode::Char(']'));
             press(&mut app, KeyCode::Char(']'));
             assert_eq!(app.detail().tab(), DetailTab::Info);
-            let lines = info::lines(
-                app.list().selected().unwrap(),
-                None,
-                &Styles::new(false),
-                false,
-            );
+            let lines = info::lines(app.list().selected().unwrap(), &Styles::new(false), false);
             assert!(!lines.is_empty());
 
             // The next good read clears the message.
@@ -4343,7 +4338,7 @@ mod task_app_detail {
             runner.observed_at = idle.as_of - chrono::Duration::minutes(10);
             runner.last_contact_at = Some(idle.as_of - chrono::Duration::seconds(5));
             let row = |task: &_| {
-                flatten(&info::lines(task, None, &Styles::new(false), false))
+                flatten(&info::lines(task, &Styles::new(false), false))
                     .lines()
                     .find(|line| line.contains("last contact"))
                     .map(str::to_owned)
@@ -4367,7 +4362,7 @@ mod task_app_detail {
                 Some("not started yet, queued")
             );
 
-            let text = flatten(&info::lines(&task, None, &Styles::new(false), false));
+            let text = flatten(&info::lines(&task, &Styles::new(false), false));
             for expected in [
                 "Sealed inputs",
                 "launch digest",
@@ -4439,58 +4434,6 @@ mod task_app_detail {
             });
             assert_eq!(queue_text(&offline), "controller offline 4m");
             assert_eq!(queue_text(&queued("c", 3)), "queued");
-        }
-
-        /// *Info* compares the environment with the catalogue when it opens
-        /// and again for a new generation; no marker while the read runs.
-        #[tokio::test]
-        async fn info_reads_the_catalogue_comparison_on_opening_and_for_a_new_generation() {
-            use narsor::tui::task_app::tabs::info::drift_text;
-            use narsor_protocol::controller::EnvironmentDrift;
-            let row = |app: &TaskApp| {
-                let task = app.list().selected().unwrap();
-                let drift = app
-                    .detail()
-                    .view("a")
-                    .and_then(|view| view.info().drift(task.generation));
-                drift_text(drift).map(|(text, _)| text)
-            };
-            let mut app = app();
-            app.load(listing(vec![task("a", "stopped", 1)], "c"));
-            app.sync_detail().await;
-            assert!(app
-                .detail()
-                .view("a")
-                .is_none_or(|view| view.info().needs_drift_read(1)));
-
-            app.detail_mut().set_tab(DetailTab::Info);
-            app.sync_detail().await;
-            assert_eq!(
-                row(&app).as_deref(),
-                Some("could not check the match with the catalogue"),
-                "the server cannot be reached"
-            );
-
-            let mut differs = task("a", "stopped", 1);
-            differs.environment_drift = Some(EnvironmentDrift::Differs {
-                catalogue_identity: "env-2".to_string(),
-            });
-            app.on_drift_read("a", 1, Ok(differs));
-            assert_eq!(
-                row(&app).as_deref(),
-                Some("differs from the catalogue — use the action \"Refresh the environment\"")
-            );
-
-            let mut refreshed = task("a", "stopped", 1);
-            refreshed.generation = 2;
-            refreshed.revision = 2;
-            app.load(listing(vec![refreshed], "c2"));
-            assert_eq!(
-                row(&app),
-                None,
-                "no marker until the new generation is read"
-            );
-            assert!(app.detail().view("a").unwrap().info().needs_drift_read(2));
         }
     }
 
@@ -8456,34 +8399,11 @@ mod task_app_actions {
         }
 
         #[test]
-        fn the_bar_says_what_the_environment_refresh_found() {
-            use narsor_protocol::controller::{EnvironmentDiff, EnvironmentRefreshResult};
-            let refreshed = |diff: serde_json::Value| {
-                let diff = Box::new(serde_json::from_value::<EnvironmentDiff>(diff).unwrap());
-                EnvironmentRefreshResult::Refreshed {
-                    old_identity: "a".to_string(),
-                    new_identity: "b".to_string(),
-                    generation: 2,
-                    change_count: diff.change_count(),
-                    diff,
-                }
-            };
-            let two = refreshed(serde_json::json!({
-                "profile": {"before": "small", "after": "large"},
-                "tools": {"added": ["glab"], "removed": []}
-            }));
-            for (outcome, said) in [
-                (two, "environment refreshed — 2 changes"),
-                (
-                    EnvironmentRefreshResult::Unchanged {
-                        identity: "a".to_string(),
-                    },
-                    "environment unchanged",
-                ),
-            ] {
-                let text = environment_refresh_notice(&outcome);
-                assert!(text.starts_with(said), "{text}");
-            }
+        fn the_bar_says_the_environment_refresh_is_requested() {
+            use narsor_protocol::controller::EnvironmentRefreshResult;
+            let text =
+                environment_refresh_notice(&EnvironmentRefreshResult::Requested { generation: 2 });
+            assert!(text.starts_with("environment refresh requested"), "{text}");
         }
 
         #[test]

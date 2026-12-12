@@ -208,6 +208,7 @@ impl From<OrchestrationError> for ProtocolError {
             E::EnvironmentRefreshRefused { reason, .. } => {
                 Self::conflict("action_unavailable", reason)
             }
+            E::EnvironmentPinned { .. } => Self::conflict("environment_pinned", message),
             E::OperatorCommandAlreadySettled { .. } => {
                 Self::conflict("operator_command_already_settled", message)
             }

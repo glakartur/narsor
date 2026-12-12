@@ -34,7 +34,7 @@ use narsor_model::domain::{
     SecretReference, TaskLaunchSpec, TaskRepositorySource,
 };
 
-use super::catalog::{CatalogReader, LocatedRuntime};
+use super::catalog::{CatalogLayout, CatalogReader, LocatedRuntime};
 use super::images::{global_task_image, resolve_image};
 use super::profile::{ProfileRecord, DEFAULT_PROFILE};
 use super::secrets::{task_image_secrets, SecretSet};
@@ -44,6 +44,8 @@ use super::secrets::{task_image_secrets, SecretSet};
 pub struct EnvironmentConfig {
     /// The catalogue root holding `runtime/runtime.yaml` and `profiles/`.
     pub catalog_dir: PathBuf,
+    /// How the files under [`Self::catalog_dir`] are laid out.
+    pub catalog_layout: CatalogLayout,
     /// How the controller runs tasks.
     pub kind: ControllerKind,
     /// How a secret's name becomes its key.
@@ -152,7 +154,7 @@ pub fn assemble(
     check_local_paths(spec, &config.kind)?;
     task_resources(spec, config)?;
 
-    let reader = CatalogReader::new(&config.catalog_dir);
+    let reader = CatalogReader::with_layout(&config.catalog_dir, config.catalog_layout);
     let located = runtime(&reader)?;
     let runtime = located.as_ref().map(|located| &located.catalog);
     let global = runtime.and_then(|runtime| runtime.task_image.as_ref());

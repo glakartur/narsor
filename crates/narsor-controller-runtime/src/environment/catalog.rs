@@ -6,6 +6,15 @@
 //! {catalog}/runtime/components/  -- the scripts the task image names
 //! ```
 //!
+//! A Kubernetes controller reads the same files from the `narsor-catalog`
+//! ConfigMap, mounted read-only, whose keys are flat
+//! ([`CatalogLayout::Flat`]):
+//!
+//! ```text
+//! {dir}/runtime.yaml       -- the runtime catalogue
+//! {dir}/profile-{id}.yaml  -- one user profile per key
+//! ```
+//!
 //! One file per entry, the file name is the identifier. Nothing is cached:
 //! every lookup reads the file, so a change made by the operator applies to
 //! the next environment assembled, never to one already pinned (R18).
@@ -47,28 +56,58 @@ pub enum CatalogReadError {
     },
 }
 
+/// How the files of a catalogue root are laid out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CatalogLayout {
+    /// The catalogue directory: `runtime/runtime.yaml`, `profiles/{id}.yaml`.
+    #[default]
+    Tree,
+    /// The keys of a ConfigMap mounted as one directory: `runtime.yaml`,
+    /// `profile-{id}.yaml`.
+    Flat,
+}
+
 /// Reads the runtime catalogue and the profiles under one catalogue root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogReader {
     paths: CatalogPaths,
+    layout: CatalogLayout,
 }
 
 impl CatalogReader {
     /// The catalogue under `root`. Nothing is read here.
     pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self::with_layout(root, CatalogLayout::Tree)
+    }
+
+    /// The catalogue under `root`, laid out as `layout`.
+    pub fn with_layout(root: impl Into<PathBuf>, layout: CatalogLayout) -> Self {
         Self {
             paths: CatalogPaths::new(root),
+            layout,
         }
     }
 
     /// The profile `id`, or `None` when none is defined.
     pub fn profile(&self, id: &str) -> Result<Option<ProfileRecord>, CatalogReadError> {
-        Ok(
-            read_entry::<ProfileRecord>(&self.paths.profiles_dir(), id)?.map(|mut record| {
-                record.id = id.to_string();
-                record
-            }),
-        )
+        let record = match self.layout {
+            CatalogLayout::Tree => read_entry::<ProfileRecord>(&self.paths.profiles_dir(), id)?,
+            CatalogLayout::Flat => {
+                read_entry::<ProfileRecord>(self.paths.root(), &format!("profile-{id}"))?
+            }
+        };
+        Ok(record.map(|mut record| {
+            record.id = id.to_string();
+            record
+        }))
+    }
+
+    /// The directory the runtime catalogue and its scripts are in.
+    fn runtime_dir(&self) -> PathBuf {
+        match self.layout {
+            CatalogLayout::Tree => self.paths.runtime_dir(),
+            CatalogLayout::Flat => self.paths.root().to_path_buf(),
+        }
     }
 
     /// The runtime catalogue with the place it was read from, or `None`
@@ -85,17 +124,14 @@ impl CatalogReader {
         Ok(Some(LocatedRuntime {
             catalog,
             file,
-            script_dir: self.paths.runtime_dir(),
+            script_dir: self.runtime_dir(),
         }))
     }
 
     /// The runtime catalogue file in use, `None` when there is none.
     pub fn runtime_file(&self) -> Result<Option<PathBuf>, CatalogReadError> {
         for extension in EXTENSIONS {
-            let file = self
-                .paths
-                .runtime_dir()
-                .join(format!("runtime.{extension}"));
+            let file = self.runtime_dir().join(format!("runtime.{extension}"));
             if file_exists(&file)? {
                 return Ok(Some(file));
             }

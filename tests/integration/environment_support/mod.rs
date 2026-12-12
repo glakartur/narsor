@@ -9,10 +9,14 @@
 
 #![allow(dead_code)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use narsor_engine::domain::{ImageSpec, ResourceProfile, SecretDelivery};
+use narsor_controller_runtime::environment::{
+    assemble, CatalogLayout, ControllerKind, EnvironmentConfig, EnvironmentProblem, ResourceLimits,
+    SecretLocator,
+};
+use narsor_engine::domain::{ImageSpec, ResourceProfile, SecretDelivery, TaskLaunchSpec};
 use narsor_engine::environment::{
     BackendLimits, BackendRecord, BackendSecret, EnvironmentCatalog, LaunchResolver, RecordKind,
     RuntimeCatalog, SecretDeliveryMode, ServerController,
@@ -121,35 +125,20 @@ pub fn seed_catalog(root: &Path) {
 /// The catalogue resolver over `root`, for a server whose tasks an external
 /// controller runs: its one backend is the one file in `backends/`.
 pub fn resolver(root: &Path) -> CatalogLaunchResolver {
-    resolver_with_local_roots(root, vec![root.to_path_buf()])
-}
-
-/// Like [`resolver`], with an explicit allow-list of host directories a
-/// local workspace may be taken from.
-pub fn resolver_with_local_roots(
-    root: &Path,
-    local_workspace_roots: Vec<std::path::PathBuf>,
-) -> CatalogLaunchResolver {
     resolver_with(
         root,
-        local_workspace_roots,
         Arc::new(StaticHarnessDefaults::builtin("claude-code")),
     )
 }
 
 /// Like [`resolver`], with the harness defaults of `harness` — a live
 /// selector makes the control plane hand running tasks its default (U7).
-pub fn resolver_with(
-    root: &Path,
-    local_workspace_roots: Vec<std::path::PathBuf>,
-    harness: Arc<dyn HarnessDefaults>,
-) -> CatalogLaunchResolver {
+pub fn resolver_with(root: &Path, harness: Arc<dyn HarnessDefaults>) -> CatalogLaunchResolver {
     CatalogLaunchResolver::new(
         root,
         WorkflowResolver::with_user_dir(root, None),
         OwnerDefaults {
             default_profile: "default".to_string(),
-            local_workspace_roots,
         },
         harness,
     )
@@ -169,7 +158,7 @@ pub fn seeded_catalog_resolver_with(
     harness: Arc<dyn HarnessDefaults>,
 ) -> Arc<CatalogLaunchResolver> {
     seed_catalog(root);
-    Arc::new(resolver_with(root, vec![root.to_path_buf()], harness))
+    Arc::new(resolver_with(root, harness))
 }
 
 /// Lets backend `id` run only `harnesses` from now on.
@@ -183,4 +172,44 @@ pub fn restrict_harnesses(root: &Path, id: &str, harnesses: &[&str]) {
 
 pub fn seeded_resolver(root: &Path) -> Arc<dyn LaunchResolver> {
     seeded_catalog_resolver(root)
+}
+
+/// The task Secret of [`kubernetes_environment`].
+pub const TASK_SECRET: &str = "narsor-task-secrets";
+
+/// What a Kubernetes controller assembles environments from, over the
+/// catalogue directory at `root`: default task resources of 1 CPU and
+/// 2 GiB, at most 4 CPUs and 8 GiB, secrets in [`TASK_SECRET`].
+pub fn kubernetes_environment(root: &Path) -> EnvironmentConfig {
+    EnvironmentConfig {
+        catalog_dir: root.to_path_buf(),
+        catalog_layout: CatalogLayout::Tree,
+        kind: ControllerKind::Images {
+            resources: ResourceLimits {
+                default: ResourceProfile::new(1000, 2048),
+                max: ResourceProfile::new(4000, 8192),
+            },
+        },
+        secret_locator: SecretLocator::InSecret(TASK_SECRET.to_string()),
+    }
+}
+
+/// What a local controller assembles environments from, over the catalogue
+/// directory at `root`, allowing workspaces below `workspace_roots`.
+pub fn local_environment(root: &Path, workspace_roots: Vec<PathBuf>) -> EnvironmentConfig {
+    EnvironmentConfig {
+        catalog_dir: root.to_path_buf(),
+        catalog_layout: CatalogLayout::Tree,
+        kind: ControllerKind::Local { workspace_roots },
+        secret_locator: SecretLocator::ByName,
+    }
+}
+
+/// `spec` with the environment the controller of `config` assembles for
+/// it, as the control plane pins it.
+pub fn pinned(
+    spec: &TaskLaunchSpec,
+    config: &EnvironmentConfig,
+) -> Result<TaskLaunchSpec, EnvironmentProblem> {
+    assemble(spec, config).map(|environment| spec.clone().with_environment(environment))
 }

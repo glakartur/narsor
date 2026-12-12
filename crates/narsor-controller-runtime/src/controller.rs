@@ -97,10 +97,12 @@ use crate::backend::{
     TaskResources, WorkloadLaunch, WorkloadPhase, WorkloadState,
 };
 use crate::launch_specs::{verify_launch_spec, LaunchSpecs};
+use narsor_model::domain::TaskLaunchSpec;
 use narsor_protocol::controller::{
-    AckResponse, CommandAck, CommandsResponse, DesiredAction, DesiredCommand, HeartbeatResponse,
-    LeaseView, Observation, ObservedSummary, ReportRequest, ReportResponse, ResourceIdentity,
-    RunnerCredentialRequest, RunnerCredentialResponse, RunnerState,
+    AckResponse, CommandAck, CommandsResponse, DesiredAction, DesiredCommand, EnvironmentReport,
+    EnvironmentReportResponse, HeartbeatResponse, LeaseView, Observation, ObservedSummary,
+    ReportRequest, ReportResponse, ResourceIdentity, RunnerCredentialRequest,
+    RunnerCredentialResponse, RunnerState,
 };
 use narsor_protocol::identifier::TaskId;
 use narsor_shared::api_error::ClientError;
@@ -180,6 +182,15 @@ pub trait ControllerLink: Send + Sync + 'static {
         task_id: &str,
         generation: u64,
     ) -> impl Future<Output = Result<Value, ClientError>> + Send;
+    /// `PUT /controller/v1/tasks/:task_id/environment`: pins the
+    /// environment the controller assembled for a task whose spec leaves
+    /// it to the controller. Refused with `stale_generation` once the task
+    /// moved past the report's generation.
+    fn report_environment(
+        &self,
+        task_id: &str,
+        report: &EnvironmentReport,
+    ) -> impl Future<Output = Result<EnvironmentReportResponse, ClientError>> + Send;
 }
 
 /// Timing and policy of a controller.
@@ -317,6 +328,9 @@ enum SpecMissing {
     /// The spec is malformed or its content does not match the command's
     /// digest: nothing may be created from it.
     Invalid,
+    /// The controller cannot assemble the task's environment: what is
+    /// missing or wrong, for the owner.
+    Environment(String),
 }
 
 /// How one task's reconciliation ended.
@@ -872,6 +886,11 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             Ok(spec) => spec,
             Err(SpecMissing::Refused) => return Ok(Progress::Settling),
             Err(SpecMissing::Invalid) => return Ok(Progress::Settled),
+            // Nothing is created: the task stops with the problem.
+            Err(SpecMissing::Environment(problem)) => {
+                let detail = format!("environment problem: {problem}");
+                return self.lost(context, observed, true, detail).await;
+            }
         };
 
         let incarnation = new_incarnation(&context.task.workload, command.generation);
@@ -1190,6 +1209,11 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         let launch_spec = match self.launch_spec(context).await? {
             Ok(spec) => spec,
             Err(SpecMissing::Refused) => return Ok(Progress::Settling),
+            Err(SpecMissing::Environment(problem)) => {
+                tracing::warn!(task = %task_id, %problem, "controller: no reader: the environment cannot be assembled");
+                self.hold_reader_back(task_id);
+                return Ok(Progress::Settling);
+            }
             Err(SpecMissing::Invalid) => {
                 self.hold_reader_back(task_id);
                 return Ok(Progress::Settling);
@@ -1401,6 +1425,13 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
     /// The task's launch spec for the command's generation: the one fetched
     /// earlier, else fetched now and kept once its recomputed content digest
     /// equals the command's (KTD3). The spec itself is never logged.
+    ///
+    /// A spec that leaves the environment to the controller and carries none
+    /// (the first start, or a refresh was asked for) gets one here: the
+    /// backend assembles it from its own configuration, the control plane
+    /// pins it, and only then is it kept with the spec. One that carries its
+    /// pinned environment is used as it is; the backend checks it again when
+    /// it creates the workload.
     async fn launch_spec(
         &self,
         context: &TaskContext<'_>,
@@ -1416,7 +1447,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                     .fetch_launch_spec(task_id.as_str(), command.generation),
             )
             .await?;
-        let spec = match fetched {
+        let mut spec = match fetched {
             Ok(spec) => spec,
             Err(reason) => {
                 tracing::debug!(task = %task_id, %reason, "controller: launch spec refused");
@@ -1432,9 +1463,69 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             );
             return Ok(Err(SpecMissing::Invalid));
         }
+        if let Some(missing) = self.assemble_if_missing(context, &spec).await? {
+            match missing {
+                Ok(environment) => spec["environment"] = environment,
+                Err(missing) => return Ok(Err(missing)),
+            }
+        }
         self.launch_specs
             .insert(task_id, command.generation, spec.clone());
         Ok(Ok(spec))
+    }
+
+    /// The environment the backend assembles for the verified `spec`, once
+    /// the control plane pinned it, as JSON; `None` when the spec needs none
+    /// (the server assembled it, or it carries its pinned one).
+    async fn assemble_if_missing(
+        &self,
+        context: &TaskContext<'_>,
+        spec: &Value,
+    ) -> Result<Option<Result<Value, SpecMissing>>, Interrupt> {
+        let command = context.command;
+        let task_id = &command.task_id;
+        let typed: TaskLaunchSpec = match serde_json::from_value(spec.clone()) {
+            Ok(typed) => typed,
+            // Verified a moment ago: it reads.
+            Err(_) => return Ok(Some(Err(SpecMissing::Invalid))),
+        };
+        // A spec the server assembled is used as it is.
+        // R25: old-spec compatibility — remove when every task created before
+        // Phase B is archived or refreshed; see
+        // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+        if !typed.is_controller_environment() || typed.pinned_environment().is_some() {
+            return Ok(None);
+        }
+        let environment = match self.backend.assemble_environment(&typed) {
+            Ok(environment) => environment,
+            Err(problem) => {
+                tracing::warn!(task = %task_id, %problem, "controller: the task's environment cannot be assembled");
+                return Ok(Some(Err(SpecMissing::Environment(problem))));
+            }
+        };
+        let environment = match serde_json::to_value(&environment) {
+            Ok(environment) => environment,
+            Err(error) => {
+                return Ok(Some(Err(SpecMissing::Environment(format!(
+                    "the environment cannot be written: {error}"
+                )))))
+            }
+        };
+        let report = EnvironmentReport {
+            lease_epoch: context.epoch,
+            generation: command.generation,
+            environment: environment.clone(),
+        };
+        match self
+            .call(self.link.report_environment(task_id.as_str(), &report))
+            .await?
+        {
+            Ok(_) => Ok(Some(Ok(environment))),
+            Err(reason) => {
+                tracing::debug!(task = %task_id, %reason, "controller: the environment was not pinned");
+                Ok(Some(Err(SpecMissing::Refused)))
+            }
+        }
     }
 
     /// Removes the task's compute; `None` when the backend failed.
@@ -1675,6 +1766,8 @@ mod tests {
         launched_spec: Option<Value>,
         /// How many times a task was observed.
         observed: usize,
+        /// Why the environment cannot be assembled, when it cannot.
+        assembly_problem: Option<String>,
     }
 
     impl StubBackend {
@@ -1691,6 +1784,7 @@ mod tests {
                     failing_starts: 0,
                     launched_spec: None,
                     observed: 0,
+                    assembly_problem: None,
                 })),
                 specs: LaunchSpecs::default(),
             }
@@ -1706,6 +1800,18 @@ mod tests {
     }
 
     impl ExecutionBackend for StubBackend {
+        fn assemble_environment(
+            &self,
+            _spec: &TaskLaunchSpec,
+        ) -> Result<narsor_model::domain::ResolvedEnvironment, String> {
+            self.say("assemble_environment");
+            match self.state().assembly_problem.clone() {
+                Some(problem) => Err(problem),
+                None => Ok(narsor_model::domain::ResolvedEnvironment::harness_only(
+                    "claude-code",
+                )),
+            }
+        }
         fn launch_specs(&self) -> Option<LaunchSpecs> {
             Some(self.specs.clone())
         }
@@ -1931,6 +2037,9 @@ mod tests {
         }
         async fn report(&self, report: &ReportRequest) -> Result<ReportResponse, ClientError> {
             self.say(&format!("report {:?}", report.observation));
+            if let Some(detail) = &report.summary.detail {
+                self.say(&format!("detail {detail}"));
+            }
             Ok(ReportResponse {
                 applied: true,
                 runner_state: match report.observation {
@@ -1978,6 +2087,19 @@ mod tests {
                 return Err(error);
             }
             Ok(self.spec.lock().unwrap().clone())
+        }
+        async fn report_environment(
+            &self,
+            _task_id: &str,
+            report: &EnvironmentReport,
+        ) -> Result<EnvironmentReportResponse, ClientError> {
+            self.say("report_environment");
+            Ok(EnvironmentReportResponse {
+                environment_identity: report.environment["identity"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            })
         }
     }
 
@@ -2428,6 +2550,67 @@ mod tests {
         assert_eq!(rig.backend.state().launched_spec, Some(spec_json()));
         let accepted = position(&rig.log, "report StartAccepted").expect("accepted");
         assert!(accepted < position(&rig.log, "fetch_launch_spec").unwrap());
+    }
+
+    /// A spec that leaves the environment to the controller, served as the
+    /// control plane serves it before the first start.
+    fn controller_spec() -> TaskLaunchSpec {
+        TaskLaunchSpec::for_controller(
+            "wf",
+            1,
+            serde_json::json!({}),
+            narsor_model::domain::TaskWorkspace::none(),
+            narsor_model::domain::EnvironmentRequest::default(),
+        )
+    }
+
+    /// A [`Rig`] whose control plane serves [`controller_spec`] for a task
+    /// that is to be provisioned.
+    fn controller_spec_rig() -> Rig {
+        let spec = controller_spec();
+        let mut command = desired(RunnerState::Provisioning, DesiredAction::Provision, false);
+        command.launch_digest = spec.digest.clone();
+        let rig = Rig::new(command);
+        *rig.link.spec.lock().unwrap() = serde_json::to_value(&spec).unwrap();
+        rig
+    }
+
+    #[tokio::test]
+    async fn a_first_start_assembles_pins_and_launches_with_the_environment() {
+        let mut rig = controller_spec_rig();
+
+        rig.controller.step().await;
+
+        let assembled = position(&rig.log, "assemble_environment").expect("assembled");
+        let pinned = position(&rig.log, "report_environment").expect("pinned");
+        let provisioned = position(&rig.log, "provision").expect("provisioned");
+        assert!(
+            assembled < pinned && pinned < provisioned,
+            "{:?}",
+            said(&rig.log)
+        );
+        let launched: TaskLaunchSpec =
+            serde_json::from_value(rig.backend.state().launched_spec.clone().unwrap()).unwrap();
+        let environment = launched.pinned_environment().expect("launched with it");
+        assert!(environment.identity_is_valid());
+        assert!(launched
+            .check_pinned_digest(&controller_spec().digest)
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_environment_problem_stops_the_task_and_creates_nothing() {
+        let mut rig = controller_spec_rig();
+        rig.backend.state().assembly_problem = Some("profile 'ops' is not defined".into());
+
+        rig.controller.step().await;
+
+        assert_eq!(count(&rig.log, "report_environment"), 0);
+        assert_eq!(count(&rig.log, "issue_runner_credential"), 0);
+        assert_eq!(count(&rig.log, "provision"), 0);
+        assert!(said(&rig.log).contains(&"report WorkloadLost { state_known: true }".to_string()));
+        assert!(said(&rig.log)
+            .contains(&"detail environment problem: profile 'ops' is not defined".to_string()));
     }
 
     #[tokio::test]

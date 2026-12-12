@@ -26,8 +26,9 @@ use crate::backend::{
 };
 use crate::controller::ControllerLink;
 use narsor_protocol::controller::{
-    AckResponse, CommandAck, CommandsResponse, HeartbeatResponse, LeaseView, ReportRequest,
-    ReportResponse, RunnerCredentialRequest, RunnerCredentialResponse,
+    AckResponse, CommandAck, CommandsResponse, EnvironmentReport, EnvironmentReportResponse,
+    HeartbeatResponse, LeaseView, ReportRequest, ReportResponse, RunnerCredentialRequest,
+    RunnerCredentialResponse,
 };
 use narsor_protocol::identifier::TaskId;
 use narsor_shared::api_error::ClientError;
@@ -311,6 +312,13 @@ impl<B: ExecutionBackend> Probed<B> {
 }
 
 impl<B: ExecutionBackend> ExecutionBackend for Probed<B> {
+    fn assemble_environment(
+        &self,
+        spec: &narsor_model::domain::TaskLaunchSpec,
+    ) -> Result<narsor_model::domain::ResolvedEnvironment, String> {
+        self.inner.assemble_environment(spec)
+    }
+
     fn launch_specs(&self) -> Option<crate::launch_specs::LaunchSpecs> {
         self.inner.launch_specs()
     }
@@ -566,5 +574,14 @@ impl<L: ControllerLink> ControllerLink for SeverableLink<L> {
     ) -> Result<serde_json::Value, ClientError> {
         self.check()?;
         self.inner.fetch_launch_spec(task_id, generation).await
+    }
+
+    async fn report_environment(
+        &self,
+        task_id: &str,
+        report: &EnvironmentReport,
+    ) -> Result<EnvironmentReportResponse, ClientError> {
+        self.check()?;
+        self.inner.report_environment(task_id, report).await
     }
 }

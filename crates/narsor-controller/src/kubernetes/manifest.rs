@@ -58,6 +58,31 @@ use narsor_model::domain::{ImageReference, ResolvedImage, SecretReference, TaskL
 use narsor_shared::config::{HarnessHome, AGENT_ARGS_ENV};
 pub use narsor_shared::kubernetes_backend::{split_secret_key, KubernetesBackendConfig};
 
+use narsor_controller_runtime::environment::{
+    task_resources, CatalogLayout, ControllerKind, EnvironmentConfig, ResourceLimits, SecretLocator,
+};
+use narsor_model::domain::ResourceProfile;
+
+/// What the Kubernetes controller assembles environments from: the
+/// mounted `narsor-catalog` ConfigMap (flat keys), its task resources and
+/// the task Secret every declared secret is a key of.
+pub fn environment_config(config: &KubernetesBackendConfig) -> EnvironmentConfig {
+    let profile = |settings: narsor_shared::kubernetes_backend::TaskResourceSettings| {
+        ResourceProfile::new(settings.cpu_millicores, settings.memory_mib)
+    };
+    EnvironmentConfig {
+        catalog_dir: config.catalog_dir.clone().into(),
+        catalog_layout: CatalogLayout::Flat,
+        kind: ControllerKind::Images {
+            resources: ResourceLimits {
+                default: profile(config.default_task_resources),
+                max: profile(config.max_task_resources()),
+            },
+        },
+        secret_locator: SecretLocator::InSecret(config.task_secret.clone()),
+    }
+}
+
 /// Component label of a read-only runner's Pod.
 pub const READER_COMPONENT: &str = "reader";
 
@@ -153,6 +178,10 @@ pub struct LaunchPlan {
     pub environment_identity: String,
     /// The spec's content digest, recomputed (not its `digest` field).
     pub spec_digest: String,
+    /// The identity of the environment the controller assembled, for a
+    /// spec that leaves it to the controller (`--environment-digest`);
+    /// `None` for a spec the server assembled.
+    pub environment_digest: Option<String>,
     /// The repository's pinned base image (`repo@sha256:…`).
     pub base_image: String,
     /// The pinned runtime bundle.
@@ -186,8 +215,12 @@ fn check_image(what: &str, image: &ResolvedImage) -> BackendResult<String> {
 }
 
 /// Validates a launch's structure — before any API call — and returns what
-/// the Pod is built from.
-pub fn plan(launch: &WorkloadLaunch) -> BackendResult<LaunchPlan> {
+/// the Pod is built from, with the task resources and the task Secret of
+/// `config`.
+pub fn plan(
+    launch: &WorkloadLaunch,
+    config: &KubernetesBackendConfig,
+) -> BackendResult<LaunchPlan> {
     let spec: TaskLaunchSpec = serde_json::from_value(launch.launch_spec.clone())
         .map_err(|error| rejected(format!("the launch spec is malformed: {error}")))?;
     let environment = spec
@@ -223,9 +256,17 @@ pub fn plan(launch: &WorkloadLaunch) -> BackendResult<LaunchPlan> {
         });
     }
 
-    let resources = spec
-        .resources
-        .ok_or_else(|| rejected("the launch spec carries no resource profile"))?;
+    let controller_spec = spec.is_controller_environment();
+    let resources = if controller_spec {
+        task_resources(&spec, &environment_config(config))
+            .map_err(|problem| rejected(problem.to_string()))?
+    } else {
+        // R25: old-spec compatibility — remove when every task created
+        // before Phase B is archived or refreshed; see
+        // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+        spec.resources
+    }
+    .ok_or_else(|| rejected("the launch spec carries no resource profile"))?;
     let problems = resources.problems();
     if !problems.is_empty() {
         return Err(rejected(format!(
@@ -234,16 +275,28 @@ pub fn plan(launch: &WorkloadLaunch) -> BackendResult<LaunchPlan> {
         )));
     }
 
-    let mut references: Vec<&SecretReference> = environment.secrets.iter().collect();
+    let mut references: Vec<SecretReference> = environment.secrets.clone();
     // Every repository of the task is cloned by the same runner, each with
-    // its own credential.
+    // its own credential. A controller spec names it only: it is the key of
+    // that name in the task Secret.
     references.extend(
         spec.workspace
             .git_identities()
-            .filter_map(|git| git.credential.as_ref()),
+            .filter_map(|git| git.credential.clone())
+            .map(|mut credential| {
+                // A spec the server assembled keeps the key it stored.
+                // R25: old-spec compatibility — remove when every task created before
+                // Phase B is archived or refreshed; see
+                // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+                if controller_spec {
+                    credential.key =
+                        SecretLocator::InSecret(config.task_secret.clone()).key(&credential.name);
+                }
+                credential
+            }),
     );
     let mut secrets: BTreeMap<String, SecretFile> = BTreeMap::new();
-    for reference in references {
+    for reference in &references {
         if let Some(problem) = reference.delivery.problem() {
             return Err(rejected(format!("secret '{}': {problem}", reference.name)));
         }
@@ -290,6 +343,7 @@ pub fn plan(launch: &WorkloadLaunch) -> BackendResult<LaunchPlan> {
     Ok(LaunchPlan {
         environment_identity: environment.identity.clone(),
         spec_digest: spec.compute_digest(),
+        environment_digest: controller_spec.then(|| environment.identity.clone()),
         base_image,
         runtime_bundle,
         tools,
@@ -458,11 +512,18 @@ pub fn pod(
         "--launch-digest".into(),
         plan.spec_digest.clone(),
     ];
+    if let Some(digest) = &plan.environment_digest {
+        args.push("--environment-digest".into());
+        args.push(digest.clone());
+    }
     if !plan.secrets.is_empty() {
         // One projected source per Secret, each listing only the approved
         // keys: nothing else of that Secret becomes visible.
         let mut by_secret: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
         for file in &plan.secrets {
+            // Optional: a key missing from the Secret does not keep the Pod
+            // from starting; the runner checks every declared secret before
+            // work and names the missing one.
             by_secret
                 .entry(file.secret.as_str())
                 .or_default()
@@ -470,7 +531,9 @@ pub fn pod(
         }
         let sources: Vec<Value> = by_secret
             .into_iter()
-            .map(|(secret, items)| json!({ "secret": { "name": secret, "items": items } }))
+            .map(|(secret, items)| {
+                json!({ "secret": { "name": secret, "items": items, "optional": true } })
+            })
             .collect();
         volumes.push(json!({
             "name": "tool-secrets",

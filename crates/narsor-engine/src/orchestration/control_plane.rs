@@ -234,6 +234,7 @@ impl ControlPlane {
             reader_lease: None,
             resume_message: None,
             resume_message_taken: Vec::new(),
+            environment_refresh_requested: None,
             watched_gate: None,
             exiting_gates: Vec::new(),
             provenance: request.provenance,
@@ -574,71 +575,121 @@ impl ControlPlane {
         )
     }
 
-    /// Stores `environment` in the task's launch spec: the environment
-    /// refresh, the one change a sealed spec allows (R4, R5, R8, R9).
+    /// Records the owner's request to assemble the task's environment again
+    /// (`task refresh-env`, R14): the controller does it at the task's next
+    /// start and reports the result ([`Self::pin_environment`]), which then
+    /// records whether it changed.
     ///
-    /// `environment` is the sealed result of the environment-only resolve;
-    /// one whose identity does not match its content is refused with
-    /// `InvalidLaunchSpec`. The workflow, inputs, workspace, resources and
-    /// labels of the spec are kept and the spec is resealed. Refused as
-    /// [`TaskRecord::check_environment_refresh`] says (`StaleGeneration`,
-    /// `EnvironmentRefreshRefused`), checked under the task lock, so a
-    /// command that raced in wins and the record is left as it was.
+    /// Refused as [`TaskRecord::check_environment_refresh`] says
+    /// (`StaleGeneration`, `EnvironmentRefreshRefused`), checked under the
+    /// task lock, so a command that raced in wins and the record is left as
+    /// it was. The generation moves on, so a pending start or a policy
+    /// command of the old one is refused as stale and the controller fetches
+    /// the spec again. The event names `requested_by`, the server-side owner
+    /// reference, never a value from the request.
     ///
-    /// An environment with the stored identity writes and announces nothing
-    /// ([`EnvironmentRefreshResult::Unchanged`]). Otherwise the generation
-    /// moves on and the runner state, resume counters and reservation stay:
-    /// the controller fetches and verifies the new spec by the new
-    /// generation, and a policy command issued for the old one (an
-    /// automatic resume, a slot release) is refused as stale. The event
-    /// names `requested_by`, the server-side owner reference, never a value
-    /// from the request.
-    pub fn refresh_environment(
+    /// A spec the server assembled becomes a controller spec here
+    /// ([`crate::domain::TaskLaunchSpec::into_controller_spec`]): the controller assembles
+    /// its environment from then on.
+    pub fn request_environment_refresh(
         &self,
         task_id: &TaskId,
-        environment: ResolvedEnvironment,
         requested_by: OwnerRef,
         expected_generation: Option<u64>,
     ) -> Result<(TaskRecord, EnvironmentRefreshResult)> {
-        if !environment.identity_is_valid() {
-            return Err(OrchestrationError::InvalidLaunchSpec(task_id.clone()));
-        }
         self.mutate(task_id, |record, _now| {
             record.check_environment_refresh(expected_generation)?;
-            let spec = &mut record.launch_spec;
             // R25: old-spec compatibility — remove when every task created
             // before Phase B is archived or refreshed; see
             // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
-            let Some(current) = spec.pinned_environment() else {
-                return Err(OrchestrationError::InvalidLaunchSpec(task_id.clone()));
-            };
-            if environment.identity == current.identity {
-                return Ok(Mutation::Unchanged(EnvironmentRefreshResult::Unchanged {
-                    identity: environment.identity,
-                }));
+            if !record.launch_spec.is_controller_environment() {
+                let previous = record.launch_spec.pinned_environment().cloned();
+                let mut converted = record.launch_spec.clone().into_controller_spec();
+                // The old environment stays pinned until the controller
+                // reports the new one: the refresh event compares them.
+                converted.environment = previous;
+                record.launch_spec = converted;
             }
-            let diff = Box::new(current.diff(&environment));
-            let old_identity = current.identity.clone();
-            let new_identity = environment.identity.clone();
-            *spec = spec.clone().with_environment(environment);
+            record.environment_refresh_requested = Some(requested_by.clone());
             record.generation += 1;
-            let result = EnvironmentRefreshResult::Refreshed {
-                old_identity: old_identity.clone(),
-                new_identity: new_identity.clone(),
-                generation: record.generation,
-                change_count: diff.change_count(),
-                diff: diff.clone(),
-            };
             Ok(Mutation::Changed(
-                TaskEventKind::EnvironmentRefreshed {
-                    requested_by,
-                    old_identity,
-                    new_identity,
-                    diff,
+                TaskEventKind::EnvironmentRefreshRequested { requested_by },
+                EnvironmentRefreshResult::Requested {
+                    generation: record.generation,
                 },
-                result,
             ))
         })
+    }
+
+    /// Pins `environment`, which the lease holder assembled for the task's
+    /// controller spec at `generation`, as the task's environment.
+    ///
+    /// The first report pins it (`EnvironmentAssembled`). After a refresh
+    /// request it replaces the pinned one and records
+    /// `EnvironmentRefreshed` with the difference, or `EnvironmentUnchanged`
+    /// when the identity is the same, and the request is cleared. Without a
+    /// request a pinned task keeps its environment: the same one again
+    /// changes nothing, another one is refused (`EnvironmentPinned`).
+    /// Refused with `InvalidLaunchSpec` for a spec the server assembled or
+    /// an environment whose identity does not match its content, and with
+    /// `StaleGeneration` once the task moved past `generation`. The digest
+    /// of the spec does not cover the environment, so it does not change.
+    pub fn pin_environment(
+        &self,
+        task_id: &TaskId,
+        generation: u64,
+        environment: ResolvedEnvironment,
+    ) -> Result<TaskRecord> {
+        if !environment.identity_is_valid() {
+            return Err(OrchestrationError::InvalidLaunchSpec(task_id.clone()));
+        }
+        let (record, ()) = self.mutate(task_id, |record, _now| {
+            record.check_generation(generation)?;
+            let spec = &record.launch_spec;
+            if !spec.is_controller_environment() {
+                return Err(OrchestrationError::InvalidLaunchSpec(task_id.clone()));
+            }
+            let current = spec.pinned_environment().cloned();
+            let event = match (current, record.environment_refresh_requested.take()) {
+                (None, requested) => {
+                    let identity = environment.identity.clone();
+                    match requested {
+                        // A converted old spec keeps none to compare with.
+                        Some(requested_by) => TaskEventKind::EnvironmentRefreshed {
+                            requested_by,
+                            old_identity: String::new(),
+                            new_identity: identity,
+                            diff: Box::default(),
+                        },
+                        None => TaskEventKind::EnvironmentAssembled { identity },
+                    }
+                }
+                (Some(current), None) if current.identity == environment.identity => {
+                    return Ok(Mutation::Unchanged(()));
+                }
+                (Some(current), None) => {
+                    return Err(OrchestrationError::EnvironmentPinned {
+                        task_id: task_id.clone(),
+                        identity: current.identity,
+                    });
+                }
+                (Some(current), Some(requested_by)) if current.identity == environment.identity => {
+                    TaskEventKind::EnvironmentUnchanged {
+                        requested_by,
+                        identity: current.identity,
+                    }
+                }
+                (Some(current), Some(requested_by)) => TaskEventKind::EnvironmentRefreshed {
+                    requested_by,
+                    old_identity: current.identity.clone(),
+                    new_identity: environment.identity.clone(),
+                    diff: Box::new(current.diff(&environment)),
+                },
+            };
+            record.launch_spec = record.launch_spec.clone().with_environment(environment);
+            Ok(Mutation::Changed(event, ()))
+        })?;
+        Ok(record)
     }
 
     /// Ends the slot hold of a `Stopped` task whose deadline passed: the

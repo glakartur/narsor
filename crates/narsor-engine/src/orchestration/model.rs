@@ -444,6 +444,12 @@ pub struct TaskRecord {
     /// retry of any of them still reads as a replay.
     #[serde(default)]
     pub resume_message_taken: Vec<String>,
+    /// The owner who asked to assemble the task's environment again
+    /// (`task refresh-env`), until the controller reported the new one at
+    /// the next start. While it is set the controller is served the spec
+    /// without its pinned environment, so it assembles one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_refresh_requested: Option<OwnerRef>,
     /// The wait episode of the `decision` gate with a `watch` block the
     /// task waits at, as its runner reported it; `None` while it waits at
     /// no such gate. The control plane keeps one queue entry for it

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::fmt;
 
 use crate::launch_specs::LaunchSpecs;
+use narsor_model::domain::{ResolvedEnvironment, TaskLaunchSpec};
 use narsor_protocol::identifier::TaskId;
 use narsor_protocol::launch::{unsupported_launch_spec_version, LaunchSpecEnvelope};
 use serde_json::Value;
@@ -170,11 +171,38 @@ impl WorkloadLaunch {
     /// runner is passed (`--launch-digest`) and checks the spec it fetches
     /// against (KTD3). The controller checked it equals its command's.
     pub fn launch_digest(&self) -> BackendResult<String> {
-        serde_json::from_value::<narsor_model::domain::TaskLaunchSpec>(self.launch_spec.clone())
-            .map(|spec| spec.compute_digest())
-            .map_err(|error| {
-                BackendError::rejected(format!("the launch spec is malformed: {error}"))
-            })
+        self.typed_spec().map(|spec| spec.compute_digest())
+    }
+
+    /// The identity of the environment the controller assembled or the
+    /// control plane pinned, for a spec that leaves the environment to the
+    /// controller: the value the runner is passed (`--environment-digest`)
+    /// and checks the environment it fetches against. `None` for a spec the
+    /// server assembled, whose digest covers its environment. A controller
+    /// spec without an environment is refused: nothing may start on it.
+    pub fn environment_digest(&self) -> BackendResult<Option<String>> {
+        let spec = self.typed_spec()?;
+        // R25: old-spec compatibility — remove when every task created before
+        // Phase B is archived or refreshed; see
+        // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+        if !spec.is_controller_environment() {
+            return Ok(None);
+        }
+        let environment = spec
+            .pinned_environment()
+            .ok_or_else(|| BackendError::rejected("the task's environment is not assembled yet"))?;
+        if !environment.identity_is_valid() {
+            return Err(BackendError::rejected(
+                "the task's environment does not match its identity",
+            ));
+        }
+        Ok(Some(environment.identity.clone()))
+    }
+
+    fn typed_spec(&self) -> BackendResult<TaskLaunchSpec> {
+        serde_json::from_value::<TaskLaunchSpec>(self.launch_spec.clone()).map_err(|error| {
+            BackendError::rejected(format!("the launch spec is malformed: {error}"))
+        })
     }
 }
 
@@ -390,6 +418,13 @@ pub trait ExecutionBackend: Send + Sync + 'static {
         &self,
         task: &TaskResources,
     ) -> impl Future<Output = BackendResult<Removal>> + Send;
+
+    /// Assembles and seals the environment of `spec`, a spec that leaves
+    /// it to the controller, from the backend's own configuration
+    /// (`crate::environment::assemble`). The error names what is missing
+    /// or wrong, for the owner: the task stops with it and nothing is
+    /// created.
+    fn assemble_environment(&self, spec: &TaskLaunchSpec) -> Result<ResolvedEnvironment, String>;
 
     /// The launch-spec cache of a backend that needs a task's spec after
     /// [`Self::provision`] or [`Self::resume`] returned (KTD4). The

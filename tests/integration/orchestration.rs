@@ -6651,8 +6651,8 @@ fn owner() -> OwnerRef {
     OwnerRef::new("oidc:https://issuer|artur")
 }
 
-/// The task's environment as a refresh resolves it from a catalogue that
-/// gained a task image with one component.
+/// The task's pinned environment with a task image of one component
+/// added: what the controller assembles after the catalogue gained it.
 fn environment_with_task_image(
     fx: &Fixture,
     id: &str,
@@ -6684,93 +6684,75 @@ fn refresh(
     id: &str,
     expected_generation: Option<u64>,
 ) -> Result<(TaskRecord, EnvironmentRefreshResult), OrchestrationError> {
-    let environment = environment_with_task_image(fx, id);
     fx.control
-        .refresh_environment(&task(id), environment, owner(), expected_generation)
+        .request_environment_refresh(&task(id), owner(), expected_generation)
+}
+
+fn events_after(fx: &Fixture, id: &str, revision: u64) -> Vec<TaskEventKind> {
+    fx.control
+        .events_since(&task(id), revision)
+        .unwrap()
+        .into_iter()
+        .map(|event| event.kind)
+        .collect()
 }
 
 #[test]
-fn refreshing_a_stopped_task_reseals_its_spec_under_a_new_generation_the_controller_fetches() {
+fn a_refresh_asks_the_controller_for_a_new_environment_and_records_what_changed() {
     use narsor_engine::controller_protocol::{ControllerIdentity, ProtocolError, ProtocolService};
     let fx = stopped_fixture();
     let before = fx.control.task(&task("task-1")).unwrap();
+    // A task created before Phase B: the server assembled its environment.
+    assert!(!before.launch_spec.is_controller_environment());
+    let old_identity = before
+        .launch_spec
+        .pinned_environment()
+        .unwrap()
+        .identity
+        .clone();
 
-    let (record, outcome) = refresh(&fx, "task-1", Some(before.generation)).expect("refreshed");
+    let (record, outcome) = refresh(&fx, "task-1", Some(before.generation)).expect("requested");
 
-    let EnvironmentRefreshResult::Refreshed {
-        old_identity,
-        new_identity,
-        generation,
-        change_count,
-        diff,
-    } = outcome
-    else {
-        panic!("the environment changed: {outcome:?}");
-    };
-    assert_eq!(diff.task_image_components.added, vec!["glab".to_string()]);
-    assert_eq!(change_count, diff.change_count());
     assert_eq!(
-        (old_identity.as_str(), new_identity.as_str(), generation),
-        (
-            before
-                .launch_spec
-                .pinned_environment()
-                .unwrap()
-                .identity
-                .as_str(),
-            record
-                .launch_spec
-                .pinned_environment()
-                .unwrap()
-                .identity
-                .as_str(),
-            record.generation
-        )
+        outcome,
+        EnvironmentRefreshResult::Requested {
+            generation: before.generation + 1
+        }
     );
     assert_eq!(record.generation, before.generation + 1);
     assert_eq!(record.runner_state, RunnerState::Stopped);
     assert_eq!(record.resume, before.resume);
+    assert_eq!(record.environment_refresh_requested, Some(owner()));
+    // The refresh made it a controller spec of the same definition.
     let (old, new) = (&before.launch_spec, &record.launch_spec);
+    assert!(new.is_controller_environment());
     assert_ne!(new.digest, old.digest);
     assert!(new.digest_is_valid());
-    assert!(new.pinned_environment().unwrap().task_image.is_some());
     assert_eq!(
         (
             &new.workflow_id,
-            new.workflow_version,
             &new.inputs,
-            &new.workspace
+            &new.workspace,
+            &new.definition,
+            new.resources
         ),
         (
             &old.workflow_id,
-            old.workflow_version,
             &old.inputs,
-            &old.workspace
+            &old.workspace,
+            &old.definition,
+            old.resources
         )
     );
     assert_eq!(
-        (&new.definition, new.resources),
-        (&old.definition, old.resources)
-    );
-    let events: Vec<TaskEventKind> = fx
-        .control
-        .events_since(&task("task-1"), before.revision)
-        .unwrap()
-        .into_iter()
-        .map(|event| event.kind)
-        .collect();
-    assert_eq!(
-        events,
-        vec![TaskEventKind::EnvironmentRefreshed {
-            requested_by: owner(),
-            old_identity: old.pinned_environment().unwrap().identity.clone(),
-            new_identity: new.pinned_environment().unwrap().identity.clone(),
-            diff,
+        events_after(&fx, "task-1", before.revision),
+        vec![TaskEventKind::EnvironmentRefreshRequested {
+            requested_by: owner()
         }]
     );
 
-    // The controller fetches the spec by the new generation and verifies it
-    // against the digest its command carries; the old generation is gone.
+    // The controller is served the definition without the environment, by
+    // the new generation only, and pins the one it assembled.
     let service = ProtocolService::new(
         fx.reopen(),
         crate::environment_support::seeded_resolver(fx.root.path()),
@@ -6781,6 +6763,7 @@ fn refreshing_a_stopped_task_reseals_its_spec_under_a_new_generation_the_control
     let served = service
         .launch_spec(&controller, "task-1", record.generation)
         .expect("the spec of the new generation");
+    assert!(served.pinned_environment().is_none());
     served
         .check_pinned_digest(&new.digest)
         .expect("the served spec verifies against the new digest");
@@ -6791,48 +6774,77 @@ fn refreshing_a_stopped_task_reseals_its_spec_under_a_new_generation_the_control
         matches!(&stale, ProtocolError::Conflict { code, .. } if *code == "stale_generation"),
         "{stale:?}"
     );
+
+    let assembled = environment_with_task_image(&fx, "task-1");
+    let pinned = fx
+        .control
+        .pin_environment(&task("task-1"), record.generation, assembled.clone())
+        .expect("pinned");
+
+    assert_eq!(pinned.environment_refresh_requested, None);
+    assert_eq!(pinned.generation, record.generation);
+    assert_eq!(
+        pinned.launch_spec.digest, new.digest,
+        "the definition digest stays"
+    );
+    assert_eq!(pinned.launch_spec.pinned_environment(), Some(&assembled));
+    let Some(TaskEventKind::EnvironmentRefreshed {
+        requested_by,
+        old_identity: reported_old,
+        new_identity,
+        diff,
+    }) = events_after(&fx, "task-1", record.revision).pop()
+    else {
+        panic!("a refresh event");
+    };
+    assert_eq!(requested_by, owner());
+    assert_eq!(
+        (reported_old, new_identity),
+        (old_identity, assembled.identity)
+    );
+    assert_eq!(diff.task_image_components.added, vec!["glab".to_string()]);
+    assert!(service
+        .launch_spec(&controller, "task-1", record.generation)
+        .unwrap()
+        .pinned_environment()
+        .is_some());
 }
 
 #[test]
-fn an_unchanged_environment_writes_nothing_and_a_stale_generation_is_refused() {
+fn an_unchanged_environment_is_recorded_as_such_and_a_stale_generation_is_refused() {
     let fx = stopped_fixture();
     let before = fx.control.task(&task("task-1")).unwrap();
     let same = before.launch_spec.environment.clone().unwrap();
-
-    let (record, outcome) = fx
-        .control
-        .refresh_environment(&task("task-1"), same, owner(), Some(before.generation))
-        .expect("an unchanged environment is no error");
-
-    assert_eq!(
-        outcome,
-        EnvironmentRefreshResult::Unchanged {
-            identity: before
-                .launch_spec
-                .pinned_environment()
-                .unwrap()
-                .identity
-                .clone()
-        }
-    );
-    assert_eq!(
-        (record.generation, record.revision),
-        (before.generation, before.revision)
-    );
-    assert!(fx
-        .control
-        .events_since(&task("task-1"), before.revision)
-        .unwrap()
-        .is_empty());
-
     let stale = refresh(&fx, "task-1", Some(before.generation - 1)).unwrap_err();
     assert!(
         matches!(stale, OrchestrationError::StaleGeneration { .. }),
         "{stale:?}"
     );
+    let (requested, _) = refresh(&fx, "task-1", Some(before.generation)).unwrap();
+
+    let pinned = fx
+        .control
+        .pin_environment(&task("task-1"), requested.generation, same.clone())
+        .expect("pinned");
+
+    assert_eq!(pinned.launch_spec.pinned_environment(), Some(&same));
+    assert_eq!(pinned.environment_refresh_requested, None);
     assert_eq!(
-        fx.control.task(&task("task-1")).unwrap().revision,
-        before.revision
+        events_after(&fx, "task-1", requested.revision),
+        vec![TaskEventKind::EnvironmentUnchanged {
+            requested_by: owner(),
+            identity: same.identity.clone(),
+        }]
+    );
+    // Without a request a pinned task keeps its environment.
+    let other = environment_with_task_image(&fx, "task-1");
+    let refused = fx
+        .control
+        .pin_environment(&task("task-1"), requested.generation, other)
+        .unwrap_err();
+    assert!(
+        matches!(refused, OrchestrationError::EnvironmentPinned { .. }),
+        "{refused:?}"
     );
 }
 
@@ -7010,7 +7022,7 @@ fn a_queued_or_interrupted_task_is_refreshed_in_place_and_old_policy_commands_go
             .unwrap_or_else(|error| panic!("{case}: {error}"));
 
         assert!(
-            matches!(outcome, EnvironmentRefreshResult::Refreshed { .. }),
+            matches!(outcome, EnvironmentRefreshResult::Requested { .. }),
             "{case}"
         );
         assert_eq!(record.runner_state, state, "{case}");

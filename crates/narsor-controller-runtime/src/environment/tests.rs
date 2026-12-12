@@ -79,6 +79,7 @@ fn spec(workspace: TaskWorkspace, profile: &str, required: bool) -> TaskLaunchSp
 fn local(catalog: &Path, roots: Vec<PathBuf>) -> EnvironmentConfig {
     EnvironmentConfig {
         catalog_dir: catalog.to_path_buf(),
+        catalog_layout: CatalogLayout::Tree,
         kind: ControllerKind::Local {
             workspace_roots: roots,
         },
@@ -90,6 +91,7 @@ fn kubernetes(catalog: &Path) -> EnvironmentConfig {
     let default = ResourceProfile::new(1000, 2048);
     EnvironmentConfig {
         catalog_dir: catalog.to_path_buf(),
+        catalog_layout: CatalogLayout::Tree,
         kind: ControllerKind::Images {
             resources: ResourceLimits {
                 default,
@@ -137,8 +139,18 @@ fn a_local_controller_seals_the_task_image_and_keys_secrets_by_name() {
 
 #[test]
 fn a_kubernetes_controller_pins_images_and_keys_secrets_in_its_task_secret() {
+    // The ConfigMap's flat keys, as the Kubernetes controller mounts them.
     let catalog = catalogue(&pinned("base", 'a'));
-    let config = kubernetes(&catalog.0);
+    let flat = TempDir::new();
+    let copy = |from: &str, to: &str| {
+        flat.write(to, &std::fs::read_to_string(catalog.0.join(from)).unwrap());
+    };
+    copy("runtime/runtime.yaml", "runtime.yaml");
+    copy("profiles/dev.yaml", "profile-dev.yaml");
+    let config = EnvironmentConfig {
+        catalog_layout: CatalogLayout::Flat,
+        ..kubernetes(&flat.0)
+    };
     let spec = spec(TaskWorkspace::none(), "dev", true);
 
     let environment = assemble(&spec, &config).unwrap();

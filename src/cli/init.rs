@@ -773,6 +773,12 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
          server.local_workspace_roots.",
     ),
     (
+        SettingKey::LocalControllerCatalog,
+        "\"\"",
+        "Catalogue this local controller reads runtime.yaml and profiles from; empty: the \
+         server's catalogue.",
+    ),
+    (
         SettingKey::LocalDockerUpdateInterval,
         "24h",
         "How long a built task image is used before its component versions are checked again, or none.",

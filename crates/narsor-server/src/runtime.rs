@@ -126,6 +126,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
 
     let control_plane = recover_orchestration_at_startup(ControlPlane::new(paths.clone()));
 
+    log_server_assembled_tasks(&control_plane);
     check_server_backend(config.catalog_dir(), controller)?;
     // A harness without a model for a tier is a configuration error found
     // here, not a step that fails hours into a task.
@@ -339,6 +340,32 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
 
 /// Refuses to start when the catalogue gives the server no backend record
 /// for `controller`; the error names what it found.
+/// Logs how many unarchived tasks still run in an environment the server
+/// assembled before Phase B: when it reaches zero, the compatibility path
+/// for them can go.
+// R25: old-spec compatibility — remove when every task created before
+// Phase B is archived or refreshed; see
+// docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+fn log_server_assembled_tasks(control_plane: &ControlPlane) {
+    match control_plane.list_tasks() {
+        Ok(tasks) => {
+            let count = tasks
+                .iter()
+                .filter(|task| task.archive.is_none() && !task.runner_state.is_archival())
+                .filter(|task| !task.launch_spec.is_controller_environment())
+                .count();
+            tracing::info!(
+                count,
+                "daemon: unarchived tasks whose environment the server assembled (refresh or \
+                 archive them; at zero the compatibility path can be removed)"
+            );
+        }
+        Err(error) => {
+            tracing::warn!(%error, "daemon: cannot count the tasks on server-assembled environments")
+        }
+    }
+}
+
 fn check_server_backend(catalog_dir: &Path, controller: ServerController) -> Result<()> {
     EnvironmentCatalog::new(catalog_dir)
         .server_backend(controller)
@@ -359,6 +386,7 @@ fn local_controller_settings(
     config_args.extend(local_controller::default_args(
         plan.network_server,
         &config.list(SettingKey::LocalWorkspaceRoots),
+        config.catalog_dir(),
     ));
     Ok(LocalControllerSettings {
         program,

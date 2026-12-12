@@ -124,6 +124,28 @@ pub struct LaunchSpecQuery {
     pub generation: u64,
 }
 
+/// `PUT /controller/v1/tasks/:task_id/environment`: the environment the
+/// controller assembled for a task whose spec leaves it to the controller,
+/// sealed with its identity. Only the lease holder may send it, for the
+/// task's current desired generation; the control plane stores it as the
+/// task's pinned environment without reading it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EnvironmentReport {
+    /// Fencing epoch of the sender's lease.
+    pub lease_epoch: u64,
+    /// The desired generation the environment was assembled for.
+    pub generation: u64,
+    /// The sealed `ResolvedEnvironment`, as JSON.
+    pub environment: serde_json::Value,
+}
+
+/// Answer to an [`EnvironmentReport`]: the identity the task is pinned to
+/// now.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EnvironmentReportResponse {
+    pub environment_identity: String,
+}
+
 /// Controller command response.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CommandsResponse {

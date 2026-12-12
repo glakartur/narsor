@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::automations::{
     AutomationCatalog, AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
 };
-use crate::domain::{ResolvedEnvironment, TaskLaunchSpec, WorkflowDefinition};
+use crate::domain::{TaskLaunchSpec, WorkflowDefinition};
 use crate::environment::{LaunchError, LaunchIntent, LaunchResolver, SlotReleaseTimings};
 
 /// Resolves no launch. Serves the automation catalogue under `catalog`, if
@@ -26,13 +26,6 @@ fn no_backend() -> LaunchError {
 
 impl LaunchResolver for NoLaunches {
     fn resolve(&self, _intent: &LaunchIntent) -> Result<TaskLaunchSpec, LaunchError> {
-        Err(no_backend())
-    }
-
-    fn resolve_environment(
-        &self,
-        _spec: &TaskLaunchSpec,
-    ) -> Result<ResolvedEnvironment, LaunchError> {
         Err(no_backend())
     }
 

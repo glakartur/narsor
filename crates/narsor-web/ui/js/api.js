@@ -191,7 +191,6 @@ export class Api {
   tasks(archived = false) { return this.get('/control/v1/tasks', { archived }); }
   task(taskId) { return this.get(`/control/v1/tasks/${path(taskId)}`); }
   /** The task with its environment compared with the catalogue: costs the server a catalogue read. */
-  taskWithDrift(taskId, signal) { return this.get(`/control/v1/tasks/${path(taskId)}`, { drift: true }, { signal }); }
   /** A new task's launch built from the task and the current catalogue, or a refusal with the reason. */
   cloneDraft(taskId, signal) { return this.get(`/control/v1/tasks/${path(taskId)}/clone-draft`, undefined, { signal }); }
   createTask(request) { return this.post('/control/v1/tasks', request); }

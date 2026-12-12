@@ -18,7 +18,8 @@ pub use narsor_protocol::launch::{
 use narsor_protocol::launch::LaunchSpecEnvelope;
 
 use super::environment::{
-    canonical_sha256, ResolvedEnvironment, ResolvedImage, ResourceProfile, TaskWorkspace,
+    canonical_sha256, ImageSource, ResolvedEnvironment, ResolvedImage, ResourceProfile,
+    TaskWorkspace,
 };
 use super::{DefinitionShape, WorkflowDefinition};
 
@@ -458,6 +459,40 @@ impl TaskLaunchSpec {
     /// the environment, so it stays as it is.
     pub fn with_environment(mut self, environment: ResolvedEnvironment) -> Self {
         self.environment = Some(environment);
+        self.digest = self.compute_digest();
+        self
+    }
+
+    /// The spec a refresh makes of a spec the server assembled: a controller
+    /// spec with the same definition that asks the controller for what the
+    /// stored environment holds — its profile (required unless it is the
+    /// implicit `default`), its harness, and a base image the workflow or
+    /// the repository chose — and keeps the resources as the request. The
+    /// environment is dropped and the definition digest resealed. A
+    /// controller spec is returned as it is.
+    // R25: old-spec compatibility — remove when every task created before
+    // Phase B is archived or refreshed; see
+    // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+    pub fn into_controller_spec(mut self) -> Self {
+        if self.is_controller_environment() {
+            return self;
+        }
+        if let Some(environment) = self.environment.take() {
+            let profile = environment.profile.id.clone();
+            self.profile = Some(ProfileRequest {
+                required: profile != "default",
+                id: profile,
+            });
+            self.harness = Some(environment.harness.clone());
+            self.default_harness = Some(environment.harness.clone());
+            self.base_image = environment.base_image.clone().filter(|image| {
+                matches!(
+                    image.source,
+                    ImageSource::Workflow { .. } | ImageSource::Repository { .. }
+                )
+            });
+        }
+        self.environment_source = EnvironmentSource::Controller;
         self.digest = self.compute_digest();
         self
     }

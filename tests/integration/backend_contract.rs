@@ -20,7 +20,7 @@ use narsor_controller::local::backend::{LocalBackend, LocalBackendConfig};
 use narsor_controller::local::paths::{ControllerStatePaths, ControllerWorkPaths};
 use narsor_controller_runtime::backend::{ExecutionBackend, TaskResources};
 use narsor_engine::domain::{
-    ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec, TaskWorkspace,
+    EnvironmentRequest, ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec, TaskWorkspace,
 };
 
 // ---------------------------------------------------------------------------
@@ -163,8 +163,20 @@ async fn the_launch_spec_is_served_to_the_current_working_runner_only() {
     };
     let worker = runner(false);
 
-    let spec = worker.launch_spec().await.expect("the worker's spec");
-    assert_eq!(spec, serde_json::to_value(contract_launch_spec()).unwrap());
+    let spec: TaskLaunchSpec =
+        serde_json::from_value(worker.launch_spec().await.expect("the worker's spec")).unwrap();
+    // The definition the server sealed, with the environment the
+    // controller pinned.
+    let environment = spec.pinned_environment().expect("the pinned environment");
+    assert!(environment.identity_is_valid());
+    assert_eq!(
+        contract_launch_spec().with_environment(environment.clone()),
+        spec
+    );
+    assert_eq!(
+        h.record("task-1").launch_spec.pinned_environment(),
+        Some(environment)
+    );
 
     h.must("task-1", OwnerCommand::Pause, "pause-1");
     h.wait_runner_state("task-1", RunnerState::Stopped).await;
@@ -497,8 +509,27 @@ mod incremental_reads {
 // The local adapter
 // ---------------------------------------------------------------------------
 
-/// A launch spec of the contract's workflow, for either adapter.
+/// A launch spec of the contract's workflow, for either adapter: a new
+/// task's, whose environment the controller assembles.
 fn contract_launch_spec() -> TaskLaunchSpec {
+    let definition = backend_contract_support::workflow();
+    TaskLaunchSpec::for_controller(
+        definition.id.clone(),
+        definition.version,
+        serde_json::json!({}),
+        TaskWorkspace::none(),
+        EnvironmentRequest {
+            default_harness: Some("claude-code".to_string()),
+            ..EnvironmentRequest::default()
+        },
+    )
+    .with_definition(&definition)
+    .expect("snapshot the definition")
+}
+
+/// The same task created before Phase B: the server assembled its
+/// environment, and its one digest covers it.
+fn server_assembled_launch_spec() -> TaskLaunchSpec {
     let definition = backend_contract_support::workflow();
     TaskLaunchSpec::new(
         definition.id.clone(),
@@ -522,13 +553,17 @@ impl ContractTarget for LocalTarget {
 
     fn setup(scratch: &Path) -> Option<Self> {
         let program = stub_runner::install(&scratch.join("bin"));
-        Some(Self {
-            config: LocalBackendConfig::with_program(
-                ControllerStatePaths::new(scratch.join("state")),
-                ControllerWorkPaths::new(scratch.join("work")),
-                program,
-            ),
-        })
+        let mut config = LocalBackendConfig::with_program(
+            ControllerStatePaths::new(scratch.join("state")),
+            ControllerWorkPaths::new(scratch.join("work")),
+            program,
+        );
+        // An empty catalogue: the default profile, the default harness.
+        config.environment = Some(crate::environment_support::local_environment(
+            &scratch.join("catalog"),
+            Vec::new(),
+        ));
+        Some(Self { config })
     }
 
     fn backend(&self) -> LocalBackend {
@@ -611,6 +646,30 @@ contract_suite!(
     crate::backend_contract_support::local_docker::LocalDockerTarget,
     ignore = "starts runner processes and kills their process groups; run with --include-ignored"
 );
+
+/// R25: a task created before Phase B starts with the environment the
+/// server assembled, and its runner checks the one digest that covers it.
+/// A new task's runner checks the definition digest and the identity of
+/// the environment the controller pinned: the whole `local` suite runs on
+/// such tasks.
+#[ignore = "starts runner processes and kills their process groups; run with --include-ignored"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_the_server_assembled_runs_with_its_stored_environment() {
+    use backend_contract_support::Harness;
+    use narsor_engine::orchestration::RunnerState;
+
+    let Some(mut h) = Harness::<LocalTarget>::new().await else {
+        return;
+    };
+    h.start_controller();
+    h.create_with("task-1", server_assembled_launch_spec());
+    h.wait_runner_state("task-1", RunnerState::Running).await;
+
+    assert_eq!(
+        h.record("task-1").launch_spec,
+        server_assembled_launch_spec()
+    );
+}
 
 /// D58 with containers: a container removed from outside (`docker rm -f`)
 /// is observed as absent, and the automatic resume starts a new container
@@ -705,7 +764,11 @@ async fn removing_a_dead_runners_workload_kills_what_it_left_running() {
         generation: 1,
         incarnation: "task-1-g1".into(),
         lease_epoch: 1,
-        launch_spec: serde_json::to_value(contract_launch_spec()).unwrap(),
+        launch_spec: serde_json::to_value(
+            contract_launch_spec()
+                .with_environment(ResolvedEnvironment::harness_only("claude-code")),
+        )
+        .unwrap(),
         control_plane_url: "http://127.0.0.1:9".into(),
         credential: RunnerCredential::new("nsr.test"),
     };

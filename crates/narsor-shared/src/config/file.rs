@@ -880,6 +880,18 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
             Ok(SettingValue::Text(file))
         }
 
+        SettingKey::LocalControllerCatalog => {
+            let written = text.trim();
+            let dir = expand_home(written)?;
+            if !dir.is_empty() && !std::path::Path::new(&dir).is_absolute() {
+                return Err(format!(
+                    "'{written}' is not an absolute path; name the catalogue directory \
+                     absolutely, or leave it empty for the server's"
+                ));
+            }
+            Ok(SettingValue::Text(dir))
+        }
+
         SettingKey::LocalCodexHome
         | SettingKey::LocalClaudeConfigDir
         | SettingKey::LocalClaudeProfileSource => {

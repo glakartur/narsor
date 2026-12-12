@@ -53,6 +53,48 @@ pub struct KubernetesBackendConfig {
     /// launch Secret that never arrived) before it counts as dead.
     #[serde(default = "default_start_timeout")]
     pub start_timeout_secs: u64,
+    /// Where the `narsor-catalog` ConfigMap is mounted read-only: its flat
+    /// keys `runtime.yaml` and `profile-<id>.yaml` are what the controller
+    /// assembles a task's environment from.
+    #[serde(default = "default_catalog_dir")]
+    pub catalog_dir: String,
+    /// The one Secret of the task namespace a task's credentials come from:
+    /// every secret a task declares is the key of its name, mounted as an
+    /// optional item, so a missing key is the runner's report, not a Pod
+    /// that never starts.
+    #[serde(default = "default_task_secret")]
+    pub task_secret: String,
+    /// What a task gets when its owner asks for no resources.
+    #[serde(default = "default_task_resources")]
+    pub default_task_resources: TaskResourceSettings,
+    /// The most one task may ask for; not set: the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_task_resources: Option<TaskResourceSettings>,
+}
+
+/// CPU and memory of a task Pod.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskResourceSettings {
+    /// CPU in millicores (`1000` = one core).
+    pub cpu_millicores: u32,
+    /// Memory in MiB.
+    pub memory_mib: u64,
+}
+
+fn default_catalog_dir() -> String {
+    "/etc/narsor/catalog".to_string()
+}
+
+fn default_task_secret() -> String {
+    "narsor-task-secrets".to_string()
+}
+
+fn default_task_resources() -> TaskResourceSettings {
+    TaskResourceSettings {
+        cpu_millicores: 1000,
+        memory_mib: 2048,
+    }
 }
 
 fn default_storage_mib() -> u64 {
@@ -84,7 +126,18 @@ impl KubernetesBackendConfig {
             fs_group: default_id(),
             claude_profile_secret: None,
             start_timeout_secs: default_start_timeout(),
+            catalog_dir: default_catalog_dir(),
+            task_secret: default_task_secret(),
+            default_task_resources: default_task_resources(),
+            max_task_resources: None,
         }
+    }
+
+    /// The most one task may ask for: [`Self::max_task_resources`], else the
+    /// default.
+    pub fn max_task_resources(&self) -> TaskResourceSettings {
+        self.max_task_resources
+            .unwrap_or(self.default_task_resources)
     }
 
     /// Every problem with the configuration, empty when it is usable. The
@@ -123,6 +176,27 @@ impl KubernetesBackendConfig {
         }
         if self.start_timeout_secs == 0 {
             problems.push("start_timeout_secs must be at least 1".to_string());
+        }
+        if !self.catalog_dir.starts_with('/') {
+            problems.push(format!(
+                "catalog_dir '{}' is not an absolute path",
+                self.catalog_dir
+            ));
+        }
+        if !is_dns_subdomain(&self.task_secret) {
+            problems.push(format!(
+                "task_secret '{}' is not a valid Secret name",
+                self.task_secret
+            ));
+        }
+        let default = self.default_task_resources;
+        let max = self.max_task_resources();
+        if default.cpu_millicores == 0 || default.memory_mib == 0 {
+            problems.push("default_task_resources must ask for some CPU and memory".to_string());
+        }
+        if default.cpu_millicores > max.cpu_millicores || default.memory_mib > max.memory_mib {
+            problems
+                .push("default_task_resources must not be above max_task_resources".to_string());
         }
         problems
     }

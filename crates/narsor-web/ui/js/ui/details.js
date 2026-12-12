@@ -115,7 +115,7 @@ function DetailsBody({ store, state, task, now, onBack, onActions, onQueue }) {
   else if (tab === 'events') content = html`<${Events} api=${api} task=${task} />`;
   else if (tab === 'conductor') content = html`<${Conductor} key=${task.task_id} store=${store} task=${task} />`;
   else if (tab === 'state') content = html`<${State} key=${task.task_id} api=${api} task=${task} />`;
-  else content = html`<${Info} api=${api} task=${task} />`;
+  else content = html`<${Info} task=${task} />`;
 
   return html`
     <section class="pane details-pane" aria-label="Task details">

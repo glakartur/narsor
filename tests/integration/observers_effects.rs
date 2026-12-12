@@ -14,7 +14,6 @@ use narsor_engine::controller_protocol::{
     ClaimedObserverRun, ProtocolError, ProtocolService, RunOutcome, RunReport,
 };
 use narsor_engine::domain::TaskId;
-use narsor_engine::environment::EnvironmentCatalog;
 use narsor_engine::observers::{AutomationKey, AutomationRecord, RunStatus};
 use narsor_engine::orchestration::{Clock, ControlPlane, OwnerRef, TaskEventKind};
 use narsor_engine::persistence::ServerStatePaths;
@@ -236,32 +235,25 @@ fn an_installation_with_no_owner_yet_creates_no_task() {
 
 #[test]
 fn a_refused_request_creates_nothing_and_a_later_call_tries_again() {
-    // The catalogue has no backend (yet), then the request names a workflow
-    // the catalogue does not have.
+    // The request names a workflow the catalogue does not have (yet).
     let fx = Fixture::new();
     let run = fx.claim();
-    let backend_file = fx.root.join("backends/k8s.yaml");
-    std::fs::remove_file(&backend_file).unwrap();
-    let on_later_backend = issue("ABC-1");
     let mut unknown_workflow = issue("ABC-1");
-    unknown_workflow["launch"]["workflow_id"] = json!("no-such-workflow");
+    unknown_workflow["launch"]["workflow_id"] = json!("later");
 
-    let refused = fx.create(&run, on_later_backend.clone()).unwrap_err();
-    let unknown = fx.create(&run, unknown_workflow).unwrap_err();
+    let unknown = fx.create(&run, unknown_workflow.clone()).unwrap_err();
 
-    assert!(
-        matches!(refused, ProtocolError::BadRequest { .. }),
-        "{refused:?}"
-    );
     assert!(
         matches!(unknown, ProtocolError::BadRequest { .. }),
         "{unknown:?}"
     );
     assert_eq!(fx.tasks(), 0);
-    EnvironmentCatalog::new(&fx.root)
-        .save_backend(&crate::environment_support::backend("k8s"))
-        .unwrap();
-    let created = fx.create(&run, on_later_backend).unwrap();
+    std::fs::write(
+        fx.root.join("workflows/later.yaml"),
+        crate::environment_support::workflow_yaml("later", None),
+    )
+    .unwrap();
+    let created = fx.create(&run, unknown_workflow).unwrap();
     assert_eq!(created.outcome, ObserverEffectOutcome::Created);
     assert_eq!(fx.tasks(), 1);
 }

@@ -272,6 +272,19 @@ pub enum OrchestrationError {
         reason: String,
     },
 
+    /// The controller reported an environment for a task that is already
+    /// pinned to another one and has no refresh requested.
+    #[error(
+        "task '{task_id}' already runs in environment {identity}; only a refresh assembles \
+         another one"
+    )]
+    EnvironmentPinned {
+        /// The task.
+        task_id: TaskId,
+        /// The identity it is pinned to.
+        identity: String,
+    },
+
     /// An operator command idempotency key was reused for another command.
     #[error(
         "operator command idempotency key '{key}' of task '{task_id}' was already used for \
