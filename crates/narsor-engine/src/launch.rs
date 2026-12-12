@@ -8,11 +8,8 @@
 //!
 //! # Precedence
 //!
-//! * **Backend** — none to choose: the server has one backend record (Phase
-//!   A of the one-server-one-backend change), chosen by
-//!   [`ServerController`] without an id. Its kind stands in for "the tasks
-//!   run in container images" until the controller assembles the
-//!   environment itself.
+//! * **Backend** — none to choose: the server's one record, read through
+//!   [`ServerController`].
 //! * **Base image** — the workflow's `globals.image` wins over the
 //!   repository's `base_image` (R15, deprecated: it logs a warning). On a
 //!   backend that runs images the global task image of `runtime.yaml` is
@@ -64,7 +61,7 @@ use narsor_protocol::display::without_unsafe_chars;
 use crate::environment::backend::{BackendRecord, SlotReleaseTimings};
 use crate::environment::catalog::{EnvironmentCatalog, LocatedRuntime, ServerController};
 use crate::environment::profile::{ProfileRecord, TaskImageConfig, DEFAULT_PROFILE};
-use crate::environment::resolver::{LaunchError, LaunchIntent, LaunchResolver, ResolvedLaunch};
+use crate::environment::resolver::{LaunchError, LaunchIntent, LaunchResolver};
 
 /// The harness registry and the live default harness.
 pub trait HarnessDefaults: Send + Sync {
@@ -207,8 +204,8 @@ impl CatalogLaunchResolver {
         }
     }
 
-    /// The same resolver for a server whose tasks `controller` runs: it
-    /// decides which backend record is the server's one (Phase A).
+    /// The same resolver for a server whose tasks `controller` runs, which
+    /// decides the server's backend record.
     pub fn with_controller(mut self, controller: ServerController) -> Self {
         self.controller = controller;
         self
@@ -665,7 +662,7 @@ impl CatalogLaunchResolver {
         &self,
         intent: &LaunchIntent,
         definition: WorkflowDefinition,
-    ) -> Result<ResolvedLaunch, LaunchError> {
+    ) -> Result<TaskLaunchSpec, LaunchError> {
         let (backend_id, backend) = self.usable_backend()?;
         let mut secrets = SecretSet::default();
         let (repository, workspace) =
@@ -695,7 +692,7 @@ impl CatalogLaunchResolver {
             Value::Null => Value::Object(Default::default()),
             other => other.clone(),
         };
-        let spec = TaskLaunchSpec::new(
+        TaskLaunchSpec::new(
             definition.id.clone(),
             definition.version,
             inputs,
@@ -707,9 +704,8 @@ impl CatalogLaunchResolver {
         .map_err(|error| LaunchError::InvalidWorkflow {
             workflow: definition.id.clone(),
             problems: vec![format!("the definition cannot be snapshotted: {error}")],
-        })?
-        .with_labels(intent.ticket.clone(), intent.title.clone());
-        Ok(ResolvedLaunch { spec })
+        })
+        .map(|spec| spec.with_labels(intent.ticket.clone(), intent.title.clone()))
     }
 
     /// Re-resolves the catalogue-derived environment of the sealed `spec` of
@@ -1132,10 +1128,6 @@ impl LaunchResolver for CatalogLaunchResolver {
         Ok(self.usable_backend()?.1.limits.slot_release_timings())
     }
 
-    fn backend_record(&self) -> Result<BackendRecord, LaunchError> {
-        Ok(self.catalog.server_backend(self.controller)?)
-    }
-
     fn default_harness(&self) -> Option<TaskDefaultHarness> {
         let harness = self.harness.live_default()?;
         let record = match self.catalog.server_backend(self.controller) {
@@ -1155,7 +1147,7 @@ impl LaunchResolver for CatalogLaunchResolver {
         self.harness.live_changes()
     }
 
-    fn resolve(&self, intent: &LaunchIntent) -> Result<ResolvedLaunch, LaunchError> {
+    fn resolve(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, LaunchError> {
         let definition = self.workflow(intent)?;
         self.resolve_definition(intent, definition)
     }

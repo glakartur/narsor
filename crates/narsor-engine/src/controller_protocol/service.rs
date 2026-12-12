@@ -26,6 +26,8 @@ mod sleep;
 pub use sleep::{BusyReason, SleepVerdict};
 mod tasks;
 #[cfg(test)]
+mod test_launches;
+#[cfg(test)]
 mod tests;
 
 use super::credentials::{

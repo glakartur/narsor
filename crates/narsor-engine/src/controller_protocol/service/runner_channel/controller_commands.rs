@@ -136,9 +136,10 @@ impl ProtocolService {
         identity: &ControllerIdentity,
         request: AckRequest,
     ) -> ProtocolResult<AckResponse> {
+        self.require_lease(identity)?;
         let mut acks = Vec::with_capacity(request.acks.len());
         for ack in &request.acks {
-            let record = self.controller_task(identity, &ack.task_id)?;
+            let record = self.task_of_server(&ack.task_id)?;
             if ack.generation > record.generation {
                 return Err(ProtocolError::bad_request(
                     "invalid_ack",
@@ -180,7 +181,6 @@ impl ProtocolService {
         generation: u64,
     ) -> ProtocolResult<TaskLaunchSpec> {
         let record = self.controller_task(identity, task_id)?;
-        self.require_lease(identity)?;
         if generation != record.generation {
             return Err(ProtocolError::conflict(
                 "stale_generation",
@@ -203,6 +203,11 @@ impl ProtocolService {
         task_id: &str,
     ) -> ProtocolResult<TaskRecord> {
         self.require_lease(identity)?;
+        self.task_of_server(task_id)
+    }
+
+    /// A task of the server, or `NotFound`, without a lease check.
+    fn task_of_server(&self, task_id: &str) -> ProtocolResult<TaskRecord> {
         let task_id = TaskId::parse(task_id).map_err(|_| ProtocolError::NotFound)?;
         Ok(self.control.task(&task_id)?)
     }

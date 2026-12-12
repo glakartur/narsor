@@ -40,5 +40,5 @@ pub use backend::{
 pub use catalog::{CatalogError, EnvironmentCatalog, LocatedRuntime, ServerController};
 pub use profile::{ProfileRecord, RuntimeCatalog, DEFAULT_PROFILE};
 pub use resolver::{
-    LaunchError, LaunchIntent, LaunchResolver, ResolvedLaunch, TaskDefaultHarness, WorkspaceRequest,
+    LaunchError, LaunchIntent, LaunchResolver, TaskDefaultHarness, WorkspaceRequest,
 };

@@ -23,7 +23,7 @@ use narsor_engine::domain::{
 };
 use narsor_engine::environment::{
     BackendRecord, BackendSecret, EnvironmentCatalog, LaunchError, LaunchIntent, LaunchResolver,
-    ProfileRecord, RecordKind, ResolvedLaunch, RuntimeCatalog, ServerController, WorkspaceRequest,
+    ProfileRecord, RecordKind, RuntimeCatalog, ServerController, WorkspaceRequest,
 };
 use narsor_engine::registry::{RepositoryEntry, RepositoryRegistry};
 
@@ -60,13 +60,13 @@ impl TempRoot {
         .expect("write workflow");
     }
 
-    fn resolve(&self, intent: &LaunchIntent) -> Result<ResolvedLaunch, LaunchError> {
+    fn resolve(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, LaunchError> {
         resolver(&self.path).resolve(intent)
     }
 
     /// Resolves `intent` on a server that starts its own local controller:
     /// its backend is `backends/local.yaml`, else the built-in local one.
-    fn resolve_on_local(&self, intent: &LaunchIntent) -> Result<ResolvedLaunch, LaunchError> {
+    fn resolve_on_local(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, LaunchError> {
         resolver(&self.path)
             .with_controller(ServerController::Local)
             .resolve(intent)
@@ -156,7 +156,7 @@ fn a_repository_without_a_base_image_is_refused_before_anything_exists() {
         )
         .unwrap();
     let launch = root.resolve(&on_app()).expect("resolves now");
-    let base = launch.spec.environment.base_image.expect("base image");
+    let base = launch.environment.base_image.expect("base image");
     assert_eq!(base.digest.as_str(), digest('d'));
     assert_eq!(
         base.source,
@@ -166,8 +166,8 @@ fn a_repository_without_a_base_image_is_refused_before_anything_exists() {
     );
     // A converted `v1` workflow is one primary repository named after the
     // registry id.
-    let [repository] = launch.spec.workspace.repositories.as_slice() else {
-        panic!("expected one repository, got {:?}", launch.spec.workspace);
+    let [repository] = launch.workspace.repositories.as_slice() else {
+        panic!("expected one repository, got {:?}", launch.workspace);
     };
     assert_eq!(repository.name, "app");
     let TaskRepositorySource::Git(git) = &repository.source else {
@@ -192,7 +192,7 @@ fn a_workflow_image_wins_over_the_repository_image() {
         &repository_workflow(&format!("  image: \"{}\"\n", pinned('e'))),
     );
 
-    let environment = root.resolve(&on_app()).unwrap().spec.environment;
+    let environment = root.resolve(&on_app()).unwrap().environment;
     let base = environment.base_image.expect("base image");
     assert_eq!(base.digest.as_str(), digest('e'));
     assert_eq!(
@@ -227,8 +227,8 @@ fn a_local_backend_needs_no_image_and_no_runtime_bundle() {
     let launch = root
         .resolve_on_local(&intent("bare"))
         .expect("local runs without an image");
-    assert!(launch.spec.environment.base_image.is_none());
-    assert!(launch.spec.environment.runtime_bundle.is_none());
+    assert!(launch.environment.base_image.is_none());
+    assert!(launch.environment.runtime_bundle.is_none());
 
     let error = root.resolve(&intent("bare")).expect_err("k8s needs one");
     assert_eq!(error.code(), "missing_base_image");
@@ -262,7 +262,6 @@ fn a_local_task_seals_the_global_task_image_with_its_script_text() {
     let without = root
         .resolve_on_local(&on_local("bare"))
         .unwrap()
-        .spec
         .environment;
     assert!(without.task_image.is_none());
 
@@ -284,7 +283,6 @@ fn a_local_task_seals_the_global_task_image_with_its_script_text() {
     let environment = root
         .resolve_on_local(&on_local("bare"))
         .unwrap()
-        .spec
         .environment;
     let task_image = environment.task_image.as_ref().expect("sealed task image");
     assert_eq!(task_image.base, ImageSpec::pinned("debian:trixie-slim"));
@@ -374,11 +372,11 @@ fn an_image_backend_falls_back_to_a_global_task_image_without_components() {
     global_task_image(&root, "");
 
     let launch = root.resolve(&intent("two")).expect("global image");
-    let base = launch.spec.environment.base_image.expect("base image");
+    let base = launch.environment.base_image.expect("base image");
     assert_eq!(base.pinned, format!("ghcr.io/acme/global@{}", digest('7')));
     assert_eq!(base.source, ImageSource::GlobalTaskImage);
     assert!(
-        launch.spec.environment.task_image.is_none(),
+        launch.environment.task_image.is_none(),
         "an image backend runs the base, it does not build the definition"
     );
 }
@@ -394,7 +392,6 @@ fn a_workflow_or_repository_image_wins_over_the_global_task_image() {
     let base = root
         .resolve(&intent("two"))
         .unwrap()
-        .spec
         .environment
         .base_image
         .expect("base image");
@@ -415,7 +412,6 @@ fn a_workflow_or_repository_image_wins_over_the_global_task_image() {
     let base = root
         .resolve(&intent("two"))
         .unwrap()
-        .spec
         .environment
         .base_image
         .expect("base image");
@@ -489,7 +485,7 @@ fn a_global_task_image_on_an_image_backend_needs_a_current_build() {
             }
             None => {
                 let launch = result.expect("the current built image");
-                let base = launch.spec.environment.base_image.expect("base image");
+                let base = launch.environment.base_image.expect("base image");
                 assert_eq!(base.pinned, built_image);
                 assert_eq!(base.source, ImageSource::GlobalTaskImage);
             }
@@ -519,7 +515,6 @@ fn task_image_secrets_come_from_the_backend_with_the_image_delivery() {
 
     let launch = root.resolve(&intent("two")).expect("registered secret");
     let reference = launch
-        .spec
         .environment
         .secrets
         .iter()
@@ -570,7 +565,7 @@ fn a_local_workspace_is_sealed_only_for_the_local_backend() {
         .resolve_on_local(&intent("local-folder"))
         .expect("local workspace seals on the local backend");
     assert_eq!(
-        launch.spec.workspace,
+        launch.workspace,
         TaskWorkspace::single(TaskRepository::new(
             "source",
             TaskRepositorySource::Local {
@@ -598,7 +593,7 @@ fn local_folder_task(root: &TempRoot, path: &str) {
     );
 }
 
-fn resolve_local(root: &TempRoot, roots: Vec<PathBuf>) -> Result<ResolvedLaunch, LaunchError> {
+fn resolve_local(root: &TempRoot, roots: Vec<PathBuf>) -> Result<TaskLaunchSpec, LaunchError> {
     resolver_with_local_roots(&root.path, roots)
         .with_controller(ServerController::Local)
         .resolve(&intent("local-folder"))
@@ -616,7 +611,7 @@ fn a_local_workspace_must_lie_inside_a_listed_root() {
     local_folder_task(&root, &allowed.join("project").display().to_string());
     let launch = resolve_local(&root, vec![allowed.clone()]).expect("inside the root");
     assert_eq!(
-        launch.spec.workspace,
+        launch.workspace,
         TaskWorkspace::single(TaskRepository::new(
             "project",
             TaskRepositorySource::Local {
@@ -699,14 +694,14 @@ fn invalid_backend_limits_are_refused_with_every_problem() {
 fn resources_default_to_the_backend_and_never_exceed_its_maximum() {
     let root = TempRoot::new();
     let launch = root.resolve(&intent("wf")).unwrap();
-    assert_eq!(launch.spec.resources, ResourceProfile::new(1000, 2048));
+    assert_eq!(launch.resources, ResourceProfile::new(1000, 2048));
 
     let bigger = LaunchIntent {
         resources: Some(ResourceProfile::new(4000, 8192)),
         ..intent("wf")
     };
     assert_eq!(
-        root.resolve(&bigger).unwrap().spec.resources,
+        root.resolve(&bigger).unwrap().resources,
         ResourceProfile::new(4000, 8192)
     );
 
@@ -743,7 +738,7 @@ fn a_profile_adds_tools_and_secret_references_from_the_backend_allow_list() {
         .save_profile(&profile(&["github-token"], &["gh"]))
         .unwrap();
 
-    let environment = root.resolve(&intent("wf")).unwrap().spec.environment;
+    let environment = root.resolve(&intent("wf")).unwrap().environment;
     assert_eq!(environment.profile.version, 2);
     assert_eq!(environment.profile.skills, vec!["code-review"]);
     assert_eq!(environment.tools["gh"].digest.as_str(), digest('c'));
@@ -833,7 +828,7 @@ fn an_unsupported_harness_is_refused() {
             ..intent("wf")
         })
         .unwrap();
-    assert_eq!(pinned.spec.environment.harness, "codex");
+    assert_eq!(pinned.environment.harness, "codex");
 }
 
 // ---------------------------------------------------------------------------
@@ -855,7 +850,6 @@ fn a_local_backend_pins_an_unpinned_workspace_at_admission_not_creation() {
     // touch the network, so it still succeeds and leaves the commit open.
     let launch = root.resolve_on_local(&intent("on-app")).unwrap();
     let Some(TaskRepositorySource::Git(git)) = launch
-        .spec
         .workspace
         .primary()
         .map(|repository| &repository.source)
@@ -869,7 +863,6 @@ fn a_local_backend_pins_an_unpinned_workspace_at_admission_not_creation() {
     // An explicit commit still pins at creation.
     let pinned = root.resolve_on_local(&on_app()).unwrap();
     let Some(TaskRepositorySource::Git(git)) = pinned
-        .spec
         .workspace
         .primary()
         .map(|repository| &repository.source)
@@ -900,7 +893,7 @@ fn resolve_git_on_local(
     let Some(TaskRepository {
         source: TaskRepositorySource::Git(git),
         ..
-    }) = launch.spec.workspace.repositories.into_iter().next()
+    }) = launch.workspace.repositories.into_iter().next()
     else {
         panic!("git workspace expected");
     };
@@ -1039,7 +1032,6 @@ fn a_chosen_commit_must_be_a_full_commit_id() {
 
     let launch = root.resolve(&on_app()).unwrap();
     let Some(TaskRepositorySource::Git(git)) = launch
-        .spec
         .workspace
         .primary()
         .map(|repository| &repository.source)
@@ -1049,7 +1041,7 @@ fn a_chosen_commit_must_be_a_full_commit_id() {
     let credential = git.credential.as_ref().expect("credential reference");
     assert_eq!(credential.name, "github-token");
     assert_eq!(
-        launch.spec.environment.secrets,
+        launch.environment.secrets,
         vec![credential.clone()],
         "the clone credential is injected like every other secret"
     );
@@ -1087,11 +1079,11 @@ fn the_environment_identity_changes_with_every_pinned_component() {
     let first = root.resolve(&intent("wf")).unwrap();
     let again = root.resolve(&intent("wf")).unwrap();
     assert_eq!(first, again, "resolution is deterministic");
-    assert!(first.spec.digest.starts_with("sha256:"));
-    assert!(first.spec.environment.identity.starts_with("sha256:"));
-    assert!(first.spec.digest_is_valid());
+    assert!(first.digest.starts_with("sha256:"));
+    assert!(first.environment.identity.starts_with("sha256:"));
+    assert!(first.digest_is_valid());
 
-    let base = first.spec.environment.clone();
+    let base = first.environment.clone();
     let mut variants: Vec<(&str, ResolvedEnvironment)> = Vec::new();
     let mut changed = base.clone();
     changed.base_image.as_mut().unwrap().digest = ImageDigest::parse(digest('1')).unwrap();
@@ -1110,7 +1102,6 @@ fn the_environment_identity_changes_with_every_pinned_component() {
         "gh".to_string(),
         root.resolve(&intent("wf"))
             .unwrap()
-            .spec
             .environment
             .base_image
             .unwrap(),
@@ -1128,17 +1119,13 @@ fn the_environment_identity_changes_with_every_pinned_component() {
     // version still changes the identity, through the profile digest.
     root.catalog().save_profile(&profile(&[], &[])).unwrap();
     let edited = root.resolve(&intent("wf")).unwrap();
-    assert_ne!(edited.spec.environment.identity, base.identity);
+    assert_ne!(edited.environment.identity, base.identity);
     let mut same_version = profile(&[], &[]);
     same_version.skills.push("another".to_string());
     root.catalog().save_profile(&same_version).unwrap();
     assert_ne!(
-        root.resolve(&intent("wf"))
-            .unwrap()
-            .spec
-            .environment
-            .identity,
-        edited.spec.environment.identity
+        root.resolve(&intent("wf")).unwrap().environment.identity,
+        edited.environment.identity
     );
 }
 
@@ -1158,12 +1145,9 @@ fn two_tasks_for_one_repository_share_one_environment_identity() {
             ..intent("wf")
         })
         .unwrap();
-    assert_ne!(one.spec.digest, two.spec.digest);
-    assert_eq!(one.spec.environment.identity, two.spec.environment.identity);
-    assert_eq!(
-        one.spec.environment.base_image.unwrap().pinned,
-        workflow_image()
-    );
+    assert_ne!(one.digest, two.digest);
+    assert_eq!(one.environment.identity, two.environment.identity);
+    assert_eq!(one.environment.base_image.unwrap().pinned, workflow_image());
 }
 
 // ---------------------------------------------------------------------------
@@ -1212,7 +1196,7 @@ fn multi_intent(docs_repository: &str) -> LaunchIntent {
 #[test]
 fn a_task_records_every_repository_with_its_resolved_branch() {
     let root = multi_repository_root();
-    let spec = root.resolve(&multi_intent("handbook")).unwrap().spec;
+    let spec = root.resolve(&multi_intent("handbook")).unwrap();
 
     let names: Vec<_> = spec
         .workspace
@@ -1234,7 +1218,7 @@ fn a_task_records_every_repository_with_its_resolved_branch() {
 #[test]
 fn the_digest_changes_with_a_repository_branch() {
     let root = multi_repository_root();
-    let spec = root.resolve(&multi_intent("handbook")).unwrap().spec;
+    let spec = root.resolve(&multi_intent("handbook")).unwrap();
     let mut moved = spec.clone();
     moved.workspace.repositories[1].branch = Some("other".to_string());
     assert_ne!(moved.compute_digest(), spec.digest);
@@ -1310,9 +1294,8 @@ fn choosy_intent(branches: &[(&str, &str)]) -> LaunchIntent {
 }
 
 /// The git identity and recorded branch of every repository, by name.
-fn chosen(launch: &ResolvedLaunch) -> Vec<(String, Option<String>, Option<RefOrigin>)> {
+fn chosen(launch: &TaskLaunchSpec) -> Vec<(String, Option<String>, Option<RefOrigin>)> {
     launch
-        .spec
         .workspace
         .repositories
         .iter()
@@ -1459,7 +1442,7 @@ fn a_chosen_branch_that_looks_like_a_commit_stays_a_ref() {
     let launch = root
         .resolve_on_local(&choosy_intent(&[("extra", COMMIT)]))
         .unwrap();
-    let TaskRepositorySource::Git(git) = &launch.spec.workspace.repositories[2].source else {
+    let TaskRepositorySource::Git(git) = &launch.workspace.repositories[2].source else {
         panic!("a git repository");
     };
     assert!(!git.is_pinned());
@@ -1518,7 +1501,6 @@ fn an_image_backend_leaves_an_unpinned_primary_to_the_runner_like_a_local_one() 
     let launch = root.resolve(&intent("on-app")).unwrap();
 
     let Some(TaskRepositorySource::Git(git)) = launch
-        .spec
         .workspace
         .primary()
         .map(|repository| &repository.source)
@@ -1560,7 +1542,7 @@ fn a_user_ref_origin_is_saved_as_user_and_read_back() {
 #[test]
 fn a_launch_spec_of_an_older_version_is_refused_naming_both_versions() {
     let root = TempRoot::new();
-    let spec = root.resolve(&intent("wf")).unwrap().spec;
+    let spec = root.resolve(&intent("wf")).unwrap();
     let mut value = serde_json::to_value(&spec).unwrap();
     value["version"] = serde_json::json!(3);
     let error = serde_json::from_value::<TaskLaunchSpec>(value).unwrap_err();
@@ -1579,7 +1561,7 @@ fn a_launch_spec_of_an_older_version_is_refused_naming_both_versions() {
 #[test]
 fn a_launch_spec_round_trips_and_detects_a_tampered_environment() {
     let root = TempRoot::new();
-    let spec = root.resolve(&intent("wf")).unwrap().spec;
+    let spec = root.resolve(&intent("wf")).unwrap();
     assert_eq!(spec.version, LEGACY_SHAPE_LAUNCH_SPEC_VERSION);
     let text = serde_json::to_string(&spec).unwrap();
     let back: TaskLaunchSpec = serde_json::from_str(&text).unwrap();
@@ -1599,7 +1581,7 @@ fn a_launch_spec_round_trips_and_detects_a_tampered_environment() {
 #[test]
 fn a_launch_spec_carries_the_definition_it_was_resolved_with() {
     let root = TempRoot::new();
-    let spec = root.resolve(&intent("wf")).unwrap().spec;
+    let spec = root.resolve(&intent("wf")).unwrap();
     let definition = spec.definition().expect("the snapshot reads back");
     assert_eq!(definition.id, "wf");
     assert_eq!(definition.version, spec.workflow_version);
@@ -1624,7 +1606,7 @@ fn a_launch_spec_carries_the_definition_it_was_resolved_with() {
 #[test]
 fn a_snapshot_this_build_does_not_validate_is_refused_on_read() {
     let root = TempRoot::new();
-    let spec = root.resolve(&intent("wf")).unwrap().spec;
+    let spec = root.resolve(&intent("wf")).unwrap();
     let mut foreign = spec.definition().unwrap();
     foreign.initial_state = "missing".to_string();
     let sealed_elsewhere = spec.with_definition(&foreign).unwrap();
@@ -1765,7 +1747,7 @@ fn a_declared_workstation_backend_resolves_on_a_network_server() {
     let launch = resolver(root.path())
         .resolve(&intent("bare"))
         .expect("the laptop takes tasks");
-    assert!(launch.spec.environment.base_image.is_none());
+    assert!(launch.environment.base_image.is_none());
 }
 
 // ---------------------------------------------------------------------------
@@ -1773,8 +1755,8 @@ fn a_declared_workstation_backend_resolves_on_a_network_server() {
 // ---------------------------------------------------------------------------
 
 /// The environment `launch`'s task gets when it is refreshed now.
-fn refresh(root: &TempRoot, launch: &ResolvedLaunch) -> Result<ResolvedEnvironment, LaunchError> {
-    resolver(root.path()).resolve_environment(&launch.spec)
+fn refresh(root: &TempRoot, launch: &TaskLaunchSpec) -> Result<ResolvedEnvironment, LaunchError> {
+    resolver(root.path()).resolve_environment(&launch)
 }
 
 /// A profile `dev` with the seeded tool and no secret, so a task's only
@@ -1835,7 +1817,7 @@ fn an_unchanged_catalogue_refreshes_to_the_identity_sealed_at_creation() {
         let root = TempRoot::new();
         let launch = root.resolve(&setup(&root)).expect(case);
         let refreshed = refresh(&root, &launch).expect(case);
-        assert_eq!(refreshed, launch.spec.environment, "{case}");
+        assert_eq!(refreshed, launch.environment, "{case}");
     }
 }
 
@@ -1845,7 +1827,7 @@ fn a_refresh_seals_a_task_image_added_to_the_catalogue_since_creation() {
     environment_support::local_backend(root.path(), "local");
     root.write_workflow("bare", &workflow_yaml("bare", None));
     let launch = root.resolve_on_local(&on_local("bare")).unwrap();
-    assert!(launch.spec.environment.task_image.is_none());
+    assert!(launch.environment.task_image.is_none());
 
     write_task_image(
         &root,
@@ -1856,13 +1838,12 @@ fn a_refresh_seals_a_task_image_added_to_the_catalogue_since_creation() {
 
     let task_image = refreshed.task_image.as_ref().expect("sealed task image");
     assert_eq!(task_image.components[0].install, "echo tools");
-    assert_ne!(refreshed.identity, launch.spec.environment.identity);
+    assert_ne!(refreshed.identity, launch.environment.identity);
     assert!(refreshed.identity_is_valid());
     assert_eq!(
         refreshed,
         root.resolve_on_local(&on_local("bare"))
             .unwrap()
-            .spec
             .environment,
         "a refresh resolves what a new task would"
     );
@@ -1888,7 +1869,7 @@ fn a_refresh_on_an_image_backend_takes_a_new_bundle_and_seals_no_task_image() {
         digest('d')
     );
     assert!(refreshed.task_image.is_none());
-    assert_eq!(refreshed.base_image, launch.spec.environment.base_image);
+    assert_eq!(refreshed.base_image, launch.environment.base_image);
 }
 
 #[test]

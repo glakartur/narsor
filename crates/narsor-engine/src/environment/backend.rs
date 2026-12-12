@@ -29,6 +29,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{BackendId, ResourceProfile, SecretDelivery, SecretReference};
@@ -53,13 +54,8 @@ pub const MAX_SLOT_PERIOD_SECS: u64 = 86_400;
 
 pub use narsor_model::domain::is_reference_name;
 
-/// The platform a backend record describes.
-///
-/// Phase A of the one-server-one-backend change keeps one backend record per
-/// server, and its kind is the stand-in for "the tasks run in container
-/// images" until the controller assembles the environment itself (plan
-/// `2026-12-12-1522-refactor-one-server-one-backend`, U7). Nothing else reads
-/// it; controllers do not report a kind.
+/// The platform a backend record describes. It only tells whether the tasks
+/// run in container images; controllers do not report a kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordKind {
@@ -214,31 +210,8 @@ pub struct BackendSecret {
     pub delivery: SecretDelivery,
 }
 
-/// The `trust_scope` of an older backend file: read and ignored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
-enum RetiredTrustScope {
-    Workstation,
-    Dedicated,
-    Shared,
-}
-
-/// The `capabilities` block of an older backend file: read and ignored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[allow(dead_code)]
-struct RetiredCapabilities {
-    #[serde(default)]
-    pause_resume: Option<bool>,
-    #[serde(default)]
-    persistent_storage: Option<bool>,
-    #[serde(default)]
-    archive: Option<bool>,
-}
-
 /// One registered execution backend.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackendRecord {
     /// Identifier, carried by the file name rather than the file (see
@@ -250,16 +223,12 @@ pub struct BackendRecord {
     /// Free-form note.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// The trust scope an older backend file named. The server has one
-    /// backend and no consent depends on it any more, so the key is read,
-    /// so the file still loads, and ignored.
+    /// Retired `trust_scope` and `capabilities` keys: an older file still
+    /// loads, and they are never written back.
     #[serde(default, rename = "trust_scope", skip_serializing)]
-    retired_trust_scope: Option<RetiredTrustScope>,
-    /// The lifecycle operations an older backend file listed. Every
-    /// controller supports them all, so the key is read, so the file still
-    /// loads, and ignored.
+    retired_trust_scope: Option<IgnoredAny>,
     #[serde(default, rename = "capabilities", skip_serializing)]
-    retired_capabilities: Option<RetiredCapabilities>,
+    retired_capabilities: Option<IgnoredAny>,
     /// Limits.
     pub limits: BackendLimits,
     /// Harnesses this backend's runtime can run; empty means every harness
@@ -452,13 +421,12 @@ mod tests {
     }
 
     #[test]
-    fn an_older_file_with_a_trust_scope_still_loads_and_does_not_write_it_back() {
-        for scope in ["workstation", "dedicated", "shared"] {
-            let record = parse(&format!("trust_scope: {scope}\n")).unwrap();
-            assert!(record.problems().is_empty(), "{scope}");
-            let written = serde_yaml::to_string(&record).unwrap();
-            assert!(!written.contains("trust_scope"), "{written}");
-        }
+    fn an_older_file_with_retired_keys_still_loads_and_does_not_write_them_back() {
+        let record = parse("trust_scope: shared\ncapabilities:\n  pause_resume: true\n").unwrap();
+        assert!(record.problems().is_empty());
+        let written = serde_yaml::to_string(&record).unwrap();
+        assert!(!written.contains("trust_scope"), "{written}");
+        assert!(!written.contains("capabilities"), "{written}");
     }
 
     #[test]

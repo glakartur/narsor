@@ -1707,50 +1707,6 @@ mod tests {
         assert_eq!(unknown, TaskActionId::Unrecognized);
     }
 
-    /// The refusal of a resolver without a backend record.
-    fn no_backend() -> crate::environment::LaunchError {
-        crate::environment::LaunchError::InvalidBackend {
-            id: "k8s".to_string(),
-            problems: vec!["this test has no backend".to_string()],
-        }
-    }
-
-    /// A launch resolver for a service that creates no task through it.
-    struct NoLaunches;
-
-    impl crate::environment::LaunchResolver for NoLaunches {
-        fn resolve(
-            &self,
-            _intent: &crate::environment::LaunchIntent,
-        ) -> Result<crate::environment::ResolvedLaunch, crate::environment::LaunchError> {
-            Err(no_backend())
-        }
-
-        fn resolve_environment(
-            &self,
-            _spec: &crate::domain::TaskLaunchSpec,
-        ) -> Result<crate::domain::ResolvedEnvironment, crate::environment::LaunchError> {
-            Err(no_backend())
-        }
-
-        fn slot_release_timings(
-            &self,
-        ) -> Result<crate::environment::SlotReleaseTimings, crate::environment::LaunchError>
-        {
-            Err(no_backend())
-        }
-
-        fn backend_record(
-            &self,
-        ) -> Result<crate::environment::BackendRecord, crate::environment::LaunchError> {
-            Err(no_backend())
-        }
-
-        fn has_repository(&self, _id: &str) -> Result<bool, crate::environment::LaunchError> {
-            Ok(false)
-        }
-    }
-
     /// A service over a real control plane in `root`, and a task of it in
     /// `runner_state`, without a runner.
     fn service_and_record(
@@ -1793,7 +1749,12 @@ mod tests {
             ))
             .unwrap();
         record.runner_state = runner_state;
-        let service = ProtocolService::new(control, std::sync::Arc::new(NoLaunches));
+        let service = ProtocolService::new(
+            control,
+            std::sync::Arc::new(
+                crate::controller_protocol::service::test_launches::NoLaunches::default(),
+            ),
+        );
         (service, record)
     }
 

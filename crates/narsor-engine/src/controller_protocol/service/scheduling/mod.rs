@@ -5,7 +5,6 @@ mod auto_resume;
 mod concurrency;
 mod harness_usage;
 mod limit_stop;
-mod reschedule;
 mod slot_release;
 mod usage_resume;
 

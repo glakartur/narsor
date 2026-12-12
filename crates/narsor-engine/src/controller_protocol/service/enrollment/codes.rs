@@ -26,11 +26,9 @@ impl ProtocolService {
         })
     }
 
-    /// A one-time code, valid for `ttl`, for the local controller a trusted
-    /// daemon starts. Not reachable over HTTP: the daemon calls it in
-    /// process, for a controller it starts itself (KTD11), on every start
-    /// (KTD7).
-    pub fn create_builtin_local_enrollment(
+    /// A one-time code, valid for `ttl`, for the controller the server
+    /// starts itself on every start; not reachable over HTTP.
+    pub fn create_local_enrollment(
         &self,
         ttl: std::time::Duration,
     ) -> ProtocolResult<EnrollmentResponse> {

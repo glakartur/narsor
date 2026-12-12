@@ -90,7 +90,7 @@ impl ProtocolService {
                     .filter(|row| row.owner == *owner && !listed.contains(&row.task_id)),
             )?,
         );
-        crate::orchestration::store::sort_for_listing(&mut records);
+        records.sort_by(crate::orchestration::store::queue_order);
         Ok(records)
     }
 }

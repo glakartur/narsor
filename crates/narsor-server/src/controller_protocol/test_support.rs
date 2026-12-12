@@ -6,9 +6,7 @@ use narsor_engine::automations::{
     AutomationCatalog, AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
 };
 use narsor_engine::domain::WorkflowDefinition;
-use narsor_engine::environment::{
-    BackendRecord, LaunchError, LaunchIntent, LaunchResolver, ResolvedLaunch, SlotReleaseTimings,
-};
+use narsor_engine::environment::{LaunchError, LaunchIntent, LaunchResolver, SlotReleaseTimings};
 use serde_json::json;
 
 /// Launches nothing, and serves the automation catalogue under
@@ -26,7 +24,10 @@ fn no_backend() -> LaunchError {
 }
 
 impl LaunchResolver for NoLaunches {
-    fn resolve(&self, _intent: &LaunchIntent) -> Result<ResolvedLaunch, LaunchError> {
+    fn resolve(
+        &self,
+        _intent: &LaunchIntent,
+    ) -> Result<narsor_engine::domain::TaskLaunchSpec, LaunchError> {
         Err(no_backend())
     }
 
@@ -38,10 +39,6 @@ impl LaunchResolver for NoLaunches {
     }
 
     fn slot_release_timings(&self) -> Result<SlotReleaseTimings, LaunchError> {
-        Err(no_backend())
-    }
-
-    fn backend_record(&self) -> Result<BackendRecord, LaunchError> {
         Err(no_backend())
     }
 

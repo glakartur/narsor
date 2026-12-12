@@ -59,7 +59,7 @@ impl ProtocolService {
             .map_err(label_refusal)?;
         let title = normalize_label("title", launch.title.as_deref(), TITLE_MAX_CHARS)
             .map_err(label_refusal)?;
-        let resolved = self
+        let spec = self
             .launch
             .resolve(&LaunchIntent {
                 workflow_id: launch.workflow_id,
@@ -75,7 +75,7 @@ impl ProtocolService {
                 title,
             })
             .map_err(launch_refusal)?;
-        self.create_sealed_task_from(owner, task_id, request_digest, resolved, provenance)
+        self.create_sealed_task_from(owner, task_id, request_digest, spec, provenance)
     }
 
     /// Persists an already-resolved task through the same idempotent
@@ -92,9 +92,9 @@ impl ProtocolService {
         owner: &OwnerRef,
         task_id: TaskId,
         request_digest: String,
-        resolved: crate::environment::ResolvedLaunch,
+        spec: crate::domain::TaskLaunchSpec,
     ) -> ProtocolResult<TaskSummary> {
-        self.create_sealed_task_from(owner, task_id, request_digest, resolved, None)
+        self.create_sealed_task_from(owner, task_id, request_digest, spec, None)
     }
 
     fn create_sealed_task_from(
@@ -102,7 +102,7 @@ impl ProtocolService {
         owner: &OwnerRef,
         task_id: TaskId,
         request_digest: String,
-        resolved: crate::environment::ResolvedLaunch,
+        spec: crate::domain::TaskLaunchSpec,
         provenance: Option<TaskProvenance>,
     ) -> ProtocolResult<TaskSummary> {
         match self.control.task(&task_id) {
@@ -116,7 +116,7 @@ impl ProtocolService {
         let record = self
             .control
             .create_task(
-                NewTask::new(task_id.clone(), owner.clone(), resolved.spec)
+                NewTask::new(task_id.clone(), owner.clone(), spec)
                     .with_request_digest(request_digest)
                     .with_provenance(provenance),
             )

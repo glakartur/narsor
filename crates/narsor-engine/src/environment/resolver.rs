@@ -1,5 +1,5 @@
 //! The launch resolver contract: what a create-task request asks for
-//! ([`LaunchIntent`]), what it resolves to ([`ResolvedLaunch`]), why it can
+//! ([`LaunchIntent`]), what it resolves to (a [`TaskLaunchSpec`]), why it can
 //! be refused ([`LaunchError`]), and the [`LaunchResolver`] trait the control
 //! plane calls.
 //!
@@ -26,7 +26,7 @@ use crate::domain::{
 };
 use crate::registry::RegistryError;
 
-use super::backend::{BackendRecord, SlotReleaseTimings};
+use super::backend::SlotReleaseTimings;
 use super::catalog::CatalogError;
 
 /// What the owner asked for, before anything is resolved.
@@ -52,13 +52,6 @@ pub struct LaunchIntent {
     pub ticket: Option<String>,
     /// Title, already normalized.
     pub title: Option<String>,
-}
-
-/// A request that resolved: what the task runs.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ResolvedLaunch {
-    /// The sealed launch spec.
-    pub spec: TaskLaunchSpec,
 }
 
 /// Why a request did not resolve. Every message is free of secret values —
@@ -281,13 +274,12 @@ impl LaunchError {
     }
 }
 
-/// Turns a create-task request into a launch spec.
-///
-/// The server has one backend record (Phase A): every method reads it, chosen
-/// without an id (see [`super::ServerController`]).
+/// Turns a create-task request into a launch spec, against the server's one
+/// backend record (see [`super::ServerController`]).
 pub trait LaunchResolver: Send + Sync {
-    /// Resolves and validates `intent`, reading but never writing.
-    fn resolve(&self, intent: &LaunchIntent) -> Result<ResolvedLaunch, LaunchError>;
+    /// Resolves and validates `intent` into the sealed launch spec, reading
+    /// but never writing.
+    fn resolve(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, LaunchError>;
 
     /// Re-resolves only the catalogue-derived environment of the sealed
     /// `spec` of an existing task, with the rules of creation:
@@ -305,10 +297,6 @@ pub trait LaunchResolver: Send + Sync {
     /// The slot-release periods of the server's backend record, read fresh
     /// from configuration on every call.
     fn slot_release_timings(&self) -> Result<SlotReleaseTimings, LaunchError>;
-
-    /// The server's one backend record as the catalogue declares it — the
-    /// built-in `local` where it stands in — usable or not.
-    fn backend_record(&self) -> Result<BackendRecord, LaunchError>;
 
     /// The installation's live default harness as it applies to the
     /// server's tasks (U7): the name when the backend runs it, why not when

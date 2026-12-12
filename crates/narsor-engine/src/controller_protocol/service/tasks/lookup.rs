@@ -61,7 +61,7 @@ impl ProtocolService {
                 kept.push(record);
             }
         }
-        crate::orchestration::store::sort_for_listing(&mut kept);
+        kept.sort_by(crate::orchestration::store::queue_order);
         if archived == Some(true) {
             kept.sort_by(|a, b| {
                 archived_at(b)

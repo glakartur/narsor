@@ -82,13 +82,8 @@ pub enum CatalogError {
     },
 }
 
-/// Which controller runs the server's tasks, as far as the choice of the
-/// server's one backend record needs it.
-///
-/// Phase A of the one-server-one-backend change keeps one catalogue backend
-/// record per server, chosen without an id (plan
-/// `2026-12-12-1522-refactor-one-server-one-backend`, Key Technical
-/// Decisions). The server reads it from the setting `server.controller`.
+/// Which controller runs the server's tasks (the setting
+/// `server.controller`); it decides which record is the server's backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerController {
     /// The server starts its own local controller: the built-in `local`
@@ -153,14 +148,10 @@ impl EnvironmentCatalog {
         Ok(ids.into_iter().collect())
     }
 
-    /// The server's one backend record (Phase A), read now.
-    ///
-    /// With [`ServerController::Local`], `backends/local.yaml` when it is
-    /// declared, else the built-in local record; it must be of kind
-    /// `local`. With [`ServerController::External`], the one file in
-    /// `backends/`, refused with [`CatalogError::NoServerBackend`], naming
-    /// them, when there are none or several. The record is not checked
-    /// for problems here.
+    /// The server's one backend record, read now and not checked for
+    /// problems: for [`ServerController::Local`] `backends/local.yaml` (kind
+    /// `local`) or the built-in record, for [`ServerController::External`]
+    /// the only file in `backends/`.
     pub fn server_backend(
         &self,
         controller: ServerController,

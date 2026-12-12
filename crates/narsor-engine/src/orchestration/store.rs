@@ -529,7 +529,7 @@ impl OrchestrationStore {
         for task_id in self.task_ids_on_disk()? {
             tasks.extend(self.scanned(&task_id, self.load_task(&task_id))?);
         }
-        sort_for_listing(&mut tasks);
+        tasks.sort_by(queue_order);
         Ok(tasks)
     }
 
@@ -1096,11 +1096,6 @@ impl OrchestrationStore {
     pub(crate) fn lock_enrollments(&self) -> Result<FileLock> {
         FileLock::acquire(self.paths.enrollments_lock_file()).map_err(Into::into)
     }
-}
-
-/// Sorts `tasks` for a listing: in queue order.
-pub fn sort_for_listing(tasks: &mut [TaskRecord]) {
-    tasks.sort_by(queue_order);
 }
 
 /// What a save does with the files of a task's timeline.

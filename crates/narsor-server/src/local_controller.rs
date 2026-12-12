@@ -266,7 +266,7 @@ impl LocalController {
 /// the child only when it has no credential.
 fn enrollment_code(control: &ProtocolService) -> Result<String, String> {
     control
-        .create_builtin_local_enrollment(ENROLLMENT_TTL)
+        .create_local_enrollment(ENROLLMENT_TTL)
         .map(|response| response.enrollment_code)
         .map_err(|error| {
             format!("could not create the local controller's enrollment code: {error}")

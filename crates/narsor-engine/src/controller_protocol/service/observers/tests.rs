@@ -9,11 +9,10 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use serde_json::json;
 
 use super::*;
-use crate::automations::{
-    AutomationCatalog, AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
-};
+use crate::automations::HookPhase;
 use crate::controller_protocol::credentials::{RunnerIdentity, RunnerRole};
 use crate::controller_protocol::error::ProtocolError;
+use crate::controller_protocol::service::test_launches::NoLaunches;
 use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::ObserverDecideRequest;
 use crate::domain::ExecutionStatus;
@@ -38,78 +37,6 @@ pub(in crate::controller_protocol::service) struct ManualClock(Mutex<DateTime<Ut
 impl Clock for ManualClock {
     fn now(&self) -> DateTime<Utc> {
         *self.0.lock().unwrap()
-    }
-}
-
-/// The refusal of a resolver without a backend record.
-fn no_backend() -> crate::environment::LaunchError {
-    crate::environment::LaunchError::InvalidBackend {
-        id: "k8s".to_string(),
-        problems: vec!["this test has no backend".to_string()],
-    }
-}
-
-/// Resolves no launch: the schedule never launches anything. Serves the
-/// automation catalogue under `catalog`.
-struct NoLaunches {
-    catalog: PathBuf,
-}
-
-impl crate::environment::LaunchResolver for NoLaunches {
-    fn resolve(
-        &self,
-        _intent: &crate::environment::LaunchIntent,
-    ) -> Result<crate::environment::ResolvedLaunch, crate::environment::LaunchError> {
-        Err(no_backend())
-    }
-
-    fn resolve_environment(
-        &self,
-        _spec: &crate::domain::TaskLaunchSpec,
-    ) -> Result<crate::domain::ResolvedEnvironment, crate::environment::LaunchError> {
-        Err(no_backend())
-    }
-
-    fn slot_release_timings(
-        &self,
-    ) -> Result<crate::environment::SlotReleaseTimings, crate::environment::LaunchError> {
-        Err(no_backend())
-    }
-
-    fn backend_record(
-        &self,
-    ) -> Result<crate::environment::BackendRecord, crate::environment::LaunchError> {
-        Err(no_backend())
-    }
-
-    fn workflow_definition(
-        &self,
-        workflow_id: &str,
-    ) -> Result<WorkflowDefinition, crate::environment::LaunchError> {
-        if workflow_id == "triage" {
-            Ok(triage_workflow())
-        } else {
-            Err(crate::environment::LaunchError::UnknownWorkflow {
-                workflow: workflow_id.to_string(),
-                message: "not in the catalogue".to_string(),
-            })
-        }
-    }
-
-    fn has_repository(&self, _id: &str) -> Result<bool, crate::environment::LaunchError> {
-        Ok(false)
-    }
-
-    fn automation_catalog(&self) -> AutomationCatalogLoad {
-        AutomationCatalog::new(&self.catalog).load()
-    }
-
-    fn automation_script(
-        &self,
-        automation: &str,
-        phase: HookPhase,
-    ) -> Result<AutomationScript, AutomationCatalogError> {
-        AutomationCatalog::new(&self.catalog).script(automation, phase)
     }
 }
 
@@ -141,7 +68,8 @@ impl Fixture {
         let service = ProtocolService::new(
             control,
             Arc::new(NoLaunches {
-                catalog: root.join("catalog"),
+                catalog: Some(root.join("catalog")),
+                workflows: vec![triage_workflow()],
             }),
         );
         Self {
