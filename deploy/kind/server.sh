@@ -140,7 +140,6 @@ write_catalog() {
 
     cat >"$dir/backend-k8s.yaml" <<EOF
 kind: kubernetes
-trust_scope: dedicated
 capabilities:
   pause_resume: true
   persistent_storage: true

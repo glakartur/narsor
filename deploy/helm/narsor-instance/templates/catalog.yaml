@@ -16,7 +16,6 @@ metadata:
 data:
   backend-{{ $b.id }}.yaml: |
     kind: kubernetes
-    trust_scope: dedicated
     capabilities:
       pause_resume: true
       persistent_storage: true

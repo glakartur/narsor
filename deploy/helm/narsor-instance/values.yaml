@@ -92,13 +92,11 @@ owner:
   kubeSubjects: []
 
 # The pre-shared one-time enrollment code (key `code` of the Secret, made
-# by narsor-admin before the install): the server registers it for
-# `backend` at every start until that backend has a controller, and the
-# controller enrolls with it. The Secret may be deleted after enrollment.
+# by narsor-admin before the install): the server registers it at every
+# start until it has a controller, and the controller enrolls with it. The
+# Secret may be deleted after enrollment.
 bootstrapEnrollment:
   secretName: narsor-bootstrap-enrollment
-  # The backend the code enrolls a controller for; empty is backend.id.
-  backend: ""
   # The name of the enrolled controller identity.
   name: narsor-controller
 

@@ -747,6 +747,15 @@ mod tests {
                 "enroll-code",
                 "--accept-workstation-risk",
             ],
+            // The server role starts its own local controller.
+            vec![
+                "narsor-cli",
+                "init",
+                "--role",
+                "server",
+                "--backend-id",
+                "workstation",
+            ],
         ] {
             let error = Cli::try_parse_from(&removed).unwrap_err();
             assert_eq!(error.exit_code(), 2, "{removed:?}: {error}");
