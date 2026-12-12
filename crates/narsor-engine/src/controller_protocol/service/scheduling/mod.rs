@@ -2,9 +2,9 @@
 //! resume and slot release.
 
 mod auto_resume;
-mod backend_limit;
 mod concurrency;
 mod harness_usage;
+mod limit_stop;
 mod reschedule;
 mod slot_release;
 mod usage_resume;

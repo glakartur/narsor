@@ -79,12 +79,12 @@ server:
   state: state                 # executions, discovery file, the registry
   work: /var/tmp/narsor        # absolute: used as is
   agent_harness: claude-code   # for an agent action that names none (unless `narsor-cli harness default set` overrides it)
-  max_concurrent_tasks: 10     # tasks processed at once across all backends; `none` removes the limit; *Limit* in the TUI view menu changes it until the daemon restarts
+  max_concurrent_tasks: 10     # tasks processed at once across the server; `none` removes the limit; *Limit* in the TUI view menu changes it until the daemon restarts
   local_workspace_roots: []    # host directories a local workspace may come from
   defaults:
-    backend: local             # the backend a new task goes to when it names none
     profile: default           # the profile a new task uses when it names none
   mode: network                # trusted (built-in: loopback, local token) or network (OIDC behind a TLS proxy)
+  controller: local            # local (the server starts its own controller) or external (one enrolls from outside); network mode needs it
   bind: 0.0.0.0:8080           # what the TLS proxy connects to
   owner_subject: ""
   cors_allowed_origins: []
