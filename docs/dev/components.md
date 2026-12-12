@@ -162,7 +162,7 @@ graph TD
 | `narsor-controller` (local, kubernetes) | `narsor-server` | Enroll, lease, heartbeat, commands, acks, reports | HTTP, `/controller/v1` |
 | `narsor-controller local` | `narsor-runner` | One runner per task: a host process, or a container in the Docker work mode | process (`narsor-controller/src/local/process.rs`), `docker` CLI (`narsor-controller/src/local/container/`, `narsor-docker`) |
 | `narsor-cli` | `docker` | `image build --push`: build the task image of `runtime.yaml`, push it with the user's `docker login` | `docker` CLI (`src/cli/commands/image_build.rs`, `narsor-docker`) |
-| `narsor-cli` | `kubectl` | `harness-profile edit`: read the controller's ConfigMap and the profile Secret, write the Secret (on stdin) with the user's kube credentials | `kubectl` CLI (`src/cli/harness_profile/kubectl.rs`) |
+| `narsor-cli` | `kubectl` | `harness-profile edit --secret <name>`: read the profile Secret, write it back (on stdin) with the user's kube credentials | `kubectl` CLI (`src/cli/harness_profile/kubectl.rs`) |
 | `narsor-controller kubernetes` | Kubernetes | One Pod (command `narsor-runner`) and one PVC per task | Kubernetes API (`controller/src/kubernetes/manifest.rs`) |
 | `narsor-runner` | `narsor-server` | Poll, renew, snapshots, usage, materials | HTTP, `/runner/v1` ([runner report contract](runner-report-contract.md)) |
 | `narsor-runner` | agent harness, scripts, git | Execute workflow actions | process (`engine/src/engine/actions/`) |
@@ -210,8 +210,10 @@ Properties of the runtime:
   (`observers/` and `controller_protocol/service/observers/`), per (queue,
   automation) pair, with the runtime state in
   `{state}/narsor-server/observer-queues/automations/{queue}/{automation}/`. A runner
-  reports the rendered `watch` of a waiting `decision` gate in its snapshot
-  (`gate_watch`). The control plane keeps one queue entry per wait episode
+  reports the step and the rendered `params` of a waiting `decision` gate in
+  its snapshot (`gate_watch`); the control plane takes the queue, choices
+  and variables from that gate in the task's pinned definition and starts
+  no episode for a step without `watch` there (D96). The control plane keeps one queue entry per wait episode
   in `{state}/narsor-server/observer-queues/entries/`, runs the `in` scripts when the
   episode begins, holds every exit on the task record until the `out`
   scripts ended, and then removes the entry. A runner gets an automation's

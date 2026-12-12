@@ -28,9 +28,8 @@ rights, and adding a user needs no cluster administrator.
 
 ## Prerequisites
 
-- The platform chart `deploy/helm/narsor-platform` is installed once by a
-  cluster administrator (see
-  [The platform](remote-backends.md#53-the-platform-cluster-administrator-once)).
+- The cluster delivers the [cluster contract](cluster-contract.md) (see
+  [The cluster contract](remote-backends.md#53-the-cluster-contract-cluster-administrator)).
 - `helm` 3.8 or newer and `kubectl` are on `PATH`. `narsor-admin` checks
   both at start.
 - The release's images, by digest: a release tag (`v1.4.0`, whose

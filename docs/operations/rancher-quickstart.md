@@ -89,12 +89,10 @@ kubectl delete ns np-test
 
 Narsor needs two things that a Project Owner cannot do:
 
-1. Install the platform chart once, from this repository:
-   ```bash
-   helm install narsor-platform deploy/helm/narsor-platform --set storageClass.name=narsor-delete
-   ```
-   It installs the shared admission policies and a StorageClass. See
-   [The platform](remote-backends.md#53-the-platform-cluster-administrator-once).
+1. Deliver the [cluster contract](cluster-contract.md): a task
+   StorageClass with `reclaimPolicy: Delete` and the admission rules for
+   task Pods and the controller's deletes. See
+   [The cluster contract](remote-backends.md#53-the-cluster-contract-cluster-administrator).
 2. A wildcard DNS record `*.narsor.example.com` to the address of the
    cluster's ingress, and a wildcard certificate for it as the TLS Secret
    `narsor-wildcard-tls` in the namespace `narsor-system`. Use a domain only

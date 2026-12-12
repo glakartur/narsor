@@ -701,8 +701,10 @@ review_work:
 episode*. The episode is the id of the gate's pending input request. When the gate runs again (for
 example, in a review loop), it starts a new episode.
 
-**The queue entry.** The runner reports the rendered `watch` block with the pending input in its
-snapshot. The control plane then adds one queue entry for the episode. The entry has the task, the
+**The queue entry.** The runner reports the gate step and the rendered `params` with the pending
+input in its snapshot. The control plane takes the queue, the choices and the variables from that
+step in the task's pinned workflow definition, and adds one queue entry for the episode only when
+the step is a `decision` with `by: human` and a `watch` block there. The entry has the task, the
 episode and its start time, the step, the rendered `params`, and the choices and variables of the
 gate. One episode has at most one entry.
 
@@ -757,8 +759,9 @@ the control plane checks this when the gate starts.
 (`{{ context.event }}`) are removed. A workflow with `type: wait` does not load. The message tells
 you to put a `watch` block on a `decision` step with `by: human`.
 
-**Runner and control plane versions.** The runner reports the rendered `watch` of the gate in its
-snapshot (`gate_watch`). The runner protocol has no event delivery any more: `events` in the poll
+**Runner and control plane versions.** The runner reports the gate step and the rendered `params`
+in its snapshot (`gate_watch`); it does not report the queue, the choices or the variables. The
+control plane ignores those fields when an older runner still sends them. The runner protocol has no event delivery any more: `events` in the poll
 answer, `POST /runner/v1/events/{id}/ack` and `event_wait` in the snapshot are removed. Update the
 runner and the control plane together. A task that waits in a `wait` step must finish, or be
 cancelled, before the update (see [Updates](../operations/updates.md)).
@@ -1623,7 +1626,7 @@ Before a workflow is run, the definition must pass validation:
     *   A step variable is not named `workspace`. This is a load error.
 
 6.  **Images:**
-    *   `globals.image` must be a valid OCI reference with an explicit tag or digest; under the `pinned` policy a digest is mandatory.
+    *   `globals.image` must be a valid OCI reference pinned by digest (`<name>@sha256:<digest>`). A tag alone is a validation error. Narsor does not resolve tags: the earlier map form `{ reference, digest_policy }` no longer loads.
     *   A state must not set its own `image`: per-step images are not supported.
 
 7.  **Unified shape (§3.7):**

@@ -6,6 +6,85 @@ listed here need no special order. The update notes of the remote backends
 (automatic resume, the read-only runner) are in
 [Remote execution backends](remote-backends.md).
 
+## Update to the Kubernetes cluster contract
+
+This update makes Narsor ship only its own namespaced Kubernetes objects.
+What a cluster adds around an instance namespace (admission rules, task
+storage, quotas, egress control) is now the cluster's, as the
+[cluster contract](cluster-contract.md) describes. The controller no
+longer checks images and Secrets against allowlists, and the server takes
+the queue of a watched gate from the task's pinned workflow definition.
+Stored tasks need no migration: their launch specs still load and verify.
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| Helm charts | `narsor-platform` (admission policies, task StorageClass, StorageClass read right) and `narsor-instance`. | Only `narsor-instance`. It no longer creates the Namespace, Pod Security labels, the admission parameters `narsor-admission`, the ResourceQuota, the LimitRange or the task egress NetworkPolicy. |
+| `deploy/kubernetes/` | Admission policies, the labelled Namespace and a ClusterRole. | Only namespaced objects. |
+| `backend.yaml` | `allowed_registries`, `allowed_secrets`, `harness_home`, `claude_profile_files`. | Removed. The controller refuses to start while the file names one of them, and names the key. |
+| Controller | Checked the task StorageClass's reclaim policy and re-checked each Pod against a copy of the admission rules. | Reads no StorageClass; launch validation is structural only. |
+| HOME on Kubernetes | `harness_home.mode`: `private` or `host`. | Always the private HOME on the task PVC. |
+| Claude profile | Mapped keys to paths with `claude_profile_files`. | The Secret is mounted whole as Claude's configuration directory; each key is a file name. |
+| `narsor-cli harness-profile edit` | Read the controller's ConfigMap (`--config-map`, `--backend-config`). | Takes `--secret <name>` and `--namespace <ns>` directly. |
+| Workflows | A state could set its own `image`; `globals.image` could be `{ reference, digest_policy: resolve }`. | A state's `image` is a validation error; an image is always a reference pinned by digest, and the `digest_policy` form no longer loads. |
+| Watched gates | The runner reported the queue, choices and variables. | The runner reports the step and the rendered params; the server takes the rest from the pinned definition. |
+
+### Before the update
+
+1. **Remove the four settings from `backend.yaml`.** The ConfigMap
+   `narsor-controller-config` is seeded once and then belongs to the user,
+   so the upgrade does not change it. Delete `allowed_registries`,
+   `allowed_secrets`, `harness_home` and `claude_profile_files`. Without
+   this the new controller refuses to start and names the key.
+2. **Rename the Claude profile keys.** When the profile Secret used
+   `claude_profile_files` to map keys to other paths, rename each key to the
+   name of its file in Claude's configuration directory (for example
+   `settings` → `settings.json`). Files in subdirectories (skills, agents,
+   commands) cannot be part of the profile any more.
+3. **Provide the cluster contract.** The `narsor-platform` chart is gone.
+   A cluster administrator must deliver equivalent policies as the
+   [cluster contract](cluster-contract.md) describes: a task StorageClass
+   with `reclaimPolicy: Delete`, admission rules for task Pods and for the
+   controller's deletes, and, where you want them, a quota and a task
+   egress NetworkPolicy (see the
+   [example site profiles](../../deploy/site-profiles/README.md)). The
+   update does not delete the objects the old chart created: the
+   admission policies and their bindings, the StorageClass, the
+   ClusterRole `narsor-controller-storageclasses`, the namespace labels,
+   `narsor-admission`, the quota, the LimitRange and `narsor-task-egress`
+   stay until you remove or replace them.
+4. **Fix the workflows.** A workflow whose state sets its own `image`, or
+   whose `globals.image` uses `digest_policy: resolve`, no longer loads.
+   Move the image to `globals.image` and pin it by digest
+   (`<name>@sha256:<digest>`).
+
+### Update order
+
+1. Update the control plane (`narsor-server`).
+2. Update the controllers, with `backend.yaml` already cleaned.
+3. Update the clients (`narsor-cli`) together with the server.
+
+### Running tasks
+
+* **Kubernetes tasks keep their pinned runner.** A Kubernetes task runs the
+  runner of the runtime bundle pinned in its launch spec until its owner
+  refreshes its environment (`narsor-cli task refresh-env`). Such an older
+  runner still reports the queue, choices and variables of a watched gate;
+  the server ignores those fields.
+* **Observer episodes need a pinned definition.** The server starts an
+  observer episode only for a step that the task's pinned definition
+  declares as a `decision` gate with `watch`. A task without a readable
+  pinned definition no longer starts observer episodes. A gate stored
+  before the update takes its queue from the definition, and its entry
+  moves to the declared queue.
+
+### Rollback
+
+An older controller reads the removed settings and the task StorageClass,
+the latter through the cluster-scoped read right of the old platform
+chart. Restore both before you start an older controller.
+
 ## Update to the task outcome and *Clone*
 
 This update records how each task ended (its outcome) and adds the action

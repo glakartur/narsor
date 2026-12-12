@@ -437,13 +437,12 @@ defence: scripts should not print secrets in the first place.
 
 ## Container images
 
-The Helm charts `deploy/helm/narsor-platform` and
-`deploy/helm/narsor-instance` install Narsor on Kubernetes with these images;
-see [Installing the Kubernetes backend](remote-backends.md#5-installing-the-kubernetes-backend).
+The Helm chart `deploy/helm/narsor-instance` installs Narsor on Kubernetes
+with these images, on a cluster that delivers the
+[cluster contract](cluster-contract.md); see [Installing the Kubernetes backend](remote-backends.md#5-installing-the-kubernetes-backend).
 On a multi-user platform, `narsor-admin` installs and upgrades the
 instances from these images; see [Administering Narsor on Kubernetes](administration.md).
-Install the gateway (`deploy/helm/narsor-gateway`) after the platform chart;
-see [The gateway and sleeping instances](gateway.md).
+Install the gateway (`deploy/helm/narsor-gateway`) once per cluster; see [The gateway and sleeping instances](gateway.md).
 
 Every release publishes the images a Kubernetes installation needs to GitHub
 Container Registry, as `ghcr.io/OWNER/narsor-<component>` (`OWNER` is the
@@ -490,7 +489,7 @@ gh attestation verify oci://ghcr.io/OWNER/narsor-server@sha256:… --repo OWNER/
 ```
 
 **Mirror to your own registry.** A mirror must keep the digests, because
-`images.json`, the catalogue and the admission policy name images by digest:
+`images.json` and the catalogue name images by digest:
 
 ```bash
 skopeo copy --all --preserve-digests \
@@ -500,8 +499,9 @@ skopeo copy --all --preserve-digests \
 ```
 
 Then write your own `images.json` with the mirror's names and the same
-digests, and list the mirror in the backend's `allowed_registries` and the
-admission ConfigMap's `allowedRegistries`.
+digests. When your cluster's admission policy allows images only from
+certain registries, add the mirror there; Narsor itself has no registry
+allowlist.
 
 **Build your own.** The images copy release binaries; nothing is compiled.
 From a checkout of the release's tag, with the two release archives

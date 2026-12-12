@@ -555,15 +555,18 @@ every other value of the file stays. `--user` is the user the task runs as
 push that fails leaves `runtime.yaml` unchanged. See
 [The same image on Kubernetes](local-docker.md#the-same-image-on-kubernetes).
 
-### `harness-profile edit [--namespace NS] [--context CTX] [--config-map NAME | --backend-config FILE] [--yes] [--trust-stored-profile]`
+### `harness-profile edit --secret NAME [--namespace NS] [--context CTX] [--yes] [--trust-stored-profile]`
 
-Edits the Claude profile Secret of a Kubernetes backend in Claude Code on
-this computer and saves the changed files with your own `kubectl`. Reads no
-Narsor configuration. Needs `kubectl` (rights to get, create and update
-Secrets and get ConfigMaps in the namespace) and Claude Code
-(`--claude-command`). A stored profile that makes Claude Code run programs
-starts only after you confirm it (or with `--trust-stored-profile`); a
-change that does so is saved only after you confirm it, never with `--yes`.
+Edits the Claude profile Secret `NAME` (the backend's
+`claude_profile_secret`) of a Kubernetes backend in Claude Code on this
+computer and saves the changed files with your own `kubectl`. Each key of the
+Secret is a file of Claude's configuration directory. The namespace is
+`--namespace`, else that of the kubectl context. Reads no Narsor
+configuration. Needs `kubectl` (rights to get, create and update Secrets in
+the namespace) and Claude Code (`--claude-command`). A stored profile that
+makes Claude Code run programs starts only after you confirm it (or with
+`--trust-stored-profile`); a change that does so is saved only after you
+confirm it, never with `--yes`.
 See [Remote execution backends](../operations/remote-backends.md#56-user-owned-objects).
 
 ## Exit codes
