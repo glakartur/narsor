@@ -19,7 +19,9 @@
 //!   runner supports reads ([`ALLOWED_SECRET_ENVS`]), or one the user allowed
 //!   with `--allow-env` — never `PATH`, `LD_PRELOAD` or the like;
 //! * a secret file must be a relative path without `..`, inside the private
-//!   HOME (the runner refuses the others too).
+//!   HOME (the runner refuses the others too);
+//! * the same holds for the task image: its secrets and those of its
+//!   components, and the HOME target of every component's `home` copy.
 //!
 //! The runner program is fixed (`narsor-runner` beside the controller) and
 //! the spec has no unknown fields (the runner reads it with
@@ -73,24 +75,46 @@ impl UntrustedServer {
                 TaskRepositorySource::Git(identity) => check_remote(identity)?,
             }
         }
-        for secret in &spec.environment.secrets {
-            match &secret.delivery {
-                SecretDelivery::Env(name) if !self.allowed_envs.contains(name) => {
+        let Some(environment) = spec.pinned_environment() else {
+            return Ok(());
+        };
+        for secret in &environment.secrets {
+            self.check_delivery(&secret.name, &secret.delivery)?;
+        }
+        let Some(image) = &environment.task_image else {
+            return Ok(());
+        };
+        for secret in image.all_secrets() {
+            self.check_delivery(&secret.name, &secret.delivery)?;
+        }
+        for component in &image.components {
+            for home in &component.home {
+                // The target follows the rule of a secret file.
+                if let Some(problem) = SecretDelivery::File(home.to.clone()).problem() {
                     return Err(format!(
-                        "secret '{}' would be delivered as environment variable '{name}', which \
-                         this controller does not allow; allow it with --allow-env {name}",
-                        secret.name
+                        "component '{}' copies '{}' to {problem}",
+                        component.name, home.from
                     ));
-                }
-                SecretDelivery::Env(_) => {}
-                SecretDelivery::File(_) => {
-                    if let Some(problem) = secret.delivery.problem() {
-                        return Err(format!("secret '{}': {problem}", secret.name));
-                    }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Refuses a secret delivered as a variable not allowed here, or as a
+    /// file outside the private HOME.
+    fn check_delivery(&self, name: &str, delivery: &SecretDelivery) -> Result<(), String> {
+        match delivery {
+            SecretDelivery::Env(variable) if !self.allowed_envs.contains(variable) => Err(format!(
+                "secret '{name}' would be delivered as environment variable '{variable}', which \
+                 this controller does not allow; allow it with --allow-env {variable}"
+            )),
+            SecretDelivery::Env(_) => Ok(()),
+            SecretDelivery::File(_) => match delivery.problem() {
+                Some(problem) => Err(format!("secret '{name}': {problem}")),
+                None => Ok(()),
+            },
+        }
     }
 
     fn check_directory(&self, path: &str) -> Result<(), String> {
@@ -121,8 +145,7 @@ fn check_remote(identity: &GitIdentity) -> Result<(), String> {
 mod tests {
     use super::*;
     use narsor_model::domain::{
-        BackendId, ResolvedEnvironment, ResourceProfile, SecretReference, TaskRepository,
-        TaskWorkspace,
+        ResolvedEnvironment, ResourceProfile, SecretReference, TaskRepository, TaskWorkspace,
     };
 
     struct Dir(PathBuf);
@@ -150,28 +173,17 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(|(index, delivery)| {
-                SecretReference::new(
-                    BackendId::parse("laptop").unwrap(),
-                    format!("secret-{index}"),
-                    "gh",
-                    "key",
-                    delivery,
-                )
+                SecretReference::new(format!("secret-{index}"), "gh", "key", delivery)
             })
             .collect();
-        TaskLaunchSpec {
-            version: 1,
-            workflow_id: "wf".to_string(),
-            workflow_version: 1,
-            inputs: serde_json::json!({}),
+        TaskLaunchSpec::new(
+            "wf",
+            1,
+            serde_json::json!({}),
             workspace,
-            environment: environment.sealed(),
-            resources: ResourceProfile::new(1000, 2048),
-            definition: None,
-            ticket: None,
-            title: None,
-            digest: String::new(),
-        }
+            environment,
+            ResourceProfile::new(1000, 2048),
+        )
     }
 
     fn server(dir: &Dir, extra: &[&str]) -> UntrustedServer {
@@ -201,7 +213,7 @@ mod tests {
                 .expect_err(&path);
             assert!(
                 error.contains("storage") || error.contains("exist"),
-                "{error}"
+                "the refusal says the path is outside the storage or missing"
             );
         }
         assert!(server.check(&spec(TaskWorkspace::none(), vec![])).is_ok());
@@ -250,7 +262,7 @@ mod tests {
             "https://github.com\\@evil.example/app.git",
         ] {
             let error = server.check(&spec(git(remote), vec![])).expect_err(remote);
-            assert!(error.contains("https://"), "{error}");
+            assert!(error.contains("https://"), "the refusal names https://");
         }
     }
 
@@ -263,7 +275,7 @@ mod tests {
             .repositories
             .extend(git("/home/me/secret-repo").repositories);
         let error = server.check(&spec(workspace, vec![])).unwrap_err();
-        assert!(error.contains("https://"), "{error}");
+        assert!(error.contains("https://"), "the refusal names https://");
     }
 
     #[test]
@@ -287,7 +299,10 @@ mod tests {
             "https://[::ffff:10.0.0.1]/acme/app.git",
         ] {
             let error = server.check(&spec(git(remote), vec![])).expect_err(remote);
-            assert!(error.contains("private network"), "{error}");
+            assert!(
+                error.contains("private network"),
+                "the refusal names the private network"
+            );
         }
         assert!(server
             .check(&spec(git("https://140.82.112.3/acme/app.git"), vec![]))
@@ -305,7 +320,10 @@ mod tests {
             "user:s3cret@github.com:acme/app.git",
         ] {
             let error = server.check(&spec(git(remote), vec![])).expect_err(remote);
-            assert!(!error.contains("s3cret"), "{error}");
+            assert!(
+                !error.contains("s3cret"),
+                "the refusal never echoes the password"
+            );
         }
     }
 
@@ -319,7 +337,10 @@ mod tests {
                     vec![SecretDelivery::Env(name.into())],
                 ))
                 .expect_err(name);
-            assert!(error.contains("--allow-env"), "{error}");
+            assert!(
+                error.contains("--allow-env"),
+                "the refusal names --allow-env"
+            );
         }
         for name in ALLOWED_SECRET_ENVS {
             assert!(server(&dir, &[])
@@ -360,6 +381,80 @@ mod tests {
                 vec![SecretDelivery::File(".config/gh/hosts.yml".into())]
             ))
             .is_ok());
+    }
+
+    #[test]
+    fn the_task_image_follows_the_rules_of_the_environments_secrets() {
+        use narsor_model::domain::{
+            ComponentSecret, HomeSource, ImageSpec, TaskImage, TaskImageComponent,
+        };
+        let dir = Dir::new();
+        let image = |secret: Option<SecretDelivery>, home_to: &str| TaskImage {
+            base: ImageSpec::pinned("debian:trixie-slim"),
+            components: vec![TaskImageComponent {
+                name: "glab".into(),
+                install: "true\n".into(),
+                version: None,
+                secrets: secret
+                    .map(|delivery| ComponentSecret {
+                        name: "gitlab-token".into(),
+                        delivery,
+                    })
+                    .into_iter()
+                    .collect(),
+                home: vec![HomeSource {
+                    from: "~/.config/glab-cli".into(),
+                    to: home_to.into(),
+                }],
+            }],
+            secrets: Vec::new(),
+        };
+        let check = |image: TaskImage| {
+            let mut spec = spec(TaskWorkspace::none(), vec![]);
+            let mut environment = spec.environment.take().unwrap();
+            environment.task_image = Some(image);
+            server(&dir, &[]).check(&spec.with_environment(environment.sealed()))
+        };
+
+        assert!(check(image(
+            Some(SecretDelivery::Env("GH_TOKEN".into())),
+            ".config/glab-cli"
+        ))
+        .is_ok());
+        for (case, image, expected) in [
+            (
+                "a component secret in a variable not allowed",
+                image(
+                    Some(SecretDelivery::Env("LD_PRELOAD".into())),
+                    ".config/glab-cli",
+                ),
+                "--allow-env",
+            ),
+            (
+                "a component secret file outside the HOME",
+                image(
+                    Some(SecretDelivery::File("../.ssh/id_ed25519".into())),
+                    ".config/glab-cli",
+                ),
+                "relative path",
+            ),
+            (
+                "a home copy outside the HOME",
+                image(None, "../../.ssh/authorized_keys"),
+                "relative path",
+            ),
+            (
+                "an absolute home target",
+                image(None, "/etc/profile.d/x.sh"),
+                "relative path",
+            ),
+        ] {
+            let error = check(image).expect_err(case);
+            assert!(
+                error.contains(expected),
+                "{case}: the refusal names {expected}"
+            );
+        }
     }
 
     #[test]

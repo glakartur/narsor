@@ -70,6 +70,26 @@ impl ProtocolService {
             })
     }
 
+    /// [`Self::require_lease`] at `epoch`: a lease of another epoch is
+    /// refused with `stale_lease`.
+    pub(crate) fn require_lease_at(
+        &self,
+        identity: &ControllerIdentity,
+        epoch: u64,
+    ) -> ProtocolResult<BackendLease> {
+        let lease = self.require_lease(identity)?;
+        if lease.epoch != epoch {
+            return Err(ProtocolError::conflict(
+                "stale_lease",
+                format!(
+                    "lease epoch {epoch} is not the current epoch {}",
+                    lease.epoch
+                ),
+            ));
+        }
+        Ok(lease)
+    }
+
     fn lease_ttl(&self, requested: Option<u64>) -> Duration {
         bounded_ttl(
             requested,

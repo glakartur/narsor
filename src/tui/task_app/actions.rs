@@ -1447,16 +1447,9 @@ impl TaskApp {
 /// What the bar says of the outcome of an environment refresh.
 pub fn environment_refresh_notice(outcome: &EnvironmentRefreshResult) -> String {
     match outcome {
-        EnvironmentRefreshResult::Refreshed { change_count, .. } => match *change_count {
-            0 => "environment refreshed".to_string(),
-            count => format!(
-                "environment refreshed — {count} {}; the task gets it at the next \
-                 start",
-                crate::tui::plural(count, ["change", "changes"])
-            ),
-        },
-        EnvironmentRefreshResult::Unchanged { .. } => {
-            "environment unchanged — the catalogue gives the same environment".to_string()
+        EnvironmentRefreshResult::Requested { .. } => {
+            "environment refresh requested — the controller assembles it at the next start"
+                .to_string()
         }
         EnvironmentRefreshResult::Unrecognized => "environment refresh accepted".to_string(),
     }

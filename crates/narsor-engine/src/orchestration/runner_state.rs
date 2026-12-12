@@ -24,12 +24,12 @@ use super::model::{
 };
 use super::store::TimelineWrite;
 use crate::automations::HookPhase;
+use crate::config::settings::DEFAULT_SLOT_RELEASE_GRACE_SECS;
 use crate::domain::display::bounded_detail;
 use crate::domain::{
     gate_watch, one_line_label, without_unsafe_chars, GateWatchConfig, TaskId, WorkflowDefinition,
     GENERATED_TITLE_MAX_CHARS,
 };
-use crate::environment::backend::DEFAULT_SLOT_RELEASE_GRACE_SECS;
 use crate::observers::secs_duration;
 use chrono::{DateTime, Duration, Utc};
 use narsor_protocol::api::{ConversationState, EventLink, Timeline};

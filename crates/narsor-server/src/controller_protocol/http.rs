@@ -38,7 +38,7 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, on, post, MethodFilter, MethodRouter};
+use axum::routing::{get, on, post, put, MethodFilter, MethodRouter};
 use axum::{Extension, Json, Router};
 use futures::stream::{self, Stream};
 use tokio::sync::broadcast;
@@ -457,6 +457,10 @@ where
             "/controller/v1/tasks/{task_id}/launch-spec",
             get(get_launch_spec),
         )
+        .route(
+            "/controller/v1/tasks/{task_id}/environment",
+            put(put_environment),
+        )
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&service),
             require_controller,
@@ -734,17 +738,9 @@ async fn get_task(
     State(service): State<Service>,
     Extension(owner): Extension<OwnerRef>,
     Path(task_id): Path<String>,
-    Query(query): Query<TaskQuery>,
 ) -> ProtocolResult<Json<TaskSummary>> {
     Ok(Json(
-        blocking(&service, move |s| {
-            if query.drift {
-                s.task_with_drift(&owner, &task_id)
-            } else {
-                s.task(&owner, &task_id)
-            }
-        })
-        .await?,
+        blocking(&service, move |s| s.task(&owner, &task_id)).await?,
     ))
 }
 
@@ -1245,6 +1241,22 @@ async fn get_launch_spec(
     Ok(Json(
         blocking(&service, move |s| {
             s.launch_spec(&identity, &task_id, query.generation)
+        })
+        .await?,
+    ))
+}
+
+/// Pins the environment the lease holder assembled for a task whose spec
+/// leaves it to the controller. Its body is never logged.
+async fn put_environment(
+    State(service): State<Service>,
+    Extension(identity): Extension<ControllerIdentity>,
+    Path(task_id): Path<String>,
+    Json(report): Json<EnvironmentReport>,
+) -> ProtocolResult<Json<EnvironmentReportResponse>> {
+    Ok(Json(
+        blocking(&service, move |s| {
+            s.report_environment(&identity, &task_id, report)
         })
         .await?,
     ))

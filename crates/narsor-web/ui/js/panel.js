@@ -4,8 +4,6 @@
 // (`crates/narsor-protocol/src/panel/mod.rs`) and the TUI's field checks
 // (`src/tui/chooser.rs`). Pure functions, tested in Node.
 
-import { pluralEn } from './model.js';
-
 // These five names are fixed wire keys: the server and the other clients match
 // on them, so their values must not change. `fieldLabel` gives the English text.
 export const MESSAGE_FIELD = 'Wiadomość dla agenta';
@@ -264,13 +262,8 @@ export function resolveSend(send, texts) {
 /** What the notice says of an environment refresh (`EnvironmentRefreshResult`), as the TUI's bar. */
 export function refreshOutcomeText(outcome) {
   switch (outcome?.type) {
-    case 'refreshed': {
-      const count = outcome.change_count ?? 0;
-      if (count === 0) return 'environment refreshed';
-      return `environment refreshed: ${count} ${pluralEn(count, 'change', 'changes')}. The task gets it on its next run`;
-    }
-    case 'unchanged':
-      return 'environment unchanged: the catalog gives the same environment';
+    case 'requested':
+      return 'environment refresh requested: the controller assembles it at the next start';
     default:
       return 'environment refresh accepted';
   }

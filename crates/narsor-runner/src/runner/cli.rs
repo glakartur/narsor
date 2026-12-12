@@ -5,7 +5,8 @@
 //! ```text
 //! narsor-runner --task-id <id> --task-storage <dir> --incarnation <id> \
 //!               --control-plane <url> --credential-file <file> \
-//!               [--launch-digest <sha256:...>] [--secrets-dir <dir>] \
+//!               [--launch-digest <sha256:...>] [--environment-digest <sha256:...>] \
+//!               [--secrets-dir <dir>] \
 //!               [--home private|host] [--codex-home <dir>] \
 //!               [--claude-config-dir <dir>] [--claude-profile-source <dir>]
 //!               [--home-source <source>=<target>]...
@@ -20,7 +21,13 @@
 //!   then fetches the spec from the control plane with its credential and
 //!   accepts it only when its recomputed content digest equals this one.
 //!   Afterwards the copy on storage is used, and it must have this digest
-//!   too. No launch spec is ever mounted (R5).
+//!   too. No launch spec is ever mounted (R5). For a spec whose environment
+//!   the controller assembled it is the digest of the task definition only.
+//! * `--environment-digest` — the identity of the environment the
+//!   controller assembled (or checked, when it was pinned before). Required
+//!   with a spec whose environment the controller assembles: its environment
+//!   must have exactly this identity, on the fetched spec and on the
+//!   storage's copy.
 //! * `--credential-file` — the incarnation's runner credential, mounted
 //!   read-only *outside* the task storage and re-read after a refusal.
 //! * `--secrets-dir` — read-only, outside the task storage, one file per
@@ -123,6 +130,11 @@ pub struct RunnerArgs {
     /// required on the first start, when the spec is fetched.
     #[arg(long, value_name = "DIGEST")]
     pub launch_digest: Option<String>,
+
+    /// The identity of the environment the controller assembled; required
+    /// with a spec whose environment the controller assembles.
+    #[arg(long, value_name = "DIGEST")]
+    pub environment_digest: Option<String>,
 
     /// The control plane's base URL, e.g. `https://narsor.example`.
     #[arg(long, value_name = "URL", required_unless_present = "check_config")]
@@ -272,6 +284,7 @@ pub fn runner_config(args: RunnerArgs) -> Result<RunnerConfig, String> {
         task_id,
         storage: required(args.task_storage, "--task-storage")?,
         launch_digest: args.launch_digest,
+        environment_digest: args.environment_digest,
         control_plane: required(args.control_plane, "--control-plane")?,
         credential_file: required(args.credential_file, "--credential-file")?,
         secrets_dir: args.secrets_dir,

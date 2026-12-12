@@ -416,8 +416,7 @@ fn the_default_profile_comes_from_the_server_defaults_group_and_the_removed_back
 
     root.user_config("server:\n  defaults:\n    backend: k8s-prod\n    profile: \"a b\"\n");
     let resolved = root.resolve(&Flags::default(), &[], Scope::SERVER);
-    // The removed `server.defaults.backend` is no error: the server warns
-    // about it instead (`legacy::removed_keys_warning`).
+    // The removed `server.defaults.backend` is no error: it is ignored.
     let keys: Vec<_> = resolved.errors().iter().filter_map(|e| e.key()).collect();
     assert_eq!(keys, vec!["server.defaults.profile"]);
     assert_eq!(

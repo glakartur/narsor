@@ -58,6 +58,13 @@ impl Drop for Fixture {
 
 impl Fixture {
     pub(in crate::controller_protocol::service) fn new() -> Self {
+        Self::with_config(crate::controller_protocol::ProtocolConfig::default())
+    }
+
+    /// A fixture whose service runs with `config`.
+    pub(in crate::controller_protocol::service) fn with_config(
+        config: crate::controller_protocol::ProtocolConfig,
+    ) -> Self {
         let root = std::env::temp_dir().join(format!("narsor-schedule-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let clock = Arc::new(ManualClock(Mutex::new(
@@ -65,12 +72,13 @@ impl Fixture {
         )));
         let control =
             ControlPlane::with_clock(ServerStatePaths::new(root.join("state")), clock.clone());
-        let service = ProtocolService::new(
+        let service = ProtocolService::with_config(
             control,
             Arc::new(NoLaunches {
                 catalog: Some(root.join("catalog")),
                 workflows: vec![triage_workflow()],
             }),
+            config,
         );
         Self {
             root,

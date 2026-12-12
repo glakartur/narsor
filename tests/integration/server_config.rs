@@ -7,11 +7,12 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use narsor_engine::config::cascade::ConfigCascade;
 use narsor_engine::config::resolve::{resolve_with, Environment, Flags, Resolved};
 use narsor_engine::config::{legacy, local_controller, Scope, SettingKey, Source};
-use narsor_engine::environment::ServerController;
+use narsor_engine::controller_protocol::SlotReleaseTimings;
 use narsor_engine::runner::HomeMode;
 use narsor_server::child_process::variables_to_remove;
 use narsor_server::settings::configure;
@@ -259,7 +260,7 @@ fn bootstrap_settings_are_checked_together() {
 }
 
 #[test]
-fn removed_backend_settings_are_ignored_and_named_in_one_warning() {
+fn removed_backend_settings_are_ignored_silently() {
     let file = ConfigFile::new(
         "server:\n  defaults:\n    backend: k8s\n    profile: default\n  \
          bootstrap_enrollment:\n    backend: k8s\n",
@@ -271,23 +272,34 @@ fn removed_backend_settings_are_ignored_and_named_in_one_warning() {
         configure(&resolved, &env).is_ok(),
         "a removed key never stops the server"
     );
+    assert_eq!(legacy::warning(&resolved, &env), None, "nor is it named");
+}
 
-    let warning = legacy::removed_keys_warning(&resolved, &env).expect("a warning");
-    for named in [
-        "server.defaults.backend",
-        "NARSOR_SERVER__DEFAULTS__BACKEND",
-        "server.bootstrap_enrollment.backend",
-        "server.controller",
-    ] {
-        assert!(warning.contains(named), "{named} missing from: {warning}");
-    }
-
-    let clean = ConfigFile::new("server:\n  defaults:\n    profile: default\n");
-    let env = Environment::new();
+#[test]
+fn slot_periods_come_from_the_server_configuration_within_one_second_and_one_day() {
+    let grace = "server.slot_release_grace_secs";
+    let set =
+        ConfigFile::new("server:\n  slot_release_grace_secs: 42\n  usage_wait_margin_secs: 2m\n");
+    let resolved = set.resolve(Scope::SERVER, &Environment::new());
+    assert!(resolved.is_ok(), "{:?}", resolved.errors());
+    let timings = SlotReleaseTimings::from_config(&resolved);
+    assert_eq!(timings.grace, Duration::from_secs(42));
+    assert_eq!(timings.usage_wait_margin, Duration::from_secs(120));
     assert_eq!(
-        legacy::removed_keys_warning(&clean.resolve(Scope::SERVER, &env), &env),
-        None
+        timings.read_extension,
+        SlotReleaseTimings::default().read_extension,
+        "a period nothing sets keeps its default"
     );
+
+    for written in ["0", "86401", "none", "~"] {
+        let file = ConfigFile::new(&format!("server:\n  slot_release_grace_secs: {written}\n"));
+        let problems = file.server_problems(&[]);
+        assert_eq!(problems.len(), 1, "{written}: {problems:?}");
+        assert_names(&problems, &[grace, "between 1 and 86400 seconds"]);
+    }
+    let problems =
+        ConfigFile::new("").server_problems(&[("NARSOR_SERVER__SLOT_READER_IDLE_SECS", "0")]);
+    assert_names(&problems, &["server.slot_reader_idle_secs"]);
 }
 
 /// What the server decided about its controller, or the paths its problems
@@ -310,13 +322,12 @@ fn controller_outcome(contents: &str) -> ControllerOutcome {
     let file = ConfigFile::new(contents);
     let env = Environment::new();
     match configure(&file.resolve(Scope::SERVER, &env), &env) {
-        Ok(settings) => match (settings.controller, settings.local_controller) {
-            (ServerController::External, None) => ControllerOutcome::External,
-            (ServerController::Local, Some(plan)) => ControllerOutcome::Local {
+        Ok(settings) => match settings.local_controller {
+            None => ControllerOutcome::External,
+            Some(plan) => ControllerOutcome::Local {
                 network_server: plan.network_server,
                 process_mode: plan.process_mode,
             },
-            other => panic!("{contents}: {other:?}"),
         },
         Err(problems) => {
             let all = problems.iter().map(ToString::to_string).collect::<Vec<_>>();

@@ -200,9 +200,35 @@ pub enum TaskEventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gate_phase: Option<GateAutomationPhase>,
     },
-    /// The owner refreshed the catalogue-derived part of the task's
-    /// environment: the launch spec now carries `new_identity` under a new
-    /// generation. A client from before the refresh reads it as
+    /// The controller assembled the environment of a task whose spec leaves
+    /// it to the controller, at its first start; the task is pinned to
+    /// `identity` from now on. A client from before reads it as
+    /// [`TaskEventKind::Unrecognized`].
+    EnvironmentAssembled {
+        /// The identity of the pinned environment.
+        identity: String,
+    },
+    /// The owner asked to assemble the task's environment again: the
+    /// controller does it at the next start, which then records
+    /// [`TaskEventKind::EnvironmentRefreshed`] or
+    /// [`TaskEventKind::EnvironmentUnchanged`]. A client from before reads
+    /// it as [`TaskEventKind::Unrecognized`].
+    EnvironmentRefreshRequested {
+        /// The owner who asked for the refresh, as the server authenticated
+        /// them.
+        requested_by: OwnerRef,
+    },
+    /// The environment the controller assembled again after a refresh
+    /// request is the one the task already had. A client from before reads
+    /// it as [`TaskEventKind::Unrecognized`].
+    EnvironmentUnchanged {
+        /// The owner who asked for the refresh.
+        requested_by: OwnerRef,
+        /// The environment identity the task keeps.
+        identity: String,
+    },
+    /// The task's environment was refreshed: the launch spec now carries
+    /// `new_identity`. A client from before the refresh reads it as
     /// [`TaskEventKind::Unrecognized`].
     EnvironmentRefreshed {
         /// The owner who asked for the refresh, as the server authenticated

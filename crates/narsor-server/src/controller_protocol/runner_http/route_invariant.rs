@@ -77,7 +77,7 @@ fn call(
 fn naming(other: &OtherTask, mut body: Value) -> Payload {
     let mut forged = launch_spec();
     forged.workflow_id = "forged".to_string();
-    forged.environment.harness = "forged-harness".to_string();
+    forged.environment.as_mut().unwrap().harness = "forged-harness".to_string();
     body.as_object_mut().unwrap().extend(
         json!({
             "task_id": other.task_id,
@@ -346,7 +346,7 @@ fn protected(fx: &Fixture, runner: &Runner, other: &TaskId) -> Protected {
         .launch_spec;
     Protected {
         launch_digest: spec.digest,
-        environment_identity: spec.environment.identity,
+        environment_identity: spec.environment.unwrap().identity,
         catalogue: files_under(&fx.root.join("catalog"), &|_| true),
         other_task: files_under(&fx.root.join("state"), &|path| {
             path.to_string_lossy().contains(other.as_str())

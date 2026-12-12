@@ -152,6 +152,11 @@ its new one; the program still starts on the values it found.
 | `server.work` | `NARSOR_SERVER__WORK` | `work` (below the root) |
 | `server.agent_harness` | `NARSOR_SERVER__AGENT_HARNESS` | `claude-code` |
 | `server.max_concurrent_tasks` | `NARSOR_SERVER__MAX_CONCURRENT_TASKS` | `1` |
+| `server.slot_release_grace_secs` | `NARSOR_SERVER__SLOT_RELEASE_GRACE_SECS` | `300`. How long a task that waits for input or failed keeps its slot. A period is 1 to 86400 seconds (a number, or `5m`, `2h`); it is read at start. |
+| `server.slot_release_read_extension_secs` | `NARSOR_SERVER__SLOT_RELEASE_READ_EXTENSION_SECS` | `180`. How much a read of the task's details adds to that wait. |
+| `server.slot_reader_idle_secs` | `NARSOR_SERVER__SLOT_READER_IDLE_SECS` | `120`. The idle time after which a reader no longer extends the wait. |
+| `server.usage_wait_retry_secs` | `NARSOR_SERVER__USAGE_WAIT_RETRY_SECS` | `900`. How long a task that stopped on a usage limit without a reset time waits before it is tried again. |
+| `server.usage_wait_margin_secs` | `NARSOR_SERVER__USAGE_WAIT_MARGIN_SECS` | `60`. The margin after a reported usage-limit reset before the task resumes. |
 | `server.defaults.profile` | `NARSOR_SERVER__DEFAULTS__PROFILE` | `default` |
 | `server.local_workspace_roots` | `NARSOR_SERVER__LOCAL_WORKSPACE_ROOTS` | empty |
 | `server.mode` | `NARSOR_SERVER__MODE` | `trusted` |

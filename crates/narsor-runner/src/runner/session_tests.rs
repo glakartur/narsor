@@ -321,6 +321,7 @@ fn offline_config(root: &TempRoot, storage: &Path, incarnation: &str) -> RunnerC
         task_id: TaskId::parse("task-1").unwrap(),
         storage: storage.to_path_buf(),
         launch_digest: None,
+        environment_digest: None,
         control_plane: "http://control-plane.invalid".to_string(),
         credential_file: root.0.join("no-credential"),
         secrets_dir: None,
@@ -1667,6 +1668,79 @@ async fn a_fetched_spec_is_accepted_only_with_the_pinned_digest() {
     }
 }
 
+/// A new task's spec as the control plane serves it: the definition the
+/// server sealed, with the environment the controller pinned.
+fn controller_spec(harness: &str) -> TaskLaunchSpec {
+    let definition = spec(ONE_STEP, harness).into_controller_spec();
+    definition.with_environment(ResolvedEnvironment::harness_only(harness))
+}
+
+/// A spec whose environment the controller assembled is taken only with
+/// the environment identity the controller passed: the definition digest
+/// does not cover the environment, so one that merely matches its own
+/// identity proves nothing.
+#[tokio::test]
+async fn a_controller_spec_is_accepted_only_with_both_pinned_digests() {
+    let honest = controller_spec("claude-code");
+    let identity = honest.pinned_environment().unwrap().identity.clone();
+    // The same definition with another environment that is consistent in
+    // itself: what a server that was taken over could serve.
+    let swapped = honest
+        .clone()
+        .with_environment(ResolvedEnvironment::harness_only("codex"));
+    assert!(swapped.digest_is_valid());
+    let mut unassembled = honest.clone();
+    unassembled.environment = None;
+    let cases = [
+        ("both digests", &honest, Some(identity.as_str()), true),
+        (
+            "another environment",
+            &swapped,
+            Some(identity.as_str()),
+            false,
+        ),
+        ("no environment digest", &honest, None, false),
+        (
+            "no environment",
+            &unassembled,
+            Some(identity.as_str()),
+            false,
+        ),
+    ];
+    for (name, served, environment_digest, accepted) in cases {
+        let root = TempRoot::new();
+        let storage = TaskStorage::new(root.dir("storage"));
+        let plane = SpecPlane::serving(Some(serde_json::to_value(served).unwrap()));
+        let config = RunnerConfig {
+            environment_digest: environment_digest.map(str::to_string),
+            ..pinned_config(&root, storage.root(), &honest.digest)
+        };
+
+        let loaded = load_spec(&config, &storage, &mut plane.link(&config)).await;
+
+        match loaded {
+            Ok(loaded) => assert!(accepted && loaded.spec == honest, "{name}"),
+            Err(RunnerError::LaunchSpec(problem)) => assert!(!accepted, "{name}: {problem}"),
+            Err(error) => panic!("{name}: {error}"),
+        }
+    }
+
+    // The swapped environment stops the runner before anything exists.
+    let root = TempRoot::new();
+    let storage = root.dir("storage");
+    let plane = SpecPlane::serving(Some(serde_json::to_value(&swapped).unwrap()));
+    let config = RunnerConfig {
+        environment_digest: Some(identity),
+        ..pinned_config(&root, &storage, &honest.digest)
+    };
+    let exit = run_on(&plane, config).await;
+    let RunnerExit::Problem(problem) = exit else {
+        panic!("a problem: {exit:?}");
+    };
+    assert_eq!(problem.code, PROBLEM_LAUNCH_SPEC);
+    assert!(TaskStorage::new(&storage).marker().unwrap().is_none());
+}
+
 /// A spec the runner refuses stops it with a problem before anything is
 /// initialized: no copy on the storage, no marker, no clone.
 #[tokio::test]
@@ -1847,7 +1921,7 @@ async fn a_replacement_interrupted_after_the_marker_is_finished_by_the_next_star
 #[tokio::test]
 async fn a_served_spec_that_is_not_an_environment_refresh_leaves_the_storage_alone() {
     let mut forged = refreshed(|_| {});
-    forged.environment.harness = "claude-code".to_string();
+    forged.environment.as_mut().unwrap().harness = "claude-code".to_string();
     forged.digest = forged.compute_digest();
     let immutable_changes: Vec<(&str, TaskLaunchSpec)> = vec![
         (
@@ -1875,7 +1949,7 @@ async fn a_served_spec_that_is_not_an_environment_refresh_leaves_the_storage_alo
         ),
         (
             "resources",
-            refreshed(|spec| spec.resources = ResourceProfile::new(2000, 2048)),
+            refreshed(|spec| spec.resources = Some(ResourceProfile::new(2000, 2048))),
         ),
         (
             "title",

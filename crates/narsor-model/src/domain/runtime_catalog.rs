@@ -191,7 +191,9 @@ pub struct ComponentSecretConfig {
 }
 
 impl ComponentSecretConfig {
-    fn delivery(&self) -> Result<SecretDelivery, String> {
+    /// How the runner receives the secret: exactly one of `env` and `file`,
+    /// else the problem.
+    pub fn delivery(&self) -> Result<SecretDelivery, String> {
         match (&self.env, &self.file) {
             (Some(env), None) => Ok(SecretDelivery::Env(env.clone())),
             (None, Some(file)) => Ok(SecretDelivery::File(file.clone())),

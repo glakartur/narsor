@@ -17,10 +17,63 @@
 //! at a safe point, the controller removes the compute, and the report of
 //! that safe point already re-runs admission.
 
+use std::time::Duration;
+
+use crate::config::settings::{
+    DEFAULT_SLOT_READER_IDLE_SECS, DEFAULT_SLOT_RELEASE_GRACE_SECS,
+    DEFAULT_SLOT_RELEASE_READ_EXTENSION_SECS, DEFAULT_USAGE_WAIT_MARGIN_SECS,
+    DEFAULT_USAGE_WAIT_RETRY_SECS,
+};
+use crate::config::{Resolved, SettingKey};
 use crate::controller_protocol::service::{chrono_duration, ProtocolService};
 use crate::domain::TaskId;
-use crate::environment::SlotReleaseTimings;
 use crate::orchestration::{OrchestrationError, RunnerState, TaskRecord};
+
+/// The periods that decide when a slot is freed, and when a task that
+/// waits for a usage limit is resumed: the server settings
+/// `server.slot_release_grace_secs`, `server.slot_release_read_extension_secs`,
+/// `server.slot_reader_idle_secs`, `server.usage_wait_retry_secs` and
+/// `server.usage_wait_margin_secs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotReleaseTimings {
+    /// Wait before a task in a transient state frees its slot.
+    pub grace: Duration,
+    /// Time a read of the task's details adds to that wait.
+    pub read_extension: Duration,
+    /// Idle time after which a reader no longer extends the wait.
+    pub reader_idle: Duration,
+    /// Wait after a usage-limit report without a reset time before the
+    /// task is resumed to try again.
+    pub usage_wait_retry: Duration,
+    /// Safety margin after a reported usage-limit reset.
+    pub usage_wait_margin: Duration,
+}
+
+impl SlotReleaseTimings {
+    /// The periods the server configuration sets.
+    pub fn from_config(config: &Resolved) -> Self {
+        let period = |setting| Duration::from_secs(config.slot_period_secs(setting));
+        Self {
+            grace: period(SettingKey::SlotReleaseGrace),
+            read_extension: period(SettingKey::SlotReleaseReadExtension),
+            reader_idle: period(SettingKey::SlotReaderIdle),
+            usage_wait_retry: period(SettingKey::UsageWaitRetry),
+            usage_wait_margin: period(SettingKey::UsageWaitMargin),
+        }
+    }
+}
+
+impl Default for SlotReleaseTimings {
+    fn default() -> Self {
+        Self {
+            grace: Duration::from_secs(DEFAULT_SLOT_RELEASE_GRACE_SECS),
+            read_extension: Duration::from_secs(DEFAULT_SLOT_RELEASE_READ_EXTENSION_SECS),
+            reader_idle: Duration::from_secs(DEFAULT_SLOT_READER_IDLE_SECS),
+            usage_wait_retry: Duration::from_secs(DEFAULT_USAGE_WAIT_RETRY_SECS),
+            usage_wait_margin: Duration::from_secs(DEFAULT_USAGE_WAIT_MARGIN_SECS),
+        }
+    }
+}
 
 /// What one pass of the slot-release policy did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -38,8 +91,8 @@ impl ProtocolService {
     /// The second part is the self-repair: a runner that reported a
     /// final or transient state while still provisioning, or a record from
     /// before the policy existed, has no deadline, and nothing else would
-    /// ever set it. Periods are read from the backend record as configured
-    /// now, once per pass.
+    /// ever set it. The periods are the service's
+    /// ([`super::super::ProtocolConfig::slot_release_timings`]).
     /// Failures are logged; the next pass retries.
     pub fn slot_release_pass(&self) -> SlotReleasePass {
         if !self.config.slot_release {
@@ -53,7 +106,6 @@ impl ProtocolService {
             }
         };
         let mut pass = SlotReleasePass::default();
-        let mut timings: Option<SlotReleaseTimings> = None;
         let mut ended_hold = false;
         for task in &tasks {
             if !task.slot_hold_expired(self.control.now()) {
@@ -81,9 +133,7 @@ impl ProtocolService {
             }
             let mut task = task;
             if task.slot_release_due_at.is_none() {
-                let grace = timings
-                    .get_or_insert_with(|| self.slot_release_timings())
-                    .grace;
+                let grace = self.slot_release_timings().grace;
                 match self
                     .control
                     .arm_slot_release(&task.task_id, chrono_duration(grace))
@@ -163,12 +213,8 @@ impl ProtocolService {
         }
     }
 
-    /// The slot-release periods as configured now; the defaults when the
-    /// backend record cannot be read (the next call reads it again).
+    /// The slot-release and usage-wait periods in force.
     pub(crate) fn slot_release_timings(&self) -> SlotReleaseTimings {
-        self.launch.slot_release_timings().unwrap_or_else(|error| {
-            tracing::debug!(%error, "slot release: using default periods");
-            SlotReleaseTimings::default()
-        })
+        self.config.slot_release_timings
     }
 }

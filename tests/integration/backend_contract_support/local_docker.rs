@@ -29,10 +29,7 @@ use narsor_controller::local::container::secrets::SecretStore;
 use narsor_controller::local::container::{ContainerMode, DEFAULT_START_WINDOW, TASK_LABEL};
 use narsor_controller::local::paths::{ControllerStatePaths, ControllerWorkPaths};
 use narsor_controller_runtime::backend::{ExecutionBackend, TaskResources};
-use narsor_engine::domain::{
-    ImageSpec, ResolvedEnvironment, ResourceProfile, TaskId, TaskImage, TaskLaunchSpec,
-    TaskWorkspace,
-};
+use narsor_engine::domain::{EnvironmentRequest, TaskId, TaskLaunchSpec, TaskWorkspace};
 
 /// The local adapter in the Docker work mode over one shared fake daemon.
 pub struct LocalDockerTarget {
@@ -79,6 +76,17 @@ impl ContractTarget for LocalDockerTarget {
             &self.program,
         );
         config.docker = Some(transport.clone());
+        let catalog = self.scratch.join("catalog");
+        fs::create_dir_all(catalog.join("runtime")).unwrap();
+        fs::write(
+            catalog.join("runtime/runtime.yaml"),
+            "task_image:\n  base: debian:trixie-slim\n",
+        )
+        .unwrap();
+        config.environment = Some(crate::environment_support::local_environment(
+            &catalog,
+            Vec::new(),
+        ));
         config.container_mode = Some(ContainerMode {
             builds: TaskImageBuilds::new(
                 transport,
@@ -102,21 +110,19 @@ impl ContractTarget for LocalDockerTarget {
         LocalBackend::new(config)
     }
 
+    /// A new task's spec: the controller assembles its environment, the
+    /// task image of the catalogue's `runtime.yaml` sealed in it.
     fn launch_spec(&self) -> TaskLaunchSpec {
         let definition = super::workflow();
-        let mut environment = ResolvedEnvironment::harness_only("claude-code");
-        environment.task_image = Some(TaskImage {
-            base: ImageSpec::pinned("debian:trixie-slim"),
-            components: Vec::new(),
-            secrets: Vec::new(),
-        });
-        TaskLaunchSpec::new(
+        TaskLaunchSpec::for_controller(
             definition.id.clone(),
             definition.version,
             serde_json::json!({}),
             TaskWorkspace::none(),
-            environment,
-            ResourceProfile::new(1000, 2048),
+            EnvironmentRequest {
+                default_harness: Some("claude-code".to_string()),
+                ..EnvironmentRequest::default()
+            },
         )
         .with_definition(&definition)
         .expect("snapshot the definition")

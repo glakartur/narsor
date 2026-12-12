@@ -101,11 +101,10 @@ const ADMISSION_DENIAL: &str =
 fn rendered(values: &Value, contract: &FakeContract) -> Vec<Value> {
     let storage_class = values["storageClass"].as_str().unwrap_or("narsor-delete");
     let backend = format!(
-        "storage_class: {storage_class}\nworkload_service_account: narsor-task\n{}",
+        "storage_class: {storage_class}\nworkload_service_account: narsor-task\n\
+         max_task_resources: {{ cpu_millicores: 2000, memory_mib: 4096 }}\n{}",
         contract.backend_yaml_extra
     );
-    let catalogue = "kind: kubernetes\nlimits:\n  max_resources: \
-                     { cpu_millicores: 2000, memory_mib: 4096 }\n";
     let runtime = format!("task_image:\n  base: \"{}\"\n", image(values, "taskBase"));
     let deployment = |name: &str, memory: &str| {
         json!({
@@ -125,7 +124,7 @@ fn rendered(values: &Value, contract: &FakeContract) -> Vec<Value> {
         json!({
             "kind": "ConfigMap",
             "metadata": {"name": "narsor-catalog"},
-            "data": {"backend-k8s.yaml": catalogue, "runtime.yaml": runtime},
+            "data": {"runtime.yaml": runtime},
         }),
         deployment("narsor-server", "128Mi"),
         deployment("narsor-controller", "64Mi"),

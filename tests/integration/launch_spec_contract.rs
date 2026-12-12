@@ -2,7 +2,10 @@
 //! the same envelope from `narsor-protocol`.
 
 use narsor_controller_runtime::backend::validate_launch_input;
-use narsor_engine::domain::{ResolvedEnvironment, ResourceProfile, TaskLaunchSpec, TaskWorkspace};
+use narsor_engine::domain::{
+    EnvironmentRequest, ImageDigest, ImageSource, ProfileRequest, ResolvedEnvironment,
+    ResolvedImage, ResourceProfile, TaskLaunchSpec, TaskWorkspace,
+};
 use narsor_engine::workflow::load_from_str;
 use narsor_protocol::controller::LaunchRequest;
 use narsor_protocol::launch::{
@@ -51,16 +54,72 @@ fn a_spec_with_a_definition_snapshot_passes_controller_validation() {
     accepted(&with_definition());
 }
 
+/// A controller spec with every optional field set, its environment not yet
+/// assembled.
+fn controller_spec() -> TaskLaunchSpec {
+    let digest = ImageDigest::parse(format!("sha256:{}", "a".repeat(64))).unwrap();
+    let base_image = ResolvedImage {
+        reference: "ghcr.io/acme/dev:1".into(),
+        pinned: format!("ghcr.io/acme/dev@{digest}"),
+        digest,
+        source: ImageSource::Workflow {
+            workflow: "wf".into(),
+        },
+    };
+    TaskLaunchSpec::for_controller(
+        "wf",
+        1,
+        serde_json::json!({}),
+        TaskWorkspace::none(),
+        EnvironmentRequest {
+            profile: Some(ProfileRequest {
+                id: "dev".into(),
+                required: true,
+            }),
+            harness: Some("codex".into()),
+            default_harness: Some("claude-code".into()),
+            base_image: Some(base_image),
+            resources: Some(ResourceProfile::new(1000, 2048)),
+        },
+    )
+    .with_labels(Some("NAR-12".into()), Some("Zmiana API".into()))
+}
+
 /// Fails when a field is added to `TaskLaunchSpec` only. The new field must
-/// be set to a non-default value in `with_definition` above, or `Serialize`
-/// skips it and this test cannot see it.
+/// be set to a non-default value in `with_definition` or `controller_spec`
+/// above, or `Serialize` skips it and this test cannot see it.
 #[test]
 fn every_serialized_key_exists_in_the_envelope() {
-    let value = serde_json::to_value(with_definition()).unwrap();
-    // `deny_unknown_fields` makes this parse fail on any key the envelope
-    // does not know.
-    let envelope: LaunchSpecEnvelope = serde_json::from_value(value).unwrap();
-    assert!(envelope.ticket.is_some() && envelope.title.is_some() && envelope.definition.is_some());
+    let mut controller = controller_spec();
+    controller.definition = Some(serde_json::json!({"id": "wf"}));
+    controller.digest = controller.compute_digest();
+    let pinned = controller.with_environment(ResolvedEnvironment::harness_only("codex"));
+    for spec in [with_definition(), pinned] {
+        let value = serde_json::to_value(spec).unwrap();
+        // `deny_unknown_fields` makes this parse fail on any key the
+        // envelope does not know.
+        let envelope: LaunchSpecEnvelope = serde_json::from_value(value).unwrap();
+        assert!(
+            envelope.ticket.is_some() && envelope.title.is_some() && envelope.definition.is_some()
+        );
+    }
+}
+
+/// A controller spec passes the controller's validation before and after its
+/// environment is pinned, and reads back as it was written.
+#[test]
+fn a_controller_spec_passes_controller_validation_with_and_without_an_environment() {
+    let sealed = controller_spec();
+    let pinned = sealed
+        .clone()
+        .with_environment(ResolvedEnvironment::harness_only("codex"));
+    for spec in [sealed, pinned] {
+        accepted(&spec);
+        let read: TaskLaunchSpec =
+            serde_json::from_value(serde_json::to_value(&spec).unwrap()).unwrap();
+        assert_eq!(read, spec);
+        assert!(read.digest_is_valid());
+    }
 }
 
 fn launch_request(workspaces: serde_json::Value) -> serde_json::Value {

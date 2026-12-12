@@ -286,7 +286,7 @@ impl KubernetesBackend {
         create_storage: bool,
     ) -> BackendResult<Provisioned> {
         // Everything that can be refused is refused before the first call.
-        let plan = manifest::plan(launch)?;
+        let plan = manifest::plan(launch, &self.config)?;
         let namespace = self.client.namespace();
         let pod = manifest::pod(&self.config, namespace, task, launch, &plan);
 
@@ -387,7 +387,7 @@ impl KubernetesBackend {
         task: &TaskResources,
         launch: &WorkloadLaunch,
     ) -> BackendResult<ReaderStart> {
-        let plan = manifest::plan(launch)?;
+        let plan = manifest::plan(launch, &self.config)?;
         let namespace = self.client.namespace();
         let pod = manifest::reader_pod(&self.config, namespace, task, launch, &plan);
         // A reader reads what a runner left: no claim, nothing to read — and
@@ -476,6 +476,23 @@ impl KubernetesBackend {
 }
 
 impl ExecutionBackend for KubernetesBackend {
+    async fn assemble_environment(
+        &self,
+        _task_id: &TaskId,
+        spec: &narsor_model::domain::TaskLaunchSpec,
+    ) -> Result<narsor_model::domain::ResolvedEnvironment, String> {
+        // Resources above this controller's limit are refused here too,
+        // before the environment is pinned.
+        let spec = spec.clone();
+        let config = manifest::environment_config(&self.config);
+        tokio::task::spawn_blocking(move || {
+            narsor_controller_runtime::environment::assemble(&spec, &config)
+                .map_err(|problem| problem.to_string())
+        })
+        .await
+        .map_err(|error| format!("assembling the task's environment failed: {error}"))?
+    }
+
     async fn changed(&self) {
         self.following.call_once(|| {
             tokio::spawn(watch::follow_managed_pods(

@@ -6,7 +6,7 @@ use narsor_engine::automations::{
     AutomationCatalog, AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
 };
 use narsor_engine::domain::WorkflowDefinition;
-use narsor_engine::environment::{LaunchError, LaunchIntent, LaunchResolver, SlotReleaseTimings};
+use narsor_engine::environment::{LaunchError, LaunchIntent, LaunchResolver};
 use serde_json::json;
 
 /// Launches nothing, and serves the automation catalogue under
@@ -15,12 +15,9 @@ pub(super) struct NoLaunches {
     pub(super) catalog: PathBuf,
 }
 
-/// The refusal of a resolver without a backend record.
-fn no_backend() -> LaunchError {
-    LaunchError::InvalidBackend {
-        id: "k8s".to_string(),
-        problems: vec!["this test has no backend".to_string()],
-    }
+/// The refusal of a resolver that launches nothing.
+fn no_launch() -> LaunchError {
+    LaunchError::UnsupportedWorkspace("this test launches no task".to_string())
 }
 
 impl LaunchResolver for NoLaunches {
@@ -28,18 +25,7 @@ impl LaunchResolver for NoLaunches {
         &self,
         _intent: &LaunchIntent,
     ) -> Result<narsor_engine::domain::TaskLaunchSpec, LaunchError> {
-        Err(no_backend())
-    }
-
-    fn resolve_environment(
-        &self,
-        _spec: &narsor_engine::domain::TaskLaunchSpec,
-    ) -> Result<narsor_engine::domain::ResolvedEnvironment, LaunchError> {
-        Err(no_backend())
-    }
-
-    fn slot_release_timings(&self) -> Result<SlotReleaseTimings, LaunchError> {
-        Err(no_backend())
+        Err(no_launch())
     }
 
     fn has_repository(&self, _id: &str) -> Result<bool, LaunchError> {

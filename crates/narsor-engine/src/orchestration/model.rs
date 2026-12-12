@@ -10,7 +10,9 @@ use crate::domain::human_input::HumanInputDelivery;
 pub use crate::domain::runner_snapshot::{
     PendingInputRef, RunnerSnapshot, RETIRED_CONDUCTOR_HARNESS,
 };
-use crate::domain::{ExecutionStatus, TaskId, TaskLaunchSpec, TerminalStatus, WorkspaceHeader};
+use crate::domain::{
+    ExecutionStatus, ResolvedEnvironment, TaskId, TaskLaunchSpec, TerminalStatus, WorkspaceHeader,
+};
 use chrono::{DateTime, Utc};
 use narsor_protocol::api::{ConversationState, Timeline};
 use narsor_protocol::controller::{MoveTaskTarget, STORAGE_DELETED_AT_ARCHIVE};
@@ -444,6 +446,12 @@ pub struct TaskRecord {
     /// retry of any of them still reads as a replay.
     #[serde(default)]
     pub resume_message_taken: Vec<String>,
+    /// The owner's request to assemble the task's environment again
+    /// (`task refresh-env`), until the controller reported the new one at
+    /// the next start. Meanwhile the spec carries no environment, so the
+    /// controller assembles one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_refresh_requested: Option<EnvironmentRefreshRequest>,
     /// The wait episode of the `decision` gate with a `watch` block the
     /// task waits at, as its runner reported it; `None` while it waits at
     /// no such gate. The control plane keeps one queue entry for it
@@ -1891,6 +1899,18 @@ pub enum MoveTarget {
     Top,
     /// Last of the queue.
     Bottom,
+}
+
+/// A pending environment refresh of a task (see
+/// [`TaskRecord::environment_refresh_requested`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnvironmentRefreshRequest {
+    /// The owner who asked for it.
+    pub requested_by: OwnerRef,
+    /// The environment the task had before, which the reported one is
+    /// compared with; `None` when it had none yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<ResolvedEnvironment>,
 }
 
 #[cfg(test)]

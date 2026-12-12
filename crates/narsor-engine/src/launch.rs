@@ -6,27 +6,31 @@
 //! a refused request leaves no task, no assignment and no command behind
 //! (U6: "without persisting a partial assignment").
 //!
-//! # Precedence
+//! The spec it seals is the task *definition*: the controller that runs the
+//! task assembles its environment from its own configuration at the first
+//! start (`narsor_controller_runtime::environment`). The server reads no
+//! runtime catalogue, profile or local folder for it.
 //!
-//! * **Backend** — none to choose: the server's one record, read through
-//!   [`ServerController`].
-//! * **Base image** — the workflow's `globals.image` wins over the
-//!   repository's `base_image` (R15, deprecated: it logs a warning). On a
-//!   backend that runs images the global task image of `runtime.yaml` is
-//!   the last fallback, and only when it has no components (KTD9). The
-//!   choice is recorded with its [`ImageSource`].
-//! * **Task image** — a task on a backend that runs no images seals the
-//!   global task image of `runtime.yaml`, scripts included, when the
-//!   catalogue defines one (KTD8).
-//! * **Harness** — the request, else the profile, else the live default
-//!   harness selection. Since U7 this is only the task's *fallback* (R42
-//!   reversed): a running task follows the installation's live default,
-//!   which the control plane hands its runner with every answer
-//!   ([`LaunchResolver::default_harness`]) as long as the server's backend
-//!   runs it. Only a workflow's own `harness:` pins an action.
+//! # What the definition carries
+//!
+//! * **Base image** — the workflow's `globals.image`, else the repository's
+//!   `base_image` (R15, deprecated: it logs a warning), resolved here and
+//!   recorded with its [`ImageSource`]. Without either the controller
+//!   decides (the global task image of its `runtime.yaml`).
+//! * **Harness** — the owner's request and the server's default harness;
+//!   the controller picks the request, else the profile's, else the
+//!   default. Since U7 this is only the task's *fallback* (R42 reversed): a
+//!   running task follows the installation's live default, which the
+//!   control plane hands its runner with every answer
+//!   ([`LaunchResolver::default_harness`]). Only a workflow's own
+//!   `harness:` pins an action.
 //! * **Profile** — the request, else `server.defaults.profile`.
-//! * **Resources** — the request, else the backend's default, never above
-//!   the backend's maximum.
+//! * **Resources** — the owner's request only; the controller applies its
+//!   default and its maximum.
+//! * **Workspace** — registry repositories with their git credentials by
+//!   name, and local folders and local Git repositories by their absolute
+//!   path as rendered; the controller checks them against its own allowed
+//!   directories.
 //!
 //! This module sits above `crate::environment`, which keeps only the
 //! configuration and the resolver contract.
@@ -46,10 +50,10 @@ use crate::automations::{
     AutomationCatalog, AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
 };
 use crate::domain::{
-    ActionConfig, BackendId, Context, DecisionConfig, GitIdentity, ImageSource, ImageSpec,
-    RefOrigin, RepositoryDefinition, RepositorySource, ResolvedEnvironment, ResolvedImage,
-    ResourceProfile, SchemaVersion, SecretDelivery, SecretReference, TaskLaunchSpec,
-    TaskRepository, TaskRepositorySource, TaskWorkspace, WorkflowDefinition,
+    ActionConfig, Context, DecisionConfig, EnvironmentRequest, GitIdentity, ImageSource, ImageSpec,
+    ProfileRequest, RefOrigin, RepositoryDefinition, RepositorySource, ResolvedImage,
+    SchemaVersion, SecretDelivery, SecretReference, TaskLaunchSpec, TaskRepository,
+    TaskRepositorySource, TaskWorkspace, WorkflowDefinition,
 };
 use crate::persistence::{DefaultHarnessSelector, HarnessSelectionSnapshot};
 use crate::registry::{RepositoryEntry, RepositoryRegistry};
@@ -58,10 +62,8 @@ use crate::workflows::WorkflowResolver;
 use crate::workspace::provisioner::check_ref;
 use narsor_protocol::display::without_unsafe_chars;
 
-use crate::environment::backend::{BackendRecord, SlotReleaseTimings};
-use crate::environment::catalog::{EnvironmentCatalog, LocatedRuntime, ServerController};
-use crate::environment::profile::{ProfileRecord, TaskImageConfig, DEFAULT_PROFILE};
 use crate::environment::resolver::{LaunchError, LaunchIntent, LaunchResolver};
+use narsor_controller_runtime::environment as controller_environment;
 
 /// The harness registry and the live default harness.
 pub trait HarnessDefaults: Send + Sync {
@@ -142,9 +144,6 @@ impl HarnessDefaults for DefaultHarnessSelector {
 pub struct OwnerDefaults {
     /// Profile of a task that names none.
     pub default_profile: String,
-    /// Host directories a local task may take as its workspace. Empty
-    /// refuses them all.
-    pub local_workspace_roots: Vec<PathBuf>,
 }
 
 impl OwnerDefaults {
@@ -152,11 +151,6 @@ impl OwnerDefaults {
     pub fn from_config(config: &crate::config::Resolved) -> Self {
         Self {
             default_profile: config.default_profile().to_string(),
-            local_workspace_roots: config
-                .list(crate::config::SettingKey::LocalWorkspaceRoots)
-                .into_iter()
-                .map(PathBuf::from)
-                .collect(),
         }
     }
 }
@@ -164,12 +158,10 @@ impl OwnerDefaults {
 /// The resolver over the on-disk catalogue.
 pub struct CatalogLaunchResolver {
     catalog_root: PathBuf,
-    catalog: EnvironmentCatalog,
     registry: RepositoryRegistry,
     workflows: WorkflowResolver,
     owner: OwnerDefaults,
     harness: Arc<dyn HarnessDefaults>,
-    controller: ServerController,
 }
 
 impl fmt::Debug for CatalogLaunchResolver {
@@ -177,15 +169,13 @@ impl fmt::Debug for CatalogLaunchResolver {
         f.debug_struct("CatalogLaunchResolver")
             .field("catalog_root", &self.catalog_root)
             .field("owner", &self.owner)
-            .field("controller", &self.controller)
             .finish_non_exhaustive()
     }
 }
 
 impl CatalogLaunchResolver {
     /// A resolver over `catalog_root`, finding workflows through
-    /// `workflows`, for a server that starts its own local controller (see
-    /// [`Self::with_controller`]).
+    /// `workflows`.
     pub fn new(
         catalog_root: impl Into<PathBuf>,
         workflows: WorkflowResolver,
@@ -194,77 +184,25 @@ impl CatalogLaunchResolver {
     ) -> Self {
         let catalog_root = catalog_root.into();
         Self {
-            catalog: EnvironmentCatalog::new(catalog_root.clone()),
             registry: RepositoryRegistry::new(&catalog_root),
             catalog_root,
             workflows,
             owner,
             harness,
-            controller: ServerController::Local,
         }
     }
 
-    /// The same resolver for a server whose tasks `controller` runs, which
-    /// decides the server's backend record.
-    pub fn with_controller(mut self, controller: ServerController) -> Self {
-        self.controller = controller;
-        self
-    }
-
-    /// The server's backend record and its id, read now, refused when it
-    /// is unusable. The id is written into new secret references and names
-    /// the record in refusals; nothing else reads it.
-    fn usable_backend(&self) -> Result<(BackendId, BackendRecord), LaunchError> {
-        let record = self.catalog.server_backend(self.controller)?;
-        let problems = record.problems();
-        if !problems.is_empty() {
-            return Err(LaunchError::InvalidBackend {
-                id: record.id,
-                problems,
-            });
-        }
-        Ok((BackendId::parse(record.id.clone())?, record))
-    }
-
-    /// The canonical form of a host directory a local task may work on.
-    ///
-    /// A local workspace is copied into the task's storage, so a path chosen
-    /// by a workflow definition (or built from its inputs) must not be able
-    /// to name any directory of the host: it has to be absolute and, once
-    /// symlinks and `..` are resolved, lie inside one of the owner's
-    /// `server.local_workspace_roots`. The sealed spec keeps the canonical path, so
-    /// nothing is re-resolved later.
-    fn allowed_local_directory(&self, path: &str) -> Result<String, LaunchError> {
-        let refuse = |reason: String| LaunchError::UnsupportedWorkspace(reason);
-        let requested = std::path::Path::new(path);
-        if !requested.is_absolute() {
-            return Err(refuse(format!(
+    /// A host directory a local task names, as given: it must be absolute.
+    /// The server does not read it; the local controller checks it against
+    /// its allowed directories when it assembles the task's environment.
+    fn local_directory(path: &str) -> Result<String, LaunchError> {
+        if std::path::Path::new(path).is_absolute() {
+            Ok(path.to_string())
+        } else {
+            Err(LaunchError::UnsupportedWorkspace(format!(
                 "local workspace '{path}' is not an absolute path"
-            )));
+            )))
         }
-        let canonical = requested
-            .canonicalize()
-            .map_err(|error| refuse(format!("local workspace '{path}' cannot be used: {error}")))?;
-        if !canonical.is_dir() {
-            return Err(refuse(format!(
-                "local workspace '{path}' is not a directory"
-            )));
-        }
-        let allowed = self.owner.local_workspace_roots.iter().any(|root| {
-            root.canonicalize()
-                .is_ok_and(|root| canonical.starts_with(root))
-        });
-        if !allowed {
-            return Err(refuse(format!(
-                "local workspace '{}' is outside every directory listed in \
-                 'local_workspace_roots'",
-                canonical.display()
-            )));
-        }
-        canonical
-            .to_str()
-            .map(str::to_string)
-            .ok_or_else(|| refuse("local workspace path is not valid UTF-8".to_string()))
     }
 
     fn workflow(&self, intent: &LaunchIntent) -> Result<WorkflowDefinition, LaunchError> {
@@ -301,94 +239,6 @@ impl CatalogLaunchResolver {
         resolved.load().map_err(|error| unknown(error.to_string()))
     }
 
-    /// The profile `id`, refused when it is not defined unless
-    /// `absent_is_empty`, which makes a missing one the empty profile.
-    fn profile(&self, id: String, absent_is_empty: bool) -> Result<ProfileRecord, LaunchError> {
-        let record = match self.catalog.profile(&id)? {
-            Some(record) => record,
-            None if absent_is_empty => ProfileRecord::empty(id.clone()),
-            None => return Err(LaunchError::UnknownProfile(id)),
-        };
-        let problems = record.problems();
-        if !problems.is_empty() {
-            return Err(LaunchError::InvalidProfile { id, problems });
-        }
-        Ok(record)
-    }
-
-    /// The runtime catalogue in use, refused when it has problems.
-    fn runtime(&self) -> Result<Option<LocatedRuntime>, LaunchError> {
-        let runtime = self.catalog.runtime()?;
-        if let Some(runtime) = &runtime {
-            let problems = runtime.catalog.problems();
-            if !problems.is_empty() {
-                return Err(LaunchError::InvalidRuntime(problems));
-            }
-        }
-        Ok(runtime)
-    }
-
-    fn resolve_image(
-        &self,
-        field: &str,
-        spec: &ImageSpec,
-        source: ImageSource,
-    ) -> Result<ResolvedImage, LaunchError> {
-        let (reference, digest) = spec.check().map_err(|error| LaunchError::InvalidImage {
-            field: field.to_string(),
-            error,
-        })?;
-        Ok(ResolvedImage {
-            reference: spec.reference.clone(),
-            pinned: reference.pinned(&digest),
-            digest,
-            source,
-        })
-    }
-
-    /// The global task image as a backend that runs images runs it: its
-    /// base when it has no components, else the image `narsor-cli image
-    /// build` recorded for the current definition.
-    fn global_task_image(
-        &self,
-        global: &TaskImageConfig,
-        backend_id: &BackendId,
-        workflow: &str,
-    ) -> Result<ResolvedImage, LaunchError> {
-        if global.components.is_empty() {
-            return self.resolve_image(
-                "runtime.yaml task_image.base",
-                &global.base,
-                ImageSource::GlobalTaskImage,
-            );
-        }
-        let Some(built) = &global.built else {
-            return Err(LaunchError::TaskImageNeedsBuild {
-                backend: backend_id.to_string(),
-                workflow: workflow.to_string(),
-            });
-        };
-        // `home` first: a rebuild would not fix it.
-        if let Some(component) = global.components.iter().find(|c| !c.home.is_empty()) {
-            return Err(LaunchError::TaskImageHomeUnsupported {
-                backend: backend_id.to_string(),
-                component: component.name.clone(),
-            });
-        }
-        if built.fingerprint != global.fingerprint() {
-            return Err(LaunchError::TaskImageStale {
-                backend: backend_id.to_string(),
-                workflow: workflow.to_string(),
-                image: built.image.clone(),
-            });
-        }
-        self.resolve_image(
-            "runtime.yaml task_image.built.image",
-            &ImageSpec::pinned(built.image.clone()),
-            ImageSource::GlobalTaskImage,
-        )
-    }
-
     /// The repositories the task works on and the workspace it clones: one
     /// [`TaskRepository`] per repository of the definition, primary first.
     ///
@@ -401,9 +251,6 @@ impl CatalogLaunchResolver {
         &self,
         intent: &LaunchIntent,
         definition: &WorkflowDefinition,
-        backend_id: &BackendId,
-        backend: &BackendRecord,
-        secrets: &mut SecretSet,
     ) -> Result<(Option<RepositoryEntry>, TaskWorkspace), LaunchError> {
         let inputs = match &intent.inputs {
             Value::Null => Value::Object(Default::default()),
@@ -442,14 +289,7 @@ impl CatalogLaunchResolver {
             let choice = choices.get(name).cloned().unwrap_or_default();
             let (repository, user_ref, workflow_ref) = match &definition_repository.source {
                 RepositorySource::Local { path } => {
-                    if backend.kind.runs_container_images() {
-                        return Err(LaunchError::UnsupportedWorkspace(format!(
-                            "workflow '{}' works on a local folder, which cannot travel to \
-                             backend '{backend_id}'",
-                            definition.id
-                        )));
-                    }
-                    let path = self.allowed_local_directory(&render(
+                    let path = Self::local_directory(&render(
                         path,
                         &field(definition_repository, "path"),
                     )?)?;
@@ -480,9 +320,6 @@ impl CatalogLaunchResolver {
                     workflow: workflow_ref.as_deref(),
                     commit: choice.commit.as_deref(),
                 },
-                backend_id,
-                backend,
-                secrets,
             )?;
             if definition_repository.primary {
                 primary_entry = entry.clone();
@@ -492,51 +329,36 @@ impl CatalogLaunchResolver {
         Ok((primary_entry, TaskWorkspace { repositories }))
     }
 
-    /// Resolves one Git repository: a registry entry, or on a local backend a
-    /// local Git directory outside the registry.
+    /// Resolves one Git repository: a registry entry, or a local Git
+    /// directory outside the registry named by its absolute path, which the
+    /// server does not read (the local controller checks it, and a
+    /// controller that runs images refuses it).
     ///
     /// A repository without a chosen commit is pinned by the runner when it
-    /// first clones it, on every backend.
+    /// first clones it, on every controller.
     fn git_repository(
         &self,
         name: Option<&str>,
         repository: &str,
         refs: GitRefs<'_>,
-        backend_id: &BackendId,
-        backend: &BackendRecord,
-        secrets: &mut SecretSet,
     ) -> Result<(Option<RepositoryEntry>, TaskRepository), LaunchError> {
         let entry = match self.registry.get(repository)? {
             Some(entry) => entry,
-            None if !backend.kind.runs_container_images()
-                && std::path::Path::new(repository).is_dir() =>
-            {
-                let repository = self.allowed_local_directory(repository)?;
-                let output = std::process::Command::new("git")
-                    .args(["-C", &repository, "rev-parse", "HEAD"])
-                    .output()
-                    .map_err(|error| {
-                        LaunchError::UnsupportedWorkspace(format!(
-                            "could not read local Git workspace '{repository}': {error}"
-                        ))
-                    })?;
-                if !output.status.success() {
-                    return Err(LaunchError::UnsupportedWorkspace(format!(
-                        "local workspace '{repository}' is not a Git repository"
-                    )));
+            None if std::path::Path::new(repository).is_absolute() => {
+                let commit = refs.commit.map(str::to_string).unwrap_or_default();
+                if !commit.is_empty() {
+                    GitIdentity::check_commit(&commit)?;
                 }
-                let commit = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                GitIdentity::check_commit(&commit)?;
                 let name = name
                     .map(str::to_string)
-                    .unwrap_or_else(|| crate::domain::repository_name(&repository));
+                    .unwrap_or_else(|| crate::domain::repository_name(repository));
                 return Ok((
                     None,
                     TaskRepository::new(
                         name,
                         TaskRepositorySource::Git(Box::new(GitIdentity {
                             repository: None,
-                            remote_url: repository,
+                            remote_url: repository.to_string(),
                             commit,
                             git_ref: None,
                             ref_origin: None,
@@ -568,15 +390,7 @@ impl CatalogLaunchResolver {
         if !commit.is_empty() {
             GitIdentity::check_commit(&commit)?;
         }
-        let credential = match &entry.git_credential {
-            Some(name) => Some(secrets.require(
-                backend_id,
-                backend,
-                name,
-                &format!("repository '{}'", entry.id),
-            )?),
-            None => None,
-        };
+        let credential = entry.git_credential.as_deref().map(git_credential);
         let identity = GitIdentity {
             repository: Some(entry.id.clone()),
             remote_url: entry.remote.clone(),
@@ -592,23 +406,19 @@ impl CatalogLaunchResolver {
         Ok((Some(entry), task_repository))
     }
 
-    fn harness(
+    /// Refuses a task that needs a harness this build cannot run: the
+    /// owner's request, the server's default (the fallback, D56) and each
+    /// harness a step names literally (a templated one is only known at run
+    /// time). A profile's harness is the controller's to check.
+    fn check_harnesses(
         &self,
-        intent: &LaunchIntent,
-        profile: &ProfileRecord,
+        request: Option<&str>,
+        default: &str,
         definition: &WorkflowDefinition,
-        backend: &BackendRecord,
-    ) -> Result<String, LaunchError> {
+    ) -> Result<(), LaunchError> {
         let supported = self.harness.supported();
-        let selected = intent
-            .harness
-            .clone()
-            .or_else(|| profile.harness.clone())
-            .unwrap_or_else(|| self.harness.default_harness());
-        // Every harness the task may run: the fallback harness (the live
-        // default is followed at run time, D56) plus each one a step names
-        // literally (a templated one is only known at run time).
-        let mut needed = BTreeSet::from([selected.clone()]);
+        let mut needed = BTreeSet::from([default.to_string()]);
+        needed.extend(request.map(str::to_string));
         for state in definition.states.values() {
             if let Some(step) = state.action.as_ref().and_then(ActionConfig::harness_step) {
                 needed.extend(step.harness.iter().filter(|h| !h.contains("{{")).cloned());
@@ -617,188 +427,42 @@ impl CatalogLaunchResolver {
                 needed.extend(agent.harness.iter().filter(|h| !h.contains("{{")).cloned());
             }
         }
-        for harness in needed {
-            if !supported.contains(&harness) {
-                return Err(LaunchError::UnsupportedHarness {
-                    reason: format!("this build supports {}", supported.join(", ")),
-                    harness,
-                });
-            }
-            if let Some(reason) = backend.harness_refusal(&harness) {
-                return Err(LaunchError::UnsupportedHarness { reason, harness });
-            }
-        }
-        Ok(selected)
-    }
-
-    fn resources(
-        &self,
-        intent: &LaunchIntent,
-        backend_id: &BackendId,
-        backend: &BackendRecord,
-    ) -> Result<ResourceProfile, LaunchError> {
-        let resources = intent.resources.unwrap_or(backend.limits.default_resources);
-        let problems = resources.problems();
-        if !problems.is_empty() {
-            return Err(LaunchError::InvalidResources(problems.join("; ")));
-        }
-        let max = backend.limits.max_resources();
-        if !resources.fits_within(&max) {
-            return Err(LaunchError::InvalidResources(format!(
-                "{resources} exceed backend '{backend_id}''s limit of {max}"
-            )));
-        }
-        Ok(resources)
-    }
-
-    /// Resolves an already-loaded workflow definition into a sealed launch.
-    ///
-    /// The local daemon uses this path after resolving a workflow reference
-    /// (which may be a local file rather than a catalogue name).  It keeps
-    /// that compatibility at the API boundary while applying exactly the
-    /// same backend, environment, workspace, and snapshot rules as a
-    /// control-plane create request.
-    pub fn resolve_definition(
-        &self,
-        intent: &LaunchIntent,
-        definition: WorkflowDefinition,
-    ) -> Result<TaskLaunchSpec, LaunchError> {
-        let (backend_id, backend) = self.usable_backend()?;
-        let mut secrets = SecretSet::default();
-        let (repository, workspace) =
-            self.workspace(intent, &definition, &backend_id, &backend, &mut secrets)?;
-
-        let profile_id = intent
-            .profile
-            .clone()
-            .unwrap_or_else(|| self.owner.default_profile.clone());
-        // Only the implicit default may be absent: a fresh installation runs
-        // without any profile file, but a profile someone *named* and nobody
-        // defined is a mistake worth reporting.
-        let absent_is_empty = intent.profile.is_none() && profile_id == DEFAULT_PROFILE;
-        let (mut environment, profile) = self.environment(EnvironmentRequest {
-            definition: &definition,
-            backend_id: &backend_id,
-            backend: &backend,
-            repository: repository.as_ref(),
-            profile_id,
-            absent_is_empty,
-            secrets,
-        })?;
-        environment.harness = self.harness(intent, &profile, &definition, &backend)?;
-        let environment = environment.sealed();
-        let resources = self.resources(intent, &backend_id, &backend)?;
-        let inputs = match &intent.inputs {
-            Value::Null => Value::Object(Default::default()),
-            other => other.clone(),
-        };
-        TaskLaunchSpec::new(
-            definition.id.clone(),
-            definition.version,
-            inputs,
-            workspace,
-            environment,
-            resources,
-        )
-        .with_definition(&definition)
-        .map_err(|error| LaunchError::InvalidWorkflow {
-            workflow: definition.id.clone(),
-            problems: vec![format!("the definition cannot be snapshotted: {error}")],
-        })
-        .map(|spec| spec.with_labels(intent.ticket.clone(), intent.title.clone()))
-    }
-
-    /// Re-resolves the catalogue-derived environment of the sealed `spec` of
-    /// a task, with the rules of creation (see
-    /// [`LaunchResolver::resolve_environment`]).
-    ///
-    /// Everything the task chose at creation stays: the definition snapshot
-    /// decides the images, the stored profile id the profile, the stored
-    /// workspace the repository and its git credentials, and the stored
-    /// fallback harness is kept as it is.
-    fn refreshed_environment(
-        &self,
-        spec: &TaskLaunchSpec,
-    ) -> Result<ResolvedEnvironment, LaunchError> {
-        let (backend_id, backend) = self.usable_backend()?;
-        let definition = spec
-            .definition()
-            .map_err(|error| LaunchError::InvalidWorkflow {
-                workflow: spec.workflow_id.clone(),
-                problems: vec![error.to_string()],
-            })?;
-        // The flat secret set does not say where each reference came from,
-        // so the workspace's references are rebuilt from its git identities.
-        let mut secrets = SecretSet::default();
-        for credential in spec
-            .workspace
-            .git_identities()
-            .filter_map(|identity| identity.credential.as_ref())
+        match needed
+            .into_iter()
+            .find(|harness| !supported.contains(harness))
         {
-            secrets.insert(credential.clone());
+            Some(harness) => Err(LaunchError::UnsupportedHarness {
+                reason: format!("this build supports {}", supported.join(", ")),
+                harness,
+            }),
+            None => Ok(()),
         }
-        // The repository's `base_image` is only a fallback behind
-        // `globals.image`, so its entry is read only when it can decide.
-        let repository = match (
-            &definition.globals.image,
-            primary_registry_id(&definition, &spec.workspace),
-        ) {
-            (None, Some(id)) => Some(
-                self.registry
-                    .get(id)?
-                    .ok_or_else(|| LaunchError::UnknownRepository(id.to_string()))?,
-            ),
-            _ => None,
-        };
-        let profile_id = spec.environment.profile.id.clone();
-        // The default profile without a profile file is the empty profile,
-        // as the implicit default is at creation; any other id must exist.
-        let absent_is_empty = profile_id == DEFAULT_PROFILE;
-        let (mut environment, _) = self.environment(EnvironmentRequest {
-            definition: &definition,
-            backend_id: &backend_id,
-            backend: &backend,
-            repository: repository.as_ref(),
-            profile_id,
-            absent_is_empty,
-            secrets,
-        })?;
-        environment.harness = spec.environment.harness.clone();
-        Ok(environment.sealed())
     }
 
-    /// The catalogue-derived environment of a task, sealed: base and step
-    /// images, the task image, the runtime bundle, the profile with its tools
-    /// and secret references. Shared by creation and refresh, so an unchanged
-    /// catalogue yields the same identity on both paths.
-    ///
-    /// Returned unsealed and without a harness, beside the profile it was
-    /// resolved with: the caller picks the fallback harness (creation from
-    /// the profile, a refresh keeps the stored one), then seals it.
-    fn environment(
+    /// The base image the workflow or its primary repository chooses:
+    /// `globals.image`, else the repository's deprecated `base_image`.
+    /// `None` leaves it to the controller.
+    fn base_image(
         &self,
-        request: EnvironmentRequest<'_>,
-    ) -> Result<(ResolvedEnvironment, ProfileRecord), LaunchError> {
-        let EnvironmentRequest {
-            definition,
-            backend_id,
-            backend,
-            repository,
-            profile_id,
-            absent_is_empty,
-            mut secrets,
-        } = request;
-        let located = self.runtime()?;
-        let runtime = located.as_ref().map(|located| &located.catalog);
-        let task_image = runtime.and_then(|runtime| runtime.task_image.as_ref());
-        let base_image = match (&definition.globals.image, repository) {
-            (Some(image), _) => Some(self.resolve_image(
+        definition: &WorkflowDefinition,
+        repository: Option<&RepositoryEntry>,
+    ) -> Result<Option<ResolvedImage>, LaunchError> {
+        let resolve = |field: &str, spec: &ImageSpec, source: ImageSource| {
+            controller_environment::resolve_image(field, spec, source)
+                .map(Some)
+                .map_err(|problem| LaunchError::InvalidImage {
+                    field: problem.field,
+                    error: problem.error,
+                })
+        };
+        match (&definition.globals.image, repository) {
+            (Some(image), _) => resolve(
                 "globals.image",
                 image,
                 ImageSource::Workflow {
                     workflow: definition.id.clone(),
                 },
-            )?),
+            ),
             (
                 None,
                 Some(RepositoryEntry {
@@ -813,121 +477,83 @@ impl CatalogLaunchResolver {
                     "repository base_image is deprecated; set 'globals.image' in the workflow \
                      or the global task image in runtime.yaml"
                 );
-                Some(self.resolve_image(
+                resolve(
                     &format!("repository '{id}' base_image"),
                     image,
                     ImageSource::Repository {
                         repository: id.clone(),
                     },
-                )?)
+                )
             }
-            _ => match task_image {
-                Some(global) if backend.kind.runs_container_images() => {
-                    let image = self.global_task_image(global, backend_id, &definition.id)?;
-                    require_task_image_secrets(global, backend_id, backend, &mut secrets)?;
-                    Some(image)
-                }
-                _ => None,
+            _ => Ok(None),
+        }
+    }
+
+    /// Resolves an already-loaded workflow definition into a sealed task
+    /// definition, whose environment the controller assembles.
+    ///
+    /// The local daemon uses this path after resolving a workflow reference
+    /// (which may be a local file rather than a catalogue name).  It keeps
+    /// that compatibility at the API boundary while applying exactly the
+    /// same workspace, harness and snapshot rules as a control-plane create
+    /// request.
+    pub fn resolve_definition(
+        &self,
+        intent: &LaunchIntent,
+        definition: WorkflowDefinition,
+    ) -> Result<TaskLaunchSpec, LaunchError> {
+        let (repository, workspace) = self.workspace(intent, &definition)?;
+        let base_image = self.base_image(&definition, repository.as_ref())?;
+
+        let profile = match &intent.profile {
+            Some(profile) => ProfileRequest::new(profile.clone(), true),
+            None => ProfileRequest::new(self.owner.default_profile.clone(), false),
+        };
+        let default_harness = self.harness.default_harness();
+        self.check_harnesses(intent.harness.as_deref(), &default_harness, &definition)?;
+        if let Some(resources) = intent.resources {
+            let problems = resources.problems();
+            if !problems.is_empty() {
+                return Err(LaunchError::InvalidResources(problems.join("; ")));
+            }
+        }
+        let inputs = match &intent.inputs {
+            Value::Null => Value::Object(Default::default()),
+            other => other.clone(),
+        };
+        TaskLaunchSpec::for_controller(
+            definition.id.clone(),
+            definition.version,
+            inputs,
+            workspace,
+            EnvironmentRequest {
+                profile: Some(profile),
+                harness: intent.harness.clone(),
+                default_harness: Some(default_harness),
+                base_image,
+                resources: intent.resources,
             },
-        };
-        if base_image.is_none() && backend.kind.runs_container_images() {
-            return Err(LaunchError::MissingBaseImage {
-                backend: backend_id.to_string(),
-                repository: repository.map(|entry| entry.id.clone()),
-                workflow: definition.id.clone(),
-            });
-        }
-        // The local controller builds its Docker-mode image from the sealed
-        // definition, so a local task carries it whatever the mode is now:
-        // a later mode switch still finds it (KTD8).
-        let sealed_task_image = match (task_image, &located) {
-            (Some(global), Some(located)) if !backend.kind.runs_container_images() => Some(
-                global
-                    .seal(&located.script_dir)
-                    .map_err(LaunchError::InvalidRuntime)?,
-            ),
-            _ => None,
-        };
-
-        let profile = self.profile(profile_id, absent_is_empty)?;
-        let bundle = runtime.and_then(|runtime| runtime.bundle.as_ref());
-        let runtime_bundle = match (bundle, backend.kind.runs_container_images()) {
-            (Some(bundle), true) => Some(self.resolve_image(
-                "runtime.yaml bundle",
-                bundle,
-                ImageSource::RuntimeBundle,
-            )?),
-            (None, true) => return Err(LaunchError::MissingRuntimeBundle(backend_id.to_string())),
-            (_, false) => None,
-        };
-        let mut tools = BTreeMap::new();
-        for tool in &profile.tools {
-            let spec = runtime
-                .and_then(|runtime| runtime.tools.get(tool))
-                .ok_or_else(|| LaunchError::UnknownTool {
-                    profile: profile.id.clone(),
-                    tool: tool.clone(),
-                })?;
-            let resolved = self.resolve_image(
-                &format!("runtime.yaml tools.{tool}"),
-                spec,
-                ImageSource::Tool { tool: tool.clone() },
-            )?;
-            tools.insert(tool.clone(), resolved);
-        }
-        for name in &profile.secrets {
-            secrets.require(
-                backend_id,
-                backend,
-                name,
-                &format!("profile '{}'", profile.id),
-            )?;
-        }
-
-        let environment = ResolvedEnvironment::unsealed(
-            base_image,
-            runtime_bundle,
-            tools,
-            profile.resolve(),
-            String::new(),
-            secrets.0.into_values().collect(),
-            sealed_task_image,
-        );
-        Ok((environment, profile))
+        )
+        .with_definition(&definition)
+        .map_err(|error| LaunchError::InvalidWorkflow {
+            workflow: definition.id.clone(),
+            problems: vec![format!("the definition cannot be snapshotted: {error}")],
+        })
+        .map(|spec| spec.with_labels(intent.ticket.clone(), intent.title.clone()))
     }
 }
 
-/// What a task's environment is resolved from besides the catalogue (see
-/// [`CatalogLaunchResolver::environment`]).
-struct EnvironmentRequest<'a> {
-    definition: &'a WorkflowDefinition,
-    backend_id: &'a BackendId,
-    backend: &'a BackendRecord,
-    /// Registry entry of the primary repository: its deprecated `base_image`
-    /// is a base image fallback.
-    repository: Option<&'a RepositoryEntry>,
-    profile_id: String,
-    /// Whether a missing `profile_id` is the empty profile, not an error.
-    absent_is_empty: bool,
-    /// The secret references the workspace already needs.
-    secrets: SecretSet,
-}
-
-/// The registry id of the primary repository of a sealed `workspace`, when
-/// the definition has one and it came from the registry.
-fn primary_registry_id<'a>(
-    definition: &WorkflowDefinition,
-    workspace: &'a TaskWorkspace,
-) -> Option<&'a str> {
-    let primary = definition.primary_repository()?;
-    let repository = workspace
-        .repositories
-        .iter()
-        .find(|repository| repository.name == primary.name)?;
-    match &repository.source {
-        TaskRepositorySource::Git(identity) => identity.repository.as_deref(),
-        TaskRepositorySource::Local { .. } => None,
-    }
+/// The reference to a repository's git credential `name`: delivered for
+/// git only, by name. Each controller finds it by the name (the token
+/// store entry, the key of the Kubernetes task Secret); the runner reads it
+/// from the secrets directory by name, so the delivery path is never used.
+fn git_credential(name: &str) -> SecretReference {
+    SecretReference::new(
+        name,
+        "git",
+        name,
+        SecretDelivery::File(format!(".config/narsor/git/{name}")),
+    )
 }
 
 /// The input a Git workspace takes its whole repository from, if any.
@@ -1017,130 +643,10 @@ fn without_blanks(choice: &WorkspaceRequest) -> WorkspaceRequest {
     }
 }
 
-/// Requires every secret of the global task image and of its components
-/// from the backend, delivered where the image's tools read them.
-fn require_task_image_secrets(
-    global: &TaskImageConfig,
-    backend_id: &BackendId,
-    backend: &BackendRecord,
-    secrets: &mut SecretSet,
-) -> Result<(), LaunchError> {
-    let image = global
-        .secrets
-        .iter()
-        .map(|secret| (secret, "runtime.yaml task_image".to_string()));
-    let components = global.components.iter().flat_map(|component| {
-        component.secrets.iter().map(move |secret| {
-            let wanted_by = format!("runtime.yaml task_image component '{}'", component.name);
-            (secret, wanted_by)
-        })
-    });
-    for (secret, wanted_by) in image.chain(components) {
-        let delivery = match (&secret.env, &secret.file) {
-            (Some(env), None) => SecretDelivery::Env(env.clone()),
-            (None, Some(file)) => SecretDelivery::File(file.clone()),
-            // The catalogue's problems refuse anything else before this.
-            _ => continue,
-        };
-        secrets.require_delivered(backend_id, backend, &secret.name, &delivery, &wanted_by)?;
-    }
-    Ok(())
-}
-
-/// The secret references a task collects, deduplicated by name.
-#[derive(Default)]
-struct SecretSet(BTreeMap<String, SecretReference>);
-
-impl SecretSet {
-    /// Requires `name` from the backend, delivered as `delivery` rather
-    /// than as the backend registers it. A name the set already holds with
-    /// another delivery is refused.
-    fn require_delivered(
-        &mut self,
-        backend_id: &BackendId,
-        backend: &BackendRecord,
-        name: &str,
-        delivery: &SecretDelivery,
-        wanted_by: &str,
-    ) -> Result<(), LaunchError> {
-        let mut reference = backend.secret_reference(backend_id, name).ok_or_else(|| {
-            LaunchError::UnregisteredSecret {
-                secret: name.to_string(),
-                backend: backend_id.to_string(),
-                wanted_by: wanted_by.to_string(),
-            }
-        })?;
-        reference.delivery = delivery.clone();
-        self.insert_unique(reference)
-    }
-
-    /// Adds `reference`, refusing one whose name the set holds with another
-    /// delivery, and one delivered to the target (an environment variable
-    /// or a file) of another secret.
-    fn insert_unique(&mut self, reference: SecretReference) -> Result<(), LaunchError> {
-        if let Some(present) = self.0.get(&reference.name) {
-            if present.delivery != reference.delivery {
-                return Err(LaunchError::InvalidRuntime(vec![format!(
-                    "secret '{}' is delivered as {} and as {}",
-                    reference.name, present.delivery, reference.delivery
-                )]));
-            }
-        }
-        if let Some(other) = self
-            .0
-            .values()
-            .find(|other| other.name != reference.name && other.delivery == reference.delivery)
-        {
-            return Err(LaunchError::InvalidRuntime(vec![format!(
-                "secrets '{}' and '{}' are both delivered as {}",
-                other.name, reference.name, reference.delivery
-            )]));
-        }
-        self.insert(reference);
-        Ok(())
-    }
-
-    fn require(
-        &mut self,
-        backend_id: &BackendId,
-        backend: &BackendRecord,
-        name: &str,
-        wanted_by: &str,
-    ) -> Result<SecretReference, LaunchError> {
-        let reference = backend.secret_reference(backend_id, name).ok_or_else(|| {
-            LaunchError::UnregisteredSecret {
-                secret: name.to_string(),
-                backend: backend_id.to_string(),
-                wanted_by: wanted_by.to_string(),
-            }
-        })?;
-        self.insert_unique(reference.clone())?;
-        Ok(reference)
-    }
-
-    fn insert(&mut self, reference: SecretReference) {
-        self.0.insert(reference.name.clone(), reference);
-    }
-}
-
 impl LaunchResolver for CatalogLaunchResolver {
-    fn slot_release_timings(&self) -> Result<SlotReleaseTimings, LaunchError> {
-        Ok(self.usable_backend()?.1.limits.slot_release_timings())
-    }
-
     fn default_harness(&self) -> Option<TaskDefaultHarness> {
         let harness = self.harness.live_default()?;
-        let record = match self.catalog.server_backend(self.controller) {
-            Ok(record) => record,
-            Err(error) => {
-                tracing::warn!(%error, "cannot read the backend to check the default harness");
-                return None;
-            }
-        };
-        Some(match record.harness_refusal(&harness) {
-            None => TaskDefaultHarness::Available { harness },
-            Some(reason) => TaskDefaultHarness::Unavailable { reason, harness },
-        })
+        Some(TaskDefaultHarness::Available { harness })
     }
 
     fn default_harness_changes(&self) -> Option<watch::Receiver<u64>> {
@@ -1150,13 +656,6 @@ impl LaunchResolver for CatalogLaunchResolver {
     fn resolve(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, LaunchError> {
         let definition = self.workflow(intent)?;
         self.resolve_definition(intent, definition)
-    }
-
-    fn resolve_environment(
-        &self,
-        spec: &TaskLaunchSpec,
-    ) -> Result<ResolvedEnvironment, LaunchError> {
-        self.refreshed_environment(spec)
     }
 
     fn workflow_definition(&self, workflow_id: &str) -> Result<WorkflowDefinition, LaunchError> {

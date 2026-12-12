@@ -18,7 +18,6 @@ use narsor_engine::controller_protocol::{ProtocolConfig, ProtocolService, LOCAL_
 use narsor_engine::domain::{
     ExecutionStatus, ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec, TaskWorkspace,
 };
-use narsor_engine::environment::EnvironmentCatalog;
 use narsor_engine::orchestration::{
     BackendLease, ControlPlane, ControllerReport, NewTask, Observation, ObservedSummary,
     OwnerCommand, OwnerRef, ResumePolicy, RunnerSnapshot, RunnerState, TaskRecord,
@@ -65,9 +64,6 @@ impl Plane {
         let state = root.join("state");
         std::fs::create_dir_all(&state).unwrap();
         let resolver = crate::environment_support::seeded_resolver(&state);
-        EnvironmentCatalog::new(&state)
-            .save_backend(&crate::environment_support::backend("k8s"))
-            .unwrap();
         let service = ProtocolService::with_config(
             ControlPlane::new(ServerStatePaths::new(&state)),
             resolver,

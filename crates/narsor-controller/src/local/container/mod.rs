@@ -235,7 +235,10 @@ impl ContainerRunners {
         task: &TaskId,
         spec: &TaskLaunchSpec,
     ) -> BackendResult<TaskImage> {
-        let image = spec.environment.task_image.clone().ok_or_else(|| {
+        let environment = spec
+            .pinned_environment()
+            .ok_or_else(|| BackendError::rejected("the task's environment is not assembled yet"))?;
+        let image = environment.task_image.clone().ok_or_else(|| {
             BackendError::rejected(format!(
                 "the docker work mode needs a task image, and this task has none: define \
                  `task_image` in runtime/runtime.yaml of the catalogue, then run \
@@ -385,7 +388,10 @@ impl ContainerRunners {
         let image_id = match &container.image {
             Some(id) => id.clone(),
             None => {
-                let Some(image) = &spec.environment.task_image else {
+                let Some(image) = spec
+                    .pinned_environment()
+                    .and_then(|environment| environment.task_image.as_ref())
+                else {
                     let problem = "the task has no task image".to_string();
                     return Ok(ended(task, record, None, problem));
                 };
@@ -559,7 +565,7 @@ impl ContainerRunners {
             task.task_id.as_str(),
             &storage,
             dir,
-            &spec.compute_digest(),
+            (&spec.compute_digest(), spec.environment_pin()),
             &container.control_plane,
             &record.incarnation,
         );
@@ -706,11 +712,10 @@ fn container_inputs(
     let mut home_sources = Vec::new();
     let mut secret_names = BTreeSet::new();
     let mut secret_grants = Vec::new();
-    let components = spec
-        .environment
-        .task_image
-        .iter()
-        .flat_map(|image| &image.components);
+    let task_image = spec
+        .pinned_environment()
+        .and_then(|environment| environment.task_image.as_ref());
+    let components = task_image.iter().flat_map(|image| &image.components);
     for component in components {
         for (index, source) in component.home.iter().enumerate() {
             let host = expand_home(&source.from, mode.host_home.as_deref()).ok_or_else(|| {
@@ -747,12 +752,7 @@ fn container_inputs(
             home_sources.push((host, target, source.to.clone()));
         }
     }
-    for secret in spec
-        .environment
-        .task_image
-        .iter()
-        .flat_map(TaskImage::all_secrets)
-    {
+    for secret in task_image.into_iter().flat_map(TaskImage::all_secrets) {
         secret_names.insert(secret.name.clone());
         secret_grants.push(match &secret.delivery {
             SecretDelivery::Env(variable) => format!("{}=env:{variable}", secret.name),
@@ -760,10 +760,18 @@ fn container_inputs(
         });
     }
     secret_names.extend(
-        spec.environment
-            .secrets
+        spec.pinned_environment()
             .iter()
+            .flat_map(|environment| &environment.secrets)
             .map(|secret| secret.name.clone()),
+    );
+    // A repository's git credential is delivered for git only, by name:
+    // the token store entry of that name.
+    secret_names.extend(
+        spec.workspace
+            .git_identities()
+            .filter_map(|identity| identity.credential.as_ref())
+            .map(|credential| credential.name.clone()),
     );
     Ok(ContainerInputs {
         local_sources,

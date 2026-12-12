@@ -204,40 +204,21 @@ pub fn check_configuration(config: &InstanceConfig) -> Result<CheckedConfig> {
         workloads.add(&pod_demand(&deployment["spec"]["template"]["spec"]));
     }
     Ok(CheckedConfig {
+        largest_task: largest_task(&backend),
         backend,
-        largest_task: largest_task(&config.catalogue)?,
         task_image: task_image(&config.catalogue)?,
         workloads,
     })
 }
 
-/// The largest task any Kubernetes backend of the catalogue allows
-/// (`limits.max_resources`).
-fn largest_task(catalogue: &BTreeMap<String, String>) -> Result<TaskSize> {
-    let mut largest = None::<TaskSize>;
-    for (key, text) in catalogue {
-        if !(key.starts_with("backend-") && key.ends_with(".yaml")) {
-            continue;
-        }
-        let backend: serde_yaml::Value = serde_yaml::from_str(text)
-            .map_err(|error| AdminError::Invalid(format!("catalogue {key}: {error}")))?;
-        if backend["kind"].as_str() != Some("kubernetes") {
-            continue;
-        }
-        let max = &backend["limits"]["max_resources"];
-        let size = TaskSize {
-            cpu_millicores: max["cpu_millicores"].as_u64().unwrap_or(0),
-            memory_mib: max["memory_mib"].as_u64().unwrap_or(0),
-        };
-        let current = largest.get_or_insert(size);
-        current.cpu_millicores = current.cpu_millicores.max(size.cpu_millicores);
-        current.memory_mib = current.memory_mib.max(size.memory_mib);
+/// The largest task the controller allows: `max_task_resources` of
+/// `backend.yaml`, else its `default_task_resources`.
+fn largest_task(backend: &KubernetesBackendConfig) -> TaskSize {
+    let max = backend.max_task_resources();
+    TaskSize {
+        cpu_millicores: u64::from(max.cpu_millicores),
+        memory_mib: max.memory_mib,
     }
-    largest.ok_or_else(|| {
-        AdminError::Invalid(format!(
-            "the catalogue ({CATALOGUE}) has no Kubernetes backend with max_resources"
-        ))
-    })
 }
 
 /// The task base image of the catalogue's `runtime.yaml`.

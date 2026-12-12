@@ -56,9 +56,6 @@ pub(super) enum DetailJob {
     Conductor,
     Events,
     Attempt(String),
-    /// The task once more, with its environment compared with the catalogue
-    /// (*Info*).
-    Drift,
     /// The execution state of the task (*State*).
     State,
 }
@@ -201,7 +198,6 @@ impl JobKey {
                     DetailJob::Conductor => "Conductor".to_string(),
                     DetailJob::Events => "Events".to_string(),
                     DetailJob::Attempt(attempt) => format!("Conversation, attempt {attempt}"),
-                    DetailJob::Drift => "Info".to_string(),
                     DetailJob::State => "State".to_string(),
                 };
                 problems::task_label(&place, task_id)

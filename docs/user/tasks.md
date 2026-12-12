@@ -183,16 +183,14 @@ prints it (see [Task commands](cli.md#task-commands)).
 
 ### Slot-release periods
 
-The slot-release periods (`slot_release_grace_secs`,
-`slot_release_read_extension_secs`, `slot_reader_idle_secs`) are settings of
-`limits`. Omit them to get 300 s, 180 s and 120 s. The third one,
-`slot_reader_idle_secs`, is how long the read-only runner of a stopped task
-(see [Lifecycle](#lifecycle)) may idle before the control plane ends its lease and the
-controller removes it. Each must be a whole number
-from 1 to 86400; a negative or non-numeric value makes the backend file
-unreadable, and 0 or more than 86400 makes the backend unusable with a clear
-message. The control plane reads them again at every decision, so a change
-applies without a restart.
+The slot-release periods (`server.slot_release_grace_secs`,
+`server.slot_release_read_extension_secs`, `server.slot_reader_idle_secs`)
+are server settings (see [Configuration](configuration.md)). Omit them to
+get 300 s, 180 s and 120 s. The third one, `slot_reader_idle_secs`, is how
+long the read-only runner of a stopped task (see [Lifecycle](#lifecycle))
+may idle before the control plane ends its lease and the controller removes
+it. Each is 1 to 86400 seconds. The server reads them at start, so a change
+applies after a restart.
 
 ## A wait for a harness usage limit
 
@@ -202,8 +200,8 @@ the step is not failed. The runner parks the execution and reports the
 wait; the control plane frees the slot at once (`SlotReleased` with the
 reason `usage_limit`), shows the task as `Paused` with the reason "usage
 limit of <harness> — resumes at HH:MM", and plans the resume: the reported
-reset time plus `usage_wait_margin_secs`, or the report time plus
-`usage_wait_retry_secs` when the harness gave no reset time
+reset time plus `server.usage_wait_margin_secs`, or the report time plus
+`server.usage_wait_retry_secs` when the harness gave no reset time
 (`UsageWaitScheduled`). At that time it resumes the task as a policy
 command (idempotency key `usage-resume:<generation>`, `UsageWaitResumed`);
 on a full backend the task waits in the queue at its own position. The
@@ -244,8 +242,7 @@ so a resumed task starts on it. A switch takes effect at a clean boundary:
 an agent action in progress keeps its harness through its retries,
 reprompts and a resumed session, and the next agent action and the next
 conductor invocation take the new one. A `harness:` the workflow names
-itself always wins. When the task's backend does not run the default
-(the catalogue's `harnesses` allow list) or its binary is not on the
+itself always wins. When the default harness's binary is not on the
 runner's `PATH`, the runner stays on its current harness and reports
 `default_harness_unavailable` (harness, kept, reason) in its snapshot —
 information for the owner, shown in the TUI's details, not a problem and

@@ -6,8 +6,9 @@ use narsor_controller_runtime::{
     load_or_enroll_with, ControllerLink, EnrollmentClient, EnrollmentError,
 };
 use narsor_protocol::controller::{
-    AckResponse, CommandAck, CommandsResponse, HeartbeatResponse, LeaseView, ReportRequest,
-    ReportResponse, RunnerCredentialRequest, RunnerCredentialResponse,
+    AckResponse, CommandAck, CommandsResponse, EnvironmentReport, EnvironmentReportResponse,
+    HeartbeatResponse, LeaseView, ReportRequest, ReportResponse, RunnerCredentialRequest,
+    RunnerCredentialResponse,
 };
 use narsor_shared::api_error::ClientError;
 
@@ -60,6 +61,13 @@ impl ControllerLink for ControllerClient {
         generation: u64,
     ) -> Result<serde_json::Value, ClientError> {
         ControllerClient::fetch_launch_spec(self, task, generation).await
+    }
+    async fn report_environment(
+        &self,
+        task: &str,
+        report: &EnvironmentReport,
+    ) -> Result<EnvironmentReportResponse, ClientError> {
+        ControllerClient::report_environment(self, task, report).await
     }
 }
 

@@ -36,9 +36,10 @@ use crate::observer_worker::{
 use crate::settings::{LocalControllerPlan, ServerSettings};
 use narsor_engine::auth::{OidcVerifier, OwnerStore, SecurityPlan, StartupOwnership};
 use narsor_engine::config::{local_controller, Resolved, SettingKey};
-use narsor_engine::controller_protocol::{AutoResumePass, ProtocolService};
+use narsor_engine::controller_protocol::{
+    AutoResumePass, ProtocolConfig, ProtocolService, SlotReleaseTimings,
+};
 use narsor_engine::engine::HarnessRegistry;
-use narsor_engine::environment::{EnvironmentCatalog, ServerController};
 use narsor_engine::launch::{CatalogLaunchResolver, HarnessDefaults};
 use narsor_engine::observers::ObserverStore;
 use narsor_engine::orchestration::ControlPlane;
@@ -113,7 +114,6 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         owner_defaults,
         bootstrap,
         gateway_secret_file,
-        controller,
         local_controller: local_controller_plan,
     } = settings;
     // Taken out before `server_security` consumes the plan: the public
@@ -126,7 +126,6 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
 
     let control_plane = recover_orchestration_at_startup(ControlPlane::new(paths.clone()));
 
-    check_server_backend(config.catalog_dir(), controller)?;
     // A harness without a model for a tier is a configuration error found
     // here, not a step that fails hours into a task.
     HarnessRegistry::defaults()
@@ -147,21 +146,21 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     // Tasks resolve against the same catalogue and start on the same live
     // default harness a local harnessless step would use; their runners
     // follow it afterwards, through the control plane's answers (U7).
-    // The server's one backend record follows its controller
-    // (`server.controller`): with its own local controller the built-in
-    // `local` backend, else the one file in `backends/`.
-    let launch = Arc::new(
-        CatalogLaunchResolver::new(
-            config.catalog_dir(),
-            WorkflowResolver::new(config.catalog_dir()),
-            owner_defaults,
-            Arc::clone(&selector) as Arc<dyn HarnessDefaults>,
-        )
-        .with_controller(controller),
-    );
+    let launch = Arc::new(CatalogLaunchResolver::new(
+        config.catalog_dir(),
+        WorkflowResolver::new(config.catalog_dir()),
+        owner_defaults,
+        Arc::clone(&selector) as Arc<dyn HarnessDefaults>,
+    ));
     // A stopped task is read by a read-only runner its controller starts
     // (D63): the control plane reads no task storage, local backend or not.
-    let mut service = ProtocolService::new(control_plane, launch.clone())
+    // The slot-release and usage-wait periods are read here, once: a
+    // change of the configuration applies at the next start.
+    let protocol = ProtocolConfig {
+        slot_release_timings: SlotReleaseTimings::from_config(config),
+        ..ProtocolConfig::default()
+    };
+    let mut service = ProtocolService::with_config(control_plane, launch.clone(), protocol)
         .with_max_concurrent_tasks(config.max_concurrent_tasks());
     // The tasks an `always` queue creates belong to the installation owner
     // (A4): the trusted mode's local owner, or the network owner claimed or
@@ -337,15 +336,6 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     Ok(())
 }
 
-/// Refuses to start when the catalogue gives the server no backend record
-/// for `controller`; the error names what it found.
-fn check_server_backend(catalog_dir: &Path, controller: ServerController) -> Result<()> {
-    EnvironmentCatalog::new(catalog_dir)
-        .server_backend(controller)
-        .map(|_| ())
-        .map_err(|error| CliError::failure(format!("daemon: {error}")))
-}
-
 /// What the daemon hands its local controller (KTD3): the state and work
 /// roots, the launch settings it resolved and the defaults of its `plan`.
 /// The controller derives its own directories below the roots (KTD7).
@@ -359,6 +349,7 @@ fn local_controller_settings(
     config_args.extend(local_controller::default_args(
         plan.network_server,
         &config.list(SettingKey::LocalWorkspaceRoots),
+        config.catalog_dir(),
     ));
     Ok(LocalControllerSettings {
         program,
@@ -456,8 +447,8 @@ fn spawn_periodic_admission(control: Arc<ProtocolService>) -> tokio::task::JoinH
 /// observers' schedule. Returns what the resume policy did.
 pub fn run_periodic_pass(control: &ProtocolService) -> AutoResumePass {
     control.reschedule();
-    // Asks running tasks to stop while a backend holds more slots than its
-    // limit allows, e.g. after the operator edited the backend file.
+    // Asks running tasks to stop while they hold more slots than the limit
+    // allows, e.g. after the owner lowered it.
     control.limit_stop_pass();
     let resumed = control.auto_resume_pass();
     control.usage_resume_pass();
@@ -571,6 +562,14 @@ pub fn recover_orchestration_at_startup(control: ControlPlane) -> ControlPlane {
                     "daemon: adopted a workload loss from before the resume policy"
                 );
             }
+            // R25: old-spec compatibility — remove when every task created
+            // before Phase B is archived or refreshed; see
+            // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+            tracing::info!(
+                count = recovery.server_assembled_tasks,
+                "daemon: unarchived tasks whose environment the server assembled (refresh or \
+                 archive them; at zero the compatibility path can be removed)"
+            );
         }
         Err(error) => {
             tracing::warn!(error = %error, "daemon: control-plane recovery failed");

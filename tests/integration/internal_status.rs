@@ -43,9 +43,6 @@ async fn instance(secret_file: Option<&str>) -> Instance {
     let root = std::env::temp_dir().join(format!("narsor-status-{}", uuid::Uuid::new_v4()));
     let state = root.join("state");
     fs::create_dir_all(&state).expect("state root");
-    narsor_engine::environment::EnvironmentCatalog::new(&state)
-        .save_backend(&crate::environment_support::backend("k8s"))
-        .expect("register the backend");
     let control = Arc::new(ProtocolService::new(
         ControlPlane::new(ServerStatePaths::new(&state)),
         crate::environment_support::seeded_resolver(&state),

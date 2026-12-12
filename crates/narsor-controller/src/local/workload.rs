@@ -54,6 +54,7 @@ use super::paths::{ControllerStatePaths, ControllerWorkPaths};
 use narsor_controller_runtime::backend::{
     BackendError, BackendResult, RunnerCredential, TaskResources, WorkloadLaunch, WorkloadPhase,
 };
+use narsor_model::domain::TaskId;
 
 /// The environment variable every runner gets, set to its workload's uid:
 /// what proves a process group still ours after the runner is gone.
@@ -273,6 +274,49 @@ impl WorkloadStore {
         }
     }
 
+    fn environments_path(&self, task_id: &TaskId) -> PathBuf {
+        self.state
+            .environments_dir()
+            .join(format!("{task_id}.json"))
+    }
+
+    /// The identity of the environment this controller last pinned for
+    /// `task_id`; `None` when nothing was recorded.
+    pub(super) fn pinned_environment(&self, task_id: &TaskId) -> io::Result<Option<String>> {
+        match fs::read(self.environments_path(task_id)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Records `identity` as the one environment this controller pins for
+    /// `task_id`, in place of any earlier one: a superseded environment is
+    /// never accepted again.
+    pub(super) fn record_pinned_environment(
+        &self,
+        task_id: &TaskId,
+        identity: &str,
+    ) -> io::Result<()> {
+        let path = self.environments_path(task_id);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        write_atomically(
+            &path,
+            &serde_json::to_vec_pretty(&Some(identity)).map_err(io::Error::other)?,
+        )
+    }
+
+    /// Deletes what [`Self::record_pinned_environment`] recorded for
+    /// `task_id`; nothing recorded is gone already.
+    pub(super) fn remove_pinned_environment(&self, task_id: &TaskId) -> io::Result<()> {
+        match fs::remove_file(self.environments_path(task_id)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
     /// Every readable per-task record.
     pub(super) fn task_records(&self) -> impl Iterator<Item = TaskRecord> {
         json_files(&self.state.tasks_dir())
@@ -336,16 +380,17 @@ pub(super) fn write_credential(dir: &Path, credential: &RunnerCredential) -> io:
 
 /// The arguments every runner of a task gets: the credential file of its
 /// workload directory `dir`, its storage, the digest of the launch spec it
-/// fetches (or finds on storage) and whom it reports to.
+/// fetches (or finds on storage) — with the identity of its environment
+/// when the controller assembled it — and whom it reports to.
 pub(super) fn task_args(
     task_id: &str,
     storage: &Path,
     dir: &Path,
-    launch_digest: &str,
+    (launch_digest, environment_digest): (&str, Option<&str>),
     control_plane: &str,
     incarnation: &str,
 ) -> Vec<OsString> {
-    vec![
+    let mut args: Vec<OsString> = vec![
         "--task-id".into(),
         task_id.into(),
         "--task-storage".into(),
@@ -358,7 +403,11 @@ pub(super) fn task_args(
         dir.join("credential").into(),
         "--incarnation".into(),
         incarnation.into(),
-    ]
+    ];
+    if let Some(digest) = environment_digest {
+        args.extend(["--environment-digest".into(), digest.into()]);
+    }
+    args
 }
 
 pub(super) fn io_error(what: &str, error: io::Error) -> BackendError {

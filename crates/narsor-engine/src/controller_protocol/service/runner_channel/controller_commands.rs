@@ -11,7 +11,7 @@ use crate::controller_protocol::credentials::ControllerIdentity;
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::*;
-use crate::domain::{TaskId, TaskLaunchSpec};
+use crate::domain::{ResolvedEnvironment, TaskId, TaskLaunchSpec};
 use crate::orchestration::{RunnerState, TaskRecord};
 
 impl ProtocolService {
@@ -191,6 +191,40 @@ impl ProtocolService {
             ));
         }
         Ok(record.launch_spec)
+    }
+
+    /// Pins the environment the lease holder assembled for a task whose
+    /// spec leaves it to the controller, at the task's current generation
+    /// (`PUT /controller/v1/tasks/:task_id/environment`). Refused for a spec
+    /// the server assembled, an environment that does not read or whose
+    /// identity does not match its content, a stale generation and, without
+    /// a refresh request, another environment than the pinned one.
+    pub fn report_environment(
+        &self,
+        identity: &ControllerIdentity,
+        task_id: &str,
+        report: EnvironmentReport,
+    ) -> ProtocolResult<EnvironmentReportResponse> {
+        let record = self.controller_task(identity, task_id)?;
+        self.require_lease_at(identity, report.lease_epoch)?;
+        let environment: ResolvedEnvironment =
+            serde_json::from_value(report.environment).map_err(|error| {
+                ProtocolError::bad_request(
+                    "invalid_environment",
+                    format!("the environment does not read: {error}"),
+                )
+            })?;
+        let record =
+            self.control
+                .pin_environment(&record.task_id, report.generation, environment)?;
+        self.notify(&record.task_id);
+        Ok(EnvironmentReportResponse {
+            environment_identity: record
+                .launch_spec
+                .environment_identity()
+                .unwrap_or_default()
+                .to_owned(),
+        })
     }
 
     /// A task of the server, to the lease holder only, or `NotFound`.

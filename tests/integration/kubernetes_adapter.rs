@@ -32,9 +32,9 @@ use narsor_controller_runtime::backend::{
     WorkloadLaunch, WorkloadPhase,
 };
 use narsor_engine::domain::{
-    BackendId, GitIdentity, ImageDigest, ImageSource, ResolvedEnvironment, ResolvedImage,
-    ResourceProfile, SecretDelivery, SecretReference, TaskId, TaskLaunchSpec, TaskRepository,
-    TaskRepositorySource, TaskWorkspace,
+    GitIdentity, ImageDigest, ImageSource, ResolvedEnvironment, ResolvedImage, ResourceProfile,
+    SecretDelivery, SecretReference, TaskId, TaskLaunchSpec, TaskRepository, TaskRepositorySource,
+    TaskWorkspace,
 };
 use narsor_engine::orchestration::{Observation, OwnerCommand, RunnerState};
 use narsor_engine::runner::HomeMode;
@@ -113,7 +113,6 @@ fn launch_of(task: &str, generation: u64, spec: TaskLaunchSpec) -> WorkloadLaunc
 
 fn github_secret() -> SecretReference {
     SecretReference::new(
-        BackendId::parse("k8s").unwrap(),
         "github-token",
         "gh",
         "narsor-github/token",
@@ -241,7 +240,7 @@ fn generated_pod_with(
         storage: names::storage("Task_1"),
     };
     let launch = launch_of("Task_1", 3, spec);
-    let plan = manifest::plan(&launch).expect("a valid launch");
+    let plan = manifest::plan(&launch, config).expect("a valid launch");
     (
         manifest::pod(config, NAMESPACE, &quiet_names, &launch, &plan),
         quiet_names,
@@ -475,7 +474,7 @@ fn the_claude_profile_secret_mounts_as_one_read_only_directory() {
         storage: names::storage("Task_1"),
     };
     let launch = launch_of("Task_1", 3, spec());
-    let plan = manifest::plan(&launch).expect("valid plan");
+    let plan = manifest::plan(&launch, &config()).expect("valid plan");
     let pod = manifest::pod(&configured, "narsor-user", &task, &launch, &plan);
     let profile = pod["spec"]["volumes"]
         .as_array()
@@ -541,7 +540,7 @@ fn a_root_uid_parses_and_the_pod_still_demands_non_root() {
 #[test]
 fn generated_pods_meet_the_cluster_contract_for_task_pods() {
     let (work, task, launch) = generated_pod(spec());
-    let plan = manifest::plan(&launch).expect("a valid launch");
+    let plan = manifest::plan(&launch, &config()).expect("a valid launch");
     let reader = manifest::reader_pod(&config(), NAMESPACE, &task, &launch, &plan);
 
     for (what, pod) in [("workload", &work), ("reader", &reader)] {
@@ -586,7 +585,6 @@ fn tool_secrets_are_projected_files_never_values() {
                 git_ref: None,
                 ref_origin: None,
                 credential: Some(SecretReference::new(
-                    BackendId::parse("k8s").unwrap(),
                     credential,
                     "git",
                     "narsor-git/credential",
@@ -608,7 +606,7 @@ fn tool_secrets_are_projected_files_never_values() {
             ],
         },
         environment,
-        spec.resources,
+        spec.resources.unwrap(),
     );
     let (pod, _, _) = generated_pod(spec);
     let text = pod.to_string();
@@ -749,7 +747,7 @@ async fn invalid_launches_are_rejected_before_any_api_call() {
     };
     // Edited after sealing: the identity no longer describes the content.
     let mut tampered = spec_with(environment(), ResourceProfile::new(1000, 1024));
-    tampered.environment.harness = "other".into();
+    tampered.environment.as_mut().unwrap().harness = "other".into();
     let cases = [
         (
             "unpinned base image",
@@ -814,7 +812,7 @@ async fn invalid_launches_are_rejected_before_any_api_call() {
 #[test]
 fn the_reader_pod_mounts_the_storage_read_only_and_carries_nothing_for_work() {
     let (work, task, launch) = generated_pod(spec());
-    let plan = manifest::plan(&launch).expect("a valid launch");
+    let plan = manifest::plan(&launch, &config()).expect("a valid launch");
     let reader = manifest::reader_pod(&config(), NAMESPACE, &task, &launch, &plan);
 
     assert_eq!(reader["metadata"]["name"], task.reader.as_str());
@@ -2080,4 +2078,167 @@ async fn live_cluster_smoke() {
     let task = task_resources(&backend, "narsor-smoke");
     let observed = backend.observe(&task).await.expect("observe");
     assert!(observed.workload.is_none());
+}
+
+// ---------------------------------------------------------------------------
+// The environment the Kubernetes controller assembles (U7) and old specs (R25)
+// ---------------------------------------------------------------------------
+
+/// A directory laid out like the mounted `narsor-catalog` ConfigMap: flat
+/// keys `runtime.yaml` and `profile-default.yaml`. Removed on drop.
+struct MountedCatalog(PathBuf);
+
+impl MountedCatalog {
+    fn new(base: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("narsor-catalog-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pinned = |name: &str, hex: char| {
+            format!("registry.test/{name}@sha256:{}", hex.to_string().repeat(64))
+        };
+        std::fs::write(
+            dir.join("runtime.yaml"),
+            format!(
+                "bundle: {}\ntask_image:\n  base: {base}\n",
+                pinned("runtime", 'b')
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("profile-default.yaml"),
+            "version: 1\nsecrets:\n  - { name: github-token, env: GH_TOKEN, tool: gh }\n",
+        )
+        .unwrap();
+        Self(dir)
+    }
+
+    fn config(&self) -> KubernetesBackendConfig {
+        KubernetesBackendConfig {
+            catalog_dir: self.0.display().to_string(),
+            ..config()
+        }
+    }
+}
+
+impl Drop for MountedCatalog {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn controller_spec() -> TaskLaunchSpec {
+    TaskLaunchSpec::for_controller(
+        "wf",
+        1,
+        serde_json::json!({}),
+        TaskWorkspace::none(),
+        narsor_engine::domain::EnvironmentRequest {
+            default_harness: Some("claude-code".to_string()),
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn a_profile_secret_mounts_only_its_key_of_the_task_secret_as_an_optional_item() {
+    let catalog = MountedCatalog::new(&format!("registry.test/base@sha256:{}", "a".repeat(64)));
+    let config = catalog.config();
+    let spec = controller_spec();
+    let environment = narsor_controller_runtime::environment::assemble(
+        &spec,
+        &manifest::environment_config(&config),
+    )
+    .expect("assembled from the mounted catalogue");
+    let pinned = spec.clone().with_environment(environment.clone());
+
+    let (pod, _, launch) = generated_pod_with(&config, pinned);
+
+    let sources = pod["spec"]["volumes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|volume| volume["name"] == "tool-secrets")
+        .expect("the secrets volume")["projected"]["sources"]
+        .clone();
+    assert_eq!(
+        sources,
+        serde_json::json!([{ "secret": {
+            "name": config.task_secret,
+            "items": [{ "key": "github-token", "path": "github-token" }],
+            "optional": true,
+        }}])
+    );
+    let args: Vec<&str> = pod["spec"]["containers"][0]["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    let after = |flag: &str| args[args.iter().position(|arg| *arg == flag).unwrap() + 1];
+    assert_eq!(after("--launch-digest"), spec.digest);
+    assert_eq!(after("--environment-digest"), environment.identity);
+    assert_eq!(
+        launch.environment_digest().unwrap(),
+        Some(environment.identity)
+    );
+    let resources = &pod["spec"]["containers"][0]["resources"]["limits"];
+    assert_eq!(
+        (&resources["cpu"], &resources["memory"]),
+        (&"1000m".into(), &"2048Mi".into())
+    );
+}
+
+#[test]
+fn an_image_without_a_digest_is_an_environment_problem_naming_it() {
+    let catalog = MountedCatalog::new("debian:trixie-slim");
+
+    let problem = narsor_controller_runtime::environment::assemble(
+        &controller_spec(),
+        &manifest::environment_config(&catalog.config()),
+    )
+    .expect_err("a tag is not pinned");
+
+    assert!(
+        problem.to_string().contains("debian:trixie-slim"),
+        "{problem}"
+    );
+}
+
+#[test]
+fn an_old_spec_starts_with_one_digest_and_its_stored_secret_references() {
+    let stored: TaskLaunchSpec = serde_json::from_str(include_str!(
+        "../fixtures/persisted/launch_spec_kubernetes_two_secrets_before_backend_removal.json"
+    ))
+    .expect("the stored spec loads");
+    assert!(!stored.is_controller_environment());
+
+    let (pod, _, launch) = generated_pod(stored.clone());
+
+    let args: Vec<&str> = pod["spec"]["containers"][0]["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    assert!(!args.contains(&"--environment-digest"), "{args:?}");
+    let at = args
+        .iter()
+        .position(|arg| *arg == "--launch-digest")
+        .unwrap();
+    assert_eq!(args[at + 1], stored.digest);
+    assert_eq!(launch.environment_digest().unwrap(), None);
+    let secrets: BTreeSet<String> = pod["spec"]["volumes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|volume| volume["name"] == "tool-secrets")
+        .expect("the secrets volume")["projected"]["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|source| source["secret"]["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        secrets,
+        BTreeSet::from(["narsor-anthropic".to_string(), "narsor-github".to_string()])
+    );
 }

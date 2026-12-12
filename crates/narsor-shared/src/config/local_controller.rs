@@ -121,18 +121,33 @@ impl LocalMode {
     }
 }
 
-/// The `narsor-controller local` defaults the server passes: `--network-server`
-/// and one `--default-workspace-root` per root.
-pub fn default_args(network_server: bool, workspace_roots: &[String]) -> Vec<OsString> {
+/// The `narsor-controller local` defaults the server passes: `--network-server`,
+/// one `--default-workspace-root` per root and `--default-catalog`.
+pub fn default_args(
+    network_server: bool,
+    workspace_roots: &[String],
+    catalog: &std::path::Path,
+) -> Vec<OsString> {
     let mut args = Vec::new();
     if network_server {
         args.push("--network-server".into());
     }
+    args.push("--default-catalog".into());
+    args.push(catalog.as_os_str().into());
     for root in workspace_roots {
         args.push("--default-workspace-root".into());
         args.push(root.into());
     }
     args
+}
+
+/// `controller.local.catalog` when it names a directory, else `default`.
+pub fn catalog(config: &Resolved, default: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    config
+        .text(SettingKey::LocalControllerCatalog)
+        .filter(|dir| !dir.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| default.map(std::path::Path::to_path_buf))
 }
 
 /// `controller.local.mode` when something set it, else `default`.

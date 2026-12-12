@@ -121,6 +121,29 @@ pub const LOCAL_MODES: [&str; 2] = ["process", "docker"];
 /// component versions again, when nothing says otherwise: one day.
 pub const DEFAULT_DOCKER_UPDATE_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
+/// How long a task waits in a transient state (input needed, failed)
+/// before the server frees its slot, when nothing says otherwise.
+pub const DEFAULT_SLOT_RELEASE_GRACE_SECS: u64 = 300;
+
+/// How much a read of the task's details adds to that wait, when nothing
+/// says otherwise.
+pub const DEFAULT_SLOT_RELEASE_READ_EXTENSION_SECS: u64 = 180;
+
+/// The idle time after which a reader no longer extends that wait, when
+/// nothing says otherwise.
+pub const DEFAULT_SLOT_READER_IDLE_SECS: u64 = 120;
+
+/// How long a task that stopped on a usage limit without a known reset
+/// time waits before it is tried again, when nothing says otherwise.
+pub const DEFAULT_USAGE_WAIT_RETRY_SECS: u64 = 900;
+
+/// The safety margin after a reported usage-limit reset before the task is
+/// resumed, when nothing says otherwise.
+pub const DEFAULT_USAGE_WAIT_MARGIN_SECS: u64 = 60;
+
+/// The longest slot-release or usage-wait period: one day.
+pub const MAX_SLOT_PERIOD_SECS: u64 = 86_400;
+
 /// The built-in `global.root` (R23): the directory every unconfigured run
 /// has always used.
 pub const DEFAULT_ROOT: &str = "./.narsor";
@@ -243,18 +266,10 @@ impl fmt::Display for Section {
 pub const REMOVED_FLAT_KEYS: [&str; 3] =
     ["agent_timeout", "escalation_threshold", "default_backend"];
 
-/// Keys of the tree that were removed, each with what replaces it: ignored
-/// with a warning at start, never refused.
-pub const REMOVED_KEYS: [(&str, &str); 2] = [
-    (
-        "server.defaults.backend",
-        "the server has one backend: server.controller says which controller runs its tasks",
-    ),
-    (
-        "server.bootstrap_enrollment.backend",
-        "the bootstrap code enrolls the server's one controller: server.bootstrap_enrollment.code_file \
-         alone turns it on",
-    ),
+/// Keys of the tree that were removed: ignored silently, never refused.
+pub const REMOVED_KEYS: [&str; 2] = [
+    "server.defaults.backend",
+    "server.bootstrap_enrollment.backend",
 ];
 
 /// The environment variable of the dotted path `key` (see
@@ -292,6 +307,18 @@ pub enum SettingKey {
     AgentHarness,
     /// Most tasks processed at once, across all backends; `none` for no limit.
     MaxConcurrentTasks,
+    /// How long a task waits in a transient state before its slot is freed.
+    SlotReleaseGrace,
+    /// How much a read of the task's details adds to that wait.
+    SlotReleaseReadExtension,
+    /// The idle time after which a reader no longer extends that wait.
+    SlotReaderIdle,
+    /// How long a task that stopped on a usage limit without a known reset
+    /// time waits before it is tried again.
+    UsageWaitRetry,
+    /// The safety margin after a reported usage-limit reset before the task
+    /// is resumed.
+    UsageWaitMargin,
     /// The user profile a new remote task uses when its request names none
     /// (R16).
     DefaultProfile,
@@ -382,6 +409,10 @@ pub enum SettingKey {
     /// Host directories a task of this local controller may use as its
     /// workspace; not set: `server.local_workspace_roots`.
     LocalControllerWorkspaceRoots,
+    /// The catalogue this local controller reads `runtime/runtime.yaml` and
+    /// `profiles/` from when it assembles a task's environment; empty: the
+    /// catalogue of the server that starts it (`server.catalog`).
+    LocalControllerCatalog,
     /// How long a built task image is used before the controller checks
     /// its component versions again (Docker mode); `none` never checks.
     LocalDockerUpdateInterval,
@@ -411,7 +442,7 @@ pub enum SettingKey {
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 46] = [
+    pub const ALL: [SettingKey; 52] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
         SettingKey::CatalogDir,
@@ -419,6 +450,11 @@ impl SettingKey {
         SettingKey::WorkDir,
         SettingKey::AgentHarness,
         SettingKey::MaxConcurrentTasks,
+        SettingKey::SlotReleaseGrace,
+        SettingKey::SlotReleaseReadExtension,
+        SettingKey::SlotReaderIdle,
+        SettingKey::UsageWaitRetry,
+        SettingKey::UsageWaitMargin,
         SettingKey::DefaultProfile,
         SettingKey::LocalWorkspaceRoots,
         SettingKey::ServerMode,
@@ -450,6 +486,7 @@ impl SettingKey {
         SettingKey::LocalMode,
         SettingKey::LocalInsecureProcessMode,
         SettingKey::LocalControllerWorkspaceRoots,
+        SettingKey::LocalControllerCatalog,
         SettingKey::LocalDockerUpdateInterval,
         SettingKey::AgentArgs,
         SettingKey::ConductorModel,
@@ -481,6 +518,11 @@ impl SettingKey {
             SettingKey::WorkDir => "server.work",
             SettingKey::AgentHarness => "server.agent_harness",
             SettingKey::MaxConcurrentTasks => "server.max_concurrent_tasks",
+            SettingKey::SlotReleaseGrace => "server.slot_release_grace_secs",
+            SettingKey::SlotReleaseReadExtension => "server.slot_release_read_extension_secs",
+            SettingKey::SlotReaderIdle => "server.slot_reader_idle_secs",
+            SettingKey::UsageWaitRetry => "server.usage_wait_retry_secs",
+            SettingKey::UsageWaitMargin => "server.usage_wait_margin_secs",
             SettingKey::DefaultProfile => "server.defaults.profile",
             SettingKey::LocalWorkspaceRoots => "server.local_workspace_roots",
             SettingKey::ServerMode => "server.mode",
@@ -512,6 +554,7 @@ impl SettingKey {
             SettingKey::LocalMode => "controller.local.mode",
             SettingKey::LocalInsecureProcessMode => "controller.local.insecure_process_mode",
             SettingKey::LocalControllerWorkspaceRoots => "controller.local.workspace_roots",
+            SettingKey::LocalControllerCatalog => "controller.local.catalog",
             SettingKey::LocalDockerUpdateInterval => "controller.local.docker.update_interval",
             SettingKey::AgentArgs => "runner.agent_args",
             SettingKey::ConductorModel => "runner.conductor.model",
@@ -544,7 +587,13 @@ impl SettingKey {
             | SettingKey::LocalMode
             | SettingKey::LocalInsecureProcessMode
             | SettingKey::LocalControllerWorkspaceRoots
-            | SettingKey::LocalDockerUpdateInterval => return None,
+            | SettingKey::LocalControllerCatalog
+            | SettingKey::LocalDockerUpdateInterval
+            | SettingKey::SlotReleaseGrace
+            | SettingKey::SlotReleaseReadExtension
+            | SettingKey::SlotReaderIdle
+            | SettingKey::UsageWaitRetry
+            | SettingKey::UsageWaitMargin => return None,
             SettingKey::LogLevel => "log_level",
             SettingKey::CatalogDir => "catalog_dir",
             SettingKey::StateDir => "state_dir",
@@ -631,6 +680,11 @@ impl SettingKey {
             | SettingKey::WorkDir
             | SettingKey::AgentHarness
             | SettingKey::MaxConcurrentTasks
+            | SettingKey::SlotReleaseGrace
+            | SettingKey::SlotReleaseReadExtension
+            | SettingKey::SlotReaderIdle
+            | SettingKey::UsageWaitRetry
+            | SettingKey::UsageWaitMargin
             | SettingKey::DefaultProfile
             | SettingKey::LocalWorkspaceRoots
             | SettingKey::ServerMode
@@ -662,6 +716,7 @@ impl SettingKey {
             | SettingKey::LocalMode
             | SettingKey::LocalInsecureProcessMode
             | SettingKey::LocalControllerWorkspaceRoots
+            | SettingKey::LocalControllerCatalog
             | SettingKey::LocalDockerUpdateInterval
             | SettingKey::AgentArgs
             | SettingKey::ConductorModel
@@ -705,6 +760,17 @@ impl SettingKey {
             SettingKey::LocalDockerUpdateInterval => {
                 SettingValue::Duration(Some(DEFAULT_DOCKER_UPDATE_INTERVAL_SECS))
             }
+            SettingKey::SlotReleaseGrace => {
+                SettingValue::Duration(Some(DEFAULT_SLOT_RELEASE_GRACE_SECS))
+            }
+            SettingKey::SlotReleaseReadExtension => {
+                SettingValue::Duration(Some(DEFAULT_SLOT_RELEASE_READ_EXTENSION_SECS))
+            }
+            SettingKey::SlotReaderIdle => SettingValue::Duration(Some(DEFAULT_SLOT_READER_IDLE_SECS)),
+            SettingKey::UsageWaitRetry => SettingValue::Duration(Some(DEFAULT_USAGE_WAIT_RETRY_SECS)),
+            SettingKey::UsageWaitMargin => {
+                SettingValue::Duration(Some(DEFAULT_USAGE_WAIT_MARGIN_SECS))
+            }
             SettingKey::ObserverEnabled
             | SettingKey::ObserverInsecureSameUser
             | SettingKey::LocalInsecureProcessMode => {
@@ -736,6 +802,7 @@ impl SettingKey {
             | SettingKey::CorsAllowedOrigins
             | SettingKey::LocalWorkspaceRoots
             | SettingKey::LocalControllerWorkspaceRoots
+            | SettingKey::LocalControllerCatalog
             | SettingKey::LocalCodexHome
             | SettingKey::LocalClaudeConfigDir
             | SettingKey::LocalClaudeProfileSource
@@ -765,6 +832,19 @@ impl SettingKey {
         matches!(
             self,
             SettingKey::TuiRefreshInterval | SettingKey::LocalDockerUpdateInterval
+        ) || self.is_slot_period()
+    }
+
+    /// Whether the value is a slot-release or usage-wait period: a duration
+    /// of 1 to [`MAX_SLOT_PERIOD_SECS`] seconds, without "no limit".
+    pub fn is_slot_period(self) -> bool {
+        matches!(
+            self,
+            SettingKey::SlotReleaseGrace
+                | SettingKey::SlotReleaseReadExtension
+                | SettingKey::SlotReaderIdle
+                | SettingKey::UsageWaitRetry
+                | SettingKey::UsageWaitMargin
         )
     }
 

@@ -708,13 +708,12 @@ async fn an_enrollment_code_names_no_backend_and_the_list_shows_the_lease_holder
     assert!(holder.holds_lease);
 }
 
-/// An external controller of a `local` backend needs no risk consent; an
-/// older client that still sends `accept_workstation_risk` gets its code
-/// too (the request type ignores unknown fields).
+/// An external controller needs no risk consent; an older client that
+/// still sends `accept_workstation_risk` gets its code too (the request
+/// type ignores unknown fields).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_local_backend_enrolls_its_external_controller_without_a_risk_consent() {
+async fn an_external_controller_enrolls_without_a_risk_consent() {
     let fx = Fixture::new().await;
-    crate::environment_support::local_backend(&fx.root.join("state"), "laptop");
 
     let code = fx
         .client

@@ -8,6 +8,7 @@
 //!     secrets/                        the token store (Docker mode)
 //!     images/                         task image cache entries (Docker mode)
 //!     tasks/{storage}.json            per-task records (KTD14)
+//!     environments/{task}.json        identities assembled per task (remote)
 //! {work}/narsor-controller-local/     ControllerWorkPaths
 //!     storage/{storage}/              task storage
 //!     workloads/{workload}/           one live workload per task
@@ -84,6 +85,12 @@ impl ControllerStatePaths {
     /// `tasks/`: the per-task records (KTD14).
     pub fn tasks_dir(&self) -> PathBuf {
         self.dir.join("tasks")
+    }
+
+    /// `environments/`: per task, the identities of the environments this
+    /// controller assembled, kept for a control plane beyond this machine.
+    pub fn environments_dir(&self) -> PathBuf {
+        self.dir.join("environments")
     }
 }
 

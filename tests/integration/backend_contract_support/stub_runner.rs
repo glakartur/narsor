@@ -30,6 +30,7 @@ use std::time::Duration;
 use super::fake::{run_simulated_reader, run_simulated_runner, SimulatedStorage};
 use narsor_engine::controller_protocol::RunnerClient;
 use narsor_engine::domain::TaskLaunchSpec;
+use narsor_runner::runner::LaunchPin;
 
 /// The variable that carries the runner's arguments, one per line.
 const ARGS_ENV: &str = "NARSOR_STUB_RUNNER_ARGS";
@@ -105,8 +106,15 @@ fn run(args: &[String]) -> i32 {
         return runtime.block_on(run_simulated_reader(&client, || {}));
     }
     let storage = StubStorage(PathBuf::from(value("--task-storage")).join("stub-runner"));
-    let launch_spec = match runtime.block_on(fetch_launch_spec(&client, &value("--launch-digest")))
-    {
+    let environment = args
+        .iter()
+        .position(|arg| arg == "--environment-digest")
+        .map(|_| value("--environment-digest"));
+    let pin = LaunchPin {
+        launch: &value("--launch-digest"),
+        environment: environment.as_deref(),
+    };
+    let launch_spec = match runtime.block_on(fetch_launch_spec(&client, pin)) {
         Ok(spec) => spec,
         Err(problem) => {
             eprintln!("stub runner: {problem}");
@@ -117,11 +125,12 @@ fn run(args: &[String]) -> i32 {
 }
 
 /// Fetches the launch spec as the runner does on its first start (R5):
-/// with the runner credential, accepted only when its recomputed content
-/// digest is the one the controller passed.
+/// with the runner credential, accepted only when it is the launch the
+/// controller pinned — its digest and, for an environment the controller
+/// assembled, that environment's identity ([`LaunchPin::check`]).
 async fn fetch_launch_spec(
     client: &RunnerClient,
-    pinned: &str,
+    pin: LaunchPin<'_>,
 ) -> Result<serde_json::Value, String> {
     let mut last = String::new();
     for _ in 0..100 {
@@ -129,7 +138,7 @@ async fn fetch_launch_spec(
             Ok(spec) => {
                 let typed: TaskLaunchSpec =
                     serde_json::from_value(spec.clone()).map_err(|error| error.to_string())?;
-                typed.check_pinned_digest(pinned)?;
+                pin.check(&typed)?;
                 return Ok(spec);
             }
             Err(error) => last = error.to_string(),

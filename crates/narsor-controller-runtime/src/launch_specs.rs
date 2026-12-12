@@ -174,16 +174,18 @@ impl LaunchSpecs {
     }
 }
 
-/// Checks a fetched launch spec: a supported, well-formed spec whose
-/// content digest, recomputed here, equals `expected` (the digest the
-/// command carries). The spec's own `digest` field is not trusted.
-pub fn verify_launch_spec(spec: &Value, expected: &str) -> Result<(), String> {
-    validate_launch_input(spec)?;
-    let typed: TaskLaunchSpec = serde_json::from_value(spec.clone())
+/// Checks a fetched launch spec and returns it typed: a supported,
+/// well-formed spec whose content digest, recomputed here, equals
+/// `expected` (the digest the command carries). The spec's own `digest`
+/// field is not trusted.
+pub fn verify_launch_spec(spec: Value, expected: &str) -> Result<TaskLaunchSpec, String> {
+    validate_launch_input(&spec)?;
+    let typed: TaskLaunchSpec = serde_json::from_value(spec)
         .map_err(|error| format!("control plane returned an invalid launch spec: {error}"))?;
     typed.check_pinned_digest(expected).map_err(|problem| {
         format!("the control plane returned a launch spec its command does not name: {problem}")
-    })
+    })?;
+    Ok(typed)
 }
 
 #[cfg(test)]

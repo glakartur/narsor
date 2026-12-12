@@ -142,9 +142,31 @@ impl Transport {
         self.send(request, body).await
     }
 
+    /// `PUT path` carrying `body` as JSON, decoding a JSON answer.
+    async fn put<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, ClientError> {
+        let (request, body) = self.json_request(Method::PUT, path, body, REQUEST_TIMEOUT)?;
+        self.send(request, body).await
+    }
+
     /// A `POST path` request carrying `body` as JSON, bounded by `timeout`.
     fn json_post<B: Serialize>(
         &self,
+        path: &str,
+        body: &B,
+        timeout: Duration,
+    ) -> Result<(reqwest::RequestBuilder, Vec<u8>), ClientError> {
+        self.json_request(Method::POST, path, body, timeout)
+    }
+
+    /// A `method path` request carrying `body` as JSON, bounded by
+    /// `timeout`.
+    fn json_request<B: Serialize>(
+        &self,
+        method: Method,
         path: &str,
         body: &B,
         timeout: Duration,
@@ -153,7 +175,7 @@ impl Transport {
             .map_err(|error| ClientError::Server(format!("cannot encode the request: {error}")))?;
         let request = self
             .http
-            .request(Method::POST, self.url(path))
+            .request(method, self.url(path))
             .header(CONTENT_TYPE, "application/json")
             .timeout(timeout);
         Ok((request, body))
@@ -483,6 +505,21 @@ impl ControllerClient {
                 &format!("/controller/v1/tasks/{task_id}/launch-spec"),
                 &LaunchSpecQuery { generation },
                 Duration::ZERO,
+            )
+            .await
+    }
+
+    /// `PUT /controller/v1/tasks/:task_id/environment`: pins the
+    /// environment the controller assembled for the task.
+    pub async fn report_environment(
+        &self,
+        task_id: &str,
+        report: &EnvironmentReport,
+    ) -> Result<EnvironmentReportResponse, ClientError> {
+        self.transport
+            .put(
+                &format!("/controller/v1/tasks/{task_id}/environment"),
+                report,
             )
             .await
     }

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::fmt;
 
 use crate::launch_specs::LaunchSpecs;
+use narsor_model::domain::{ResolvedEnvironment, TaskLaunchSpec};
 use narsor_protocol::identifier::TaskId;
 use narsor_protocol::launch::{unsupported_launch_spec_version, LaunchSpecEnvelope};
 use serde_json::Value;
@@ -170,11 +171,41 @@ impl WorkloadLaunch {
     /// runner is passed (`--launch-digest`) and checks the spec it fetches
     /// against (KTD3). The controller checked it equals its command's.
     pub fn launch_digest(&self) -> BackendResult<String> {
-        serde_json::from_value::<narsor_model::domain::TaskLaunchSpec>(self.launch_spec.clone())
-            .map(|spec| spec.compute_digest())
-            .map_err(|error| {
-                BackendError::rejected(format!("the launch spec is malformed: {error}"))
-            })
+        self.typed_spec().map(|spec| spec.compute_digest())
+    }
+
+    /// The identity of the environment the controller assembled or the
+    /// control plane pinned, for a spec that leaves the environment to the
+    /// controller: the value the runner is passed (`--environment-digest`)
+    /// and checks the environment it fetches against. `None` for a spec the
+    /// server assembled, whose digest covers its environment. A controller
+    /// spec without an environment is refused: nothing may start on it.
+    pub fn environment_digest(&self) -> BackendResult<Option<String>> {
+        let spec = self.typed_spec()?;
+        // R25: old-spec compatibility — remove when every task created before
+        // Phase B is archived or refreshed; see
+        // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
+        if !spec.is_controller_environment() {
+            return Ok(None);
+        }
+        let pin = spec
+            .environment_pin()
+            .ok_or_else(|| BackendError::rejected("the task's environment is not assembled yet"))?;
+        if !spec
+            .pinned_environment()
+            .is_some_and(|environment| environment.identity_is_valid())
+        {
+            return Err(BackendError::rejected(
+                "the task's environment does not match its identity",
+            ));
+        }
+        Ok(Some(pin.to_owned()))
+    }
+
+    fn typed_spec(&self) -> BackendResult<TaskLaunchSpec> {
+        serde_json::from_value::<TaskLaunchSpec>(self.launch_spec.clone()).map_err(|error| {
+            BackendError::rejected(format!("the launch spec is malformed: {error}"))
+        })
     }
 }
 
@@ -390,6 +421,41 @@ pub trait ExecutionBackend: Send + Sync + 'static {
         &self,
         task: &TaskResources,
     ) -> impl Future<Output = BackendResult<Removal>> + Send;
+
+    /// Assembles and seals the environment of `spec`, the launch spec of
+    /// `task_id` that leaves it to the controller, from the backend's own
+    /// configuration (`crate::environment::assemble`). The error names what
+    /// is missing or wrong, for the owner: the task stops with it and
+    /// nothing is created. It reads files, so a backend runs it off the
+    /// async runtime.
+    fn assemble_environment(
+        &self,
+        task_id: &TaskId,
+        spec: &TaskLaunchSpec,
+    ) -> impl Future<Output = Result<ResolvedEnvironment, String>> + Send;
+
+    /// Called with the identity of an environment this controller assembled
+    /// for `task_id`, just before it reports it for pinning (never for one a
+    /// reader uses alone). A backend that accepts only its own environments
+    /// records it here; `Err` stops the task with the problem. `Ok` by
+    /// default.
+    fn environment_pinned(&self, _task_id: &TaskId, _identity: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Whether the environment `spec`, a controller spec of `task_id`,
+    /// carries as pinned may be used. A backend whose control plane it does
+    /// not trust accepts only an environment it assembled itself; `Err`
+    /// names the problem for the owner, and the task stops with it before
+    /// anything is created. `Ok` by default: the control plane pins only
+    /// what a controller reported.
+    fn check_pinned_environment(
+        &self,
+        _task_id: &TaskId,
+        _spec: &TaskLaunchSpec,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 
     /// The launch-spec cache of a backend that needs a task's spec after
     /// [`Self::provision`] or [`Self::resume`] returned (KTD4). The

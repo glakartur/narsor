@@ -86,13 +86,9 @@ test('panel actions: only the panel surface, in order; none from an old server',
   assert.deepEqual(actions.map((action) => action.id), ['a', 'b']);
 });
 
-test('the notice of an environment refresh counts the changes, or says nothing changed', () => {
-  const refreshed = refreshOutcomeText({
-    type: 'refreshed', old_identity: 'a', new_identity: 'b', generation: 2, change_count: 3,
-    diff: { profile: { before: 'small', after: 'large' }, tools: { added: ['glab'], removed: ['jq'] } },
-  });
-  assert.match(refreshed, /^environment refreshed: 3 changes/);
-  assert.match(refreshOutcomeText({ type: 'unchanged', identity: 'a' }), /^environment unchanged/);
+test('the notice of an environment refresh says it is requested', () => {
+  assert.match(refreshOutcomeText({ type: 'requested', generation: 2 }), /^environment refresh requested/);
+  assert.equal(refreshOutcomeText({ type: 'from_the_future' }), 'environment refresh accepted');
 });
 
 test('a clone send takes the clone route; an unknown send asks for a newer client', () => {

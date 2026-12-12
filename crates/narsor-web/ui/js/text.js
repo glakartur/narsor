@@ -146,6 +146,9 @@ export function eventDetail(data) {
       return ['denial ignored', source, elide(d.tool_name, 40), elide(d.summary, 80)].filter(Boolean).join(' · ');
     }
     case 'environment_refreshed': return `environment_refreshed  by ${d.requested_by}`;
+    case 'environment_refresh_requested': return `environment_refresh_requested  by ${d.requested_by}`;
+    case 'environment_unchanged': return `environment_unchanged  by ${d.requested_by}`;
+    case 'environment_assembled': return `environment_assembled  ${d.identity}`;
     case 'agent_message':
       return `agent_message  (${d.role}) attempt ${shortAttempt(d.action_execution_id)}: ${firstLine(d.content)}`;
     default:
@@ -261,24 +264,6 @@ export function archivedRun(read) {
   const timeline = read.data?.timeline ?? null;
   if (!timeline?.positions?.length) return { kind: 'missing', text: STORAGE_DELETED };
   return { kind: 'steps', usage: usageLine(sumUsage(timeline)), timeline };
-}
-
-/**
- * The *Info* row that says whether the task's environment still matches the
- * catalogue, from the read of the task with `?drift=true` (`{data, error,
- * loading}`), as `{text, role}` — or `null`: while it is read, when the
- * environment matches, when the task has ended and when the server does not
- * compare. Texts as in `src/tui/task_app/tabs/info.rs`.
- */
-export function driftRow(read) {
-  if (read.loading) return null;
-  if (read.error) return { text: 'could not check the match with the catalogue', role: 'done' };
-  const drift = read.data?.environment_drift;
-  switch (drift?.status) {
-    case 'differs': return { text: 'differs from the catalogue: use the action "Refresh environment"', role: 'attention' };
-    case 'catalogue_problem': return { text: `the catalogue cannot be read: ${drift.reason ?? ''}`, role: 'attention' };
-    default: return null;
-  }
 }
 
 /** Whether a conversation read stops after `page`, asked `from`. */

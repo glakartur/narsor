@@ -10,6 +10,7 @@ path = "src/lib.rs"
 [dependencies]
 narsor-model = { path = "../narsor-model" }
 narsor-protocol = { path = "../narsor-protocol" }
+narsor-shared = { path = "../narsor-shared" }
 
 base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }

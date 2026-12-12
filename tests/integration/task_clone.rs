@@ -20,7 +20,6 @@ use narsor_protocol::controller::{
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 
 const SOURCE: &str = "task-clone-source";
-const BACKEND: &str = "local";
 
 /// `clonable` at `version`: the inputs `inputs`, a workspace `code` the
 /// owner chooses and a workspace `docs` on the fixed repository `handbook`.
@@ -63,7 +62,6 @@ impl Fixture {
         fs::create_dir_all(&state).unwrap();
         fs::create_dir_all(&catalog).unwrap();
         let resolver = crate::environment_support::seeded_resolver(&state);
-        crate::environment_support::local_backend(&state, BACKEND);
         let registry = RepositoryRegistry::new(&state);
         for id in ["app", "handbook"] {
             registry

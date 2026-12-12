@@ -3,6 +3,7 @@
 
 pub mod backend;
 pub mod controller;
+pub mod environment;
 pub mod launch_specs;
 pub mod testkit;
 

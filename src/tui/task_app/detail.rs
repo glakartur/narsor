@@ -90,7 +90,7 @@ use super::tabs::conversation::{
     self, transcript_action, AttemptRead, Attempts, Conversation, ReadFailure,
 };
 use super::tabs::events::{self, Events};
-use super::tabs::info::{self, DriftOutcome, Info};
+use super::tabs::info::{self, Info};
 use super::tabs::progress::{self, AxisRows, Progress, Spot, StepView};
 use super::tabs::state::{self as state_tab, State};
 use super::workspace_rows::{self, Part, Piece};
@@ -166,10 +166,6 @@ impl TaskDetail {
     /// *Info*.
     pub fn info(&self) -> &Info {
         &self.info
-    }
-
-    pub(super) fn info_mut(&mut self) -> &mut Info {
-        &mut self.info
     }
 
     /// *State*.
@@ -788,7 +784,7 @@ impl TaskApp {
             return;
         };
         let id = task.task_id.to_string();
-        let (generation, revision) = (task.generation, task.revision);
+        let revision = task.revision;
         let unopened = requires_explicit_open(task)
             && !self
                 .detail
@@ -797,11 +793,6 @@ impl TaskApp {
                 .is_some_and(|view| view.details_opened);
         let started = readiness(task) == Readiness::Started;
         let tab = self.detail.tab();
-        // Before the runner's reads: the comparison with the catalogue is
-        // the control plane's, and matters most for a task that is stopped.
-        if tab == DetailTab::Info {
-            self.start_drift_read(&id, generation);
-        }
         if unopened || !started {
             return;
         }
@@ -881,59 +872,6 @@ impl TaskApp {
             DetailTab::Conductor => view.conductor.works(),
             _ => false,
         }
-    }
-
-    /// Starts the comparison of the task's environment with the catalogue
-    /// when it is due (*Info*).
-    fn start_drift_read(&mut self, id: &str, generation: u64) {
-        if self
-            .detail
-            .view(id)
-            .is_some_and(|view| !view.info.needs_drift_read(generation))
-        {
-            return;
-        }
-        let client = self.client.clone();
-        let task_id = id.to_string();
-        self.background.start(
-            JobKey::Detail(task_id.clone(), DetailJob::Drift),
-            async move {
-                let result = client.control_task_with_drift(&task_id).await;
-                Outcome::new(move |app: &mut TaskApp| {
-                    app.on_drift_read(&task_id, generation, result);
-                })
-            },
-        );
-    }
-
-    /// Takes the answer of a comparison of `task_id`'s environment with the
-    /// catalogue in, asked for the task at `generation`. A failure shows that
-    /// the comparison is unknown; only an unreachable server counts against
-    /// the connection.
-    pub fn on_drift_read(
-        &mut self,
-        task_id: &str,
-        generation: u64,
-        result: Result<TaskSummary, ClientError>,
-    ) {
-        if !self
-            .list
-            .tasks()
-            .iter()
-            .any(|task| task.task_id.as_str() == task_id)
-        {
-            return;
-        }
-        // Filed under the generation asked for, so a response that is ahead
-        // of the list still settles the read the list is waiting on.
-        let outcome = match self.settle(DetailTab::Info.title(), task_id, result) {
-            Ok(task) => DriftOutcome::Known(task.environment_drift),
-            Err(_) => DriftOutcome::Unknown,
-        };
-        self.detail
-            .view_mut(task_id)
-            .info
-            .apply_drift(generation, outcome);
     }
 
     fn start_state_read(&mut self, id: &str) {

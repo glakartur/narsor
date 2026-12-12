@@ -1304,18 +1304,6 @@ impl TaskApp {
     /// `[` / `]`: the tab `by` places along, on its timeline.
     fn shift_tab(&mut self, by: isize) {
         let tab = self.detail.tab.shifted(by);
-        // Opening *Info* compares the selected task's environment with the
-        // catalogue afresh: the catalogue moves without the task knowing.
-        // Other tasks read theirs when they are selected on *Info*.
-        if tab == DetailTab::Info && self.detail.tab != DetailTab::Info {
-            if let Some(view) = self
-                .list
-                .selected_id()
-                .and_then(|id| self.detail.views.get_mut(id))
-            {
-                view.info_mut().invalidate_drift();
-            }
-        }
         if tab == DetailTab::State && self.detail.tab != DetailTab::State {
             if let Some(view) = self
                 .list
