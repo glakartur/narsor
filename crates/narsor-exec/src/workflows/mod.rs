@@ -316,9 +316,9 @@ impl WorkflowResolver {
 
         for (directory, origin) in self.search_dirs() {
             for extension in EXTENSIONS {
-                let path = directory.join(format!("{name}.{extension}"));
-                searched.push(format!("'{}'", path.display()));
-                if path.is_file() {
+                let file_name = format!("{name}.{extension}");
+                searched.push(format!("'{}'", directory.join(&file_name).display()));
+                if let Some(path) = definition_file_in(&directory, &file_name) {
                     let source =
                         std::fs::read_to_string(&path).map_err(|source| ResolveError::Read {
                             path: path.clone(),
@@ -388,8 +388,7 @@ impl WorkflowResolver {
         }
         for (directory, origin) in self.search_dirs() {
             for extension in EXTENSIONS {
-                let path = directory.join(format!("{name}.{extension}"));
-                if path.is_file() {
+                if let Some(path) = definition_file_in(&directory, &format!("{name}.{extension}")) {
                     origins.push(origin(path));
                 }
             }
@@ -444,6 +443,20 @@ pub fn user_workflows_dir() -> Option<PathBuf> {
 /// Whether a reference can be looked up as a bare name in a directory.
 fn is_plain_name(name: &str) -> bool {
     !name.is_empty() && !name.contains('/') && !name.contains('\\') && name != "." && name != ".."
+}
+
+/// The regular file called exactly `file_name` in `directory`, if there is one.
+///
+/// The path comes from the directory listing, never from `file_name`, so a
+/// name a client sent can only select a file that is already in the
+/// directory: it cannot leave the directory or name some other file.
+fn definition_file_in(directory: &Path, file_name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(directory)
+        .ok()?
+        .flatten()
+        .find(|entry| entry.file_name().to_str() == Some(file_name))
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file())
 }
 
 /// The definition names a directory holds.
