@@ -9,7 +9,6 @@
 //! ```text
 //!                          NARSOR_OBSERVER_RUN set          not set
 //! task create WORKFLOW …   effect route                     the owner's create
-//! task create --file …     usage error                      the owner's create
 //! task decide              effect route                     usage error
 //! ```
 //!
@@ -86,10 +85,6 @@ pub fn effect_call(
         ) => Ok(Some(EffectCall::Decide(decide_request(
             task_id, episode, choice, reason, vars, var_files, stdin,
         )?))),
-        (TaskCommand::Create { file: Some(_), .. }, Some(_)) => Err(CliError::usage(
-            "In an observer's script, task create runs a catalogue workflow: --file is a \
-             definition on a local daemon's disk",
-        )),
         (TaskCommand::Create { .. }, Some(_)) => {
             Ok(create_request(command, stdin)?.map(|(request, _)| EffectCall::CreateTask(request)))
         }

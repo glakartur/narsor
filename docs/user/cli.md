@@ -31,7 +31,9 @@ the server. The same lifecycle operation is available as
 ### `validate <WORKFLOW>`
 
 `WORKFLOW` is a YAML file, or the name of a workflow in the server's
-catalogue.
+catalogue. A file is read by `narsor-cli` and its text is sent to the
+server: the server never opens a path. Thus you can check a file before you
+put it in the catalogue.
 
 Static validation of a definition against [`workflow-schema.md`](../dev/workflow-schema.md) §5: graph
 consistency, well-formed actions and decisions, references to variables. It
@@ -48,6 +50,12 @@ Definition 'tests/fixtures/invalid/five_violations.yaml' is invalid — 5 violat
 
 ### `run <WORKFLOW> [--input NAME=VALUE]…`
 
+`WORKFLOW` is the name of a workflow in the server's catalogue, never a
+file: the server does not open a path that a client sends. To run a file,
+put it in a workflow directory of the catalogue (for example
+`~/.config/narsor/workflows/`, see [Workflows](workflows.md)) and run it by
+its name.
+
 Durably queues a task, then stays attached while the scheduler admits it,
 the controller provisions its workspace, and its execution reaches a stopping
 point or fails. The task id is acknowledged first; an execution id is printed
@@ -61,7 +69,8 @@ the context as a boolean and not as a string. Missing required inputs are
 reported **before** anything is written to disk.
 
 ```console
-$ narsor-cli run tests/fixtures/cli/greet.yaml \
+$ cp tests/fixtures/cli/greet.yaml ~/.config/narsor/workflows/
+$ narsor-cli run greet \
       --input "greeting=Good morning" \
       --input "script_path=$PWD/tests/fixtures/cli/announce.sh" \
       --input is_experimental=true
@@ -272,7 +281,7 @@ do to a task (the lifecycle, the queue, slots) is described in
 narsor-cli harness default [--json]                # the default agent harness, for new and running tasks; also: set <harness>, reset
 narsor-cli usage [--json]                          # reported Claude/Copilot limits (in memory only; expire after 15 min)
 narsor-cli task workflows                          # the catalogue: source, description, inputs
-narsor-cli task validate <path>                    # every violation of a workflow file (local daemon only)
+narsor-cli task validate <path>                    # check a workflow file: its text is sent, every violation listed
 narsor-cli task capabilities                       # what this server offers
 narsor-cli task repo list | add <id> --remote <url> | remove <id>   # the control plane's repository registry
 
@@ -281,7 +290,6 @@ narsor-cli task create implement-feature --input ticket=NAR-1 \
   [--profile default] [--harness codex] \
   [--repository code=api --commit code=<sha>] [--branch code=develop] \
   [--workflow-version 1] [--task-id my-id] [--ticket NAR-1] [--title "Fix login"]
-narsor-cli task create --file ./workflow.yaml --input name=value   # a workflow file (local daemon only), checked first
 printf '%s' '{"workflow": "implement-feature", "inputs": {"ticket": "NAR-1"}}' |
   narsor-cli task create --stdin                   # the parameters as JSON; options given as well override it
 
@@ -509,8 +517,8 @@ is resolved in this order:
 
 ```console
 $ narsor-cli repo add acme-api --remote /srv/git/api --default-branch main
-$ narsor-cli run pipeline.yaml --input repository=acme-api   # clones /srv/git/api
-$ narsor-cli run pipeline.yaml --input repository=/srv/git/other   # raw remote
+$ narsor-cli run pipeline --input repository=acme-api   # clones /srv/git/api
+$ narsor-cli run pipeline --input repository=/srv/git/other   # raw remote
 ```
 
 ### `queue`
@@ -569,7 +577,7 @@ printf '%s' "$JSON" | narsor-cli task decide TASK_ID --episode EPISODE --stdin [
   repositories, the ticket and the title itself. The task belongs to the
   installation owner and records the queue, the automation and the run.
   Without `--workflow-version` the task runs the catalogue's version.
-  `--file` is a usage error in a script. Each call creates a new task.
+  Each call creates a new task.
   Narsor does not remove duplicates: the script records in its state what
   it already reported.
 - `task decide TASK_ID --episode EPISODE` answers the gate of the queue

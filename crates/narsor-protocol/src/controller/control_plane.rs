@@ -6,9 +6,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CapabilitiesView {
     pub connection_name: String,
-    pub workflow_paths: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow_paths_reason: Option<String>,
     pub local_repository_paths: bool,
 }
 

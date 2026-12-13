@@ -17,20 +17,22 @@ use super::{CliError, Result};
 /// once.
 ///
 /// The argument is a workflow reference: a file, a name in the search path, or
-/// a built-in.
+/// a built-in. A file is read here and its text sent to the server: the
+/// server never opens a path.
 pub async fn validate(config: &Resolved, flags: &Flags, reference: &str) -> Result<()> {
     let client = daemon_client(config.state_dir(), flags).await?;
     if Path::new(reference).is_file() {
-        let path = absolute_workflow_path(reference)?;
+        let source = std::fs::read_to_string(reference)
+            .map_err(|error| CliError::usage(format!("Cannot read '{reference}': {error}")))?;
         let verdict = client
-            .control_validate_workflow(&path)
+            .control_validate_workflow(&source)
             .await
             .map_err(|error| {
                 CliError::failure(format!("Could not validate '{reference}': {error}"))
             })?;
         return print_validation(
             verdict.name.as_deref().unwrap_or(reference),
-            &path,
+            reference,
             verdict.valid,
             verdict.version,
             verdict.state_count,
@@ -118,10 +120,9 @@ fn print_validation(
 /// blocking until the execution stops needing a driver
 /// ([`wait_until_stopped`]).
 ///
-/// Workflow discovery and validation come from the control plane. A file
-/// reference is validated by the local server, and a catalogue reference is
-/// looked up through its workflow endpoint; this client never parses a
-/// workflow definition before creating the task.
+/// Workflow discovery and validation come from the control plane: the
+/// reference is a catalogue name, looked up through its workflow endpoint;
+/// this client never parses a workflow definition before creating the task.
 ///
 /// [`wait_until_stopped`]: super::daemon_access::wait_until_stopped
 pub async fn run(
@@ -259,28 +260,19 @@ fn parse_input_value(parameter: &WorkflowInputView, raw: &str) -> Result<Value> 
 
 /// Resolves the input schema through the server, returning the original
 /// reference to submit so the server applies the same catalogue resolution.
+///
+/// A task runs a workflow of the server's catalogue, by name: a file path is
+/// never sent to the server.
 async fn workflow_for_run(
     client: &ApiClient,
     reference: &str,
 ) -> Result<(String, String, String, Vec<WorkflowInputView>)> {
     if Path::new(reference).is_file() {
-        let path = absolute_workflow_path(reference)?;
-        let verdict = client
-            .control_validate_workflow(&path)
-            .await
-            .map_err(|error| {
-                CliError::failure(format!("The file could not be validated: {error}"))
-            })?;
-        if !verdict.valid {
-            return Err(invalid_workflow_error(
-                verdict.name.as_deref().unwrap_or(reference),
-                &verdict.violations,
-            ));
-        }
-        let name = verdict
-            .name
-            .unwrap_or_else(|| Path::new(reference).display().to_string());
-        return Ok((path, name, "file".to_string(), verdict.inputs));
+        return Err(CliError::usage(format!(
+            "'{reference}' is a file. A task runs a workflow of the server catalogue by its name: \
+             put the file in the server's workflows directory and run it by its name \
+             (check it first with 'narsor validate {reference}')."
+        )));
     }
 
     let listing = client
@@ -312,12 +304,6 @@ async fn workflow_for_run(
         workflow_source_name(workflow.source).to_string(),
         workflow.inputs.clone(),
     ))
-}
-
-fn absolute_workflow_path(reference: &str) -> Result<String> {
-    std::path::absolute(reference)
-        .map(|path| path.display().to_string())
-        .map_err(|error| CliError::usage(format!("Cannot make '{reference}' absolute: {error}")))
 }
 
 fn invalid_workflow_error(name: &str, violations: &[String]) -> CliError {

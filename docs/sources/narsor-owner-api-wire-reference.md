@@ -69,7 +69,7 @@ Client rule (`crates/narsor-shared/src/api_error.rs:43`): for 409 and 503 try to
 
 Known `code` values (not a complete list; grep `bad_request(`, `conflict(`, `unavailable(` in `crates/narsor-engine/src/controller_protocol` and `crates/narsor-server/src/api`):
 
-- 400: `invalid_cursor`, `invalid_identifier`, `invalid_task_id`, `invalid_launch_spec`, `invalid_workflow`, `invalid_task_label`, `invalid_move_anchor`, `invalid_concurrency_limit`, `missing_idempotency_key`, `idempotency_key_too_long`, `empty_comment`, `comment_too_long`, `invalid_input`, `unsupported_harness`, `invalid_repository`, `branches_refused`, `workflow_paths_unavailable`, `workflow_source_unavailable`, `workflow_not_yaml`, `workflow_not_found`, `workflow_unreadable`, `workflow_not_a_file`, `workflow_too_large`, `invalid_content_type`, `invalid_material_manifest`, `invalid_material_path`, `material_too_large`, `material_digest_mismatch`, `material_incomplete`, `material_refused`, `empty_message`, `invalid_proposal`, `not_undoable`, `note_not_allowed`.
+- 400: `invalid_cursor`, `invalid_identifier`, `invalid_task_id`, `invalid_launch_spec`, `invalid_workflow`, `invalid_task_label`, `invalid_move_anchor`, `invalid_concurrency_limit`, `missing_idempotency_key`, `idempotency_key_too_long`, `empty_comment`, `comment_too_long`, `invalid_input`, `unsupported_harness`, `invalid_repository`, `branches_refused`, `workflow_source_unavailable`, `workflow_too_large`, `invalid_content_type`, `invalid_material_manifest`, `invalid_material_path`, `material_too_large`, `material_digest_mismatch`, `material_incomplete`, `material_refused`, `empty_message`, `invalid_proposal`, `not_undoable`, `note_not_allowed`.
 - 409: `stale_generation`, `idempotency_key_reused`, `illegal_command`, `action_unavailable`, `task_conflict`, `task_archived`, `task_not_queued`, `task_not_accepting_input`, `obsolete_input`, `input_already_queued`, `input_already_settled`, `comment_pending`, `operator_command_refused`, `operator_command_already_settled`, `not_admitted`, `backend_unavailable`, `repository_exists`, `not_recoverable`, `material_id_reused`, `material_quota_exceeded`, `conversation_unavailable`, `conversation_reader_starting`, `conversation_record_unreadable`, `stale_proposal`, `proposal_settled`, `execution_busy`, `already_undone`, `decision_superseded`, `execution_cancelled`.
 - 503: `runner_timeout`, `runner_read_failed`, `branches_unavailable`.
 
@@ -125,7 +125,7 @@ Task id and backend id: 1–128 characters of `[A-Za-z0-9._-]`, first character 
 | W1 | GET | `/control/v1/workflows` | 200 `WorkflowListResponse` | yes |
 | W2 | POST | `/control/v1/workflows/source` | 200 `WorkflowSourceResponse` | CLI |
 | W3 | POST | `/control/v1/workflows/validate` | 200 `ValidateWorkflowResponse` | yes |
-| W4 | POST | `/tasks` | **202** `StartTaskResponse` | yes (workflow given as a file path) |
+| W4 | POST | `/tasks` | **202** `StartTaskResponse` | yes (workflow given by its catalogue name) |
 | R1 | GET | `/control/v1/repositories` | 200 `RepositoryListResponse` | yes |
 | R2 | POST | `/control/v1/repositories` | **201** `RepositoryView` | yes |
 | R3 | DELETE | `/control/v1/repositories/{id}` | 200 `RepositoryView` | yes |
@@ -1104,12 +1104,10 @@ Errors: `400 invalid_material_manifest | invalid_material_path | material_too_la
 ### C1 `GET /control/v1/capabilities`
 
 ```json
-{ "connection_name": "local", "workflow_paths": true,
-  "workflow_paths_reason": "…",        // omitted when workflow_paths is true
- "local_repository_paths": true }
+{ "connection_name": "local", "local_repository_paths": true }
 ```
 
-`workflow_paths` = W3 and `POST /tasks` with a file path can work (trusted local daemon only). `local_repository_paths` = R2 accepts a path on the server's disk.
+`local_repository_paths` = R2 accepts a path on the server's disk. The `workflow_paths` and `workflow_paths_reason` fields are gone: no server reads a workflow file from a path a client sends.
 
 ### C2 / C3 `/control/v1/default-backend`
 
@@ -1189,7 +1187,7 @@ Errors: `404` unknown name; `400 workflow_source_unavailable` on a non-local ser
 
 ### W3 `POST /control/v1/workflows/validate`
 
-Body `{ "path": "/abs/path/on/the/server/flow.yaml" }`. The file is on the **server's** disk. Only a trusted local daemon reads it.
+Body `{ "source": "<YAML text>" }` (**deny_unknown_fields**). The client reads the file and sends its text: the server never opens a path, so every server accepts this, and a definition can be checked before it is saved. A body with the old `path` field is a 422.
 
 Response 200 `ValidateWorkflowResponse` (a workflow with violations is a 200 with `valid:false`):
 
@@ -1198,21 +1196,22 @@ Response 200 `ValidateWorkflowResponse` (a workflow with violations is a 200 wit
   "inputs": [ … ], "workspaces": [ … ], "violations": [] }
 ```
 
-`name`, `version`, `initial_state` are omitted when not valid. Errors: `400 workflow_paths_unavailable | workflow_not_yaml | workflow_not_found | workflow_unreadable | workflow_not_a_file | workflow_too_large`.
+`name`, `version`, `initial_state` are omitted when not valid. Errors: `400 workflow_too_large` (text over 1 MiB).
 
-### W4 `POST /tasks` (create a task from a workflow reference or file path)
+### W4 `POST /tasks` (create a task from a catalogue workflow)
 
 Body `StartTaskRequest`:
 
 ```json
 { "task_id": "task-3f2a…",                 // required
-  "workflow": "/abs/path/flow.yaml",       // unresolved reference: a name or a path on the server
+  "workflow": "feature",                   // a catalogue name (`feature.yaml` is the same name); never a path
   "inputs": { "ticket": "ABC-1" },         // object, default {}
   "workspaces": { "main": { "repository": "repo-id", "branch": "develop" } },   // optional
   "ticket": "ABC-1", "title": "…" }        // optional
 ```
 
 Response **202** `{ "task": TaskSummary }`. A retry with the same `task_id` and the identical body replays the answer.
+A `workflow` that is a path, or a name not in the catalogue, is `400 invalid_workflow`: no server opens a file that a request names.
 Errors: `400 invalid_identifier | invalid_workflow | invalid_task_label | <launch error code>`, `409 task_conflict`, bare `500` when the server has no local scheduler.
 
 ### R1 `GET /control/v1/repositories`
@@ -1322,7 +1321,7 @@ These routes are gone. A client that calls them gets `404`:
 23. **`archive` cannot be undone** and wins over every other state. `expected_generation` protects against acting on stale state; send it.
 24. **`utilization` is a fraction 0…1**, and `/control/v1/usage` is empty (not an error) when no runner reported in the last 15 minutes.
 25. **`/settings/agent-harness` and `POST /tasks` are not under `/control/v1`.**
-26. **`W3` and `W4` take a path on the server's disk**, not an upload. Check `capabilities.workflow_paths` first.
+26. **No route takes a workflow path.** `W3` takes the YAML text; `W4` and T2 take a catalogue name.
 27. **Text is cleaned of control characters by the server for a terminal, not for HTML.** Escape all agent, runner and workflow text in the browser. Accept `pr_url` as a link only when it is an absolute `http(s)` URL.
 
 ## 15. Open points (not verified)

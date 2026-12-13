@@ -94,21 +94,24 @@ name from the server's catalogue, from any directory:
 narsor-cli run template --input example_text="Hello, engine"
 ```
 
-`run` and `validate` take a *workflow reference*: a path, or the name of a
-workflow in the server's catalogue (`workflow show` and `eject` also accept a
-`.yaml` / `.yml` suffix). The server resolves a name in this order, first hit
-wins:
+`run` takes the name of a workflow in the server's catalogue (`foo`,
+`foo.yaml` and `foo.yml` are one name). The server resolves a name in this
+order, first hit wins:
 
 | # | Where | Source shown as |
 |---|-------|-----------------|
-| 1 | an existing file at that exact path | `file` |
-| 2 | `{catalog}/workflows/<name>.yaml` (then `.yml`); `server.catalog` defaults to the root | `root` |
-| 3 | `$XDG_CONFIG_HOME/narsor/workflows/<name>.yaml`, else `$HOME/.config/narsor/workflows/<name>.yaml` | `user` |
-| 4 | the workflow built into the binary | `built-in` |
+| 1 | `{catalog}/workflows/<name>.yaml` (then `.yml`); `server.catalog` defaults to the root | `root` |
+| 2 | `$XDG_CONFIG_HOME/narsor/workflows/<name>.yaml`, else `$HOME/.config/narsor/workflows/<name>.yaml` | `user` |
+| 3 | the workflow built into the binary | `built-in` |
 
-A path always wins, so `narsor-cli run ./draft.yaml` keeps meaning exactly
-that file. A copy in one of the directories **overrides** the built-in of the
-same name. When nothing matches, the error names the built-ins.
+A copy in one of the directories **overrides** the built-in of the same
+name. When nothing matches, the error names the built-ins.
+
+A task never runs a file from a path: the server does not open a path that
+a client sends. To run a definition you are writing, put it in one of the
+directories above and run it by its name. `validate` also takes a file:
+`narsor-cli` reads it and sends its text to the server, which checks it, so
+you can check a file before you put it in the catalogue.
 
 ### Looking at what is reachable
 
@@ -149,9 +152,7 @@ the list folds to a strip with the workflow's name: the short inputs (`string`,
 multi-line field — the one with the focus takes the rest of the screen, the
 others fold to their first lines. `Enter` queues the task, `Ctrl+J` starts a new
 line, `Esc` or `Shift+Tab` from the first field returns to the list with what
-was typed kept. A workflow without a `text` input gets the bar and nothing else. The last row, *Enter
-a path…*, takes an arbitrary path for a definition you are writing (a local
-daemon only; the path is validated first and every violation is listed).
+was typed kept. A workflow without a `text` input gets the bar and nothing else.
 
 ### Resuming what a built-in started
 

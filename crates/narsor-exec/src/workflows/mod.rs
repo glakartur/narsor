@@ -269,47 +269,17 @@ impl WorkflowResolver {
         self.user_dir.as_deref()
     }
 
-    /// Resolves what the operator typed: a file path first, then a name.
-    pub fn resolve(&self, reference: &str) -> Result<ResolvedWorkflow, ResolveError> {
-        let candidate = Path::new(reference);
-        if candidate.is_file() {
-            let source =
-                std::fs::read_to_string(candidate).map_err(|source| ResolveError::Read {
-                    path: candidate.to_path_buf(),
-                    source,
-                })?;
-            return Ok(ResolvedWorkflow {
-                name: file_name(candidate),
-                origin: WorkflowOrigin::File(absolute(candidate)),
-                source,
-            });
-        }
-
-        self.resolve_name_with(reference, Some(reference.to_string()))
-    }
-
-    /// Resolves a *name* only: the search directories and then the built-ins.
+    /// Resolves a workflow *name*: the search directories and then the
+    /// built-ins. `foo`, `foo.yaml` and `foo.yml` are one name.
     ///
-    /// This is the half that a stored execution re-resolves with, where a file
-    /// that happens to exist in the current working directory must not be able
-    /// to take over.
-    pub fn resolve_name(&self, name: &str) -> Result<ResolvedWorkflow, ResolveError> {
-        self.resolve_name_with(name, None)
-    }
-
-    fn resolve_name_with(
-        &self,
-        reference: &str,
-        file_candidate: Option<String>,
-    ) -> Result<ResolvedWorkflow, ResolveError> {
+    /// A reference is never opened as a path: a workflow file outside the
+    /// search directories cannot be reached, whoever sends the reference.
+    pub fn resolve_name(&self, reference: &str) -> Result<ResolvedWorkflow, ResolveError> {
         let name = workflow_name(reference).to_string();
         let mut searched = Vec::new();
-        if let Some(candidate) = file_candidate {
-            searched.push(format!("a file at '{candidate}'"));
-        }
 
         // A name is a name, not a path: `../../etc/passwd` never becomes a
-        // directory lookup. It can still be reached as a file, above.
+        // directory lookup.
         if !is_plain_name(&name) {
             return Err(self.not_found(reference, searched));
         }
@@ -500,17 +470,4 @@ fn description_of(source: &str) -> Option<String> {
         .and_then(|head| head.description)
         .map(|description| description.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|description| !description.is_empty())
-}
-
-/// The canonical name of a file: its stem.
-fn file_name(path: &Path) -> String {
-    path.file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or_default()
-        .to_string()
-}
-
-/// The absolute form of a path, when the filesystem can give one.
-fn absolute(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }

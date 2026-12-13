@@ -608,17 +608,17 @@ impl ApiClient {
         .await
     }
 
-    /// Every violation of a workflow file on the server's disk; refused
-    /// (`400`) by a server whose capabilities say `workflow_paths: false`.
+    /// Every violation of workflow source text. The caller reads the file;
+    /// the server never opens a path.
     pub async fn control_validate_workflow(
         &self,
-        path: &str,
+        source: &str,
     ) -> Result<ValidateWorkflowResponse, ClientError> {
         let url = format!("{}/control/v1/workflows/validate", self.base_url);
         self.post_json(
             &url,
             &ValidateWorkflowRequest {
-                path: path.to_string(),
+                source: source.to_string(),
             },
         )
         .await

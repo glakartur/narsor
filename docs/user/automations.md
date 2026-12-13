@@ -437,8 +437,7 @@ printf '%s' "$JSON" | narsor-cli task create --stdin >&2
   profile, with the options of `narsor-cli task create`
   ([CLI](cli.md#commands-for-an-automations-script)). Narsor checks the
   request as for a task that a person creates. Without
-  `--workflow-version` the task runs the catalogue's version. `--file` is
-  refused.
+  `--workflow-version` the task runs the catalogue's version.
 - **A new task on each call.** Narsor does not check whether the object
   already has a task. The script decides that from its state (section 5).
   It also decides how many tasks one run creates.

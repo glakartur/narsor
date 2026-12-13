@@ -103,10 +103,15 @@ pub struct WorkflowListResponse {
     pub workflows: Vec<WorkflowView>,
 }
 
-/// Request to validate a workflow path on the server.
+/// Request to validate workflow source text.
+///
+/// The client sends the definition itself, never a path: a server does not
+/// open files that a request names. A request that still carries the old
+/// `path` field is refused.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ValidateWorkflowRequest {
-    pub path: String,
+    pub source: String,
 }
 
 /// Validation result with every reported violation.

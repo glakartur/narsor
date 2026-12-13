@@ -143,20 +143,12 @@ fn a_stdin_object_without_a_workflow_or_with_an_unknown_field_is_a_usage_error()
 }
 
 #[test]
-fn a_definition_file_takes_workspace_choices() {
-    let Command::Task { .. } = parse(&[
-        "--file",
-        "flow.yaml",
-        "--repository",
-        "code=acme",
-        "--branch",
-        "code=develop",
-    ])
-    .expect("a file takes workspace choices")
-    .command
-    else {
-        panic!("not a task command");
-    };
+fn a_task_cannot_be_created_from_a_definition_file() {
+    // A task runs a catalogue workflow by name: the server never opens a
+    // path a client sends.
+    let error = parse(&["--file", "flow.yaml"]).expect_err("--file is gone");
+
+    assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
 }
 
 // ---------------------------------------------------------------------------
@@ -204,19 +196,6 @@ fn in_an_observer_run_task_create_sends_the_request_the_console_builds() {
     let call = effect_call(&task_command(&arguments), Some(RUN), None).unwrap();
 
     assert_eq!(call, Some(EffectCall::CreateTask(console)));
-}
-
-#[test]
-fn in_an_observer_run_a_definition_file_is_a_usage_error() {
-    let error = effect_call(
-        &task_command(&["create", "--file", "flow.yaml"]),
-        Some(RUN),
-        None,
-    )
-    .expect_err("a local definition file");
-
-    assert_eq!(error.exit_code, 2);
-    assert!(error.message.contains("--file"), "{}", error.message);
 }
 
 #[test]

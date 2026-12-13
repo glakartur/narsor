@@ -6742,7 +6742,7 @@ mod task_app_create_render {
             "local",
             None,
         );
-        app.set_capabilities(capabilities(true, None));
+        app.set_capabilities(capabilities(true));
         app.load(listing(
             vec![
                 titled(queued("a", 1), "NAR-14"),
@@ -7208,61 +7208,6 @@ mod task_app_create_render {
         press(&mut app, KeyCode::Enter);
         let buffer = draw_buffer(&mut app, 130, 30, false);
         assert_bracketed(&buffer, "1 add a repository", false, false);
-    }
-
-    #[test]
-    fn a_path_that_cannot_be_used_is_grey_and_says_why() {
-        let mut app = app();
-        app.set_capabilities(capabilities(
-            false,
-            Some("serwer zdalny nie czyta plików z dysku"),
-        ));
-        open_form(&mut app);
-        press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Down);
-        let screen = draw_app(&mut app, 130, 34, false);
-        assert!(
-            screen.contains("unavailable: serwer zdalny nie czyta plików z dysku"),
-            "{screen}"
-        );
-    }
-
-    #[test]
-    fn a_path_with_violations_lists_them_all_in_the_description() {
-        let mut app = app();
-        open_form(&mut app);
-        press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Enter);
-        keys(&mut app, "/srv/bad.yaml");
-        app.on_path_checked(
-            "/srv/bad.yaml",
-            Ok(
-                narsor_engine::controller_protocol::ValidateWorkflowResponse {
-                    valid: false,
-                    name: None,
-                    version: None,
-                    state_count: 0,
-                    initial_state: None,
-                    inputs: vec![],
-                    workspaces: vec![],
-                    violations: vec![
-                        "state 'plan' has no transition".to_string(),
-                        "state 'ship' is not reachable".to_string(),
-                        "input 'ticket' is declared twice".to_string(),
-                    ],
-                },
-            ),
-        );
-        let screen = draw_app(&mut app, 130, 40, false);
-        for expected in [
-            "violations: 3",
-            "1. state 'plan' has no transition",
-            "2. state 'ship' is not reachable",
-            "3. input 'ticket' is declared twice",
-        ] {
-            assert!(screen.contains(expected), "{expected}:\n{screen}");
-        }
     }
 
     #[test]
@@ -10242,7 +10187,7 @@ mod popup_padding {
     /// The new task form, with the strip that names the chosen workflow.
     fn new_task_strip() -> TaskApp {
         let mut app = after_keys("");
-        app.set_capabilities(capabilities(true, None));
+        app.set_capabilities(capabilities(true));
         typed(&mut app, "n");
         app.open_new_task(
             catalogue(vec![catalogue_workflow(

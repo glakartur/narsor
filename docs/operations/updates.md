@@ -4,6 +4,36 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update that removes workflow paths from the API
+
+This update stops every server from opening a workflow file at a path that a
+client sends (CodeQL `rust/path-injection`). A task always runs a workflow of
+the server's catalogue, by its name. Stored tasks and data need no
+migration.
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| `POST /control/v1/workflows/validate` | `{ "path": … }`, a file on the server's disk; local daemon only. | `{ "source": "<YAML text>" }` on every server. A body with `path` is refused (`422`). |
+| `POST /tasks` | `workflow`: a catalogue name, or a file path on the local daemon. | `workflow`: a catalogue name only. A path is `400 invalid_workflow`. |
+| `GET /control/v1/capabilities` | `workflow_paths`, `workflow_paths_reason`. | Removed. |
+| `narsor-cli` | `run <file>`, `task create --file`; `validate <file>` sent the path. | `run` and `task create` take a name; `validate <file>` and `task validate <file>` read the file and send its text. |
+| TUI and web new-task form | A *path…* entry. | Removed: only catalogue workflows. |
+
+### What you do
+
+Put each workflow file that you ran by its path into a workflow directory
+of the catalogue (`{catalog}/workflows/` or `~/.config/narsor/workflows/`)
+and run it by its name.
+
+### Update order
+
+Update the server and the clients (`narsor`, `narsor-cli`, `narsor-web`)
+together. An older client cannot validate a file on a new server, and an
+older client that expects `workflow_paths` cannot read the capabilities of
+a new server.
+
 ## Update to the Kubernetes cluster contract
 
 This update makes Narsor ship only its own namespaced Kubernetes objects.
