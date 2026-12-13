@@ -146,9 +146,24 @@ fn token_run(principal: &Principal, run: &str) -> ProtocolResult<RunId> {
     }
 }
 
-/// Parses a request body, refusing a malformed one, or one with a field the
-/// caller may not set, with a coded `400` naming what is wrong.
-fn parse_json<T: DeserializeOwned>(body: &Bytes, what: &str) -> ProtocolResult<T> {
+/// Parses a request body, refusing a malformed one, one with a field the
+/// caller may not set, or one over `max_bytes`, with a coded `400` naming
+/// what is wrong.
+///
+/// The route's [`DefaultBodyLimit`] already answers a larger body with a
+/// bare `413` before it is read; this check keeps the bound next to the
+/// deserialization, so it holds even if the layer is moved or removed.
+fn parse_json<T: DeserializeOwned>(
+    body: &Bytes,
+    max_bytes: usize,
+    what: &str,
+) -> ProtocolResult<T> {
+    if body.len() > max_bytes {
+        return Err(HttpProtocolError(ProtocolError::bad_request(
+            "request_too_large",
+            format!("{what} is larger than {max_bytes} bytes"),
+        )));
+    }
     serde_json::from_slice(body).map_err(|error| {
         HttpProtocolError(ProtocolError::bad_request(
             "invalid_request",
@@ -164,7 +179,7 @@ async fn post_task(
     body: Bytes,
 ) -> ProtocolResult<(StatusCode, Json<ObserverEffectResponse>)> {
     let run_id = token_run(&principal, &run)?;
-    let request: CreateTaskRequest = parse_json(&body, "task create request")?;
+    let request: CreateTaskRequest = parse_json(&body, MAX_EFFECT_BODY, "task create request")?;
     let response = blocking(&service, move |s| s.observer_create_task(&run_id, request)).await?;
     Ok((StatusCode::CREATED, Json(response)))
 }
@@ -176,7 +191,7 @@ async fn post_decide(
     body: Bytes,
 ) -> ProtocolResult<Json<ObserverEffectResponse>> {
     let run_id = token_run(&principal, &run)?;
-    let request: ObserverDecideRequest = parse_json(&body, "answer")?;
+    let request: ObserverDecideRequest = parse_json(&body, MAX_EFFECT_BODY, "answer")?;
     let response = blocking(&service, move |s| s.observer_decide(&run_id, request)).await?;
     Ok(Json(response))
 }
@@ -211,7 +226,7 @@ async fn post_result(
 ) -> ProtocolResult<Json<ObserverRunResultResponse>> {
     require_worker(&principal)?;
     let run_id = RunId::parse(&run).map_err(|_| HttpProtocolError(ProtocolError::NotFound))?;
-    let report: ObserverRunReport = parse_json(&body, "run result")?;
+    let report: ObserverRunReport = parse_json(&body, MAX_RESULT_BODY, "run result")?;
     let finished_run = run_id.to_string();
     let run = blocking(&service, move |s| s.finish_observer_run(&run_id, report)).await?;
     let status = serde_json::to_value(run.status)
