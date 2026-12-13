@@ -521,7 +521,7 @@ that wait on their queue. The control plane keeps the schedule;
 `narsor-observer-worker`, which the server starts when its configuration
 enables it, runs the scripts (see
 [installation](../operations/observer-worker.md)). How
-to write an automation and a queue is in [Automations and queues](observers.md).
+to write an automation and a queue is in [Automations and queues](automations.md).
 
 The `queue` commands are read-only: no command creates, changes, approves,
 pauses or deletes a queue or an automation. Change the files in the
@@ -547,7 +547,7 @@ agents.
 The commands `observer create`, `update`, `list`, `show`, `queue list`,
 `queue show`, `script set`, `script show`, `approve`, `pause`, `resume` and
 `delete` are removed with the observers stored in the state (see
-[Automations and queues](observers.md#13-update-from-stored-observers)).
+[Automations and queues](automations.md#13-update-from-stored-observers)).
 `narsor-cli observer …` is an unknown command.
 
 #### Commands for an automation's script

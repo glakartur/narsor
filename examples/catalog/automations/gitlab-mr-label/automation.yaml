@@ -1,5 +1,5 @@
 # A review label on a GitLab merge request, for a queue of review gates
-# (mode on_episodes). Read docs/user/observers.md first.
+# (mode on_episodes). Read docs/user/automations.md first.
 #
 #   in.sh     adds the label when the gate starts to wait
 #   check.sh  answers the gate when the reviewer removed the label

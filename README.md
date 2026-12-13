@@ -109,7 +109,7 @@ The example files are in this repository; `narsor-cli run template --input
 example_text="Hello"` runs the built-in workflow from anywhere. An example
 catalogue of automations and queues (a review label on pull and merge
 requests, new Jira issues as tasks) is in [`examples/catalog/`](examples/catalog/);
-see [automations and queues](docs/user/observers.md).
+see [automations and queues](docs/user/automations.md).
 
 ## Documentation
 
@@ -122,7 +122,7 @@ The full index is in [`docs/README.md`](docs/README.md).
   [CLI](docs/user/cli.md), [TUI](docs/user/tui.md),
   [browser interface](docs/user/web.md), [workflows](docs/user/workflows.md),
   [AI agents](docs/user/agents.md), [conductor](docs/user/conductor.md),
-  [tasks](docs/user/tasks.md), [automations and queues](docs/user/observers.md),
+  [tasks](docs/user/tasks.md), [automations and queues](docs/user/automations.md),
   [configuration](docs/user/configuration.md), [catalogue](docs/user/catalogue.md).
 - **Operate** — [control plane](docs/operations/server.md),
   [`narsor-admin`](docs/operations/narsor-admin.md),

@@ -286,7 +286,7 @@ Represents a connection to an external AI harness.
 ### 2.12 Automation, Queue and QueueEntry
 
 **Automations** and **queues** are files of the catalogue, as workflow
-definitions are (see [Automations and queues](../user/observers.md)). The
+definitions are (see [Automations and queues](../user/automations.md)). The
 control plane reads them at every load and keeps no copy; it schedules each
 (queue, automation) pair.
 

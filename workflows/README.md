@@ -110,4 +110,4 @@ and `{catalog}/queues/`) and change the hosts in the queue files. It has:
 
 The scripts use `curl` and `jq`. With `FAKE_SOURCE_DIR` set, a script reads
 its answers from files and does not use the network. How automations and
-queues work is in [Observers](../docs/user/observers.md).
+queues work is in [Automations and queues](../docs/user/automations.md).

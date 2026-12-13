@@ -665,7 +665,7 @@ The engine strips control characters from `reason` and from the values and short
 A `decision` step with `by: human` (unified shape, §3.7.3) can put its wait on a queue. A queue is
 a file of the catalogue (`{catalog}/queues/{name}.yaml`), not of the workflow: it names the
 automations that serve it (`{catalog}/automations/{name}/`), when they run and what they get (see
-[Automations and queues](../user/observers.md)). The automations of the queue run scripts for the
+[Automations and queues](../user/automations.md)). The automations of the queue run scripts for the
 wait: an entry script when the wait begins, a `check` script on the queue's schedule, which can
 answer the gate as a person answers it, and an exit script when the gate exits. The person can
 still answer the gate at any time, with every choice. The workflow does not know how the queue
@@ -728,7 +728,7 @@ gate. One episode has at most one entry.
     `out` scripts run once in the background.
 
 **The first answer wins.** A `check` script answers with `narsor-cli task decide TASK --episode
-EPISODE` (see [Automations and queues](../user/observers.md)). The control plane checks the answer as it checks
+EPISODE` (see [Automations and queues](../user/automations.md)). The control plane checks the answer as it checks
 the answer of a person: the episode is the current episode of the gate, the choice exists, the
 required variables have a value, and every variable is declared by the gate. The first answer of
 the episode exits the gate. A later answer for the same episode is refused. An answer for an

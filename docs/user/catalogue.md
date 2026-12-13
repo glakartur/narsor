@@ -7,7 +7,7 @@ a directory; on a Kubernetes instance it is the ConfigMap `narsor-catalog`
 (see [below](#the-catalogue-in-a-configmap)).
 
 Workflows are described in [Workflows](workflows.md), automations and
-queues in [Automations and queues](observers.md), and the task image of the
+queues in [Automations and queues](automations.md), and the task image of the
 Docker work mode in [Local tasks in Docker](local-docker.md#the-task-image).
 
 ## Who reads what
@@ -80,7 +80,7 @@ flowchart LR
 | Runtime bundle and tool images | `{catalog}/runtime/runtime.yaml` | the controller, at the first start |
 | Global task image (fallback) | `{catalog}/runtime/runtime.yaml`, key `task_image`; its scripts in `{catalog}/runtime/components/` | the controller, at the first start |
 | Default profile | setting `server.defaults.profile` (default `default`) | the server, at creation |
-| Automations and queues | `{catalog}/automations/{name}/` (`automation.yaml`, `check.sh`, optional `in.sh`, `out.sh`), `{catalog}/queues/{name}.yaml` | the server, at every run; not sealed into a task (see [Automations and queues](observers.md#2-the-catalogue-files)) |
+| Automations and queues | `{catalog}/automations/{name}/` (`automation.yaml`, `check.sh`, optional `in.sh`, `out.sh`), `{catalog}/queues/{name}.yaml` | the server, at every run; not sealed into a task (see [Automations and queues](automations.md#2-the-catalogue-files)) |
 
 An old `{catalog}/backends/` directory is ignored.
 
@@ -310,7 +310,7 @@ Rules:
 ### Secrets of automations
 
 Automation secrets are a separate scope. The secrets of the catalogue's
-[automations](observers.md) are not task secrets: a task or a profile
+[automations](automations.md) are not task secrets: a task or a profile
 cannot use them, and an automation cannot use a task secret. An automation names its secrets in `automation.yaml`
 (`secrets: [{name, env}]`). The values are files in the secrets directory
 of the observer worker (`server.observer.secrets_dir`), one flat directory with

@@ -44,7 +44,7 @@ Running work:
 - [The conductor](user/conductor.md) — the per-task assistant.
 - [Tasks](user/tasks.md) — lifecycle, queue and slots, usage-limit waits,
   materials.
-- [Automations and queues](user/observers.md) — catalogue scripts that
+- [Automations and queues](user/automations.md) — catalogue scripts that
   create tasks from Jira and answer the decision gates of PR/MR reviews.
 
 Configuring:

@@ -1,7 +1,7 @@
 #!/bin/sh
 # gitlab-mr-label, phase `out`: removes the review label from the merge
 # request when the gate exits. See automation.yaml for the condition and the
-# params, and docs/user/observers.md for the contract.
+# params, and docs/user/automations.md for the contract.
 #
 # Idempotent: when the label is already gone (the reviewer removed it, which
 # is how check.sh answered the gate), the script changes nothing. The input's

@@ -1,7 +1,7 @@
 #!/bin/sh
 # jira-new-issues, phase `check`: one task for every new Jira issue that a
 # JQL query selects. It serves a queue of mode `always` (see
-# queues/jira-intake.yaml). Read docs/user/observers.md first.
+# queues/jira-intake.yaml). Read docs/user/automations.md first.
 #
 # The queue's condition (a JSON object, given to the script as it is):
 #   base_url     https:// address of the Jira server. Required.
@@ -41,7 +41,7 @@
 # automation (`error`, 5 failed runs in a row) instead of repeating the same
 # issue for ever. The run created nothing, so its failure gives no second
 # task. Only when the state of a successful run is not saved can an issue
-# get a second task (docs/user/observers.md).
+# get a second task (docs/user/automations.md).
 #
 # Tests: when FAKE_SOURCE_DIR is set, the script reads the answer of Jira
 # from "$FAKE_SOURCE_DIR/search.json" and does not use the network.

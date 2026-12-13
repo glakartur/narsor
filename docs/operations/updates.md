@@ -1039,7 +1039,7 @@ catalogue. Automations (`{catalog}/automations/{name}/`) and queues
 (`{catalog}/queues/{name}.yaml`) are files, as workflow definitions are.
 An automation can have entry and exit scripts (`in.sh`, `out.sh`) that run
 when a gate episode enters and leaves its queue. See
-[Automations and queues](../user/observers.md). The update is a hard
+[Automations and queues](../user/automations.md). The update is a hard
 cutover: Narsor does not migrate the observers stored in
 `{state}/observers/`.
 
@@ -1281,7 +1281,7 @@ made before the update, and install the older binaries.
 This update removes the `wait` step and the watch lists of observers. A
 `decision` gate with a `watch` block replaces them: observers of its queue
 answer the gate with `narsor-cli task decide`. See
-[Observers](../user/observers.md) and
+[Automations and queues](../user/automations.md) and
 [the workflow schema](../dev/workflow-schema.md) (§3.3.D). The update is a
 hard cutover: there is no transition period and no fallback between the old
 and the new versions.
