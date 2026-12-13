@@ -11219,15 +11219,12 @@ mod task_app_create {
     use narsor::api::{ApiClient, ClientError};
     use narsor::tui::keymap::{self, Context};
     use narsor::tui::task_app::list::PendingState;
-    use narsor::tui::task_app::new_task::{
-        absolute_path, CreateHow, PathVerdict, DRAFT_KEY, PATH_FIELD, PATH_LABEL, RETRY_AFTER,
-        TICKET_FIELD, TITLE_FIELD,
-    };
+    use narsor::tui::task_app::new_task::{DRAFT_KEY, RETRY_AFTER, TICKET_FIELD, TITLE_FIELD};
     use narsor::tui::task_app::notify::Severity;
     use narsor::tui::task_app::view_menu::MenuItem;
     use narsor::tui::task_app::{DetailTab, MainView, Request, TaskApp, ViewKind};
     use narsor_engine::controller_protocol::{
-        RepositoryListResponse, TaskSummary, ValidateWorkflowResponse, WorkflowListResponse,
+        RepositoryListResponse, TaskSummary, WorkflowListResponse,
     };
     use narsor_engine::domain::ParamType;
 
@@ -11245,7 +11242,7 @@ mod task_app_create {
     /// all it knows.
     fn app_with(tasks: Vec<TaskSummary>) -> TaskApp {
         let mut app = TaskApp::new(offline_client(), "local", None);
-        app.set_capabilities(capabilities(true, None));
+        app.set_capabilities(capabilities(true));
         app.load(listing(tasks, "c"));
         app
     }
@@ -11339,18 +11336,6 @@ mod task_app_create {
             .unwrap_or_else(|| panic!("{label} is not in the form"))
     }
 
-    /// Moves the highlight of the form's list to `label`.
-    fn choose(app: &mut TaskApp, label: &str) {
-        for _ in 0..12 {
-            let at = app.new_task_form().unwrap().chooser();
-            if at.selected_item().is_some_and(|item| item.label == label) {
-                return;
-            }
-            press(app, KeyCode::Down);
-        }
-        panic!("{label} was not reached");
-    }
-
     /// Types the workflow's `ticket_id`. The form opens on its own ticket;
     /// `ticket_id` is the fifth field, after the title, the repository and its
     /// branch.
@@ -11439,7 +11424,7 @@ mod task_app_create {
                 .iter()
                 .map(|item| item.label.as_str())
                 .collect();
-            assert_eq!(labels, ["implement-feature", "fix-bug", PATH_LABEL]);
+            assert_eq!(labels, ["implement-feature", "fix-bug"]);
             assert_eq!(rows(&app), before, "the list is not touched");
             assert_eq!(app.list().selected_id(), Some("a"));
             assert!(chooser_item(&app, "implement-feature")
@@ -11911,246 +11896,6 @@ mod task_app_create {
         }
     }
 
-    // -- a path ----------------------------------------------------------------
-
-    mod a_workflow_path {
-        use super::*;
-
-        #[test]
-        fn a_server_that_does_not_read_files_greys_the_path_out_with_its_reason() {
-            let mut app = app_with(vec![]);
-            app.set_capabilities(capabilities(
-                false,
-                Some("serwer zdalny nie czyta plików z dysku"),
-            ));
-            open_form(&mut app);
-            let item = chooser_item(&app, PATH_LABEL);
-            assert_eq!(
-                item.unavailable.as_deref(),
-                Some("serwer zdalny nie czyta plików z dysku")
-            );
-            choose(&mut app, PATH_LABEL);
-            assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
-            assert!(
-                note(&app).contains("serwer zdalny nie czyta plików z dysku"),
-                "{}",
-                note(&app)
-            );
-            assert_eq!(app.notifier().latest().unwrap().severity, Severity::Warning);
-        }
-
-        #[test]
-        fn without_a_reason_of_its_own_the_path_still_says_why() {
-            let mut app = app_with(vec![]);
-            app.set_capabilities(capabilities(false, None));
-            open_form(&mut app);
-            assert!(chooser_item(&app, PATH_LABEL)
-                .unavailable
-                .as_deref()
-                .is_some_and(|reason| reason.contains("does not read")));
-        }
-
-        #[test]
-        fn a_local_daemon_offers_the_path() {
-            let mut app = app_with(vec![]);
-            open_form(&mut app);
-            assert_eq!(chooser_item(&app, PATH_LABEL).unavailable, None);
-        }
-
-        #[test]
-        fn a_relative_path_is_sent_as_an_absolute_one() {
-            let absolute = absolute_path("workflows/x.yaml");
-            assert!(std::path::Path::new(&absolute).is_absolute(), "{absolute}");
-            assert!(absolute.ends_with("workflows/x.yaml"));
-            assert_eq!(absolute_path("/srv/x.yaml"), "/srv/x.yaml");
-            let home = std::env::var("HOME").unwrap_or_default();
-            if !home.is_empty() {
-                assert_eq!(absolute_path("~/x.yaml"), format!("{home}/x.yaml"));
-            }
-        }
-
-        #[test]
-        fn enter_on_a_path_asks_the_server_to_check_it_first() {
-            let mut app = app_with(vec![]);
-            open_form(&mut app);
-            choose(&mut app, PATH_LABEL);
-            press(&mut app, KeyCode::Enter);
-            typed(&mut app, "/srv/workflows/wf.yaml");
-            assert_eq!(
-                press(&mut app, KeyCode::Enter),
-                Request::ValidatePath("/srv/workflows/wf.yaml".to_string())
-            );
-            assert!(
-                app.outgoing().is_empty(),
-                "nothing is created before the check"
-            );
-        }
-
-        #[test]
-        fn every_violation_is_in_the_description_and_none_is_sent() {
-            let mut app = app_with(vec![]);
-            open_form(&mut app);
-            choose(&mut app, PATH_LABEL);
-            press(&mut app, KeyCode::Enter);
-            typed(&mut app, "/srv/bad.yaml");
-            app.on_path_checked(
-                "/srv/bad.yaml",
-                Ok(ValidateWorkflowResponse {
-                    valid: false,
-                    name: None,
-                    version: None,
-                    state_count: 0,
-                    initial_state: None,
-                    inputs: vec![],
-                    workspaces: vec![],
-                    violations: vec![
-                        "state 'plan' has no transition for output 'ok'".to_string(),
-                        "state 'ship' is not reachable".to_string(),
-                        "input 'ticket' is declared twice".to_string(),
-                    ],
-                }),
-            );
-            let description = &chooser_item(&app, PATH_LABEL).description;
-            for violation in [
-                "state 'plan' has no transition for output 'ok'",
-                "state 'ship' is not reachable",
-                "input 'ticket' is declared twice",
-            ] {
-                assert!(description.contains(violation), "{description}");
-            }
-            assert!(description.contains("violations: 3"), "{description}");
-            let error = app.new_task_form().unwrap().chooser().fields_of(2)[0]
-                .error()
-                .map(str::to_string);
-            assert!(error.is_some_and(|error| error.contains('3')));
-            assert!(matches!(
-                app.new_task_form().unwrap().path_check().unwrap().verdict,
-                PathVerdict::Invalid(_)
-            ));
-            assert!(app.outgoing().is_empty());
-        }
-
-        #[test]
-        fn a_definition_that_loads_brings_its_inputs_and_enter_then_creates_the_task() {
-            let mut app = app_with(vec![]);
-            open_form(&mut app);
-            choose(&mut app, PATH_LABEL);
-            press(&mut app, KeyCode::Enter);
-            typed(&mut app, "/srv/ok.yaml");
-            app.on_path_checked(
-                "/srv/ok.yaml",
-                Ok(ValidateWorkflowResponse {
-                    valid: true,
-                    name: Some("my-flow".to_string()),
-                    version: Some(4),
-                    state_count: 2,
-                    initial_state: Some("start".to_string()),
-                    inputs: vec![workflow_input("ticket", ParamType::String, true, None)],
-                    workspaces: vec![],
-                    violations: vec![],
-                }),
-            );
-            let item = chooser_item(&app, PATH_LABEL);
-            let names: Vec<&str> = item
-                .fields
-                .iter()
-                .map(|field| field.name.as_str())
-                .collect();
-            assert_eq!(names, [PATH_FIELD, TICKET_FIELD, TITLE_FIELD, "ticket"]);
-            assert!(item.description.contains("my-flow v4"));
-            assert_eq!(
-                field_value(&app, PATH_LABEL, PATH_FIELD),
-                "/srv/ok.yaml",
-                "what was typed stays"
-            );
-
-            // Past the form's own ticket and title fields.
-            for _ in 0..3 {
-                press(&mut app, KeyCode::Down);
-            }
-            typed(&mut app, "NAR-3");
-            let Request::SendTask(id) = press(&mut app, KeyCode::Enter) else {
-                panic!("the task should be sent");
-            };
-            let outgoing = &app.outgoing()[0];
-            assert_eq!(outgoing.task_id, id);
-            assert_eq!(outgoing.title, "NAR-3");
-            assert_eq!(
-                outgoing.send,
-                CreateHow::Path {
-                    workflow: "/srv/ok.yaml".to_string(),
-                    inputs: json!({ "ticket": "NAR-3" }).as_object().unwrap().clone(),
-                    workspaces: Default::default(),
-                    ticket: None,
-                    title: None,
-                }
-            );
-        }
-
-        #[test]
-        fn a_workflow_input_named_path_keeps_its_own_value() {
-            let mut app = app_with(vec![]);
-            open_form(&mut app);
-            choose(&mut app, PATH_LABEL);
-            press(&mut app, KeyCode::Enter);
-            typed(&mut app, "/srv/ok.yaml");
-            app.on_path_checked(
-                "/srv/ok.yaml",
-                Ok(ValidateWorkflowResponse {
-                    valid: true,
-                    name: Some("my-flow".to_string()),
-                    version: Some(4),
-                    state_count: 2,
-                    initial_state: Some("start".to_string()),
-                    inputs: vec![workflow_input("path", ParamType::String, true, None)],
-                    workspaces: vec![],
-                    violations: vec![],
-                }),
-            );
-
-            // Past the form's own path, ticket and title fields.
-            for _ in 0..3 {
-                press(&mut app, KeyCode::Down);
-            }
-            typed(&mut app, "operator-value");
-            let Request::SendTask(_) = press(&mut app, KeyCode::Enter) else {
-                panic!("the task should be sent");
-            };
-            assert_eq!(
-                app.outgoing()[0].send,
-                CreateHow::Path {
-                    workflow: "/srv/ok.yaml".to_string(),
-                    inputs: json!({ "path": "operator-value" })
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                    workspaces: Default::default(),
-                    ticket: None,
-                    title: None,
-                }
-            );
-        }
-
-        #[test]
-        fn a_path_that_could_not_be_checked_says_why_in_the_description() {
-            let mut app = app_with(vec![]);
-            open_form(&mut app);
-            choose(&mut app, PATH_LABEL);
-            press(&mut app, KeyCode::Enter);
-            typed(&mut app, "/nope.yaml");
-            app.on_path_checked(
-                "/nope.yaml",
-                Err(ClientError::Request {
-                    code: "workflow_not_found".to_string(),
-                    message: "there is no workflow file at that path".to_string(),
-                }),
-            );
-            assert!(chooser_item(&app, PATH_LABEL)
-                .description
-                .contains("there is no workflow file at that path"));
-        }
-    }
-
     // -- sending ---------------------------------------------------------------
 
     mod sending {
@@ -12204,9 +11949,7 @@ mod task_app_create {
             let Request::SendTask(id) = request else {
                 panic!("a send was expected");
             };
-            let CreateHow::Catalogue(request) = &app.outgoing()[0].send else {
-                panic!("a workflow of the catalogue is created through the control plane");
-            };
+            let request = &app.outgoing()[0].request;
             assert_eq!(request.task_id.as_deref(), Some(id.as_str()));
             assert_eq!(request.launch.workflow_id, "implement-feature");
             assert_eq!(request.launch.workflow_version, 1);
@@ -12248,9 +11991,7 @@ mod task_app_create {
             let Request::SendTask(_) = super::enter_until_send(&mut app) else {
                 panic!("a send was expected");
             };
-            let CreateHow::Catalogue(request) = &app.outgoing()[0].send else {
-                panic!("catalogue");
-            };
+            let request = &app.outgoing()[0].request;
             assert_eq!(
                 (&request.launch.ticket, &request.launch.title),
                 (&None, &None)
@@ -12271,9 +12012,7 @@ mod task_app_create {
             let Request::SendTask(_) = super::enter_until_send(&mut app) else {
                 panic!("a send was expected");
             };
-            let CreateHow::Catalogue(request) = &app.outgoing()[0].send else {
-                panic!("catalogue");
-            };
+            let request = &app.outgoing()[0].request;
             assert_eq!(request.launch.ticket.as_deref(), Some("  NAR-12 "));
             assert_eq!(request.launch.title.as_deref(), Some("Zmiana API zamówień"));
             assert_eq!(request.launch.inputs["ticket_id"], json!("NAR-18"));
@@ -12291,16 +12030,14 @@ mod task_app_create {
             for _ in 0..5 {
                 press(&mut app, KeyCode::Enter);
             }
-            let CreateHow::Catalogue(request) = &app.outgoing()[0].send else {
-                panic!("catalogue");
-            };
+            let request = &app.outgoing()[0].request;
             assert_eq!(request.launch.inputs["dry_run"], json!(true));
         }
 
         #[test]
         fn without_a_connection_nothing_is_sent_and_the_form_keeps_what_was_typed() {
             let mut app = TaskApp::new(offline_client(), "local", None);
-            app.set_capabilities(capabilities(true, None));
+            app.set_capabilities(capabilities(true));
             open_form(&mut app);
             fill_ticket(&mut app, "NAR-18");
             assert_eq!(submit_filled(&mut app), Request::None);
@@ -12342,7 +12079,7 @@ mod task_app_create {
                 app.retry_outgoing_if_due(Instant::now() + RETRY_AFTER * 2)
                     .await
             );
-            assert_eq!(app.outgoing()[0].send, first.send, "the same request");
+            assert_eq!(app.outgoing()[0].request, first.request, "the same request");
             assert_eq!(app.outgoing()[0].task_id, id, "under the same id");
             assert_eq!(
                 rows(&app)[2],
@@ -12972,9 +12709,7 @@ mod task_app_create {
                 }
             }
             assert!(matches!(request, Request::SendTask(_)), "{request:?}");
-            let CreateHow::Catalogue(sent) = &app.outgoing()[0].send else {
-                panic!("a workflow of the catalogue goes through the control plane");
-            };
+            let sent = &app.outgoing()[0].request;
             assert_ne!(sent.task_id.as_deref(), Some("a"), "a new task id");
             let launch = &sent.launch;
             assert_eq!(launch.workflow_id, "implement-feature");
@@ -13103,9 +12838,7 @@ mod task_app_create {
             let Request::SendTask(_) = press(&mut app, KeyCode::Enter) else {
                 panic!("Enter after a paste still sends");
             };
-            let CreateHow::Catalogue(request) = &app.outgoing()[0].send else {
-                panic!("a workflow of the catalogue");
-            };
+            let request = &app.outgoing()[0].request;
             assert_eq!(request.launch.inputs["prompt"], json!("a\nbX\nc"));
         }
 
@@ -13179,7 +12912,6 @@ mod task_app_create {
 
         use super::*;
         use narsor::api::{BranchRead, BranchSource};
-        use narsor::tui::chooser::FieldKind;
         use narsor::tui::input_form::{branch_field_name, repository_field_name};
 
         /// The branches the server would list, by repository id; a repository
@@ -13330,9 +13062,7 @@ mod task_app_create {
             let Request::SendTask(_) = enter_until_send(app) else {
                 panic!("a send was expected");
             };
-            let CreateHow::Catalogue(request) = &app.outgoing()[0].send else {
-                panic!("a workflow of the catalogue goes through the control plane");
-            };
+            let request = &app.outgoing()[0].request;
             request
                 .launch
                 .workspaces
@@ -13606,9 +13336,7 @@ mod task_app_create {
             let Request::SendTask(_) = enter_until_send(&mut app) else {
                 panic!("a send was expected");
             };
-            let CreateHow::Catalogue(request) = &app.outgoing()[0].send else {
-                panic!("a workflow of the catalogue goes through the control plane");
-            };
+            let request = &app.outgoing()[0].request;
             assert_eq!(
                 request.launch.workspaces,
                 [(
@@ -13661,42 +13389,6 @@ mod task_app_create {
                 ["feature/x", "feature/y"]
             );
         }
-
-        #[tokio::test]
-        async fn a_workflow_file_asks_for_its_workspaces_too() {
-            let remotes = Remotes::listing(&[("docs", &["main"])]);
-            let mut app = app_reading(&remotes);
-            open_default(&mut app, vec![repository_with("docs", Some("main"))]).await;
-            choose(&mut app, PATH_LABEL);
-            press(&mut app, KeyCode::Enter);
-            typed(&mut app, "/srv/ok.yaml");
-            app.on_path_checked(
-                "/srv/ok.yaml",
-                Ok(ValidateWorkflowResponse {
-                    valid: true,
-                    name: Some("my-flow".to_string()),
-                    version: Some(4),
-                    state_count: 2,
-                    initial_state: Some("start".to_string()),
-                    inputs: vec![],
-                    workspaces: vec![workspace("repo", None)],
-                    violations: vec![],
-                }),
-            );
-            let item = chooser_item(&app, PATH_LABEL);
-            let names: Vec<&str> = item.fields.iter().map(|f| f.name.as_str()).collect();
-            assert_eq!(
-                names,
-                [
-                    PATH_FIELD,
-                    TICKET_FIELD,
-                    TITLE_FIELD,
-                    repository_of("repo").as_str(),
-                    branch_of("repo").as_str()
-                ]
-            );
-            assert!(matches!(item.fields[4].kind, FieldKind::Suggest(_)));
-        }
     }
 
     mod repositories {
@@ -13715,7 +13407,7 @@ mod task_app_create {
         fn the_list_shows_what_is_registered_with_a_description_and_a_remote_only_form_for_a_remote_server(
         ) {
             let mut app = app_with(vec![]);
-            app.set_capabilities(capabilities(false, Some("remote")));
+            app.set_capabilities(capabilities(false));
             assert_eq!(
                 alt(&mut app, '4'),
                 Request::SwitchView(MainView::Repositories)
@@ -13977,7 +13669,7 @@ mod task_app_harness {
     #[test]
     fn ae4_h_types_a_letter_in_the_new_task_form() {
         let mut app = app(None);
-        app.set_capabilities(capabilities(true, None));
+        app.set_capabilities(capabilities(true));
         assert_eq!(ch(&mut app, 'N'), Request::OpenNewTask);
         app.open_new_task(
             catalogue(vec![catalogue_workflow(

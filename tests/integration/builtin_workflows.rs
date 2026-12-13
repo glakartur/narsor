@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use narsor_engine::domain::{ActionConfig, DecisionMaker};
 use narsor_engine::workflow::{load_from_str, validate_source};
 use narsor_engine::workflows::{
-    builtin, builtin_names, WorkflowOrigin, WorkflowResolver, BUILTIN_WORKFLOWS,
+    builtin, builtin_names, ResolveError, WorkflowOrigin, WorkflowResolver, BUILTIN_WORKFLOWS,
 };
 
 struct TempRoot {
@@ -204,7 +204,9 @@ fn a_bare_name_and_a_suffixed_name_resolve_to_the_same_builtin() {
     let root = TempRoot::new();
     let resolver = resolver(&root);
 
-    let bare = resolver.resolve("template").expect("bare name resolves");
+    let bare = resolver
+        .resolve_name("template")
+        .expect("bare name resolves");
     assert_eq!(bare.origin, WorkflowOrigin::BuiltIn);
     assert_eq!(bare.name, "template");
     assert_eq!(
@@ -215,31 +217,36 @@ fn a_bare_name_and_a_suffixed_name_resolve_to_the_same_builtin() {
 
     for suffixed in ["template.yaml", "template.yml"] {
         assert_eq!(
-            resolver.resolve(suffixed).expect("suffixed name resolves"),
+            resolver
+                .resolve_name(suffixed)
+                .expect("suffixed name resolves"),
             bare
         );
     }
 }
 
 #[test]
-fn a_file_path_wins_over_a_builtin_of_the_same_name() {
+fn a_file_path_outside_the_catalogue_is_never_opened() {
+    // The reference comes from a client: an absolute or a relative path to a
+    // file outside the search directories must not reach it.
     let root = TempRoot::new();
-    let local = write_workflow(
+    let outside = write_workflow(
         &root.dir("drafts"),
         "template.yaml",
         &marked_definition("from-the-file"),
     );
+    let resolver = resolver(&root);
 
-    let resolved = resolver(&root)
-        .resolve(&local.display().to_string())
-        .expect("file path resolves");
-
-    assert_eq!(resolved.origin.label(), "file");
-    assert_eq!(
-        resolved.path(),
-        Some(local.canonicalize().unwrap().as_path())
-    );
-    assert!(resolved.source.contains("from-the-file"));
+    for reference in [
+        outside.display().to_string(),
+        "../drafts/template.yaml".to_string(),
+    ] {
+        let resolved = resolver.resolve_name(&reference);
+        assert!(
+            matches!(resolved, Err(ResolveError::NotFound { .. })),
+            "{reference}: {resolved:?}"
+        );
+    }
 }
 
 #[test]
@@ -252,7 +259,7 @@ fn the_root_directory_shadows_the_builtin() {
     );
 
     let resolved = resolver(&root)
-        .resolve("template")
+        .resolve_name("template")
         .expect("template resolves");
 
     assert_eq!(resolved.origin.label(), "root");
@@ -269,7 +276,7 @@ fn the_user_directory_shadows_the_builtin_but_loses_to_the_root() {
     );
 
     let resolved = resolver(&root)
-        .resolve("template")
+        .resolve_name("template")
         .expect("template resolves");
     assert_eq!(resolved.origin.label(), "user");
     assert!(resolved.source.contains("from-the-user-directory"));
@@ -281,7 +288,7 @@ fn the_user_directory_shadows_the_builtin_but_loses_to_the_root() {
     );
 
     let resolved = resolver(&root)
-        .resolve("template")
+        .resolve_name("template")
         .expect("template still resolves");
     assert_eq!(resolved.origin.label(), "root");
     assert!(resolved.source.contains("from-the-root"));
@@ -291,7 +298,7 @@ fn the_user_directory_shadows_the_builtin_but_loses_to_the_root() {
 fn an_unknown_name_lists_the_available_builtin() {
     let root = TempRoot::new();
     let error = resolver(&root)
-        .resolve("no-such-workflow")
+        .resolve_name("no-such-workflow")
         .expect_err("unknown workflow does not resolve");
     let message = error.to_string();
 

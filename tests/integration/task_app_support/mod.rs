@@ -666,13 +666,12 @@ pub fn catalogue(workflows: Vec<WorkflowView>) -> WorkflowListResponse {
     WorkflowListResponse { workflows }
 }
 
-/// What a server offers: `paths` says whether it reads workflow files.
-pub fn capabilities(paths: bool, reason: Option<&str>) -> CapabilitiesView {
+/// What a server offers: `local` says whether it is the local daemon, which
+/// takes repository paths of its disk.
+pub fn capabilities(local: bool) -> CapabilitiesView {
     CapabilitiesView {
-        connection_name: if paths { "local" } else { "staging" }.to_string(),
-        workflow_paths: paths,
-        workflow_paths_reason: reason.map(str::to_string),
-        local_repository_paths: paths,
+        connection_name: if local { "local" } else { "staging" }.to_string(),
+        local_repository_paths: local,
     }
 }
 

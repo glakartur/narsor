@@ -1,12 +1,10 @@
 //! The text `narsor task workflows|validate|capabilities|repo` print
 //! (`narsor::cli::control_text`), the text of `narsor-cli usage`, the text
-//! of `narsor-cli queue …` (`narsor::cli::queue_text`) and the
-//! typing of `task create --file` inputs.
+//! of `narsor-cli queue …` (`narsor::cli::queue_text`).
 
 use chrono::{DateTime, TimeZone, Utc};
 use narsor::cli::control_text::{
-    capabilities_lines, repository_row, typed_inputs, usage_lines, validation_lines,
-    workflow_lines, NO_USAGE,
+    capabilities_lines, repository_row, usage_lines, validation_lines, workflow_lines, NO_USAGE,
 };
 use narsor::cli::queue_text::{queue_list_output, queue_show_output};
 use narsor_engine::controller_protocol::{
@@ -29,55 +27,6 @@ fn input(name: &str, kind: ParamType, required: bool) -> WorkflowInputView {
 
 fn texts(lines: Vec<narsor::cli::task_text::ToneLine>) -> Vec<String> {
     lines.into_iter().map(|line| line.text).collect()
-}
-
-#[test]
-fn inputs_are_typed_by_what_the_definition_declares() {
-    let mut greeting = input("greeting", ParamType::String, true);
-    greeting.default = None;
-    let mut flag = input("flag", ParamType::Boolean, false);
-    flag.default = Some(json!(false));
-    let declared = vec![greeting, input("count", ParamType::Integer, false), flag];
-    let values = typed_inputs(&declared, &["greeting=42".into(), "count=7".into()]).unwrap();
-    assert_eq!(values["greeting"], json!("42"), "a string stays text");
-    assert_eq!(values["count"], json!(7));
-    assert_eq!(
-        values["flag"],
-        json!(false),
-        "the default fills what is left out"
-    );
-}
-
-#[test]
-fn a_text_input_passes_a_multi_line_value_unchanged() {
-    let declared = vec![input("prompt", ParamType::Text, true)];
-    let values = typed_inputs(&declared, &["prompt=first\nsecond".into()]).unwrap();
-    assert_eq!(values["prompt"], json!("first\nsecond"));
-}
-
-#[test]
-fn a_wrongly_typed_unknown_or_missing_input_is_a_usage_error() {
-    let declared = vec![
-        input("greeting", ParamType::String, true),
-        input("count", ParamType::Integer, true),
-        input("flag", ParamType::Boolean, false),
-    ];
-    let wrong = typed_inputs(&declared, &["count=many".into()]).unwrap_err();
-    assert!(wrong.message.contains("not a whole number"), "{wrong:?}");
-    let flag = typed_inputs(&declared, &["flag=maybe".into()]).unwrap_err();
-    assert!(flag.message.contains("boolean"), "{flag:?}");
-    let unknown = typed_inputs(&declared, &["nope=1".into()]).unwrap_err();
-    assert!(
-        unknown.message.contains("greeting, count, flag"),
-        "{unknown:?}"
-    );
-    let missing = typed_inputs(&declared, &[]).unwrap_err();
-    assert!(
-        missing.message.contains("greeting, count"),
-        "every missing input at once: {missing:?}"
-    );
-    let malformed = typed_inputs(&declared, &["greeting".into()]).unwrap_err();
-    assert!(malformed.message.contains("name=value"), "{malformed:?}");
 }
 
 #[test]
@@ -137,16 +86,12 @@ fn a_verdict_lists_every_violation_or_the_definition() {
 }
 
 #[test]
-fn capabilities_say_what_is_refused_and_why() {
-    let text = texts(capabilities_lines(&capabilities(
-        false,
-        Some("not a local daemon"),
-    )));
+fn capabilities_say_what_the_server_offers() {
+    let text = texts(capabilities_lines(&capabilities(false)));
     assert_eq!(text[0], "Connection:             staging");
-    assert_eq!(text[1], "Workflow paths:         no (not a local daemon)");
-    let local = texts(capabilities_lines(&capabilities(true, None)));
-    assert_eq!(local[1], "Workflow paths:         yes");
-    assert_eq!(local[2], "Local repository paths: yes");
+    assert_eq!(text[1], "Local repository paths: no");
+    let local = texts(capabilities_lines(&capabilities(true)));
+    assert_eq!(local[1], "Local repository paths: yes");
 }
 
 #[test]

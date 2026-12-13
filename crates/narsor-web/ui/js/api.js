@@ -245,8 +245,6 @@ export class Api {
 
   // Workflows and repositories
   workflows() { return this.get('/control/v1/workflows'); }
-  validateWorkflow(body) { return this.post('/control/v1/workflows/validate', body); }
-  startTaskFromPath(body) { return this.post('/tasks', body); }
   repositories() { return this.get('/control/v1/repositories'); }
   addRepository(body) { return this.post('/control/v1/repositories', body); }
   removeRepository(id) { return this.request('DELETE', `/control/v1/repositories/${path(id)}`); }

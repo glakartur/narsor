@@ -49,7 +49,7 @@ use narsor_engine::persistence::{
 };
 use narsor_engine::registry::{BranchLister, GitBranchLister};
 use narsor_engine::tasks::{self, TaskError};
-use narsor_engine::workflows::{ResolveError, ResolvedWorkflow, WorkflowResolver};
+use narsor_engine::workflows::WorkflowResolver;
 
 mod control;
 pub mod internal;
@@ -374,15 +374,14 @@ async fn post_start_task(
     if let Some(task) = control.replay_sealed_task(&owner, &task_id, &digest)? {
         return Ok((StatusCode::ACCEPTED, Json(StartTaskResponse { task })));
     }
-    let resolved = requested_workflow(
-        &WorkflowResolver::new(state.catalog_dir.clone()),
-        &body.workflow,
-        state.local,
-    )
-    .map_err(|error| ProtocolError::BadRequest {
-        code: "invalid_workflow",
-        message: error.to_string(),
-    })?;
+    // A workflow is named, never given as a path: no server opens a file
+    // that a request body names.
+    let resolved = WorkflowResolver::new(state.catalog_dir.clone())
+        .resolve_name(&body.workflow)
+        .map_err(|error| ProtocolError::BadRequest {
+            code: "invalid_workflow",
+            message: error.to_string(),
+        })?;
     let definition =
         tasks::load_resolved(&resolved).map_err(|error| ProtocolError::BadRequest {
             code: "invalid_workflow",
@@ -425,50 +424,4 @@ async fn post_start_task(
     let task = control.create_sealed_task(&owner, task_id, digest, sealed)?;
 
     Ok((StatusCode::ACCEPTED, Json(StartTaskResponse { task })))
-}
-
-/// The workflow a `POST /tasks` body names.
-///
-/// Only the trusted local daemon reads a workflow file from a path the client
-/// sent, as the control routes do (U6). A network server resolves names from
-/// its catalogue only: it never opens a path from a request body.
-fn requested_workflow(
-    resolver: &WorkflowResolver,
-    reference: &str,
-    local: bool,
-) -> Result<ResolvedWorkflow, ResolveError> {
-    if local {
-        resolver.resolve(reference)
-    } else {
-        resolver.resolve_name(reference)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_local_daemon_opens_a_workflow_file_from_a_client_path() {
-        let root = std::env::temp_dir().join(format!("narsor-routes-{}", uuid::Uuid::new_v4()));
-        let catalog = root.join("catalog");
-        std::fs::create_dir_all(&catalog).unwrap();
-        let outside = root.join("outside.yaml");
-        std::fs::write(&outside, "id: outside\n").unwrap();
-        let resolver = WorkflowResolver::with_user_dir(&catalog, None);
-        let reference = outside.to_str().unwrap();
-
-        let remote = requested_workflow(&resolver, reference, false);
-        let local = requested_workflow(&resolver, reference, true);
-        std::fs::remove_dir_all(&root).unwrap();
-
-        assert!(
-            matches!(remote, Err(ResolveError::NotFound { .. })),
-            "{remote:?}"
-        );
-        assert_eq!(
-            local.expect("the local daemon reads it").source,
-            "id: outside\n"
-        );
-    }
 }

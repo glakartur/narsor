@@ -1,5 +1,6 @@
-// The new-task dialog: a workflow from the catalogue (or a file on the
-// server's disk, when the server reads them), its fields, and the request.
+// The new-task dialog: a workflow from the catalogue, its fields, and the
+// request. A task always runs a catalogue workflow, by name: the server never
+// opens a file path a client sends.
 // The task id is made before the first attempt, so a retry after a lost
 // answer sends the same request under the same id and the server never makes
 // two tasks. What the owner typed outlives closing the dialog; so does a
@@ -13,17 +14,16 @@ import {
 } from '../newtask.js';
 import { Field } from './fields.js';
 
-const PATH = '\u0000path';
-const remembered = { workflow: null, texts: {}, path: '', clone: null };
+const remembered = { workflow: null, texts: {}, clone: null };
 
 /** Whether the new-task dialog holds text the owner typed and did not send. */
 export function hasTypedNewTask() {
-  return Boolean(remembered.path.trim()) || Object.values(remembered.texts).some((text) => String(text ?? '').trim());
+  return Object.values(remembered.texts).some((text) => String(text ?? '').trim());
 }
 
 /** Starts the dialog again from a clone draft: what was typed before is dropped. */
 function startFrom(clone) {
-  Object.assign(remembered, { workflow: clone.launch?.workflow_id ?? null, texts: {}, path: '', clone });
+  Object.assign(remembered, { workflow: clone.launch?.workflow_id ?? null, texts: {}, clone });
 }
 
 function useCatalogue(api) {
@@ -33,12 +33,10 @@ function useCatalogue(api) {
     Promise.all([
       api.workflows(),
       api.repositories().catch(() => ({ repositories: [] })),
-      api.capabilities().catch(() => null),
     ]).then(
-      ([workflows, repositories, capabilities]) => live && setState({
+      ([workflows, repositories]) => live && setState({
         workflows: workflows.workflows ?? [],
         repositories: repositories.repositories ?? [],
-        capabilities,
       }),
       (error) => live && setState({ error: error.message }),
     );
@@ -77,22 +75,19 @@ export function NewTask({ store, clone = null, onClose, onCreated }) {
   const [start] = useState(() => { if (clone) startFrom(clone); return { ...remembered }; });
   const [chosen, setChosen] = useState(start.workflow);
   const [texts, setTexts] = useState(start.texts);
-  const [path, setPath] = useState(start.path);
-  const [checked, setChecked] = useState(null);
   const [problems, setProblems] = useState({});
   const [error, setError] = useState(null);
   const [sending, setSending] = useState(null);
   const ref = useRef(null);
   useEffect(() => { ref.current?.focus(); }, []);
-  useEffect(() => { Object.assign(remembered, { workflow: chosen, texts, path }); }, [chosen, texts, path]);
+  useEffect(() => { Object.assign(remembered, { workflow: chosen, texts }); }, [chosen, texts]);
 
   const workflows = catalogue.workflows ?? [];
   const repositories = catalogue.repositories ?? [];
-  const pathsAllowed = catalogue.capabilities?.workflow_paths;
   const current = chosen ?? workflows.find((workflow) => workflow.valid)?.name ?? null;
-  const workflow = current === PATH ? checked : workflows.find((item) => item.name === current) ?? null;
+  const workflow = workflows.find((item) => item.name === current) ?? null;
   // The clone fills, and its note and notices show with, the form of its own workflow.
-  const cloneShown = cloneDraftFor(current === PATH ? null : current, start.clone);
+  const cloneShown = cloneDraftFor(current, start.clone);
   const fields = workflow?.valid ? formFields(workflow, repositories, cloneShown) : [];
   const versionNote = cloneVersionNote(cloneShown);
   const notices = cloneNotices(cloneShown);
@@ -113,38 +108,20 @@ export function NewTask({ store, clone = null, onClose, onCreated }) {
     setProblems((old) => ({ ...old, [name]: null }));
   };
 
-  const check = async () => {
-    setError(null);
-    setChecked(null);
-    try {
-      const result = await api.validateWorkflow({ path: path.trim() });
-      setChecked({ ...result, name: result.name ?? path.trim() });
-    } catch (problem) {
-      setError(problem.message);
-    }
-  };
-
   const submit = async (attempt) => {
     setError(null);
     const built = attempt?.request ? null : buildLaunch(workflow, fields, texts);
     if (built?.problems) { setProblems(built.problems); return; }
     const taskId = attempt?.taskId ?? newTaskId();
-    const request = attempt?.request ?? (current === PATH
-      ? { kind: 'path', body: {
-        task_id: taskId, workflow: path.trim(), inputs: built.launch.inputs,
-        ...(built.launch.workspaces ? { workspaces: Object.fromEntries(Object.entries(built.launch.workspaces).map(([name, ws]) => [name, { repository: ws.repository, branch: ws.branch }])) } : {}),
-        ...(built.launch.ticket ? { ticket: built.launch.ticket } : {}),
-        ...(built.launch.title ? { title: built.launch.title } : {}),
-      } }
-      : { kind: 'catalogue', body: { task_id: taskId, launch: built.launch } });
+    const request = attempt?.request ?? { task_id: taskId, launch: built.launch };
     setSending({ taskId, request, state: 'sending' });
     try {
       await store.mutate(
-        (client) => (request.kind === 'path' ? client.startTaskFromPath(request.body) : client.createTask(request.body)),
+        (client) => client.createTask(request),
         { success: 'task created: it goes to the end of the queue', failure: 'task not created' },
       ).then((result) => {
         if (result === undefined) { setSending(null); return; }
-        Object.assign(remembered, { workflow: null, texts: {}, path: '', clone: null });
+        Object.assign(remembered, { workflow: null, texts: {}, clone: null });
         onCreated(taskId);
       });
     } catch (problem) {
@@ -154,20 +131,11 @@ export function NewTask({ store, clone = null, onClose, onCreated }) {
   };
 
   let form;
-  if (current === PATH) {
-    form = html`<div class="field">
-        <label for="nt-path">Path to the workflow file on the server's disk</label>
-        <div class="row"><input id="nt-path" type="text" value=${path} placeholder="/home/…/flow.yaml"
-          onInput=${(event) => { setPath(event.currentTarget.value); setChecked(null); }} />
-          <button type="button" onClick=${check} disabled=${!path.trim()}>Check</button></div>
-      </div>
-      ${checked && !checked.valid && html`<ul class="violations">${(checked.violations ?? []).map((v) => html`<li class="role-problem">${v}</li>`)}</ul>`}`;
-  }
-  if (workflow && !workflow.valid && current !== PATH) {
+  if (workflow && !workflow.valid) {
     form = html`<p class="role-problem">This workflow cannot be chosen:</p>
       <ul class="violations">${(workflow.violations ?? []).map((v) => html`<li>${v}</li>`)}</ul>`;
   } else if (workflow?.valid) {
-    form = html`${form ?? ''}
+    form = html`
       ${workflow.description && html`<p class="muted">${workflow.description}</p>`}
       ${cloneShown && html`<div class="clone-note" role="note">
         <p>Filled from task <span class="mono">${cloneShown.source_task_id}</span>.${versionNote ? ` ${versionNote}` : ''}</p>
@@ -202,12 +170,6 @@ export function NewTask({ store, clone = null, onClose, onCreated }) {
                   <span class="action-label">${item.name}${item.valid ? '' : html` <span class="role-problem">✗</span>`}</span>
                   <span class="muted small-text">${item.origin_label ?? item.source}${item.version ? ` · v${item.version}` : ''}</span>
                 </button></li>`)}
-              <li><button role="option" aria-selected=${current === PATH} disabled=${!pathsAllowed}
-                title=${pathsAllowed ? '' : catalogue.capabilities?.workflow_paths_reason ?? 'this server does not read workflow files from its disk'}
-                class=${`workflow-item${current === PATH ? ' chosen' : ''}`} onClick=${() => setChosen(PATH)}>
-                <span class="action-label">path…</span>
-                <span class="muted small-text">${pathsAllowed ? 'file on the server\'s disk' : 'not available on this server'}</span>
-              </button></li>
             </ul>
             <form class="newtask-form" onSubmit=${(event) => { event.preventDefault(); submit(sending?.state === 'lost' ? sending : null); }}>
               ${form ?? html`<p class="muted">Choose a workflow.</p>`}

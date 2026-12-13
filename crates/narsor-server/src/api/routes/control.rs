@@ -13,7 +13,6 @@
 //! displays is cleaned of control and invisible format characters
 //! ([`without_unsafe_chars`]); nothing here returns a path of the server.
 
-use std::path::Path as FsPath;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -38,14 +37,13 @@ use narsor_engine::registry::{
 use narsor_engine::tasks::{self, TaskError};
 use narsor_engine::workflows::{WorkflowEntry, WorkflowOrigin, WorkflowResolver};
 
-/// The largest workflow file validation reads. A definition is a few
-/// kilobytes; anything near this is not one, and the file is the server's
-/// disk read on a client's say-so.
-const MAX_WORKFLOW_FILE_BYTES: u64 = 1024 * 1024;
+/// The largest workflow source validation parses. A definition is a few
+/// kilobytes; anything near this is not one.
+const MAX_WORKFLOW_SOURCE_BYTES: usize = 1024 * 1024;
 
-/// Why a network-mode server does not read workflow files.
-const WORKFLOW_PATHS_REASON: &str =
-    "this server is not a trusted local daemon: it does not read workflow files from its disk";
+/// Why a network-mode server does not return catalogue source.
+const WORKFLOW_SOURCE_REASON: &str =
+    "this server is not a trusted local daemon: it does not return the source of its catalogue workflows";
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -88,8 +86,6 @@ async fn get_capabilities(
 ) -> Result<Json<CapabilitiesView>, ApiError> {
     Ok(Json(CapabilitiesView {
         connection_name: without_unsafe_chars(&state.connection_name),
-        workflow_paths: state.local,
-        workflow_paths_reason: (!state.local).then(|| WORKFLOW_PATHS_REASON.to_string()),
         local_repository_paths: state.local,
     }))
 }
@@ -135,7 +131,7 @@ async fn post_workflow_source(
         if !local {
             return Err(ProtocolError::bad_request(
                 "workflow_source_unavailable",
-                WORKFLOW_PATHS_REASON,
+                WORKFLOW_SOURCE_REASON,
             ));
         }
         let resolved = resolver
@@ -254,72 +250,23 @@ fn violations_of(error: TaskError) -> Vec<String> {
         .collect()
 }
 
-/// `POST /control/v1/workflows/validate` — every violation of a workflow
-/// file on the server's disk, like `narsor validate`.
+/// `POST /control/v1/workflows/validate` — every violation of workflow
+/// source text, like `narsor validate`.
 ///
-/// Reading a file named by the caller is the one thing here a network-mode
-/// server must never do, so the capability is checked first; the file must
-/// be a regular `.yaml`/`.yml` file of a sane size, and nothing of it but
-/// the verdict is returned.
+/// The client sends the definition itself: the server never opens a file
+/// that a request names, so this works the same on every server. Text over
+/// the size of any real definition is refused before it is parsed.
 async fn post_validate_workflow(
-    State(state): State<AppState>,
     Json(request): Json<ValidateWorkflowRequest>,
 ) -> Result<Json<ValidateWorkflowResponse>, ApiError> {
-    if !state.local {
+    if request.source.len() > MAX_WORKFLOW_SOURCE_BYTES {
         return Err(ProtocolError::bad_request(
-            "workflow_paths_unavailable",
-            WORKFLOW_PATHS_REASON,
+            "workflow_too_large",
+            "the text is too large to be a workflow definition",
         )
         .into());
     }
-    Ok(
-        blocking(move || validate_workflow_file(FsPath::new(&request.path)))
-            .await?
-            .map(Json)?,
-    )
-}
-
-fn validate_workflow_file(path: &FsPath) -> Result<ValidateWorkflowResponse, ProtocolError> {
-    let unusable = |code: &'static str, message: &str| ProtocolError::bad_request(code, message);
-    let has_yaml_extension = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| narsor_engine::workflows::EXTENSIONS.contains(&extension));
-    if !has_yaml_extension {
-        return Err(unusable(
-            "workflow_not_yaml",
-            "a workflow file ends in .yaml or .yml",
-        ));
-    }
-    let metadata = std::fs::metadata(path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            unusable(
-                "workflow_not_found",
-                "there is no workflow file at that path",
-            )
-        } else {
-            unusable("workflow_unreadable", "the workflow file cannot be read")
-        }
-    })?;
-    if !metadata.is_file() {
-        return Err(unusable(
-            "workflow_not_a_file",
-            "that path is not a regular file",
-        ));
-    }
-    if metadata.len() > MAX_WORKFLOW_FILE_BYTES {
-        return Err(unusable(
-            "workflow_too_large",
-            "the file is too large to be a workflow definition",
-        ));
-    }
-    let source = std::fs::read_to_string(path).map_err(|_| {
-        unusable(
-            "workflow_unreadable",
-            "the workflow file cannot be read as text",
-        )
-    })?;
-    Ok(verdict_on(&source))
+    Ok(Json(blocking(move || verdict_on(&request.source)).await?))
 }
 
 /// The verdict on workflow source: all violations at once, or the reason
@@ -566,5 +513,34 @@ fn registry_refusal(error: RegistryError) -> ProtocolError {
             without_unsafe_chars_multiline(&error.to_string()),
         ),
         other => ProtocolError::Internal(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::response::IntoResponse;
+
+    fn validate(source: String) -> axum::response::Response {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime
+            .block_on(post_validate_workflow(Json(ValidateWorkflowRequest {
+                source,
+            })))
+            .into_response()
+    }
+
+    #[test]
+    fn validation_reads_the_sent_text_and_refuses_text_too_large_for_a_definition() {
+        let template = narsor_engine::workflows::builtin("template")
+            .expect("the built-in exists")
+            .source
+            .to_string();
+        let oversized = "#".repeat(MAX_WORKFLOW_SOURCE_BYTES + 1);
+
+        assert_eq!(validate(template).status(), StatusCode::OK);
+        assert_eq!(validate(oversized).status(), StatusCode::BAD_REQUEST);
     }
 }

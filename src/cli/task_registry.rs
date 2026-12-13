@@ -1,28 +1,26 @@
-//! `narsor task repo|workflows|validate|capabilities` and `task create --file`:
-//! the registry of repositories and the catalogue of workflows of the control
-//! plane, the way the TUI's `R` and `n` use them (`/control/v1/repositories`,
-//! `/workflows`, `/capabilities`).
+//! `narsor task repo|workflows|validate|capabilities`: the registry of
+//! repositories and the catalogue of workflows of the control plane, the way
+//! the TUI's `R` and `n` use them (`/control/v1/repositories`, `/workflows`,
+//! `/capabilities`).
 //!
-//! Registering a repository by a path of the server's disk, validating a
-//! workflow file and creating a task from one are all things only the
-//! trusted local daemon does; any other server refuses them with the reason
-//! its capabilities give.
+//! Registering a repository by a path of the server's disk is a thing only
+//! the trusted local daemon does; any other server refuses it with the
+//! reason its capabilities give. A workflow file is read here and its text
+//! validated by the server; a task always runs a catalogue workflow.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use clap::Subcommand;
 
-use crate::api::{ApiClient, StartTaskRequest};
-use crate::controller_protocol::{CreateRepositoryRequest, WorkspaceRequest};
+use crate::api::ApiClient;
+use crate::controller_protocol::CreateRepositoryRequest;
 use crate::domain::without_unsafe_chars;
 
 use super::commands::{CliError, Result};
 use super::control_text::{
-    capabilities_lines, repository_header, repository_row, typed_inputs, validation_lines,
-    workflow_lines,
+    capabilities_lines, repository_header, repository_row, validation_lines, workflow_lines,
 };
-use super::remote::{failure, print_created, require_local_daemon};
+use super::remote::failure;
 
 /// `narsor task repo …`.
 #[derive(Debug, Subcommand)]
@@ -179,13 +177,13 @@ pub async fn workflows(client: &ApiClient) -> Result<()> {
     Ok(())
 }
 
-/// `narsor task validate <PATH>` — every violation of a workflow file on the
-/// local daemon's disk; fails when there is one.
+/// `narsor task validate <PATH>` — every violation of a workflow file. This
+/// client reads the file and sends its text: no server opens a path. Fails
+/// when there is a violation.
 pub async fn validate(client: &ApiClient, path: &Path) -> Result<()> {
-    require_local_daemon(client, "Validating a workflow file").await?;
-    let path = absolute(path)?;
+    let source = read_workflow_file(path)?;
     let verdict = client
-        .control_validate_workflow(&path)
+        .control_validate_workflow(&source)
         .await
         .map_err(|error| failure("The file could not be validated", error))?;
     for line in validation_lines(&verdict) {
@@ -195,7 +193,8 @@ pub async fn validate(client: &ApiClient, path: &Path) -> Result<()> {
         Ok(())
     } else {
         Err(CliError::failure(format!(
-            "'{path}' is not a valid workflow definition."
+            "'{}' is not a valid workflow definition.",
+            path.display()
         )))
     }
 }
@@ -212,61 +211,12 @@ pub async fn capabilities(client: &ApiClient) -> Result<()> {
     Ok(())
 }
 
-/// `narsor task create --file <PATH>` — a task from a workflow file of the
-/// local daemon's disk, through the local façade (`POST /tasks`), exactly as
-/// the TUI's "path" entry of the new-task form does.
-///
-/// The file is checked first, so that every violation is named and a missing
-/// or mistyped input is reported before anything is queued.
-pub async fn create_from_file(
-    client: &ApiClient,
-    file: &Path,
-    inputs: &[String],
-    workspaces: BTreeMap<String, WorkspaceRequest>,
-    task_id: Option<String>,
-) -> Result<()> {
-    require_local_daemon(client, "Creating a task from a workflow file").await?;
-    let path = absolute(file)?;
-    let verdict = client
-        .control_validate_workflow(&path)
-        .await
-        .map_err(|error| failure("The file could not be validated", error))?;
-    if !verdict.valid {
-        let mut message = format!("'{path}' is invalid — no task was created:");
-        for violation in &verdict.violations {
-            message.push_str(&format!("\n  - {}", without_unsafe_chars(violation)));
-        }
-        return Err(CliError::failure(message));
-    }
-    let inputs = typed_inputs(&verdict.inputs, inputs)?;
-    let task_id = task_id.unwrap_or_else(|| format!("task-{}", uuid::Uuid::new_v4().simple()));
-    let started = client
-        .start_task_request(&StartTaskRequest {
-            task_id,
-            workflow: path,
-            inputs,
-            workspaces,
-            ticket: None,
-            title: None,
-        })
-        .await
-        .map_err(|error| failure("Could not create the task", error))?;
-    print_created(&started.task);
-    Ok(())
-}
-
-/// `path` as the absolute path the server needs, with `~/` expanded.
-fn absolute(path: &Path) -> Result<String> {
+/// The text of a workflow file on this machine, `~/` expanded.
+pub(super) fn read_workflow_file(path: &Path) -> Result<String> {
     let expanded = match (path.strip_prefix("~"), std::env::var_os("HOME")) {
         (Ok(rest), Some(home)) => std::path::PathBuf::from(home).join(rest),
         _ => path.to_path_buf(),
     };
-    std::path::absolute(&expanded)
-        .map(|absolute| absolute.display().to_string())
-        .map_err(|error| {
-            CliError::usage(format!(
-                "Cannot make '{}' absolute: {error}",
-                path.display()
-            ))
-        })
+    std::fs::read_to_string(&expanded)
+        .map_err(|error| CliError::usage(format!("Cannot read '{}': {error}", path.display())))
 }

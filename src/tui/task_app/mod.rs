@@ -519,8 +519,6 @@ pub enum Request {
     /// Send the task being created under this id (the first attempt, or by
     /// hand once it was not sent).
     SendTask(String),
-    /// Check this absolute path of a workflow file with the server.
-    ValidatePath(String),
     /// Register a repository.
     AddRepository(Box<CreateRepositoryRequest>),
     /// Remove the repository with this id.
@@ -559,7 +557,6 @@ impl Request {
             Self::OpenClone(source) => problems::task_label("clone", &source.task_id),
             Self::SwitchView(view) => format!("open {}", view.title()),
             Self::SendTask(id) => format!("send new task {id}"),
-            Self::ValidatePath(_) => "New task — check the workflow path".to_string(),
             Self::AddRepository(_) => "Repositories — add a repository".to_string(),
             Self::RemoveRepository(id) => format!("Repositories — remove repository {id}"),
             Self::Move(request) => format!("move task {}", request.task_id),
@@ -1457,7 +1454,6 @@ impl TaskApp {
             }
             Request::SwitchView(view) => self.switch_view(view),
             Request::SendTask(id) => self.send_task(&id).await,
-            Request::ValidatePath(path) => self.validate_path(&path).await,
             Request::AddRepository(request) => self.add_repository(&request).await,
             Request::RemoveRepository(id) => self.remove_repository(&id).await,
             Request::Move(request) => self.move_task(request).await,

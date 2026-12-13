@@ -8,21 +8,18 @@
 //! runner or a workflow file, so every line goes through [`ToneLine`]
 //! (terminal-unsafe characters never get into it).
 
-use chrono::{DateTime, TimeZone, Utc};
-use serde_json::{Map, Value};
-
 use crate::controller_protocol::{
     CapabilitiesView, RepositoryView, ValidateWorkflowResponse, WorkflowInputView, WorkflowSource,
     WorkflowView,
 };
 use crate::domain::without_unsafe_chars;
 use crate::usage_text::{percent, time_to_reset};
+use chrono::{DateTime, TimeZone, Utc};
 use narsor_protocol::controller::{
-    HarnessUsageResponse, HarnessUsageView, UsageLimit, UsageStatus, WorkflowInputType,
+    HarnessUsageResponse, HarnessUsageView, UsageLimit, UsageStatus,
 };
 use narsor_protocol::harness::display_name;
 
-use super::commands::{CliError, Result};
 use super::task_text::{Tone, ToneLine};
 
 fn source_name(source: WorkflowSource) -> &'static str {
@@ -115,16 +112,11 @@ pub fn validation_lines(response: &ValidateWorkflowResponse) -> Vec<ToneLine> {
 /// What the server offers, with the reason for what it does not.
 pub fn capabilities_lines(view: &CapabilitiesView) -> Vec<ToneLine> {
     let yes_no = |on: bool| if on { "yes" } else { "no" };
-    let mut paths = format!("Workflow paths:         {}", yes_no(view.workflow_paths));
-    if let Some(reason) = &view.workflow_paths_reason {
-        paths.push_str(&format!(" ({reason})"));
-    }
     vec![
         ToneLine::new(
             format!("Connection:             {}", view.connection_name),
             Tone::Normal,
         ),
-        ToneLine::new(paths, Tone::Normal),
         ToneLine::new(
             format!(
                 "Local repository paths: {}",
@@ -248,88 +240,4 @@ pub fn repository_row(view: &RepositoryView) -> String {
         view.default_branch.as_deref().unwrap_or("-"),
         view.remote
     ))
-}
-
-/// The `--input name=value` pairs of a task created from a workflow file,
-/// typed by the inputs the definition declares: a `string` or `repository`
-/// is the text as given, an `integer` and a `boolean` are checked, defaults
-/// fill what was left out, and what is missing or unknown is a usage error
-/// naming every input at once.
-pub fn typed_inputs(
-    declared: &[WorkflowInputView],
-    pairs: &[String],
-) -> Result<Map<String, Value>> {
-    let mut values = Map::new();
-    for pair in pairs {
-        let (name, raw) = pair
-            .split_once('=')
-            .filter(|(name, _)| !name.trim().is_empty())
-            .ok_or_else(|| {
-                CliError::usage(format!(
-                    "Invalid input '{pair}' — expected the form name=value."
-                ))
-            })?;
-        let name = name.trim();
-        let input = declared
-            .iter()
-            .find(|input| input.name == name)
-            .ok_or_else(|| {
-                CliError::usage(format!(
-                    "The workflow declares no input named '{name}'. Declared inputs: {}.",
-                    declared_names(declared)
-                ))
-            })?;
-        values.insert(name.to_string(), typed_value(input, raw)?);
-    }
-    let mut missing = Vec::new();
-    for input in declared {
-        if values.contains_key(&input.name) {
-            continue;
-        }
-        match (&input.default, input.required) {
-            (Some(default), _) => {
-                values.insert(input.name.clone(), default.clone());
-            }
-            (None, true) => missing.push(input.name.as_str()),
-            (None, false) => {}
-        }
-    }
-    if !missing.is_empty() {
-        return Err(CliError::usage(format!(
-            "Missing required inputs: {}. Pass them with --input name=value.",
-            missing.join(", ")
-        )));
-    }
-    Ok(values)
-}
-
-fn declared_names(declared: &[WorkflowInputView]) -> String {
-    if declared.is_empty() {
-        return "(none)".to_string();
-    }
-    declared
-        .iter()
-        .map(|input| input.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn typed_value(input: &WorkflowInputView, raw: &str) -> Result<Value> {
-    match input.input_type {
-        WorkflowInputType::String | WorkflowInputType::Text => Ok(Value::String(raw.to_string())),
-        WorkflowInputType::Integer => raw.parse::<i64>().map(Value::from).map_err(|_| {
-            CliError::usage(format!(
-                "Input '{}' is of type integer, and '{raw}' is not a whole number.",
-                input.name
-            ))
-        }),
-        WorkflowInputType::Boolean => match raw.to_ascii_lowercase().as_str() {
-            "true" => Ok(Value::Bool(true)),
-            "false" => Ok(Value::Bool(false)),
-            _ => Err(CliError::usage(format!(
-                "Input '{}' is of type boolean — the allowed values are 'true' and 'false', got '{raw}'.",
-                input.name
-            ))),
-        },
-    }
 }

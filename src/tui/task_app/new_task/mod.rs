@@ -6,7 +6,6 @@
 //! │ ● NAR-14  edit     │╭ Actions ───────────────╮ ╭ Description ───────────╮│
 //! │?● NAR-12  approval ││ │ implement-feature    │ │ Full cycle: plan,      ││
 //! │ ◷ NAR-16           ││   fix-bug              │ │ implementation, review.││
-//! │                    ││   path…                │ │                        ││
 //! │                    │╰────────────────────────╯ ╰────────────────────────╯│
 //! │                    │ ticket_id (required) · ticket number                 │
 //! │                    │ > NAR-18                                           │
@@ -15,11 +14,9 @@
 //! The form is a [`Chooser`]: the workflows of the catalogue are its entries
 //! and the inputs a workflow declares are the fields of its entry
 //! ([`crate::tui::input_form::workflow_input_fields`]), so moving to another
-//! workflow and back finds what was typed where it was left. The last entry,
-//! `path…`, is a workflow file on the server's disk: greyed out, with the
-//! server's reason, when its capabilities say it does not read files; otherwise
-//! `Enter` validates the path (every violation, as `narsor validate` prints
-//! them, goes in the description) and the inputs of the definition appear.
+//! workflow and back finds what was typed where it was left. The form offers
+//! only the workflows of the catalogue: a server never takes a workflow file
+//! path.
 //!
 //! # The repository and branch of a workspace
 //!
@@ -37,8 +34,9 @@
 //!
 //! # Sending
 //!
-//! The id of the task is made when `Enter` is pressed, before the first
-//! attempt ([`Outgoing`]), and every attempt sends the same request under it,
+//! A task is created through `POST /control/v1/tasks`. The id of the task is
+//! made when `Enter` is pressed, before the first attempt ([`Outgoing`]), and
+//! every attempt sends the same request under it,
 //! so the control plane — which answers a repeat of an identical request with
 //! the task it created — can never make two. The row of the task is
 //! [`PendingRow`](super::list::PendingRow) at the end of the list, selected:
@@ -60,14 +58,6 @@
 //!
 //! The loop's part: [`TaskApp::retry_outgoing_if_due`] sends again what is due,
 //! [`TaskApp::next_outgoing_due`] says when to wake for it.
-//!
-//! # A workflow *path*
-//!
-//! Only the trusted local daemon reads files of its disk (`capabilities`),
-//! and the local façade `POST /tasks` resolves and seals a file reference, so a
-//! path is created through it ([`CreateHow::Path`]), always as an absolute
-//! path ([`absolute_path`]); a catalogue workflow goes through
-//! `POST /control/v1/tasks` ([`CreateHow::Catalogue`]).
 
 mod layout;
 
@@ -82,11 +72,11 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use serde_json::{Map, Value};
 
-use crate::api::{BranchSource, ClientError, StartTaskRequest};
+use crate::api::{BranchSource, ClientError};
 use crate::controller_protocol::{
     CloneDraft, CreateTaskRequest, LaunchRequest, RepositoryListResponse, RepositoryView,
-    TaskSummary, ValidateWorkflowResponse, WorkflowInputView, WorkflowListResponse, WorkflowSource,
-    WorkflowView, WorkflowWorkspaceView, WorkspaceRequest,
+    TaskSummary, WorkflowInputView, WorkflowListResponse, WorkflowSource, WorkflowView,
+    WorkflowWorkspaceView,
 };
 use narsor_protocol::controller::WorkflowInputType;
 use narsor_protocol::display::GENERATED_TITLE_MAX_CHARS;
@@ -116,12 +106,6 @@ pub const DRAFT_KEY: &str = "·new-task";
 
 /// How long after a lost answer the same request is sent again.
 pub const RETRY_AFTER: Duration = Duration::from_secs(1);
-
-/// The label of the entry that takes a workflow file.
-pub const PATH_LABEL: &str = "path…";
-
-/// The field of that entry the path is typed into.
-pub const PATH_FIELD: &str = "Path";
 
 /// The form's own ticket field of every entry. Its name is what the operator
 /// reads and the key its value comes back under; it stays apart from the
@@ -156,61 +140,17 @@ fn typed_label(values: &[(String, String)], name: &str) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
-/// What the entry says when the server does not read workflow files and gave
-/// no reason of its own.
-const PATHS_REFUSED: &str = "this server does not read workflow files from its disk";
-
 // ---------------------------------------------------------------------
 // The form
 // ---------------------------------------------------------------------
-
-/// What an entry of the form creates.
-#[derive(Debug, Clone)]
-enum Entry {
-    /// A workflow of the catalogue.
-    Workflow(Box<WorkflowView>),
-    /// A workflow file, typed.
-    Path,
-}
-
-/// What the server said of a workflow file.
-#[derive(Debug, Clone, PartialEq)]
-pub enum PathVerdict {
-    /// It loads: its name, its version and the inputs it declares.
-    Valid {
-        /// The definition's name.
-        name: String,
-        /// Its version.
-        version: u32,
-        /// Its declared inputs.
-        inputs: Vec<WorkflowInputView>,
-        /// The workspaces to choose a repository for.
-        workspaces: Vec<WorkflowWorkspaceView>,
-    },
-    /// It does not: every violation.
-    Invalid(Vec<String>),
-    /// It could not be checked, for this reason.
-    Failed(String),
-}
-
-/// The last path checked, and the verdict.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PathCheck {
-    /// The absolute path that was sent.
-    pub path: String,
-    /// What came back.
-    pub verdict: PathVerdict,
-}
 
 /// The new-task form while it is open — or remembered for the next `N`.
 #[derive(Debug, Clone)]
 pub struct NewTaskForm {
     chooser: Chooser,
-    entries: Vec<Entry>,
+    /// The workflows of the catalogue, one per entry of the chooser.
+    entries: Vec<WorkflowView>,
     repositories: Vec<RepositoryView>,
-    /// `Err(reason)` when the server does not read workflow files.
-    path_access: Result<(), String>,
-    check: Option<PathCheck>,
     /// The id of the task last made from this form, so that its success can
     /// clear what was remembered.
     submitted: Option<String>,
@@ -240,30 +180,17 @@ struct BranchSlot {
 }
 
 impl NewTaskForm {
-    /// A form over the catalogue. `path_access` is `Err(reason)` when the
-    /// `path…` entry must be greyed out.
-    pub fn new(
-        workflows: &WorkflowListResponse,
-        repositories: &[RepositoryView],
-        path_access: Result<(), String>,
-    ) -> Self {
+    /// A form over the catalogue.
+    pub fn new(workflows: &WorkflowListResponse, repositories: &[RepositoryView]) -> Self {
         let mut form = Self {
             chooser: Chooser::new(Vec::new()),
-            entries: Vec::new(),
+            entries: workflows.workflows.clone(),
             repositories: repositories.to_vec(),
-            path_access,
-            check: None,
             submitted: None,
             branch_lists: BTreeMap::new(),
             branch_reads: BTreeSet::new(),
             notes: Vec::new(),
         };
-        form.entries = workflows
-            .workflows
-            .iter()
-            .map(|workflow| Entry::Workflow(Box::new(workflow.clone())))
-            .chain(std::iter::once(Entry::Path))
-            .collect();
         let first = form.first_available();
         form.chooser = Chooser::new(form.items())
             .with_inputs_layout()
@@ -280,10 +207,9 @@ impl NewTaskForm {
     pub fn from_draft(
         workflows: &WorkflowListResponse,
         repositories: &[RepositoryView],
-        path_access: Result<(), String>,
         draft: &CloneDraft,
     ) -> Self {
-        let mut form = Self::new(workflows, repositories, path_access);
+        let mut form = Self::new(workflows, repositories);
         let launch = &draft.launch;
         let mut notes = Vec::new();
         if let Some(old) = draft
@@ -297,9 +223,10 @@ impl NewTaskForm {
             ));
         }
         notes.extend(draft.notices.iter().map(|notice| one_line(notice)));
-        let entry = form.entries.iter().position(
-            |entry| matches!(entry, Entry::Workflow(workflow) if workflow.name == launch.workflow_id),
-        );
+        let entry = form
+            .entries
+            .iter()
+            .position(|workflow| workflow.name == launch.workflow_id);
         match entry {
             Some(index) => {
                 let mut items = form.items();
@@ -329,16 +256,9 @@ impl NewTaskForm {
         mut self,
         workflows: &WorkflowListResponse,
         repositories: &[RepositoryView],
-        path_access: Result<(), String>,
     ) -> Self {
-        self.entries = workflows
-            .workflows
-            .iter()
-            .map(|workflow| Entry::Workflow(Box::new(workflow.clone())))
-            .chain(std::iter::once(Entry::Path))
-            .collect();
+        self.entries = workflows.workflows.clone();
         self.repositories = repositories.to_vec();
-        self.path_access = path_access;
         self.branch_lists.clear();
         self.branch_reads.clear();
         let items = self.items();
@@ -356,30 +276,16 @@ impl NewTaskForm {
         self.chooser.draft_text()
     }
 
-    /// The path checked last, and what the server said.
-    pub fn path_check(&self) -> Option<&PathCheck> {
-        self.check.as_ref()
-    }
-
     /// The repositories the `repository` fields offer.
     pub fn repositories(&self) -> &[RepositoryView] {
         &self.repositories
     }
 
-    /// The workspaces entry `entry` asks a repository for: a workflow's, or
-    /// those of the workflow file once it was accepted.
+    /// The workspaces the workflow of entry `entry` asks a repository for.
     fn workspaces_of(&self, entry: usize) -> &[WorkflowWorkspaceView] {
-        match self.entries.get(entry) {
-            Some(Entry::Workflow(workflow)) => &workflow.workspaces,
-            Some(Entry::Path) => match &self.check {
-                Some(PathCheck {
-                    verdict: PathVerdict::Valid { workspaces, .. },
-                    ..
-                }) => workspaces,
-                _ => &[],
-            },
-            None => &[],
-        }
+        self.entries
+            .get(entry)
+            .map_or(&[], |workflow| workflow.workspaces.as_slice())
     }
 
     fn branch_slots(&self) -> Vec<BranchSlot> {
@@ -479,38 +385,16 @@ impl NewTaskForm {
     fn first_available(&self) -> usize {
         self.entries
             .iter()
-            .position(|entry| match entry {
-                Entry::Workflow(workflow) => workflow.valid,
-                Entry::Path => self.path_access.is_ok(),
-            })
+            .position(|workflow| workflow.valid)
             .unwrap_or(0)
     }
 
-    /// The entries of the chooser: the workflows, then the path.
+    /// The entries of the chooser: the workflows of the catalogue.
     fn items(&self) -> Vec<ChooserItem> {
         self.entries
             .iter()
-            .map(|entry| match entry {
-                Entry::Workflow(workflow) => workflow_item(workflow, &self.repositories),
-                Entry::Path => {
-                    path_item(&self.path_access, self.check.as_ref(), &self.repositories)
-                }
-            })
+            .map(|workflow| workflow_item(workflow, &self.repositories))
             .collect()
-    }
-
-    /// Puts the items together again, as when a path was checked.
-    fn rebuild(&mut self) {
-        let items = self.items();
-        let chooser = std::mem::replace(&mut self.chooser, Chooser::new(Vec::new()));
-        self.chooser = chooser.rebuilt(items);
-    }
-
-    /// The index of the path entry.
-    fn path_index(&self) -> Option<usize> {
-        self.entries
-            .iter()
-            .position(|entry| matches!(entry, Entry::Path))
     }
 }
 
@@ -678,112 +562,9 @@ fn violations_text(violations: &[String]) -> String {
     text
 }
 
-/// The entry that takes a workflow file.
-fn path_item(
-    access: &Result<(), String>,
-    check: Option<&PathCheck>,
-    repositories: &[RepositoryView],
-) -> ChooserItem {
-    let mut item = ChooserItem::new(PATH_LABEL, path_description(check)).with_field(
-        ChooserField::text(PATH_FIELD)
-            .required()
-            .described("absolute path of a .yaml file on the server disk"),
-    );
-    if let Err(reason) = access {
-        let reason = match reason.trim() {
-            "" => PATHS_REFUSED.to_string(),
-            reason => one_line(reason),
-        };
-        return item.unavailable(reason);
-    }
-    if let Some(PathCheck {
-        verdict: PathVerdict::Valid {
-            inputs, workspaces, ..
-        },
-        ..
-    }) = check
-    {
-        // Only once the file is accepted: until then `Enter` on the path asks
-        // the server to check it, as the path is the last field.
-        item = form_fields(inputs, workspaces, repositories)
-            .into_iter()
-            .fold(item, ChooserItem::with_field);
-    }
-    item
-}
-
-fn path_description(check: Option<&PathCheck>) -> String {
-    match check.map(|check| &check.verdict) {
-        None => {
-            "A workflow from a file on the server disk. Type an absolute path and press Enter: \
-                 the file is checked the way `narsor validate` checks it, and when it is valid, \
-                 its inputs appear."
-                .to_string()
-        }
-        Some(PathVerdict::Valid {
-            name,
-            version,
-            inputs,
-            workspaces,
-        }) => {
-            let mut text = format!("✓ {} v{version} — the definition is valid.", one_line(name));
-            if !workspaces.is_empty() {
-                text.push_str(&format!(
-                    "\nRepositories: {}",
-                    workspaces_summary(workspaces)
-                ));
-            }
-            if !inputs.is_empty() {
-                text.push_str(&format!("\nInputs: {}", inputs_summary(inputs)));
-            }
-            text.push_str("\nFill in the inputs and press Enter to create the task.");
-            text
-        }
-        Some(PathVerdict::Invalid(violations)) => violations_text(violations),
-        Some(PathVerdict::Failed(reason)) => {
-            format!("✗ could not check the file: {}", sanitize(reason))
-        }
-    }
-}
-
-/// `path` as an absolute path: `~/` is the home directory, a relative one is
-/// taken from the directory the interface runs in. The server reads files from
-/// its own disk and has its own idea of "here"; what is sent is never relative.
-pub fn absolute_path(path: &str) -> String {
-    let path = path.trim();
-    let expanded = match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => std::path::PathBuf::from(home).join(rest),
-        _ => std::path::PathBuf::from(path),
-    };
-    std::path::absolute(&expanded)
-        .map(|absolute| absolute.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| path.to_string())
-}
-
 // ---------------------------------------------------------------------
 // What is sent
 // ---------------------------------------------------------------------
-
-/// How a task is created.
-#[derive(Debug, Clone, PartialEq)]
-pub enum CreateHow {
-    /// A workflow of the catalogue: `POST /control/v1/tasks`.
-    Catalogue(Box<CreateTaskRequest>),
-    /// A workflow file: the local façade, `POST /tasks`, which resolves and
-    /// seals the file.
-    Path {
-        /// The absolute path of the definition.
-        workflow: String,
-        /// The inputs.
-        inputs: Map<String, Value>,
-        /// What was chosen for the workspaces, by workspace name.
-        workspaces: BTreeMap<String, WorkspaceRequest>,
-        /// The ticket as typed, if any.
-        ticket: Option<String>,
-        /// The title as typed, if any.
-        title: Option<String>,
-    },
-}
 
 /// A task being created: the id it will have, made before the first attempt,
 /// and what every attempt sends.
@@ -797,8 +578,8 @@ pub struct Outgoing {
     pub workflow: String,
     /// The inputs it is created with, for the details of the row.
     pub inputs: Map<String, Value>,
-    /// What is sent.
-    pub send: CreateHow,
+    /// What every attempt sends to `POST /control/v1/tasks`.
+    pub request: CreateTaskRequest,
     attempts: u8,
     retry_at: Option<Instant>,
 }
@@ -915,18 +696,6 @@ impl TaskApp {
             .find(|outgoing| outgoing.task_id == task_id)
     }
 
-    /// Why a workflow path cannot be offered, or `Ok` when it can.
-    fn path_access(&self) -> Result<(), String> {
-        match &self.capabilities {
-            Some(capabilities) if capabilities.workflow_paths => Ok(()),
-            Some(capabilities) => Err(capabilities
-                .workflow_paths_reason
-                .clone()
-                .unwrap_or_else(|| PATHS_REFUSED.to_string())),
-            None => Err("the server has not given its capabilities yet".to_string()),
-        }
-    }
-
     /// `N`, after the catalogue and the repositories were read: opens the form
     /// over the details. What was typed the last time is still in it. Returns
     /// the read of the branches of the repositories the form starts on.
@@ -935,12 +704,9 @@ impl TaskApp {
         workflows: WorkflowListResponse,
         repositories: RepositoryListResponse,
     ) -> Request {
-        let access = self.path_access();
         let mut form = match self.new_task_memory.take() {
-            Some(remembered) => {
-                remembered.refreshed(&workflows, &repositories.repositories, access)
-            }
-            None => NewTaskForm::new(&workflows, &repositories.repositories, access),
+            Some(remembered) => remembered.refreshed(&workflows, &repositories.repositories),
+            None => NewTaskForm::new(&workflows, &repositories.repositories),
         };
         let unasked = form.unasked_repositories(form.selected_branch_slots().iter());
         self.show_new_task(form);
@@ -970,9 +736,7 @@ impl TaskApp {
                 return Request::None;
             }
         };
-        let access = self.path_access();
-        let mut form =
-            NewTaskForm::from_draft(&workflows, &repositories.repositories, access, &draft);
+        let mut form = NewTaskForm::from_draft(&workflows, &repositories.repositories, &draft);
         self.new_task_memory = None;
         let unasked = form.unasked_repositories(form.selected_branch_slots().iter());
         self.show_new_task(form);
@@ -1188,44 +952,22 @@ impl TaskApp {
         }
     }
 
-    /// `Enter` on an entry that passed the chooser's own checks. A path that
-    /// was not checked yet is checked first; anything else is sent.
+    /// `Enter` on an entry that passed the chooser's own checks: the task is
+    /// sent.
     fn submit_new_task(&mut self, submission: &chooser::Submission) -> Request {
         let View::NewTask(form) = &mut self.view else {
             return Request::None;
         };
-        let Some(entry) = form.entries.get(submission.index).cloned() else {
+        let Some(workflow) = form.entries.get(submission.index) else {
             return Request::None;
         };
+        let Some(version) = workflow.version else {
+            return Request::None;
+        };
+        let name = workflow.name.clone();
+        let declared = workflow.inputs.clone();
         let workspaces =
             workspace_choices(form.workspaces_of(submission.index), &submission.values);
-        let (workflow, declared, how_for) = match entry {
-            Entry::Workflow(workflow) => {
-                let Some(version) = workflow.version else {
-                    return Request::None;
-                };
-                let name = workflow.name.clone();
-                let declared = workflow.inputs.clone();
-                (name.clone(), declared, Sending::Catalogue { name, version })
-            }
-            Entry::Path => {
-                let typed = submission
-                    .values
-                    .iter()
-                    .find(|(name, _)| name == PATH_FIELD)
-                    .map(|(_, value)| absolute_path(value))
-                    .unwrap_or_default();
-                match &form.check {
-                    Some(PathCheck {
-                        path,
-                        verdict: PathVerdict::Valid { name, inputs, .. },
-                    }) if *path == typed => {
-                        (name.clone(), inputs.clone(), Sending::Path { path: typed })
-                    }
-                    _ => return Request::ValidatePath(typed),
-                }
-            }
-        };
         let inputs = match workflow_input_values(&declared, &submission.values) {
             Ok(inputs) => inputs,
             Err(problem) => {
@@ -1237,41 +979,28 @@ impl TaskApp {
         if !self.mutation_allowed() {
             return Request::None;
         }
-        let title = title_for(&workflow, &declared, &inputs);
-        let ticket_typed = typed_label(&submission.values, TICKET_FIELD);
-        let title_typed = typed_label(&submission.values, TITLE_FIELD);
+        let title = title_for(&name, &declared, &inputs);
         let task_id = new_task_id();
-        let send = match how_for {
-            Sending::Catalogue { name, version } => {
-                CreateHow::Catalogue(Box::new(CreateTaskRequest {
-                    task_id: Some(task_id.clone()),
-                    launch: LaunchRequest {
-                        workflow_id: name,
-                        workflow_version: version,
-                        inputs: Value::Object(inputs.clone()),
-                        workspaces,
-                        profile: None,
-                        harness: None,
-                        resources: None,
-                        ticket: ticket_typed,
-                        title: title_typed,
-                    },
-                }))
-            }
-            Sending::Path { path } => CreateHow::Path {
-                workflow: path,
-                inputs: inputs.clone(),
+        let request = CreateTaskRequest {
+            task_id: Some(task_id.clone()),
+            launch: LaunchRequest {
+                workflow_id: name.clone(),
+                workflow_version: version,
+                inputs: Value::Object(inputs.clone()),
                 workspaces,
-                ticket: ticket_typed,
-                title: title_typed,
+                profile: None,
+                harness: None,
+                resources: None,
+                ticket: typed_label(&submission.values, TICKET_FIELD),
+                title: typed_label(&submission.values, TITLE_FIELD),
             },
         };
         self.begin_sending(Outgoing {
             task_id,
             title,
-            workflow,
+            workflow: name,
             inputs,
-            send,
+            request,
             attempts: 0,
             retry_at: None,
         })
@@ -1310,27 +1039,7 @@ impl TaskApp {
         else {
             return;
         };
-        let result = match &outgoing.send {
-            CreateHow::Catalogue(request) => self.client.create_control_task(request).await,
-            CreateHow::Path {
-                workflow,
-                inputs,
-                workspaces,
-                ticket,
-                title,
-            } => self
-                .client
-                .start_task_request(&StartTaskRequest {
-                    task_id: outgoing.task_id.clone(),
-                    workflow: workflow.clone(),
-                    inputs: inputs.clone(),
-                    workspaces: workspaces.clone(),
-                    ticket: ticket.clone(),
-                    title: title.clone(),
-                })
-                .await
-                .map(|started| started.task),
-        };
+        let result = self.client.create_control_task(&outgoing.request).await;
         match result {
             Ok(task) => self.task_sent(&outgoing, task),
             Err(error) if is_transport(&error) => self.task_lost(id, &error),
@@ -1509,76 +1218,6 @@ impl TaskApp {
             .set_pending(&row.task_id, PendingState::Sending, None);
         Request::SendTask(row.task_id)
     }
-
-    /// Asks the server for the verdict on a workflow file and shows it.
-    pub(super) async fn validate_path(&mut self, path: &str) {
-        let result = self.client.control_validate_workflow(path).await;
-        self.on_path_checked(path, result);
-    }
-
-    /// Takes the verdict on `path` in: the full list of violations goes to the
-    /// description of the entry, a definition that loads brings its inputs.
-    pub fn on_path_checked(
-        &mut self,
-        path: &str,
-        result: Result<ValidateWorkflowResponse, ClientError>,
-    ) {
-        if let Err(error) = &result {
-            self.note_transport(error);
-        }
-        let View::NewTask(form) = &mut self.view else {
-            return;
-        };
-        let verdict = match result {
-            Ok(ValidateWorkflowResponse {
-                valid: true,
-                name,
-                version,
-                inputs,
-                workspaces,
-                ..
-            }) => match (name, version) {
-                (Some(name), Some(version)) => PathVerdict::Valid {
-                    name,
-                    version,
-                    inputs,
-                    workspaces,
-                },
-                _ => PathVerdict::Failed(
-                    "the server gave neither the name nor the version of the definition"
-                        .to_string(),
-                ),
-            },
-            Ok(response) => PathVerdict::Invalid(response.violations),
-            Err(error) => PathVerdict::Failed(failure_reason(&error)),
-        };
-        let complaint = match &verdict {
-            PathVerdict::Valid { .. } => None,
-            PathVerdict::Invalid(violations) => Some(format!(
-                "the definition is invalid — violations: {} (the full list is in the description)",
-                violations.len()
-            )),
-            PathVerdict::Failed(reason) => Some(one_line(reason)),
-        };
-        form.check = Some(PathCheck {
-            path: path.to_string(),
-            verdict,
-        });
-        form.rebuild();
-        if let (Some(complaint), Some(index)) = (complaint, form.path_index()) {
-            form.chooser.set_field_error(index, PATH_FIELD, complaint);
-            // The full list of violations is in the description, which the
-            // layout of the inputs folds away: show the list again.
-            form.chooser.leave_fields();
-        }
-        self.sync_new_task_draft();
-    }
-}
-
-/// How a task is created, before its id exists.
-enum Sending {
-    Catalogue { name: String, version: u32 },
-    Path { path: String },
 }
 
 // ---------------------------------------------------------------------

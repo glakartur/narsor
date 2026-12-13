@@ -98,7 +98,8 @@ from source, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```bash
 narsor-cli validate tests/fixtures/cli/greet.yaml   # check a definition
-narsor-cli run tests/fixtures/cli/greet.yaml \
+mkdir -p ~/.config/narsor/workflows && cp tests/fixtures/cli/greet.yaml ~/.config/narsor/workflows/
+narsor-cli run greet \
     --input "greeting=Good morning" \
     --input "script_path=$PWD/tests/fixtures/cli/announce.sh"
 narsor-cli list                                     # then: narsor-cli show <EXECUTION_ID>

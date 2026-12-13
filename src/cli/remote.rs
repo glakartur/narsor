@@ -56,9 +56,7 @@ use narsor_protocol::identifier::TaskId;
 
 use super::commands::{conversation_entry_lines, permission_decision, CliError, Result};
 use super::control_text::usage_lines;
-use super::task_registry::{
-    capabilities, create_from_file, repo, validate, workflows, RepoCommand,
-};
+use super::task_registry::{capabilities, repo, validate, workflows, RepoCommand};
 use super::WorkflowCommand;
 
 /// The environment variable holding a fixed token.
@@ -215,33 +213,17 @@ pub(super) async fn workflow(
 /// `narsor task …` — the tasks of the control plane.
 #[derive(Debug, Subcommand)]
 pub enum TaskCommand {
-    /// Creates a task and queues it on the server: from a workflow of the
-    /// catalogue, or — on a local daemon — from a workflow file (`--file`).
+    /// Creates a task from a workflow of the server's catalogue and queues
+    /// it on the server.
     Create {
         /// Workflow to run (its id in the control plane's catalogue).
-        #[arg(
-            value_name = "WORKFLOW",
-            required_unless_present_any = ["file", "stdin"],
-            conflicts_with = "file"
-        )]
+        #[arg(value_name = "WORKFLOW", required_unless_present = "stdin")]
         workflow: Option<String>,
-        /// A workflow definition on the local daemon's disk, instead of a
-        /// catalogue workflow: validated first (every violation is listed),
-        /// then queued on the local daemon. Not accepted by any other
-        /// server (see `capabilities`).
-        #[arg(
-            long,
-            value_name = "PATH",
-            conflicts_with_all = [
-                "workflow_version", "profile", "harness"
-            ]
-        )]
-        file: Option<PathBuf>,
         /// Workflow version; the server catalogue's when omitted.
         #[arg(long = "workflow-version", value_name = "N")]
         workflow_version: Option<u32>,
         /// Workflow input, `name=value` (repeatable). A value that reads as
-        /// JSON is taken as that; with `--file` the declared type decides.
+        /// JSON is taken as that.
         #[arg(long = "input", value_name = "NAME=VALUE")]
         inputs: Vec<String>,
         /// Registered repository for a workspace the workflow leaves to be
@@ -280,7 +262,7 @@ pub enum TaskCommand {
         /// "task_id"}`. WORKFLOW and the options given as well override it:
         /// a value replaces the object's, an input or a workspace choice
         /// replaces the object's of the same name.
-        #[arg(long, conflicts_with = "file")]
+        #[arg(long)]
         stdin: bool,
     },
     /// In an observer's script only (`NARSOR_OBSERVER_RUN` set): answers
@@ -534,15 +516,15 @@ pub enum TaskCommand {
     /// Lists the workflows a task can be created from, with their source,
     /// description and inputs.
     Workflows,
-    /// Checks a workflow file on the local daemon's disk and lists every
-    /// violation. Fails when there is one.
+    /// Checks a workflow file on this machine and lists every violation:
+    /// its text is sent to the server, which checks it. Fails when there is
+    /// one.
     Validate {
         /// The workflow definition.
         #[arg(value_name = "PATH")]
         path: PathBuf,
     },
-    /// Shows what the control plane offers: workflow paths, old executions,
-    /// local repository paths.
+    /// Shows what the control plane offers: local repository paths.
     Capabilities,
 }
 
@@ -955,29 +937,6 @@ async fn current_generation(client: &ApiClient, task_id: &str) -> Result<u64> {
     Ok(task.generation)
 }
 
-/// Refuses unless the control plane is a trusted local daemon: the only one
-/// that reads workflow files of its own disk for its owner. Any other
-/// server is refused with the reason it gives.
-pub(super) async fn require_local_daemon(client: &ApiClient, what: &str) -> Result<()> {
-    let capabilities = client
-        .control_capabilities()
-        .await
-        .map_err(|error| failure("Could not read the server's capabilities", error))?;
-    if capabilities.workflow_paths {
-        return Ok(());
-    }
-    let reason = capabilities
-        .workflow_paths_reason
-        .as_deref()
-        .map(|reason| format!(": {reason}"))
-        .unwrap_or_default();
-    Err(CliError::failure(format!(
-        "{what} needs the local daemon; '{}' is not one{}",
-        without_unsafe_chars(&capabilities.connection_name),
-        without_unsafe_chars(&reason)
-    )))
-}
-
 /// The answer of `task input` from its command-line pieces: the form's
 /// fields, the step's `artifacts` and `variables`, the chosen label and a
 /// remark.
@@ -1110,7 +1069,6 @@ pub fn create_request(
 ) -> Result<Option<(CreateTaskRequest, Option<u32>)>> {
     let TaskCommand::Create {
         workflow,
-        file: None,
         workflow_version,
         inputs,
         repositories,
@@ -1231,18 +1189,6 @@ pub async fn task(
             "narsor-cli task decide is for the script of an observer run only: {} is not set",
             super::observer_effect::OBSERVER_RUN_ENV
         ))),
-        TaskCommand::Create {
-            file: Some(file),
-            inputs,
-            repositories,
-            branches,
-            commits,
-            task_id,
-            ..
-        } => {
-            let workspaces = parse_workspaces(&repositories, &branches, &commits)?;
-            create_from_file(&client, &file, &inputs, workspaces, task_id).await
-        }
         TaskCommand::Create { .. } => {
             let (mut request, requested_version) = create.expect("built above");
             if requested_version.is_none() {

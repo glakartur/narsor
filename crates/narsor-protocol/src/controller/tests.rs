@@ -3,8 +3,8 @@ use chrono::Utc;
 
 use super::{usage_window_length, HarnessUsageReport, UsageLimit, UsageStatus};
 use super::{
-    AttentionItem, AttentionKind, CapabilitiesView, ConductorReadQuery, ControllerListResponse,
-    ControllerView, ConversationPageQuery, ConversationUnavailableReason, CreateEnrollmentRequest,
+    AttentionItem, AttentionKind, ConductorReadQuery, ControllerListResponse, ControllerView,
+    ConversationPageQuery, ConversationUnavailableReason, CreateEnrollmentRequest,
     CreateRepositoryRequest, CreateTaskRequest, EnrollmentResponse, ExecutionEventsQuery,
     ExecutionEventsResponse, ExecutionEventsSource, Freshness, InputStatus, InputView,
     LaunchRequest, MoveTaskRequest, MoveTaskTarget, Observation, ObservationView, ObservedSummary,
@@ -420,21 +420,6 @@ fn task_harness_keeps_its_tagged_wire_shape() {
 }
 
 #[test]
-fn capabilities_keep_optional_reason_omitted_when_absent() {
-    let value = serde_json::to_value(CapabilitiesView {
-        connection_name: "local".into(),
-        workflow_paths: true,
-        workflow_paths_reason: None,
-        local_repository_paths: true,
-    })
-    .unwrap();
-
-    assert_eq!(value["connection_name"], "local");
-    assert_eq!(value["workflow_paths"], true);
-    assert!(value.get("workflow_paths_reason").is_none());
-}
-
-#[test]
 fn workflow_input_keeps_the_wire_type_field_and_snake_case_value() {
     let value = serde_json::to_value(WorkflowInputView {
         name: "count".into(),
@@ -523,9 +508,9 @@ fn a_legacy_workflow_view_marks_builtin_support_as_unknown() {
 }
 
 #[test]
-fn workflow_validation_keeps_the_path_request_and_result_fields() {
+fn workflow_validation_sends_source_text_and_keeps_the_result_fields() {
     let request = ValidateWorkflowRequest {
-        path: "/workflows/task.yaml".into(),
+        source: "id: task\n".into(),
     };
     let response = ValidateWorkflowResponse {
         valid: false,
@@ -540,9 +525,15 @@ fn workflow_validation_keeps_the_path_request_and_result_fields() {
 
     let request = serde_json::to_value(request).unwrap();
     let response = serde_json::to_value(response).unwrap();
-    assert_eq!(request["path"], "/workflows/task.yaml");
+    assert_eq!(request["source"], "id: task\n");
     assert_eq!(response["violations"][0], "missing state");
     assert_eq!(response["state_count"], 0);
+}
+
+#[test]
+fn workflow_validation_refuses_a_path_from_an_old_client() {
+    let old = serde_json::json!({ "path": "/etc/passwd.yaml" });
+    assert!(serde_json::from_value::<ValidateWorkflowRequest>(old).is_err());
 }
 
 #[test]
