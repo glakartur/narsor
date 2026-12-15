@@ -354,24 +354,6 @@ impl ControlPlane {
             .find(|task| task.task_id == *task_id)
             .ok_or_else(|| OrchestrationError::TaskNotFound(task_id.clone()))?;
         check_movable(moved, expected_generation)?;
-        if let MoveTarget::Before(anchor) | MoveTarget::After(anchor) = target {
-            let listed = all.iter().find(|task| task.task_id == *anchor);
-            let archived = match listed {
-                Some(task) => !in_queue(task),
-                None => self
-                    .store()
-                    .archive_index()?
-                    .iter()
-                    .any(|row| row.task_id == *anchor),
-            };
-            if archived {
-                return Err(OrchestrationError::InvalidMoveAnchor {
-                    task_id: task_id.clone(),
-                    anchor: anchor.clone(),
-                    reason: "the anchor is archived and has no place in the queue",
-                });
-            }
-        }
         let tasks: Vec<&TaskRecord> = all.iter().filter(|task| in_queue(task)).collect();
 
         let before: Vec<&TaskId> = tasks.iter().map(|task| &task.task_id).collect();
@@ -436,10 +418,14 @@ impl ControlPlane {
     }
 
     /// Writes a task's new key without an event: only a move makes room
-    /// with it, and the move announces the new order.
+    /// with it, and the move announces the new order. A task archived since
+    /// the move listed it has no place in the queue and keeps its key.
     fn set_position_key(&self, task_id: &TaskId, key: u64) -> Result<()> {
         let _lock = self.store().lock_task(task_id)?;
         let mut record = self.store().load_task(task_id)?;
+        if !in_queue(&record) {
+            return Ok(());
+        }
         record.position_key = key;
         self.store().save_task(&mut record, TimelineWrite::Keep)
     }
@@ -630,4 +616,34 @@ impl TaskLoad {
 fn slots_in_use(tasks: &[TaskRecord]) -> u32 {
     let count = tasks.iter().filter(|task| task.holds_capacity()).count();
     u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orchestration::store::tests::{create_task, temp_store};
+    use crate::orchestration::{CommandRequest, OwnerCommand};
+
+    /// A move lists its neighbours before it locks each of them, so one can
+    /// be archived in between.
+    #[test]
+    fn a_neighbour_archived_during_a_move_keeps_the_key_its_header_has() {
+        let (root, _, control) = temp_store();
+        let neighbour = TaskId::parse("neighbour").unwrap();
+        create_task(&control, &neighbour);
+        control
+            .command(
+                &neighbour,
+                CommandRequest::new(OwnerCommand::Archive, "archive-1"),
+            )
+            .unwrap();
+        let archived = control.task(&neighbour).unwrap();
+
+        let written = control.set_position_key(&neighbour, archived.position_key + 1);
+        let stored = control.task(&neighbour);
+        let _ = std::fs::remove_dir_all(root);
+
+        written.unwrap();
+        assert_eq!(stored.unwrap(), archived);
+    }
 }

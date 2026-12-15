@@ -109,6 +109,13 @@ const REMOTE_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// for the runner's next poll before it can answer.
 const CONVERSATION_PAGE_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long listing the archived tasks may take on a loaded host: the
+/// server reads one header per archived task, and a busy machine can need
+/// more than a control request's bound. The read runs in a background job,
+/// so the longer wait does not stall the keys. A client with a longer own
+/// limit keeps it.
+const ARCHIVE_LIST_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How long listing the branches of a remote may take: the server lets
 /// `git ls-remote` run for 20 seconds, so the client waits a little longer
 /// and the server's own answer is the failure signal.
@@ -575,7 +582,14 @@ impl ApiClient {
         archived: bool,
     ) -> Result<TaskListResponse, ClientError> {
         let url = format!("{}/control/v1/tasks?archived={archived}", self.base_url);
-        self.get_json(&url).await
+        if !archived {
+            return self.get_json(&url).await;
+        }
+        let timeout = ARCHIVE_LIST_TIMEOUT.max(self.request_timeout);
+        self.call_json("GET", &url, |http, token| {
+            http.get(&url).bearer_auth(token).timeout(timeout)
+        })
+        .await
     }
 
     /// What the server offers: path validation, old executions, the name of
@@ -1137,11 +1151,13 @@ impl ApiClient {
     // -----------------------------------------------------------------
 
     /// The control plane's durable event stream (U2): every event after
-    /// `cursor` (all of them when `None`) exactly once, then live ones.
+    /// `cursor` (all of them when `None`), then live ones.
     ///
     /// Each item carries the cursor *after* it; reconnecting with the last
-    /// one seen resumes without a gap or a repeat. `task_id` restricts the
-    /// stream to one task. The stream never ends on content.
+    /// one seen resumes without a repeat. `task_id` restricts the stream to
+    /// one task, active or archived. Without it the replay covers the active
+    /// tasks only: a task archived while the client was away sends no event.
+    /// The stream never ends on content.
     pub fn stream_control_events(
         &self,
         cursor: Option<&str>,
@@ -1171,8 +1187,9 @@ impl ApiClient {
     /// was opened with expires (network mode ends the stream at exactly that
     /// moment), a proxy recycles the connection, the daemon restarts. This
     /// stream reconnects after each of them from the cursor of the last
-    /// event it yielded, so nothing is missed or repeated, re-reading the
-    /// token when the reconnect draws a `401`.
+    /// event it yielded, re-reading the token when the reconnect draws a
+    /// `401`. It repeats no event, and it misses none of a task that is still
+    /// active; without `task_id`, a task archived in between sends no event.
     ///
     /// A failed (re)connect is yielded as an `Err` item — a client shows it
     /// as "reconnecting" — and retried after a growing delay

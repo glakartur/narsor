@@ -59,8 +59,13 @@ impl Store {
 
     /// Creates `id` and drives it to `Running`.
     pub(crate) fn running(&self, id: &str) {
+        self.running_with(id, launch_spec());
+    }
+
+    /// [`Self::running`] with a launch spec of its own.
+    pub(crate) fn running_with(&self, id: &str, launch_spec: TaskLaunchSpec) {
         self.control
-            .create_task(NewTask::new(task(id), OwnerRef::new(OWNER), launch_spec()))
+            .create_task(NewTask::new(task(id), OwnerRef::new(OWNER), launch_spec))
             .unwrap();
         let policy = SchedulingPolicy {
             max_concurrent_tasks: Some(16),

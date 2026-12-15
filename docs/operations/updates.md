@@ -4,6 +4,66 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to the headers of archived tasks
+
+This update makes the History open quickly on a busy server. The server keeps
+a header of each archived task, ready to list, and reads no full task record
+for the list. The headers replace the archive index. The first start of the
+server converts the stored data.
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| List of archived tasks | Reads the full record of each archived task. | Reads the headers in `orchestration/archive/headers/YYYY-MM.jsonl`, one file for each month (UTC) of archiving. A task without a current header is read from its record. |
+| Archive index | `orchestration/archive/index.jsonl` and `index.lock`. | Removed. The folders in `orchestration/archive/tasks/` say which archived tasks exist. |
+| Archived task that cannot be read | Can make the list fail. | Left out of the list. The server logs a warning. |
+| Event stream of all tasks | After a reconnect, also sends the last event of a task archived meanwhile. | After a reconnect, sends events of active tasks only. A connected client still gets the `Archived` event at once. The stream of one task (`?task_id=`) does not change. |
+| Queue number of a new task | Above the numbers of all tasks. | Above the numbers of the active tasks. It can repeat the number of an archived task. |
+
+### Before the update
+
+Back up `{state}/narsor-server/orchestration`. You need the backup to go back
+to an earlier release.
+
+### The conversion
+
+The first start of the server converts the store before the API serves. You do
+nothing.
+
+- The server writes a header for each archived task and logs `wrote the header
+  of an archived task` for each one.
+- The server then deletes `index.jsonl` and `index.lock`.
+- If a header cannot be written, the server logs a warning and keeps the two
+  files. The next start tries again. Until then the task is listed from its
+  record.
+- If another file of an archived task is damaged, for example
+  `runner-session.json`, the server cannot make the header or list the task
+  from its record. The task is left out of the list with a warning. The two
+  files stay until you repair the file and start the server again.
+- An archived record that this server cannot read gets no header, and its task
+  is left out of the list. It does not keep the two files. The task is listed
+  again only after you repair the record and restart the server.
+
+### Rollback
+
+The task records do not change, but a server of the earlier release finds no
+archive index. Its History shows only the tasks that it archives or changes
+itself, and it can give a new task the queue number of an archived task. To
+roll back, stop the server and replace the whole
+`{state}/narsor-server/orchestration` folder with the backup. Do not copy the
+backup over the folder: headers of later data would stay.
+
+If a server of the earlier release ran on the converted data without the
+backup, you can update again with no manual step. That server writes a new
+`index.jsonl` when it changes an archived task. The next start finds the file,
+compares each header with its record, and writes the headers that differ.
+
+If you put back archived tasks from a backup and keep the current
+`orchestration/archive/headers/`, delete that folder before the start. The
+server does not look for such a change when there is no `index.jsonl`, and a
+header of later data stays in use. The start then writes all headers again.
+
 ## Update that removes workflow paths from the API
 
 This update stops every server from opening a workflow file at a path that a
@@ -296,7 +356,7 @@ changes, and the first start of the server converts it.
 | Task record (`task.json`) | Version 3. It holds the whole timeline of the last runner snapshot: one link per event, up to 8 MiB. | Version 4. It holds no timeline: only the digests of it and the name of its history file. |
 | Timeline of a task | In the record. | `steps.json` holds one header row per step. `history-{n}.jsonl` holds the event links and the attempt, execution and session ids of each step. A runner report appends only what is new. |
 | Archived task | In `orchestration/tasks/{task}/`, with its full last snapshot. Every scan reads it. | In `orchestration/archive/tasks/{task}/`, with its record, its credentials and its last event. Its history file is deleted. The History view shows the step headers frozen at archive, as before. |
-| Archive index | None. | `orchestration/archive/index.jsonl`: one line per archived task (task, owner, backend, queue number, position key, revision, archive time). The task list and the event stream take what they need of archived tasks from it. |
+| Archive index (replaced, see [Update to the headers of archived tasks](#update-to-the-headers-of-archived-tasks)) | None. | `orchestration/archive/index.jsonl`: one line per archived task (task, owner, backend, queue number, position key, revision, archive time). The task list and the event stream take what they need of archived tasks from it. |
 | Slow owner request | Nothing in the server log. | A warning `control plane: slow owner request` for each owner request of 400 ms or more (half the owner client limit). |
 
 The warning has these fields: `kind` (the route), `task` (`none` for a

@@ -250,8 +250,8 @@ Two things hold events of a task, and they differ:
   the highest stored one; it writes the history file again only when an older
   link changed. The task list and the scans read neither file. Archive keeps a
   trimmed copy of the step headers in the record and deletes the history file,
-  and an archived task moves into the archive folder. It costs the reads of
-  active tasks one line of the archive index.
+  and an archived task moves into the archive folder. The reads of active
+  tasks read nothing from there.
 - The event log of the control plane (`events/` in the task directory). Archive
   deletes all of its events except the last one, when the task becomes
   `Archived`. The last event stays because it is also in the record, and the

@@ -177,18 +177,27 @@ pub const ORCHESTRATION_DIR: &str = "orchestration";
 pub const ORCHESTRATION_TASKS_DIR: &str = "tasks";
 
 /// Directory of the archived tasks, inside [`ORCHESTRATION_DIR`]: their
-/// folders in [`ORCHESTRATION_TASKS_DIR`] below it, and the archive index.
+/// folders in [`ORCHESTRATION_TASKS_DIR`] below it, and their headers.
 pub const ORCHESTRATION_ARCHIVE_DIR: &str = "archive";
 
-/// One line per archived task, inside [`ORCHESTRATION_ARCHIVE_DIR`].
+/// The list of archived tasks an older server kept, inside
+/// [`ORCHESTRATION_ARCHIVE_DIR`]. A start deletes it.
 pub const ARCHIVE_INDEX_FILE: &str = "index.jsonl";
 
-/// Advisory lock serializing the appends to [`ARCHIVE_INDEX_FILE`].
+/// The lock file of [`ARCHIVE_INDEX_FILE`], deleted with it.
 pub const ARCHIVE_INDEX_LOCK_FILE: &str = "index.lock";
 
-/// One empty file per archived task whose write is committed and whose
-/// index line may not be, inside [`ORCHESTRATION_ARCHIVE_DIR`].
+/// One empty file per archived task whose header may not be the one of
+/// its committed record, inside [`ORCHESTRATION_ARCHIVE_DIR`].
 pub const ARCHIVE_PENDING_DIR: &str = "pending";
+
+/// One `YYYY-MM.jsonl` file of archived task headers per month, inside
+/// [`ORCHESTRATION_ARCHIVE_DIR`].
+pub const ARCHIVE_HEADERS_DIR: &str = "headers";
+
+/// Advisory lock serializing the appends to the files in
+/// [`ARCHIVE_HEADERS_DIR`]; it lies beside that folder, not in it.
+pub const ARCHIVE_HEADERS_LOCK_FILE: &str = "headers.lock";
 
 /// The orchestration record of one task.
 pub const TASK_RECORD_FILE: &str = "task.json";
@@ -646,6 +655,17 @@ impl ServerStatePaths {
     /// `{state}/narsor-server/orchestration/archive/pending`
     pub fn orchestration_archive_pending_dir(&self) -> PathBuf {
         self.orchestration_archive_dir().join(ARCHIVE_PENDING_DIR)
+    }
+
+    /// `{state}/narsor-server/orchestration/archive/headers`
+    pub fn orchestration_archive_headers_dir(&self) -> PathBuf {
+        self.orchestration_archive_dir().join(ARCHIVE_HEADERS_DIR)
+    }
+
+    /// `{state}/narsor-server/orchestration/archive/headers.lock`
+    pub fn orchestration_archive_headers_lock_file(&self) -> PathBuf {
+        self.orchestration_archive_dir()
+            .join(ARCHIVE_HEADERS_LOCK_FILE)
     }
 
     /// `{state}/narsor-server/orchestration/tasks/create.lock`

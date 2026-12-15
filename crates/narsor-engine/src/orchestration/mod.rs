@@ -21,6 +21,7 @@
 //! local crash recovery (`engine::recovery`) never sees them; use
 //! [`ControlPlane::recover`] at startup instead.
 
+mod archive_headers;
 pub mod control_plane;
 pub mod error;
 pub(crate) mod history;

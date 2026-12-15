@@ -1506,13 +1506,12 @@ pub async fn task(
                 print_event(event);
             }
             if follow {
-                // The listing's cursor covers every task; the stream is
-                // restricted to this one, from now on.
-                let listing = client
-                    .control_tasks()
-                    .await
-                    .map_err(|error| failure("Could not read the stream cursor", error))?;
-                follow_events(&client, Some(listing.cursor), Some(task_id)).await?;
+                // From the last event printed above. The cursor of a task list
+                // would not do: it does not name an archived task.
+                let cursor = events
+                    .last()
+                    .map(|event| format!("{}:{}", event.task_id, event.sequence));
+                follow_events(&client, cursor, Some(task_id)).await?;
             }
             Ok(())
         }

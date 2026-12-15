@@ -16,6 +16,7 @@ use narsor_engine::auth::{ControllerCredential, ControllerKey};
 use narsor_engine::controller_protocol::credentials::{
     ControllerAuthenticator, CredentialStore, EnrollmentRecord,
 };
+use narsor_engine::controller_protocol::ProtocolService;
 use narsor_engine::domain::{TaskId, TaskLaunchSpec, TaskRepositorySource};
 use narsor_engine::orchestration::{
     BackendLease, CommandRequest, ControlPlane, ControllerReport, Observation, ObservedSummary,
@@ -30,8 +31,6 @@ const LOCAL_SPEC: &str =
     include_str!("../fixtures/persisted/launch_spec_local_secrets_before_backend_removal.json");
 const TASK_RECORD: &str =
     include_str!("../fixtures/persisted/task_record_before_backend_removal.json");
-const ARCHIVE_INDEX: &str =
-    include_str!("../fixtures/persisted/archive_index_before_backend_removal.jsonl");
 const LEASE: &str = include_str!("../fixtures/persisted/backend_lease_before_backend_removal.json");
 const CONTROLLER_RECORD: &str =
     include_str!("../fixtures/persisted/controller_record_before_backend_removal.json");
@@ -165,7 +164,6 @@ fn a_task_stored_with_a_backend_id_runs_its_whole_life_on_the_one_queue() {
         paths.orchestration_task_file("task-active"),
         &stored.to_string(),
     );
-    root.place(paths.orchestration_archive_index_file(), ARCHIVE_INDEX);
     let old_lease = paths.orchestration_dir().join("backends/k8s/lease.json");
     root.place(old_lease.clone(), LEASE);
     let control = ControlPlane::new(paths.clone());
@@ -230,18 +228,22 @@ fn a_task_stored_with_a_backend_id_runs_its_whole_life_on_the_one_queue() {
         saved["launch_spec"]["environment"]["secrets"][0]["backend"], "k8s",
         "the hashed secret reference keeps its stored bytes"
     );
-    let rows = control.store().archive_index().unwrap();
-    assert_eq!(rows.len(), 2, "the old line and the new one");
-    let old_row = rows
-        .iter()
-        .find(|row| row.task_id.as_str() == "task-archived")
-        .expect("the old row loads");
-    assert_eq!(old_row.position_key, 1_797_076_800_000_001);
-    let index = fs::read_to_string(paths.orchestration_archive_index_file()).unwrap();
-    assert!(
-        !index.lines().last().unwrap().contains("backend_id"),
-        "{index}"
+    let service = ProtocolService::new(
+        control.clone(),
+        crate::environment_support::seeded_resolver(&root.0),
     );
+    let listed = service
+        .list_tasks_where(&archived.owner, Some(true))
+        .unwrap()
+        .tasks;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].task_id, task);
+    let headers = fs::read_dir(paths.orchestration_archive_headers_dir())
+        .unwrap()
+        .map(|file| fs::read_to_string(file.unwrap().path()).unwrap())
+        .collect::<String>();
+    assert!(headers.contains("task-active"), "{headers}");
+    assert!(!headers.contains("backend_id"), "{headers}");
 }
 
 /// The controller and enrollment records stored with a backend id load,

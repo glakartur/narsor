@@ -107,10 +107,12 @@ pub type ConversationPage = narsor_protocol::api::ConversationResponse;
 /// every task.
 ///
 /// Each task's log is gapless and ordered, so "everything after this
-/// cursor" is well defined per task and exactly-once across reconnects —
+/// cursor" is well defined per task, and a reconnect repeats none of it —
 /// no global sequence (and no extra file every mutation would have to
 /// update under a global lock) is needed for the few tasks one installation
-/// runs. Text form: `task-a:5,task-b:3`; task ids never contain `:` or `,`.
+/// runs. The stream of all tasks covers the active ones only: a task that is
+/// archived while the client is away sends no event there. Text form:
+/// `task-a:5,task-b:3`; task ids never contain `:` or `,`.
 /// The empty string is the start of the stream.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StreamCursor(BTreeMap<TaskId, u64>);

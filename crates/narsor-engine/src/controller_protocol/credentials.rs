@@ -770,13 +770,20 @@ impl CredentialStore {
 
     /// Records contact from `identity` and, when `renew_for` is given,
     /// extends its credential. `None` when the session was replaced
-    /// meanwhile — the caller's incarnation is no longer current.
+    /// meanwhile — the caller's incarnation is no longer current — or the
+    /// task is in the archive: `verify_runner` refuses such a task,
+    /// but a request it let through before the archive may get the lock only
+    /// now, and the header of the task already holds its last contact.
     pub fn touch_runner(
         &self,
         identity: &RunnerIdentity,
         renew_for: Option<Duration>,
     ) -> Result<Option<RunnerSession>> {
-        let _lock = self.control.store().lock_task(&identity.task_id)?;
+        let store = self.control.store();
+        let _lock = store.lock_task(&identity.task_id)?;
+        if store.is_in_archive(&identity.task_id) {
+            return Ok(None);
+        }
         let Some(mut session) = self.session_of(identity.role, &identity.task_id)? else {
             return Ok(None);
         };

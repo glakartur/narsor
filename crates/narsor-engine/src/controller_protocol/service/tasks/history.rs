@@ -123,7 +123,9 @@ impl ProtocolService {
 
     /// Every event the owner has not seen yet according to `cursor`, merged
     /// across tasks in commit-time order (each task's own order kept), with
-    /// `cursor` advanced past them. `only` restricts it to one task.
+    /// `cursor` advanced past them. `only` restricts it to one task, active or
+    /// archived; without it only the active tasks are read, and what `cursor`
+    /// says of an archived task is ignored.
     pub fn catch_up(
         &self,
         owner: &OwnerRef,
@@ -132,27 +134,7 @@ impl ProtocolService {
     ) -> ProtocolResult<Vec<ControlEventEnvelope>> {
         let task_ids = match only {
             Some(task_id) => vec![task_id.clone()],
-            None => {
-                // The active tasks first, the archive index second: a task
-                // that moves between the two is seen at least once. An
-                // archived task is opened only when it has an event the
-                // cursor has not seen.
-                let store = self.control.store();
-                let mut task_ids = store.list_task_ids()?;
-                let listed: std::collections::HashSet<TaskId> = task_ids.iter().cloned().collect();
-                task_ids.extend(
-                    store
-                        .archive_index()?
-                        .into_iter()
-                        .filter(|row| {
-                            row.owner == *owner
-                                && !listed.contains(&row.task_id)
-                                && cursor.position(&row.task_id) < row.revision
-                        })
-                        .map(|row| row.task_id),
-                );
-                task_ids
-            }
+            None => self.control.store().list_task_ids()?,
         };
         let mut per_task = Vec::new();
         for task_id in task_ids {

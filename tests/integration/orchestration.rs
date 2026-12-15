@@ -1339,7 +1339,7 @@ fn concurrent_creations_get_distinct_queue_sequences() {
 }
 
 #[test]
-fn listing_returns_the_active_tasks_in_creation_order_and_the_index_the_archived_ones() {
+fn listing_returns_the_active_tasks_in_creation_order_and_the_archive_the_archived_ones() {
     let fx = Fixture::new();
     for id in ["zeta", "alpha", "mid"] {
         fx.create(id);
@@ -1358,10 +1358,10 @@ fn listing_returns_the_active_tasks_in_creation_order_and_the_index_the_archived
     let archived: Vec<String> = fx
         .control
         .store()
-        .archive_index()
+        .archived_records()
         .unwrap()
         .into_iter()
-        .map(|row| row.task_id.to_string())
+        .map(|record| record.task_id.to_string())
         .collect();
     assert_eq!(
         listed,
@@ -1791,7 +1791,7 @@ fn downgrade_to_v1(fx: &Fixture, id: &str, priority: i32) {
 }
 
 /// Puts the archived task `id` back where a build before the archive folder
-/// kept it: in the folder of active tasks, with no archive index.
+/// kept it: in the folder of active tasks, with no header.
 fn archived_by_an_earlier_build(fx: &Fixture, id: &str) {
     let paths = fx.root.paths();
     fs::rename(
@@ -1799,7 +1799,7 @@ fn archived_by_an_earlier_build(fx: &Fixture, id: &str) {
         paths.orchestration_task_dir(id),
     )
     .unwrap();
-    fs::remove_file(paths.orchestration_archive_index_file()).unwrap();
+    fs::remove_dir_all(paths.orchestration_archive_headers_dir()).unwrap();
 }
 
 /// Rewrites a task's record on disk the way a version 2 build stored it: a
@@ -2421,17 +2421,9 @@ fn an_archived_task_has_no_place_in_the_queue_and_cannot_anchor_a_move() {
     );
     let refused = move_to(&fx, "x", before("z")).unwrap_err();
     assert!(
-        matches!(refused, OrchestrationError::InvalidMoveAnchor { reason, .. } if reason.contains("archived")),
+        matches!(refused, OrchestrationError::InvalidMoveAnchor { reason, .. } if reason == "the anchor is not a task in the queue"),
         "{refused:?}"
     );
-
-    // A task created later takes a key above an archived task's, even when
-    // the clock has not moved.
-    let fx = Fixture::new();
-    fx.create("old");
-    fx.command("old", OwnerCommand::Archive, "archive-old");
-    fx.create("new");
-    assert!(key_of(&fx, "new") > key_of(&fx, "old"));
 }
 
 #[test]

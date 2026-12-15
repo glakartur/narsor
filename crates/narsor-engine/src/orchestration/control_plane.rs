@@ -16,6 +16,7 @@
 //! store's protocol (see [`super::store`]), so concurrent callers serialize
 //! and none loses another's update.
 
+use super::archive_headers::{self, ArchiveHeader, ARCHIVE_HEADER_VERSION};
 use super::error::{OrchestrationError, Result};
 use super::lifecycle::{command_effect, observation_effect, CommandEffect, ObservationEffect};
 use super::model::{
@@ -32,7 +33,9 @@ use super::resume::{
     ResumePolicy,
 };
 use super::runner_state::redeclare_gates;
-use super::store::{OrchestrationStore, TimelineWrite};
+use super::store::{archived_at, OrchestrationStore, TimelineWrite};
+use crate::controller_protocol::error::ProtocolResult;
+use crate::controller_protocol::service::archived_summary;
 use crate::domain::{ResolvedEnvironment, TaskId};
 use crate::engine::Timeline;
 use crate::persistence::{ExecutionStore, ServerStatePaths};
@@ -79,6 +82,9 @@ pub struct OrchestrationRecovery {
     /// crash cut short or that an earlier build archived in place, and
     /// archived records this build cannot read, moved as they are.
     pub archived_moves: Vec<TaskId>,
+    /// Archived tasks whose header was missing, not current or marked as
+    /// pending, and was written now.
+    pub written_headers: Vec<TaskId>,
     /// Records of an earlier version converted to the current one: the
     /// timeline moved out of the record into files of its own.
     pub converted_records: Vec<TaskId>,
@@ -171,26 +177,16 @@ impl ControlPlane {
             };
         }
 
-        // Records are never deleted (archive keeps a tombstone, and the
-        // archive index a line), so the maximum over all of them only ever
-        // grows: no separate counter file that could drift from the records
-        // it numbers. The active tasks first, the index second: a task
-        // that moves between the two is counted at least once.
+        // Both numbers count above the active tasks only. The key orders the
+        // queue, and it also follows the time of creation. The queue number
+        // only breaks ties between equal keys, so it may repeat the number
+        // of an archived task. No separate counter file could drift from the
+        // records it numbers.
         let _schedule = self.store.lock_schedule()?;
-        let tasks = self.store.list_tasks()?;
-        let archived = self.store.archive_index()?;
-        let numbered = tasks
-            .iter()
-            .map(|task| (task.queue_sequence, task.position_key))
-            .chain(
-                archived
-                    .iter()
-                    .map(|row| (row.queue_sequence, row.position_key)),
-            );
         let (mut queue_sequence, mut last_key) = (0, None);
-        for (sequence, key) in numbered {
-            queue_sequence = queue_sequence.max(sequence);
-            last_key = last_key.max(Some(key));
+        for task in self.store.list_tasks()? {
+            queue_sequence = queue_sequence.max(task.queue_sequence);
+            last_key = last_key.max(Some(task.position_key));
         }
         let queue_sequence = queue_sequence + 1;
         let now = self.clock.now();
@@ -1233,7 +1229,8 @@ impl ControlPlane {
         let mut redeclared_gates = Vec::new();
         let mut server_assembled_tasks = 0;
         // Nothing will run an archived record this build cannot read: it
-        // goes into the archive as it is, so no scan opens it again.
+        // goes into the archive as it is, so no scan of the active tasks
+        // opens it again. A read of the archive leaves it out.
         let mut archived_moves = self.store.move_unreadable_archives()?;
         for task_id in self.store.list_task_ids()? {
             let _lock = self.store.lock_task(&task_id)?;
@@ -1302,6 +1299,11 @@ impl ControlPlane {
             }
         }
         archived_moves.extend(self.store.finish_archive_moves()?);
+        // Without its header a task is read from its record.
+        let written_headers = self.repair_archive_headers().unwrap_or_else(|error| {
+            tracing::warn!(%error, "recovery: cannot write the headers of archived tasks; skipped");
+            Vec::new()
+        });
         let materials = crate::materials::MaterialStore::new(
             self.store.paths(),
             crate::materials::MaterialLimits::default(),
@@ -1325,11 +1327,141 @@ impl ControlPlane {
             adopted_losses,
             pruned_event_logs,
             archived_moves,
+            written_headers,
             converted_records,
             unconverted_records,
             redeclared_gates,
             server_assembled_tasks,
         })
+    }
+
+    /// Writes the header of every archived task that has no current one or is
+    /// marked as pending, and removes the marks. Returns the tasks whose
+    /// header it wrote.
+    ///
+    /// An archive index says that an older server may have written since the
+    /// headers: it leaves neither a header nor a mark. Then, and only then,
+    /// the record of every other task is read too, and a header of another
+    /// revision is written again.
+    ///
+    /// Deletes the archive index of an older server at the end, unless a
+    /// header failed: the next start then tries again. A record this build
+    /// cannot read gets no header and is no failure.
+    fn repair_archive_headers(&self) -> Result<Vec<TaskId>> {
+        let current = archive_headers::read_all(self.store.paths())?;
+        let mut pending = self.store.pending_archive_writes()?;
+        let older_server_wrote = self.store.has_old_index_file();
+        let mut headers = Vec::new();
+        let mut failed = false;
+        for task_id in self.store.archived_task_ids()? {
+            let usable = current
+                .get(&task_id)
+                .filter(|_| !pending.contains(&task_id))
+                .map(|header| header.revision);
+            if usable.is_some() && !older_server_wrote {
+                continue;
+            }
+            let made = self.stored_archive_header(&task_id, usable);
+            if usable.is_some() && !matches!(made, Ok(None)) {
+                // Until its new header is written, the task is listed from
+                // its record.
+                match self.store.mark_archive_write(&task_id) {
+                    Ok(()) => drop(pending.insert(task_id.clone())),
+                    Err(error) => {
+                        failed = true;
+                        tracing::warn!(
+                            task_id = %task_id,
+                            %error,
+                            "recovery: cannot mark the old header of an archived task; skipped"
+                        );
+                    }
+                }
+            }
+            match made {
+                Ok(header) => headers.extend(header),
+                Err(error) => {
+                    failed = true;
+                    tracing::warn!(
+                        task_id = %task_id,
+                        %error,
+                        "recovery: cannot make the header of an archived task; skipped"
+                    );
+                }
+            }
+        }
+        archive_headers::append(self.store.paths(), &headers)?;
+        for header in &headers {
+            if !pending.contains(&header.task_id) {
+                continue;
+            }
+            if let Err(error) = self
+                .store
+                .finish_header_repair(&header.task_id, header.revision)
+            {
+                failed = true;
+                tracing::warn!(
+                    task_id = %header.task_id,
+                    %error,
+                    "recovery: cannot remove the mark of an archived task; skipped"
+                );
+            }
+        }
+        if !failed {
+            if let Err(error) = self.store.delete_old_index_files() {
+                tracing::warn!(%error, "recovery: cannot delete the old archive index; skipped");
+            }
+        }
+        Ok(headers.into_iter().map(|header| header.task_id).collect())
+    }
+
+    /// The header of the stored record of `task_id`; `None` when this build
+    /// cannot read the record, or when the record is still of the revision
+    /// `known`.
+    fn stored_archive_header(
+        &self,
+        task_id: &TaskId,
+        known: Option<u64>,
+    ) -> ProtocolResult<Option<ArchiveHeader>> {
+        match self.store.lock_archived_task(task_id)? {
+            Some((_lock, record)) if known != Some(record.revision) => {
+                self.archive_header(&record).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// The header of the archived task of `record`. Call under the task's
+    /// lock.
+    fn archive_header(&self, record: &TaskRecord) -> ProtocolResult<ArchiveHeader> {
+        Ok(ArchiveHeader {
+            version: ARCHIVE_HEADER_VERSION,
+            task_id: record.task_id.clone(),
+            owner: record.owner.clone(),
+            revision: record.revision,
+            position_key: record.position_key,
+            archived_at: archived_at(record),
+            summary: archived_summary(self, record)?,
+        })
+    }
+
+    /// Writes what the archive keeps of the committed `record` of an
+    /// `Archived` task, and moves the task there unless it is `in_archive`.
+    fn complete_archive(&self, record: &TaskRecord, in_archive: bool) -> Result<()> {
+        let header = self
+            .archive_header(record)
+            .inspect_err(|error| {
+                tracing::warn!(
+                    task_id = %record.task_id,
+                    %error,
+                    "cannot make the header of an archived task; the next start does"
+                );
+            })
+            .ok();
+        if in_archive {
+            self.store.finish_archive_write(record, header.as_ref())
+        } else {
+            self.store.move_to_archive(record, header.as_ref())
+        }
     }
 
     /// Gives a task interrupted (or unknown) before losses were remembered
@@ -1434,19 +1566,14 @@ impl ControlPlane {
                     );
                 }
                 // Nor does one of the archive: the next start completes it.
-                let archived = if in_archive {
-                    self.store.finish_archive_write(&record)
-                } else if record.runner_state == RunnerState::Archived {
-                    self.store.move_to_archive(&record)
-                } else {
-                    Ok(())
-                };
-                if let Err(error) = archived {
-                    tracing::warn!(
-                        task_id = %record.task_id,
-                        %error,
-                        "cannot complete the archive of a task; the next start does"
-                    );
+                if in_archive || record.runner_state == RunnerState::Archived {
+                    if let Err(error) = self.complete_archive(&record, in_archive) {
+                        tracing::warn!(
+                            task_id = %record.task_id,
+                            %error,
+                            "cannot complete the archive of a task; the next start does"
+                        );
+                    }
                 }
                 Ok((record, value))
             }
