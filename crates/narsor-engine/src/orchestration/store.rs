@@ -1288,7 +1288,7 @@ fn is_archived_record(raw: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     const ARCHIVED_V3: &[u8] =
@@ -1340,7 +1340,7 @@ mod tests {
 
     /// A store in a fresh temporary state root, with the control plane
     /// that creates its tasks.
-    fn temp_store() -> (
+    pub(in crate::orchestration) fn temp_store() -> (
         PathBuf,
         ServerStatePaths,
         crate::orchestration::ControlPlane,
@@ -1352,7 +1352,10 @@ mod tests {
     }
 
     /// Creates a queued task `task_id` through the control plane.
-    fn create_task(control: &crate::orchestration::ControlPlane, task_id: &TaskId) {
+    pub(in crate::orchestration) fn create_task(
+        control: &crate::orchestration::ControlPlane,
+        task_id: &TaskId,
+    ) {
         use crate::domain::{
             GitIdentity, ResolvedEnvironment, ResourceProfile, TaskLaunchSpec, TaskRepository,
             TaskRepositorySource, TaskWorkspace,

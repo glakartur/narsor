@@ -5,8 +5,10 @@
 use std::fs;
 use std::str::FromStr;
 
-use chrono::Utc;
-use narsor_engine::controller_protocol::{OwnerCommandRequest, StreamCursor};
+use chrono::{Duration, Utc};
+use narsor_engine::controller_protocol::{
+    CredentialStore, OwnerCommandRequest, RunnerIdentity, RunnerRole, StreamCursor,
+};
 use narsor_engine::orchestration::{
     archived_timeline, CommandRequest, ControllerReport, MoveTarget, NewTask, Observation,
     ObservedSummary, OrchestrationError, OwnerCommand, OwnerRef, RunnerState, SchedulingPolicy,
@@ -105,8 +107,8 @@ impl Store {
         }
     }
 
-    /// The revision in the last header line of `id`.
-    fn header_revision(&self, id: &str) -> Option<u64> {
+    /// The last header line of `id`.
+    fn header(&self, id: &str) -> Option<serde_json::Value> {
         let dir = self.paths().orchestration_archive_headers_dir();
         self.header_files()
             .iter()
@@ -115,9 +117,12 @@ impl Store {
                 text.lines().map(str::to_string).collect::<Vec<_>>()
             })
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
-            .filter(|header| header["task_id"] == id)
-            .filter_map(|header| header["revision"].as_u64())
-            .next_back()
+            .rfind(|header| header["task_id"] == id)
+    }
+
+    /// The revision in the last header line of `id`.
+    fn header_revision(&self, id: &str) -> Option<u64> {
+        self.header(id)?["revision"].as_u64()
     }
 
     /// Replaces the header line of each task with what `edit` makes of it:
@@ -409,6 +414,55 @@ fn a_header_that_cannot_be_written_does_not_stop_the_archive() {
         Some(store.revision("task-1"))
     );
     assert!(store.pending_marks().is_empty());
+}
+
+#[test]
+fn a_runner_contact_after_the_archive_changes_neither_the_session_nor_what_the_header_says() {
+    let store = Store::new();
+    store.running("task-1");
+    store.report("task-1", timeline(3));
+    let credentials = CredentialStore::new(store.control.clone());
+    let runner = RunnerIdentity {
+        role: RunnerRole::Worker,
+        task_id: task("task-1"),
+        launch_generation: 1,
+        incarnation: "pod-g1".to_string(),
+    };
+    credentials
+        .issue_runner_session(
+            runner.role,
+            &runner.task_id,
+            &runner.incarnation,
+            runner.launch_generation,
+            1,
+            Duration::minutes(15),
+        )
+        .unwrap();
+    credentials.touch_runner(&runner, None).unwrap().unwrap();
+    store
+        .control
+        .command(
+            &task("task-1"),
+            CommandRequest::new(OwnerCommand::Archive, "archive-1"),
+        )
+        .unwrap();
+    store.resources_deleted("task-1").unwrap();
+    let session = credentials.runner_session(&runner.task_id).unwrap();
+
+    // The request was verified before the archive and gets the lock after it.
+    let touched = credentials.touch_runner(&runner, None).unwrap();
+
+    assert_eq!(touched, None);
+    assert_eq!(
+        credentials.runner_session(&runner.task_id).unwrap(),
+        session
+    );
+    let contact = session.unwrap().last_contact_at;
+    assert!(contact.is_some());
+    assert_eq!(
+        store.header("task-1").unwrap()["summary"]["runner"]["last_contact_at"],
+        serde_json::to_value(contact).unwrap()
+    );
 }
 
 #[test]
