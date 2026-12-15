@@ -1,0 +1,384 @@
+{
+  "record_version": 4,
+  "task_id": "task-archived",
+  "owner": "oidc:https://issuer.example|owner",
+  "assignment": {
+    "resource_key": "task-archived"
+  },
+  "launch_spec": {
+    "version": 4,
+    "workflow_id": "implement-feature",
+    "workflow_version": 3,
+    "inputs": {},
+    "workspace": {
+      "repositories": [
+        {
+          "name": "narsor",
+          "source": {
+            "type": "git",
+            "repository": "narsor",
+            "remote_url": "https://example.com/narsor.git",
+            "commit": "614c3a8614c3a8614c3a8614c3a8614c3a8abcde",
+            "credential": null
+          }
+        }
+      ]
+    },
+    "environment": {
+      "base_image": null,
+      "step_images": {},
+      "runtime_bundle": null,
+      "tools": {},
+      "profile": {
+        "id": "none",
+        "version": 0,
+        "digest": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+        "settings": {},
+        "skills": [],
+        "tools": []
+      },
+      "harness": "claude-code",
+      "secrets": [],
+      "identity": "sha256:4dd087d44c0f0bdfefe1411f24df47e2ca698f706235d0e83a49e4413360a1ef"
+    },
+    "resources": {
+      "cpu_millicores": 1000,
+      "memory_mib": 2048
+    },
+    "definition": null,
+    "ticket": "APP-1",
+    "title": "A finished task",
+    "digest": "sha256:4eef4c43f31933396eb9be26b47f29e6305c34ff0375e70616426c5cffcf0f6e"
+  },
+  "position_key": 1796295600000000,
+  "created_at": "2026-12-03T09:00:00Z",
+  "state_since": "2026-12-03T11:00:00Z",
+  "queue_sequence": 1,
+  "runner_state": "archived",
+  "generation": 2,
+  "revision": 7,
+  "resources_may_exist": true,
+  "last_report_epoch": 1,
+  "observed": {
+    "observation": {
+      "kind": "resources_deleted"
+    },
+    "summary": {
+      "workload_present": false,
+      "storage_present": false,
+      "runner_status": null,
+      "detail": "resources deleted"
+    },
+    "resource": null,
+    "lease_epoch": 1,
+    "desired_generation": 2,
+    "observed_at": "2026-12-03T11:00:00Z",
+    "received_at": "2026-12-03T11:00:00Z"
+  },
+  "archive": {
+    "idempotency_key": "archive-1",
+    "generation": 2,
+    "requested_at": "2026-12-03T10:59:00Z",
+    "completed_at": "2026-12-03T11:00:00Z",
+    "resources_never_created": false
+  },
+  "commands": [
+    {
+      "idempotency_key": "archive-1",
+      "command": "archive",
+      "expected_generation": null,
+      "accepted_at": "2026-12-03T11:00:00Z",
+      "generation_after": 2,
+      "runner_state_after": "archiving",
+      "revision": 6,
+      "actor": "owner"
+    }
+  ],
+  "runner": {
+    "incarnation": "pod-g1",
+    "launch_generation": 1,
+    "snapshot": {
+      "snapshot_sequence": 1,
+      "execution_status": "completed",
+      "execution_cursor": {
+        "execution_id": "exec-1",
+        "current_state": "done",
+        "action_execution_id": "act-3",
+        "current_action_type": "agent",
+        "current_decision_by": null
+      },
+      "event_cursor": 3,
+      "pending_input": null,
+      "conversation": {
+        "status": "live",
+        "attempts": []
+      },
+      "timeline": null,
+      "safe_point": false,
+      "problem": {
+        "code": "sample",
+        "message": "a sample problem"
+      },
+      "attention": [],
+      "conductor_available": false,
+      "conductor_unavailable_reason": "the runner stopped",
+      "agent_session_resumable": false,
+      "observed_at": "2026-12-03T10:00:00Z",
+      "workspaces": [
+        {
+          "name": "narsor",
+          "repo": "narsor",
+          "branch": "feat/app-1",
+          "base_branch": "main",
+          "added": 12,
+          "removed": 3,
+          "pr": "7",
+          "pr_url": "https://example.com/narsor/pull/7"
+        }
+      ]
+    },
+    "received_at": "2026-12-03T11:00:00Z",
+    "safe_point_generation": null,
+    "timeline_digest": "f52ead25e6273c0fdd418a38cb2c01bdf2fb015cbfb08095729ebd878df69120"
+  },
+  "inputs": [
+    {
+      "input_id": "input-1",
+      "idempotency_key": "answer-1",
+      "pending_input_id": "wait-1",
+      "status": "consumed",
+      "delivery": null,
+      "submitted_at": "2026-12-03T10:01:00Z",
+      "updated_at": "2026-12-03T10:01:05Z",
+      "detail": null,
+      "observer": {
+        "observer_id": "observer-1",
+        "observer_name": "reviewer",
+        "run_id": "observer-1.1"
+      }
+    }
+  ],
+  "operator_commands": [
+    {
+      "command_id": "command-1",
+      "idempotency_key": "command-1",
+      "command": {
+        "kind": "transition",
+        "target": "step-2",
+        "override": true,
+        "reason": "a sample reason"
+      },
+      "requested_by": "oidc:https://issuer.example|owner",
+      "expected_generation": 1,
+      "launch_generation": 1,
+      "status": "applied",
+      "submitted_at": "2026-12-03T10:01:00Z",
+      "updated_at": "2026-12-03T10:01:05Z",
+      "detail": "done"
+    }
+  ],
+  "operator_command_counter": 1,
+  "retired_command_keys": [],
+  "reservation": null,
+  "queue": null,
+  "request_digest": null,
+  "running_since": "2026-12-03T11:00:00Z",
+  "workload_epoch": 1,
+  "resume": {
+    "consecutive_losses": 1,
+    "next_attempt_at": null,
+    "last_loss": {
+      "from": "running",
+      "at": "2026-12-03T10:00:40Z",
+      "lease_epoch": 1
+    },
+    "exhausted": null,
+    "uncounted_losses": 0,
+    "last_loss_uncounted": false
+  },
+  "slot_release_due_at": null,
+  "slot_hold_until": null,
+  "limit_stop_accepted": false,
+  "reader_lease": null,
+  "resume_message": null,
+  "resume_message_taken": [],
+  "archived_run": {
+    "timeline": {
+      "positions": [
+        {
+          "label": "step-0 #1",
+          "state_id": "step-0",
+          "visit": 1,
+          "action_execution_id": null,
+          "action_type": "agent",
+          "decision_by": null,
+          "status": "succeeded",
+          "started_at": "2026-12-03T10:00:00Z",
+          "ended_at": "2026-12-03T10:00:30Z",
+          "error": null,
+          "resumed_harness_session": null,
+          "harness_session_interrupted": false,
+          "retry_pending": false,
+          "conversation": {
+            "state": "not_created",
+            "reason": "storage deleted at archive"
+          },
+          "session_number": 1,
+          "harness": "claude-code",
+          "model": null,
+          "effort": null,
+          "harness_session_id": null,
+          "usage": {
+            "total": {
+              "input": 1000,
+              "output": 200,
+              "cache_read": 0,
+              "cache_write": 0
+            },
+            "subagents": null,
+            "subagent_count": null,
+            "cost_usd": 0.25
+          }
+        },
+        {
+          "label": "step-1 #1",
+          "state_id": "step-1",
+          "visit": 1,
+          "action_execution_id": null,
+          "action_type": "agent",
+          "decision_by": null,
+          "status": "succeeded",
+          "started_at": "2026-12-03T10:01:00Z",
+          "ended_at": "2026-12-03T10:01:30Z",
+          "error": null,
+          "resumed_harness_session": null,
+          "harness_session_interrupted": false,
+          "retry_pending": false,
+          "conversation": {
+            "state": "not_created",
+            "reason": "storage deleted at archive"
+          },
+          "session_number": 1,
+          "harness": "claude-code",
+          "model": null,
+          "effort": null,
+          "harness_session_id": null,
+          "usage": {
+            "total": {
+              "input": 1000,
+              "output": 200,
+              "cache_read": 0,
+              "cache_write": 0
+            },
+            "subagents": null,
+            "subagent_count": null,
+            "cost_usd": 0.25
+          }
+        },
+        {
+          "label": "step-2 #1",
+          "state_id": "step-2",
+          "visit": 1,
+          "action_execution_id": null,
+          "action_type": "agent",
+          "decision_by": null,
+          "status": "succeeded",
+          "started_at": "2026-12-03T10:02:00Z",
+          "ended_at": "2026-12-03T10:02:30Z",
+          "error": null,
+          "resumed_harness_session": null,
+          "harness_session_interrupted": false,
+          "retry_pending": false,
+          "conversation": {
+            "state": "not_created",
+            "reason": "storage deleted at archive"
+          },
+          "session_number": 1,
+          "harness": "claude-code",
+          "model": null,
+          "effort": null,
+          "harness_session_id": null,
+          "usage": {
+            "total": {
+              "input": 1000,
+              "output": 200,
+              "cache_read": 0,
+              "cache_write": 0
+            },
+            "subagents": null,
+            "subagent_count": null,
+            "cost_usd": 0.25
+          }
+        },
+        {
+          "label": "step-3 #1",
+          "state_id": "step-3",
+          "visit": 1,
+          "action_execution_id": null,
+          "action_type": "agent",
+          "decision_by": null,
+          "status": "succeeded",
+          "started_at": "2026-12-03T10:03:00Z",
+          "ended_at": "2026-12-03T10:03:30Z",
+          "error": null,
+          "resumed_harness_session": null,
+          "harness_session_interrupted": false,
+          "retry_pending": false,
+          "conversation": {
+            "state": "not_created",
+            "reason": "storage deleted at archive"
+          },
+          "session_number": 1,
+          "harness": "claude-code",
+          "model": null,
+          "effort": null,
+          "harness_session_id": null,
+          "usage": {
+            "total": {
+              "input": 1000,
+              "output": 200,
+              "cache_read": 0,
+              "cache_write": 0
+            },
+            "subagents": null,
+            "subagent_count": null,
+            "cost_usd": 0.25
+          }
+        }
+      ],
+      "links": {},
+      "default_position": "step-3 #1"
+    },
+    "workspaces": [
+      {
+        "name": "narsor",
+        "repo": "narsor",
+        "branch": "feat/app-1",
+        "base_branch": "main",
+        "added": 12,
+        "removed": 3,
+        "pr": "7",
+        "pr_url": "https://example.com/narsor/pull/7"
+      }
+    ]
+  },
+  "outcome": {
+    "kind": "terminal",
+    "state": "done",
+    "status": "completed"
+  },
+  "last_event": {
+    "sequence": 7,
+    "task_id": "task-archived",
+    "at": "2026-12-03T11:00:00Z",
+    "runner_state": "archived",
+    "generation": 2,
+    "kind": {
+      "type": "controller_reported",
+      "observation": {
+        "kind": "resources_deleted"
+      },
+      "lease_epoch": 1
+    }
+  }
+}

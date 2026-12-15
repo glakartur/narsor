@@ -7,8 +7,9 @@
 //!
 //! The month is the UTC month of `archived_at`. A task has one line per
 //! write to its archive; the last line of the task counts. A header that
-//! cannot be read, or that has another version than the current one, is
-//! skipped: the caller falls back to the full record of that task.
+//! cannot be used, most often one of another version than the current one,
+//! hides the older lines of its task: the caller falls back to the full
+//! record. A damaged line that names no task is skipped.
 
 use super::error::Result;
 use crate::domain::TaskId;
@@ -23,7 +24,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 
 /// Raise it whenever the stored part of an archived task's summary changes:
-/// the next start then writes every header again.
+/// the next start then writes every header again. The test
+/// `the_stored_header_of_a_record_changes_only_with_its_format_version`
+/// fails when that part changes for its stored record.
 pub(crate) const ARCHIVE_HEADER_VERSION: u32 = 1;
 
 /// What the archive list needs of one archived task, ready to serve.
@@ -36,6 +39,13 @@ pub(crate) struct ArchiveHeader {
     pub position_key: u64,
     pub archived_at: DateTime<Utc>,
     pub summary: TaskSummary,
+}
+
+/// What every version of a header line says.
+#[derive(Deserialize)]
+struct LineKey {
+    version: u32,
+    task_id: TaskId,
 }
 
 /// Appends `headers`, each to the file of its UTC month, under one hold of
@@ -77,8 +87,10 @@ pub(crate) fn append(paths: &ServerStatePaths, headers: &[ArchiveHeader]) -> Res
         match append_at(&path, complete, &lines) {
             Ok(_) => {}
             Err(AppendError::Persistence(error)) => return Err(error.into()),
-            Err(AppendError::Short { .. }) => {
-                unreachable!("a header file is never cut but under its lock")
+            // Something other than this server cut the file since its read.
+            Err(error @ AppendError::Short { .. }) => {
+                let source = std::io::Error::new(std::io::ErrorKind::UnexpectedEof, error);
+                return Err(PersistenceError::io(&path, source).into());
             }
         }
     }
@@ -112,25 +124,35 @@ pub(crate) fn read_all(paths: &ServerStatePaths) -> Result<HashMap<TaskId, Archi
             continue;
         };
         for line in bytes[..end].split(|byte| *byte == b'\n') {
-            match serde_json::from_slice::<ArchiveHeader>(line) {
-                Ok(header) if header.version == ARCHIVE_HEADER_VERSION => {
-                    let newer = current
-                        .get(&header.task_id)
-                        .is_none_or(|known| header.revision >= known.revision);
-                    if newer {
-                        current.insert(header.task_id.clone(), header);
-                    }
+            let key = match serde_json::from_slice::<LineKey>(line) {
+                Ok(key) => key,
+                Err(error) => {
+                    tracing::debug!(
+                        path = %path.display(),
+                        %error,
+                        "damaged archive header line; skipped"
+                    );
+                    continue;
                 }
-                Ok(header) => tracing::debug!(
+            };
+            let header = (key.version == ARCHIVE_HEADER_VERSION)
+                .then(|| serde_json::from_slice::<ArchiveHeader>(line).ok())
+                .flatten();
+            let Some(header) = header else {
+                tracing::debug!(
                     path = %path.display(),
-                    version = header.version,
-                    "archive header of another version; skipped"
-                ),
-                Err(error) => tracing::debug!(
-                    path = %path.display(),
-                    %error,
-                    "damaged archive header line; skipped"
-                ),
+                    task_id = %key.task_id,
+                    version = key.version,
+                    "archive header this build cannot use; its task has none"
+                );
+                current.remove(&key.task_id);
+                continue;
+            };
+            let newer = current
+                .get(&header.task_id)
+                .is_none_or(|known| header.revision >= known.revision);
+            if newer {
+                current.insert(header.task_id.clone(), header);
             }
         }
     }
@@ -229,16 +251,17 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_line_costs_only_its_own_header_and_a_torn_end_is_cut_by_the_next_append() {
+    fn an_unusable_line_costs_only_its_own_task_and_a_torn_end_is_cut_by_the_next_append() {
         let (root, paths) = temp_paths();
         let file = paths
             .orchestration_archive_headers_dir()
             .join("2026-11.jsonl");
-        let mut old = header("c", 1, "2026-11-02T00:00:00Z");
-        old.version = 0;
         let mut bytes = line(&header("a", 1, "2026-11-02T00:00:00Z"));
         bytes.extend_from_slice(b"\xff\xfe{not json\n");
-        bytes.extend(line(&old));
+        // The last line of "c" has another version and another shape: its
+        // older line is not used in its place.
+        bytes.extend(line(&header("c", 1, "2026-11-02T00:00:00Z")));
+        bytes.extend_from_slice(b"{\"version\":0,\"task_id\":\"c\",\"revision\":2}\n");
         bytes.extend(line(&header("b", 1, "2026-11-02T00:00:00Z")));
         bytes.extend_from_slice(b"{\"version\":1,\"tas");
         write_atomic(&file, &bytes).unwrap();

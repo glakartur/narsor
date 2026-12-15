@@ -1339,19 +1339,45 @@ impl ControlPlane {
     /// marked as pending, and removes the marks. Returns the tasks whose
     /// header it wrote.
     ///
+    /// An archive index says that an older server may have written since the
+    /// headers: it leaves neither a header nor a mark. Then, and only then,
+    /// the record of every other task is read too, and a header of another
+    /// revision is written again.
+    ///
     /// Deletes the archive index of an older server at the end, unless a
     /// header failed: the next start then tries again. A record this build
     /// cannot read gets no header and is no failure.
     fn repair_archive_headers(&self) -> Result<Vec<TaskId>> {
         let current = archive_headers::read_all(self.store.paths())?;
-        let pending = self.store.pending_archive_writes()?;
+        let mut pending = self.store.pending_archive_writes()?;
+        let older_server_wrote = self.store.has_old_index_file();
         let mut headers = Vec::new();
         let mut failed = false;
         for task_id in self.store.archived_task_ids()? {
-            if current.contains_key(&task_id) && !pending.contains(&task_id) {
+            let usable = current
+                .get(&task_id)
+                .filter(|_| !pending.contains(&task_id))
+                .map(|header| header.revision);
+            if usable.is_some() && !older_server_wrote {
                 continue;
             }
-            match self.stored_archive_header(&task_id) {
+            let made = self.stored_archive_header(&task_id, usable);
+            if usable.is_some() && !matches!(made, Ok(None)) {
+                // Until its new header is written, the task is listed from
+                // its record.
+                match self.store.mark_archive_write(&task_id) {
+                    Ok(()) => drop(pending.insert(task_id.clone())),
+                    Err(error) => {
+                        failed = true;
+                        tracing::warn!(
+                            task_id = %task_id,
+                            %error,
+                            "recovery: cannot mark the old header of an archived task; skipped"
+                        );
+                    }
+                }
+            }
+            match made {
                 Ok(header) => headers.extend(header),
                 Err(error) => {
                     failed = true;
@@ -1389,11 +1415,18 @@ impl ControlPlane {
     }
 
     /// The header of the stored record of `task_id`; `None` when this build
-    /// cannot read the record.
-    fn stored_archive_header(&self, task_id: &TaskId) -> ProtocolResult<Option<ArchiveHeader>> {
+    /// cannot read the record, or when the record is still of the revision
+    /// `known`.
+    fn stored_archive_header(
+        &self,
+        task_id: &TaskId,
+        known: Option<u64>,
+    ) -> ProtocolResult<Option<ArchiveHeader>> {
         match self.store.lock_archived_task(task_id)? {
-            Some((_lock, record)) => self.archive_header(&record).map(Some),
-            None => Ok(None),
+            Some((_lock, record)) if known != Some(record.revision) => {
+                self.archive_header(&record).map(Some)
+            }
+            _ => Ok(None),
         }
     }
 

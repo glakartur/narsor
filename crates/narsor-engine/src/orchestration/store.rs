@@ -112,8 +112,8 @@ use crate::persistence::atomic::{
 };
 use crate::persistence::lock::{FileLock, FileLockError};
 use crate::persistence::paths::{
-    event_file_name, parse_event_file_name, ServerStatePaths, EVENTS_DIR, TASK_LOCK_FILE,
-    TASK_RECORD_FILE,
+    event_file_name, is_temp_file, parse_event_file_name, ServerStatePaths, EVENTS_DIR,
+    TASK_LOCK_FILE, TASK_RECORD_FILE,
 };
 use crate::persistence::PersistenceError;
 use chrono::{DateTime, Utc};
@@ -877,6 +877,48 @@ impl OrchestrationStore {
         removed.extend(cleanup_orphaned_temp_files(
             &self.paths.orchestration_archive_dir(),
         )?);
+        // A leftover here is read by nobody, and the server works without
+        // the headers: a failure does not stop its start.
+        let headers = self.paths.orchestration_archive_headers_dir();
+        for swept in [
+            cleanup_orphaned_temp_files(&headers).map_err(Into::into),
+            self.cleanup_orphaned_temp_marks(),
+        ] {
+            match swept {
+                Ok(files) => removed.extend(files),
+                Err(error) => tracing::warn!(
+                    %error,
+                    "cannot remove the temporary files of the archive headers; skipped"
+                ),
+            }
+        }
+        Ok(removed)
+    }
+
+    /// The `.tmp` files in `archive/pending/`, but not the mark of a task
+    /// whose own name ends in `.tmp`: a mark is named as its task.
+    fn cleanup_orphaned_temp_marks(&self) -> Result<Vec<PathBuf>> {
+        let pending = self.paths.orchestration_archive_pending_dir();
+        let entries = match fs::read_dir(&pending) {
+            Ok(entries) => entries,
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(source) => return Err(PersistenceError::io(&pending, source).into()),
+        };
+        let mut removed = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|source| PersistenceError::io(&pending, source))?;
+            let path = entry.path();
+            let task_id = entry.file_name().into_string().ok().map(TaskId::parse);
+            let is_mark = match task_id {
+                Some(Ok(task_id)) => self.task_exists(&task_id)?,
+                _ => false,
+            };
+            if is_temp_file(&path) && !is_mark {
+                crate::persistence::atomic::remove_file_if_exists(&path)?;
+                tracing::warn!(path = %path.display(), "removed orphaned temporary file");
+                removed.push(path);
+            }
+        }
         Ok(removed)
     }
 
@@ -1025,7 +1067,9 @@ impl OrchestrationStore {
             .join(task_id.as_str())
     }
 
-    /// The tasks marked by [`Self::mark_archive_write`].
+    /// The tasks marked by [`Self::mark_archive_write`]. The temporary file
+    /// of a mark that was cut short may be among them: it names no task, so
+    /// it marks none.
     pub(crate) fn pending_archive_writes(&self) -> Result<HashSet<TaskId>> {
         let pending = self.paths.orchestration_archive_pending_dir();
         match fs::read_dir(&pending) {
@@ -1121,6 +1165,11 @@ impl OrchestrationStore {
             }
         }
         Ok(moved)
+    }
+
+    /// Whether an older server left its archive index.
+    pub(crate) fn has_old_index_file(&self) -> bool {
+        self.paths.orchestration_archive_index_file().exists()
     }
 
     /// Deletes the archive index of an older server, and its lock file.

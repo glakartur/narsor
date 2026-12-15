@@ -90,7 +90,11 @@ pending mark. For any other task it reads the full record. So a missing,
 damaged or old header never hides a task or shows old data.
 
 **Existing archives.** At startup the server writes the headers that are
-missing, not current or marked as pending. A failure leaves a warning, and
+missing, not current or marked as pending. When `index.jsonl` exists, an
+older server may have written to an archived task without a header or a mark:
+the server then also reads the record of every other archived task and writes
+the header again when its revision differs. A start without the index reads no
+record of a task with a current header. A failure leaves a warning, and
 the read falls back to the record. The server deletes `index.jsonl` and its
 lock file only after every readable archived task has a header.
 
@@ -119,8 +123,11 @@ cursor that still names archived tasks; it stays valid, and those entries are
 ignored.
 
 **Downgrade.** The records do not change, but an older server finds no archive
-index, so its History is empty. The update notes must say so and ask for a
-backup before the update.
+index, so its History shows only the tasks it archives or changes itself. The
+update notes must say so and ask for a backup before the update. The older
+server writes a new index, so the next update finds the headers it made stale
+and needs no manual step. Records put back from a backup with no index beside
+them leave no such sign: the operator then deletes `archive/headers/`.
 
 **Later deletion of old entries.** It must delete the month file and the
 folders of its tasks. If only the month file is deleted, the next start writes
@@ -136,7 +143,8 @@ it again.
    that reconnects to the stream of all tasks gets no events of archived
    tasks.
 4. A store with an archive index converts at startup: the same tasks are
-   listed, and the index is gone.
+   listed, and the index is gone. A current header whose record an older
+   server changed is written again.
 5. The list of archived tasks succeeds when the server answers after more than
    800 ms.
 

@@ -13,6 +13,7 @@ use narsor_engine::orchestration::{
     archived_timeline, CommandRequest, ControllerReport, NewTask, Observation, ObservedSummary,
     OrchestrationError, OwnerCommand, OwnerRef, RunnerState, SchedulingPolicy,
 };
+use narsor_engine::persistence::paths::unique_temp_path_for;
 use narsor_engine::persistence::read_stats::measure;
 
 use crate::task_history::{launch_spec, task, timeline, Store, OWNER};
@@ -560,6 +561,122 @@ fn the_archive_index_stays_until_every_header_is_written() {
 
     assert!(store.header("blocked").is_some());
     assert!(index.iter().all(|file| !file.exists()));
+}
+
+#[test]
+fn a_start_that_finds_an_index_writes_the_headers_an_older_server_made_stale() {
+    let store = Store::new();
+    store.archived("changed", 3);
+    store.archived("unchanged", 3);
+    let written_by_the_older_server = |title: &str| {
+        store.edit_record("changed", |record| {
+            let revision = record["revision"].as_u64().unwrap() + 1;
+            record["revision"] = revision.into();
+            record["last_event"]["sequence"] = revision.into();
+            record["launch_spec"]["title"] = title.into();
+        });
+    };
+    let title = || {
+        let rows = store.rows(Some(true));
+        let row = rows.iter().find(|row| row["task_id"] == "changed");
+        row.unwrap()["title"].clone()
+    };
+    written_by_the_older_server("new title");
+    let index = store.with_old_index_files();
+
+    let recovery = store.control.recover().unwrap();
+
+    assert_eq!(recovery.written_headers, [task("changed")]);
+    assert_eq!(title(), "new title");
+    assert_eq!(
+        store.header_revision("changed"),
+        Some(store.revision("changed"))
+    );
+    assert!(store.pending_marks().is_empty());
+    assert!(index.iter().all(|file| !file.exists()));
+
+    // Without an index no older server wrote: the records are not compared.
+    written_by_the_older_server("not looked for");
+    assert!(store.control.recover().unwrap().written_headers.is_empty());
+
+    // A stale header that cannot be written again is not listed either.
+    store.with_old_index_files();
+    let session = store
+        .paths()
+        .orchestration_archived_task_dir("changed")
+        .join("runner-session.json");
+    fs::write(&session, b"{").unwrap();
+    store.control.recover().unwrap();
+    assert_eq!(ids(&store.rows(Some(true))), ["unchanged"]);
+    fs::remove_file(&session).unwrap();
+    assert_eq!(title(), "not looked for");
+}
+
+#[test]
+fn a_start_removes_leftover_temp_files_of_the_archive_and_keeps_the_mark_of_a_task_named_like_one()
+{
+    let store = Store::new();
+    store.archived("task-1", 3);
+    store.archived("named.tmp", 3);
+    store.edit_headers(|id, header| match id {
+        "named.tmp" => Some(of_revision_1(header)),
+        _ => Some(header.to_string()),
+    });
+    store.mark_pending("named.tmp");
+    let leftovers = [
+        unique_temp_path_for(
+            &store
+                .paths()
+                .orchestration_archive_pending_dir()
+                .join("task-1"),
+        ),
+        unique_temp_path_for(
+            &store
+                .paths()
+                .orchestration_archive_headers_dir()
+                .join("2026-12.jsonl"),
+        ),
+    ];
+    for file in &leftovers {
+        fs::write(file, b"").unwrap();
+    }
+
+    let recovery = store.control.recover().unwrap();
+
+    assert!(leftovers.iter().all(|file| !file.exists()));
+    assert_eq!(recovery.removed_temp_files.len(), leftovers.len());
+    assert_eq!(recovery.written_headers, [task("named.tmp")]);
+}
+
+/// Guards `ARCHIVE_HEADER_VERSION`: the fixtures are a synthetic task record
+/// and the header line the code of that version made from it.
+#[test]
+fn the_stored_header_of_a_record_changes_only_with_its_format_version() {
+    let store = Store::new();
+    let file = store
+        .paths()
+        .orchestration_archived_task_dir("task-archived")
+        .join("task.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(
+        file,
+        include_str!("../fixtures/persisted/archived_task_record.json"),
+    )
+    .unwrap();
+    let stored: serde_json::Value = serde_json::from_str(include_str!(
+        "../fixtures/persisted/archived_task_header.jsonl"
+    ))
+    .unwrap();
+
+    store.control.recover().unwrap();
+
+    let built = store.header("task-archived").expect("a header");
+    assert!(
+        built["summary"] == stored["summary"] && built["version"] == stored["version"],
+        "the stored summary of an archived task changed: raise ARCHIVE_HEADER_VERSION \
+         (crates/narsor-engine/src/orchestration/archive_headers.rs), unless you did, and \
+         replace tests/fixtures/persisted/archived_task_header.jsonl with this line:\n{built}"
+    );
 }
 
 #[test]

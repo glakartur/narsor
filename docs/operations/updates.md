@@ -37,19 +37,32 @@ nothing.
 - If a header cannot be written, the server logs a warning and keeps the two
   files. The next start tries again. Until then the task is listed from its
   record.
-- An archived record that this server cannot read gets no header. It does not
-  keep the two files.
+- If another file of an archived task is damaged, for example
+  `runner-session.json`, the server cannot make the header or list the task
+  from its record. The task is left out of the list with a warning. The two
+  files stay until you repair the file and start the server again.
+- An archived record that this server cannot read gets no header, and its task
+  is left out of the list. It does not keep the two files. The task is listed
+  again only after you repair the record and restart the server.
 
 ### Rollback
 
 The task records do not change, but a server of the earlier release finds no
-archive index. Its History is empty, and it can give a new task the queue
-number of an archived task. To roll back, stop the server and restore the
-backup.
+archive index. Its History shows only the tasks that it archives or changes
+itself, and it can give a new task the queue number of an archived task. To
+roll back, stop the server and replace the whole
+`{state}/narsor-server/orchestration` folder with the backup. Do not copy the
+backup over the folder: headers of later data would stay.
 
 If a server of the earlier release ran on the converted data without the
-backup, delete `orchestration/archive/headers/` before you update again. The
-next start then writes all headers again.
+backup, you can update again with no manual step. That server writes a new
+`index.jsonl` when it changes an archived task. The next start finds the file,
+compares each header with its record, and writes the headers that differ.
+
+If you put back archived tasks from a backup and keep the current
+`orchestration/archive/headers/`, delete that folder before the start. The
+server does not look for such a change when there is no `index.jsonl`, and a
+header of later data stays in use. The start then writes all headers again.
 
 ## Update that removes workflow paths from the API
 
