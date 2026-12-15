@@ -177,26 +177,16 @@ impl ControlPlane {
             };
         }
 
-        // Records are never deleted (archive keeps a tombstone, and the
-        // archive index a line), so the maximum over all of them only ever
-        // grows: no separate counter file that could drift from the records
-        // it numbers. The active tasks first, the index second: a task
-        // that moves between the two is counted at least once.
+        // Both numbers count above the active tasks only. The key orders the
+        // queue, and it also follows the time of creation. The queue number
+        // only breaks ties between equal keys, so it may repeat the number
+        // of an archived task. No separate counter file could drift from the
+        // records it numbers.
         let _schedule = self.store.lock_schedule()?;
-        let tasks = self.store.list_tasks()?;
-        let archived = self.store.archive_index()?;
-        let numbered = tasks
-            .iter()
-            .map(|task| (task.queue_sequence, task.position_key))
-            .chain(
-                archived
-                    .iter()
-                    .map(|row| (row.queue_sequence, row.position_key)),
-            );
         let (mut queue_sequence, mut last_key) = (0, None);
-        for (sequence, key) in numbered {
-            queue_sequence = queue_sequence.max(sequence);
-            last_key = last_key.max(Some(key));
+        for task in self.store.list_tasks()? {
+            queue_sequence = queue_sequence.max(task.queue_sequence);
+            last_key = last_key.max(Some(task.position_key));
         }
         let queue_sequence = queue_sequence + 1;
         let now = self.clock.now();
@@ -1239,7 +1229,8 @@ impl ControlPlane {
         let mut redeclared_gates = Vec::new();
         let mut server_assembled_tasks = 0;
         // Nothing will run an archived record this build cannot read: it
-        // goes into the archive as it is, so no scan opens it again.
+        // goes into the archive as it is, so no scan of the active tasks
+        // opens it again. A read of the archive leaves it out.
         let mut archived_moves = self.store.move_unreadable_archives()?;
         for task_id in self.store.list_task_ids()? {
             let _lock = self.store.lock_task(&task_id)?;
@@ -1347,21 +1338,29 @@ impl ControlPlane {
     /// Writes the header of every archived task that has no current one or is
     /// marked as pending, and removes the marks. Returns the tasks whose
     /// header it wrote.
+    ///
+    /// Deletes the archive index of an older server at the end, unless a
+    /// header failed: the next start then tries again. A record this build
+    /// cannot read gets no header and is no failure.
     fn repair_archive_headers(&self) -> Result<Vec<TaskId>> {
         let current = archive_headers::read_all(self.store.paths())?;
         let pending = self.store.pending_archive_writes()?;
         let mut headers = Vec::new();
+        let mut failed = false;
         for task_id in self.store.archived_task_ids()? {
             if current.contains_key(&task_id) && !pending.contains(&task_id) {
                 continue;
             }
             match self.stored_archive_header(&task_id) {
                 Ok(header) => headers.extend(header),
-                Err(error) => tracing::warn!(
-                    task_id = %task_id,
-                    %error,
-                    "recovery: cannot make the header of an archived task; skipped"
-                ),
+                Err(error) => {
+                    failed = true;
+                    tracing::warn!(
+                        task_id = %task_id,
+                        %error,
+                        "recovery: cannot make the header of an archived task; skipped"
+                    );
+                }
             }
         }
         archive_headers::append(self.store.paths(), &headers)?;
@@ -1373,11 +1372,17 @@ impl ControlPlane {
                 .store
                 .finish_header_repair(&header.task_id, header.revision)
             {
+                failed = true;
                 tracing::warn!(
                     task_id = %header.task_id,
                     %error,
                     "recovery: cannot remove the mark of an archived task; skipped"
                 );
+            }
+        }
+        if !failed {
+            if let Err(error) = self.store.delete_old_index_files() {
+                tracing::warn!(%error, "recovery: cannot delete the old archive index; skipped");
             }
         }
         Ok(headers.into_iter().map(|header| header.task_id).collect())

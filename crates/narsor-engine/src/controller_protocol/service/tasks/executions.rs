@@ -74,22 +74,21 @@ impl ProtocolService {
     /// Every task record of `owner`, archived ones included, in the
     /// control plane's order.
     fn owned_records(&self, owner: &OwnerRef) -> ProtocolResult<Vec<TaskRecord>> {
-        let store = self.control.store();
-        let all = self.control.list_tasks()?;
-        let index = store.archive_index()?;
-        let listed: std::collections::HashSet<_> =
-            all.iter().map(|record| record.task_id.clone()).collect();
-        let mut records: Vec<_> = all
-            .into_iter()
-            .filter(|record| record.owner == *owner)
+        // The active tasks first, the archive second: a task that moves into
+        // the archive between the two is seen at least once.
+        let mut records = self.control.list_tasks()?;
+        let listed: std::collections::HashSet<_> = records
+            .iter()
+            .map(|record| record.task_id.clone())
             .collect();
         records.extend(
-            store.archived_tasks(
-                index
-                    .iter()
-                    .filter(|row| row.owner == *owner && !listed.contains(&row.task_id)),
-            )?,
+            self.control
+                .store()
+                .archived_records()?
+                .into_iter()
+                .filter(|record| !listed.contains(&record.task_id)),
         );
+        records.retain(|record| record.owner == *owner);
         records.sort_by(crate::orchestration::store::queue_order);
         Ok(records)
     }

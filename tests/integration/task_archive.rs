@@ -1,6 +1,6 @@
 //! An archived task leaves the folder of active tasks for the archive, with
-//! one line in the archive index: the reads of active tasks never open its
-//! files, and what they need of it comes from that line.
+//! a header in a month file: the reads of active tasks read nothing from the
+//! archive, and the History reads the headers.
 
 use std::fs;
 use std::str::FromStr;
@@ -10,8 +10,8 @@ use narsor_engine::controller_protocol::{
     CredentialStore, OwnerCommandRequest, RunnerIdentity, RunnerRole, StreamCursor,
 };
 use narsor_engine::orchestration::{
-    archived_timeline, CommandRequest, ControllerReport, MoveTarget, NewTask, Observation,
-    ObservedSummary, OrchestrationError, OwnerCommand, OwnerRef, RunnerState, SchedulingPolicy,
+    archived_timeline, CommandRequest, ControllerReport, NewTask, Observation, ObservedSummary,
+    OrchestrationError, OwnerCommand, OwnerRef, RunnerState, SchedulingPolicy,
 };
 use narsor_engine::persistence::read_stats::measure;
 
@@ -123,48 +123,41 @@ impl Store {
             .collect()
     }
 
-    /// Creates the queued task `id`.
-    fn queued(&self, id: &str) {
+    /// Creates the queued task `id` of `owner` and archives it.
+    fn archived_unstarted(&self, id: &str, owner: &str) {
         self.control
-            .create_task(NewTask::new(task(id), OwnerRef::new(OWNER), launch_spec()))
+            .create_task(NewTask::new(task(id), OwnerRef::new(owner), launch_spec()))
+            .unwrap();
+        self.control
+            .command(
+                &task(id),
+                CommandRequest::new(OwnerCommand::Archive, "archive-1"),
+            )
             .unwrap();
     }
 
-    fn index_lines(&self) -> Vec<String> {
-        fs::read_to_string(self.paths().orchestration_archive_index_file())
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_string)
-            .collect()
-    }
-
-    fn indexed_revisions(&self, id: &str) -> Vec<u64> {
-        self.index_lines()
-            .iter()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .filter(|row| row["task_id"] == id)
-            .map(|row| row["revision"].as_u64().unwrap())
-            .collect()
-    }
-
     /// The archived task `id` as a crash before its move left it: still in
-    /// the folder of active tasks, with its index line when `indexed`.
-    fn unmoved(&self, id: &str, indexed: bool) {
+    /// the folder of active tasks.
+    fn unmoved(&self, id: &str) {
         let paths = self.paths();
         fs::rename(
             paths.orchestration_archived_task_dir(id),
             paths.orchestration_task_dir(id),
         )
         .unwrap();
-        if !indexed {
-            let kept: Vec<_> = self
-                .index_lines()
-                .into_iter()
-                .filter(|line| !line.contains(&format!("\"task_id\":\"{id}\"")))
-                .collect();
-            let text: String = kept.iter().map(|line| format!("{line}\n")).collect();
-            fs::write(paths.orchestration_archive_index_file(), text).unwrap();
+    }
+
+    /// Writes the index files an older server kept in the archive.
+    fn with_old_index_files(&self) -> [std::path::PathBuf; 2] {
+        let files = [
+            self.paths().orchestration_archive_index_file(),
+            self.paths().orchestration_archive_index_lock_file(),
+        ];
+        fs::create_dir_all(self.paths().orchestration_archive_dir()).unwrap();
+        for file in &files {
+            fs::write(file, b"any text").unwrap();
         }
+        files
     }
 
     /// The names of the month files of headers, sorted.
@@ -297,7 +290,7 @@ fn an_archived_task_moves_into_the_archive_without_its_history_and_shows_its_ste
         file_names(&dir.join("events")),
         [format!("{:08}.json", record.revision)]
     );
-    assert_eq!(store.indexed_revisions("task-1"), [record.revision]);
+    assert_eq!(store.header_revision("task-1"), Some(record.revision));
     let served = store
         .service()
         .timeline(&OwnerRef::new(OWNER), "task-1")
@@ -306,61 +299,34 @@ fn an_archived_task_moves_into_the_archive_without_its_history_and_shows_its_ste
 }
 
 #[test]
-fn the_next_start_finishes_a_move_a_crash_cut_short_with_one_index_line() {
-    for indexed in [false, true] {
-        let store = Store::new();
-        store.archived("task-1", 3);
-        let revision = store.control.task(&task("task-1")).unwrap().revision;
-        store.unmoved("task-1", indexed);
-        // A write after the header and before the move left no mark.
-        store.edit_headers(|_, header| Some(of_revision_1(header)));
-        assert_eq!(
-            store.control.task(&task("task-1")).unwrap().revision,
-            revision,
-            "readable before the start"
-        );
-
-        let recovery = store.control.recover().unwrap();
-
-        assert_eq!(
-            recovery.archived_moves,
-            [task("task-1")],
-            "indexed: {indexed}"
-        );
-        assert!(store.in_archive_folder("task-1"));
-        assert!(!store.active_folder_exists("task-1"));
-        assert_eq!(
-            store.indexed_revisions("task-1"),
-            [revision],
-            "indexed: {indexed}"
-        );
-        assert_eq!(store.header_revision("task-1"), Some(revision));
-        assert!(store.pending_marks().is_empty());
-    }
-}
-
-#[test]
-fn a_torn_last_index_line_is_cut_before_the_next_append() {
+fn the_next_start_finishes_a_move_a_crash_cut_short_and_writes_the_header_again() {
     let store = Store::new();
     store.archived("task-1", 3);
-    let index = store.paths().orchestration_archive_index_file();
-    let mut bytes = fs::read(&index).unwrap();
-    bytes.extend_from_slice(b"{\"task_id\":\"tor");
-    fs::write(&index, bytes).unwrap();
+    let revision = store.revision("task-1");
+    store.unmoved("task-1");
+    // A write after the header and before the move left no mark.
+    store.edit_headers(|_, header| Some(of_revision_1(header)));
+    assert_eq!(
+        store.revision("task-1"),
+        revision,
+        "readable before the start"
+    );
 
-    store.archived("task-2", 3);
+    let recovery = store.control.recover().unwrap();
 
-    assert_eq!(store.index_lines().len(), 2, "{:?}", store.index_lines());
-    let rows = store.control.store().archive_index().unwrap();
-    let ids: Vec<_> = rows.iter().map(|row| row.task_id.to_string()).collect();
-    assert_eq!(ids, ["task-1", "task-2"]);
+    assert_eq!(recovery.archived_moves, [task("task-1")]);
+    assert!(store.in_archive_folder("task-1"));
+    assert!(!store.active_folder_exists("task-1"));
+    assert_eq!(store.header_revision("task-1"), Some(revision));
+    assert!(store.pending_marks().is_empty());
 }
 
 #[test]
-fn a_later_write_to_an_archived_task_keeps_its_audit_trail_and_its_index_line() {
+fn a_later_write_to_an_archived_task_keeps_its_audit_trail_and_gets_a_header_of_its_revision() {
     let store = Store::new();
     store.archived("task-1", 3);
     let archived = store.control.task(&task("task-1")).unwrap();
+    assert_eq!(store.header_revision("task-1"), Some(archived.revision));
 
     let repeated = store
         .control
@@ -385,59 +351,12 @@ fn a_later_write_to_an_archived_task_keeps_its_audit_trail_and_its_index_line() 
         matches!(resume, Err(OrchestrationError::IllegalCommand { .. })),
         "{resume:?}"
     );
-    let latest = store.control.task(&task("task-1")).unwrap();
     assert_eq!(
-        store.control.store().archive_index().unwrap()[0].revision,
-        latest.revision
+        store.header_revision("task-1"),
+        Some(store.revision("task-1"))
     );
+    assert!(store.pending_marks().is_empty());
     assert!(!store.active_folder_exists("task-1"));
-}
-
-#[test]
-fn the_next_start_indexes_a_committed_write_to_an_archived_task_whose_line_a_crash_lost() {
-    let store = Store::new();
-    store.archived("task-1", 3);
-    let lines = store.index_lines();
-    store
-        .control
-        .command(
-            &task("task-1"),
-            CommandRequest::new(OwnerCommand::Archive, "archive-2"),
-        )
-        .unwrap();
-    let revision = store.control.task(&task("task-1")).unwrap().revision;
-    // The crash: the record is committed, the index line not written.
-    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
-    fs::write(store.paths().orchestration_archive_index_file(), text).unwrap();
-    store.mark_pending("task-1");
-
-    store.control.recover().unwrap();
-
-    assert_eq!(
-        store.control.store().archive_index().unwrap()[0].revision,
-        revision
-    );
-    assert!(store.pending_marks().is_empty());
-}
-
-#[test]
-fn each_write_to_an_archived_task_leaves_a_header_of_its_revision() {
-    let store = Store::new();
-    store.archived("task-1", 3);
-    let archived = store.revision("task-1");
-    assert_eq!(store.header_revision("task-1"), Some(archived));
-
-    store
-        .control
-        .command(
-            &task("task-1"),
-            CommandRequest::new(OwnerCommand::Archive, "archive-2"),
-        )
-        .unwrap();
-
-    assert_eq!(store.revision("task-1"), archived + 1);
-    assert_eq!(store.header_revision("task-1"), Some(archived + 1));
-    assert!(store.pending_marks().is_empty());
 }
 
 #[test]
@@ -529,19 +448,8 @@ fn the_history_from_headers_equals_the_history_from_the_records() {
     let labels = (Some("NAR-7".to_string()), Some("A title".to_string()));
     store.running_with("labelled", launch_spec().with_labels(labels.0, labels.1));
     store.archive("labelled");
-    for (id, owner) in [("never-ran", OWNER), ("foreign", "someone-else")] {
-        store
-            .control
-            .create_task(NewTask::new(task(id), OwnerRef::new(owner), launch_spec()))
-            .unwrap();
-        store
-            .control
-            .command(
-                &task(id),
-                CommandRequest::new(OwnerCommand::Archive, "archive-1"),
-            )
-            .unwrap();
-    }
+    store.archived_unstarted("never-ran", OWNER);
+    store.archived_unstarted("foreign", "someone-else");
     store.running("active");
     store.edit_record("contacted", |record| {
         record["archive"]["requested_at"] = "2026-10-31T23:00:00Z".into();
@@ -609,6 +517,94 @@ fn a_task_without_a_usable_header_is_listed_from_its_record_and_one_without_a_fo
 }
 
 #[test]
+fn the_first_start_replaces_the_archive_index_with_headers() {
+    let store = Store::new();
+    store.archived("task-1", 3);
+    store.archived("task-2", 3);
+    // This build reads no launch spec of version 1.
+    store.archived("unreadable", 3);
+    store.edit_record("unreadable", |record| record["launch_spec"] = 1.into());
+    fs::remove_dir_all(store.paths().orchestration_archive_headers_dir()).unwrap();
+    let index = store.with_old_index_files();
+
+    store.control.recover().unwrap();
+
+    assert!(index.iter().all(|file| !file.exists()));
+    for id in ["task-1", "task-2"] {
+        assert_eq!(store.header_revision(id), Some(store.revision(id)), "{id}");
+    }
+    assert_eq!(ids(&store.rows(Some(true))), ["task-2", "task-1"]);
+}
+
+#[test]
+fn the_archive_index_stays_until_every_header_is_written() {
+    let store = Store::new();
+    store.archived("blocked", 3);
+    store.archived("fine", 3);
+    fs::remove_dir_all(store.paths().orchestration_archive_headers_dir()).unwrap();
+    let index = store.with_old_index_files();
+    let lock = store
+        .paths()
+        .orchestration_archived_task_dir("blocked")
+        .join("task.lock");
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+
+    let recovery = store.control.recover().unwrap();
+
+    assert_eq!(recovery.written_headers, [task("fine")]);
+    assert!(index.iter().all(|file| file.exists()));
+
+    fs::remove_dir(&lock).unwrap();
+    store.control.recover().unwrap();
+
+    assert!(store.header("blocked").is_some());
+    assert!(index.iter().all(|file| !file.exists()));
+}
+
+#[test]
+fn a_broken_archived_record_is_left_out_and_every_owner_still_lists_the_others() {
+    let store = Store::new();
+    store.archived_unstarted("mine", OWNER);
+    store.archived_unstarted("theirs", "someone-else");
+    let dir = |id: &str| store.paths().orchestration_archived_task_dir(id);
+    let record = |id: &str| dir(id).join("task.json");
+    let broken = ["cut", "from-the-future", "io-error"];
+    for id in broken {
+        store.archived_unstarted(id, OWNER);
+    }
+    let whole = broken.map(|id| fs::read(record(id)).unwrap());
+    fs::write(record("cut"), b"{\"runner_state\":").unwrap();
+    store.edit_record("from-the-future", |record| {
+        record["record_version"] = 999.into();
+    });
+    fs::remove_file(record("io-error")).unwrap();
+    fs::create_dir(record("io-error")).unwrap();
+    store.archived_unstarted("bad-session", OWNER);
+    fs::remove_dir_all(store.paths().orchestration_archive_headers_dir()).unwrap();
+    fs::write(dir("bad-session").join("runner-session.json"), b"{").unwrap();
+    let service = store.service();
+    let listed = |owner: &str| {
+        let owner = OwnerRef::new(owner);
+        service.executions(&owner).unwrap();
+        let tasks = service.list_tasks_where(&owner, Some(true)).unwrap().tasks;
+        let mut ids: Vec<_> = tasks.iter().map(|task| task.task_id.to_string()).collect();
+        ids.sort();
+        ids
+    };
+
+    assert_eq!(listed(OWNER), ["mine"]);
+    assert_eq!(listed("someone-else"), ["theirs"]);
+
+    // Only the I/O error may pass: the other two are not opened again.
+    fs::remove_dir(record("io-error")).unwrap();
+    for (id, bytes) in broken.iter().zip(whole) {
+        fs::write(record(id), bytes).unwrap();
+    }
+    assert_eq!(listed(OWNER), ["io-error", "mine"]);
+}
+
+#[test]
 fn the_history_opens_no_task_record_however_large_the_archive() {
     let [small, large] = [5, 50].map(|archived| {
         let store = Store::new();
@@ -629,7 +625,7 @@ fn the_history_opens_no_task_record_however_large_the_archive() {
 fn a_command_that_waits_while_its_task_moves_runs_on_the_moved_task() {
     let store = Store::new();
     store.archived("task-1", 3);
-    store.unmoved("task-1", true);
+    store.unmoved("task-1");
     let lock = narsor_engine::persistence::lock::FileLock::acquire(
         store.paths().orchestration_task_lock_file("task-1"),
     )
@@ -680,13 +676,7 @@ fn a_create_with_the_id_of_an_archived_task_conflicts_and_leaves_no_folder() {
 
 /// What the reads of active tasks cost with `archived` archived tasks: the
 /// owner list, an owner command and one scheduler pass, and the Historia.
-fn reads_with(
-    archived: usize,
-) -> (
-    Vec<narsor_engine::persistence::read_stats::IoStats>,
-    usize,
-    u64,
-) {
+fn reads_with(archived: usize) -> (Vec<narsor_engine::persistence::read_stats::IoStats>, usize) {
     let store = Store::new();
     for index in 0..archived {
         store.archived(&format!("old-{index:02}"), 200);
@@ -721,16 +711,13 @@ fn reads_with(
         .unwrap()
         .tasks
         .len();
-    let index = fs::metadata(store.paths().orchestration_archive_index_file())
-        .map(|file| file.len())
-        .unwrap_or(0);
-    (reads, historia, index)
+    (reads, historia)
 }
 
 #[test]
 fn the_reads_of_active_tasks_open_the_same_files_however_large_the_archive() {
-    let (small, small_historia, small_index) = reads_with(5);
-    let (large, large_historia, large_index) = reads_with(50);
+    let (small, small_historia) = reads_with(5);
+    let (large, large_historia) = reads_with(50);
 
     assert_eq!((small_historia, large_historia), (5, 50));
     for (read, (small, large)) in ["list", "command", "schedule"]
@@ -741,91 +728,41 @@ fn the_reads_of_active_tasks_open_the_same_files_however_large_the_archive() {
             small.files_read, large.files_read,
             "{read}: {small:?} {large:?}"
         );
-        // The owner list reads the archive index for the stream cursor: one
-        // short line per archived task, nothing of its history.
-        let index_growth = large_index - small_index;
         assert!(
-            large.bytes_read <= small.bytes_read + index_growth + 256,
+            large.bytes_read <= small.bytes_read + 256,
             "{read}: {small:?} {large:?}"
         );
     }
 }
 
 #[test]
-fn an_archived_task_keeps_its_queue_number_its_key_and_its_place_in_the_stream() {
+fn the_stream_of_all_tasks_forgets_an_archived_task_and_the_stream_of_one_still_shows_it() {
     let store = Store::new();
     let service = store.service();
     let owner = OwnerRef::new(OWNER);
+    let listed_cursor = || {
+        let listed = service.list_tasks_where(&owner, None).unwrap();
+        StreamCursor::from_str(&listed.cursor).unwrap()
+    };
     store.running("first");
-    let before = service
-        .list_tasks_where(&owner, Some(false))
-        .unwrap()
-        .cursor;
-    let first = store.control.task(&task("first")).unwrap();
-    store
-        .control
-        .command(
-            &task("first"),
-            CommandRequest::new(OwnerCommand::Archive, "archive-1"),
-        )
-        .unwrap();
-    store.resources_deleted("first").unwrap();
-    let archived = store.control.task(&task("first")).unwrap();
-    let after = service
-        .list_tasks_where(&owner, Some(false))
-        .unwrap()
-        .cursor;
-
-    store.queued("second");
-    let second = store.control.task(&task("second")).unwrap();
-    let mut from_before = StreamCursor::from_str(&before).unwrap();
-    let caught_up_before = service.catch_up(&owner, None, &mut from_before).unwrap();
-    let mut from_after = StreamCursor::from_str(&after).unwrap();
-    let caught_up_after = service.catch_up(&owner, None, &mut from_after).unwrap();
-
-    assert!(second.queue_sequence > first.queue_sequence);
-    assert!(second.position_key > first.position_key);
-    assert_eq!(
-        StreamCursor::from_str(&after)
+    let before = listed_cursor();
+    store.archive("first");
+    let archived = store.revision("first");
+    let caught_up = |only: Option<&str>, mut cursor: StreamCursor| -> Vec<u64> {
+        let only = only.map(task);
+        service
+            .catch_up(&owner, only.as_ref(), &mut cursor)
             .unwrap()
-            .position(&task("first")),
-        archived.revision,
-        "the cursor counts the archived task"
-    );
-    let events_of_first =
-        |events: &[narsor_engine::controller_protocol::ControlEventEnvelope]| {
-            events
-                .iter()
-                .filter(|envelope| envelope.event.task_id == task("first"))
-                .map(|envelope| envelope.event.sequence)
-                .collect::<Vec<_>>()
-        };
-    assert_eq!(events_of_first(&caught_up_before), [archived.revision]);
-    assert!(events_of_first(&caught_up_after).is_empty());
-}
+            .iter()
+            .map(|envelope| envelope.event.sequence)
+            .collect()
+    };
 
-#[test]
-fn a_move_before_an_archived_task_is_refused() {
-    let store = Store::new();
-    store.queued("archived");
-    store.queued("queued");
-    store
-        .control
-        .command(
-            &task("archived"),
-            CommandRequest::new(OwnerCommand::Archive, "archive-1"),
-        )
-        .unwrap();
-
-    let moved =
-        store
-            .control
-            .move_task(&task("queued"), &MoveTarget::Before(task("archived")), None);
-
-    assert!(
-        matches!(moved, Err(OrchestrationError::InvalidMoveAnchor { .. })),
-        "{moved:?}"
-    );
+    assert!(before.position(&task("first")) > 0);
+    assert_eq!(listed_cursor().position(&task("first")), 0);
+    assert!(caught_up(None, before.clone()).is_empty());
+    assert!(caught_up(None, StreamCursor::default()).is_empty());
+    assert_eq!(caught_up(Some("first"), before), [archived]);
 }
 
 #[test]

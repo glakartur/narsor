@@ -1000,8 +1000,10 @@ struct StreamState {
 /// mutation committed during the replay is either in it or announced after
 /// it; either way the listener re-reads the durable log from its own cursor
 /// and therefore delivers each event exactly once, in each task's order. A
-/// listener that lagged behind the notifications rescans every task instead
-/// of losing anything. The cursor comes from `cursor`, else from the
+/// listener that lagged behind the notifications rescans every active task.
+/// Without `task_id` the replay and that rescan cover the active tasks only;
+/// a task that archives while the stream is open is announced by its id and
+/// read from the archive. The cursor comes from `cursor`, else from the
 /// standard `Last-Event-ID` header an SSE client sends on reconnect.
 async fn get_stream(
     State(service): State<Service>,

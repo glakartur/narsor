@@ -354,24 +354,6 @@ impl ControlPlane {
             .find(|task| task.task_id == *task_id)
             .ok_or_else(|| OrchestrationError::TaskNotFound(task_id.clone()))?;
         check_movable(moved, expected_generation)?;
-        if let MoveTarget::Before(anchor) | MoveTarget::After(anchor) = target {
-            let listed = all.iter().find(|task| task.task_id == *anchor);
-            let archived = match listed {
-                Some(task) => !in_queue(task),
-                None => self
-                    .store()
-                    .archive_index()?
-                    .iter()
-                    .any(|row| row.task_id == *anchor),
-            };
-            if archived {
-                return Err(OrchestrationError::InvalidMoveAnchor {
-                    task_id: task_id.clone(),
-                    anchor: anchor.clone(),
-                    reason: "the anchor is archived and has no place in the queue",
-                });
-            }
-        }
         let tasks: Vec<&TaskRecord> = all.iter().filter(|task| in_queue(task)).collect();
 
         let before: Vec<&TaskId> = tasks.iter().map(|task| &task.task_id).collect();

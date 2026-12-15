@@ -3,6 +3,7 @@
 
 use std::fs;
 
+use narsor_engine::controller_protocol::StreamCursor;
 use narsor_engine::engine::Timeline;
 use narsor_engine::orchestration::{archived_timeline, OwnerRef, TASK_RECORD_VERSION};
 use serde_json::Value;
@@ -18,7 +19,7 @@ fn as_written_by_v0_45(store: &Store, id: &str, reported: Timeline, frozen: bool
     let archived_dir = paths.orchestration_archived_task_dir(id);
     if archived_dir.exists() {
         fs::rename(&archived_dir, paths.orchestration_task_dir(id)).unwrap();
-        let _ = fs::remove_file(paths.orchestration_archive_index_file());
+        let _ = fs::remove_dir_all(paths.orchestration_archive_headers_dir());
     }
     let dir = paths.orchestration_task_dir(id);
     for entry in fs::read_dir(&dir).unwrap() {
@@ -106,7 +107,15 @@ fn the_first_start_converts_a_store_of_v0_45_and_every_view_shows_what_it_showed
     assert!(recovery.unconverted_records.is_empty());
     let listed = service.list_tasks_where(&owner, None).unwrap();
     assert!(same_rows(&listed.tasks, &listed_before.tasks));
-    assert_eq!(listed.cursor, listed_before.cursor);
+    let cursor_of = |ids: &[&str]| {
+        let mut cursor = StreamCursor::default();
+        for id in ids {
+            let task = task(id);
+            cursor.advance(&task, store.control.task(&task).unwrap().revision);
+        }
+        cursor.to_string()
+    };
+    assert_eq!(listed.cursor, cursor_of(&["active-1", "active-2"]));
     let historia = service.list_tasks_where(&owner, Some(true)).unwrap();
     assert_eq!(historia.tasks.len(), 3);
     assert!(same_rows(&historia.tasks, &historia_before.tasks));

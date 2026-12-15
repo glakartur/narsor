@@ -177,17 +177,18 @@ pub const ORCHESTRATION_DIR: &str = "orchestration";
 pub const ORCHESTRATION_TASKS_DIR: &str = "tasks";
 
 /// Directory of the archived tasks, inside [`ORCHESTRATION_DIR`]: their
-/// folders in [`ORCHESTRATION_TASKS_DIR`] below it, and the archive index.
+/// folders in [`ORCHESTRATION_TASKS_DIR`] below it, and their headers.
 pub const ORCHESTRATION_ARCHIVE_DIR: &str = "archive";
 
-/// One line per archived task, inside [`ORCHESTRATION_ARCHIVE_DIR`].
+/// The list of archived tasks an older server kept, inside
+/// [`ORCHESTRATION_ARCHIVE_DIR`]. A start deletes it.
 pub const ARCHIVE_INDEX_FILE: &str = "index.jsonl";
 
-/// Advisory lock serializing the appends to [`ARCHIVE_INDEX_FILE`].
+/// The lock file of [`ARCHIVE_INDEX_FILE`], deleted with it.
 pub const ARCHIVE_INDEX_LOCK_FILE: &str = "index.lock";
 
-/// One empty file per archived task whose write is committed and whose
-/// index line may not be, inside [`ORCHESTRATION_ARCHIVE_DIR`].
+/// One empty file per archived task whose header may not be the one of
+/// its committed record, inside [`ORCHESTRATION_ARCHIVE_DIR`].
 pub const ARCHIVE_PENDING_DIR: &str = "pending";
 
 /// One `YYYY-MM.jsonl` file of archived task headers per month, inside

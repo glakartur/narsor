@@ -19,9 +19,10 @@ impl ProtocolService {
 
     /// The owner's tasks, narrowed by `archived` (see [`TaskListQuery`]).
     ///
-    /// The cursor is the stream's position over *all* the owner's tasks,
+    /// The cursor is the stream's position over the owner's active tasks,
     /// whatever the filter: a client that opens the stream with it misses
-    /// nothing, and a task that archives later simply arrives as an event.
+    /// nothing of them, and a task that archives while the stream is open
+    /// simply arrives as an event.
     /// Archived tasks come newest archive first (the Historia); the others
     /// keep the control plane's own order.
     pub fn list_tasks_where(
@@ -31,12 +32,11 @@ impl ProtocolService {
     ) -> ProtocolResult<TaskListResponse> {
         let mut cursor = StreamCursor::default();
         let mut records = Vec::new();
+        let mut unheaded = Vec::new();
         let mut headers = Vec::new();
         // The active tasks first, the archive second: a task that moves into
         // the archive between the two is seen at least once.
         let all = self.control.list_tasks()?;
-        let store = self.control.store();
-        let index = store.archive_index()?;
         // Positions count every owner's tasks: the queue is the server's.
         let positions = crate::orchestration::scheduler::queue_positions(&all);
         let listed: HashSet<TaskId> = all.iter().map(|record| record.task_id.clone()).collect();
@@ -49,23 +49,14 @@ impl ProtocolService {
                 records.push(record);
             }
         }
-        // An archived task counts in the cursor by its line in the index,
-        // also when it is not listed.
-        for row in &index {
-            if row.owner == *owner && !listed.contains(&row.task_id) {
-                cursor.advance(&row.task_id, row.revision);
-            }
-        }
         if archived != Some(false) {
-            for entry in store.archived_entries(&listed)? {
+            for entry in self.control.store().archived_entries(&listed)? {
                 match entry {
                     ArchivedEntry::Header(header) if header.owner == *owner => {
-                        cursor.advance(&header.task_id, header.revision);
                         headers.push(header);
                     }
                     ArchivedEntry::Record(record) if record.owner == *owner => {
-                        cursor.advance(&record.task_id, record.revision);
-                        records.push(*record);
+                        unheaded.push(record);
                     }
                     _ => {}
                 }
@@ -73,7 +64,7 @@ impl ProtocolService {
         }
         let now = self.control.now();
         let controller = self.controller_presence(now)?;
-        let mut tasks = Vec::with_capacity(records.len() + headers.len());
+        let mut tasks = Vec::with_capacity(records.len() + unheaded.len() + headers.len());
         for record in &records {
             let rank = positions.get(&record.task_id).copied().unwrap_or(0);
             let key = SortKey {
@@ -82,6 +73,21 @@ impl ProtocolService {
             };
             let summary = self.summarize_with(record, now, controller.clone(), rank)?;
             tasks.push((key, summary));
+        }
+        for record in unheaded {
+            let key = SortKey {
+                position_key: record.position_key,
+                archived_at: archived_at(&record),
+            };
+            // One damaged file of an archived task does not cost the list.
+            match self.summarize_with(&record, now, controller.clone(), 0) {
+                Ok(summary) => tasks.push((key, summary)),
+                Err(error) => tracing::warn!(
+                    task_id = %record.task_id,
+                    %error,
+                    "an archived task without a readable summary is left out of the list"
+                ),
+            }
         }
         for header in headers {
             let key = SortKey {
