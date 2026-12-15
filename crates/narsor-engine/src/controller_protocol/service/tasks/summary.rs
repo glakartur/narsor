@@ -32,17 +32,11 @@ impl ProtocolService {
         rank: u32,
     ) -> ProtocolResult<TaskSummary> {
         let mut summary = stored_summary(record, &self.credentials)?;
-        summary.as_of = now;
+        set_presence(&mut summary, now, controller);
         summary.rank = rank;
-        if let Some(observation) = summary.observation.as_mut() {
-            observation.freshness = controller
-                .as_ref()
-                .map_or(Freshness::Stale, |presence| presence.freshness);
-        }
         if let (Some(view), Some(runner)) = (summary.runner.as_mut(), &record.runner) {
             view.freshness = self.runner_freshness(record, runner, now)?;
         }
-        summary.controller = controller;
         summary.queue_entry = self
             .task_queue_entry(record)
             .map(|entry| TaskQueueEntryView {
@@ -67,6 +61,23 @@ impl ProtocolService {
         // After the actions: the panel reads the same summary and the offer.
         summary.panel = super::panel::offer_forms(&summary);
         Ok(summary)
+    }
+
+    /// The `summary` of an archived task from its header, with the values of
+    /// the moment: what [`Self::summarize_with`] makes of its record. The
+    /// rest of them stay empty for an archived task: it has no rank, no queue
+    /// entry and no live runner.
+    pub(super) fn complete_archived(
+        &self,
+        mut summary: TaskSummary,
+        now: DateTime<Utc>,
+        controller: Option<ControllerPresence>,
+    ) -> TaskSummary {
+        set_presence(&mut summary, now, controller);
+        // In the order of `summarize_with`: each reads what is set before it.
+        summary.actions = Some(super::actions::offer(&summary));
+        summary.panel = super::panel::offer_forms(&summary);
+        summary
     }
 
     /// Live only while the task expects a runner, the runner's launch is
@@ -98,6 +109,22 @@ impl ProtocolService {
             Freshness::Stale
         })
     }
+}
+
+/// Sets the time of the read and the server's controller, and with it the
+/// freshness of what that controller observed.
+fn set_presence(
+    summary: &mut TaskSummary,
+    now: DateTime<Utc>,
+    controller: Option<ControllerPresence>,
+) {
+    summary.as_of = now;
+    if let Some(observation) = summary.observation.as_mut() {
+        observation.freshness = controller
+            .as_ref()
+            .map_or(Freshness::Stale, |presence| presence.freshness);
+    }
+    summary.controller = controller;
 }
 
 /// The summary of an archived task as its header keeps it: everything but

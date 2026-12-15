@@ -1,11 +1,14 @@
 //! Finding an owner's tasks.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::*;
 use crate::domain::TaskId;
+use crate::orchestration::store::{archived_at, ArchivedEntry};
 use crate::orchestration::{OwnerRef, TaskRecord};
 
 impl ProtocolService {
@@ -27,57 +30,79 @@ impl ProtocolService {
         archived: Option<bool>,
     ) -> ProtocolResult<TaskListResponse> {
         let mut cursor = StreamCursor::default();
-        let mut kept = Vec::new();
-        // The active tasks first, the archive index second: a task that
-        // moves into the archive between the two is seen at least once.
+        let mut records = Vec::new();
+        let mut headers = Vec::new();
+        // The active tasks first, the archive second: a task that moves into
+        // the archive between the two is seen at least once.
         let all = self.control.list_tasks()?;
         let store = self.control.store();
         let index = store.archive_index()?;
         // Positions count every owner's tasks: the queue is the server's.
         let positions = crate::orchestration::scheduler::queue_positions(&all);
-        let listed: std::collections::HashSet<TaskId> =
-            all.iter().map(|record| record.task_id.clone()).collect();
+        let listed: HashSet<TaskId> = all.iter().map(|record| record.task_id.clone()).collect();
         for record in all {
             if record.owner != *owner {
                 continue;
             }
             cursor.advance(&record.task_id, record.revision);
             if archived.is_none_or(|wanted| wanted == record.runner_state.is_archival()) {
-                kept.push(record);
+                records.push(record);
             }
         }
-        // An archived task counts in the cursor by its line in the index;
-        // its folder is opened only when it is listed.
-        let moved: Vec<_> = index
-            .iter()
-            .filter(|row| row.owner == *owner && !listed.contains(&row.task_id))
-            .collect();
-        for row in &moved {
-            cursor.advance(&row.task_id, row.revision);
+        // An archived task counts in the cursor by its line in the index,
+        // also when it is not listed.
+        for row in &index {
+            if row.owner == *owner && !listed.contains(&row.task_id) {
+                cursor.advance(&row.task_id, row.revision);
+            }
         }
         if archived != Some(false) {
-            for record in store.archived_tasks(moved)? {
-                cursor.advance(&record.task_id, record.revision);
-                kept.push(record);
+            for entry in store.archived_entries(&listed)? {
+                match entry {
+                    ArchivedEntry::Header(header) if header.owner == *owner => {
+                        cursor.advance(&header.task_id, header.revision);
+                        headers.push(header);
+                    }
+                    ArchivedEntry::Record(record) if record.owner == *owner => {
+                        cursor.advance(&record.task_id, record.revision);
+                        records.push(*record);
+                    }
+                    _ => {}
+                }
             }
-        }
-        kept.sort_by(crate::orchestration::store::queue_order);
-        if archived == Some(true) {
-            kept.sort_by(|a, b| {
-                archived_at(b)
-                    .cmp(&archived_at(a))
-                    .then_with(|| b.task_id.as_str().cmp(a.task_id.as_str()))
-            });
         }
         let now = self.control.now();
         let controller = self.controller_presence(now)?;
-        let mut tasks = Vec::with_capacity(kept.len());
-        for record in &kept {
+        let mut tasks = Vec::with_capacity(records.len() + headers.len());
+        for record in &records {
             let rank = positions.get(&record.task_id).copied().unwrap_or(0);
-            tasks.push(self.summarize_with(record, now, controller.clone(), rank)?);
+            let key = SortKey {
+                position_key: record.position_key,
+                archived_at: archived_at(record),
+            };
+            let summary = self.summarize_with(record, now, controller.clone(), rank)?;
+            tasks.push((key, summary));
+        }
+        for header in headers {
+            let key = SortKey {
+                position_key: header.position_key,
+                archived_at: header.archived_at,
+            };
+            let summary = self.complete_archived(header.summary, now, controller.clone());
+            tasks.push((key, summary));
+        }
+        if archived == Some(true) {
+            tasks.sort_by(|(a, a_task), (b, b_task)| {
+                b.archived_at
+                    .cmp(&a.archived_at)
+                    .then_with(|| b_task.task_id.cmp(&a_task.task_id))
+            });
+        } else {
+            // As `queue_order` sorts records.
+            tasks.sort_by_key(|(key, task)| (key.position_key, task.queue_sequence));
         }
         Ok(TaskListResponse {
-            tasks,
+            tasks: tasks.into_iter().map(|(_, task)| task).collect(),
             cursor: cursor.to_string(),
         })
     }
@@ -130,11 +155,8 @@ impl ProtocolService {
     }
 }
 
-/// When the owner archived the task, or created it when no tombstone
-/// exists yet — the order of the Historia.
-fn archived_at(record: &TaskRecord) -> DateTime<Utc> {
-    record
-        .archive
-        .as_ref()
-        .map_or(record.created_at, |tombstone| tombstone.requested_at)
+/// What the list sorts a task by and its summary does not hold.
+struct SortKey {
+    position_key: u64,
+    archived_at: DateTime<Utc>,
 }

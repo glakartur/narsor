@@ -116,7 +116,7 @@ use crate::persistence::paths::{
 use crate::persistence::PersistenceError;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -160,6 +160,14 @@ pub struct ArchiveRow {
     pub revision: u64,
     /// When its owner archived it.
     pub archived_at: DateTime<Utc>,
+}
+
+/// One archived task as a list reads it.
+pub(crate) enum ArchivedEntry {
+    /// Its current header: the task's folder was not opened.
+    Header(Box<ArchiveHeader>),
+    /// Its record, for a task without a usable header.
+    Record(Box<TaskRecord>),
 }
 
 impl OrchestrationStore {
@@ -549,12 +557,57 @@ impl OrchestrationStore {
     ) -> Result<Vec<TaskRecord>> {
         let mut tasks = Vec::new();
         for row in rows {
-            match self.load_task(&row.task_id) {
-                Err(OrchestrationError::TaskNotFound(_)) => {}
-                loaded => tasks.extend(self.scanned(&row.task_id, loaded)?),
-            }
+            tasks.extend(self.archived_task(&row.task_id)?);
         }
         Ok(tasks)
+    }
+
+    /// The record of one archived task; `None` when the task is gone or this
+    /// build cannot read its record.
+    fn archived_task(&self, task_id: &TaskId) -> Result<Option<TaskRecord>> {
+        match self.load_task(task_id) {
+            Err(OrchestrationError::TaskNotFound(_)) => Ok(None),
+            loaded => self.scanned(task_id, loaded),
+        }
+    }
+
+    /// Every archived task whose id is not in `listed`, sorted by id: its
+    /// header, or its record when it has no usable header.
+    ///
+    /// Takes no lock. The folders are read first: a task gets its header, or
+    /// its mark, before it moves. The marks are read after the headers: a
+    /// later write sets its mark before its commit and removes it after its
+    /// header, so a header with no mark is the state before or after that
+    /// write.
+    pub(crate) fn archived_entries(&self, listed: &HashSet<TaskId>) -> Result<Vec<ArchivedEntry>> {
+        let task_ids = self.archived_task_ids()?;
+        let mut headers = self.unmarked_headers().unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot read the headers of archived tasks; their records are read");
+            HashMap::new()
+        });
+        let mut entries = Vec::new();
+        for task_id in task_ids {
+            if listed.contains(&task_id) {
+                continue;
+            }
+            match headers.remove(&task_id) {
+                Some(header) => entries.push(ArchivedEntry::Header(Box::new(header))),
+                None => entries.extend(
+                    self.archived_task(&task_id)?
+                        .map(|record| ArchivedEntry::Record(Box::new(record))),
+                ),
+            }
+        }
+        Ok(entries)
+    }
+
+    /// The current headers of the tasks with no mark.
+    fn unmarked_headers(&self) -> Result<HashMap<TaskId, ArchiveHeader>> {
+        let mut headers = archive_headers::read_all(&self.paths)?;
+        for task_id in self.pending_archive_writes()? {
+            headers.remove(&task_id);
+        }
+        Ok(headers)
     }
 
     /// Gives position keys to the records that are not all at the current
@@ -1132,8 +1185,7 @@ impl OrchestrationStore {
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(source) => return Err(PersistenceError::io(&path, source).into()),
         };
-        let mut rows: std::collections::HashMap<TaskId, ArchiveRow> =
-            std::collections::HashMap::new();
+        let mut rows: HashMap<TaskId, ArchiveRow> = HashMap::new();
         let complete = bytes
             .iter()
             .rposition(|byte| *byte == b'\n')
@@ -1192,13 +1244,13 @@ impl OrchestrationStore {
     }
 }
 
-/// When the owner archived the task of `record`; the time of its last event
-/// when it has no tombstone.
+/// When the owner archived the task of `record`, or created it when it has
+/// no tombstone: the order of the History.
 pub(crate) fn archived_at(record: &TaskRecord) -> DateTime<Utc> {
     record
         .archive
         .as_ref()
-        .map_or(record.last_event.at, |tombstone| tombstone.requested_at)
+        .map_or(record.created_at, |tombstone| tombstone.requested_at)
 }
 
 /// What a save does with the files of a task's timeline.

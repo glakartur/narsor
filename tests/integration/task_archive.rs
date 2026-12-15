@@ -24,6 +24,11 @@ impl Store {
     pub(crate) fn archived(&self, id: &str, links: u64) {
         self.running(id);
         self.report(id, timeline(links));
+        self.archive(id);
+    }
+
+    /// Archives the running task `id` to the end.
+    fn archive(&self, id: &str) {
         self.control
             .command(
                 &task(id),
@@ -51,6 +56,71 @@ impl Store {
                 observed_at: Utc::now(),
             })
             .map(drop)
+    }
+
+    /// The worker of the running task `id` gets a session and makes contact.
+    fn contacted(&self, id: &str) -> (CredentialStore, RunnerIdentity) {
+        let credentials = CredentialStore::new(self.control.clone());
+        let runner = RunnerIdentity {
+            role: RunnerRole::Worker,
+            task_id: task(id),
+            launch_generation: 1,
+            incarnation: "pod-g1".to_string(),
+        };
+        credentials
+            .issue_runner_session(
+                runner.role,
+                &runner.task_id,
+                &runner.incarnation,
+                runner.launch_generation,
+                1,
+                Duration::minutes(15),
+            )
+            .unwrap();
+        credentials.touch_runner(&runner, None).unwrap().unwrap();
+        (credentials, runner)
+    }
+
+    /// The controller that holds the lease is connected.
+    fn controller_is_live(&self) {
+        let now = Utc::now();
+        let file = self
+            .paths()
+            .controller_record_file(&self.lease.controller_id);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let record = serde_json::json!({
+            "record_version": 2,
+            "controller_id": self.lease.controller_id,
+            "enrolled_at": now,
+            "last_heartbeat_at": now,
+        });
+        fs::write(file, record.to_string()).unwrap();
+    }
+
+    /// Changes the stored record of the archived task `id`.
+    fn edit_record(&self, id: &str, edit: impl Fn(&mut serde_json::Value)) {
+        let file = self
+            .paths()
+            .orchestration_archived_task_dir(id)
+            .join("task.json");
+        let mut record = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        edit(&mut record);
+        fs::write(file, record.to_string()).unwrap();
+    }
+
+    /// The tasks the owner lists, as JSON without the time of the read.
+    fn rows(&self, archived: Option<bool>) -> Vec<serde_json::Value> {
+        self.service()
+            .list_tasks_where(&OwnerRef::new(OWNER), archived)
+            .unwrap()
+            .tasks
+            .iter()
+            .map(|summary| {
+                let mut row = serde_json::to_value(summary).unwrap();
+                row.as_object_mut().unwrap().remove("as_of");
+                row
+            })
+            .collect()
     }
 
     /// Creates the queued task `id`.
@@ -179,6 +249,12 @@ impl Store {
 fn of_revision_1(mut header: serde_json::Value) -> String {
     header["revision"] = 1.into();
     header.to_string()
+}
+
+fn ids(rows: &[serde_json::Value]) -> Vec<&str> {
+    rows.iter()
+        .map(|row| row["task_id"].as_str().unwrap())
+        .collect()
 }
 
 fn file_names(dir: &std::path::Path) -> Vec<String> {
@@ -405,6 +481,7 @@ fn a_header_that_cannot_be_written_does_not_stop_the_archive() {
     assert_eq!(store.pending_marks(), ["task-1"]);
     assert!(store.control.recover().unwrap().written_headers.is_empty());
     assert_eq!(store.pending_marks(), ["task-1"], "kept for a later start");
+    assert_eq!(ids(&store.rows(Some(true))), ["task-1"]);
 
     fs::remove_file(&headers).unwrap();
     store.control.recover().unwrap();
@@ -421,32 +498,8 @@ fn a_runner_contact_after_the_archive_changes_neither_the_session_nor_what_the_h
     let store = Store::new();
     store.running("task-1");
     store.report("task-1", timeline(3));
-    let credentials = CredentialStore::new(store.control.clone());
-    let runner = RunnerIdentity {
-        role: RunnerRole::Worker,
-        task_id: task("task-1"),
-        launch_generation: 1,
-        incarnation: "pod-g1".to_string(),
-    };
-    credentials
-        .issue_runner_session(
-            runner.role,
-            &runner.task_id,
-            &runner.incarnation,
-            runner.launch_generation,
-            1,
-            Duration::minutes(15),
-        )
-        .unwrap();
-    credentials.touch_runner(&runner, None).unwrap().unwrap();
-    store
-        .control
-        .command(
-            &task("task-1"),
-            CommandRequest::new(OwnerCommand::Archive, "archive-1"),
-        )
-        .unwrap();
-    store.resources_deleted("task-1").unwrap();
+    let (credentials, runner) = store.contacted("task-1");
+    store.archive("task-1");
     let session = credentials.runner_session(&runner.task_id).unwrap();
 
     // The request was verified before the archive and gets the lock after it.
@@ -463,6 +516,113 @@ fn a_runner_contact_after_the_archive_changes_neither_the_session_nor_what_the_h
         store.header("task-1").unwrap()["summary"]["runner"]["last_contact_at"],
         serde_json::to_value(contact).unwrap()
     );
+}
+
+#[test]
+fn the_history_from_headers_equals_the_history_from_the_records() {
+    let store = Store::new();
+    store.controller_is_live();
+    store.running("contacted");
+    store.report("contacted", timeline(3));
+    store.contacted("contacted");
+    store.archive("contacted");
+    let labels = (Some("NAR-7".to_string()), Some("A title".to_string()));
+    store.running_with("labelled", launch_spec().with_labels(labels.0, labels.1));
+    store.archive("labelled");
+    for (id, owner) in [("never-ran", OWNER), ("foreign", "someone-else")] {
+        store
+            .control
+            .create_task(NewTask::new(task(id), OwnerRef::new(owner), launch_spec()))
+            .unwrap();
+        store
+            .control
+            .command(
+                &task(id),
+                CommandRequest::new(OwnerCommand::Archive, "archive-1"),
+            )
+            .unwrap();
+    }
+    store.running("active");
+    store.edit_record("contacted", |record| {
+        record["archive"]["requested_at"] = "2026-10-31T23:00:00Z".into();
+    });
+    store.edit_record("labelled", |record| {
+        record["archive"]["requested_at"] = "2026-11-02T08:00:00Z".into();
+    });
+    // Without a tombstone the task counts as archived when it was created.
+    store.edit_record("never-ran", |record| {
+        record["archive"] = serde_json::Value::Null;
+        record["created_at"] = "2026-11-01T08:00:00Z".into();
+    });
+    fs::remove_dir_all(store.paths().orchestration_archive_headers_dir()).unwrap();
+    let from_records = [Some(true), None].map(|archived| store.rows(archived));
+
+    let recovery = store.control.recover().unwrap();
+
+    assert_eq!(recovery.written_headers.len(), 4);
+    assert_eq!(store.header_files().len(), 3, "{:?}", store.header_files());
+    assert_eq!(
+        [Some(true), None].map(|archived| store.rows(archived)),
+        from_records
+    );
+    assert_eq!(
+        ids(&from_records[0]),
+        ["labelled", "never-ran", "contacted"]
+    );
+    assert_eq!(
+        ids(&from_records[1]),
+        ["contacted", "labelled", "never-ran", "active"]
+    );
+    // The shapes the comparison is about.
+    let [labelled, never_ran, contacted] = from_records[0].as_slice() else {
+        unreachable!("three archived tasks");
+    };
+    assert_eq!(labelled["title"], "A title");
+    assert_eq!(labelled["observation"]["freshness"], "live");
+    assert!(never_ran["runner"].is_null());
+    assert!(contacted["runner"]["last_contact_at"].is_string());
+}
+
+#[test]
+fn a_task_without_a_usable_header_is_listed_from_its_record_and_one_without_a_folder_is_not() {
+    let store = Store::new();
+    for id in ["task-1", "task-2", "task-3"] {
+        let title = Some(format!("title of {id}"));
+        store.running_with(id, launch_spec().with_labels(None, title));
+        store.archive(id);
+    }
+    store.edit_headers(|id, mut header| match id {
+        "task-1" => None,
+        "task-2" => {
+            header["summary"]["title"] = "an old title".into();
+            Some(header.to_string())
+        }
+        _ => Some(header.to_string()),
+    });
+    store.mark_pending("task-2");
+    fs::remove_dir_all(store.paths().orchestration_archived_task_dir("task-3")).unwrap();
+
+    let rows = store.rows(Some(true));
+
+    assert_eq!(ids(&rows), ["task-2", "task-1"]);
+    assert_eq!(rows[0]["title"], "title of task-2");
+}
+
+#[test]
+fn the_history_opens_no_task_record_however_large_the_archive() {
+    let [small, large] = [5, 50].map(|archived| {
+        let store = Store::new();
+        for index in 0..archived {
+            store.archived(&format!("old-{index:02}"), 3);
+        }
+        let service = store.service();
+        let owner = OwnerRef::new(OWNER);
+        let (listed, read) = measure(|| service.list_tasks_where(&owner, Some(true)).unwrap());
+        assert_eq!(listed.tasks.len(), archived);
+        read
+    });
+
+    assert_eq!(small.files_read, large.files_read, "{small:?} {large:?}");
 }
 
 #[test]
