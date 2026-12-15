@@ -323,8 +323,9 @@ pub struct TaskRecord {
     /// When the task entered its current owner-visible state, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_since: Option<DateTime<Utc>>,
-    /// Creation order across all tasks, the tie-breaker among equal keys
-    /// (U10). Strictly increasing, never reused.
+    /// Creation order, the tie-breaker among equal keys (U10). A new task
+    /// counts above the active tasks, so it may repeat the number of an
+    /// archived one.
     pub queue_sequence: u64,
     /// Current orchestration state.
     #[serde(alias = "lifecycle")]

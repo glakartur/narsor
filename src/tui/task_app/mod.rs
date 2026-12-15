@@ -2077,8 +2077,10 @@ pub fn failure_reason(error: &ClientError) -> String {
 /// cursor — an unreachable server at start means no read, so no cursor, so no
 /// stream yet — and [`Self::close`] drops it, as a broken connection would: the
 /// next [`Self::ensure_open`] resumes from the application's cursor, so no
-/// event (a `Moved` among them) is lost. Reconnecting after a drop *inside* the
-/// stream is [`ApiClient::follow_control_events`]'s own business.
+/// event of an active task (a `Moved` among them) is lost. A task archived
+/// while the stream is closed sends none: the next read of the list drops it.
+/// Reconnecting after a drop *inside* the stream is
+/// [`ApiClient::follow_control_events`]'s own business.
 pub struct EventFeed {
     client: ApiClient,
     stream: Option<BoxStream<'static, Result<ControlEventEnvelope, ClientError>>>,

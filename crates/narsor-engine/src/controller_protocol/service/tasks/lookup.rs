@@ -21,8 +21,8 @@ impl ProtocolService {
     ///
     /// The cursor is the stream's position over the owner's active tasks,
     /// whatever the filter: a client that opens the stream with it misses
-    /// nothing of them, and a task that archives while the stream is open
-    /// simply arrives as an event.
+    /// nothing of those still active then, and a task that archives while the
+    /// stream is open simply arrives as an event.
     /// Archived tasks come newest archive first (the Historia); the others
     /// keep the control plane's own order.
     pub fn list_tasks_where(
