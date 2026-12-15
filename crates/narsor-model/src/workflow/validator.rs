@@ -37,6 +37,7 @@ use crate::domain::{
 
 use super::loader::{compile, LoadError};
 use super::schema::WorkflowFile;
+use super::source;
 use super::template::{
     artifact_references, context_references, step_label_references, step_reply_references,
     step_stream_references, unsupported_step_references, workspace_reference_problems,
@@ -257,7 +258,7 @@ pub fn validate_file(file: WorkflowFile) -> Result<Vec<ValidationError>, LoadErr
 
 /// Parses and validates a workflow definition from YAML source.
 pub fn validate_source(yaml: &str) -> Result<Vec<ValidationError>, LoadError> {
-    let file: WorkflowFile = serde_yaml::from_str(yaml).map_err(LoadError::ParseInline)?;
+    let file = source::parse(yaml).map_err(LoadError::ParseInline)?;
     validate_file(file)
 }
 
@@ -268,11 +269,10 @@ pub fn validate_path<P: AsRef<Path>>(path: P) -> Result<Vec<ValidationError>, Lo
         path: path.to_path_buf(),
         source,
     })?;
-    let file: WorkflowFile =
-        serde_yaml::from_str(&contents).map_err(|source| LoadError::Parse {
-            path: path.to_path_buf(),
-            source,
-        })?;
+    let file = source::parse(&contents).map_err(|source| LoadError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
     validate_file(file)
 }
 

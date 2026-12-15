@@ -10,6 +10,7 @@ pub mod launch;
 pub mod loader;
 pub mod retired;
 pub mod schema;
+mod source;
 pub mod template;
 pub mod validator;
 

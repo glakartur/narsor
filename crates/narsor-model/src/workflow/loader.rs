@@ -48,6 +48,7 @@ use super::schema::{
     StateSchema, StateShape, StepWorkspaceSchema, TerminalStatusSchema, VariableSchema,
     WorkflowFile, WorkspaceSchema,
 };
+use super::source;
 
 /// Errors that can occur while loading a workflow definition from YAML.
 #[derive(Debug, thiserror::Error)]
@@ -123,7 +124,7 @@ pub struct LoadedWorkflow {
 /// Loads and compiles a workflow definition from a YAML string, returning the
 /// diagnostics too.
 pub fn load_from_str_with_diagnostics(yaml: &str) -> Result<LoadedWorkflow, LoadError> {
-    let file: WorkflowFile = serde_yaml::from_str(yaml).map_err(LoadError::ParseInline)?;
+    let file = source::parse(yaml).map_err(LoadError::ParseInline)?;
     compile_with_diagnostics(file)
 }
 
@@ -135,11 +136,10 @@ pub fn load_from_file<P: AsRef<Path>>(path: P) -> Result<WorkflowDefinition, Loa
         source,
     })?;
 
-    let file: WorkflowFile =
-        serde_yaml::from_str(&contents).map_err(|source| LoadError::Parse {
-            path: path.to_path_buf(),
-            source,
-        })?;
+    let file = source::parse(&contents).map_err(|source| LoadError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
 
     let loaded = compile_with_diagnostics(file)?;
     for diagnostic in &loaded.diagnostics {
@@ -150,7 +150,7 @@ pub fn load_from_file<P: AsRef<Path>>(path: P) -> Result<WorkflowDefinition, Loa
 
 /// Loads and compiles a workflow definition from a YAML string.
 pub fn load_from_str(yaml: &str) -> Result<WorkflowDefinition, LoadError> {
-    let file: WorkflowFile = serde_yaml::from_str(yaml).map_err(LoadError::ParseInline)?;
+    let file = source::parse(yaml).map_err(LoadError::ParseInline)?;
     compile(file)
 }
 
