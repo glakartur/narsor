@@ -109,6 +109,13 @@ const REMOTE_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// for the runner's next poll before it can answer.
 const CONVERSATION_PAGE_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long listing the archived tasks may take on a loaded host: the
+/// server reads one header per archived task, and a busy machine can need
+/// more than a control request's bound. The read runs in a background job,
+/// so the longer wait does not stall the keys. A client with a longer own
+/// limit keeps it.
+const ARCHIVE_LIST_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How long listing the branches of a remote may take: the server lets
 /// `git ls-remote` run for 20 seconds, so the client waits a little longer
 /// and the server's own answer is the failure signal.
@@ -575,7 +582,14 @@ impl ApiClient {
         archived: bool,
     ) -> Result<TaskListResponse, ClientError> {
         let url = format!("{}/control/v1/tasks?archived={archived}", self.base_url);
-        self.get_json(&url).await
+        if !archived {
+            return self.get_json(&url).await;
+        }
+        let timeout = ARCHIVE_LIST_TIMEOUT.max(self.request_timeout);
+        self.call_json("GET", &url, |http, token| {
+            http.get(&url).bearer_auth(token).timeout(timeout)
+        })
+        .await
     }
 
     /// What the server offers: path validation, old executions, the name of

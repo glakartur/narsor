@@ -247,3 +247,26 @@ async fn a_zero_retry_after_still_waits_a_second() {
     );
     assert_eq!(prefers.lock().unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn the_archived_list_outwaits_a_busy_server_and_the_active_list_does_not() {
+    let app = axum::Router::new().route(
+        "/control/v1/tasks",
+        axum::routing::get(|| async {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            axum::Json(serde_json::json!({"tasks": [], "cursor": ""}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = ApiClient::new(address, "token");
+
+    assert!(client.control_tasks_archived(true).await.is_ok());
+    assert!(matches!(
+        client.control_tasks_archived(false).await,
+        Err(ClientError::Unavailable(_))
+    ));
+}
