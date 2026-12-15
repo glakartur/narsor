@@ -190,6 +190,14 @@ pub const ARCHIVE_INDEX_LOCK_FILE: &str = "index.lock";
 /// index line may not be, inside [`ORCHESTRATION_ARCHIVE_DIR`].
 pub const ARCHIVE_PENDING_DIR: &str = "pending";
 
+/// One `YYYY-MM.jsonl` file of archived task headers per month, inside
+/// [`ORCHESTRATION_ARCHIVE_DIR`].
+pub const ARCHIVE_HEADERS_DIR: &str = "headers";
+
+/// Advisory lock serializing the appends to the files in
+/// [`ARCHIVE_HEADERS_DIR`]; it lies beside that folder, not in it.
+pub const ARCHIVE_HEADERS_LOCK_FILE: &str = "headers.lock";
+
 /// The orchestration record of one task.
 pub const TASK_RECORD_FILE: &str = "task.json";
 
@@ -646,6 +654,17 @@ impl ServerStatePaths {
     /// `{state}/narsor-server/orchestration/archive/pending`
     pub fn orchestration_archive_pending_dir(&self) -> PathBuf {
         self.orchestration_archive_dir().join(ARCHIVE_PENDING_DIR)
+    }
+
+    /// `{state}/narsor-server/orchestration/archive/headers`
+    pub fn orchestration_archive_headers_dir(&self) -> PathBuf {
+        self.orchestration_archive_dir().join(ARCHIVE_HEADERS_DIR)
+    }
+
+    /// `{state}/narsor-server/orchestration/archive/headers.lock`
+    pub fn orchestration_archive_headers_lock_file(&self) -> PathBuf {
+        self.orchestration_archive_dir()
+            .join(ARCHIVE_HEADERS_LOCK_FILE)
     }
 
     /// `{state}/narsor-server/orchestration/tasks/create.lock`
