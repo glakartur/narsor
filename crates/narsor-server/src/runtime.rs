@@ -556,6 +556,12 @@ pub fn recover_orchestration_at_startup(control: ControlPlane) -> ControlPlane {
                     "daemon: moved an archived task into the archive folder"
                 );
             }
+            for task_id in &recovery.written_headers {
+                tracing::info!(
+                    task_id = %task_id,
+                    "daemon: wrote the header of an archived task"
+                );
+            }
             for task_id in &recovery.adopted_losses {
                 tracing::info!(
                     task_id = %task_id,

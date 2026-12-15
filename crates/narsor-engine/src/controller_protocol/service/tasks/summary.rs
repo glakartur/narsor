@@ -6,10 +6,11 @@ use super::view::{
     gate_automation, manual_transitions, task_attention, task_title, task_workspaces,
     workflow_steps,
 };
+use crate::controller_protocol::credentials::CredentialStore;
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::*;
-use crate::orchestration::{RunnerObservation, RunnerState, TaskRecord};
+use crate::orchestration::{ControlPlane, RunnerObservation, RunnerState, TaskRecord};
 
 impl ProtocolService {
     /// The normalized summary of a record.
@@ -30,103 +31,26 @@ impl ProtocolService {
         controller: Option<ControllerPresence>,
         rank: u32,
     ) -> ProtocolResult<TaskSummary> {
-        let controller_freshness = controller
-            .as_ref()
-            .map_or(Freshness::Stale, |presence| presence.freshness);
-        let session = self.credentials.runner_session(&record.task_id)?;
-        let runner = match &record.runner {
-            Some(runner) => {
-                let last_contact_at = session
-                    .as_ref()
-                    .filter(|session| session.incarnation == runner.incarnation)
-                    .and_then(|session| session.last_contact_at);
-                Some(RunnerView {
-                    incarnation: runner.incarnation.clone(),
-                    execution_status: runner.snapshot.execution_status,
-                    execution_cursor: runner.snapshot.execution_cursor.clone(),
-                    event_cursor: runner.snapshot.event_cursor,
-                    pending_input: runner
-                        .snapshot
-                        .pending_input
-                        .as_ref()
-                        .map(pending_input_view)
-                        .transpose()?,
-                    safe_point: runner.snapshot.safe_point,
-                    problem: runner.snapshot.problem.clone(),
-                    conductor_available: runner.snapshot.conductor_available,
-                    conductor_unavailable_reason: runner
-                        .snapshot
-                        .conductor_unavailable_reason
-                        .clone(),
-                    agent_session_resumable: runner.snapshot.agent_session_resumable,
-                    default_harness_unavailable: runner
-                        .snapshot
-                        .default_harness_unavailable
-                        .clone(),
-                    observed_at: runner.snapshot.observed_at,
-                    received_at: runner.received_at,
-                    last_contact_at,
-                    freshness: self.runner_freshness(record, runner, now)?,
-                })
-            }
-            None => None,
-        };
-        let mut summary = TaskSummary {
-            task_id: record.task_id.clone(),
-            runner_state: record.runner_state,
-            state: record.task_state(),
-            holds_slot: record.holds_capacity(),
-            generation: record.generation,
-            revision: record.revision,
-            rank,
-            created_at: record.created_at,
-            state_since: record.state_since,
-            queue_sequence: record.queue_sequence,
-            workflow_id: record.launch_spec.workflow_id.clone(),
-            workflow_version: record.launch_spec.workflow_version,
-            launch_digest: record.launch_spec.digest.clone(),
-            environment_identity: record.launch_spec.environment_identity().map(str::to_owned),
-            archive: record.archive.clone(),
-            observation: record.observed.as_ref().map(|observed| ObservationView {
-                observation: observed.observation,
-                summary: observed.summary.clone(),
-                resource: observed.resource.clone(),
-                observed_at: observed.observed_at,
-                received_at: observed.received_at,
-                freshness: controller_freshness,
-            }),
-            runner,
-            controller,
-            inputs: record.inputs.iter().map(InputView::from).collect(),
-            operator_commands: record
-                .operator_commands
-                .iter()
-                .map(OperatorCommandView::from)
-                .collect(),
-            attention: task_attention(record),
-            queue: record.queue.as_ref().map(QueueView::from),
-            workspaces: task_workspaces(record),
-            ticket: record.launch_spec.ticket.clone(),
-            title: task_title(record),
-            manual_transitions: manual_transitions(record),
-            slot_release_pending: record.slot_release_pending(),
-            steps: workflow_steps(record),
-            actions: None,
-            panel: None,
-            resume: record.resume.clone(),
-            pause_reason: pause_reason(record),
-            queue_entry: self
-                .task_queue_entry(record)
-                .map(|entry| TaskQueueEntryView {
-                    queue: entry.queue,
-                    step: entry.step,
-                    episode: entry.episode,
-                    since: entry.created_at,
-                }),
-            gate_automation: gate_automation(record),
-            archived_run: super::history::archived_run_totals(record),
-            as_of: now,
-        };
+        let mut summary = stored_summary(record, &self.credentials)?;
+        summary.as_of = now;
+        summary.rank = rank;
+        if let Some(observation) = summary.observation.as_mut() {
+            observation.freshness = controller
+                .as_ref()
+                .map_or(Freshness::Stale, |presence| presence.freshness);
+        }
+        if let (Some(view), Some(runner)) = (summary.runner.as_mut(), &record.runner) {
+            view.freshness = self.runner_freshness(record, runner, now)?;
+        }
+        summary.controller = controller;
+        summary.queue_entry = self
+            .task_queue_entry(record)
+            .map(|entry| TaskQueueEntryView {
+                queue: entry.queue,
+                step: entry.step,
+                episode: entry.episode,
+                since: entry.created_at,
+            });
         // Last: the offer reads the rest of the summary.
         let mut actions = super::actions::offer(&summary);
         // One comment waits on a pause at a time: another is refused until a
@@ -174,6 +98,105 @@ impl ProtocolService {
             Freshness::Stale
         })
     }
+}
+
+/// The summary of an archived task as its header keeps it: everything but
+/// the values of the moment, which are empty ([`stored_summary`]).
+pub(crate) fn archived_summary(
+    control: &ControlPlane,
+    record: &TaskRecord,
+) -> ProtocolResult<TaskSummary> {
+    stored_summary(record, &CredentialStore::new(control.clone()))
+}
+
+/// The part of a summary that comes from the task's own files. The values
+/// of the moment are empty: no controller, queue entry, actions or panel,
+/// rank 0, every freshness `Stale`, and `as_of` the time of the last event.
+fn stored_summary(
+    record: &TaskRecord,
+    credentials: &CredentialStore,
+) -> ProtocolResult<TaskSummary> {
+    let session = credentials.runner_session(&record.task_id)?;
+    let runner = match &record.runner {
+        Some(runner) => {
+            let last_contact_at = session
+                .as_ref()
+                .filter(|session| session.incarnation == runner.incarnation)
+                .and_then(|session| session.last_contact_at);
+            Some(RunnerView {
+                incarnation: runner.incarnation.clone(),
+                execution_status: runner.snapshot.execution_status,
+                execution_cursor: runner.snapshot.execution_cursor.clone(),
+                event_cursor: runner.snapshot.event_cursor,
+                pending_input: runner
+                    .snapshot
+                    .pending_input
+                    .as_ref()
+                    .map(pending_input_view)
+                    .transpose()?,
+                safe_point: runner.snapshot.safe_point,
+                problem: runner.snapshot.problem.clone(),
+                conductor_available: runner.snapshot.conductor_available,
+                conductor_unavailable_reason: runner.snapshot.conductor_unavailable_reason.clone(),
+                agent_session_resumable: runner.snapshot.agent_session_resumable,
+                default_harness_unavailable: runner.snapshot.default_harness_unavailable.clone(),
+                observed_at: runner.snapshot.observed_at,
+                received_at: runner.received_at,
+                last_contact_at,
+                freshness: Freshness::Stale,
+            })
+        }
+        None => None,
+    };
+    Ok(TaskSummary {
+        task_id: record.task_id.clone(),
+        runner_state: record.runner_state,
+        state: record.task_state(),
+        holds_slot: record.holds_capacity(),
+        generation: record.generation,
+        revision: record.revision,
+        rank: 0,
+        created_at: record.created_at,
+        state_since: record.state_since,
+        queue_sequence: record.queue_sequence,
+        workflow_id: record.launch_spec.workflow_id.clone(),
+        workflow_version: record.launch_spec.workflow_version,
+        launch_digest: record.launch_spec.digest.clone(),
+        environment_identity: record.launch_spec.environment_identity().map(str::to_owned),
+        archive: record.archive.clone(),
+        observation: record.observed.as_ref().map(|observed| ObservationView {
+            observation: observed.observation,
+            summary: observed.summary.clone(),
+            resource: observed.resource.clone(),
+            observed_at: observed.observed_at,
+            received_at: observed.received_at,
+            freshness: Freshness::Stale,
+        }),
+        runner,
+        controller: None,
+        inputs: record.inputs.iter().map(InputView::from).collect(),
+        operator_commands: record
+            .operator_commands
+            .iter()
+            .map(OperatorCommandView::from)
+            .collect(),
+        attention: task_attention(record),
+        queue: record.queue.as_ref().map(QueueView::from),
+        workspaces: task_workspaces(record),
+        ticket: record.launch_spec.ticket.clone(),
+        title: task_title(record),
+        manual_transitions: manual_transitions(record),
+        slot_release_pending: record.slot_release_pending(),
+        steps: workflow_steps(record),
+        actions: None,
+        panel: None,
+        resume: record.resume.clone(),
+        pause_reason: pause_reason(record),
+        queue_entry: None,
+        gate_automation: gate_automation(record),
+        archived_run: super::history::archived_run_totals(record),
+        as_of: record.last_event.at,
+    })
 }
 
 /// Why the task is paused, when the control plane paused it: a wait for the

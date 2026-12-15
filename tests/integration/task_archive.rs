@@ -95,6 +95,69 @@ impl Store {
         }
     }
 
+    /// The names of the month files of headers, sorted.
+    fn header_files(&self) -> Vec<String> {
+        let dir = self.paths().orchestration_archive_headers_dir();
+        if dir.is_dir() {
+            file_names(&dir)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The revision in the last header line of `id`.
+    fn header_revision(&self, id: &str) -> Option<u64> {
+        let dir = self.paths().orchestration_archive_headers_dir();
+        self.header_files()
+            .iter()
+            .flat_map(|name| {
+                let text = fs::read_to_string(dir.join(name)).unwrap();
+                text.lines().map(str::to_string).collect::<Vec<_>>()
+            })
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
+            .filter(|header| header["task_id"] == id)
+            .filter_map(|header| header["revision"].as_u64())
+            .next_back()
+    }
+
+    /// Replaces the header line of each task with what `edit` makes of it:
+    /// another line, or none.
+    fn edit_headers(&self, edit: impl Fn(&str, serde_json::Value) -> Option<String>) {
+        let dir = self.paths().orchestration_archive_headers_dir();
+        for name in self.header_files() {
+            let text: String = fs::read_to_string(dir.join(&name))
+                .unwrap()
+                .lines()
+                .filter_map(|line| {
+                    let header: serde_json::Value = serde_json::from_str(line).unwrap();
+                    let id = header["task_id"].as_str().unwrap().to_string();
+                    edit(&id, header).map(|line| format!("{line}\n"))
+                })
+                .collect();
+            fs::write(dir.join(name), text).unwrap();
+        }
+    }
+
+    fn revision(&self, id: &str) -> u64 {
+        self.control.task(&task(id)).unwrap().revision
+    }
+
+    /// The archived tasks with a write marked as begun.
+    fn pending_marks(&self) -> Vec<String> {
+        let dir = self.paths().orchestration_archive_pending_dir();
+        if dir.exists() {
+            file_names(&dir)
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn mark_pending(&self, id: &str) {
+        let dir = self.paths().orchestration_archive_pending_dir();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(id), b"").unwrap();
+    }
+
     fn active_folder_exists(&self, id: &str) -> bool {
         self.paths().orchestration_task_dir(id).exists()
     }
@@ -105,6 +168,12 @@ impl Store {
             .join("task.json")
             .exists()
     }
+}
+
+/// `header` as an earlier write of its task left it.
+fn of_revision_1(mut header: serde_json::Value) -> String {
+    header["revision"] = 1.into();
+    header.to_string()
 }
 
 fn file_names(dir: &std::path::Path) -> Vec<String> {
@@ -162,6 +231,8 @@ fn the_next_start_finishes_a_move_a_crash_cut_short_with_one_index_line() {
         store.archived("task-1", 3);
         let revision = store.control.task(&task("task-1")).unwrap().revision;
         store.unmoved("task-1", indexed);
+        // A write after the header and before the move left no mark.
+        store.edit_headers(|_, header| Some(of_revision_1(header)));
         assert_eq!(
             store.control.task(&task("task-1")).unwrap().revision,
             revision,
@@ -182,6 +253,8 @@ fn the_next_start_finishes_a_move_a_crash_cut_short_with_one_index_line() {
             [revision],
             "indexed: {indexed}"
         );
+        assert_eq!(store.header_revision("task-1"), Some(revision));
+        assert!(store.pending_marks().is_empty());
     }
 }
 
@@ -255,9 +328,7 @@ fn the_next_start_indexes_a_committed_write_to_an_archived_task_whose_line_a_cra
     // The crash: the record is committed, the index line not written.
     let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
     fs::write(store.paths().orchestration_archive_index_file(), text).unwrap();
-    let pending = store.paths().orchestration_archive_pending_dir();
-    fs::create_dir_all(&pending).unwrap();
-    fs::write(pending.join("task-1"), b"").unwrap();
+    store.mark_pending("task-1");
 
     store.control.recover().unwrap();
 
@@ -265,7 +336,79 @@ fn the_next_start_indexes_a_committed_write_to_an_archived_task_whose_line_a_cra
         store.control.store().archive_index().unwrap()[0].revision,
         revision
     );
-    assert!(file_names(&pending).is_empty());
+    assert!(store.pending_marks().is_empty());
+}
+
+#[test]
+fn each_write_to_an_archived_task_leaves_a_header_of_its_revision() {
+    let store = Store::new();
+    store.archived("task-1", 3);
+    let archived = store.revision("task-1");
+    assert_eq!(store.header_revision("task-1"), Some(archived));
+
+    store
+        .control
+        .command(
+            &task("task-1"),
+            CommandRequest::new(OwnerCommand::Archive, "archive-2"),
+        )
+        .unwrap();
+
+    assert_eq!(store.revision("task-1"), archived + 1);
+    assert_eq!(store.header_revision("task-1"), Some(archived + 1));
+    assert!(store.pending_marks().is_empty());
+}
+
+#[test]
+fn the_next_start_writes_the_headers_that_are_missing_damaged_or_pending() {
+    let store = Store::new();
+    let ids = ["task-1", "task-2", "task-3", "task-4"];
+    for id in ids {
+        store.archived(id, 3);
+    }
+    store.edit_headers(|id, header| match id {
+        "task-1" => None,
+        "task-2" => Some("{damaged".to_string()),
+        "task-3" => Some(of_revision_1(header)),
+        _ => Some(header.to_string()),
+    });
+    store.mark_pending("task-3");
+
+    let recovery = store.control.recover().unwrap();
+
+    assert_eq!(
+        recovery.written_headers,
+        [task("task-1"), task("task-2"), task("task-3")]
+    );
+    for id in ids {
+        assert_eq!(store.header_revision(id), Some(store.revision(id)), "{id}");
+    }
+    assert!(store.pending_marks().is_empty());
+    assert!(store.control.recover().unwrap().written_headers.is_empty());
+}
+
+#[test]
+fn a_header_that_cannot_be_written_does_not_stop_the_archive() {
+    let store = Store::new();
+    let headers = store.paths().orchestration_archive_headers_dir();
+    fs::create_dir_all(headers.parent().unwrap()).unwrap();
+    fs::write(&headers, b"in the way").unwrap();
+
+    store.archived("task-1", 3);
+
+    assert!(store.in_archive_folder("task-1"));
+    assert_eq!(store.pending_marks(), ["task-1"]);
+    assert!(store.control.recover().unwrap().written_headers.is_empty());
+    assert_eq!(store.pending_marks(), ["task-1"], "kept for a later start");
+
+    fs::remove_file(&headers).unwrap();
+    store.control.recover().unwrap();
+
+    assert_eq!(
+        store.header_revision("task-1"),
+        Some(store.revision("task-1"))
+    );
+    assert!(store.pending_marks().is_empty());
 }
 
 #[test]

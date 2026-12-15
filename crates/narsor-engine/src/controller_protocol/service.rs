@@ -57,6 +57,7 @@ pub use observers::{
 };
 pub use reads::ReaderLeasePass;
 pub use scheduling::{AutoResumePass, SlotReleasePass, SlotReleaseTimings, UsageResumePass};
+pub(crate) use tasks::archived_summary;
 pub use tasks::{task_actions, task_panel, task_workspaces};
 
 /// The owner every request authenticated by the local daemon token acts

@@ -11,7 +11,9 @@
 //! {state}/orchestration/archive/tasks/{task}/          an archived task's folder, moved
 //! {state}/orchestration/archive/index.jsonl            one line per archived task
 //! {state}/orchestration/archive/index.lock             serializes the index appends
-//! {state}/orchestration/archive/pending/{task}         a write to an archived task
+//! {state}/orchestration/archive/headers/{month}.jsonl  headers of archived tasks (append)
+//! {state}/orchestration/archive/headers.lock           serializes the header appends
+//! {state}/orchestration/archive/pending/{task}         the header may not be current
 //! {state}/orchestration/lease.json                    BackendLease, the server's one
 //! {state}/orchestration/lease.lock
 //! {state}/orchestration/schedule.lock                 admission lock (U10)
@@ -64,16 +66,20 @@
 //! # Archived tasks
 //!
 //! A task that reaches `Archived` moves into the archive folder, after its
-//! line in the archive index, in one rename at the end of the mutation.
+//! header (`super::archive_headers`) and its line in the archive index, in
+//! one rename at the end of the mutation.
 //! [`OrchestrationStore::list_tasks`], and so every scan, reads only the
 //! folder of active tasks; what the reads of active tasks need of archived
 //! ones (the stream cursor, the queue number) is in
 //! the index ([`OrchestrationStore::archive_index`]). A task is looked up in
 //! the folder of active tasks first, then in the archive. A crash before the
 //! move leaves the task readable where it is, and the next start completes
-//! the move. A later write to an archived task appends a new index line; a
-//! mark in `archive/pending/` lets the next start repair a crash between
-//! the commit and that line.
+//! the move. A later write to an archived task appends a new header and a new
+//! index line. A mark in `archive/pending/` says that the header of the
+//! committed record may be missing: it is set before such a write is
+//! committed, and when a header cannot be written. It goes only once that
+//! header is written, at the latest at a next start
+//! ([`super::ControlPlane::recover`]).
 //!
 //! The log of a task that reached `Archived` keeps only its last event, the
 //! one of the record's own revision ([`OrchestrationStore::prune_archived_log`]).
@@ -87,6 +93,7 @@
 //! record was read, the missing event file makes it read the record again and
 //! give the same answer.
 
+use super::archive_headers::{self, ArchiveHeader};
 use super::error::{OrchestrationError, Result};
 use super::history::{self, PreparedTimeline};
 use super::model::OwnerRef;
@@ -858,10 +865,19 @@ impl OrchestrationStore {
     }
 
     /// Moves the `Archived` task of `record` into the archive, after its
-    /// line in the index. Call under the task's lock, after `record` is
-    /// committed. A crash before the move leaves the task readable in the
-    /// folder of active tasks; [`Self::finish_archive_moves`] completes it.
-    pub(crate) fn move_to_archive(&self, record: &TaskRecord) -> Result<()> {
+    /// header and its line in the index. Call under the task's lock, after
+    /// `record` is committed. A crash before the move leaves the task
+    /// readable in the folder of active tasks;
+    /// [`Self::finish_archive_moves`] completes it. A task without its
+    /// `header` moves too, marked for the next start.
+    pub(crate) fn move_to_archive(
+        &self,
+        record: &TaskRecord,
+        header: Option<&ArchiveHeader>,
+    ) -> Result<()> {
+        if !self.write_header(header) {
+            self.mark_archive_write(&record.task_id)?;
+        }
         self.append_index_row(record)?;
         self.rename_into_archive(&record.task_id)
     }
@@ -880,20 +896,64 @@ impl OrchestrationStore {
         Ok(())
     }
 
-    /// Marks a write to the archived task `task_id` as begun, before its
-    /// record is committed: its index line follows the commit, and a crash
-    /// between the two is repaired from the mark.
+    /// Marks the header of the archived task `task_id` as not current:
+    /// before a write to its record is committed, since its header and index
+    /// line follow the commit, and when its header cannot be written. The
+    /// next start repairs a task that keeps its mark.
     pub(crate) fn mark_archive_write(&self, task_id: &TaskId) -> Result<()> {
         let path = self.archive_mark(task_id);
         crate::persistence::atomic::write_atomic(&path, b"")?;
         Ok(())
     }
 
-    /// Writes the index line of a committed write to the archived task of
-    /// `record`, and removes its mark.
-    pub(crate) fn finish_archive_write(&self, record: &TaskRecord) -> Result<()> {
+    /// Writes the header and the index line of a committed write to the
+    /// archived task of `record`, and removes its mark. The mark stays when
+    /// the header is not written.
+    pub(crate) fn finish_archive_write(
+        &self,
+        record: &TaskRecord,
+        header: Option<&ArchiveHeader>,
+    ) -> Result<()> {
+        let written = self.write_header(header);
         self.append_index_row(record)?;
-        crate::persistence::atomic::remove_file_if_exists(&self.archive_mark(&record.task_id))?;
+        if written {
+            self.remove_archive_mark(&record.task_id)?;
+        }
+        Ok(())
+    }
+
+    /// Appends `header`, and says whether it is written. A failure is no
+    /// error: the reads then use the full record.
+    fn write_header(&self, header: Option<&ArchiveHeader>) -> bool {
+        let Some(header) = header else {
+            return false;
+        };
+        match archive_headers::append(&self.paths, std::slice::from_ref(header)) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(
+                    task_id = %header.task_id,
+                    %error,
+                    "cannot write the header of an archived task; the next start does"
+                );
+                false
+            }
+        }
+    }
+
+    /// Removes the mark of `task_id` when its record is still the one of
+    /// `revision`, whose header is written.
+    pub(crate) fn finish_header_repair(&self, task_id: &TaskId, revision: u64) -> Result<()> {
+        match self.lock_archived_task(task_id)? {
+            Some((_lock, record)) if record.revision == revision => {
+                self.remove_archive_mark(task_id)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn remove_archive_mark(&self, task_id: &TaskId) -> Result<()> {
+        crate::persistence::atomic::remove_file_if_exists(&self.archive_mark(task_id))?;
         Ok(())
     }
 
@@ -903,34 +963,68 @@ impl OrchestrationStore {
             .join(task_id.as_str())
     }
 
+    /// The tasks marked by [`Self::mark_archive_write`].
+    pub(crate) fn pending_archive_writes(&self) -> Result<HashSet<TaskId>> {
+        let pending = self.paths.orchestration_archive_pending_dir();
+        match fs::read_dir(&pending) {
+            Ok(entries) => Ok(entries
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .filter_map(|name| TaskId::parse(name).ok())
+                .collect()),
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(HashSet::new()),
+            Err(source) => Err(PersistenceError::io(&pending, source).into()),
+        }
+    }
+
+    /// Identifiers of every task with a folder in the archive, sorted: which
+    /// archived tasks exist. Opens no file of theirs.
+    pub(crate) fn archived_task_ids(&self) -> Result<Vec<TaskId>> {
+        let mut ids: Vec<TaskId> = subdirectories(&self.paths.orchestration_archived_tasks_dir())?
+            .iter()
+            .filter_map(|dir| TaskId::parse(dir.file_name()?.to_str()?).ok())
+            .collect();
+        ids.sort();
+        Ok(ids)
+    }
+
+    /// The record of the archived task `task_id`, under its lock; `None` for
+    /// one this build cannot read, as a scan leaves it out.
+    pub(crate) fn lock_archived_task(
+        &self,
+        task_id: &TaskId,
+    ) -> Result<Option<(FileLock, TaskRecord)>> {
+        let lock = self.lock_existing_task(task_id)?;
+        let record = self.scanned(task_id, self.load_task_unmigrated(task_id))?;
+        Ok(record.map(|record| (lock, record)))
+    }
+
     /// Startup repair of the archive: the index line of every write a crash
     /// interrupted, and the move of every `Archived` task still in the
     /// folder of active tasks. Returns the tasks it moved. A task that
-    /// cannot be repaired is said so and left for the next start.
+    /// cannot be repaired is said so and left for the next start. The marks
+    /// stay for the repair of the headers, which follows.
     pub(crate) fn finish_archive_moves(&self) -> Result<Vec<TaskId>> {
-        let pending = self.paths.orchestration_archive_pending_dir();
-        let marks = match fs::read_dir(&pending) {
-            Ok(entries) => entries
-                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-                .filter_map(|name| TaskId::parse(name).ok())
-                .collect(),
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(source) => return Err(PersistenceError::io(&pending, source).into()),
-        };
-        for task_id in marks {
-            let repaired = self.lock_existing_task(&task_id).and_then(|_lock| {
-                let record = self.load_task_unmigrated(&task_id)?;
-                self.finish_archive_write(&record)
+        let mut indexed: HashSet<(TaskId, u64)> = self
+            .archive_index()?
+            .into_iter()
+            .map(|row| (row.task_id, row.revision))
+            .collect();
+        for task_id in self.pending_archive_writes()? {
+            let repaired = self.lock_archived_task(&task_id).and_then(|locked| {
+                let Some((_lock, record)) = locked else {
+                    return Ok(());
+                };
+                let row = (task_id.clone(), record.revision);
+                if !indexed.contains(&row) {
+                    self.append_index_row(&record)?;
+                    indexed.insert(row);
+                }
+                Ok(())
             });
             if let Err(error) = repaired {
                 tracing::warn!(task_id = %task_id, %error, "recovery: cannot index a write to an archived task; skipped");
             }
         }
-        let indexed: HashSet<(TaskId, u64)> = self
-            .archive_index()?
-            .into_iter()
-            .map(|row| (row.task_id, row.revision))
-            .collect();
         let mut moved = Vec::new();
         for task_id in self.task_ids_on_disk()? {
             let Ok(record) = self.load_task_unmigrated(&task_id) else {
@@ -945,6 +1039,9 @@ impl OrchestrationStore {
                 if !indexed.contains(&(task_id.clone(), record.revision)) {
                     self.append_index_row(&record)?;
                 }
+                // The record may be newer than a header written before the
+                // move was cut short.
+                self.mark_archive_write(&task_id)?;
                 self.rename_into_archive(&task_id)
             });
             match finished {
@@ -995,10 +1092,7 @@ impl OrchestrationStore {
             queue_sequence: record.queue_sequence,
             position_key: record.position_key,
             revision: record.revision,
-            archived_at: record
-                .archive
-                .as_ref()
-                .map_or(record.last_event.at, |tombstone| tombstone.requested_at),
+            archived_at: archived_at(record),
         };
         let mut line = serde_json::to_vec(&row).map_err(|source| PersistenceError::Serialize {
             path: self.paths.orchestration_archive_index_file(),
@@ -1096,6 +1190,15 @@ impl OrchestrationStore {
     pub(crate) fn lock_enrollments(&self) -> Result<FileLock> {
         FileLock::acquire(self.paths.enrollments_lock_file()).map_err(Into::into)
     }
+}
+
+/// When the owner archived the task of `record`; the time of its last event
+/// when it has no tombstone.
+pub(crate) fn archived_at(record: &TaskRecord) -> DateTime<Utc> {
+    record
+        .archive
+        .as_ref()
+        .map_or(record.last_event.at, |tombstone| tombstone.requested_at)
 }
 
 /// What a save does with the files of a task's timeline.

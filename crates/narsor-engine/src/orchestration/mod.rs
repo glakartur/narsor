@@ -21,8 +21,6 @@
 //! local crash recovery (`engine::recovery`) never sees them; use
 //! [`ControlPlane::recover`] at startup instead.
 
-// Nothing calls it yet; the caller that archives a task removes the need.
-#[allow(dead_code)]
 mod archive_headers;
 pub mod control_plane;
 pub mod error;
