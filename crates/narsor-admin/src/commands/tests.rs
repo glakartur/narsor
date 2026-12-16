@@ -809,3 +809,172 @@ fn doctor_reports_each_missing_outcome_with_its_reason() {
         }
     }
 }
+
+fn quota(hard: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"metadata": {"name": "narsor-quota"}, "spec": {"hard": hard}})
+}
+
+/// A quota that constrains a value refuses each Pod with a container that
+/// lacks it. The largest task of the fake instance is 2 CPU and 4 GiB.
+#[test]
+fn quota_fits_task_follows_the_defaulting_and_the_quota_of_kubernetes() {
+    use serde_json::json;
+
+    const CPU_LIMITS: &str = "values:\n  server: {resources: {limits: {cpu: 500m}}}\n  \
+                              controller: {resources: {limits: {cpu: 250m}}}\n";
+    let default_limit = json!({
+        "metadata": {"name": "narsor-limits"},
+        "spec": {"limits": [{
+            "type": "Container",
+            "default": {"cpu": "1"},
+            "defaultRequest": {"cpu": "100m"},
+        }]},
+    });
+    // (admin values, quota, LimitRange, reported, not reported)
+    let cases = [
+        // Every value is set.
+        (CPU_LIMITS, json!({"limits.cpu": "2750m"}), None, "quota-fits-task function delivered", ""),
+        // A missing limit of the containers.
+        (
+            "",
+            json!({"limits.cpu": "9"}),
+            None,
+            "narsor-server container server: limits.cpu, narsor-controller container controller: limits.cpu",
+            "catalog",
+        ),
+        // A missing limit of the init container only.
+        (
+            "values:\n  server: {resources: {limits: {cpu: 500m}}, catalogInit: {resources: {limits: {cpu: null}}}}\n  \
+             controller: {resources: {limits: {cpu: 250m}}}\n",
+            json!({"limits.cpu": "9"}),
+            None,
+            "narsor-server init container catalog: limits.cpu",
+            "container server",
+        ),
+        // The default of a LimitRange fills the two limits: 1 + 1 + 2 CPU.
+        ("", json!({"limits.cpu": "4"}), Some(&default_limit), "delivered", "not delivered"),
+        (
+            "",
+            json!({"limits.cpu": "3"}),
+            Some(&default_limit),
+            "ResourceQuota narsor-quota allows limits.cpu 3, but the server, the controller and the largest task need 4000m",
+            "",
+        ),
+        // The default request of a LimitRange: 100 + 50 + 2000.
+        (
+            "values: {server: {resources: {requests: {cpu: null}}}}\n",
+            json!({"requests.cpu": "2100m"}),
+            Some(&default_limit),
+            "need 2150m",
+            "",
+        ),
+        // A limit is also the request: 500 + 50 + 2000.
+        (
+            "values:\n  server: {resources: {requests: {cpu: null}, limits: {cpu: 500m}}}\n",
+            json!({"cpu": "2500m"}),
+            None,
+            "ResourceQuota narsor-quota allows cpu 2500m, but the server, the controller and the largest task need 2550m",
+            "",
+        ),
+        // A request without its limit, under the other name of the key.
+        (
+            "values: {server: {resources: {requests: {cpu: null}}}}\n",
+            json!({"cpu": "9"}),
+            None,
+            "narsor-server container server: requests.cpu",
+            "catalog",
+        ),
+        // An init container above the containers is the demand of the Pod.
+        (
+            "values: {server: {catalogInit: {resources: {requests: {cpu: 600m}}}}}\n",
+            json!({"requests.cpu": "2600m"}),
+            None,
+            "need 2650m",
+            "",
+        ),
+        // No quota constrains the missing limits.
+        ("", json!({"requests.cpu": "2100m"}), None, "delivered", "not delivered"),
+    ];
+    for (values, hard, limit_range, reported, not_reported) in cases {
+        let cluster = FakeCluster::default();
+        add_ready(&cluster, &config(values), "alice", "1.4.0");
+        {
+            let mut contract = cluster.contract.borrow_mut();
+            contract.quotas = vec![quota(hard.clone())];
+            contract.limit_ranges = limit_range.into_iter().cloned().collect();
+        }
+        let mut out = Vec::new();
+        let result = doctor::run(&cluster, "alice", &mut out);
+        let out = String::from_utf8(out).unwrap();
+        let line = report_line(&out, "quota-fits-task")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(line.contains(reported), "{values}{hard}: {line}");
+        assert!(
+            not_reported.is_empty() || !line.contains(not_reported),
+            "{values}{hard}: {line}"
+        );
+        assert_eq!(result.is_err(), line.contains("not delivered"), "{line}");
+    }
+}
+
+#[test]
+fn a_rerun_starts_a_held_instance_with_the_corrected_admin_values() {
+    let cluster = FakeCluster::default();
+    cluster.contract.borrow_mut().quotas = vec![quota(serde_json::json!({"limits.cpu": "4"}))];
+    cluster.set_status("narsor-u-alice", status(false, BootstrapState::Ready));
+    let add = |values: &str| {
+        let config = config(values);
+        add_user(
+            &cluster,
+            &config,
+            "alice",
+            None,
+            "1.4.0",
+            false,
+            &mut Vec::new(),
+        )
+    };
+    let error = add("").expect_err("held").to_string();
+    assert!(error.contains("quota-fits-task"), "{error}");
+    assert_eq!(cluster.server_replicas("narsor-u-alice"), Some(0));
+
+    add("values:\n  server: {resources: {limits: {cpu: 500m}}}\n  \
+         controller: {resources: {limits: {cpu: 250m}}}\n")
+    .expect("the corrected values fit");
+    assert_eq!(cluster.server_replicas("narsor-u-alice"), Some(1));
+    let values = cluster.release_values("narsor-u-alice").unwrap();
+    assert_eq!(values["server"]["resources"]["limits"]["cpu"], "500m");
+}
+
+/// The chart writes `backend.yaml` only once: smaller task resources in
+/// `admin.yaml` do not reach a held instance, so the verdict stays.
+#[test]
+fn a_rerun_checks_the_task_resources_the_held_instance_has() {
+    let cluster = FakeCluster::default();
+    cluster.contract.borrow_mut().quotas = vec![quota(serde_json::json!({"requests.cpu": "2"}))];
+    cluster.set_status("narsor-u-alice", status(false, BootstrapState::Ready));
+    for values in [
+        "",
+        "values: {backend: {maxResources: {cpuMillicores: 1000}}}\n",
+    ] {
+        let mut out = Vec::new();
+        add_user(
+            &cluster,
+            &config(values),
+            "alice",
+            None,
+            "1.4.0",
+            false,
+            &mut out,
+        )
+        .expect_err("held");
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            report_line(&out, "quota-fits-task").contains("need 2100m"),
+            "{out}"
+        );
+    }
+    assert_eq!(cluster.server_replicas("narsor-u-alice"), Some(0));
+}

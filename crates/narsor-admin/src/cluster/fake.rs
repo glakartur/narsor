@@ -60,6 +60,8 @@ pub struct FakeContract {
     pub network_policies: Vec<Value>,
     /// The ResourceQuotas of every namespace.
     pub quotas: Vec<Value>,
+    /// The LimitRanges of every namespace.
+    pub limit_ranges: Vec<Value>,
     /// Appended to the rendered and the live `backend.yaml`.
     pub backend_yaml_extra: String,
 }
@@ -87,6 +89,7 @@ impl Default for FakeContract {
                 },
             })],
             quotas: Vec::new(),
+            limit_ranges: Vec::new(),
             backend_yaml_extra: String::new(),
         }
     }
@@ -97,24 +100,55 @@ const ADMISSION_DENIAL: &str =
     "admission webhook \"validate.kyverno.svc-fail\" denied the request: refused by policy";
 
 /// The objects the instance chart renders for `values`: the seeded
-/// ConfigMaps and the two Deployments, in the chart's shape.
+/// ConfigMaps and the two Deployments, in the chart's shape. A `null` in
+/// `values` removes a default, as in Helm.
 fn rendered(values: &Value, contract: &FakeContract) -> Vec<Value> {
     let storage_class = values["storageClass"].as_str().unwrap_or("narsor-delete");
+    let max_cpu = values["backend"]["maxResources"]["cpuMillicores"]
+        .as_u64()
+        .unwrap_or(2000);
     let backend = format!(
         "storage_class: {storage_class}\nworkload_service_account: narsor-task\n\
-         max_task_resources: {{ cpu_millicores: 2000, memory_mib: 4096 }}\n{}",
+         max_task_resources: {{ cpu_millicores: {max_cpu}, memory_mib: 4096 }}\n{}",
         contract.backend_yaml_extra
     );
     let runtime = format!("task_image:\n  base: \"{}\"\n", image(values, "taskBase"));
-    let deployment = |name: &str, memory: &str| {
+    let container = |name: &str, set: &Value, mut resources: Value| {
+        for kind in ["requests", "limits"] {
+            for (resource, value) in set["resources"][kind].as_object().into_iter().flatten() {
+                resources[kind][resource] = value.clone();
+            }
+        }
+        json!({"name": name, "resources": resources})
+    };
+    let deployment = |name: &str, init: Vec<Value>, container: Value| {
         json!({
             "kind": "Deployment",
             "metadata": {"name": name},
-            "spec": {"template": {"spec": {"containers": [{
-                "resources": {"requests": {"cpu": "50m", "memory": memory}},
-            }]}}},
+            "spec": {"template": {"spec": {
+                "initContainers": init,
+                "containers": [container],
+            }}},
         })
     };
+    let catalog = container(
+        "catalog",
+        &values["server"]["catalogInit"],
+        json!({
+            "requests": {"cpu": "50m", "memory": "64Mi"},
+            "limits": {"cpu": "250m", "memory": "128Mi"},
+        }),
+    );
+    let server = container(
+        "server",
+        &values["server"],
+        json!({"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"memory": "1Gi"}}),
+    );
+    let controller = container(
+        "controller",
+        &values["controller"],
+        json!({"requests": {"cpu": "50m", "memory": "64Mi"}, "limits": {"memory": "256Mi"}}),
+    );
     vec![
         json!({
             "kind": "ConfigMap",
@@ -126,8 +160,8 @@ fn rendered(values: &Value, contract: &FakeContract) -> Vec<Value> {
             "metadata": {"name": "narsor-catalog"},
             "data": {"runtime.yaml": runtime},
         }),
-        deployment("narsor-server", "128Mi"),
-        deployment("narsor-controller", "64Mi"),
+        deployment("narsor-server", vec![catalog], server),
+        deployment("narsor-controller", Vec::new(), controller),
     ]
 }
 
@@ -254,12 +288,11 @@ impl Cluster for FakeCluster {
     }
 
     fn release_values(&self, release: &str) -> Result<Value> {
-        Ok(self
-            .releases
+        self.releases
             .borrow()
             .get(release)
             .map(|(_, values)| values.clone())
-            .unwrap_or(Value::Null))
+            .ok_or_else(|| AdminError::Cluster(format!("helm get values: {release} not found")))
     }
 
     fn helm_upgrade(
@@ -313,9 +346,16 @@ impl Cluster for FakeCluster {
                     })
                     .to_vec()
             });
-        self.installed
-            .borrow_mut()
-            .insert(namespace.clone(), rendered(values, &self.contract.borrow()));
+        // The chart writes a ConfigMap the user owns only once.
+        let mut objects = rendered(values, &self.contract.borrow());
+        let mut installed = self.installed.borrow_mut();
+        for old in installed.remove(&namespace).into_iter().flatten() {
+            if old["kind"] == "ConfigMap" {
+                objects.retain(|object| kind_name(object) != kind_name(&old));
+                objects.push(old);
+            }
+        }
+        installed.insert(namespace.clone(), objects);
         let mut deployments = self.deployments.borrow_mut();
         for (name, image) in [("narsor-server", server), ("narsor-controller", controller)] {
             let deployment = deployments
@@ -558,6 +598,7 @@ impl Cluster for FakeCluster {
         Ok(match kind {
             "networkpolicy" => contract.network_policies.clone(),
             "resourcequota" => contract.quotas.clone(),
+            "limitrange" => contract.limit_ranges.clone(),
             _ => Vec::new(),
         })
     }

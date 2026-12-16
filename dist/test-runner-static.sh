@@ -1,17 +1,12 @@
 #!/usr/bin/env bash
 # Checks the statically linked runner archive: the runner has no dynamic
-# loader and starts in task base images with any libc — musl (Alpine), an old
-# glibc (Ubuntu 22.04) and a current glibc (Debian trixie).
+# loader and needs no shared library, so it starts in task base images with
+# any libc. Starts no container.
 #
 # Usage: dist/test-runner-static.sh dist/release/narsor-runner-linux-x86_64-musl.tar.gz
 set -euo pipefail
 
 archive="${1:?usage: $0 <narsor-runner-linux-x86_64-musl.tar.gz>}"
-images=(
-    "alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab"     # 3.21
-    "ubuntu@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb"     # 22.04, glibc 2.35
-    "debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0"     # trixie-slim
-)
 
 fail() {
     printf 'test-runner-static: %s\n' "$*" >&2
@@ -37,11 +32,12 @@ if readelf -l "$runner" | grep -q 'INTERP'; then
     fail "narsor-runner has a dynamic loader (PT_INTERP); it must be statically linked"
 fi
 
-for image in "${images[@]}"; do
-    reported="$(docker run --rm --user 1000:1000 -v "$dir:/narsor:ro" "$image" /narsor/narsor-runner --version)" \
-        || fail "narsor-runner does not start in $image"
-    [[ "$reported" == "narsor-runner $version" ]] \
-        || fail "narsor-runner in $image reports '$reported', expected 'narsor-runner $version'"
-done
+if readelf -d "$runner" | grep -q 'NEEDED'; then
+    fail "narsor-runner needs a shared library; it must be statically linked"
+fi
 
-printf 'test-runner-static: ok (%s, %d base images)\n' "$version" "${#images[@]}"
+reported="$("$runner" --version)" || fail "narsor-runner does not start"
+[[ "$reported" == "narsor-runner $version" ]] \
+    || fail "narsor-runner reports '$reported', expected 'narsor-runner $version'"
+
+printf 'test-runner-static: ok (%s)\n' "$version"

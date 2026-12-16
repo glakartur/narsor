@@ -73,6 +73,22 @@ seccompProfile:
   type: RuntimeDefault
 {{- end -}}
 
+{{/* The chart's default of server.catalogInit.resources, as in
+     values.yaml. */}}
+{{- define "narsor-instance.catalogInitDefaults" -}}
+requests: {cpu: 50m, memory: 64Mi}
+limits: {cpu: 250m, memory: 128Mi}
+{{- end -}}
+
+{{/* The resources of the init container catalog. The values of a release
+     older than server.catalogInit do not have the key
+     (`helm upgrade --reuse-values`), so the defaults fill what is absent. */}}
+{{- define "narsor-instance.catalogInitResources" -}}
+{{- $defaults := include "narsor-instance.catalogInitDefaults" . | fromYaml -}}
+{{- $set := (.Values.server.catalogInit | default dict).resources | default dict -}}
+{{- mergeOverwrite $defaults $set | toYaml -}}
+{{- end -}}
+
 {{/* The gateway as a NetworkPolicy peer. */}}
 {{- define "narsor-instance.gatewayPeer" -}}
 - namespaceSelector:

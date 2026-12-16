@@ -4,6 +4,23 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to quotas without a LimitRange
+
+An instance can now start in a namespace that has a quota on CPU and memory
+and no LimitRange. The update needs no special order.
+
+- The init container `catalog` of the server has CPU and memory values. If
+  you changed the chart for this, remove your change and use
+  `server.catalogInit.resources`.
+- If your site profile is a copy of `rancher-kyverno`, add the CPU limits of
+  the server and the controller to its `values`. See
+  [A quota without a LimitRange](cluster-contract.md#a-quota-without-a-limitrange).
+- `narsor-admin doctor` can report `quota-fits-task` as `not delivered` for
+  an instance that it reported as `delivered` before. It now finds missing
+  values and counts the defaults of a LimitRange.
+- `narsor-admin instance add` applies a changed `admin.yaml` when you run it
+  again for an instance that has not started yet.
+
 ## Update to the login through the gateway
 
 The gateway can sign users in as a confidential client of the identity provider.

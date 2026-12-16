@@ -41,6 +41,13 @@ server:
   resources:
     requests: {cpu: 50m, memory: 128Mi}
     limits: {memory: 1Gi}
+  # The init container that copies the catalogue. It ends before the server
+  # starts, so it adds nothing to the Pod's quota use while its values are
+  # not above those of the server.
+  catalogInit:
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {cpu: 250m, memory: 128Mi}
   # Appended to the server Pod (for example a development OIDC issuer).
   extraContainers: []
   extraVolumes: []

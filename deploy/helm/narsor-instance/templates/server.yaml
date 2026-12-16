@@ -74,6 +74,8 @@ spec:
               {{- .Files.Get "files/catalog-init.sh" | nindent 14 }}
           securityContext:
             {{- include "narsor-instance.restricted" . | nindent 12 }}
+          resources:
+            {{- include "narsor-instance.catalogInitResources" . | nindent 12 }}
           volumeMounts:
             - { name: data, mountPath: /var/lib/narsor }
             - { name: catalog, mountPath: /seed, readOnly: true }

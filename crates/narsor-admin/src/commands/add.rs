@@ -56,7 +56,8 @@ pub struct AddRequest<'a> {
 ///
 /// A rerun after a failure continues: the Namespace and the Secrets it
 /// already made are kept, so the bootstrap code stays the one the server
-/// registers.
+/// registers. While the instance is held, a rerun installs the chart again,
+/// so the configuration that was checked is the one that starts.
 pub fn run(
     cluster: &dyn Cluster,
     config: &AdminConfig,
@@ -96,11 +97,11 @@ pub fn run(
     }
 
     let write = |error: std::io::Error| AdminError::Failed(error.to_string());
-    if installed {
-        // A rerun after the chart was installed (the verdict, the
-        // registry, the rollout or the wait failed), or an add of a
-        // finished instance: the chart is not changed again; only
-        // `upgrade` changes it.
+    let started = installed && cluster.release_values(&name.release)?[HELD] != true;
+    if started {
+        // A rerun after the instance started (the registry, the rollout or
+        // the wait failed), or an add of a finished instance: the chart is
+        // not changed again; only `upgrade` changes it.
         writeln!(
             out,
             "{} is already installed; its images and subjects stay as they are \
@@ -112,6 +113,9 @@ pub fn run(
         install(cluster, config, &name, request, &values)?;
     }
 
+    // The installed configuration: the chart never overwrites the ConfigMaps
+    // the user owns, so a rerun can differ from the rendering.
+    let checked = doctor::check_configuration(&InstanceConfig::live(cluster, &name.namespace)?)?;
     outcomes.extend(doctor::post_install(cluster, &name.namespace, &checked));
     let verdict = doctor::verdict(&outcomes, &accepting);
     let acceptance = acceptance_times(&verdict.accepted, &earlier_acceptance);

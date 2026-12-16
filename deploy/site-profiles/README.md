@@ -14,7 +14,7 @@ as they are.
 | Profile | Cluster | Namespace | Admission | Quota |
 | --- | --- | --- | --- | --- |
 | [`vanilla/`](vanilla/) | plain Kubernetes 1.30+ | `narsor-admin` creates it | ValidatingAdmissionPolicies the cluster administrator installs from the cluster contract; bound through the namespace label `narsor.dev/policy: enforce` | ResourceQuota and LimitRange in `manifests/` |
-| [`rancher-kyverno/`](rancher-kyverno/) | Rancher project with Kyverno | the Rancher project owns it (`mode: existing`) | a namespaced Kyverno `Policy` in `manifests/` | Rancher project quotas; no quota objects |
+| [`rancher-kyverno/`](rancher-kyverno/) | Rancher project with Kyverno | the Rancher project owns it (`mode: existing`) | a namespaced Kyverno `Policy` in `manifests/` | Rancher project quotas; no quota objects. Its CPU limits also fit a quota without a LimitRange |
 
 ## `admin.yaml` keys of a site profile
 

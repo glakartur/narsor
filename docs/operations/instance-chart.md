@@ -79,6 +79,7 @@ refuses a release in the instance namespace.
 | `server.ownerSubject` | `""` | `server.owner_subject` when set |
 | `server.publicPort`, `server.internalPort` | `8080`, `8081` | binds, container ports, Service |
 | `server.resources`, `controller.resources` | requests `50m/128Mi`, limit `1Gi`; requests `50m/64Mi`, limit `256Mi` | containers |
+| `server.catalogInit.resources` | requests `50m/64Mi`, limits `250m/128Mi` | the init container `catalog` of the server; an absent value gets its default. Keep the values at or below those of the server, so that they add nothing to the quota use |
 | `server.extraContainers`, `server.extraVolumes` | `[]` | appended to the server Pod |
 | `persistence.storageClassName` | `""` (cluster default) | server and controller state PVCs |
 | `persistence.serverSize`, `persistence.controllerSize` | `1Gi`, `16Mi` | PVCs |

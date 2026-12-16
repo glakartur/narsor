@@ -5,7 +5,9 @@
 # installs two instances (alice, bob) into namespaces prepared with the
 # vanilla site profile, enrolls alice's controller through the internal
 # Service, and checks the listeners, the admission bindings and that the
-# seeded objects survive upgrades. For a test only.
+# seeded objects survive upgrades. A third instance (carol) and the gateway
+# start in namespaces with a quota on CPU and memory and no LimitRange. For
+# a test only.
 #
 #   deploy/kind/smoke-charts.sh [--keep]
 #
@@ -122,9 +124,11 @@ build_images() {
     local oidc="$REGISTRY/narsor/narsor-dev-oidc"
     docker build --quiet -f deploy/kind/dev-oidc.Dockerfile -t "$oidc:smoke" deploy/kind >&2
     docker push --quiet "$oidc:smoke" >&2
+    GATEWAY_IMAGE="$(image gateway)"
     OIDC_IMAGE="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$oidc:smoke" \
         | grep -m1 "^$oidc@sha256:")"
-    for reference in "$SERVER_IMAGE" "$CONTROLLER_IMAGE" "$RUNTIME_IMAGE" "$TASK_BASE_IMAGE" "$OIDC_IMAGE"; do
+    for reference in "$SERVER_IMAGE" "$CONTROLLER_IMAGE" "$RUNTIME_IMAGE" "$TASK_BASE_IMAGE" \
+        "$GATEWAY_IMAGE" "$OIDC_IMAGE"; do
         [[ "$reference" == *@sha256:* ]] || fail "image without a digest: '$reference'"
     done
     ok "images pushed by digest"
@@ -159,11 +163,12 @@ prepare_namespace() {
     kube -n "$ns" apply -f deploy/site-profiles/vanilla/manifests >/dev/null
 }
 
-# 4. Two instances, each with a development OIDC issuer beside its server.
+# 4. An instance with a development OIDC issuer beside its server, in a
+# prepared namespace. Further arguments go to Helm.
 install_instance() {
     local user="$1" ns="narsor-u-$1"
+    shift
     step "narsor-$user"
-    prepare_namespace "$ns"
     cat > "$WORK/values-$user.yaml" <<EOF
 images:
   server: $SERVER_IMAGE
@@ -175,6 +180,9 @@ server:
     - name: oidc
       image: $OIDC_IMAGE
       args: ["serve", "/var/lib/oidc", "--port", "$OIDC_PORT"]
+      resources:
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {cpu: 100m, memory: 128Mi}
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true
@@ -188,7 +196,7 @@ server:
         secretName: narsor-dev-oidc
 EOF
     helm --kube-context "$CONTEXT" upgrade --install "narsor-$user" deploy/helm/narsor-instance \
-        -n "$SYSTEM_NS" -f "$WORK/values-$user.yaml" \
+        -n "$SYSTEM_NS" "$@" -f "$WORK/values-$user.yaml" \
         --set user="$user" \
         --set oidc.issuer="http://127.0.0.1:$OIDC_PORT" \
         --set oidc.audience=narsor-api \
@@ -205,10 +213,13 @@ EOF
 # slot limit in the server configuration, and no catalogue backend key.
 check_rendered() {
     local rendered="$WORK/rendered-alice.yaml" expected
-    helm template narsor-alice deploy/helm/narsor-instance \
-        -n "$SYSTEM_NS" -f "$WORK/values-alice.yaml" \
-        --set user=alice --set oidc.issuer=http://127.0.0.1 --set oidc.audience=narsor-api \
-        --set 'server.trustedProxies={127.0.0.1/32}' >"$rendered"
+    local -a template=(helm template narsor-alice deploy/helm/narsor-instance
+        -n "$SYSTEM_NS" -f "$WORK/values-alice.yaml"
+        --set user=alice --set oidc.issuer=http://127.0.0.1 --set oidc.audience=narsor-api
+        --set 'server.trustedProxies={127.0.0.1/32}')
+    "${template[@]}" >"$rendered"
+    "${template[@]}" --set server.catalogInit=null | cmp -s - "$rendered" \
+        || fail "the values of a release older than server.catalogInit render another chart"
     for expected in 'max_concurrent_tasks: 2' 'catalog_dir: /etc/narsor/catalog' \
         'task_secret: "narsor-task-secrets"' 'max_task_resources:' 'default_task_resources:' \
         'mountPath: /etc/narsor/catalog' 'value: /etc/narsor/controller/backend.yaml'; do
@@ -367,6 +378,68 @@ check_seed_kept() {
     done
 }
 
+# 10. The quota of a Rancher project without a LimitRange: it refuses a Pod
+# with a container that lacks one of the four values.
+create_quota() {
+    local ns="$1" cpu="$2" memory="$3"
+    kube create namespace "$ns" --dry-run=client -o yaml | kube apply -f - >/dev/null
+    kube -n "$ns" create quota compute --dry-run=client -o yaml \
+        --hard="requests.cpu=$cpu,requests.memory=$memory,limits.cpu=$cpu,limits.memory=$memory" \
+        | kube apply -f - >/dev/null
+    [[ -z "$(kube -n "$ns" get limitrange -o name)" ]] || fail "$ns has a LimitRange"
+}
+
+# The instance with the values of the rancher-kyverno profile. Its
+# controller exits without an enrollment code, so the code comes first.
+check_quota_instance() {
+    local ns=narsor-u-carol task restarts
+    create_quota "$ns" 2 2Gi
+    awk '/^values:/ { on = 1; next } /^[^ #]/ { on = 0 } on { sub(/^  /, ""); print }' \
+        deploy/site-profiles/rancher-kyverno/admin.yaml > "$WORK/profile-values.yaml"
+    kube -n "$ns" create secret generic narsor-bootstrap-enrollment --dry-run=client -o yaml \
+        --from-literal=code="nse.enr-$(openssl rand -hex 16).$(openssl rand -hex 32)" \
+        | kube apply -f - >/dev/null
+    install_instance carol -f "$WORK/profile-values.yaml"
+    check_ready carol
+    # The first controller can exit and restart while the server starts. A
+    # new one finds the server ready.
+    kube -n "$ns" rollout restart deploy/narsor-controller >/dev/null
+    kube -n "$ns" rollout status deploy/narsor-controller --timeout=300s >&2 \
+        || fail "narsor-controller in $ns did not become ready"
+    # The Deployment has no readiness probe: a controller that cannot run
+    # exits within this time.
+    sleep 20
+    restarts="$(kube -n "$ns" get pods -l app.kubernetes.io/name=narsor-controller \
+        -o jsonpath='{range .items[*]}{.status.containerStatuses[0].ready}:{.status.containerStatuses[0].restartCount}{end}')"
+    [[ "$restarts" == true:0 ]] || {
+        kube -n "$ns" logs deploy/narsor-controller --previous --tail=20 >&2 || true
+        fail "narsor-controller in $ns does not stay up ($restarts)"
+    }
+    task='{"spec": {"containers": [{"name": "task", "image": "busybox", "resources": {
+        "requests": {"cpu": "1", "memory": "512Mi"}, "limits": {"cpu": "1", "memory": "512Mi"}}}]}}'
+    kube -n "$ns" run task --image=busybox --restart=Never --overrides="$task" --dry-run=server >/dev/null \
+        || fail "the quota of $ns refuses the largest task next to the server and the controller"
+    ok "$ns: the server, the controller and the largest task fit a quota without a LimitRange"
+}
+
+# The gateway with the documented CPU limit. The quota has room for two
+# gateway Pods, which an update needs.
+check_quota_gateway() {
+    local ns=narsor-quota-gateway
+    step "Gateway in $ns"
+    create_quota "$ns" 1 512Mi
+    helm --kube-context "$CONTEXT" upgrade --install narsor-gateway deploy/helm/narsor-gateway \
+        -n "$ns" --set image="$GATEWAY_IMAGE" --set routing.baseDomain=narsor.example \
+        --set oidc.issuer=https://issuer.example --set oidc.audience=narsor-api \
+        --set resources.limits.cpu=500m >/dev/null
+    kube -n "$ns" rollout status deploy/narsor-gateway --timeout=300s >&2 \
+        || { kube -n "$ns" get pods,events >&2; fail "narsor-gateway in $ns did not become ready"; }
+    kube -n "$ns" rollout restart deploy/narsor-gateway >/dev/null
+    kube -n "$ns" rollout status deploy/narsor-gateway --timeout=300s >&2 \
+        || { kube -n "$ns" get pods,events >&2; fail "narsor-gateway in $ns did not update"; }
+    ok "$ns: the gateway starts and updates in a quota without a LimitRange"
+}
+
 mkdir -p "$WORK/oidc"
 (umask 077 && openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
     -out "$WORK/oidc/oidc-key.pem" 2>/dev/null)
@@ -374,9 +447,11 @@ mkdir -p "$WORK/oidc"
 create_cluster
 build_images
 install_cluster_contract
+prepare_namespace narsor-u-alice
 install_instance alice
 check_rendered
 check_gateway_rendered
+prepare_namespace narsor-u-bob
 install_instance bob
 check_ready alice
 check_ready bob
@@ -384,6 +459,8 @@ check_enrollment
 check_public_port
 check_admission
 check_seed_kept
+check_quota_instance
+check_quota_gateway
 step "All checks passed"
 if $KEEP; then
     printf 'The cluster %s is kept (--keep).\n' "$CLUSTER" >&2

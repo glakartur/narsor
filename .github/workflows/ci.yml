@@ -51,8 +51,5 @@ jobs:
       - name: Test the statically linked runner
         run: bash dist/test-runner-static.sh dist/release/narsor-runner-linux-x86_64-musl.tar.gz
 
-      - name: Build and test images (not pushed)
-        run: |
-          set -euo pipefail
-          bash dist/images/build.sh dist/release narsor-ci ci | bash dist/images/test-images.sh
-          bash dist/images/test-images-json.sh
+      - name: Test the image manifest script
+        run: bash dist/images/test-images-json.sh

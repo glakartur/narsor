@@ -47,7 +47,7 @@ show two ways to deliver the contract. For the commands (`instance add`,
 | Requirement | Class | `doctor` outcome | Delivered when |
 | --- | --- | --- | --- |
 | Task storage deletes its data with its claim | function | `task-storage-deletes` | the task StorageClass exists and has `reclaimPolicy: Delete` (or no `reclaimPolicy`, which defaults to `Delete`) |
-| Resource limits admit a task | function | `quota-fits-task` | the namespace has no quota, or its ResourceQuotas admit the server, the controller and the largest task together, and its LimitRanges admit the largest task |
+| Resource limits admit a task | function | `quota-fits-task` | the namespace has no quota, or every container of the server and the controller has the values its ResourceQuotas constrain, the ResourceQuotas admit the server, the controller and the largest task together, and its LimitRanges admit the largest task |
 | Task Pods cannot run privileged | hardening | `no-privileged-pods` | a server-side dry-run, as the controller's service account, of the unchanged task Pod is accepted and of a privileged task Pod is denied by admission |
 | Task Pods cannot mount the host's file system | hardening | `no-host-path` | a dry-run, as the controller, of the unchanged task Pod is accepted and of a task Pod with a `hostPath` volume is denied by admission |
 | The controller cannot delete its own Pod or state PVC | hardening | `controller-protected` | a dry-run delete, as the controller, of the existing state PVC `narsor-controller-state` is denied by admission |
@@ -102,12 +102,55 @@ controller's `backend.yaml`, else its `default_task_resources`
 chart); a task requests and is limited to its size, never above that.
 
 `doctor` adds the requests and the limits of the `narsor-server` and
-`narsor-controller` Deployments to the largest task, and compares the sums
-with every ResourceQuota's `cpu`, `requests.cpu`, `limits.cpu`, `memory`,
-`requests.memory` and `limits.memory`. A LimitRange whose `max` for a
+`narsor-controller` Deployments to the largest task. The demand of a Pod is,
+for each value, the larger of the sum of its containers and its largest init
+container. `doctor` compares the sums with every ResourceQuota's `cpu`,
+`requests.cpu`, `limits.cpu`, `memory`, `requests.memory` and
+`limits.memory`. A LimitRange whose `max` for a
 `Container` or a `Pod` is below the largest task is not delivered too.
-Other quota keys, and what other Pods in the namespace already use, are
-not checked.
+Other quota keys, the scopes of a quota, and what other Pods in the
+namespace already use, are not checked.
+
+#### A quota without a LimitRange
+
+Some platforms, for example some Rancher projects, set a ResourceQuota on
+`requests.cpu`, `requests.memory`, `limits.cpu` and `limits.memory` but no
+LimitRange. Kubernetes then refuses every Pod in which a container or an
+init container lacks one of the values that the quota constrains. Kubernetes
+fills a missing value before it checks the quota:
+
+1. A missing request becomes the limit of the same container.
+2. A value that is still missing becomes the default of a LimitRange of the
+   namespace, when there is one.
+
+`doctor` fills the values in the same way and counts them in the demand. A
+value that stays missing makes the outcome `not delivered`. The message
+names the Deployment, the container and the field:
+
+```text
+not delivered: a ResourceQuota requires values that are not set and that no
+LimitRange supplies: narsor-server container server: limits.cpu,
+narsor-controller container controller: limits.cpu; set them in the values
+of the instance chart
+```
+
+The chart sets no CPU limit for the server and the controller, because a
+limit slows an instance that has no such quota. In a namespace with a quota
+on `limits.cpu` and no LimitRange, set these values in `values` of
+`admin.yaml`, as the `rancher-kyverno` profile does:
+
+| Value | `rancher-kyverno` profile |
+| --- | --- |
+| `server.resources.limits.cpu` | `500m` |
+| `controller.resources.limits.cpu` | `250m` |
+
+The init container `catalog` of the server has all four values by default
+(`server.catalogInit.resources`). Each container in
+`server.extraContainers` needs its own values. The controller sets the
+values of all task Pods.
+
+`doctor` does not check the gateway. For a quota in the system namespace,
+see [The gateway in a namespace with a quota](gateway.md#the-gateway-in-a-namespace-with-a-quota).
 
 ### Task Pods cannot gain host access (`no-privileged-pods`, `no-host-path`)
 
