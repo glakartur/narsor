@@ -33,13 +33,21 @@ namespace:
 task_storage_class: CHANGE-ME
 
 # Applied with `kubectl apply -n <instance namespace>` to every instance.
-# No ResourceQuota or LimitRange: Rancher sets them from the project, and
-# a project owner can only read them.
+# No ResourceQuota or LimitRange: they come from the Rancher project, and a
+# project owner can only read them. A project can set a ResourceQuota
+# without a LimitRange; `values` below also fits that.
 manifests: manifests
 
 values:
   server:
     trustedProxies: [10.42.0.0/16]
+    # A quota on limits.cpu without a LimitRange refuses a container that has
+    # no CPU limit. The limits of the server, the controller and the largest
+    # task fit together into 2 CPU and 2 GiB. Raise them after the namespace
+    # quota is raised.
+    resources: {limits: {cpu: 500m}}
+  controller:
+    resources: {limits: {cpu: 250m}}
   # A task must fit the Rancher namespace quota next to the server and the
   # controller (`narsor-admin doctor` checks this as quota-fits-task).
   # Raise these after the cluster administrators raise the namespace

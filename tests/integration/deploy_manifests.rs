@@ -294,3 +294,85 @@ fn the_controller_mounts_the_catalogue_where_its_settings_look_for_it() {
         }
     }
 }
+
+/// Merges `over` into `base` as Helm merges values.
+fn merge(base: &mut serde_json::Value, over: &serde_json::Value) {
+    match (base.as_object_mut(), over.as_object()) {
+        (Some(base), Some(over)) => {
+            for (key, value) in over {
+                merge(base.entry(key).or_insert(serde_json::Value::Null), value);
+            }
+        }
+        _ => *base = over.clone(),
+    }
+}
+
+/// A CPU quantity in millicores or a memory quantity in MiB, in the units
+/// the chart and the profile use.
+fn amount(quantity: &serde_json::Value) -> u64 {
+    let text = quantity
+        .as_str()
+        .unwrap_or_else(|| panic!("{quantity} is not a quantity"));
+    let (number, factor) = [("Gi", 1024), ("Mi", 1), ("m", 1), ("", 1000)]
+        .into_iter()
+        .find_map(|(suffix, factor)| Some((text.strip_suffix(suffix)?, factor)))
+        .unwrap();
+    number.parse::<u64>().unwrap() * factor
+}
+
+/// A namespace quota on CPU and memory without a LimitRange refuses a Pod
+/// when one container lacks a value. The `rancher-kyverno` profile starts
+/// in a namespace with such a quota of 2 CPU and 2 GiB.
+#[test]
+fn the_rancher_profile_fits_a_quota_without_a_limit_range() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |file: &str| -> serde_json::Value {
+        serde_yaml::from_str(&std::fs::read_to_string(root.join(file)).unwrap()).unwrap()
+    };
+    let defaults = read("deploy/helm/narsor-instance/values.yaml");
+    let mut profile = defaults.clone();
+    merge(
+        &mut profile,
+        &read("deploy/site-profiles/rancher-kyverno/admin.yaml")["values"],
+    );
+
+    let task = &profile["backend"]["maxResources"];
+    for kind in ["requests", "limits"] {
+        for (resource, task, quota) in [
+            ("cpu", &task["cpuMillicores"], 2000),
+            ("memory", &task["memoryMib"], 2048),
+        ] {
+            let of = |resources: &serde_json::Value| amount(&resources[kind][resource]);
+            let server = of(&profile["server"]["resources"]);
+            let catalog = of(&profile["server"]["catalogInit"]["resources"]);
+            let controller = of(&profile["controller"]["resources"]);
+            assert!(catalog <= server, "{kind}.{resource} of catalog");
+            let sum = server + controller + task.as_u64().unwrap();
+            assert!(sum <= quota, "{kind}.{resource}: {sum} of {quota}");
+        }
+    }
+    let catalog = &defaults["server"]["catalogInit"]["resources"];
+    let server = &defaults["server"]["resources"];
+    for pointer in ["/requests/cpu", "/requests/memory", "/limits/memory"] {
+        let of = |resources: &serde_json::Value| amount(resources.pointer(pointer).unwrap());
+        assert!(of(catalog) <= of(server), "{pointer} of catalog");
+    }
+}
+
+/// `helm upgrade --reuse-values` from an older release brings no
+/// `server.catalogInit`, so the template has its own copy of the defaults.
+#[test]
+fn the_catalog_fallback_of_the_template_is_the_default_of_the_chart() {
+    let chart =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/helm/narsor-instance");
+    let read = |file: &str| std::fs::read_to_string(chart.join(file)).unwrap();
+    let helpers = read("templates/_helpers.tpl");
+    let fallback = helpers
+        .split_once("{{- define \"narsor-instance.catalogInitDefaults\" -}}")
+        .and_then(|(_, rest)| rest.split_once("{{- end -}}"))
+        .expect("the fallback")
+        .0;
+    let fallback: serde_json::Value = serde_yaml::from_str(fallback).unwrap();
+    let values: serde_json::Value = serde_yaml::from_str(&read("values.yaml")).unwrap();
+    assert_eq!(fallback, values["server"]["catalogInit"]["resources"]);
+}
