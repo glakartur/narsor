@@ -113,6 +113,9 @@ pub fn run(
         install(cluster, config, &name, request, &values)?;
     }
 
+    // The installed configuration: the chart never overwrites the ConfigMaps
+    // the user owns, so a rerun can differ from the rendering.
+    let checked = doctor::check_configuration(&InstanceConfig::live(cluster, &name.namespace)?)?;
     outcomes.extend(doctor::post_install(cluster, &name.namespace, &checked));
     let verdict = doctor::verdict(&outcomes, &accepting);
     let acceptance = acceptance_times(&verdict.accepted, &earlier_acceptance);

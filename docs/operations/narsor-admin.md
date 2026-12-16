@@ -218,7 +218,8 @@ An outcome needed to function (`task-storage-deletes`, `quota-fits-task`)
 cannot be accepted: fix the cluster, or the chart values in `admin.yaml`
 when `quota-fits-task` names a missing value.
 
-A rerun does not change `backend.yaml`, which the chart writes only once.
+A rerun does not change `backend.yaml`, which the chart writes only once;
+the checks after the install read the installed one.
 To change the task resources of a held instance, edit the ConfigMap
 `narsor-controller-config`.
 

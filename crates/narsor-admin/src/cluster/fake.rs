@@ -104,9 +104,12 @@ const ADMISSION_DENIAL: &str =
 /// `values` removes a default, as in Helm.
 fn rendered(values: &Value, contract: &FakeContract) -> Vec<Value> {
     let storage_class = values["storageClass"].as_str().unwrap_or("narsor-delete");
+    let max_cpu = values["backend"]["maxResources"]["cpuMillicores"]
+        .as_u64()
+        .unwrap_or(2000);
     let backend = format!(
         "storage_class: {storage_class}\nworkload_service_account: narsor-task\n\
-         max_task_resources: {{ cpu_millicores: 2000, memory_mib: 4096 }}\n{}",
+         max_task_resources: {{ cpu_millicores: {max_cpu}, memory_mib: 4096 }}\n{}",
         contract.backend_yaml_extra
     );
     let runtime = format!("task_image:\n  base: \"{}\"\n", image(values, "taskBase"));
@@ -343,9 +346,16 @@ impl Cluster for FakeCluster {
                     })
                     .to_vec()
             });
-        self.installed
-            .borrow_mut()
-            .insert(namespace.clone(), rendered(values, &self.contract.borrow()));
+        // The chart writes a ConfigMap the user owns only once.
+        let mut objects = rendered(values, &self.contract.borrow());
+        let mut installed = self.installed.borrow_mut();
+        for old in installed.remove(&namespace).into_iter().flatten() {
+            if old["kind"] == "ConfigMap" {
+                objects.retain(|object| kind_name(object) != kind_name(&old));
+                objects.push(old);
+            }
+        }
+        installed.insert(namespace.clone(), objects);
         let mut deployments = self.deployments.borrow_mut();
         for (name, image) in [("narsor-server", server), ("narsor-controller", controller)] {
             let deployment = deployments

@@ -824,7 +824,11 @@ fn quota_fits_task_follows_the_defaulting_and_the_quota_of_kubernetes() {
                               controller: {resources: {limits: {cpu: 250m}}}\n";
     let default_limit = json!({
         "metadata": {"name": "narsor-limits"},
-        "spec": {"limits": [{"type": "Container", "default": {"cpu": "1"}}]},
+        "spec": {"limits": [{
+            "type": "Container",
+            "default": {"cpu": "1"},
+            "defaultRequest": {"cpu": "100m"},
+        }]},
     });
     // (admin values, quota, LimitRange, reported, not reported)
     let cases = [
@@ -854,6 +858,14 @@ fn quota_fits_task_follows_the_defaulting_and_the_quota_of_kubernetes() {
             json!({"limits.cpu": "3"}),
             Some(&default_limit),
             "ResourceQuota narsor-quota allows limits.cpu 3, but the server, the controller and the largest task need 4000m",
+            "",
+        ),
+        // The default request of a LimitRange: 100 + 50 + 2000.
+        (
+            "values: {server: {resources: {requests: {cpu: null}}}}\n",
+            json!({"requests.cpu": "2100m"}),
+            Some(&default_limit),
+            "need 2150m",
             "",
         ),
         // A limit is also the request: 500 + 50 + 2000.
@@ -934,4 +946,35 @@ fn a_rerun_starts_a_held_instance_with_the_corrected_admin_values() {
     assert_eq!(cluster.server_replicas("narsor-u-alice"), Some(1));
     let values = cluster.release_values("narsor-u-alice").unwrap();
     assert_eq!(values["server"]["resources"]["limits"]["cpu"], "500m");
+}
+
+/// The chart writes `backend.yaml` only once: smaller task resources in
+/// `admin.yaml` do not reach a held instance, so the verdict stays.
+#[test]
+fn a_rerun_checks_the_task_resources_the_held_instance_has() {
+    let cluster = FakeCluster::default();
+    cluster.contract.borrow_mut().quotas = vec![quota(serde_json::json!({"requests.cpu": "2"}))];
+    cluster.set_status("narsor-u-alice", status(false, BootstrapState::Ready));
+    for values in [
+        "",
+        "values: {backend: {maxResources: {cpuMillicores: 1000}}}\n",
+    ] {
+        let mut out = Vec::new();
+        add_user(
+            &cluster,
+            &config(values),
+            "alice",
+            None,
+            "1.4.0",
+            false,
+            &mut out,
+        )
+        .expect_err("held");
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            report_line(&out, "quota-fits-task").contains("need 2100m"),
+            "{out}"
+        );
+    }
+    assert_eq!(cluster.server_replicas("narsor-u-alice"), Some(0));
 }
