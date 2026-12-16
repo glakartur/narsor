@@ -6,19 +6,27 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{
-    Cluster, Deployment, DryRun, Pvc, RegistryEntry, Release, CREATED_BY, CREATED_BY_LABEL,
-    GATEWAY_STATE_CONFIGMAP, REGISTRY_ACCEPTED_ANNOTATION_PREFIX, REGISTRY_CONFIGMAP,
-    REGISTRY_MODE_ANNOTATION_PREFIX,
+    Acceptance, Acceptances, Cluster, Deployment, DryRun, Pvc, RegistryEntry, Release, CREATED_BY,
+    CREATED_BY_LABEL, GATEWAY_STATE_CONFIGMAP, REGISTRY_ACCEPTED_ANNOTATION_PREFIX,
+    REGISTRY_CONFIGMAP, REGISTRY_MODE_ANNOTATION_PREFIX,
 };
 use crate::config::{AdminConfig, NamespaceMode};
+use crate::probe_pod::PROBE_LABEL;
 use crate::{AdminError, Result};
 
+/// How often an ending Pod is read.
+const POD_POLL: Duration = Duration::from_secs(2);
+/// The most of a Pod's log that is read.
+const POD_LOG_LIMIT: &str = "--limit-bytes=1048576";
+/// How long a Pod's deletion may take: on a node that does not answer it
+/// never ends.
+const POD_DELETE_TIMEOUT: &str = "--timeout=30s";
 /// The oldest Helm this tool works with (OCI charts without a flag).
 const MIN_HELM: (u64, u64) = (3, 8);
 /// The internal port of the server Service when the values name none.
@@ -137,6 +145,34 @@ pub fn can_i_args(namespace: &str, verb: &str, resource: &str, user: &str) -> Ve
     ]
     .map(str::to_string)
     .to_vec()
+}
+
+/// Why `pod` has not ended, or failed: the node or scheduler's reason, else
+/// its phase.
+pub fn pod_reason(pod: &Value) -> String {
+    let status = &pod["status"];
+    let waiting = &status["containerStatuses"][0]["state"]["waiting"];
+    let unscheduled = status["conditions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|condition| condition["type"] == "PodScheduled" && condition["status"] == "False")
+        .unwrap_or(&Value::Null);
+    [status, waiting, unscheduled]
+        .into_iter()
+        .find_map(|source| {
+            let parts: Vec<&str> = ["reason", "message"]
+                .iter()
+                .filter_map(|key| source[*key].as_str())
+                .collect();
+            (!parts.is_empty()).then(|| parts.join(": "))
+        })
+        .unwrap_or_else(|| {
+            format!(
+                "its phase is {}",
+                status["phase"].as_str().unwrap_or("unknown")
+            )
+        })
 }
 
 /// The objects of a multi-document YAML stream; empty documents are
@@ -275,6 +311,21 @@ impl CliCluster {
         }
     }
 
+    /// Deletes the Pods that `target` selects and waits until they are gone.
+    fn delete_pods(&self, namespace: &str, target: &[&str]) -> Result<()> {
+        let mut args = vec![
+            "delete",
+            "pod",
+            "-n",
+            namespace,
+            "--ignore-not-found",
+            "--wait=true",
+            POD_DELETE_TIMEOUT,
+        ];
+        args.extend(target);
+        self.kubectl(&args).map(|_| ())
+    }
+
     fn ensure_registry(&self) -> Result<()> {
         if self.exists(&self.system_namespace, "configmap", REGISTRY_CONFIGMAP)? {
             return Ok(());
@@ -406,11 +457,21 @@ fn registry_accepted_annotation(user: &str) -> String {
     format!("{REGISTRY_ACCEPTED_ANNOTATION_PREFIX}{user}")
 }
 
+/// The value of the accepted-outcomes annotation, `None` to remove it.
+fn accepted_annotation_value(accepted: &Acceptances) -> Option<String> {
+    let values: BTreeMap<&String, Value> = accepted
+        .iter()
+        .map(|(outcome, acceptance)| (outcome, acceptance.to_value()))
+        .collect();
+    (!values.is_empty()).then(|| json!(values).to_string())
+}
+
 /// The entries of the registry ConfigMap. The gateway reads only `data`
 /// (user → namespace); the rest of an entry lives in annotations. A user
 /// without a mode annotation (written before namespace modes existed) is
 /// in `create` mode; one without accepted outcomes (or with an unreadable
-/// list) accepts nothing.
+/// list) accepts nothing, and an unreadable outcome of the list is not
+/// accepted.
 pub fn registry_entries(configmap: &Value) -> BTreeMap<String, RegistryEntry> {
     let annotations = string_map(&configmap["metadata"]["annotations"]);
     string_map(&configmap["data"])
@@ -425,8 +486,11 @@ pub fn registry_entries(configmap: &Value) -> BTreeMap<String, RegistryEntry> {
             };
             let accepted = annotations
                 .get(&registry_accepted_annotation(&user))
-                .and_then(|text| serde_json::from_str(text).ok())
-                .unwrap_or_default();
+                .and_then(|text| serde_json::from_str::<BTreeMap<String, Value>>(text).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(outcome, value)| Some((outcome, Acceptance::from_value(&value)?)))
+                .collect();
             (
                 user,
                 RegistryEntry {
@@ -771,7 +835,7 @@ impl Cluster for CliCluster {
             NamespaceMode::Create => "create",
             NamespaceMode::Existing => "existing",
         };
-        let accepted = (!entry.accepted.is_empty()).then(|| json!(entry.accepted).to_string());
+        let accepted = accepted_annotation_value(&entry.accepted);
         self.patch_registry(json!({
             "metadata": {"annotations": {
                 registry_mode_annotation(user): mode,
@@ -947,10 +1011,54 @@ impl Cluster for CliCluster {
         )?;
         Ok(dry_run_answer(output))
     }
+
+    fn create_pod(&self, manifest: &Value) -> Result<()> {
+        self.kubectl_stdin(&["create", "-f", "-"], &manifest.to_string())
+            .map(|_| ())
+    }
+
+    fn finished_pod_log(&self, namespace: &str, name: &str, timeout: Duration) -> Result<String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let pod = self.get_json(namespace, "pod", name)?.ok_or_else(|| {
+                AdminError::Cluster(format!("the Pod {name} was deleted before it ended"))
+            })?;
+            let phase = pod["status"]["phase"].as_str().unwrap_or_default();
+            if matches!(phase, "Succeeded" | "Failed") {
+                let log = self.kubectl(&["logs", name, "-n", namespace, POD_LOG_LIMIT]);
+                // A Pod that its node stopped or never started has no log.
+                return match log {
+                    Ok(log) if phase == "Succeeded" || !log.trim().is_empty() => Ok(log),
+                    Err(error) if phase == "Succeeded" => Err(error),
+                    _ => Err(AdminError::Cluster(format!(
+                        "the Pod {name} failed: {}",
+                        pod_reason(&pod)
+                    ))),
+                };
+            }
+            if Instant::now() + POD_POLL > deadline {
+                return Err(AdminError::Cluster(format!(
+                    "the Pod {name} did not end in {}s: {}",
+                    timeout.as_secs(),
+                    pod_reason(&pod)
+                )));
+            }
+            std::thread::sleep(POD_POLL);
+        }
+    }
+
+    fn delete_pod(&self, namespace: &str, name: &str) -> Result<()> {
+        self.delete_pods(namespace, &[name])
+    }
+
+    fn delete_probe_pods(&self, namespace: &str) -> Result<()> {
+        self.delete_pods(namespace, &["-l", PROBE_LABEL])
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::AcceptedState;
     use super::*;
 
     fn joined(args: &[String]) -> String {
@@ -1029,10 +1137,42 @@ mod tests {
                 mode: NamespaceMode::Existing,
                 accepted: BTreeMap::from([(
                     "no-privileged-pods".to_string(),
-                    "2026-12-12T10:00:00Z".to_string(),
+                    Acceptance {
+                        at: "2026-12-12T10:00:00Z".to_string(),
+                        state: AcceptedState::Unverified,
+                    },
                 )]),
             }
         );
+    }
+
+    #[test]
+    fn an_acceptance_keeps_its_state_in_the_registry() {
+        let read = |annotation: &str| {
+            registry_entries(&json!({
+                "metadata": {"annotations": {"narsor.dev/accepted-outcomes.alice": annotation}},
+                "data": {"alice": "narsor-u-alice"},
+            }))["alice"]
+                .accepted
+                .clone()
+        };
+        let accepted: Acceptances = [AcceptedState::Unverified, AcceptedState::NotDelivered]
+            .map(|state| {
+                let at = "2026-12-16T10:00:00Z".to_string();
+                (
+                    format!("outcome-{}", state.name()),
+                    Acceptance { at, state },
+                )
+            })
+            .into();
+        let written = accepted_annotation_value(&accepted).expect("a value");
+        assert_eq!(read(&written), accepted);
+
+        // One unreadable outcome does not drop the others; an unknown state
+        // is the narrowest one.
+        let mixed = read(r#"{"a": 7, "b": {"at": "t", "state": "later"}, "c": "t"}"#);
+        assert_eq!(mixed.keys().collect::<Vec<_>>(), ["b", "c"]);
+        assert_eq!(mixed["b"].state, AcceptedState::Unverified);
     }
 
     #[test]
@@ -1061,6 +1201,30 @@ mod tests {
             ),
         ] {
             assert_eq!(joined(&args), expected);
+        }
+    }
+
+    #[test]
+    fn a_pod_that_does_not_end_is_explained() {
+        for (status, reason) in [
+            (
+                json!({"phase": "Pending", "conditions": [
+                    {"type": "PodScheduled", "status": "False", "reason": "Unschedulable",
+                     "message": "0/3 nodes are available"}]}),
+                "Unschedulable: 0/3 nodes are available",
+            ),
+            (
+                json!({"phase": "Pending", "containerStatuses": [
+                    {"state": {"waiting": {"reason": "ImagePullBackOff"}}}]}),
+                "ImagePullBackOff",
+            ),
+            (
+                json!({"phase": "Failed", "reason": "DeadlineExceeded"}),
+                "DeadlineExceeded",
+            ),
+            (json!({"phase": "Running"}), "its phase is Running"),
+        ] {
+            assert_eq!(pod_reason(&json!({"status": status})), reason);
         }
     }
 

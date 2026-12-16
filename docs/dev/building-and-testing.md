@@ -41,7 +41,9 @@ change to the local backend.
 contract: the task StorageClass `narsor-delete` and the test admission
 policies of `tests/kind/policies/` (`deploy/kind/smoke-charts.sh --keep`
 sets one up). It adds, lists, upgrades
-(asleep and awake) and removes an instance; it is not part of `cargo test`.
+(asleep and awake) and removes an instance, and runs `doctor` without the
+right to impersonate, so that the probe Pod checks the contract. It is not
+part of `cargo test`.
 Make its `images.json` from the images in the cluster's registry:
 `dist/images/build.sh <release dir> localhost:5001/narsor smoke --push | dist/images/images-json.sh 0.1.0 > images.json`.
 

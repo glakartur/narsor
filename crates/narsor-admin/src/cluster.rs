@@ -54,9 +54,75 @@ pub struct RegistryEntry {
     pub namespace: String,
     /// Whether `narsor-admin` created the namespace.
     pub mode: NamespaceMode,
-    /// The hardening outcomes the operator accepted as not delivered:
-    /// outcome id → when (RFC 3339).
-    pub accepted: BTreeMap<String, String>,
+    /// The hardening outcomes the operator accepted.
+    pub accepted: Acceptances,
+}
+
+/// Outcome name → its acceptance.
+pub type Acceptances = BTreeMap<String, Acceptance>;
+
+/// What an outcome was when the operator accepted it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcceptedState {
+    /// The check could not decide.
+    Unverified,
+    /// The cluster does not deliver the outcome.
+    NotDelivered,
+}
+
+impl AcceptedState {
+    /// The state as the registry and `instance list` write it.
+    pub fn name(self) -> &'static str {
+        match self {
+            AcceptedState::Unverified => "unverified",
+            AcceptedState::NotDelivered => "not-delivered",
+        }
+    }
+}
+
+impl std::fmt::Display for AcceptedState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            AcceptedState::Unverified => "unverified",
+            AcceptedState::NotDelivered => "not delivered",
+        })
+    }
+}
+
+/// The operator's acceptance of one hardening outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Acceptance {
+    /// When it was accepted (RFC 3339).
+    pub at: String,
+    /// What the operator saw.
+    pub state: AcceptedState,
+}
+
+impl Acceptance {
+    /// Whether the acceptance covers an outcome that is now `state`: who
+    /// accepted a check that could not run did not accept a missing
+    /// protection.
+    pub fn covers(&self, state: AcceptedState) -> bool {
+        self.state == AcceptedState::NotDelivered || state == AcceptedState::Unverified
+    }
+
+    /// The registry's value of the acceptance.
+    pub fn to_value(&self) -> serde_json::Value {
+        serde_json::json!({"at": self.at, "state": self.state.name()})
+    }
+
+    /// Reads a registry value, `None` when it is not an acceptance. 0.60.0
+    /// and earlier wrote only the time; such an entry, and one with a state
+    /// this version does not know, counts as `unverified`.
+    pub fn from_value(value: &serde_json::Value) -> Option<Self> {
+        let at = value.as_str().or_else(|| value["at"].as_str())?.to_string();
+        let state = if value["state"] == AcceptedState::NotDelivered.name() {
+            AcceptedState::NotDelivered
+        } else {
+            AcceptedState::Unverified
+        };
+        Some(Self { at, state })
+    }
 }
 
 /// The cluster's answer to a server-side dry-run.
@@ -207,4 +273,15 @@ pub trait Cluster {
     /// A server-side dry-run delete of one object as `user`.
     fn dry_run_delete(&self, namespace: &str, kind: &str, name: &str, user: &str)
         -> Result<DryRun>;
+    /// Creates the Pod `manifest`.
+    fn create_pod(&self, manifest: &serde_json::Value) -> Result<()>;
+    /// Waits until the Pod ended and returns its log; an error names why it
+    /// did not end in `timeout`.
+    fn finished_pod_log(&self, namespace: &str, name: &str, timeout: Duration) -> Result<String>;
+    /// Deletes the Pod and waits, for a limited time, until it is gone; a
+    /// missing one is skipped.
+    fn delete_pod(&self, namespace: &str, name: &str) -> Result<()>;
+    /// Deletes every probe Pod of `doctor` in the namespace, as
+    /// [`Cluster::delete_pod`] does.
+    fn delete_probe_pods(&self, namespace: &str) -> Result<()>;
 }

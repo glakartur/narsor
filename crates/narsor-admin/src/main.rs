@@ -66,9 +66,10 @@ enum InstanceCommand {
         /// Secrets, that narsor-admin did not create.
         #[arg(long)]
         adopt: bool,
-        /// A hardening outcome of the cluster contract the cluster does
-        /// not deliver and you accept (for example no-privileged-pods);
-        /// recorded in the registry; repeatable.
+        /// A hardening outcome of the cluster contract that is not
+        /// delivered or unverified and that you accept (for example
+        /// no-privileged-pods); recorded in the registry with that state;
+        /// repeatable.
         #[arg(long = "accept", value_name = "OUTCOME")]
         accept: Vec<String>,
     },
@@ -159,7 +160,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Instance(InstanceCommand::ClaimCode { user }) => {
             claim_code::run(&cluster, &user, &mut out)
         }
-        Command::Doctor { user } => doctor::run(&cluster, &user, &mut out),
+        Command::Doctor { user } => doctor::run(&cluster, &config, &user, &mut out),
         Command::Upgrade(args) => {
             // Refused before anything changes: a wrong version or a tag
             // instead of a digest.

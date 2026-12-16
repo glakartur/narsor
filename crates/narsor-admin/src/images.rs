@@ -149,7 +149,7 @@ impl ImageSet {
 }
 
 /// `<lower-case name>@sha256:<64 hex>`.
-fn check_image(image: &str) -> std::result::Result<(), String> {
+pub(crate) fn check_image(image: &str) -> std::result::Result<(), String> {
     let Some((name, digest)) = image.split_once('@') else {
         return Err(format!("'{image}' is not pinned by digest (name@sha256:…)"));
     };

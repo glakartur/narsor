@@ -4,8 +4,10 @@ use std::collections::BTreeMap;
 
 use narsor_protocol::internal::{BootstrapControllerStatus, BootstrapState, BootstrapStatus};
 
+use serde_json::Value;
+
 use crate::cluster::fake::{FakeCluster, Op};
-use crate::cluster::{Cluster, RegistryEntry};
+use crate::cluster::{Acceptance, AcceptedState, Cluster, RegistryEntry};
 use crate::config::{AdminConfig, NamespaceMode};
 use crate::images::ImageSet;
 use crate::values::{Subject, BOOTSTRAP_SECRET};
@@ -71,6 +73,15 @@ pub(crate) fn add_user(
 /// `instance add` of alice in the default namespace, accepting `accept`;
 /// its output.
 fn add_accepting(cluster: &FakeCluster, accept: &[&str]) -> (crate::Result<()>, String) {
+    add_alice(cluster, &config(""), accept)
+}
+
+/// [`add_accepting`] with the admin configuration `config`.
+fn add_alice(
+    cluster: &FakeCluster,
+    config: &AdminConfig,
+    accept: &[&str],
+) -> (crate::Result<()>, String) {
     cluster.set_status("narsor-u-alice", status(false, BootstrapState::Ready));
     let subjects = [Subject::parse("User:alice").unwrap()];
     let accept: Vec<String> = accept.iter().map(|outcome| outcome.to_string()).collect();
@@ -83,7 +94,7 @@ fn add_accepting(cluster: &FakeCluster, accept: &[&str]) -> (crate::Result<()>, 
         accept: &accept,
     };
     let mut out = Vec::new();
-    let result = add::run(cluster, &config(""), &request, &mut out);
+    let result = add::run(cluster, config, &request, &mut out);
     (result, String::from_utf8(out).unwrap())
 }
 
@@ -237,10 +248,13 @@ fn remove_from_a_platform_namespace_keeps_the_namespace() {
     )
     .expect("add");
     cluster.ops.borrow_mut().clear();
+    let probe = ("team-ns".to_string(), "narsor-doctor-probe-1".to_string());
+    cluster.probe_pods.borrow_mut().insert(probe, Value::Null);
 
     let mut out = Vec::new();
     remove::run(&cluster, "alice", true, false, &mut "".as_bytes(), &mut out).expect("remove");
 
+    assert!(cluster.probe_pods.borrow().is_empty());
     assert_eq!(
         cluster.ops(),
         [
@@ -726,10 +740,10 @@ fn a_hardening_outcome_the_cluster_misses_holds_the_install_until_accepted() {
     assert_eq!(accepted.keys().collect::<Vec<_>>(), ["no-privileged-pods"]);
 
     let mut out = Vec::new();
-    doctor::run(&cluster, "alice", &mut out).expect("accepted outcomes pass");
+    doctor::run(&cluster, &config(""), "alice", &mut out).expect("accepted outcomes pass");
     let out = String::from_utf8(out).unwrap();
     assert!(
-        report_line(&out, "no-privileged-pods").contains("(accepted 20"),
+        report_line(&out, "no-privileged-pods").contains("(accepted as not delivered 20"),
         "{out}"
     );
 }
@@ -799,7 +813,7 @@ fn doctor_reports_each_missing_outcome_with_its_reason() {
         change(&mut cluster.contract.borrow_mut());
 
         let mut out = Vec::new();
-        let error = doctor::run(&cluster, "alice", &mut out)
+        let error = doctor::run(&cluster, &config(""), "alice", &mut out)
             .expect_err("an outcome is missing")
             .to_string();
         let out = String::from_utf8(out).unwrap();
@@ -904,7 +918,7 @@ fn quota_fits_task_follows_the_defaulting_and_the_quota_of_kubernetes() {
             contract.limit_ranges = limit_range.into_iter().cloned().collect();
         }
         let mut out = Vec::new();
-        let result = doctor::run(&cluster, "alice", &mut out);
+        let result = doctor::run(&cluster, &config(""), "alice", &mut out);
         let out = String::from_utf8(out).unwrap();
         let line = report_line(&out, "quota-fits-task")
             .split_whitespace()
@@ -977,4 +991,250 @@ fn a_rerun_checks_the_task_resources_the_held_instance_has() {
         );
     }
     assert_eq!(cluster.server_replicas("narsor-u-alice"), Some(0));
+}
+
+/// The outcomes that are checked as the controller.
+const CONTROLLER_OUTCOMES: [&str; 3] =
+    ["no-privileged-pods", "no-host-path", "controller-protected"];
+const RANCHER_REFUSAL: &str =
+    "Error from server (Forbidden): not allowed to impersonate service account";
+
+/// `doctor alice` with `allow_probe_pod`; its result and output.
+fn doctor_alice(cluster: &FakeCluster, allow_probe_pod: bool) -> (crate::Result<()>, String) {
+    let config = config(&format!("allow_probe_pod: {allow_probe_pod}\n"));
+    let mut out = Vec::new();
+    let result = doctor::run(cluster, &config, "alice", &mut out);
+    (result, String::from_utf8(out).unwrap())
+}
+
+/// Alice's ready instance on a cluster that then refuses impersonation.
+fn cluster_without_impersonation() -> FakeCluster {
+    let cluster = FakeCluster::default();
+    add_ready(&cluster, &config(""), "alice", "1.4.0");
+    cluster.contract.borrow_mut().impersonation_refused = Some(RANCHER_REFUSAL);
+    cluster
+}
+
+fn created_pods(cluster: &FakeCluster) -> Vec<String> {
+    let pod = |op| match op {
+        Op::CreatePod(name) => Some(name),
+        _ => None,
+    };
+    cluster.ops().into_iter().filter_map(pod).collect()
+}
+
+fn drop_protection(cluster: &FakeCluster) {
+    let mut contract = cluster.contract.borrow_mut();
+    contract.privileged_allowed = true;
+    contract.host_path_allowed = true;
+    contract.state_pvc_delete_allowed = true;
+}
+
+#[test]
+fn a_probe_pod_checks_the_contract_when_impersonation_is_refused() {
+    let cluster = FakeCluster::default();
+    cluster.contract.borrow_mut().impersonation_refused = Some(RANCHER_REFUSAL);
+    let (result, out) = add_alice(&cluster, &config("allow_probe_pod: true\n"), &[]);
+    result.expect("every outcome is delivered");
+    assert_eq!(cluster.server_replicas("narsor-u-alice"), Some(1));
+    let pods = created_pods(&cluster);
+    assert_eq!(pods.len(), 1);
+    let notice = out.find(&format!("{} in narsor-u-alice", pods[0]));
+    assert!(
+        notice < out.find("Cluster contract of") && notice.is_some(),
+        "{out}"
+    );
+
+    drop_protection(&cluster);
+    let (result, out) = doctor_alice(&cluster, true);
+    let error = result.expect_err("no protection").to_string();
+    for outcome in CONTROLLER_OUTCOMES {
+        assert!(error.contains(outcome), "{error}");
+        assert!(
+            report_line(&out, outcome).contains(" not delivered: "),
+            "{out}"
+        );
+    }
+    assert!(cluster.probe_pods.borrow().is_empty());
+}
+
+#[test]
+fn no_probe_pod_is_created_without_consent_or_need() {
+    let cluster = cluster_without_impersonation();
+    let (result, out) = doctor_alice(&cluster, false);
+    result.expect_err("unverified");
+    for outcome in CONTROLLER_OUTCOMES {
+        let line = report_line(&out, outcome);
+        assert!(
+            line.contains("unverified: ") && line.contains("allow_probe_pod"),
+            "{out}"
+        );
+    }
+
+    cluster.contract.borrow_mut().impersonation_refused = None;
+    doctor_alice(&cluster, true).0.expect("impersonation works");
+
+    // Another error of the first call is no refusal.
+    cluster.fail_once.set(Some("can_i"));
+    doctor_alice(&cluster, true)
+        .0
+        .expect("the checks ask again");
+    assert_eq!(created_pods(&cluster), Vec::<String>::new());
+}
+
+#[test]
+fn a_probe_pod_that_cannot_answer_leaves_the_outcomes_unverified_and_is_deleted() {
+    type Change = fn(&FakeCluster);
+    let cases: [(Change, &str, &[&str]); 4] = [
+        (
+            |cluster| cluster.contract.borrow_mut().probe_pod_hangs = true,
+            "ImagePullBackOff",
+            &CONTROLLER_OUTCOMES,
+        ),
+        (
+            |cluster| cluster.contract.borrow_mut().quota_refuses_probe_pod = true,
+            "exceeded quota",
+            &CONTROLLER_OUTCOMES,
+        ),
+        (
+            |cluster| cluster.contract.borrow_mut().quota_refuses_pods = true,
+            "exceeded quota",
+            &CONTROLLER_OUTCOMES[..2],
+        ),
+        (
+            |cluster| cluster.fail_once.set(Some("delete_probe_pods")),
+            "connection lost",
+            &CONTROLLER_OUTCOMES,
+        ),
+    ];
+    for (change, reason, unverified) in cases {
+        let cluster = cluster_without_impersonation();
+        change(&cluster);
+        let (result, out) = doctor_alice(&cluster, true);
+        result.expect_err(reason);
+        for outcome in CONTROLLER_OUTCOMES {
+            let line = report_line(&out, outcome);
+            let found = line.contains("unverified: ") && line.contains(reason);
+            assert_eq!(found, unverified.contains(&outcome), "{reason}: {out}");
+        }
+        assert!(cluster.probe_pods.borrow().is_empty(), "{reason}");
+    }
+}
+
+#[test]
+fn a_probe_pod_that_stayed_is_reported_and_removed_by_the_next_run() {
+    let cluster = cluster_without_impersonation();
+    cluster.fail_once.set(Some("delete_pod"));
+    let (result, out) = doctor_alice(&cluster, true);
+    result.expect("the answers count");
+    let stayed = created_pods(&cluster).remove(0);
+    assert!(
+        out.contains(&format!("cannot delete the probe Pod {stayed}")),
+        "{out}"
+    );
+    assert_eq!(cluster.probe_pods.borrow().len(), 1);
+
+    doctor_alice(&cluster, true).0.expect("delivered");
+    assert!(cluster.probe_pods.borrow().is_empty());
+}
+
+/// Alice's instance with `no-host-path` accepted as `state`.
+fn accept_host_path(cluster: &FakeCluster, state: AcceptedState) {
+    let acceptance = Acceptance {
+        at: "2026-12-12T10:00:00Z".to_string(),
+        state,
+    };
+    let mut registry = cluster.registry.borrow_mut();
+    let entry = registry.get_mut("alice").unwrap();
+    entry.accepted = [("no-host-path".to_string(), acceptance)].into();
+}
+
+#[test]
+fn an_acceptance_covers_only_what_the_operator_saw() {
+    use AcceptedState::{NotDelivered, Unverified};
+    for (accepted, found, passes) in [
+        (Unverified, Unverified, true),
+        (Unverified, NotDelivered, false),
+        (NotDelivered, Unverified, true),
+        (NotDelivered, NotDelivered, true),
+    ] {
+        let cluster = FakeCluster::default();
+        add_ready(&cluster, &config(""), "alice", "1.4.0");
+        accept_host_path(&cluster, accepted);
+        {
+            let mut contract = cluster.contract.borrow_mut();
+            contract.host_path_allowed = found == NotDelivered;
+            contract.quota_refuses_pods = found == Unverified;
+        }
+        // The quota also hides no-privileged-pods; look at no-host-path.
+        let (result, out) = doctor_alice(&cluster, false);
+        let error = result
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert_eq!(
+            !error.contains("no-host-path"),
+            passes,
+            "{accepted} {found}: {error}"
+        );
+        let only = if passes { "" } else { "only " };
+        let shown = format!("(accepted {only}as {accepted} 2026-12-12T10:00:00Z)");
+        assert!(report_line(&out, "no-host-path").contains(&shown), "{out}");
+    }
+}
+
+#[test]
+fn accepting_again_records_a_wider_state_and_never_a_narrower_one() {
+    let accepted = |cluster: &FakeCluster| {
+        cluster.registry().unwrap()["alice"].accepted["no-host-path"].clone()
+    };
+    let cluster = FakeCluster::default();
+    add_ready(&cluster, &config(""), "alice", "1.4.0");
+    accept_host_path(&cluster, AcceptedState::Unverified);
+    cluster.contract.borrow_mut().host_path_allowed = true;
+
+    let (result, _) = add_accepting(&cluster, &[]);
+    let error = result.expect_err("not covered").to_string();
+    assert!(error.contains("not delivered: no-host-path;"), "{error}");
+    assert_eq!(accepted(&cluster).state, AcceptedState::Unverified);
+
+    let (result, out) = add_accepting(&cluster, &["no-host-path"]);
+    result.expect("accepted again");
+    assert!(
+        out.contains(
+            "no-host-path was accepted as unverified; it is now accepted as not delivered"
+        ),
+        "{out}"
+    );
+    let wider = accepted(&cluster);
+    assert_eq!(wider.state, AcceptedState::NotDelivered);
+    assert_ne!(wider.at, "2026-12-12T10:00:00Z");
+
+    cluster.contract.borrow_mut().quota_refuses_pods = true;
+    let (result, _) = add_accepting(&cluster, &["no-host-path", "no-privileged-pods"]);
+    result.expect("covered");
+    assert_eq!(accepted(&cluster), wider);
+
+    let mut out = Vec::new();
+    list::run(&cluster, &config(""), &mut out).expect("list");
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.contains("no-host-path:not-delivered,no-privileged-pods:unverified"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_stopped_add_names_both_states_and_shows_no_acceptance_it_did_not_record() {
+    let cluster = cluster_without_impersonation();
+    cluster.contract.borrow_mut().network_policies.clear();
+    let (result, out) = add_accepting(&cluster, &["no-host-path"]);
+    let error = result.expect_err("stopped").to_string();
+    for part in [
+        "not delivered: task-egress-limited;",
+        "unverified: no-privileged-pods, controller-protected;",
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+    assert!(!out.contains("(accepted"), "{out}");
 }

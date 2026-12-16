@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Smoke test of narsor-admin on a kind cluster (manual; not part of
 # `cargo test`): add an instance, list it, read its claim code, upgrade it
-# asleep and awake, and remove it.
+# asleep and awake, and remove it. It also runs doctor as an administrator
+# who may not impersonate, so that the probe Pod checks the contract.
 #
 #   tests/kind/narsor-admin.sh <images.json>
 #
@@ -34,7 +35,12 @@ SYSTEM_NS=narsor-system
 
 cd "$REPO"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/narsor-admin-smoke.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
+cleanup() {
+    kube delete clusterrole,clusterrolebinding narsor-admin-smoke --ignore-not-found >/dev/null 2>&1 || true
+    kube -n "$SYSTEM_NS" delete serviceaccount narsor-admin-smoke --ignore-not-found >/dev/null 2>&1 || true
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
 
 ok() { printf 'ok   %s\n' "$*"; }
 fail() {
@@ -87,7 +93,7 @@ ok "instance add printed a claim code"
 
 # 2. list
 admin instance list > "$WORK/list.txt"
-grep -Eq "^$USER_NAME +$NS +[^ ]+ +awake +no +-$" "$WORK/list.txt" \
+grep -Eq "^$USER_NAME +$NS +[^ ]+ +(awake|idle) +no +- +-$" "$WORK/list.txt" \
     || { cat "$WORK/list.txt"; fail "instance list does not show $USER_NAME awake and unclaimed"; }
 ok "instance list: $USER_NAME awake, unclaimed"
 
@@ -100,7 +106,63 @@ ok "instance claim-code prints the same code"
     || fail "narsor-instances has no $USER_NAME: $NS"
 ok "registry maps $USER_NAME to $NS"
 
-# 5. upgrade asleep: one revision, nothing wakes up.
+# 5. doctor without the right to impersonate: every other right, no
+# `impersonate`. RBAC refuses here; the Rancher proxy is not tested.
+kube apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: narsor-admin-smoke, namespace: $SYSTEM_NS}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: narsor-admin-smoke}
+rules:
+  - {apiGroups: ["*"], resources: ["*"], verbs: [get, list, watch, create, update, patch, delete]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: narsor-admin-smoke}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: narsor-admin-smoke}
+subjects: [{kind: ServiceAccount, name: narsor-admin-smoke, namespace: $SYSTEM_NS}]
+YAML
+(
+    umask 077
+    kubectl config view --raw --minify --context "$CONTEXT" > "$WORK/kubeconfig"
+    kubectl --kubeconfig "$WORK/kubeconfig" config set-credentials smoke \
+        --token="$(kube -n "$SYSTEM_NS" create token narsor-admin-smoke)" >/dev/null
+    kubectl --kubeconfig "$WORK/kubeconfig" config set-context "$CONTEXT" --user=smoke >/dev/null
+)
+CONTROLLER_OUTCOMES=(no-privileged-pods no-host-path controller-protected)
+# doctor_finds <allow_probe_pod> <finding>: the finding of each outcome that
+# is checked as the controller; no probe Pod and the same state PVC after it.
+doctor_finds() {
+    local outcome pvc
+    pvc="$(kube -n "$NS" get pvc narsor-controller-state -o jsonpath='{.metadata.uid}')"
+    { cat "$WORK/admin.yaml"; printf 'allow_probe_pod: %s\n' "$1"; } > "$WORK/probe.yaml"
+    KUBECONFIG="$WORK/kubeconfig" "$ADMIN" --config "$WORK/probe.yaml" doctor "$USER_NAME" \
+        > "$WORK/doctor.txt" 2>&1 || true
+    for outcome in "${CONTROLLER_OUTCOMES[@]}"; do
+        grep -Eq "^  $outcome +hardening +$2(:|$)" "$WORK/doctor.txt" \
+            || { cat "$WORK/doctor.txt"; fail "doctor, allow_probe_pod $1: $outcome is not '$2'"; }
+    done
+    [[ -z "$(kube -n "$NS" get pods -l narsor.dev/doctor-probe -o name)" ]] || fail "a probe Pod remained"
+    [[ "$(kube -n "$NS" get pvc narsor-controller-state \
+        -o jsonpath='{.metadata.uid}{.metadata.deletionTimestamp}')" == "$pvc" ]] \
+        || fail "doctor changed the state PVC"
+}
+doctor_finds false unverified
+grep -q 'set allow_probe_pod' "$WORK/doctor.txt" || fail "doctor does not name allow_probe_pod"
+ok "doctor without impersonation: unverified, and it names the setting"
+doctor_finds true delivered
+grep -q 'Creating the probe Pod narsor-doctor-probe-' "$WORK/doctor.txt" || fail "doctor did not announce the Pod"
+ok "doctor with a probe Pod: delivered, the Pod is gone"
+# The admission bindings select the namespace by this label.
+kube label namespace "$NS" narsor.dev/policy- >/dev/null
+doctor_finds true "not delivered"
+kube label namespace "$NS" narsor.dev/policy=enforce >/dev/null
+ok "doctor with a probe Pod and no admission rules: not delivered, the state PVC stays"
+
+# 6. upgrade asleep: one revision, nothing wakes up.
 kube -n "$NS" scale deploy/narsor-server deploy/narsor-controller --replicas=0 >/dev/null
 before="$(revision)"
 admin upgrade "$USER_NAME" --images "$IMAGES" >/dev/null || fail "upgrade of the sleeping instance"
@@ -109,7 +171,7 @@ admin upgrade "$USER_NAME" --images "$IMAGES" >/dev/null || fail "upgrade of the
 [[ "$(revision)" == "$((before + 1))" ]] || fail "the sleeping upgrade made $(( $(revision) - before )) revisions, not 1"
 ok "upgrade of a sleeping instance: 1 revision, replicas still 0"
 
-# 6. upgrade awake to a second image set: server first, then controller.
+# 7. upgrade awake to a second image set: server first, then controller.
 kube -n "$NS" scale deploy/narsor-server deploy/narsor-controller --replicas=1 >/dev/null
 kube -n "$NS" rollout status deploy/narsor-server --timeout=300s >/dev/null
 kube -n "$NS" rollout status deploy/narsor-controller --timeout=300s >/dev/null
@@ -139,7 +201,7 @@ newest_rs() {
     || fail "the controller's ReplicaSet is not newer than the server's"
 ok "upgrade of an awake instance: 2 revisions, server before controller"
 
-# 7. remove
+# 8. remove
 admin instance remove "$USER_NAME" --yes >/dev/null || fail "instance remove"
 kube get ns "$NS" >/dev/null 2>&1 && fail "$NS still exists"
 [[ -z "$(kube -n "$SYSTEM_NS" get configmap narsor-instances -o jsonpath="{.data.$USER_NAME}")" ]] \

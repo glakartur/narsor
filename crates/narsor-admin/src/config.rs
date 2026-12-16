@@ -53,6 +53,11 @@ pub struct AdminConfig {
     /// How long `instance add` waits for the controller.
     #[serde(default = "default_ready_timeout_secs")]
     pub ready_timeout_secs: u64,
+    /// Whether `doctor` and `instance add` may create a short-lived Pod in
+    /// the instance namespace when the cluster refuses to impersonate the
+    /// controller.
+    #[serde(default)]
+    pub allow_probe_pod: bool,
     /// Extra chart values for every instance.
     #[serde(default = "empty_object")]
     pub values: serde_json::Value,
@@ -290,13 +295,14 @@ mod tests {
     #[test]
     fn the_example_site_profiles_load_with_their_manifests() {
         let profiles = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/site-profiles");
-        for (profile, mode) in [
-            ("vanilla", NamespaceMode::Create),
-            ("rancher-kyverno", NamespaceMode::Existing),
+        for (profile, mode, probe_pod) in [
+            ("vanilla", NamespaceMode::Create, false),
+            ("rancher-kyverno", NamespaceMode::Existing, true),
         ] {
             let config = AdminConfig::load(Some(&profiles.join(profile).join("admin.yaml")))
                 .unwrap_or_else(|error| panic!("{profile}: {error}"));
             assert_eq!(config.namespace.mode, mode, "{profile}");
+            assert_eq!(config.allow_probe_pod, probe_pod, "{profile}");
             assert!(config.task_storage_class.is_some(), "{profile}");
             let manifests = config.manifests.expect("a manifests directory");
             assert!(manifests.is_dir(), "{profile}: {}", manifests.display());

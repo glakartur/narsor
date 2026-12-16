@@ -12,6 +12,7 @@ use super::{
     created_by_narsor_admin, Cluster, Deployment, DryRun, Pvc, RegistryEntry, Release, CREATED_BY,
     CREATED_BY_LABEL,
 };
+use crate::probe_pod::tests::answer_line;
 use crate::{AdminError, Result};
 
 /// One change, in the order it was made.
@@ -41,6 +42,7 @@ pub enum Op {
     DeletePvcs(Vec<String>),
     DeleteTaskObjects(String),
     DeleteCreatedSecrets(String),
+    CreatePod(String),
 }
 
 /// What the cluster delivers of the cluster contract, and how it answers
@@ -56,6 +58,12 @@ pub struct FakeContract {
     pub state_pvc_delete_allowed: bool,
     /// A quota refuses every Pod the controller creates.
     pub quota_refuses_pods: bool,
+    /// The cluster refuses to impersonate the controller, with this message.
+    pub impersonation_refused: Option<&'static str>,
+    /// A quota refuses the probe Pod.
+    pub quota_refuses_probe_pod: bool,
+    /// The probe Pod does not end in time.
+    pub probe_pod_hangs: bool,
     /// The NetworkPolicies of every namespace.
     pub network_policies: Vec<Value>,
     /// The ResourceQuotas of every namespace.
@@ -74,6 +82,9 @@ impl Default for FakeContract {
             host_path_allowed: false,
             state_pvc_delete_allowed: false,
             quota_refuses_pods: false,
+            impersonation_refused: None,
+            quota_refuses_probe_pod: false,
+            probe_pod_hangs: false,
             network_policies: vec![json!({
                 "metadata": {"name": "narsor-site-task-egress"},
                 "spec": {
@@ -199,12 +210,14 @@ pub struct FakeCluster {
     pub fail_helm_call: Cell<Option<usize>>,
     helm_calls: Cell<usize>,
     /// Fails the next call of this method once (`registry_set`,
-    /// `rollout_status`).
+    /// `rollout_status`, `can_i`, `delete_pod`, `delete_probe_pods`).
     pub fail_once: Cell<Option<&'static str>>,
     /// What the cluster delivers of the cluster contract.
     pub contract: RefCell<FakeContract>,
     /// `namespace` → the chart's objects installed there.
     pub installed: RefCell<BTreeMap<String, Vec<Value>>>,
+    /// `(namespace, name)` → the probe Pods.
+    pub probe_pods: RefCell<BTreeMap<(String, String), Value>>,
 }
 
 impl FakeCluster {
@@ -604,10 +617,100 @@ impl Cluster for FakeCluster {
     }
 
     fn can_i(&self, _namespace: &str, _verb: &str, _resource: &str, _user: &str) -> Result<bool> {
-        Ok(true)
+        self.fail("can_i")?;
+        match self.contract.borrow().impersonation_refused {
+            Some(message) => Err(AdminError::Cluster(message.to_string())),
+            None => Ok(true),
+        }
     }
 
     fn dry_run_create(&self, _namespace: &str, manifest: &Value, _user: &str) -> Result<DryRun> {
+        if let Some(message) = self.contract.borrow().impersonation_refused {
+            return Ok(DryRun::Refused(message.to_string()));
+        }
+        Ok(self.admit_task_pod(manifest))
+    }
+
+    fn dry_run_delete(
+        &self,
+        namespace: &str,
+        kind: &str,
+        name: &str,
+        _user: &str,
+    ) -> Result<DryRun> {
+        if let Some(message) = self.contract.borrow().impersonation_refused {
+            return Ok(DryRun::Refused(message.to_string()));
+        }
+        self.admit_delete(namespace, kind, name)
+    }
+
+    fn create_pod(&self, manifest: &Value) -> Result<()> {
+        let key = |field: &str| manifest["metadata"][field].as_str().unwrap().to_string();
+        self.record(Op::CreatePod(key("name")));
+        if self.contract.borrow().quota_refuses_probe_pod {
+            return Err(AdminError::Cluster(
+                "pods \"p\" is forbidden: exceeded quota: narsor-quota".to_string(),
+            ));
+        }
+        self.probe_pods
+            .borrow_mut()
+            .insert((key("namespace"), key("name")), manifest.clone());
+        Ok(())
+    }
+
+    /// Answers the requests of the probe Pod by the same contract as the
+    /// impersonated ones.
+    fn finished_pod_log(&self, namespace: &str, name: &str, _timeout: Duration) -> Result<String> {
+        if self.contract.borrow().probe_pod_hangs {
+            return Err(AdminError::Cluster("ImagePullBackOff".to_string()));
+        }
+        let pods = self.probe_pods.borrow();
+        let env = &pods[&(namespace.to_string(), name.to_string())]["spec"]["containers"][0]["env"];
+        let variable = |name: &str| {
+            let variables = env.as_array().unwrap();
+            let variable = variables.iter().find(|variable| variable["name"] == name);
+            variable.unwrap()["value"].as_str().unwrap().to_string()
+        };
+        let pod = |name: &str| self.admit_task_pod(&serde_json::from_str(&variable(name)).unwrap());
+        let state_pvc = variable("PROBE_STATE_PVC");
+        Ok([
+            ("control", pod("PROBE_CONTROL")),
+            ("privileged", pod("PROBE_PRIVILEGED")),
+            ("host-path", pod("PROBE_HOST_PATH")),
+            (
+                "state-pvc",
+                self.admit_delete(namespace, "persistentvolumeclaim", &state_pvc)?,
+            ),
+        ]
+        .map(|(name, answer)| match answer {
+            DryRun::Accepted => answer_line(name, 201, ""),
+            DryRun::Refused(message) => {
+                answer_line(name, 403, &json!({"message": message}).to_string())
+            }
+        })
+        .concat())
+    }
+
+    fn delete_pod(&self, namespace: &str, name: &str) -> Result<()> {
+        self.fail("delete_pod")?;
+        self.probe_pods
+            .borrow_mut()
+            .remove(&(namespace.to_string(), name.to_string()));
+        Ok(())
+    }
+
+    fn delete_probe_pods(&self, namespace: &str) -> Result<()> {
+        self.fail("delete_probe_pods")?;
+        self.probe_pods
+            .borrow_mut()
+            .retain(|(pod_namespace, _), _| pod_namespace != namespace);
+        Ok(())
+    }
+}
+
+/// What the contract's admission answers the controller.
+impl FakeCluster {
+    fn admit_task_pod(&self, manifest: &Value) -> DryRun {
         let contract = self.contract.borrow();
         let spec = &manifest["spec"];
         let privileged = spec["containers"]
@@ -620,7 +723,7 @@ impl Cluster for FakeCluster {
             .into_iter()
             .flatten()
             .any(|volume| volume.get("hostPath").is_some());
-        Ok(if contract.quota_refuses_pods {
+        if contract.quota_refuses_pods {
             DryRun::Refused(
                 "pods \"x\" is forbidden: exceeded quota: narsor-quota, requested: \
                  limits.memory=4Gi"
@@ -632,16 +735,10 @@ impl Cluster for FakeCluster {
             DryRun::Refused(ADMISSION_DENIAL.to_string())
         } else {
             DryRun::Accepted
-        })
+        }
     }
 
-    fn dry_run_delete(
-        &self,
-        namespace: &str,
-        kind: &str,
-        name: &str,
-        _user: &str,
-    ) -> Result<DryRun> {
+    fn admit_delete(&self, namespace: &str, kind: &str, name: &str) -> Result<DryRun> {
         if self.object(Some(namespace), kind, name)?.is_none() {
             return Ok(DryRun::Refused(format!("{kind} \"{name}\" not found")));
         }

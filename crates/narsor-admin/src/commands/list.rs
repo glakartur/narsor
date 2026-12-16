@@ -162,11 +162,16 @@ fn row(cluster: &dyn Cluster, user: &str, entry: &RegistryEntry) -> ([String; 7]
     )
 }
 
-/// The hardening outcomes the operator accepted, `-` for none.
+/// The hardening outcomes the operator accepted, each with the accepted
+/// state, `-` for none.
 fn accepted_cell(entry: &RegistryEntry) -> String {
     if entry.accepted.is_empty() {
         return "-".to_string();
     }
-    let names: Vec<&str> = entry.accepted.keys().map(String::as_str).collect();
-    names.join(",")
+    let accepted: Vec<String> = entry
+        .accepted
+        .iter()
+        .map(|(outcome, acceptance)| format!("{outcome}:{}", acceptance.state.name()))
+        .collect();
+    accepted.join(",")
 }

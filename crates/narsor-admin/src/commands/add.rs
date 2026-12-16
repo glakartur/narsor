@@ -1,6 +1,6 @@
 //! `instance add`: install a user's instance and hand out its claim code.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -41,8 +41,8 @@ pub struct AddRequest<'a> {
     /// Install into a Namespace, and keep Secrets, narsor-admin did not
     /// create.
     pub adopt: bool,
-    /// The hardening outcomes the operator accepts as not delivered
-    /// (`--accept`).
+    /// The hardening outcomes the operator accepts in the state this run
+    /// finds (`--accept`).
     pub accept: &'a [String],
 }
 
@@ -72,10 +72,11 @@ pub fn run(
         .remove(user)
         .map(|entry| entry.accepted)
         .unwrap_or_default();
-    let mut accepting = doctor::accepted_outcomes(&earlier_acceptance);
-    for outcome in request.accept {
-        accepting.insert(OutcomeId::parse(outcome)?);
-    }
+    let accepting = request
+        .accept
+        .iter()
+        .map(|outcome| OutcomeId::parse(outcome))
+        .collect::<Result<BTreeSet<_>>>()?;
     let installed = cluster
         .release(&name.release)?
         .is_some_and(|release| release.status == "deployed");
@@ -86,7 +87,7 @@ pub fn run(
         &cluster.render_chart(&name.release, &values)?,
     )?)?;
     let mut outcomes = doctor::pre_install(cluster, &checked);
-    let verdict = doctor::verdict(&outcomes, &accepting);
+    let verdict = doctor::verdict(&outcomes, &earlier_acceptance, &accepting);
     if !verdict.blocking.is_empty() {
         doctor::print_report(out, &name.namespace, &outcomes, &earlier_acceptance)?;
         return Err(AdminError::Failed(format!(
@@ -116,10 +117,15 @@ pub fn run(
     // The installed configuration: the chart never overwrites the ConfigMaps
     // the user owns, so a rerun can differ from the rendering.
     let checked = doctor::check_configuration(&InstanceConfig::live(cluster, &name.namespace)?)?;
-    outcomes.extend(doctor::post_install(cluster, &name.namespace, &checked));
-    let verdict = doctor::verdict(&outcomes, &accepting);
-    let acceptance = acceptance_times(&verdict.accepted, &earlier_acceptance);
-    doctor::print_report(out, &name.namespace, &outcomes, &acceptance)?;
+    outcomes.extend(doctor::post_install(cluster, config, &name, &checked, out)?);
+    let verdict = doctor::verdict(&outcomes, &earlier_acceptance, &accepting);
+    // A run that stops records nothing: it shows what the registry has.
+    let shown = if verdict.blocking.is_empty() {
+        &verdict.accepted
+    } else {
+        &earlier_acceptance
+    };
+    doctor::print_report(out, &name.namespace, &outcomes, shown)?;
     let held = cluster.release_values(&name.release)?[HELD] == true;
     if !verdict.blocking.is_empty() {
         let state = if held {
@@ -136,10 +142,23 @@ pub fn run(
     if held {
         release_hold(cluster, &name)?;
     }
+    for (outcome, acceptance) in &verdict.accepted {
+        if let Some(earlier) = earlier_acceptance
+            .get(outcome)
+            .filter(|earlier| earlier.state != acceptance.state)
+        {
+            writeln!(
+                out,
+                "Notice: {outcome} was accepted as {}; it is now accepted as {}.",
+                earlier.state, acceptance.state
+            )
+            .map_err(write)?;
+        }
+    }
     let entry = RegistryEntry {
         namespace: name.namespace.clone(),
         mode: config.namespace.mode,
-        accepted: acceptance,
+        accepted: verdict.accepted,
     };
     cluster.registry_set(user, &entry)?;
 
@@ -158,25 +177,6 @@ pub fn run(
     )
     .map_err(write)?;
     Ok(())
-}
-
-/// The time of each accepted outcome: when it was first accepted, else
-/// now.
-fn acceptance_times(
-    accepted: &[OutcomeId],
-    earlier: &BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    accepted
-        .iter()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .map(|outcome| {
-            let name = outcome.name().to_string();
-            let at = earlier.get(&name).cloned().unwrap_or_else(|| now.clone());
-            (name, at)
-        })
-        .collect()
 }
 
 /// Starts the held workloads: the release's own values without the hold.
