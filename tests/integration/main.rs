@@ -16,6 +16,7 @@ mod backend_contract_support;
 mod engine_support;
 mod environment_support;
 mod gate_support;
+mod gateway_login;
 mod kubernetes_support;
 mod oidc_issuer_support;
 mod task_app_support;
