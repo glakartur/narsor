@@ -4,6 +4,27 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to the login through the gateway
+
+The gateway can sign users in as a confidential client of the identity provider.
+The login is off until you set `login.host` in the gateway chart. Without it,
+nothing changes and the update needs no special order.
+
+### Update order
+
+1. Update `narsor-cli`, `narsor` and `narsor-web` of every user. An earlier
+   version does not know the new login, and the provider refuses its attempt.
+2. Update the gateway (`narsor-admin upgrade --all`, or Helm).
+3. Set the `login` values of the gateway chart. See
+   [Login through the gateway](oidc-login.md#4-login-through-the-gateway-confidential-client).
+4. Users run `narsor-cli auth login` again. Their earlier logins and tokens work
+   until they expire.
+
+### Rollback
+
+Remove `login.host`. Users then need a token from another source, as before. Do
+not give the name of the former login host to an instance.
+
 ## Update to the headers of archived tasks
 
 This update makes the History open quickly on a busy server. The server keeps

@@ -132,7 +132,10 @@ Send the user these commands:
 ```
 
 `<user>` is 1 to 44 lower-case letters, digits and `-`; the Helm release
-is `narsor-u-<user>`. The options are:
+is `narsor-u-<user>`. In host mode, the name that gives the address of the
+gateway's [login host](gateway.md#the-login-host) is refused. `narsor-admin` reads
+the login host from the installed gateway release: `gateway.release` of
+`admin.yaml`, or `narsor-gateway`. The options are:
 
 - `--subject`: `User:<name>`, `Group:<name>` or `ServiceAccount:<namespace>/<name>`
   (repeatable); each gets the ClusterRole `admin` in the namespace.
@@ -281,7 +284,9 @@ STATE is `asleep` when the server is scaled to zero, else `busy` or `idle`
 when the gateway reports it, `awake` without a gateway, and `unknown` when
 the server does not answer. CLAIMED is `?` when the server cannot be asked.
 NEXT-WAKE comes from the gateway's state. ACCEPTED lists the hardening
-outcomes the operator accepted, or `-`.
+outcomes the operator accepted, or `-`. A warning below the table names an
+instance that has the address of the gateway's
+[login host](gateway.md#the-login-host).
 
 ### `narsor-admin instance claim-code <user>`
 

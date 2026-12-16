@@ -1,7 +1,7 @@
 ---
 title: "feat: Sign in through the gateway with a confidential OIDC client"
 type: feat
-status: active
+status: completed
 date: 2026-12-16
 origin: docs/brainstorms/2026-12-16-gateway-oidc-confidential-client-login-requirements.md
 ---

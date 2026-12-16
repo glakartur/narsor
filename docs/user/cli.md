@@ -388,19 +388,29 @@ $ narsor-cli task conductor history task-1 --thread 3f9a...-77b0
 `narsor-cli --server <URL> auth login` signs you in with the identity
 provider of the instance. The instance publishes the login configuration,
 so you need only its URL. The CLI prints a URL and opens your browser
-(`--no-browser`: it only prints the URL). Over SSH without a display, or
-with `--device`, it shows a device code to enter on another device, when
-the provider offers that. The login is stored in
+(`--no-browser`: it only prints the URL).
+
+When the browser is on another computer, for example over SSH, use `--device`:
+
+- When the gateway of your platform signs you in, open the printed URL in any
+  browser. The page shows a code; enter it in the terminal. The CLI does this
+  without `--device` when there is no display. **Enter only a code of a login
+  that you started, and send it to nobody:** who has it can act as you.
+- Otherwise the CLI shows a device code to enter on the provider's page, when
+  the provider offers that. Over SSH without a display it does this without
+  `--device`.
+
+The login is stored in
 `~/.cache/narsor/login/` (mode `0600`) and refreshed when it expires;
 `narsor-cli`, `narsor` and `narsor-web` then need no token variable.
 
 | Option | Meaning |
 |---|---|
-| `--issuer <URL>`, `--client-id <ID>` | Required when the instance publishes no login configuration. |
-| `--scope <SCOPE>` (repeatable) | Replaces the published scopes. |
-| `--extra-param KEY=VALUE` (repeatable) | Merged over the published extra authorization parameters. |
+| `--issuer <URL>`, `--client-id <ID>` | Required when the instance publishes no login configuration. With one of them the CLI signs in at the provider itself, as a public client, and not through the gateway. |
+| `--scope <SCOPE>` (repeatable) | Replaces the published scopes. Refused when the gateway signs you in. |
+| `--extra-param KEY=VALUE` (repeatable) | Merged over the published extra authorization parameters. Refused when the gateway signs you in. |
 | `--redirect-uri <URI>` | A loopback redirect URI, for example `http://127.0.0.1:8400/callback`. |
-| `--device` | Use the device code flow. |
+| `--device` | Sign in with a browser on another device (see above). |
 | `--no-browser` | Do not open a browser. |
 
 `auth login` ends with `Signed in as <subject> at <issuer>.` A token that

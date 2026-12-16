@@ -293,6 +293,12 @@ helm upgrade --install narsor-gateway deploy/helm/narsor-gateway -n narsor-syste
 All values, the routing modes and Ingress examples are in
 [The gateway and sleeping instances](../operations/gateway.md).
 
+When your identity provider offers only confidential clients, also set
+`oidc.clientId` and the `login` values: see
+[Login through the gateway](../operations/oidc-login.md#4-login-through-the-gateway-confidential-client).
+The wildcard record and certificate of step 3 cover a login host such as
+`auth.narsor.example.com`.
+
 ## 7. Make your site profile
 
 Copy one example profile to the default configuration directory of
