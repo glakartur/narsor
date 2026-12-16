@@ -4,6 +4,45 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to acceptances with a state and the probe Pod
+
+`narsor-admin` now records whether you accepted a hardening outcome as
+`not delivered` or as `unverified`. An acceptance as `unverified` does not
+cover an outcome that is `not delivered`. `narsor-admin` can also check the
+cluster contract from a probe Pod when the cluster refuses impersonation.
+
+**`narsor-admin doctor` can fail after the update** for an outcome that is
+`not delivered` and that you accepted earlier. An earlier acceptance has no
+state and counts as `unverified`. This always applies to
+`task-egress-limited` when you accepted it because the namespace has no
+egress NetworkPolicy.
+
+### Update order
+
+1. Update every copy of `narsor-admin`. The servers and the controllers need
+   no update. An earlier `narsor-admin` refuses an `admin.yaml` that has
+   `allow_probe_pod`, and reads the new acceptances as none.
+2. Behind Rancher, or on another cluster that refuses impersonation, set
+   `allow_probe_pod: true` in `admin.yaml`. See
+   [When the cluster refuses impersonation](cluster-contract.md#when-the-cluster-refuses-impersonation).
+3. Run `narsor-admin doctor <user>` for each instance.
+4. Fix each outcome that is `not delivered`. If you accept it, run this
+   command while the instance is awake, with all outcomes that you accept:
+
+   ```bash
+   narsor-admin instance add <user> --subject <kind:name> --accept <outcome>
+   ```
+
+A script that reads `narsor-admin instance list` finds the state after each
+outcome in the column ACCEPTED, for example
+`no-host-path:unverified`.
+
+### Rollback
+
+Remove `allow_probe_pod` from `admin.yaml`. An earlier `narsor-admin` ignores
+the acceptances that this version recorded: accept the outcomes again with
+it.
+
 ## Update to quotas without a LimitRange
 
 An instance can now start in a namespace that has a quota on CPU and memory

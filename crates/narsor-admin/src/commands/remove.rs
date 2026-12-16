@@ -11,8 +11,8 @@ use crate::{AdminError, Result};
 /// Removes `user`'s instance after the administrator typed the user name
 /// (or passed `--yes`). Without a terminal, `--yes` is required. A
 /// namespace narsor-admin created is deleted with everything in it; in a
-/// namespace the platform owns, only the release, Narsor's task Pods and
-/// task Secrets, the Secrets narsor-admin created and Narsor's PVCs are
+/// namespace the platform owns, only the release, Narsor's task Pods,
+/// `doctor`'s probe Pods and task Secrets, the Secrets narsor-admin created and Narsor's PVCs are
 /// deleted. Each step is skipped when its object is already gone, and the
 /// registry entry goes last, so a rerun finishes a half removal.
 pub fn run(
@@ -64,6 +64,7 @@ pub fn run(
         NamespaceMode::Existing => {
             // The Pods go first: a PVC in use is not deleted until they do.
             cluster.delete_task_objects(&name.namespace)?;
+            cluster.delete_probe_pods(&name.namespace)?;
             cluster.delete_created_secrets(&name.namespace)?;
             cluster.delete_pvcs(&name.namespace, &pvcs)?;
         }

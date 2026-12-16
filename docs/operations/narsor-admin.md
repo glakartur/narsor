@@ -44,6 +44,7 @@ namespace:                    # the instance namespace
   annotations: {}             # written only in the create mode
 task_storage_class: narsor-delete   # optional; the chart value storageClass
 manifests: manifests          # optional; applied to every instance namespace
+allow_probe_pod: false        # optional; true permits the probe Pod of `doctor` and `instance add`
 ready_timeout_secs: 300       # how long `instance add` waits for the controller
 gateway:                      # optional: `upgrade --all` also moves this release (see gateway.md)
   chart: oci://registry.example.com/charts/narsor-gateway   # or a local path
@@ -77,6 +78,11 @@ These keys tell `narsor-admin` how the cluster delivers the contract:
   `kubectl apply -n <namespace> -f <directory>` before the chart. A relative
   path is relative to `admin.yaml`. The manifests carry no
   `metadata.namespace`.
+- `allow_probe_pod`: permits `doctor` and `instance add` to create a
+  short-lived Pod in the instance namespace when the cluster refuses to
+  impersonate the controller, as Rancher does for a Project Owner. It applies
+  to all instances and is off by default. See
+  [When the cluster refuses impersonation](cluster-contract.md#when-the-cluster-refuses-impersonation).
 
 `admin.yaml` no longer accepts `network_policies_enforced`: `narsor-admin`
 refuses a file that names it and tells you to delete it. The site profile's
@@ -103,8 +109,10 @@ in `system_namespace`:
   instance in a platform namespace. Without it the instance is in the
   `create` mode.
 - the annotation `narsor.dev/accepted-outcomes.<user>`: a JSON map of the
-  hardening outcomes the operator accepted, outcome → time of acceptance
-  (RFC 3339). Without it the instance accepts nothing.
+  hardening outcomes the operator accepted, outcome → `at` (the time of
+  acceptance, RFC 3339) and `state` (`unverified` or `not-delivered`).
+  Without it the instance accepts nothing. A value that is only a time comes
+  from 0.60.0 or earlier and counts as `unverified`.
 
 `remove`, `upgrade`, `doctor` and `claim-code` take the namespace and its
 mode from the registry.
@@ -148,9 +156,12 @@ the login host from the installed gateway release: `gateway.release` of
   `narsor-admin` did not create. In the `create` mode, `add` refuses `--adopt`
   with a namespace other than `narsor-u-<user>`: `instance remove` deletes the
   namespace.
-- `--accept`: a hardening outcome of the cluster contract that the cluster does not
-  deliver and that you accept (repeatable), for example
-  `--accept task-egress-limited`. `add` refuses a name that is not an
+- `--accept`: a hardening outcome of the cluster contract that is not delivered or
+  unverified and that you accept (repeatable), for example
+  `--accept task-egress-limited`. It accepts the state that this run finds. An
+  acceptance as `unverified` does not cover a later `not delivered`; an
+  acceptance as `not delivered` covers both. `add` prints a notice when it
+  makes an acceptance wider. `add` refuses a name that is not an
   outcome. An outcome needed to function cannot be accepted.
 
 `add` checks the cluster contract in two phases around an install held at
@@ -181,15 +192,17 @@ and the controller start. In order, `add`:
    `task-egress-limited`, which need the controller's service account, its
    Role, its state PVC and the profile's manifests. It prints one line per
    outcome: `delivered`, `not delivered: <reason>` or
-   `unverified: <reason>`, with `(accepted <time>)` for an accepted
-   outcome.
+   `unverified: <reason>`, with `(accepted as <state> <time>)` for an
+   accepted outcome.
 4. **Decides.** An outcome that is not delivered or unverified, and not
    accepted, stops the command with a non-zero exit code that names the
-   outcomes. The release stays at 0 replicas; a release that already ran
-   is not changed.
+   outcomes, first those that are not delivered, then the unverified ones.
+   It records no acceptance, so give all `--accept` options in one command.
+   The release stays at 0 replicas; a release that already ran is not
+   changed.
 5. **Starts the instance.** It scales the server and the controller up,
    writes the registry entry (namespace, namespace mode, accepted outcomes
-   with the time of first acceptance), waits for the server, then until
+   with their state and the time of first acceptance), waits for the server, then until
    the controller holds its lease, and prints the URL and the claim code.
 
 ```mermaid
@@ -234,7 +247,7 @@ $ narsor-admin doctor alice
 Cluster contract of narsor-u-alice:
   task-storage-deletes   function   delivered
   quota-fits-task        function   delivered
-  no-privileged-pods     hardening  not delivered: a privileged task Pod was accepted (accepted 2026-12-12T10:00:00Z)
+  no-privileged-pods     hardening  not delivered: a privileged task Pod was accepted (accepted as not delivered 2026-12-12T10:00:00Z)
   no-host-path           hardening  delivered
   controller-protected   hardening  delivered
   task-egress-limited    hardening  delivered
@@ -247,9 +260,13 @@ base image from the catalogue ConfigMap `narsor-catalog`, and the resources
 of the `narsor-server` and `narsor-controller` Deployments. It runs the
 configuration rules of `backend.yaml`, then the checks of
 both phases of `instance add`. It exits with 0 when every outcome is
-delivered or accepted; else it exits non-zero and names the outcomes.
+delivered or accepted; else it exits non-zero and names the outcomes. An
+outcome that was accepted as `unverified` and is now `not delivered` is
+marked `(accepted only as unverified <time>)` and also makes `doctor` fail.
 
-The checks run with your rights and change nothing:
+The checks run with your rights and change nothing. With
+`allow_probe_pod: true`, and only when the cluster refuses the
+impersonation, `doctor` creates a probe Pod and deletes it after the check:
 
 - `task-storage-deletes` reads the StorageClass that `backend.yaml` names.
 - `quota-fits-task` compares every ResourceQuota and LimitRange of the
@@ -266,11 +283,25 @@ The checks run with your rights and change nothing:
 - `task-egress-limited` looks for a NetworkPolicy with `Egress` in its
   `policyTypes` that selects task Pods.
 
+With a probe Pod, the report starts with its name:
+
+```console
+$ narsor-admin doctor alice
+The cluster refuses to impersonate the controller. Creating the probe Pod narsor-doctor-probe-211ed0ee in narsor-u-alice to check the contract; it is deleted after the check.
+Cluster contract of narsor-u-alice:
+  …
+```
+
+When the Pod cannot be deleted, `doctor` prints a warning with its name and
+the command that deletes it. Do not run two checks of one instance at the
+same time: the second deletes the probe Pod of the first, whose outcomes are
+then unverified.
+
 An outcome is unverified when `doctor` cannot decide: it cannot read an
-object, cannot impersonate the controller, the controller's Role does not
+object, cannot ask as the controller, the controller's Role does not
 allow the request, the control Pod is refused too, or a forbidden request
 is refused by something other than admission (a quota, a missing object,
-schema validation). Unverified counts as not delivered. The
+schema validation). Unverified stops `doctor` as not delivered does. The
 [cluster contract](cluster-contract.md#requirements-and-outcomes) describes
 each outcome.
 
@@ -285,7 +316,7 @@ it while the instance is awake: `add` ends by waiting for the controller.
 ```console
 $ narsor-admin instance list
 USER   NAMESPACE       VERSION  STATE   CLAIMED  NEXT-WAKE             ACCEPTED
-alice  narsor-u-alice  1.4.0    asleep  yes      2026-12-10T08:00:00Z  no-privileged-pods
+alice  narsor-u-alice  1.4.0    asleep  yes      2026-12-10T08:00:00Z  no-privileged-pods:not-delivered
 bob    team-bob        1.4.0    awake   no       -                     -
 ```
 
@@ -293,7 +324,7 @@ STATE is `asleep` when the server is scaled to zero, else `busy` or `idle`
 when the gateway reports it, `awake` without a gateway, and `unknown` when
 the server does not answer. CLAIMED is `?` when the server cannot be asked.
 NEXT-WAKE comes from the gateway's state. ACCEPTED lists the hardening
-outcomes the operator accepted, or `-`. A warning below the table names an
+outcomes the operator accepted, each with the accepted state, or `-`. A warning below the table names an
 instance that has the address of the gateway's
 [login host](gateway.md#the-login-host).
 
@@ -312,6 +343,7 @@ the namespace mode in the registry:
   everything in it.
 - **`existing`**: it uninstalls the release, then deletes Narsor's task
   Pods and task Secrets (label `app.kubernetes.io/managed-by: narsor`), the
+  probe Pods of `doctor` that remained (label `narsor.dev/doctor-probe`), the
   Secrets `narsor-admin` created (label
   `app.kubernetes.io/created-by: narsor-admin`) and Narsor's PVCs (label
   `app.kubernetes.io/part-of: narsor` or

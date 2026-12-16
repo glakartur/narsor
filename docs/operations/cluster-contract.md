@@ -64,15 +64,27 @@ the instance stays at 0 replicas.
 When one is not delivered, `instance add` holds the instance at 0 replicas
 and continues only after the operator accepts that outcome by name
 (`--accept <outcome>`). The
-acceptance is recorded in the instance registry and shown by
-`doctor` and `instance list`.
+acceptance is recorded in the instance registry, with the state that the
+operator accepted, and shown by `doctor` and `instance list`.
 
-An outcome `doctor` cannot verify is reported as unverified with the
-reason, and counts as not delivered. That happens when `doctor` cannot read
-an object it needs, cannot impersonate the controller, the controller's
-Role does not allow the request, the unchanged control Pod is refused too,
+An outcome `doctor` cannot verify is reported as `unverified` with the
+reason, and stops the command as an outcome that is not delivered does.
+That happens when `doctor` cannot read an object it needs, cannot ask as
+the controller (see
+[When the cluster refuses impersonation](#when-the-cluster-refuses-impersonation)),
+the controller's Role does not allow the request, the unchanged control Pod is refused too,
 the state PVC does not exist, or a forbidden request is refused by
 something other than admission.
+
+An acceptance covers only the state that the operator saw:
+
+| Accepted as | The outcome is now `unverified` | The outcome is now `not delivered` |
+| --- | --- | --- |
+| `unverified` | passes | stops the command |
+| `not delivered` | passes | passes |
+
+An acceptance that 0.60.0 or an earlier release recorded has no state. It
+counts as accepted as `unverified`.
 
 ## The requirements in detail
 
@@ -231,6 +243,54 @@ listeners). Narsor does not require it.
   namespace.
 
 Without them the affected outcomes are unverified.
+
+### When the cluster refuses impersonation
+
+The Rancher proxy can refuse the impersonation, although your role in the
+namespace grants it:
+
+```text
+Error from server (Forbidden): not allowed to impersonate service account
+```
+
+The Rancher proxy checks the `impersonate` right in the Rancher management
+cluster, not in the cluster that holds the namespace. A Project Owner has
+the right only in the second one. `kubectl auth can-i impersonate
+serviceaccounts/narsor-controller` asks the second cluster, so it answers
+`yes` and does not show the problem. This comes from the public source of
+Rancher: v2.10.0, v2.11.0 and v2.12.0 have this check, v2.8.0 and v2.9.0 do
+not. It is not tested on a Rancher cluster.
+
+Without impersonation, `no-privileged-pods`, `no-host-path` and
+`controller-protected` are unverified. To check them, set
+`allow_probe_pod: true` in `admin.yaml`. `doctor` and `instance add` then
+create a probe Pod in the instance namespace, but only when the cluster
+refuses the impersonation itself. The probe Pod:
+
+- runs as the `narsor-controller` service account and sends the same
+  dry-run requests as `doctor` does with impersonation. The same rules
+  decide the outcomes;
+- uses the server image of the instance's release, pinned by digest;
+- runs as non-root, without privileges, volumes of the host or host
+  namespaces. It requests 50m CPU and 32Mi of memory and is limited to 100m
+  and 64Mi. These values count against the namespace quota;
+- stops after 180 seconds at the latest. `narsor-admin` deletes it after the
+  check, also when the check fails. When `narsor-admin` is killed, the next
+  check with a probe Pod deletes the one that remained.
+
+When the Pod is refused, does not start or does not answer in time, the
+three outcomes are unverified with the reason. It needs the right to create,
+read and delete Pods and to read `pods/log`, and a way to the API server: a
+NetworkPolicy that denies all egress in the namespace also stops the probe
+Pod.
+
+Two limits of this check:
+
+- The service account has the real rights of the controller. The program in
+  the Pod sends only dry-run requests; no right prevents other requests.
+- A person who can change Pods in the instance namespace can change the probe
+  Pod or its answers. The result shows what the cluster does, but it is no
+  proof against the instance's own administrators.
 
 ## Example: ValidatingAdmissionPolicies
 

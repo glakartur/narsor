@@ -196,12 +196,13 @@ you need the built-in `admin` role, or the same rights. `narsor-admin`
 uses these namespaced rights:
 
 - Secrets, ConfigMaps, Deployments, Services, PVCs, Roles, RoleBindings,
-  NetworkPolicies, Pods and `pods/portforward`. The chart binds each
+  NetworkPolicies, Pods, `pods/log` and `pods/portforward`. The chart binds each
   `--subject` to the ClusterRole `admin` in the instance namespace; you can
   make that binding when you hold the `admin` role there.
 - `impersonate` on `serviceaccounts`. `doctor` runs its dry-runs as the
   namespace's `narsor-controller` service account. The built-in `admin`
-  and `edit` roles grant it in their namespace.
+  and `edit` roles grant it in their namespace. Rancher can refuse it
+  nevertheless, see below.
 - The kinds in your site profile's `manifests/` directory. A Kyverno
   `Policy` needs a role that Kyverno grants.
 
@@ -216,7 +217,25 @@ with the instance, so it needs `create` and `delete` on Namespaces. In the
 `existing` mode it never writes or deletes a Namespace.
 
 **rancher-kyverno:** as the Project Owner of the project that holds
-`narsor-system` and every Narsor namespace, you have these rights.
+`narsor-system` and every Narsor namespace, you have these rights, but
+some Rancher versions refuse your impersonation. The Rancher proxy checks
+the `impersonate` right in the Rancher management cluster, where a Project
+Owner does not have it, and answers `not allowed to impersonate service
+account`. `kubectl auth can-i` answers `yes`, because it asks the other
+cluster. To see the real answer, use a namespace that has a service account:
+
+```bash
+kubectl get pods -n <a-namespace-of-your-project> \
+    --as=system:serviceaccount:<a-namespace-of-your-project>:default
+```
+
+`not allowed to impersonate` is the refusal. Another `Forbidden` message only
+says that the service account may not list Pods: the impersonation works.
+
+For such a cluster the profile sets `allow_probe_pod: true`. `doctor` and
+`instance add` then check the contract from a short-lived Pod in the
+instance namespace. See
+[When the cluster refuses impersonation](../operations/cluster-contract.md#when-the-cluster-refuses-impersonation).
 
 **vanilla:** an example for the `create` mode (bind it to your
 administrator group):
@@ -331,6 +350,7 @@ namespace:
   annotations: {}                              # what each namespace carries
 task_storage_class: narsor-delete
 manifests: manifests
+allow_probe_pod: true                          # vanilla: leave it out
 gateway:
   chart: /path/to/narsor/deploy/helm/narsor-gateway
 values:
@@ -447,8 +467,12 @@ instance at 0 replicas and names the outcomes:
   ```bash
   narsor-admin instance add alice --subject User:alice@example.com --accept task-egress-limited
   ```
-  The registry records the acceptance; `doctor` and `instance list` show
-  it.
+  The registry records the acceptance and its state; `doctor` and
+  `instance list` show it. An outcome that you accept as `unverified` stops
+  `doctor` later when it is `not delivered`.
+- `no-privileged-pods`, `no-host-path` and `controller-protected` are all
+  unverified with `not allowed to impersonate`: do not accept them. Set
+  `allow_probe_pod: true` and run the same command again.
 
 What each step of `add` does, and what to do when it stops, is in
 [`narsor-admin` reference](../operations/narsor-admin.md#narsor-admin-instance-add-user---subject-kindname---namespace-namespace---images-filetag---adopt---accept-outcome).

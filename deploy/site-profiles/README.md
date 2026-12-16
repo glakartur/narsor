@@ -28,6 +28,7 @@ a profile sets:
 | `namespace.labels`, `namespace.annotations` | the metadata of a namespace `narsor-admin` creates |
 | `task_storage_class` | the StorageClass of task storage; it must have `reclaimPolicy: Delete` |
 | `manifests` | the directory applied to every instance namespace; a relative path is relative to `admin.yaml` |
+| `allow_probe_pod` | `true` permits `doctor` and `instance add` to check the contract from a short-lived Pod when the cluster refuses to impersonate the controller. `rancher-kyverno` sets it |
 
 ## Rules for `manifests/`
 

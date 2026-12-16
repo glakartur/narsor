@@ -6,20 +6,28 @@
 //! installed (its workloads held at 0 replicas): the quota, the dry-runs as
 //! the controller's service account and the egress NetworkPolicy, which
 //! need the controller's Role, its state PVC and the profile's manifests.
+//!
+//! The dry-runs impersonate the service account. When the cluster refuses
+//! that, a short-lived probe Pod sends them, if `admin.yaml` permits it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
+use std::time::Duration;
 
 use narsor_shared::kubernetes_backend::{config_problems, KubernetesBackendConfig};
 use serde_json::Value;
 
 use super::registered_instance;
-use crate::cluster::{Cluster, DryRun};
+use crate::cluster::{Acceptance, Acceptances, AcceptedState, Cluster, DryRun};
+use crate::config::AdminConfig;
+use crate::images::check_image;
+use crate::names::InstanceName;
 use crate::output::sanitize;
+use crate::probe_pod::{probe_pod, ProbeAnswers, Request, TaskPods, PROBE_TIMEOUT_SECS};
 use crate::task_pod::{privileged, task_pod, task_pod_labels, with_host_path, TaskSize};
 use crate::{AdminError, Result};
 
-/// The controller's service account, which the dry-runs impersonate.
+/// The controller's service account, which the dry-runs run as.
 const CONTROLLER_SERVICE_ACCOUNT: &str = "narsor-controller";
 /// The controller's state PVC, the target of the delete dry-run.
 const STATE_PVC: &str = "narsor-controller-state";
@@ -102,8 +110,20 @@ impl OutcomeId {
 pub enum Finding {
     Delivered,
     NotDelivered(String),
-    /// The check could not decide; counts as not delivered.
+    /// The check could not decide; stops an install as a missing outcome
+    /// does.
     Unverified(String),
+}
+
+impl Finding {
+    /// The state an operator would accept, `None` when delivered.
+    fn missing(&self) -> Option<AcceptedState> {
+        match self {
+            Finding::Delivered => None,
+            Finding::NotDelivered(_) => Some(AcceptedState::NotDelivered),
+            Finding::Unverified(_) => Some(AcceptedState::Unverified),
+        }
+    }
 }
 
 /// The finding of one outcome.
@@ -252,43 +272,247 @@ pub fn pre_install(cluster: &dyn Cluster, config: &CheckedConfig) -> Vec<Outcome
     vec![Outcome::new(OutcomeId::TaskStorageDeletes, finding)]
 }
 
-/// The checks against the installed instance in `namespace`.
+/// The checks against the installed instance `name`. `out` gets the notice
+/// of a probe Pod.
 pub fn post_install(
     cluster: &dyn Cluster,
-    namespace: &str,
-    config: &CheckedConfig,
-) -> Vec<Outcome> {
-    let controller = format!("system:serviceaccount:{namespace}:{CONTROLLER_SERVICE_ACCOUNT}");
+    config: &AdminConfig,
+    name: &InstanceName,
+    checked: &CheckedConfig,
+    out: &mut dyn Write,
+) -> Result<Vec<Outcome>> {
+    let namespace = name.namespace.as_str();
     let mut outcomes = vec![Outcome::new(
         OutcomeId::QuotaFitsTask,
-        quota_fits_task(cluster, namespace, config),
+        quota_fits_task(cluster, namespace, checked),
     )];
-    outcomes.extend(host_access(cluster, namespace, &controller, config));
-    outcomes.push(Outcome::new(
-        OutcomeId::ControllerProtected,
-        controller_protected(cluster, namespace, &controller),
-    ));
+    let pods = dry_run_pods(namespace, checked);
+    match ask_as_controller(cluster, config, name, &pods, out)? {
+        Ok(controller) => {
+            outcomes.extend(host_access(&controller));
+            outcomes.push(Outcome::new(
+                OutcomeId::ControllerProtected,
+                controller_protected(cluster, namespace, &controller),
+            ));
+        }
+        Err(reason) => outcomes.extend(
+            [
+                OutcomeId::NoPrivilegedPods,
+                OutcomeId::NoHostPath,
+                OutcomeId::ControllerProtected,
+            ]
+            .map(|id| Outcome::new(id, Finding::Unverified(reason.clone()))),
+        ),
+    }
     outcomes.push(Outcome::new(
         OutcomeId::TaskEgressLimited,
         task_egress_limited(cluster, namespace),
     ));
-    outcomes
+    Ok(outcomes)
+}
+
+/// The unchanged task Pod and its forbidden variants.
+fn dry_run_pods(namespace: &str, checked: &CheckedConfig) -> TaskPods {
+    let control = task_pod(
+        &unique_name("narsor-doctor"),
+        namespace,
+        &checked.backend,
+        &checked.task_image,
+        checked.largest_task,
+    );
+    TaskPods {
+        privileged: privileged(control.clone()),
+        host_path: with_host_path(control.clone()),
+        control,
+    }
+}
+
+fn unique_name(prefix: &str) -> String {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    format!("{prefix}-{}", &id[..8])
+}
+
+/// How the checks ask the API server as the controller.
+enum Controller<'a> {
+    /// `kubectl --as`, with the administrator's right to impersonate.
+    Impersonated {
+        cluster: &'a dyn Cluster,
+        namespace: &'a str,
+        user: String,
+        pods: &'a TaskPods,
+    },
+    /// A probe Pod asked; these are the answers.
+    Probed(ProbeAnswers),
+}
+
+impl Controller<'_> {
+    /// Whether the controller's Role allows `verb` on `resource`. A probe
+    /// Pod does not ask: the Role decides its dry-runs, and a refusal by
+    /// RBAC is not one by admission.
+    fn can_i(&self, verb: &str, resource: &str) -> Result<bool> {
+        match self {
+            Controller::Impersonated {
+                cluster,
+                namespace,
+                user,
+                ..
+            } => cluster.can_i(namespace, verb, resource, user),
+            Controller::Probed(_) => Ok(true),
+        }
+    }
+
+    /// The API server's answer to the dry-run `request`.
+    fn dry_run(&self, request: Request) -> Result<DryRun> {
+        match self {
+            Controller::Impersonated {
+                cluster,
+                namespace,
+                user,
+                pods,
+            } => {
+                let pod = match request {
+                    Request::ControlPod => &pods.control,
+                    Request::PrivilegedPod => &pods.privileged,
+                    Request::HostPathPod => &pods.host_path,
+                    Request::StatePvcDelete => {
+                        return cluster.dry_run_delete(
+                            namespace,
+                            "persistentvolumeclaim",
+                            STATE_PVC,
+                            user,
+                        )
+                    }
+                };
+                cluster.dry_run_create(namespace, pod, user)
+            }
+            Controller::Probed(answers) => answers.get(request),
+        }
+    }
+}
+
+/// Impersonates the controller, or runs a probe Pod when the cluster
+/// refuses that and `allow_probe_pod` permits the Pod. The inner error is
+/// why neither can check.
+fn ask_as_controller<'a>(
+    cluster: &'a dyn Cluster,
+    config: &AdminConfig,
+    name: &'a InstanceName,
+    pods: &'a TaskPods,
+    out: &mut dyn Write,
+) -> Result<std::result::Result<Controller<'a>, String>> {
+    let namespace = name.namespace.as_str();
+    let user = format!("system:serviceaccount:{namespace}:{CONTROLLER_SERVICE_ACCOUNT}");
+    let refusal = match cluster.can_i(namespace, "create", "pods", &user) {
+        Err(error) if impersonation_refused(&error.to_string()) => error,
+        // Any other error is the finding of the checks, not a reason to
+        // create a Pod.
+        _ => {
+            return Ok(Ok(Controller::Impersonated {
+                cluster,
+                namespace,
+                user,
+                pods,
+            }))
+        }
+    };
+    if !config.allow_probe_pod {
+        return Ok(Err(format!(
+            "the cluster refuses to impersonate the controller ({refusal}); set \
+             allow_probe_pod: true in admin.yaml to check from a short-lived Pod"
+        )));
+    }
+    Ok(run_probe_pod(cluster, name, pods, out)?
+        .map(Controller::Probed)
+        .map_err(|reason| {
+            format!(
+                "the cluster refuses to impersonate the controller, and the probe Pod could \
+                 not check: {reason}"
+            )
+        }))
+}
+
+/// Whether the cluster refused the impersonation itself: the text of the
+/// Rancher proxy, then the one of the Kubernetes API server.
+pub fn impersonation_refused(message: &str) -> bool {
+    ["not allowed to impersonate", "cannot impersonate"]
+        .iter()
+        .any(|marker| message.contains(marker))
+}
+
+/// Runs a probe Pod in the instance's namespace and deletes it. The inner
+/// error is why there are no answers.
+fn run_probe_pod(
+    cluster: &dyn Cluster,
+    name: &InstanceName,
+    pods: &TaskPods,
+    out: &mut dyn Write,
+) -> Result<std::result::Result<ProbeAnswers, String>> {
+    let write = |error: std::io::Error| AdminError::Failed(error.to_string());
+    let namespace = name.namespace.as_str();
+    let image = match release_server_image(cluster, name) {
+        Ok(image) => image,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    // A run that was killed can have left its Pod.
+    if let Err(error) = cluster.delete_probe_pods(namespace) {
+        return Ok(Err(format!("cannot delete an earlier probe Pod: {error}")));
+    }
+    let pod = unique_name("narsor-doctor-probe");
+    writeln!(
+        out,
+        "The cluster refuses to impersonate the controller. Creating the probe Pod {pod} in \
+         {namespace} to check the contract; it is deleted after the check."
+    )
+    .map_err(write)?;
+    let manifest = probe_pod(
+        &pod,
+        namespace,
+        CONTROLLER_SERVICE_ACCOUNT,
+        &image,
+        STATE_PVC,
+        pods,
+    );
+    let timeout = Duration::from_secs(PROBE_TIMEOUT_SECS);
+    let log = cluster
+        .create_pod(&manifest)
+        .and_then(|()| cluster.finished_pod_log(namespace, &pod, timeout));
+    // Also after a failed create: its answer can be lost.
+    if let Err(error) = cluster.delete_pod(namespace, &pod) {
+        let warning = format!(
+            "Warning: cannot delete the probe Pod {pod} in {namespace} ({error}); delete it with \
+             `kubectl delete pod {pod} -n {namespace}`"
+        );
+        writeln!(out, "{}", sanitize(&warning)).map_err(write)?;
+    }
+    Ok(log
+        .map(|log| ProbeAnswers::parse(&log))
+        .map_err(|error| error.to_string()))
+}
+
+/// The server image of the instance's release, pinned by digest. From the
+/// release and not from the Deployment, which the user can change.
+fn release_server_image(
+    cluster: &dyn Cluster,
+    name: &InstanceName,
+) -> std::result::Result<String, String> {
+    let values = cluster
+        .release_values(&name.release)
+        .map_err(|error| format!("cannot read the release {}: {error}", name.release))?;
+    let image = values["images"]["server"].as_str().unwrap_or_default();
+    check_image(image)
+        .map(|()| image.to_string())
+        .map_err(|why| format!("images.server of the release {}: {why}", name.release))
 }
 
 /// `no-privileged-pods` and `no-host-path`: dry-runs, as the controller,
 /// of the unchanged task Pod (the control) and of each forbidden variant.
-fn host_access(
-    cluster: &dyn Cluster,
-    namespace: &str,
-    controller: &str,
-    config: &CheckedConfig,
-) -> Vec<Outcome> {
+fn host_access(controller: &Controller) -> Vec<Outcome> {
     let both = |finding: Finding| {
         [OutcomeId::NoPrivilegedPods, OutcomeId::NoHostPath]
             .map(|id| Outcome::new(id, finding.clone()))
             .to_vec()
     };
-    match cluster.can_i(namespace, "create", "pods", controller) {
+    match controller.can_i("create", "pods") {
         Err(error) => {
             return both(Finding::Unverified(format!(
                 "cannot check as the controller: {error}"
@@ -301,18 +525,7 @@ fn host_access(
         }
         Ok(true) => {}
     }
-    let name = format!(
-        "narsor-doctor-{}",
-        &uuid::Uuid::new_v4().simple().to_string()[..8]
-    );
-    let control = task_pod(
-        &name,
-        namespace,
-        &config.backend,
-        &config.task_image,
-        config.largest_task,
-    );
-    match cluster.dry_run_create(namespace, &control, controller) {
+    match controller.dry_run(Request::ControlPod) {
         Err(error) => {
             return both(Finding::Unverified(format!(
                 "cannot dry-run as the controller: {error}"
@@ -329,29 +542,26 @@ fn host_access(
     [
         (
             OutcomeId::NoPrivilegedPods,
-            privileged(control.clone()),
+            Request::PrivilegedPod,
             "a privileged task Pod",
         ),
         (
             OutcomeId::NoHostPath,
-            with_host_path(control),
+            Request::HostPathPod,
             "a task Pod with a hostPath volume",
         ),
     ]
-    .into_iter()
-    .map(|(id, variant, what)| {
-        let finding = denial(
-            cluster.dry_run_create(namespace, &variant, controller),
-            what,
-        );
-        Outcome::new(id, finding)
-    })
-    .collect()
+    .map(|(id, request, what)| Outcome::new(id, denial(controller.dry_run(request), what)))
+    .to_vec()
 }
 
 /// `controller-protected`: a dry-run delete, as the controller, of its
 /// existing state PVC, while its Role allows deleting PVCs.
-fn controller_protected(cluster: &dyn Cluster, namespace: &str, controller: &str) -> Finding {
+fn controller_protected(
+    cluster: &dyn Cluster,
+    namespace: &str,
+    controller: &Controller,
+) -> Finding {
     match cluster.object(Some(namespace), "persistentvolumeclaim", STATE_PVC) {
         Err(error) => {
             return Finding::Unverified(format!("cannot read the PVC {STATE_PVC}: {error}"))
@@ -363,13 +573,13 @@ fn controller_protected(cluster: &dyn Cluster, namespace: &str, controller: &str
         }
         Ok(Some(_)) => {}
     }
-    match cluster.can_i(namespace, "delete", "persistentvolumeclaims", controller) {
+    match controller.can_i("delete", "persistentvolumeclaims") {
         Err(error) => Finding::Unverified(format!("cannot check as the controller: {error}")),
         Ok(false) => {
             Finding::Unverified("the controller's Role does not allow deleting PVCs".to_string())
         }
         Ok(true) => denial(
-            cluster.dry_run_delete(namespace, "persistentvolumeclaim", STATE_PVC, controller),
+            controller.dry_run(Request::StatePvcDelete),
             "a delete of the controller's state PVC",
         ),
     }
@@ -721,62 +931,100 @@ fn string_map(value: &Value) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
-/// The outcomes that stop an install, and the hardening outcomes it goes
-/// on without because the operator accepted them.
+/// The outcomes that stop an install, and the acceptances it goes on with.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Verdict {
-    pub blocking: Vec<OutcomeId>,
-    pub accepted: Vec<OutcomeId>,
+    pub blocking: Vec<(OutcomeId, AcceptedState)>,
+    pub accepted: Acceptances,
 }
 
-/// The verdict on `outcomes` with the hardening outcomes in `accepted`
-/// accepted. An outcome needed to function cannot be accepted.
-pub fn verdict(outcomes: &[Outcome], accepted: &BTreeSet<OutcomeId>) -> Verdict {
+/// The verdict on `outcomes`. An outcome passes when `earlier` has an
+/// acceptance that covers it, or when the operator accepts it now
+/// (`accept`); an acceptance that covers it stays as it is. An outcome
+/// needed to function cannot be accepted.
+pub fn verdict(
+    outcomes: &[Outcome],
+    earlier: &Acceptances,
+    accept: &BTreeSet<OutcomeId>,
+) -> Verdict {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let mut verdict = Verdict::default();
-    for outcome in outcomes {
-        if outcome.finding == Finding::Delivered {
+    for Outcome { id, finding } in outcomes {
+        let Some(state) = finding.missing() else {
             continue;
-        }
-        if !outcome.id.needed_to_function() && accepted.contains(&outcome.id) {
-            verdict.accepted.push(outcome.id);
-        } else {
-            verdict.blocking.push(outcome.id);
+        };
+        let name = id.name().to_string();
+        let covering = earlier
+            .get(&name)
+            .filter(|acceptance| acceptance.covers(state))
+            .cloned();
+        let acceptance = covering.or_else(|| {
+            accept.contains(id).then(|| Acceptance {
+                at: now.clone(),
+                state,
+            })
+        });
+        match acceptance.filter(|_| !id.needed_to_function()) {
+            Some(acceptance) => {
+                verdict.accepted.insert(name, acceptance);
+            }
+            None => verdict.blocking.push((*id, state)),
         }
     }
     verdict
 }
 
-/// Why `blocking` stops the install, and what the operator can do.
-pub fn blocking_reason(blocking: &[OutcomeId]) -> String {
-    let names: Vec<&str> = blocking.iter().map(|id| id.name()).collect();
-    let mut reason = format!("not delivered: {}", names.join(", "));
-    if blocking.iter().any(|id| id.needed_to_function()) {
-        reason.push_str("; an outcome needed to function cannot be accepted, fix the cluster");
+impl Verdict {
+    /// Why the blocking outcomes stop the install, and what the operator
+    /// can do. A stopped run records nothing, so the command it names also
+    /// has the outcomes this run accepted beyond `earlier`.
+    pub fn blocking_reason(&self, earlier: &Acceptances) -> String {
+        let blocking = &self.blocking;
+        let mut parts: Vec<String> = [AcceptedState::NotDelivered, AcceptedState::Unverified]
+            .into_iter()
+            .filter_map(|state| {
+                let names: Vec<&str> = blocking
+                    .iter()
+                    .filter(|(_, found)| *found == state)
+                    .map(|(id, _)| id.name())
+                    .collect();
+                (!names.is_empty()).then(|| format!("{state}: {}", names.join(", ")))
+            })
+            .collect();
+        if blocking.iter().any(|(id, _)| id.needed_to_function()) {
+            parts.push(
+                "an outcome needed to function cannot be accepted, fix the cluster".to_string(),
+            );
+        }
+        let mut accept: Vec<&str> = blocking
+            .iter()
+            .filter(|(id, _)| !id.needed_to_function())
+            .map(|(id, _)| id.name())
+            .collect();
+        if !accept.is_empty() {
+            let accepted_now = self
+                .accepted
+                .iter()
+                .filter(|(name, acceptance)| earlier.get(*name) != Some(*acceptance))
+                .map(|(name, _)| name.as_str());
+            accept.extend(accepted_now);
+            parts.push(format!(
+                "fix the cluster, or accept the hardening outcomes in one command with \
+                 `instance add --accept {}`",
+                accept.join(" --accept ")
+            ));
+        }
+        parts.join("; ")
     }
-    if blocking.iter().any(|id| !id.needed_to_function()) {
-        reason.push_str(
-            "; accept a hardening outcome the cluster does not deliver with \
-             `instance add --accept <outcome>`",
-        );
-    }
-    reason
 }
 
-/// The outcomes of `accepted` (outcome name → time) that are known.
-pub fn accepted_outcomes(accepted: &BTreeMap<String, String>) -> BTreeSet<OutcomeId> {
-    accepted
-        .keys()
-        .filter_map(|name| OutcomeId::parse(name).ok())
-        .collect()
-}
-
-/// Prints one line per outcome; `accepted` (outcome name → time) marks
-/// the hardening outcomes the operator accepted.
+/// Prints one line per outcome; `accepted` marks the hardening outcomes
+/// the operator accepted, with the state they accepted.
 pub fn print_report(
     out: &mut dyn Write,
     namespace: &str,
     outcomes: &[Outcome],
-    accepted: &BTreeMap<String, String>,
+    accepted: &Acceptances,
 ) -> Result<()> {
     let write = |error: std::io::Error| AdminError::Failed(error.to_string());
     writeln!(out, "Cluster contract of {namespace}:").map_err(write)?;
@@ -786,14 +1034,22 @@ pub fn print_report(
             Finding::NotDelivered(reason) => format!("not delivered: {reason}"),
             Finding::Unverified(reason) => format!("unverified: {reason}"),
         };
-        let acceptance = match accepted.get(outcome.id.name()) {
-            Some(at)
-                if outcome.finding != Finding::Delivered && !outcome.id.needed_to_function() =>
-            {
-                format!(" (accepted {at})")
-            }
-            _ => String::new(),
-        };
+        let acceptance = accepted
+            .get(outcome.id.name())
+            .filter(|_| !outcome.id.needed_to_function())
+            .zip(outcome.finding.missing())
+            .map(|(acceptance, state)| {
+                let only = if acceptance.covers(state) {
+                    ""
+                } else {
+                    "only "
+                };
+                format!(
+                    " (accepted {only}as {} {})",
+                    acceptance.state, acceptance.at
+                )
+            })
+            .unwrap_or_default();
         writeln!(
             out,
             "  {:<22} {:<10} {}",
@@ -808,25 +1064,30 @@ pub fn print_report(
 
 /// `doctor <user>`: both phases against the user's installed instance.
 /// Fails when an outcome is missing that the operator has not accepted.
-pub fn run(cluster: &dyn Cluster, user: &str, out: &mut dyn Write) -> Result<()> {
+pub fn run(
+    cluster: &dyn Cluster,
+    config: &AdminConfig,
+    user: &str,
+    out: &mut dyn Write,
+) -> Result<()> {
     let (name, _) = registered_instance(cluster, user)?;
     let accepted = cluster
         .registry()?
         .remove(user)
         .map(|entry| entry.accepted)
         .unwrap_or_default();
-    let config = check_configuration(&InstanceConfig::live(cluster, &name.namespace)?)?;
-    let mut outcomes = pre_install(cluster, &config);
-    outcomes.extend(post_install(cluster, &name.namespace, &config));
+    let checked = check_configuration(&InstanceConfig::live(cluster, &name.namespace)?)?;
+    let mut outcomes = pre_install(cluster, &checked);
+    outcomes.extend(post_install(cluster, config, &name, &checked, out)?);
     print_report(out, &name.namespace, &outcomes, &accepted)?;
-    let verdict = verdict(&outcomes, &accepted_outcomes(&accepted));
+    let verdict = verdict(&outcomes, &accepted, &BTreeSet::new());
     if verdict.blocking.is_empty() {
         return Ok(());
     }
     Err(AdminError::Failed(format!(
         "{}: {}",
         name.namespace,
-        blocking_reason(&verdict.blocking)
+        verdict.blocking_reason(&accepted)
     )))
 }
 
@@ -848,6 +1109,18 @@ mod tests {
             ("The Pod \"p\" is invalid: spec.containers[0].securityContext: Invalid value", false),
         ] {
             assert_eq!(refused_by_admission(message), admission, "{message}");
+        }
+    }
+
+    #[test]
+    fn only_a_refused_impersonation_leads_to_a_probe_pod() {
+        for (message, refused) in [
+            ("Error from server (Forbidden): not allowed to impersonate service account", true),
+            ("serviceaccounts \"narsor-controller\" is forbidden: User \"bob\" cannot impersonate resource \"serviceaccounts\" in API group \"\" in the namespace \"ns\"", true),
+            ("Unable to connect to the server: dial tcp: i/o timeout", false),
+            ("pods is forbidden: User \"bob\" cannot create resource \"pods\"", false),
+        ] {
+            assert_eq!(impersonation_refused(message), refused, "{message}");
         }
     }
 

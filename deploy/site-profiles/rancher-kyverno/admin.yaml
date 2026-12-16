@@ -38,6 +38,14 @@ task_storage_class: CHANGE-ME
 # without a LimitRange; `values` below also fits that.
 manifests: manifests
 
+# Rancher (the source of v2.10 to v2.12 has this check) refuses a Project
+# Owner who impersonates a service account, so `narsor-admin` cannot check
+# no-privileged-pods, no-host-path and controller-protected that way. This
+# setting permits `doctor` and `instance add` to create a short-lived Pod in
+# the instance namespace that sends the same dry-run requests. Without it,
+# the three outcomes are unverified on such a cluster.
+allow_probe_pod: true
+
 values:
   server:
     trustedProxies: [10.42.0.0/16]
