@@ -439,14 +439,15 @@ mod tests {
 
     #[test]
     fn an_id_token_of_another_login_client_or_time_is_refused() {
-        let good = json!({"iss": "https://i.example", "aud": "gw", "exp": 1000, "nonce": "n"});
+        let nonce = pkce::random_token();
+        let good = json!({"iss": "https://i.example", "aud": "gw", "exp": 1000, "nonce": nonce});
         let check = |claims: &Value| {
             let payload = pkce::base64url(claims.to_string().as_bytes());
             check_id_token(
                 &format!("h.{payload}.s"),
                 "https://i.example",
                 "gw",
-                "n",
+                &nonce,
                 900,
             )
         };
