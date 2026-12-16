@@ -110,7 +110,7 @@ pub struct GatewayRelease {
     pub chart_version: Option<String>,
 }
 
-fn default_gateway_release() -> String {
+pub(crate) fn default_gateway_release() -> String {
     "narsor-gateway".to_string()
 }
 

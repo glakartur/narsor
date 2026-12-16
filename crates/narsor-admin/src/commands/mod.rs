@@ -9,6 +9,7 @@ pub mod add;
 pub mod claim_code;
 pub mod doctor;
 pub mod list;
+mod login_host;
 pub mod remove;
 pub mod status;
 pub mod upgrade;

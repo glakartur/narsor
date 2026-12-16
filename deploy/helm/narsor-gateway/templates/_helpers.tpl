@@ -22,6 +22,27 @@
 {{- if and .Values.ingress.enabled (eq .Values.routing.mode "path") (not .Values.ingress.host) -}}
 {{- fail "ingress.host is required when ingress.enabled is true in path mode" -}}
 {{- end -}}
+{{- $login := .Values.login | default dict -}}
+{{- $secret := $login.clientSecret | default dict -}}
+{{- if $login.host -}}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$" (toString $login.host)) -}}
+{{- fail (printf "login.host %q must be a DNS name in lower case, without a scheme or port" (toString $login.host)) -}}
+{{- end -}}
+{{- if not (and $secret.name $secret.key) -}}
+{{- fail "login.clientSecret.name and login.clientSecret.key are required with login.host: an existing Secret of the release namespace" -}}
+{{- end -}}
+{{- if not .Values.oidc.clientId -}}
+{{- fail "oidc.clientId is required with login.host: the confidential client of the gateway" -}}
+{{- end -}}
+{{- if .Values.oidc.clientRedirectUri -}}
+{{- fail "oidc.clientRedirectUri is for a public client; with login.host the redirect URI is https://<login.host>/callback" -}}
+{{- end -}}
+{{- if and (eq .Values.routing.mode "path") (eq $login.host (toString .Values.ingress.host)) -}}
+{{- fail (printf "login.host and ingress.host are both %q; the login needs a host of its own" $login.host) -}}
+{{- end -}}
+{{- else if $secret.name -}}
+{{- fail "login.clientSecret needs login.host" -}}
+{{- end -}}
 {{- end -}}
 
 {{/* Labels of every object. */}}

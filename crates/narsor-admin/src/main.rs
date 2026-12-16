@@ -143,7 +143,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             add::run(&cluster, &config, &request, &mut out)
         }
-        Command::Instance(InstanceCommand::List) => list::run(&cluster, &mut out),
+        Command::Instance(InstanceCommand::List) => list::run(&cluster, &config, &mut out),
         Command::Instance(InstanceCommand::Remove { user, yes }) => {
             let stdin = std::io::stdin();
             let interactive = stdin.is_terminal();

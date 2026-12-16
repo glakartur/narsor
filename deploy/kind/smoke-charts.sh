@@ -220,6 +220,34 @@ check_rendered() {
     ok "the rendered chart carries the controller's environment settings"
 }
 
+# 4c. The gateway chart with and without the login, and with the values of a
+# release older than the login (`narsor-admin upgrade` reuses them).
+check_gateway_rendered() {
+    local rendered="$WORK/rendered-gateway.yaml" expected
+    local image="r.example/narsor/gateway@sha256:$(printf '0%.0s' {1..64})"
+    local -a base=(helm template narsor-gateway deploy/helm/narsor-gateway -n "$SYSTEM_NS"
+        --set "image=$image" --set routing.baseDomain=narsor.example
+        --set oidc.issuer=https://issuer.example --set oidc.audience=narsor-api
+        --set oidc.clientId=gw --set ingress.enabled=true --set ingress.tls.secretName=wildcard)
+    local -a login=(--set login.host=auth.narsor.example
+        --set login.clientSecret.name=gw-client --set login.clientSecret.key=secret)
+    "${base[@]}" "${login[@]}" >"$rendered"
+    for expected in '--login-url=https://auth.narsor.example' 'secretName: gw-client' \
+        'host: "auth.narsor.example"' 'hosts: ["auth.narsor.example"]'; do
+        grep -qF -- "$expected" "$rendered" || fail "the gateway chart has no '$expected'"
+    done
+    for expected in '' 'login=null'; do
+        "${base[@]}" ${expected:+--set "$expected"} >"$rendered"
+        if grep -qE -- '--login-|login-client-secret' "$rendered"; then
+            fail "the gateway chart renders a login that is off"
+        fi
+    done
+    if "${base[@]}" --set login.host=auth.narsor.example >/dev/null 2>&1; then
+        fail "the gateway chart accepts a login host without a client secret"
+    fi
+    ok "the gateway chart renders the login only when it is set"
+}
+
 # 5. The server is ready on its internal listener.
 check_ready() {
     local ns="narsor-u-$1"
@@ -348,6 +376,7 @@ build_images
 install_cluster_contract
 install_instance alice
 check_rendered
+check_gateway_rendered
 install_instance bob
 check_ready alice
 check_ready bob

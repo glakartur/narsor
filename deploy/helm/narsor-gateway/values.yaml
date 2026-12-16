@@ -27,6 +27,25 @@ oidc:
   clientExtraParams: {}
   clientRedirectUri: ""
 
+# The login through the gateway, for a provider that offers only confidential
+# clients: the gateway signs users in on a host of its own and keeps the
+# client secret; a user gives only the instance URL. It uses oidc.clientId,
+# oidc.clientScopes (empty: openid) and oidc.clientExtraParams. Register
+# https://<login.host>/callback at the provider.
+login:
+  # Empty: off. A DNS name that no instance has, for example
+  # auth.<routing.baseDomain>; it needs DNS and a certificate.
+  host: ""
+  # An existing Secret of the release namespace. The secret itself is never
+  # a value of this chart.
+  clientSecret:
+    name: ""
+    key: ""
+  tls:
+    # The TLS Secret of login.host; empty: ingress.tls.secretName, whose
+    # certificate must then cover login.host.
+    secretName: ""
+
 # The peers allowed to connect: the ingress controller's Pods. Narrow these
 # to its Pod CIDR; anything that can reach the gateway from these ranges can
 # claim to have arrived over HTTPS.

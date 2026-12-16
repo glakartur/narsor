@@ -8,6 +8,7 @@ use narsor_protocol::internal::{BootstrapState, BootstrapStatus};
 use serde_json::{json, Value};
 
 use super::doctor::{self, InstanceConfig, OutcomeId};
+use super::login_host::{is_login_host, login_host};
 use super::status::{fetch_bootstrap_status, GATEWAY_SECRET};
 use crate::cluster::{
     created_by_narsor_admin, Cluster, RegistryEntry, CREATED_BY, CREATED_BY_LABEL,
@@ -187,13 +188,21 @@ fn release_hold(cluster: &dyn Cluster, name: &InstanceName) -> Result<()> {
 
 /// The names of the instance: in `--namespace`, else in the registered
 /// namespace, else in `narsor-u-<user>`. Refuses a namespace other than
-/// the registered one, and the system namespace.
+/// the registered one, the system namespace, and a user whose address is
+/// the gateway's login host.
 fn instance_name(
     cluster: &dyn Cluster,
     config: &AdminConfig,
     request: &AddRequest,
 ) -> Result<InstanceName> {
     let user = request.user;
+    if let Some(host) =
+        login_host(cluster, config)?.filter(|host| is_login_host(config, user, host))
+    {
+        return Err(AdminError::Invalid(format!(
+            "the name {user} is reserved: {host} is the login host of the gateway"
+        )));
+    }
     let registered = cluster
         .registry()?
         .remove(user)

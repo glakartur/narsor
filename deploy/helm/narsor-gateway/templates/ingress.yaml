@@ -1,6 +1,8 @@
 {{- if .Values.ingress.enabled }}
 {{- $host := .Values.ingress.host }}
 {{- $path := .Values.ingress.path }}
+{{- $login := .Values.login | default dict }}
+{{- $loginTls := ($login.tls | default dict).secretName | default .Values.ingress.tls.secretName }}
 {{- if eq .Values.routing.mode "host" }}
 {{- $host = printf "*.%s" .Values.routing.baseDomain }}
 {{- $path = "/" }}
@@ -20,10 +22,16 @@ spec:
   {{- with .Values.ingress.className }}
   ingressClassName: {{ . }}
   {{- end }}
-  {{- with .Values.ingress.tls.secretName }}
+  {{- if or .Values.ingress.tls.secretName (and $login.host $loginTls) }}
   tls:
+    {{- with .Values.ingress.tls.secretName }}
     - hosts: [{{ $host | quote }}]
       secretName: {{ . }}
+    {{- end }}
+    {{- if and $login.host $loginTls }}
+    - hosts: [{{ $login.host | quote }}]
+      secretName: {{ $loginTls }}
+    {{- end }}
   {{- end }}
   rules:
     - host: {{ $host | quote }}
@@ -35,4 +43,15 @@ spec:
               service:
                 name: narsor-gateway
                 port: { name: http }
+    {{- if $login.host }}
+    - host: {{ $login.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: narsor-gateway
+                port: { name: http }
+    {{- end }}
 {{- end }}

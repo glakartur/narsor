@@ -442,7 +442,7 @@ fn list_shows_sleep_and_claim() {
         BTreeMap::from([("wake-at".to_string(), "2026-12-10T08:00:00Z".to_string())]),
     );
     let mut out = Vec::new();
-    list::run(&cluster, &mut out).expect("list");
+    list::run(&cluster, &config, &mut out).expect("list");
     let out = String::from_utf8(out).unwrap();
     let rows: Vec<Vec<&str>> = out
         .lines()
@@ -512,7 +512,7 @@ fn instance_text_reaches_the_terminal_without_control_characters() {
         .0
         .description = "narsor \u{9b}2J".to_string();
     let mut listed = Vec::new();
-    list::run(&cluster, &mut listed).unwrap();
+    list::run(&cluster, &config, &mut listed).unwrap();
 
     add_ready(&cluster, &config, "bob", "1.4.0");
     let mut evil = status(false, BootstrapState::Ready);
@@ -621,6 +621,52 @@ fn add_refuses_to_adopt_a_namespace_other_than_the_default_one() {
 }
 
 #[test]
+fn the_login_hosts_name_is_refused_for_a_new_instance_and_reported_for_an_old_one() {
+    let host_mode = AdminConfig::parse(
+        "chart: ./chart\ninstance_url: https://{user}.narsor.example.com\n\
+         oidc: {issuer: https://issuer.example, audience: narsor}\n",
+    )
+    .unwrap();
+    let cluster = FakeCluster::default();
+    // The instance was there before the login.
+    add_ready(&cluster, &host_mode, "auth", "1.4.0");
+    let values = serde_json::json!({"login": {"host": "auth.narsor.example.com"}});
+    cluster
+        .helm_upgrade("narsor-gateway", &values, "gateway", true)
+        .unwrap();
+
+    let mut out = Vec::new();
+    list::run(&cluster, &host_mode, &mut out).expect("list");
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.contains("Warning: the instance of auth has the address"),
+        "{out}"
+    );
+
+    cluster.ops.borrow_mut().clear();
+    let add = |config: &AdminConfig, user: &str| {
+        add_user(
+            &cluster,
+            config,
+            user,
+            None,
+            "1.4.0",
+            false,
+            &mut Vec::new(),
+        )
+    };
+    let error = add(&host_mode, "auth").expect_err("reserved").to_string();
+    assert!(
+        error.contains("auth") && error.contains("login host"),
+        "{error}"
+    );
+    assert!(cluster.ops().is_empty(), "{:?}", cluster.ops());
+    add_ready(&cluster, &host_mode, "alice", "1.4.0");
+    // In path mode the name takes nobody's address.
+    add(&config(""), "auth").expect("path mode reserves no name");
+}
+
+#[test]
 fn list_goes_on_past_an_instance_it_cannot_read() {
     let cluster = FakeCluster::default();
     let config = config("");
@@ -628,7 +674,7 @@ fn list_goes_on_past_an_instance_it_cannot_read() {
     add_ready(&cluster, &config, "bob", "1.4.0");
     cluster.fail_once.set(Some("deployment"));
     let mut out = Vec::new();
-    let error = list::run(&cluster, &mut out).expect_err("one row failed");
+    let error = list::run(&cluster, &config, &mut out).expect_err("one row failed");
     assert!(error.to_string().contains('1'), "{error}");
     let out = String::from_utf8(out).unwrap();
     let rows: Vec<Vec<&str>> = out
