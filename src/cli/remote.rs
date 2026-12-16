@@ -2387,6 +2387,7 @@ async fn login_client(server: &str, options: &LoginOptions) -> Result<OidcClient
         scopes,
         extra_params: extra,
         redirect_uri,
+        gateway_login: None,
     })
 }
 

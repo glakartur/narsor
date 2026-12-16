@@ -48,6 +48,16 @@ pub fn is_loopback_host(url: &Url) -> bool {
     }
 }
 
+/// Whether `url` may carry a credential: `https://`, or `http://` on a
+/// loopback host when `loopback_allowed` (a local test provider).
+pub fn is_protected_url(url: &Url, loopback_allowed: bool) -> bool {
+    match url.scheme() {
+        "https" => true,
+        "http" => loopback_allowed && is_loopback_host(url),
+        _ => false,
+    }
+}
+
 pub fn parse_proxy(text: &str) -> Result<IpNet, String> {
     let text = text.trim();
     let range = match text.parse::<IpNet>() {

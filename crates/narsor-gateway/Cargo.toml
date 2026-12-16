@@ -16,7 +16,7 @@ narsor-auth = { path = "../narsor-auth" }
 narsor-protocol = { path = "../narsor-protocol" }
 narsor-shared = { path = "../narsor-shared" }
 axum = "0.8"
-reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "stream", "rustls"] }
 tokio = { version = "1", features = ["full"] }
 futures = "0.3"
 bytes = "1"
@@ -26,6 +26,9 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 base64 = "0.23"
 ipnet = "2"
+rand = "0.10"
+serde_urlencoded = "0.7"
+sha2 = "0.11"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

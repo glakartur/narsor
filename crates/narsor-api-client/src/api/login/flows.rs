@@ -6,13 +6,13 @@ use std::time::Duration;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use narsor_protocol::api::OidcClientConfig;
+use narsor_shared::pkce;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::discovery::ProviderMetadata;
 use super::loopback::Loopback;
-use super::pkce;
 use super::{issuer_http, printable, LoginError};
 
 /// The scopes asked for when the configuration names none: an ID token and

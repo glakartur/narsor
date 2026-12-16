@@ -56,6 +56,7 @@ async fn run(settings: GatewaySettings) -> Result<(), String> {
     tokio::spawn(supervisor.clone().run(settings.poll_interval));
     let bind = settings.bind;
     let state = Arc::new(GatewayState::new(settings, supervisor)?);
+    state.check_login().await;
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .map_err(|error| format!("cannot listen on {bind}: {error}"))?;

@@ -3,18 +3,23 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::Parser;
 use ipnet::IpNet;
 use narsor_auth::proxy::ProxyPolicy;
-use narsor_protocol::api::OidcClientConfig;
+use narsor_protocol::api::{GatewayLogin, OidcClientConfig};
 use narsor_shared::config::duration::parse_duration;
 use narsor_shared::config::{
-    parse_extra_param, parse_issuer, parse_proxy, parse_redirect_uri, parse_scope,
+    is_protected_url, parse_extra_param, parse_issuer, parse_origin, parse_proxy,
+    parse_redirect_uri, parse_scope,
 };
 
 use crate::decision::Timing;
+use crate::login::provider::ClientSettings;
+use crate::login::{LoginSettings, CALLBACK_PATH};
+use crate::route::host_name;
 
 /// The private address ranges: the default trusted proxies.
 pub const PRIVATE_RANGES: &str = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7";
@@ -50,7 +55,7 @@ pub struct Args {
     /// The audience every token must name.
     #[arg(long, env = "NARSOR_GATEWAY_OIDC_AUDIENCE")]
     pub oidc_audience: String,
-    /// The public login client id, answered on `/auth/v1/client-config`
+    /// The login client id (a public client without --login-url), answered on `/auth/v1/client-config`
     /// while an instance sleeps.
     #[arg(long, env = "NARSOR_GATEWAY_OIDC_CLIENT_ID")]
     pub oidc_client_id: Option<String>,
@@ -67,6 +72,16 @@ pub struct Args {
     /// The fixed loopback redirect URI a provider needs, if any.
     #[arg(long, env = "NARSOR_GATEWAY_OIDC_CLIENT_REDIRECT_URI")]
     pub oidc_client_redirect_uri: Option<String>,
+    /// The login host's origin (`https://auth.narsor.example.com`): the
+    /// gateway signs users in there as a confidential client of the
+    /// provider, with the client id, scopes and extra parameters above.
+    /// Needs --login-client-secret-file.
+    #[arg(long, env = "NARSOR_GATEWAY_LOGIN_URL")]
+    pub login_url: Option<String>,
+    /// The file with the client secret, read for every call. It may be
+    /// missing at startup: only the login waits for it.
+    #[arg(long, env = "NARSOR_GATEWAY_LOGIN_CLIENT_SECRET_FILE")]
+    pub login_client_secret_file: Option<PathBuf>,
     /// Peers allowed to connect (the ingress controller), CIDRs.
     #[arg(long, env = "NARSOR_GATEWAY_TRUSTED_PROXIES", value_delimiter = ',', default_value = PRIVATE_RANGES)]
     pub trusted_proxies: Vec<String>,
@@ -128,6 +143,8 @@ pub struct GatewaySettings {
     /// What `/auth/v1/client-config` answers while an instance sleeps;
     /// `None` without a client id (then `404`, as the server does).
     pub client_config: Option<OidcClientConfig>,
+    /// The login host, when the gateway signs users in.
+    pub login: Option<LoginSettings>,
     pub proxy: ProxyPolicy,
     pub timing: Timing,
     pub wake_wait: Duration,
@@ -224,7 +241,8 @@ impl GatewaySettings {
                 }
             },
         };
-        let client_config = client_config(&args, &mut problems);
+        let mut client_config = client_config(&args, &mut problems);
+        let login = login(&args, client_config.as_mut(), &mut problems);
         if !problems.is_empty() {
             return Err(problems);
         }
@@ -241,6 +259,7 @@ impl GatewaySettings {
             oidc_issuer: args.oidc_issuer.trim().to_string(),
             oidc_audience: args.oidc_audience.trim().to_string(),
             client_config,
+            login,
             proxy: ProxyPolicy { trusted },
             timing: Timing {
                 idle_period: chrono(idle_period),
@@ -311,6 +330,82 @@ fn client_config(args: &Args, problems: &mut Vec<String>) -> Option<OidcClientCo
         scopes,
         extra_params,
         redirect_uri,
+        gateway_login: None,
+    })
+}
+
+/// The login host's settings, and its address in `published`: `None` without
+/// --login-url (the client is then a public one).
+fn login(
+    args: &Args,
+    published: Option<&mut OidcClientConfig>,
+    problems: &mut Vec<String>,
+) -> Option<LoginSettings> {
+    let (url, secret_file) = match (&args.login_url, &args.login_client_secret_file) {
+        (None, None) => return None,
+        (Some(url), Some(file)) => (url, file),
+        _ => {
+            problems.push("--login-url and --login-client-secret-file need each other".to_string());
+            return None;
+        }
+    };
+    let before = problems.len();
+    let origin = parse_origin(url).and_then(|origin| {
+        reqwest::Url::parse(&origin)
+            .ok()
+            .filter(|url| is_protected_url(url, true))
+            .and_then(|url| url.host_str().map(host_name))
+            .map(|host| (origin, host))
+            .ok_or_else(|| format!("'{url}' is not an https:// origin"))
+    });
+    if let Err(message) = &origin {
+        problems.push(format!("--login-url: {message}"));
+    }
+    let Some(published) = published else {
+        problems.push("--login-url needs --oidc-client-id".to_string());
+        return None;
+    };
+    if published.redirect_uri.is_some() {
+        problems.push(
+            "--oidc-client-redirect-uri is for a public client; with --login-url the redirect \
+             URI is the login host's /callback"
+                .to_string(),
+        );
+    }
+    if published.scopes.is_empty() {
+        published.scopes.push("openid".to_string());
+    } else if !published.scopes.iter().any(|scope| scope == "openid") {
+        problems.push(
+            "--oidc-client-scopes must contain openid with --login-url: the gateway checks the \
+             ID token"
+                .to_string(),
+        );
+    }
+    for name in ["nonce", "response_mode"] {
+        if published.extra_params.contains_key(name) {
+            problems.push(format!(
+                "--oidc-client-extra-params: '{name}' is set by the login itself"
+            ));
+        }
+    }
+    if problems.len() != before {
+        return None;
+    }
+    let (origin, host) = origin.ok()?;
+    published.gateway_login = Some(GatewayLogin {
+        url: origin.clone(),
+    });
+    Some(LoginSettings {
+        client: ClientSettings {
+            issuer: published.issuer.clone(),
+            client_id: published.client_id.clone(),
+            secret_file: secret_file.clone(),
+            scopes: published.scopes.clone(),
+            extra_params: published.extra_params.clone(),
+            callback: format!("{origin}{CALLBACK_PATH}"),
+        },
+        origin,
+        host,
     })
 }
 
@@ -382,6 +477,54 @@ mod tests {
             problems.iter().any(|p| p.contains("client")),
             "{problems:?}"
         );
+    }
+
+    #[test]
+    fn an_unusable_login_host_names_its_problem() {
+        let login = [
+            "--login-url",
+            "https://auth.narsor.example",
+            "--login-client-secret-file",
+            "/run/secret",
+            "--oidc-client-id",
+            "gw",
+        ];
+        let settings = GatewaySettings::from_args(args(&login)).expect("valid");
+        let login_settings = settings.login.expect("the login is on");
+        assert_eq!(login_settings.host, "auth.narsor.example");
+        assert_eq!(login_settings.client.scopes, ["openid"]);
+        assert_eq!(
+            login_settings.client.callback,
+            "https://auth.narsor.example/callback"
+        );
+
+        let cases: [(&[&str], &str); 5] = [
+            (&login[..2], "need each other"),
+            (&login[..4], "--oidc-client-id"),
+            (
+                &[&login[..], &["--oidc-client-scopes", "profile"]].concat(),
+                "must contain openid",
+            ),
+            (
+                &[
+                    &login[..],
+                    &["--oidc-client-extra-params", "response_mode=form_post"],
+                ]
+                .concat(),
+                "response_mode",
+            ),
+            (
+                &[&["--login-url", "http://auth.narsor.example"], &login[2..]].concat(),
+                "https://",
+            ),
+        ];
+        for (extra, expected) in cases {
+            let problems = GatewaySettings::from_args(args(extra)).expect_err(expected);
+            assert!(
+                problems.iter().any(|p| p.contains(expected)),
+                "{expected}: {problems:?}"
+            );
+        }
     }
 
     #[test]

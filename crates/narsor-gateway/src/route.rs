@@ -56,14 +56,7 @@ pub fn route_host(
     base_domain: &str,
     raw_path_and_query: &str,
 ) -> Result<InstancePath, RouteError> {
-    let host = host.trim();
-    // A port, and the root dot of a fully qualified name, are not part of
-    // the name. An IPv6 literal never names an instance.
-    let name = match host.rsplit_once(':') {
-        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
-        _ => host,
-    };
-    let name = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
+    let name = host_name(host);
     let base = base_domain
         .trim()
         .trim_end_matches('.')
@@ -83,6 +76,18 @@ pub fn route_host(
         user: user.to_string(),
         upstream: upstream_of(path, query)?,
     })
+}
+
+/// The name of a `Host` value, in lower case. A port, and the root dot of a
+/// fully qualified name, are not part of the name. An IPv6 literal never
+/// names an instance.
+pub fn host_name(host: &str) -> String {
+    let host = host.trim();
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase()
 }
 
 /// The upstream target of `rest` (a path after the instance part) and its

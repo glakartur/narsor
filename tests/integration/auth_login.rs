@@ -31,6 +31,7 @@ fn client(issuer: &str, extra_params: &[(&str, &str)]) -> OidcClientConfig {
             .map(|(key, value)| (key.to_string(), value.to_string()))
             .collect(),
         redirect_uri: None,
+        gateway_login: None,
     }
 }
 

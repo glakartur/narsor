@@ -5,10 +5,12 @@
 //!
 //! The Deployments and the ConfigMap `narsor-gateway-state` of each instance
 //! are the truth; memory holds only counters, the last request time and the
-//! transitions in progress, so a restarted gateway rebuilds everything.
+//! transitions in progress, so a restarted gateway rebuilds everything. Only
+//! the logins in progress are lost with it.
 //!
 //! * [`settings`] — the command line and its checks;
 //! * [`route`] — which instance a path belongs to;
+//! * [`login`] — the login host, a confidential client of the provider;
 //! * [`decision`] — whether an instance sleeps, wakes or is repaired;
 //! * [`kube`] — the few Kubernetes calls, and an in-memory cluster;
 //! * [`instance_api`] — the instance server's internal routes;
@@ -19,6 +21,7 @@ pub mod decision;
 pub mod fleet;
 pub mod instance_api;
 pub mod kube;
+pub mod login;
 pub mod proxy;
 pub mod route;
 pub mod settings;

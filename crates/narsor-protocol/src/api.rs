@@ -187,6 +187,57 @@ pub struct OidcClientConfig {
     /// The loopback redirect URI, when the provider needs a fixed one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect_uri: Option<String>,
+    /// The gateway signs the user in itself, as a confidential client; the
+    /// other fields then only describe the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_login: Option<GatewayLogin>,
+}
+
+/// Where the gateway serves the login.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GatewayLogin {
+    /// The origin of the login host (`https://auth.narsor.example.com`); the
+    /// routes below are relative to it.
+    pub url: String,
+}
+
+/// Starts a login: `POST`, [`GatewayLoginRequest`] → [`GatewayLoginStarted`].
+pub const GATEWAY_LOGIN_PATH: &str = "/v1/login";
+/// The token endpoint: an OAuth form, `grant_type=authorization_code`
+/// (`code`, `code_verifier`) or `grant_type=refresh_token`.
+pub const GATEWAY_TOKEN_PATH: &str = "/v1/token";
+/// The revocation endpoint (RFC 7009). `501`: the provider has none.
+pub const GATEWAY_REVOKE_PATH: &str = "/v1/revoke";
+/// The token endpoint's `error` for a wrong one-time code while the login is
+/// still open; an ended login answers `invalid_grant`.
+pub const GATEWAY_WRONG_CODE: &str = "wrong_code";
+
+/// What a program sends to start a login at the gateway.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GatewayLoginRequest {
+    /// The `S256` challenge of the verifier that the program keeps.
+    pub code_challenge: String,
+    /// The program's loopback address; `None`: the page shows a code to type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect: Option<GatewayLoginRedirect>,
+}
+
+/// Where the browser brings the one-time code.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GatewayLoginRedirect {
+    /// An `http://` URL on a loopback host, with a path.
+    pub uri: String,
+    /// Returned with the code, so the program knows its own login.
+    pub state: String,
+}
+
+/// A started login.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GatewayLoginStarted {
+    /// The page the user opens.
+    pub login_url: String,
+    /// How long the login and its code live at most, in seconds.
+    pub expires_in: u64,
 }
 
 /// Result of confirming or rejecting a conductor proposal.
@@ -543,10 +594,23 @@ mod tests {
         ExecutionStatusDto, HarnessSelectionSnapshot, HumanInputActionDto, HumanInputDeliveryDto,
         HumanInputTypeView, InputContinuationView, MaterialAnnouncement, MaterialFile,
         MaterialListResponse, MaterialOrigin, MaterialSummary, MaterialUploadResponse,
-        MaterialView, OwnerBindingSource, OwnerView, PendingHumanInputView, Position,
-        PositionStatus, ProblemKindDto, ProposalOutcome, ProposalStatus, RecoveryRequest, Timeline,
-        UndoOutcome, UploadManifest, WhoAmIResponse, BUNDLE_CONTENT_TYPE,
+        MaterialView, OidcClientConfig, OwnerBindingSource, OwnerView, PendingHumanInputView,
+        Position, PositionStatus, ProblemKindDto, ProposalOutcome, ProposalStatus, RecoveryRequest,
+        Timeline, UndoOutcome, UploadManifest, WhoAmIResponse, BUNDLE_CONTENT_TYPE,
     };
+
+    #[test]
+    fn a_client_config_without_a_gateway_login_keeps_its_old_shape() {
+        let old = serde_json::json!({
+            "issuer": "https://issuer.example",
+            "client_id": "narsor-cli",
+            "scopes": ["openid"],
+            "extra_params": {},
+        });
+        let config: OidcClientConfig = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(config.gateway_login, None);
+        assert_eq!(serde_json::to_value(config).unwrap(), old);
+    }
 
     #[test]
     fn harness_override_keeps_the_existing_wire_name() {

@@ -28,13 +28,15 @@ use serde_json::json;
 
 use crate::fleet::{Phase, RequestGuard, WakeResult};
 use crate::instance_api::instance_url;
+use crate::login::routes::conflict_answer;
+use crate::login::Login;
 use crate::route::{route, route_host, RouteError};
 use crate::settings::{GatewaySettings, Routing};
 use crate::supervisor::Supervisor;
 use crate::wake_gate::{may_wake, WakeRefusal};
 
 /// The login configuration route, answered by the gateway while an
-/// instance sleeps.
+/// instance sleeps, and always when the login host is on.
 const CLIENT_CONFIG_PATH: &str = "/auth/v1/client-config";
 
 /// `Retry-After` of a `503 instance_unavailable`.
@@ -60,6 +62,7 @@ const HOP_BY_HOP: [&str; 8] = [
 pub struct GatewayState {
     settings: GatewaySettings,
     verifier: OidcVerifier,
+    login: Option<Login>,
     supervisor: Supervisor,
     http: reqwest::Client,
 }
@@ -77,12 +80,23 @@ impl GatewayState {
             .no_proxy()
             .build()
             .map_err(|error| format!("cannot build the HTTP client: {error}"))?;
+        let login = settings.login.clone().map(Login::new).transpose()?;
         Ok(Self {
             settings,
             verifier,
+            login,
             supervisor,
             http,
         })
+    }
+
+    /// Logs what would stop every login, when the login host is on.
+    pub async fn check_login(&self) {
+        if let Some(login) = &self.login {
+            login
+                .check(&self.settings.routing, self.supervisor.fleet())
+                .await;
+        }
     }
 
     /// The supervisor.
@@ -116,17 +130,24 @@ async fn proxy(
     if request.headers().contains_key("service-worker") {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .or_else(|| request.uri().authority().map(|a| a.as_str()))
+        .unwrap_or_default();
+    // Before any instance: in path mode too, the login host serves no
+    // instance, whose page could then read a login.
+    if let Some(login) = state.login.as_ref().filter(|login| login.serves(host)) {
+        let fleet = state.supervisor.fleet();
+        if login.conflict(&state.settings.routing, fleet).is_some() {
+            return conflict_answer();
+        }
+        return login.handle(request).await;
+    }
     let routed = match &state.settings.routing {
         Routing::Path => route(&target),
-        Routing::Host { base_domain } => {
-            let host = request
-                .headers()
-                .get(header::HOST)
-                .and_then(|value| value.to_str().ok())
-                .or_else(|| request.uri().authority().map(|a| a.as_str()))
-                .unwrap_or_default();
-            route_host(host, base_domain, &target)
-        }
+        Routing::Host { base_domain } => route_host(host, base_domain, &target),
     };
     let path = match routed {
         Ok(path) => path,
@@ -140,6 +161,13 @@ async fn proxy(
     ) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let asks_client_config = request.method() == Method::GET
+        && path.upstream.split('?').next() == Some(CLIENT_CONFIG_PATH);
+    // With a login host the gateway is the only source: an instance cannot
+    // know it, and must not name another one.
+    if asks_client_config && state.login.is_some() {
+        return client_config(&state.settings);
+    }
     // Only the owner's verified requests are activity: a scanner's
     // tokenless 200 or 404 must not keep the instance awake.
     let owner_request = may_wake(
@@ -156,12 +184,8 @@ async fn proxy(
         match guard.phase() {
             Phase::Awake => break,
             phase => {
-                let upstream_path = path.upstream.split('?').next().unwrap_or("/");
-                if request.method() == Method::GET && upstream_path == CLIENT_CONFIG_PATH {
-                    return match &state.settings.client_config {
-                        Some(config) => Json(config.clone()).into_response(),
-                        None => StatusCode::NOT_FOUND.into_response(),
-                    };
+                if asks_client_config {
+                    return client_config(&state.settings);
                 }
                 let Phase::Asleep { owner, .. } = &phase else {
                     // A sleep or a wake in progress: only a verified token
@@ -201,6 +225,18 @@ async fn proxy(
         }
     }
     forward(&state, &namespace, &path.upstream, request, guard).await
+}
+
+/// The login configuration, as the server answers it.
+fn client_config(settings: &GatewaySettings) -> Response {
+    match &settings.client_config {
+        Some(config) => (
+            [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+            Json(config.clone()),
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// `min(--wake-wait, Prefer: wait=<seconds>)` (RFC 7240); an invalid

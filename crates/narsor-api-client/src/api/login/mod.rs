@@ -17,7 +17,6 @@
 mod discovery;
 mod flows;
 mod loopback;
-mod pkce;
 mod store;
 
 use std::fmt;

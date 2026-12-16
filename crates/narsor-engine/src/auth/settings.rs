@@ -431,6 +431,7 @@ impl SecuritySettings {
             scopes,
             extra_params,
             redirect_uri,
+            gateway_login: None,
         }))
     }
 

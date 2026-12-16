@@ -496,6 +496,7 @@ fn a_complete_network_client_config_is_accepted() {
                 "https://narsor.example.com".to_string(),
             )]),
             redirect_uri: Some("http://127.0.0.1:8400/callback".to_string()),
+            gateway_login: None,
         })
     );
 }
