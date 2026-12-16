@@ -288,6 +288,10 @@ helm upgrade --install narsor-gateway deploy/helm/narsor-gateway -n narsor-syste
   --set ingress.tls.secretName=narsor-wildcard-tls
 ```
 
+If the system namespace has a quota on `limits.cpu` and no LimitRange, add
+`--set resources.limits.cpu=500m`. See
+[The gateway in a namespace with a quota](../operations/gateway.md#the-gateway-in-a-namespace-with-a-quota).
+
 `nginx` is the ingress class of RKE2 and of most Rancher clusters;
 `kubectl get ingressclass` shows yours. Run exactly one gateway replica.
 All values, the routing modes and Ingress examples are in
@@ -332,6 +336,9 @@ gateway:
 values:
   server:
     trustedProxies: [10.42.0.0/16]
+    resources: {limits: {cpu: 500m}}           # for a quota on limits.cpu
+  controller:
+    resources: {limits: {cpu: 250m}}
   backend:                    # seeds backend.yaml; maxConcurrentTasks sets server.max_concurrent_tasks
     maxConcurrentTasks: 1
     defaultResources: {cpuMillicores: 500, memoryMib: 512}
@@ -369,6 +376,14 @@ namespace quota, and raise `backend.maxResources` (`max_task_resources` of
 the seeded `backend.yaml`) after they do; or lower
 the task resources further. `narsor-admin doctor` reports the outcome
 `quota-fits-task` and names the quota that is too small.
+
+Some Rancher projects set a quota but no LimitRange. Kubernetes then refuses
+a Pod when one of its containers lacks a value that the quota constrains.
+The `rancher-kyverno` profile sets the CPU limits of the server and the
+controller for this reason; keep them, or add them to the `values` of your
+own profile. `quota-fits-task` names each container and value that is
+missing. See
+[A quota without a LimitRange](../operations/cluster-contract.md#a-quota-without-a-limitrange).
 
 ## 8. Create the user's namespace (`existing` mode only)
 
@@ -425,7 +440,8 @@ When an outcome is not delivered or unverified, `add` stops with the
 instance at 0 replicas and names the outcomes:
 
 - `task-storage-deletes` or `quota-fits-task`: Narsor needs these to work.
-  Fix the StorageClass or the quota, then run the same command again.
+  Fix the StorageClass or the quota, or set the values that
+  `quota-fits-task` names in `admin.yaml`. Then run the same command again.
 - A hardening outcome: fix the cluster or the profile and run the same
   command again, or accept the outcome:
   ```bash

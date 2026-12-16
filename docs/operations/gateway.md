@@ -138,6 +138,28 @@ each new release's image (see
 | `ingress.enabled`, `.className`, `.host`, `.path`, `.tls.secretName`, `.annotations` | off, empty, empty, `/u/`, empty, `{}` | the optional shared Ingress; in host mode its rule is `*.<baseDomain>`, path `/` (`host` and `path` are for path mode) |
 | `podLabels` | `{}` | extra labels of the gateway Pod |
 
+### The gateway in a namespace with a quota
+
+The gateway has no CPU limit by default. When the system namespace has a
+ResourceQuota on `limits.cpu` and no LimitRange, Kubernetes refuses the
+gateway Pod. Set a CPU limit:
+
+```bash
+--set resources.limits.cpu=500m
+```
+
+An update starts the new gateway Pod before it stops the old one. The quota
+must have room for two gateway Pods, or the update stops:
+
+| Quota key | Two gateway Pods |
+| --- | --- |
+| `requests.cpu` | `100m` |
+| `requests.memory` | `128Mi` |
+| `limits.cpu` | `1` |
+| `limits.memory` | `512Mi` |
+
+`narsor-admin doctor` does not check the gateway or its namespace.
+
 ## When an instance sleeps
 
 ```mermaid

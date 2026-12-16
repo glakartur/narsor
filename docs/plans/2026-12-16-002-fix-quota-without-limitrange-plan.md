@@ -1,7 +1,7 @@
 ---
 title: "fix: Run in a namespace with a quota and no LimitRange"
 type: fix
-status: active
+status: completed
 date: 2026-12-16
 origin: docs/brainstorms/2026-12-16-quota-without-limitrange-requirements.md
 ---

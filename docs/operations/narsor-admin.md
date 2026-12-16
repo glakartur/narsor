@@ -164,9 +164,10 @@ and the controller start. In order, `add`:
    `backend.yaml`; a broken rule stops the command.
    It checks `task-storage-deletes`. When that outcome is not delivered,
    `add` prints the report and stops: nothing was written.
-2. **Installs, held.** It skips this step when the release is already
-   installed, and does not change the chart (only `upgrade` does). It
-   refuses an absent namespace in the `existing` mode, and in the `create`
+2. **Installs, held.** It skips this step when the instance has already
+   started, and does not change the chart (only `upgrade` does). While the
+   release is still at 0 replicas, a rerun installs it again with the
+   current `admin.yaml`. The step refuses an absent namespace in the `existing` mode, and in the `create`
    mode a Namespace or a Secret of the instance that `narsor-admin` did not
    create (no label `app.kubernetes.io/created-by: narsor-admin`), unless
    you pass `--adopt`. In the `create` mode it creates the Namespace with
@@ -214,7 +215,12 @@ then run the same command again; add `--accept <outcome>` to accept. A
 rerun continues where `add` stopped: it keeps the Namespace and the
 Secrets it made, so the bootstrap code stays the one the server registers.
 An outcome needed to function (`task-storage-deletes`, `quota-fits-task`)
-cannot be accepted: fix the cluster.
+cannot be accepted: fix the cluster, or the chart values in `admin.yaml`
+when `quota-fits-task` names a missing value.
+
+A rerun does not change `backend.yaml`, which the chart writes only once.
+To change the task resources of a held instance, edit the ConfigMap
+`narsor-controller-config`.
 
 ### `narsor-admin doctor <user>`
 
@@ -246,7 +252,9 @@ The checks run with your rights and change nothing:
 
 - `task-storage-deletes` reads the StorageClass that `backend.yaml` names.
 - `quota-fits-task` compares every ResourceQuota and LimitRange of the
-  namespace with the server, the controller and the largest task.
+  namespace with the server, the controller and the largest task. It also
+  names each container that lacks a value the quota constrains: see
+  [A quota without a LimitRange](cluster-contract.md#a-quota-without-a-limitrange).
 - `no-privileged-pods` and `no-host-path` run
   `kubectl create --dry-run=server --as=system:serviceaccount:<namespace>:narsor-controller`
   of the controller's own task Pod: first unchanged (the control), then
