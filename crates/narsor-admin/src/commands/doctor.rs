@@ -183,7 +183,8 @@ pub struct CheckedConfig {
     backend: KubernetesBackendConfig,
     largest_task: TaskSize,
     task_image: String,
-    workloads: Demand,
+    /// The Deployments that run next to the tasks.
+    workloads: Vec<Value>,
 }
 
 /// Checks `config` with the backend configuration rules and reads what
@@ -199,15 +200,11 @@ pub fn check_configuration(config: &InstanceConfig) -> Result<CheckedConfig> {
     }
     let backend: KubernetesBackendConfig = serde_yaml::from_str(&config.backend_yaml)
         .map_err(|error| AdminError::Failed(format!("backend.yaml: {error}")))?;
-    let mut workloads = Demand::default();
-    for deployment in &config.workloads {
-        workloads.add(&pod_demand(&deployment["spec"]["template"]["spec"]));
-    }
     Ok(CheckedConfig {
         largest_task: largest_task(&backend),
         backend,
         task_image: task_image(&config.catalogue)?,
-        workloads,
+        workloads: config.workloads.clone(),
     })
 }
 
@@ -462,64 +459,126 @@ pub fn selects(selector: &Value, labels: &BTreeMap<String, String>) -> bool {
     labels_match && expressions_match
 }
 
-/// CPU in millicores and memory in bytes.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Amount {
-    cpu_millicores: f64,
-    memory_bytes: f64,
-}
+/// The values of a container that a quota can constrain.
+const COMPUTE: [(&str, &str); 4] = [
+    ("requests", "cpu"),
+    ("requests", "memory"),
+    ("limits", "cpu"),
+    ("limits", "memory"),
+];
 
-/// What Pods request and are limited to.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Demand {
-    requests: Amount,
-    limits: Amount,
-}
-
-impl Demand {
-    fn add(&mut self, other: &Demand) {
-        for (sum, part) in [
-            (&mut self.requests, other.requests),
-            (&mut self.limits, other.limits),
-        ] {
-            sum.cpu_millicores += part.cpu_millicores;
-            sum.memory_bytes += part.memory_bytes;
-        }
-    }
-
-    fn of_task(size: TaskSize) -> Self {
-        let amount = Amount {
-            cpu_millicores: size.cpu_millicores as f64,
-            memory_bytes: (size.memory_mib * MIB) as f64,
-        };
-        Self {
-            requests: amount,
-            limits: amount,
-        }
-    }
-}
+/// An amount for each value of [`COMPUTE`]: CPU in millicores, memory in
+/// bytes.
+type Demand = [f64; COMPUTE.len()];
 
 const MIB: u64 = 1024 * 1024;
 
-/// The sum of the containers' requests and limits of a Pod spec.
-fn pod_demand(spec: &Value) -> Demand {
-    let mut demand = Demand::default();
-    for container in spec["containers"].as_array().into_iter().flatten() {
-        let resources = &container["resources"];
-        let amount = |of: &str| Amount {
-            cpu_millicores: cpu_millicores(&resources[of]["cpu"]).unwrap_or(0.0),
-            memory_bytes: bytes(&resources[of]["memory"]).unwrap_or(0.0),
+/// A task requests and is limited to its size.
+fn task_demand(size: TaskSize) -> Demand {
+    let (cpu, memory) = (size.cpu_millicores as f64, (size.memory_mib * MIB) as f64);
+    [cpu, memory, cpu, memory]
+}
+
+/// The index in [`COMPUTE`] of the value a quota constrains with `key`:
+/// `limits.cpu`, `requests.cpu` or its short form `cpu`.
+fn constrained(key: &str) -> Option<usize> {
+    COMPUTE.iter().position(|(kind, resource)| {
+        key.strip_prefix(kind)
+            .and_then(|rest| rest.strip_prefix('.'))
+            == Some(resource)
+            || (*kind == "requests" && key == *resource)
+    })
+}
+
+/// The amount of a `cpu` or `memory` quantity.
+fn amount(resource: &str, quantity: &Value) -> Option<f64> {
+    if resource == "cpu" {
+        cpu_millicores(quantity)
+    } else {
+        bytes(quantity)
+    }
+}
+
+/// The limits a LimitRange sets per container.
+fn container_limits(limit_range: &Value) -> impl Iterator<Item = &Value> {
+    limit_range["spec"]["limits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|limit| limit["type"] == "Container")
+}
+
+/// The values of `container` as the cluster fills them: its own, else its
+/// own limit for a request, else the default of a LimitRange.
+fn filled(container: &Value, limit_ranges: &[Value]) -> [Option<f64>; COMPUTE.len()] {
+    COMPUTE.map(|(kind, resource)| {
+        // A value that is set but cannot be read is not missing.
+        let set = |values: &Value| {
+            let quantity = &values[resource];
+            (!quantity.is_null()).then(|| amount(resource, quantity).unwrap_or(0.0))
         };
-        demand.add(&Demand {
-            requests: amount("requests"),
-            limits: amount("limits"),
-        });
+        let default = |key: &str| {
+            limit_ranges
+                .iter()
+                .flat_map(container_limits)
+                .find_map(|limit| set(&limit[key]))
+        };
+        let resources = &container["resources"];
+        if kind == "requests" {
+            set(&resources["requests"])
+                .or_else(|| set(&resources["limits"]))
+                .or_else(|| default("defaultRequest"))
+        } else {
+            set(&resources["limits"]).or_else(|| default("default"))
+        }
+    })
+}
+
+/// The demand of the Pod of `deployment`: for each value the larger of the
+/// sum of its containers and its largest init container. Adds to `missing`
+/// the containers without a value that is `required`.
+fn pod_demand(
+    deployment: &Value,
+    limit_ranges: &[Value],
+    required: &BTreeSet<usize>,
+    missing: &mut Vec<String>,
+) -> Demand {
+    let name = |object: &Value| object["name"].as_str().unwrap_or_default().to_string();
+    let workload = name(&deployment["metadata"]);
+    let spec = &deployment["spec"]["template"]["spec"];
+    let mut demand_of = |list: &str, label: &str, combine: fn(f64, f64) -> f64| {
+        let mut demand = Demand::default();
+        for container in spec[list].as_array().into_iter().flatten() {
+            let values = filled(container, limit_ranges);
+            for (total, value) in demand.iter_mut().zip(values) {
+                *total = combine(*total, value.unwrap_or(0.0));
+            }
+            let absent: Vec<String> = required
+                .iter()
+                .filter(|index| values[**index].is_none())
+                .map(|index| format!("{}.{}", COMPUTE[*index].0, COMPUTE[*index].1))
+                .collect();
+            if !absent.is_empty() {
+                missing.push(format!(
+                    "{workload} {label} {}: {}",
+                    name(container),
+                    absent.join(" and ")
+                ));
+            }
+        }
+        demand
+    };
+    let init = demand_of("initContainers", "init container", f64::max);
+    let mut demand = demand_of("containers", "container", |sum, value| sum + value);
+    for (sum, largest) in demand.iter_mut().zip(init) {
+        *sum = sum.max(largest);
     }
     demand
 }
 
 /// `quota-fits-task`: no quota, or every ResourceQuota and LimitRange
-/// admits the server, the controller and the largest task.
+/// admits the server, the controller and the largest task. A quota refuses
+/// a Pod with a container that lacks a value the quota constrains.
 fn quota_fits_task(cluster: &dyn Cluster, namespace: &str, config: &CheckedConfig) -> Finding {
     let read = |kind: &str| {
         cluster
@@ -530,29 +589,45 @@ fn quota_fits_task(cluster: &dyn Cluster, namespace: &str, config: &CheckedConfi
         (Ok(quotas), Ok(limit_ranges)) => (quotas, limit_ranges),
         (Err(finding), _) | (_, Err(finding)) => return finding,
     };
-    let task = Demand::of_task(config.largest_task);
-    let mut needed = config.workloads;
-    needed.add(&task);
-    for quota in &quotas {
-        let name = quota["metadata"]["name"].as_str().unwrap_or_default();
-        for (key, hard) in string_map(&quota["spec"]["hard"]) {
-            let quantity = Value::String(hard.clone());
-            let (need, have) = match key.as_str() {
-                "cpu" | "requests.cpu" => {
-                    (needed.requests.cpu_millicores, cpu_millicores(&quantity))
-                }
-                "limits.cpu" => (needed.limits.cpu_millicores, cpu_millicores(&quantity)),
-                "memory" | "requests.memory" => (needed.requests.memory_bytes, bytes(&quantity)),
-                "limits.memory" => (needed.limits.memory_bytes, bytes(&quantity)),
-                _ => continue,
-            };
-            if have.is_some_and(|have| have < need) {
-                return Finding::NotDelivered(format!(
-                    "ResourceQuota {name} allows {key} {hard}, but the server, the controller \
-                     and the largest task need {}",
-                    shown(&key, need)
-                ));
-            }
+    let constraints: Vec<(&Value, String, String, usize)> = quotas
+        .iter()
+        .flat_map(|quota| {
+            string_map(&quota["spec"]["hard"])
+                .into_iter()
+                .filter_map(move |(key, hard)| {
+                    let index = constrained(&key)?;
+                    Some((&quota["metadata"]["name"], key, hard, index))
+                })
+        })
+        .collect();
+    let required = constraints.iter().map(|(.., index)| *index).collect();
+    let task = task_demand(config.largest_task);
+    let mut needed = task;
+    let mut missing = Vec::new();
+    for deployment in &config.workloads {
+        let demand = pod_demand(deployment, &limit_ranges, &required, &mut missing);
+        for (sum, part) in needed.iter_mut().zip(demand) {
+            *sum += part;
+        }
+    }
+    if !missing.is_empty() {
+        return Finding::NotDelivered(format!(
+            "a ResourceQuota requires values that are not set and that no LimitRange \
+             supplies: {}; set them in the values of the instance chart",
+            missing.join(", ")
+        ));
+    }
+    for (name, key, hard, index) in constraints {
+        let (_, resource) = COMPUTE[index];
+        let have = amount(resource, &Value::String(hard.clone()));
+        let need = needed[index];
+        if have.is_some_and(|have| have < need) {
+            return Finding::NotDelivered(format!(
+                "ResourceQuota {} allows {key} {hard}, but the server, the controller \
+                 and the largest task need {}",
+                name.as_str().unwrap_or_default(),
+                shown(resource, need)
+            ));
         }
     }
     for limit_range in &limit_ranges {
@@ -565,9 +640,9 @@ fn quota_fits_task(cluster: &dyn Cluster, namespace: &str, config: &CheckedConfi
             if !matches!(limit["type"].as_str(), Some("Container" | "Pod")) {
                 continue;
             }
-            let too_small = cpu_millicores(&limit["max"]["cpu"])
-                .is_some_and(|max| max < task.limits.cpu_millicores)
-                || bytes(&limit["max"]["memory"]).is_some_and(|max| max < task.limits.memory_bytes);
+            let too_small = COMPUTE.iter().zip(task).any(|((_, resource), size)| {
+                amount(resource, &limit["max"][resource]).is_some_and(|max| max < size)
+            });
             if too_small {
                 return Finding::NotDelivered(format!(
                     "LimitRange {name} caps a {} below the largest task ({}m CPU, {}Mi memory)",
@@ -581,8 +656,8 @@ fn quota_fits_task(cluster: &dyn Cluster, namespace: &str, config: &CheckedConfi
     Finding::Delivered
 }
 
-fn shown(key: &str, amount: f64) -> String {
-    if key.contains("cpu") {
+fn shown(resource: &str, amount: f64) -> String {
+    if resource == "cpu" {
         format!("{amount:.0}m")
     } else {
         format!("{:.0}Mi", amount / MIB as f64)
