@@ -974,35 +974,48 @@ pub fn verdict(
     verdict
 }
 
-/// Why `blocking` stops the install, and what the operator can do.
-pub fn blocking_reason(blocking: &[(OutcomeId, AcceptedState)]) -> String {
-    let mut parts: Vec<String> = [AcceptedState::NotDelivered, AcceptedState::Unverified]
-        .into_iter()
-        .filter_map(|state| {
-            let names: Vec<&str> = blocking
+impl Verdict {
+    /// Why the blocking outcomes stop the install, and what the operator
+    /// can do. A stopped run records nothing, so the command it names also
+    /// has the outcomes this run accepted beyond `earlier`.
+    pub fn blocking_reason(&self, earlier: &Acceptances) -> String {
+        let blocking = &self.blocking;
+        let mut parts: Vec<String> = [AcceptedState::NotDelivered, AcceptedState::Unverified]
+            .into_iter()
+            .filter_map(|state| {
+                let names: Vec<&str> = blocking
+                    .iter()
+                    .filter(|(_, found)| *found == state)
+                    .map(|(id, _)| id.name())
+                    .collect();
+                (!names.is_empty()).then(|| format!("{state}: {}", names.join(", ")))
+            })
+            .collect();
+        if blocking.iter().any(|(id, _)| id.needed_to_function()) {
+            parts.push(
+                "an outcome needed to function cannot be accepted, fix the cluster".to_string(),
+            );
+        }
+        let mut accept: Vec<&str> = blocking
+            .iter()
+            .filter(|(id, _)| !id.needed_to_function())
+            .map(|(id, _)| id.name())
+            .collect();
+        if !accept.is_empty() {
+            let accepted_now = self
+                .accepted
                 .iter()
-                .filter(|(_, found)| *found == state)
-                .map(|(id, _)| id.name())
-                .collect();
-            (!names.is_empty()).then(|| format!("{state}: {}", names.join(", ")))
-        })
-        .collect();
-    if blocking.iter().any(|(id, _)| id.needed_to_function()) {
-        parts.push("an outcome needed to function cannot be accepted, fix the cluster".to_string());
+                .filter(|(name, acceptance)| earlier.get(*name) != Some(*acceptance))
+                .map(|(name, _)| name.as_str());
+            accept.extend(accepted_now);
+            parts.push(format!(
+                "fix the cluster, or accept the hardening outcomes in one command with \
+                 `instance add --accept {}`",
+                accept.join(" --accept ")
+            ));
+        }
+        parts.join("; ")
     }
-    let hardening: Vec<&str> = blocking
-        .iter()
-        .filter(|(id, _)| !id.needed_to_function())
-        .map(|(id, _)| id.name())
-        .collect();
-    if !hardening.is_empty() {
-        parts.push(format!(
-            "fix the cluster, or accept the hardening outcomes in one command with \
-             `instance add --accept {}`",
-            hardening.join(" --accept ")
-        ));
-    }
-    parts.join("; ")
 }
 
 /// Prints one line per outcome; `accepted` marks the hardening outcomes
@@ -1074,7 +1087,7 @@ pub fn run(
     Err(AdminError::Failed(format!(
         "{}: {}",
         name.namespace,
-        blocking_reason(&verdict.blocking)
+        verdict.blocking_reason(&accepted)
     )))
 }
 

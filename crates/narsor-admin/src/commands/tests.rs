@@ -1122,6 +1122,24 @@ fn a_probe_pod_that_cannot_answer_leaves_the_outcomes_unverified_and_is_deleted(
 }
 
 #[test]
+fn a_probe_pod_never_runs_an_image_without_a_digest() {
+    let cluster = cluster_without_impersonation();
+    cluster
+        .releases
+        .borrow_mut()
+        .get_mut("narsor-u-alice")
+        .unwrap()
+        .1["images"]["server"] = "r.example/narsor/server:latest".into();
+    let (result, out) = doctor_alice(&cluster, true);
+    result.expect_err("unverified");
+    assert!(
+        report_line(&out, "no-host-path").contains("not pinned by digest"),
+        "{out}"
+    );
+    assert!(created_pods(&cluster).is_empty());
+}
+
+#[test]
 fn a_probe_pod_that_stayed_is_reported_and_removed_by_the_next_run() {
     let cluster = cluster_without_impersonation();
     cluster.fail_once.set(Some("delete_pod"));
@@ -1233,6 +1251,8 @@ fn a_stopped_add_names_both_states_and_shows_no_acceptance_it_did_not_record() {
     for part in [
         "not delivered: task-egress-limited;",
         "unverified: no-privileged-pods, controller-protected;",
+        // This run did not record no-host-path: the next one needs it too.
+        "--accept no-host-path`",
     ] {
         assert!(error.contains(part), "{error}");
     }

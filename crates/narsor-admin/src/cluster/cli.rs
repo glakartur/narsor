@@ -24,6 +24,8 @@ use crate::{AdminError, Result};
 const POD_POLL: Duration = Duration::from_secs(2);
 /// The most of a Pod's log that is read.
 const POD_LOG_LIMIT: &str = "--limit-bytes=1048576";
+/// How long one read of a Pod may take, so that the wait for it ends.
+const POD_READ_TIMEOUT: &str = "--request-timeout=20s";
 /// How long a Pod's deletion may take: on a node that does not answer it
 /// never ends.
 const POD_DELETE_TIMEOUT: &str = "--timeout=30s";
@@ -275,7 +277,19 @@ impl CliCluster {
     }
 
     fn get_object(&self, namespace: Option<&str>, kind: &str, name: &str) -> Result<Option<Value>> {
+        self.get_object_with(namespace, kind, name, &[])
+    }
+
+    /// [`Self::get_object`] with more `kubectl` options.
+    fn get_object_with(
+        &self,
+        namespace: Option<&str>,
+        kind: &str,
+        name: &str,
+        options: &[&str],
+    ) -> Result<Option<Value>> {
         let mut args = vec!["get", kind, name, "--ignore-not-found", "-o", "json"];
+        args.extend(options);
         if let Some(namespace) = namespace {
             args.extend(["-n", namespace]);
         }
@@ -1020,12 +1034,21 @@ impl Cluster for CliCluster {
     fn finished_pod_log(&self, namespace: &str, name: &str, timeout: Duration) -> Result<String> {
         let deadline = Instant::now() + timeout;
         loop {
-            let pod = self.get_json(namespace, "pod", name)?.ok_or_else(|| {
-                AdminError::Cluster(format!("the Pod {name} was deleted before it ended"))
-            })?;
+            let pod = self
+                .get_object_with(Some(namespace), "pod", name, &[POD_READ_TIMEOUT])?
+                .ok_or_else(|| {
+                    AdminError::Cluster(format!("the Pod {name} was deleted before it ended"))
+                })?;
             let phase = pod["status"]["phase"].as_str().unwrap_or_default();
             if matches!(phase, "Succeeded" | "Failed") {
-                let log = self.kubectl(&["logs", name, "-n", namespace, POD_LOG_LIMIT]);
+                let log = self.kubectl(&[
+                    "logs",
+                    name,
+                    "-n",
+                    namespace,
+                    POD_LOG_LIMIT,
+                    POD_READ_TIMEOUT,
+                ]);
                 // A Pod that its node stopped or never started has no log.
                 return match log {
                     Ok(log) if phase == "Succeeded" || !log.trim().is_empty() => Ok(log),

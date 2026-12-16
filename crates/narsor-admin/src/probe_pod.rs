@@ -136,21 +136,24 @@ pub struct ProbeAnswers {
     answers: BTreeMap<String, DryRun>,
     /// Why the script stopped early.
     unreachable: Option<String>,
+    /// The last line that is not an answer: an error of the shell.
+    other: Option<String>,
 }
 
 impl ProbeAnswers {
-    /// Reads the log of a probe Pod; a line that is not an answer is
-    /// skipped.
+    /// Reads the log of a probe Pod.
     pub fn parse(log: &str) -> Self {
         let mut parsed = Self {
             answers: BTreeMap::new(),
             unreachable: None,
+            other: None,
         };
         for line in log.lines() {
             let mut fields = line.split(' ');
             let (Some(ANSWER), Some(name), Some(status), Some(text)) =
                 (fields.next(), fields.next(), fields.next(), fields.next())
             else {
+                parsed.other = Some(line.to_string());
                 continue;
             };
             let (Ok(status), Some(text)) = (status.parse::<u16>(), unhex(text)) else {
@@ -172,9 +175,12 @@ impl ProbeAnswers {
     /// The answer to `request`; an error when there is none.
     pub fn get(&self, request: Request) -> Result<DryRun> {
         self.answers.get(request.name()).cloned().ok_or_else(|| {
-            AdminError::Cluster(match &self.unreachable {
-                Some(reason) => format!("the probe Pod cannot reach the API server: {reason}"),
-                None => "the probe Pod printed no answer".to_string(),
+            AdminError::Cluster(match (&self.unreachable, &self.other) {
+                (Some(reason), _) => {
+                    format!("the probe Pod cannot reach the API server: {reason}")
+                }
+                (None, Some(line)) => format!("the probe Pod printed no answer, but: {line}"),
+                (None, None) => "the probe Pod printed no answer".to_string(),
             })
         })
     }
@@ -326,13 +332,11 @@ esac
 
     #[test]
     fn a_missing_answer_is_an_error_with_its_reason() {
-        let cut = format!(
-            "noise\n{}narsor-probe privileged 403",
-            answer_line("control", 201, "")
-        );
+        let cut = format!("{}sh: noise\n", answer_line("control", 201, ""));
         let cut = ProbeAnswers::parse(&cut);
         assert_eq!(cut.get(Request::ControlPod).unwrap(), DryRun::Accepted);
-        assert!(cut.get(Request::PrivilegedPod).is_err());
+        let error = cut.get(Request::PrivilegedPod).unwrap_err().to_string();
+        assert!(error.contains("sh: noise"), "{error}");
 
         let unreachable = ProbeAnswers::parse(&answer_line(
             "control",

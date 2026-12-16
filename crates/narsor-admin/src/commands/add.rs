@@ -93,7 +93,7 @@ pub fn run(
         return Err(AdminError::Failed(format!(
             "{} is not installed, nothing was written: {}",
             name.namespace,
-            doctor::blocking_reason(&verdict.blocking)
+            verdict.blocking_reason(&earlier_acceptance)
         )));
     }
 
@@ -136,7 +136,7 @@ pub fn run(
         return Err(AdminError::Failed(format!(
             "{} {state}: {}; rerun the same command to go on",
             name.namespace,
-            doctor::blocking_reason(&verdict.blocking)
+            verdict.blocking_reason(&earlier_acceptance)
         )));
     }
     if held {
