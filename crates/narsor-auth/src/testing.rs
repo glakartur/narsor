@@ -36,6 +36,10 @@ pub struct FakeLogin {
     pub refresh_tokens: bool,
     /// The user presses "cancel".
     pub denies: bool,
+    /// The ID token lacks the nonce of the authorization request.
+    pub forgets_nonce: bool,
+    /// The answer to every refresh, instead of new tokens.
+    pub refresh_error: Option<(StatusCode, &'static str)>,
     /// The answer of the revocation endpoint; `None`: there is none.
     pub revocation: Option<StatusCode>,
     /// The query of every authorization request.
@@ -67,6 +71,8 @@ impl FakeIssuer {
             login: Arc::new(Mutex::new(FakeLogin {
                 refresh_tokens: true,
                 denies: false,
+                forgets_nonce: false,
+                refresh_error: None,
                 revocation: Some(StatusCode::OK),
                 authorizations: Vec::new(),
                 token_forms: Vec::new(),
@@ -195,6 +201,9 @@ async fn token(
     let field = |name: &str| form.get(name).map(String::as_str).unwrap_or_default();
     let hour = chrono::Duration::hours(1);
     let mut answer = json!({"token_type": "Bearer", "expires_in": 3600});
+    if let (Some((status, error)), "refresh_token") = (login.refresh_error, field("grant_type")) {
+        return oauth_error(status, error);
+    }
     match field("grant_type") {
         "authorization_code" => {
             let Some(asked) = login.codes.remove(field("code")) else {
@@ -205,7 +214,11 @@ async fn token(
             {
                 return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant");
             }
-            let nonce = json!({ "nonce": asked["nonce"] });
+            let nonce = if login.forgets_nonce {
+                json!({})
+            } else {
+                json!({ "nonce": asked["nonce"] })
+            };
             answer["id_token"] = json!(issuer.sign(LOGIN_SUBJECT, CLIENT_ID, hour, nonce));
             if login.refresh_tokens {
                 answer["refresh_token"] = json!("refresh-1");

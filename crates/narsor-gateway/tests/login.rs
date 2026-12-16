@@ -315,6 +315,15 @@ async fn forged_callbacks_and_foreign_redirects_are_refused() {
 
 #[tokio::test]
 async fn an_unusable_secret_stops_only_the_login_and_is_never_shown() {
+    // Every task of this test runs on this thread.
+    let log = Log::default();
+    let writer = log.clone();
+    let _capture = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
     let gateway = Gateway::path_mode().await;
     for secret in [Some("wrong-secret"), None] {
         match secret {
@@ -334,10 +343,42 @@ async fn an_unusable_secret_stops_only_the_login_and_is_never_shown() {
         let instance = gateway.get("narsor.example", "/u/alice/x").await;
         assert_eq!(instance.text().await.unwrap(), "instance");
     }
+    let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(logged.contains("refuses the client: check the client id and secret"));
+    assert!(logged.contains("cannot read the client secret"));
+    for secret in ["wrong-secret", "provider-code-", VERIFIER] {
+        assert!(!logged.contains(secret), "{logged}");
+    }
     // A repaired secret needs no restart.
     std::fs::write(&gateway.secret_file, CLIENT_SECRET).unwrap();
     let (callback, cookie) = gateway.sign_in(None).await;
     assert_eq!(gateway.callback(&callback, &cookie).await.status(), 200);
+}
+
+/// What the gateway logs.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn an_id_token_without_the_nonce_gives_no_code() {
+    let gateway = Gateway::path_mode().await;
+    gateway.issuer.login().forgets_nonce = true;
+
+    let (callback, cookie) = gateway.sign_in(Some(LOOPBACK)).await;
+    let delivered = gateway.callback(&callback, &cookie).await;
+
+    assert!(location(&delivered).contains("?error=server_error&"));
 }
 
 #[tokio::test]
@@ -396,6 +437,14 @@ async fn only_refreshes_are_relayed_and_only_with_their_token() {
     );
     let (_, refused) = refresh("revoked").await;
     assert_eq!(refused["error"], "invalid_grant");
+    // A busy provider must not look like an expired login.
+    gateway.issuer.login().refresh_error =
+        Some((StatusCode::TOO_MANY_REQUESTS, "temporarily_unavailable"));
+    let (status, failed) = refresh("refresh-1").await;
+    assert_eq!(
+        (status.as_u16(), &failed["error"]),
+        (502, &json!("server_error"))
+    );
 }
 
 #[tokio::test]

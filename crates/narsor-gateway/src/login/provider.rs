@@ -27,6 +27,9 @@ const DEADLINE: Duration = Duration::from_secs(9);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long the discovery document is believed.
 const DISCOVERY_AGE: Duration = Duration::from_secs(3600);
+/// How long no new attempt is made after discovery failed: without it every
+/// call in an outage would wait for its own timeout, one after another.
+const DISCOVERY_RETRY: Duration = Duration::from_secs(30);
 /// Provider calls at the same time: anyone can ask for one.
 const MAX_CALLS: usize = 32;
 /// Clock-skew allowance for the ID token.
@@ -63,11 +66,18 @@ struct Metadata {
     revocation_endpoint: Option<String>,
 }
 
+/// The discovery document, and when to ask for it again.
+#[derive(Default)]
+struct Discovery {
+    metadata: Option<Metadata>,
+    next: Option<Instant>,
+}
+
 /// The provider, as this client sees it.
 pub struct Provider {
     settings: ClientSettings,
     http: reqwest::Client,
-    metadata: Mutex<Option<(Instant, Metadata)>>,
+    discovery: Mutex<Discovery>,
     calls: Semaphore,
 }
 
@@ -82,7 +92,7 @@ impl Provider {
         Ok(Self {
             settings,
             http,
-            metadata: Mutex::new(None),
+            discovery: Mutex::default(),
             calls: Semaphore::new(MAX_CALLS),
         })
     }
@@ -224,25 +234,21 @@ impl Provider {
     /// The discovery document: an hour old at most, or an older one while the
     /// provider does not answer.
     async fn metadata(&self) -> Result<Metadata, ProviderError> {
-        let mut cached = self.metadata.lock().await;
-        if let Some((at, metadata)) = cached.as_ref() {
-            if at.elapsed() < DISCOVERY_AGE {
-                return Ok(metadata.clone());
-            }
+        let mut discovery = self.discovery.lock().await;
+        if discovery.next.is_none_or(|next| Instant::now() >= next) {
+            let age = match self.discover().await {
+                Ok(metadata) => {
+                    discovery.metadata = Some(metadata);
+                    DISCOVERY_AGE
+                }
+                Err(error) => {
+                    tracing::error!(%error, "login: no usable discovery document");
+                    DISCOVERY_RETRY
+                }
+            };
+            discovery.next = Some(Instant::now() + age);
         }
-        match self.discover().await {
-            Ok(metadata) => {
-                *cached = Some((Instant::now(), metadata.clone()));
-                Ok(metadata)
-            }
-            Err(error) => {
-                tracing::error!(%error, "login: no usable discovery document");
-                cached
-                    .as_ref()
-                    .map(|(_, metadata)| metadata.clone())
-                    .ok_or(ProviderError::Unavailable)
-            }
-        }
+        discovery.metadata.clone().ok_or(ProviderError::Unavailable)
     }
 
     async fn discover(&self) -> Result<Metadata, String> {
@@ -311,21 +317,29 @@ impl Provider {
             .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
             .take(64)
             .collect();
-        if status == StatusCode::UNAUTHORIZED
-            || matches!(error.as_str(), "invalid_client" | "unauthorized_client")
-        {
-            tracing::error!(
-                %status, error, client_id = self.settings.client_id,
-                "login: the identity provider refuses the client: check the client id and secret"
-            );
-            return Err(ProviderError::Unavailable);
+        match error.as_str() {
+            // `invalid_request` too: the gateway's requests are well-formed,
+            // so it can only be about the code or token in them.
+            "invalid_grant" | "invalid_request" if status != StatusCode::TOO_MANY_REQUESTS => {
+                tracing::warn!(%status, error, "login: the identity provider refused a code or token");
+                Err(ProviderError::Refused)
+            }
+            "invalid_client" | "unauthorized_client" => Err(self.client_refused(status, &error)),
+            _ if status == StatusCode::UNAUTHORIZED => Err(self.client_refused(status, &error)),
+            // A rate limit or an outage: the user's login is still good.
+            _ => {
+                tracing::error!(%status, error, "login: the identity provider did not do a request");
+                Err(ProviderError::Unavailable)
+            }
         }
-        tracing::warn!(%status, error, "login: the identity provider refused a request");
-        if status.is_client_error() && !error.is_empty() {
-            Err(ProviderError::Refused)
-        } else {
-            Err(ProviderError::Unavailable)
-        }
+    }
+
+    fn client_refused(&self, status: StatusCode, error: &str) -> ProviderError {
+        tracing::error!(
+            %status, error, client_id = self.settings.client_id,
+            "login: the identity provider refuses the client: check the client id and secret"
+        );
+        ProviderError::Unavailable
     }
 }
 

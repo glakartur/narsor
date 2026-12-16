@@ -372,8 +372,11 @@ fn login(
                 .to_string(),
         );
     }
-    if published.scopes.is_empty() {
-        published.scopes.push("openid".to_string());
+    // The published scopes stay as configured: a login without the gateway
+    // (`--client-id`) has another default.
+    let mut scopes = published.scopes.clone();
+    if scopes.is_empty() {
+        scopes.push("openid".to_string());
     } else if !published.scopes.iter().any(|scope| scope == "openid") {
         problems.push(
             "--oidc-client-scopes must contain openid with --login-url: the gateway checks the \
@@ -400,7 +403,7 @@ fn login(
             issuer: published.issuer.clone(),
             client_id: published.client_id.clone(),
             secret_file: secret_file.clone(),
-            scopes: published.scopes.clone(),
+            scopes,
             extra_params: published.extra_params.clone(),
             callback: format!("{origin}{CALLBACK_PATH}"),
         },
@@ -493,6 +496,8 @@ mod tests {
         let login_settings = settings.login.expect("the login is on");
         assert_eq!(login_settings.host, "auth.narsor.example");
         assert_eq!(login_settings.client.scopes, ["openid"]);
+        let published = settings.client_config.expect("published");
+        assert!(published.scopes.is_empty() && published.gateway_login.is_some());
         assert_eq!(
             login_settings.client.callback,
             "https://auth.narsor.example/callback"

@@ -35,6 +35,24 @@ const UNAVAILABLE: &str =
 const STYLE: &str = "body{font:1.1em/1.5 sans-serif;max-width:36em;margin:4em auto;padding:0 1em}\
                      .code{font:bold 2em monospace;letter-spacing:.1em}";
 
+/// Why a sign-in gave no code: the OAuth `error` its program gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SignInError {
+    /// The user or the provider refused.
+    Denied,
+    /// The reason is in the log.
+    Failed,
+}
+
+impl SignInError {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Denied => "access_denied",
+            Self::Failed => "server_error",
+        }
+    }
+}
+
 impl Login {
     /// Answers a request to the login host. Nothing here reaches an instance.
     pub(crate) async fn handle(&self, request: Request) -> Response {
@@ -129,30 +147,29 @@ impl Login {
                 .provider
                 .exchange(code, &callback.verifier, &callback.nonce)
                 .await
-                .map_err(|_| "server_error"),
+                .map_err(|_| SignInError::Failed),
             Err(error) => Err(error),
         };
         let delivered = match outcome {
-            Ok(tokens) => self
-                .logins
-                .finish(&callback, tokens, Instant::now())
-                .ok_or("expired"),
+            Ok(tokens) => match self.logins.finish(&callback, tokens, Instant::now()) {
+                Some(code) => Ok(code),
+                // The login ended, or another browser finished it.
+                None => return with_cookie(stale_page(), &forget),
+            },
             Err(error) => {
                 self.logins.fail(&callback, Instant::now());
                 Err(error)
             }
         };
         match (&callback.redirect, delivered) {
-            // Its program already has an outcome, or none any more.
-            (_, Err("expired")) => stale_page(),
             (Some(redirect), Ok(code)) => {
                 redirect_to(&loopback_url(redirect, "code", &code), &forget)
             }
             (Some(redirect), Err(error)) => {
-                redirect_to(&loopback_url(redirect, "error", error), &forget)
+                redirect_to(&loopback_url(redirect, "error", error.code()), &forget)
             }
             (None, Ok(code)) => with_cookie(code_page(&code), &forget),
-            (None, Err("access_denied")) => with_cookie(
+            (None, Err(SignInError::Denied)) => with_cookie(
                 page(
                     StatusCode::OK,
                     "Login refused",
@@ -161,27 +178,27 @@ impl Login {
                 ),
                 &forget,
             ),
-            (None, Err(_)) => with_cookie(failure_page(), &forget),
+            (None, Err(SignInError::Failed)) => with_cookie(failure_page(), &forget),
         }
     }
 
     /// The provider's code, or the OAuth error the program gets.
-    fn provider_code<'a>(&self, params: &'a [(String, String)]) -> Result<&'a str, &'static str> {
+    fn provider_code<'a>(&self, params: &'a [(String, String)]) -> Result<&'a str, SignInError> {
         let other_issuer = params
             .iter()
             .any(|(name, value)| name == "iss" && value != self.provider.issuer());
         if other_issuer {
             tracing::error!("login: the callback names another issuer");
-            return Err("server_error");
+            return Err(SignInError::Failed);
         }
         if let Some((_, error)) = params.iter().find(|(name, _)| name == "error") {
             if error == "access_denied" {
-                return Err("access_denied");
+                return Err(SignInError::Denied);
             }
             tracing::error!(error = ?error.chars().take(64).collect::<String>(), "login: the identity provider answered an error");
-            return Err("server_error");
+            return Err(SignInError::Failed);
         }
-        single(params, "code").ok_or("server_error")
+        single(params, "code").ok_or(SignInError::Failed)
     }
 
     /// Only these two grants, and only their own fields, reach the provider:
