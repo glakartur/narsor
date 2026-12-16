@@ -35,5 +35,6 @@ pub mod dns_name;
 pub mod git;
 pub mod kube_access;
 pub mod kubernetes_backend;
+pub mod pkce;
 pub mod process_liveness;
 pub mod run_paths;

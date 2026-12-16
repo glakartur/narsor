@@ -103,6 +103,9 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "que
 narsor-server = { path = "crates/narsor-server" }
 narsor-web = { path = "crates/narsor-web" }
 narsor-controller = { path = "crates/narsor-controller" }
+# The login through the real gateway (tests/integration/gateway_login.rs).
+narsor-auth = { path = "crates/narsor-auth", features = ["test-support"] }
+narsor-gateway = { path = "crates/narsor-gateway" }
 narsor-controller-client = { path = "crates/narsor-controller-client" }
 narsor-controller-runtime = { path = "crates/narsor-controller-runtime" }
 narsor-engine = { path = "crates/narsor-engine" }

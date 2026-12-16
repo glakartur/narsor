@@ -506,6 +506,7 @@ mod tests {
             scopes: vec!["openid".to_string()],
             extra_params: BTreeMap::from([("audience".to_string(), "narsor".to_string())]),
             redirect_uri: None,
+            gateway_login: None,
         }
     }
 

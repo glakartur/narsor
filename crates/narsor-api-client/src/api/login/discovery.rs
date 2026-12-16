@@ -127,11 +127,9 @@ fn check_endpoint(issuer: &Url, name: &str, value: &str) -> Result<(), LoginErro
         ))
     };
     let url = Url::parse(value).map_err(|_| refused())?;
-    match url.scheme() {
-        "https" => Ok(()),
-        "http" if issuer.scheme() == "http" && narsor_shared::config::is_loopback_host(&url) => {
-            Ok(())
-        }
-        _ => Err(refused()),
+    if narsor_shared::config::is_protected_url(&url, issuer.scheme() == "http") {
+        Ok(())
+    } else {
+        Err(refused())
     }
 }

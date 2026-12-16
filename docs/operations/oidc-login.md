@@ -11,6 +11,10 @@ narsor-cli auth claim <code>     # once, for an instance without an owner
 narsor                            # the TUI
 ```
 
+Sections 1 to 3 describe a **public client**: the CLI signs in at the
+provider itself. When your provider offers only confidential clients (clients
+with a secret), use [the login through the gateway](#4-login-through-the-gateway-confidential-client).
+
 The server settings are in [the configuration reference](../user/configuration.md)
 and the network-mode setup is in [The control plane](server.md#network-mode).
 
@@ -68,8 +72,7 @@ provider that rotates refresh tokens does not revoke the login.
 login store. A configured source always wins over the login store.
 
 **Register one public client.** All instances of the platform share one
-client registration. It is a public client: there is no client secret
-anywhere. `narsor-cli auth logout` revokes the refresh token (when the
+client registration. It is a public client: the CLI has no client secret. `narsor-cli auth logout` revokes the refresh token (when the
 provider has a revocation endpoint) and deletes the file.
 
 ## 2. The settings
@@ -195,6 +198,9 @@ the server cannot verify.
 
 ### CAS
 
+For a public client. For a confidential client, see
+[the CAS service definition](#cas-as-a-confidential-client).
+
 1. Add an OIDC service definition for a public client: no client secret,
    PKCE required, `serviceId` that matches `http://127.0.0.1:8400/callback`.
 2. Set `supportedGrantTypes` to `authorization_code` and `refresh_token`,
@@ -252,7 +258,125 @@ narsor-cli --server https://narsor.example.com/u/ann auth whoami
 `auth login` prints `Signed in as <subject> at <issuer>.` when the server
 accepts the token.
 
-## 4. Troubleshooting
+## 4. Login through the gateway (confidential client)
+
+On a platform with `narsor-gateway`, the gateway can be the OIDC client. It
+keeps the client secret and runs the login on a host of its own. A user gives
+only the instance URL, as with a public client.
+
+```mermaid
+sequenceDiagram
+    participant C as narsor-cli
+    participant B as browser
+    participant G as gateway (login host)
+    participant I as identity provider
+    C->>G: start a login (PKCE challenge)
+    G-->>C: login URL
+    B->>G: open the login URL
+    G-->>B: redirect to the provider (state, nonce, PKCE)
+    B->>I: the user signs in
+    I-->>B: redirect to https://<login host>/callback
+    B->>G: callback
+    G->>I: exchange the code with the client secret
+    alt a browser on the same computer
+        G-->>B: redirect to 127.0.0.1 with a one-time code
+        B->>C: one-time code
+    else no local browser
+        G-->>B: page with a one-time code
+        B-->>C: the user types the code
+    end
+    C->>G: one-time code and PKCE verifier
+    G-->>C: tokens
+```
+
+The gateway stores no user token. The CLI keeps the tokens in its login store
+and refreshes and revokes them through the gateway.
+
+### Set it up
+
+1. **Update `narsor-cli`, `narsor` and `narsor-web` of every user first.** An
+   earlier CLI does not know this login. It tries the login of a public client,
+   and the provider refuses it.
+2. Select a login host that no instance uses, for example
+   `auth.narsor.example.com`. In host mode it can be below the base domain: the
+   wildcard DNS record and the wildcard certificate then cover it. In path mode
+   it needs a DNS record and a certificate of its own. Users' browsers and
+   computers must reach it over HTTPS.
+3. Register a confidential client at the provider:
+   - redirect URI: `https://auth.narsor.example.com/callback`, exactly;
+   - client authentication: `client_secret_basic`;
+   - grants: authorization code and, if you want the login to last longer than
+     the access token, refresh token;
+   - PKCE `S256`, when the provider has a setting for it;
+   - JWT access tokens with the audience of your instances.
+
+   Use only letters, digits, `.`, `_` and `-` in the client id and the secret.
+   Providers do not all decode other characters in the same way.
+4. Put the client secret in a Secret in the gateway's namespace. Read it from a
+   file, so that it does not go into the shell history:
+
+   ```bash
+   kubectl -n narsor-system create secret generic narsor-login-client \
+     --from-file=client-secret=./client-secret.txt
+   ```
+5. Set the values of the gateway chart:
+
+   ```yaml
+   oidc:
+     issuer: https://cas.example.com/cas/oidc
+     audience: narsor-api
+     clientId: narsor-gateway
+     # clientScopes: [openid]    the default; must contain openid
+   login:
+     host: auth.narsor.example.com
+     clientSecret: {name: narsor-login-client, key: client-secret}
+     # tls: {secretName: …}      when the certificate of the Ingress does not cover the host
+   ```
+
+The gateway then answers `GET /auth/v1/client-config` for every instance. The
+`oidc.client*` values of the instances are not used for this login.
+
+The gateway does not ask for `offline_access` unless `oidc.clientScopes` names
+it. Some providers need it for a refresh token; others refuse it. Without a
+refresh token the login works until the access token expires.
+
+### CAS as a confidential client
+
+A starting point for the service definition. **Check it against your CAS
+version.**
+
+- `clientId` and `clientSecret` as above, and
+  `serviceId: "^https://auth\\.narsor\\.example\\.com/callback$"`.
+- `supportedGrantTypes`: `authorization_code` and `refresh_token`;
+  `supportedResponseTypes`: `code`.
+- `generateRefreshToken: true`. It is `false` by default, and CAS then issues no
+  refresh token.
+- `jwtAccessToken: true`, with the audience that the instances expect.
+- The scope `openid`. Without it CAS sends no ID token, and the gateway refuses
+  the login.
+- The response mode must be `query` (the default).
+
+### Security
+
+- The login gives the result to the person who signs in: to a loopback address
+  on their computer, or as a code on their screen. A login URL that somebody else
+  sent gives the sender nothing.
+- **One risk stays.** A user who signs in with somebody else's link and then
+  sends them the code gives them the login. The page and the terminal warn about
+  this. Tell your users: enter the code only in your own terminal.
+- A typed code has 8 letters, works once and for 5 minutes. The fifth wrong code
+  ends the login.
+- A stolen refresh token can be used through the gateway without the client
+  secret. Protect `~/.cache/narsor/login/`.
+- Everyone who reaches the login host can start a login. The gateway limits the
+  logins in progress and the calls to the provider. Also set a request limit for
+  the login host at your ingress controller.
+- The access log of the ingress controller can contain the query of `/callback`.
+  The provider's code in it works once and only with the client secret.
+- **Do not give the name of a former login host to an instance.** Old logins in
+  the stores of users still send their refresh tokens to that address.
+
+## 5. Troubleshooting
 
 | Symptom | Cause and fix |
 |---|---|
@@ -262,4 +386,8 @@ accepts the token.
 | `invalid_grant` on refresh, "the login … has expired or was revoked" | The refresh token expired, was revoked, or was used twice with refresh token rotation. Run `narsor-cli auth login` again. |
 | Tokens are rejected right after login, or `exp`/`nbf` errors | The clock of the server or of the user's computer is wrong. The server allows 30 s of skew; synchronize the clocks (NTP). |
 | `auth login` says the instance publishes no login configuration | `server.oidc.client_id` is not set. Set it, or pass `--issuer` and `--client-id`. |
+| The login through the gateway fails with "the gateway cannot use the identity provider" | See the gateway log: `kubectl -n narsor-system logs deploy/narsor-gateway \| grep login:`. It names a missing or refused client secret, an unreachable provider or an unusable ID token. It never contains the secret. |
+| The provider refuses the redirect URI of an `auth login` on a platform with a login host | The CLI is older than the login through the gateway. Update it. |
+| `The gateway did not sign you in: login_host_conflict` | An instance has the name of the login host. `narsor-admin instance list` names it. Select another login host, or remove the instance. |
+| The browser shows a connection error for `127.0.0.1` after the sign-in | The browser is on another computer than the CLI. Use `narsor-cli auth login --device`. |
 | The discovery document names another issuer | The configured issuer must be equal to the `issuer` of the discovery document, including a trailing `/`. |

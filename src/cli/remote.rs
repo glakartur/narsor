@@ -47,6 +47,7 @@ use crate::controller_protocol::{
 use crate::domain::without_unsafe_chars;
 use crate::materials::{snapshot_paths, write_files, MaterialLimits, WriteMode};
 use narsor_protocol::api::MaterialOrigin;
+use narsor_protocol::api::{GatewayLogin, GATEWAY_REVOKE_PATH, GATEWAY_TOKEN_PATH};
 use narsor_protocol::controller::{
     MoveTaskTarget, OperatorCommand, OperatorCommandStatus, OwnerCommand,
     RefreshEnvironmentRequest, TaskEvent, MAIN_THREAD_ID,
@@ -759,7 +760,8 @@ pub enum AuthCommand {
         /// The loopback redirect URI (`http://127.0.0.1:8400/callback`).
         #[arg(long = "redirect-uri")]
         redirect_uri: Option<String>,
-        /// Sign in with a device code instead of a browser on this computer.
+        /// Sign in with a browser on another device: with a device code, or,
+        /// when the gateway signs you in, with a code to enter here.
         #[arg(long)]
         device: bool,
         /// Print the sign-in URL only; do not open a browser.
@@ -2338,10 +2340,11 @@ fn open_browser(url: &str) {
 
 /// The login configuration: the instance's, each given option replacing
 /// its field (`--extra-param` merged by key).
-async fn login_client(server: &str, options: &LoginOptions) -> Result<OidcClientConfig> {
-    let published = login::fetch_client_config(server)
-        .await
-        .map_err(|error| CliError::failure(error.to_string()))?;
+fn login_client(
+    server: &str,
+    published: Option<OidcClientConfig>,
+    options: &LoginOptions,
+) -> Result<OidcClientConfig> {
     let (issuer, client_id, mut scopes, mut extra, mut redirect_uri) = match published {
         Some(config) => (
             Some(config.issuer),
@@ -2387,20 +2390,167 @@ async fn login_client(server: &str, options: &LoginOptions) -> Result<OidcClient
         scopes,
         extra_params: extra,
         redirect_uri,
+        gateway_login: None,
     })
 }
 
-/// `auth login` without the process environment: signs in to `server`,
-/// stores the login in `login_dir`, and checks that the server accepts the
-/// token. `open` gets the sign-in URL (it is also printed on stderr).
+/// [`login_with_prompt`] with the terminal for a code of the gateway's page.
 pub async fn login(
     server: &str,
     options: LoginOptions,
     login_dir: &Path,
     open: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<LoginSummary> {
+    login_with_prompt(
+        server,
+        options,
+        login_dir,
+        open,
+        &mut TerminalPrompt::default(),
+    )
+    .await
+}
+
+/// Reads codes from stdin on a thread of its own: a read that nobody answers
+/// must not hold up the end of the process.
+#[derive(Default)]
+struct TerminalPrompt {
+    lines: Option<tokio::sync::mpsc::Receiver<String>>,
+}
+
+impl login::CodePrompt for TerminalPrompt {
+    fn ask(
+        &mut self,
+        login_url: &str,
+        again: bool,
+    ) -> futures::future::BoxFuture<'_, Option<String>> {
+        if again {
+            eprintln!("This is not the code. Compare it with the page and try again.");
+        } else {
+            eprintln!(
+                "Open this URL in any browser to sign in:\n{login_url}\nThen enter the code that \
+                 the page shows. Enter only a code of this login, and send it to nobody."
+            );
+        }
+        eprint!("Code from the page: ");
+        let lines = self.lines.get_or_insert_with(|| {
+            let (sender, lines) = tokio::sync::mpsc::channel(1);
+            std::thread::spawn(move || {
+                for line in std::io::stdin().lines().map_while(std::result::Result::ok) {
+                    if sender.blocking_send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+            lines
+        });
+        Box::pin(lines.recv())
+    }
+}
+
+/// `auth login` without the process environment: signs in to `server`,
+/// stores the login in `login_dir`, and checks that the server accepts the
+/// token. `open` gets the sign-in URL (it is also printed on stderr);
+/// `prompt` is asked for the code when no browser can bring it.
+pub async fn login_with_prompt(
+    server: &str,
+    options: LoginOptions,
+    login_dir: &Path,
+    open: &(dyn Fn(&str) + Send + Sync),
+    prompt: &mut dyn login::CodePrompt,
+) -> Result<LoginSummary> {
     let fail = |error: login::LoginError| CliError::failure(error.to_string());
-    let client = login_client(server, &options).await?;
+    let published = login::fetch_client_config(server).await.map_err(fail)?;
+    // An issuer or a client of the user's own means the public client login.
+    let own_client = options.issuer.is_some() || options.client_id.is_some();
+    let gateway = published
+        .as_ref()
+        .filter(|_| !own_client)
+        .and_then(|config| Some((config.clone(), config.gateway_login.clone()?)));
+    let stored = match gateway {
+        Some((config, gateway)) => {
+            gateway_sign_in(server, &options, config, &gateway, open, prompt).await?
+        }
+        None => {
+            let client = login_client(server, published, &options)?;
+            public_client_sign_in(server, &options, client, open).await?
+        }
+    };
+    let path = login::login_path(login_dir, server).map_err(fail)?;
+    login::save_login(&path, &stored).map_err(fail)?;
+    let api = ApiClient::remote(server, TokenSource::Login(path))
+        .map_err(|error| failure("Login", error))?;
+    match api.whoami().await {
+        Ok(who) => Ok(LoginSummary {
+            issuer: who.issuer,
+            subject: who.subject,
+            owner: who.owner,
+            claimed: who.claimed,
+        }),
+        Err(ClientError::Unauthorized) => Err(CliError::failure(format!(
+            "Signed in, but {server} rejects the token: check that the access token's \
+             audience is server.oidc.audience (scopes or extra parameters of the login \
+             configuration)."
+        ))),
+        Err(error) => Err(failure("Signed in, but who am I", error)),
+    }
+}
+
+/// Signs in through the gateway, which chose the client and its parameters.
+async fn gateway_sign_in(
+    server: &str,
+    options: &LoginOptions,
+    config: OidcClientConfig,
+    gateway: &GatewayLogin,
+    open: &(dyn Fn(&str) + Send + Sync),
+    prompt: &mut dyn login::CodePrompt,
+) -> Result<login::StoredLogin> {
+    let fail = |error: login::LoginError| CliError::failure(error.to_string());
+    if !options.scopes.is_empty() || !options.extra_params.is_empty() {
+        return Err(CliError::usage(
+            "the gateway of this instance signs you in and sets the scopes and parameters: \
+             leave out --scope and --extra-param (with --issuer or --client-id they apply to a \
+             login without the gateway)",
+        ));
+    }
+    let redirect_uri = options
+        .redirect_uri
+        .as_deref()
+        .map(crate::config::parse_redirect_uri)
+        .transpose()
+        .map_err(|error| CliError::usage(format!("--redirect-uri: {error}")))?;
+    let delivery = login::CodeDelivery::choose(options.device, redirect_uri, &options.environment);
+    let show = |url: &str| {
+        eprintln!(
+            "Open this URL to sign in:\n{url}\nIf the browser is on another computer, start again \
+             with --device."
+        );
+        open(url);
+    };
+    let tokens = login::gateway_login(gateway, &delivery, &show, prompt)
+        .await
+        .map_err(fail)?;
+    Ok(login::StoredLogin {
+        server_url: server.to_string(),
+        issuer: config.issuer,
+        client_id: config.client_id,
+        token_endpoint: login::gateway_endpoint(gateway, GATEWAY_TOKEN_PATH).map_err(fail)?,
+        revocation_endpoint: Some(
+            login::gateway_endpoint(gateway, GATEWAY_REVOKE_PATH).map_err(fail)?,
+        ),
+        scopes: config.scopes,
+        tokens,
+    })
+}
+
+/// Signs in at the provider itself, as a public client.
+async fn public_client_sign_in(
+    server: &str,
+    options: &LoginOptions,
+    client: OidcClientConfig,
+    open: &(dyn Fn(&str) + Send + Sync),
+) -> Result<login::StoredLogin> {
+    let fail = |error: login::LoginError| CliError::failure(error.to_string());
     let metadata = login::discover(&client.issuer).await.map_err(fail)?;
     let tokens =
         match login::choose_flow(options.device, &metadata, &options.environment).map_err(fail)? {
@@ -2437,7 +2587,6 @@ pub async fn login(
             }
         }
         .map_err(fail)?;
-    let path = login::login_path(login_dir, server).map_err(fail)?;
     let scopes = if client.scopes.is_empty() {
         login::DEFAULT_SCOPES
             .iter()
@@ -2446,35 +2595,15 @@ pub async fn login(
     } else {
         client.scopes.clone()
     };
-    login::save_login(
-        &path,
-        &login::StoredLogin {
-            server_url: server.to_string(),
-            issuer: metadata.issuer.clone(),
-            client_id: client.client_id.clone(),
-            token_endpoint: metadata.token_endpoint.clone(),
-            revocation_endpoint: metadata.revocation_endpoint.clone(),
-            scopes,
-            tokens,
-        },
-    )
-    .map_err(fail)?;
-    let api = ApiClient::remote(server, TokenSource::Login(path))
-        .map_err(|error| failure("Login", error))?;
-    match api.whoami().await {
-        Ok(who) => Ok(LoginSummary {
-            issuer: who.issuer,
-            subject: who.subject,
-            owner: who.owner,
-            claimed: who.claimed,
-        }),
-        Err(ClientError::Unauthorized) => Err(CliError::failure(format!(
-            "Signed in, but {server} rejects the token: check that the access token's \
-             audience is server.oidc.audience (scopes or extra parameters of the login \
-             configuration)."
-        ))),
-        Err(error) => Err(failure("Signed in, but who am I", error)),
-    }
+    Ok(login::StoredLogin {
+        server_url: server.to_string(),
+        issuer: metadata.issuer,
+        client_id: client.client_id,
+        token_endpoint: metadata.token_endpoint,
+        revocation_endpoint: metadata.revocation_endpoint,
+        scopes,
+        tokens,
+    })
 }
 
 /// `auth logout`: revokes the refresh token when the issuer can (a failure

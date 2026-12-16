@@ -46,7 +46,7 @@ pub struct StoredLogin {
     pub issuer: String,
     /// The public client id.
     pub client_id: String,
-    /// Where the refresh goes.
+    /// Where the refresh goes: the provider, or the gateway that signed in.
     pub token_endpoint: String,
     /// Where `auth logout` revokes the refresh token, when offered.
     pub revocation_endpoint: Option<String>,
@@ -261,6 +261,9 @@ pub async fn revoke_login(login: &StoredLogin) -> Result<bool, LoginError> {
         .map_err(|error| LoginError::Issuer(format!("cannot reach {endpoint}: {error}")))?;
     if response.status().is_success() {
         Ok(true)
+    } else if response.status() == reqwest::StatusCode::NOT_IMPLEMENTED {
+        // The gateway's answer when its provider cannot revoke.
+        Ok(false)
     } else {
         Err(LoginError::Issuer(format!(
             "the revocation endpoint answered {}",

@@ -12,13 +12,16 @@ Kubernetes. It runs once, in `narsor-system`, behind the shared Ingress:
 - it counts the client connections of every instance and puts an idle
   instance to sleep: both Deployments scaled to 0, the controller first;
 - it wakes a sleeping instance for its owner (server first, then the
-  controller), or by itself shortly before the instance's next timer.
+  controller), or by itself shortly before the instance's next timer;
+- optionally, it signs users in on a [login host](#the-login-host) as a
+  confidential client of the identity provider.
 
 The gateway keeps nothing it cannot rebuild. Whether an instance sleeps is
 the replica count of its Deployments; the owner and the next wake time are
 in the ConfigMap `narsor-gateway-state` of the instance namespace. After a
 restart the gateway reads them again, and it never puts an instance to sleep
-in its first idle period.
+in its first idle period. Only the logins in progress are lost with a restart:
+their users start again. Stored logins continue to work.
 
 ## Host or path routing
 
@@ -60,6 +63,36 @@ The gateway matches exactly one DNS label before the base domain
 (`alice.narsor.example.com`; `a.b.narsor.example.com` and other domains get
 `404`), compares case-insensitively and ignores the port.
 
+## The login host
+
+With `login.host`, the gateway signs users in for a provider that offers only
+confidential clients. The setup, the CAS example and the security notes are in
+[Login through the gateway](oidc-login.md#4-login-through-the-gateway-confidential-client).
+
+The login has a host of its own in both routing modes, so that no page of an
+instance shares its origin. The host serves only these routes, and never an
+instance:
+
+| Route | Purpose |
+| --- | --- |
+| `POST /v1/login` | a program starts a login |
+| `GET /login?id=…` | the browser opens it and goes to the provider |
+| `GET /callback` | the redirect URI to register at the provider |
+| `POST /v1/token` | a one-time code or a refresh token becomes tokens |
+| `POST /v1/revoke` | `auth logout` revokes the refresh token; `501` when the provider has no revocation endpoint |
+
+In host mode, the user name that gives the login host's address is reserved:
+with `auth.<baseDomain>`, `narsor-admin instance add auth` is refused. When an
+instance already has the name, the address serves **neither** the instance nor
+the login: it answers `503` with `login_host_conflict`. The gateway logs the
+conflict and `narsor-admin instance list` shows it. The gateway does not send the
+address to the instance, because stored logins send their refresh tokens there.
+
+The client secret is a mounted Secret that the gateway reads for each call. A
+rotated secret works without a restart, after the kubelet updates the volume
+(about a minute). When the Secret is missing or wrong, only the login fails; the
+gateway log names the problem.
+
 ## Install
 
 Install the gateway once per cluster, with the image of the same release
@@ -85,7 +118,10 @@ each new release's image (see
 | `routing.mode` | `host` | `host`: `<user>.<baseDomain>`; `path`: `/u/<user>` on one shared origin (see above) |
 | `routing.baseDomain` | required in host mode | the domain every user's host is below |
 | `oidc.issuer`, `oidc.audience` | required | the issuer and audience every instance trusts |
-| `oidc.clientId`, `oidc.clientScopes`, `oidc.clientExtraParams`, `oidc.clientRedirectUri` | empty | what `GET /u/<user>/auth/v1/client-config` answers while the instance sleeps; use the instances' values. Empty `clientId` answers `404` |
+| `oidc.clientId`, `oidc.clientScopes`, `oidc.clientExtraParams`, `oidc.clientRedirectUri` | empty | with `login.host`: the confidential client (scopes: `openid` when empty; no redirect URI). Without it: what `GET /u/<user>/auth/v1/client-config` answers while the instance sleeps; use the instances' values. Empty `clientId` answers `404` |
+| `login.host` | empty | the [login host](#the-login-host); empty: no login through the gateway |
+| `login.clientSecret.name`, `login.clientSecret.key` | required with `login.host` | an existing Secret of the release namespace with the client secret |
+| `login.tls.secretName` | `ingress.tls.secretName` | the TLS Secret of the login host in the chart's Ingress |
 | `trustedProxies` | the four private ranges | peers allowed to connect: narrow these to the ingress controller's Pods |
 | `sleep.enabled` | `true` | `false`: only proxy, never scale an instance |
 | `sleep.idlePeriod` | `15m` | no client request for this long before an instance may sleep |
@@ -214,7 +250,9 @@ The gateway reaches each instance by the name of its Service
 `narsor-server`, which the user can change (an `ExternalName` Service points
 it anywhere). Restrict the gateway's egress with cluster policy (a
 NetworkPolicy on the gateway Pod, or AdminNetworkPolicy) to the pod and
-service ranges of the cluster and the API server.
+service ranges of the cluster, the API server and the identity provider. The
+gateway reads the provider's keys to verify tokens and, with a login host, calls
+its token and revocation endpoints.
 
 ## Ingress examples
 
@@ -244,7 +282,7 @@ ingress:
 **Your own route** — leave `ingress.enabled` false and send
 `https://*.<baseDomain>/` (host mode) or `https://<host>/u/` (path mode) to
 the Service `narsor-gateway` port 80 (a Gateway API
-`HTTPRoute`, a load balancer). Whatever terminates TLS must set
+`HTTPRoute`, a load balancer). Send `https://<login.host>/` there too. Whatever terminates TLS must set
 `X-Forwarded-Proto: https` and connect from an address in `trustedProxies`.
 
 ## Maintenance

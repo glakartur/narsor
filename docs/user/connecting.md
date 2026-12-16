@@ -20,8 +20,8 @@ narsor                           # the TUI
 browser and stores a refreshable token for that server in
 `~/.cache/narsor/login/` (see
 [`auth login`](cli.md#auth-login-and-auth-logout) for the options, and
-[the device code flow](cli.md#auth-login-and-auth-logout) for an SSH session
-without a display). `narsor-cli`, `narsor` and `narsor-web` then use the
+[`--device`](cli.md#auth-login-and-auth-logout) for a browser on another
+computer, for example over SSH). `narsor-cli`, `narsor` and `narsor-web` then use the
 stored login.
 
 `auth claim` makes you the owner of an instance with the one-time code you

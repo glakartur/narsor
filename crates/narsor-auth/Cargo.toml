@@ -9,7 +9,7 @@ path = "src/lib.rs"
 
 [features]
 # An in-process OIDC issuer for other crates' tests.
-test-support = ["dep:axum", "dep:serde_json", "jsonwebtoken/use_pem"]
+test-support = ["dep:axum", "dep:base64", "dep:serde_json", "jsonwebtoken/use_pem"]
 
 [dependencies]
 narsor-protocol = { path = "../narsor-protocol" }
@@ -24,6 +24,7 @@ tracing = "0.1"
 ipnet = "2"
 http = "1"
 axum = { version = "0.8", optional = true }
+base64 = { version = "0.23", optional = true }
 serde_json = { version = "1", optional = true }
 
 [dev-dependencies]

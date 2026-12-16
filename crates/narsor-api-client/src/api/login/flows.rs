@@ -6,13 +6,13 @@ use std::time::Duration;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use narsor_protocol::api::OidcClientConfig;
+use narsor_shared::pkce;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::discovery::ProviderMetadata;
 use super::loopback::Loopback;
-use super::pkce;
 use super::{issuer_http, printable, LoginError};
 
 /// The scopes asked for when the configuration names none: an ID token and
@@ -280,16 +280,16 @@ pub(crate) async fn token_request(
     endpoint: &str,
     form: &[(&str, &str)],
 ) -> Result<TokenSet, LoginError> {
-    token_call(endpoint, form)
-        .await
-        .map_err(|failure| match failure {
-            TokenFailure::OAuth { error, description } => oauth_error(&error, &description),
-            TokenFailure::Other(error) => error,
-        })
+    token_call(endpoint, form).await.map_err(LoginError::from)
 }
 
-enum TokenFailure {
-    OAuth { error: String, description: String },
+/// Why the token endpoint gave no tokens.
+pub(super) enum TokenFailure {
+    /// An OAuth `error`.
+    OAuth {
+        error: String,
+        description: String,
+    },
     Other(LoginError),
 }
 
@@ -302,7 +302,10 @@ struct TokenAnswer {
     expires_in: Option<Value>,
 }
 
-async fn token_call(endpoint: &str, form: &[(&str, &str)]) -> Result<TokenSet, TokenFailure> {
+pub(super) async fn token_call(
+    endpoint: &str,
+    form: &[(&str, &str)],
+) -> Result<TokenSet, TokenFailure> {
     let response = issuer_http()
         .map_err(TokenFailure::Other)?
         .post(endpoint)
@@ -344,7 +347,7 @@ async fn token_call(endpoint: &str, form: &[(&str, &str)]) -> Result<TokenSet, T
     })
 }
 
-fn oauth_failure(body: &Value) -> Option<LoginError> {
+pub(super) fn oauth_failure(body: &Value) -> Option<LoginError> {
     let error = body.get("error")?.as_str()?;
     let description = body
         .get("error_description")
@@ -353,7 +356,7 @@ fn oauth_failure(body: &Value) -> Option<LoginError> {
     Some(oauth_error(&printable(error), &printable(description)))
 }
 
-fn oauth_error(error: &str, description: &str) -> LoginError {
+pub(super) fn oauth_error(error: &str, description: &str) -> LoginError {
     if error == "invalid_grant" {
         LoginError::Expired
     } else {

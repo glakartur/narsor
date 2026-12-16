@@ -8,16 +8,19 @@
 //! [`device_login`]) when the issuer lists a device endpoint and the
 //! browser cannot reach the loopback ([`choose_flow`]).
 //!
+//! A gateway may instead sign the person in itself, as a confidential client
+//! ([`gateway_login`]); the instance then publishes the gateway's address.
+//!
 //! No identity provider is assumed: Entra ID, Auth0, CAS and Keycloak
 //! differ only in the configured scopes and extra authorization
-//! parameters. The client is public — there is no client secret anywhere —
+//! parameters. This client is public — it never has a client secret —
 //! and the token sent to the server is the access token, never the ID
 //! token. Tokens never appear in `Debug` output, an error or a log.
 
 mod discovery;
 mod flows;
+mod gateway;
 mod loopback;
-mod pkce;
 mod store;
 
 use std::fmt;
@@ -27,6 +30,7 @@ pub use flows::{
     authorization_code_login, choose_flow, device_login, DevicePrompt, FlowEnvironment, LoginFlow,
     TokenSet, DEFAULT_REDIRECT_URI, DEFAULT_SCOPES,
 };
+pub use gateway::{gateway_endpoint, gateway_login, CodeDelivery, CodePrompt};
 pub use store::{
     choose_token_source, default_login_dir, fresh_access_token, load_login, login_path,
     remove_login, revoke_login, save_login, StoredLogin,
@@ -39,6 +43,8 @@ pub enum LoginError {
     Config(String),
     /// The issuer (or the server) answered something unusable.
     Issuer(String),
+    /// The gateway did not start or finish the login.
+    Gateway(String),
     /// The person or the provider refused, or the callback was forged.
     Denied(String),
     /// The refresh token is no longer accepted.
@@ -65,6 +71,7 @@ impl fmt::Display for LoginError {
             LoginError::Issuer(detail) => {
                 write!(f, "The identity provider answered unexpectedly: {detail}.")
             }
+            LoginError::Gateway(detail) => write!(f, "The gateway did not sign you in: {detail}."),
             LoginError::Denied(detail) => write!(f, "The login was refused: {detail}."),
             LoginError::Expired => f.write_str("The login has expired or was revoked."),
             LoginError::DeviceUnsupported => f.write_str(

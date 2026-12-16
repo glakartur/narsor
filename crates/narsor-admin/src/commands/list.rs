@@ -2,14 +2,16 @@
 
 use std::io::Write;
 
+use super::login_host::{is_login_host, login_host};
 use super::status::{fetch_bootstrap_status, fetch_sleep_status};
 use crate::cluster::{Cluster, RegistryEntry};
+use crate::config::AdminConfig;
 use crate::names::InstanceName;
 use crate::output::sanitize;
 use crate::{AdminError, Result};
 
 /// Prints the instances of the registry, sorted by user.
-pub fn run(cluster: &dyn Cluster, out: &mut dyn Write) -> Result<()> {
+pub fn run(cluster: &dyn Cluster, config: &AdminConfig, out: &mut dyn Write) -> Result<()> {
     let mut rows = vec![[
         "USER",
         "NAMESPACE",
@@ -21,7 +23,21 @@ pub fn run(cluster: &dyn Cluster, out: &mut dyn Write) -> Result<()> {
     ]
     .map(str::to_string)];
     let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    let login_host = login_host(cluster, config).unwrap_or_else(|error| {
+        errors.push(format!("the login host of the gateway: {error}"));
+        None
+    });
     for (user, entry) in cluster.registry()? {
+        if let Some(host) = login_host
+            .as_deref()
+            .filter(|host| is_login_host(config, &user, host))
+        {
+            warnings.push(format!(
+                "Warning: the instance of {user} has the address of the gateway's login host \
+                 {host}; neither works until one of them gets another name"
+            ));
+        }
         let (cells, row_errors) = row(cluster, &user, &entry);
         // Every cell may come from the instance's user.
         rows.push(cells.map(|cell| sanitize(&cell)));
@@ -44,6 +60,10 @@ pub fn run(cluster: &dyn Cluster, out: &mut dyn Write) -> Result<()> {
             .map(|(cell, width)| format!("{cell:<width$}"))
             .collect();
         writeln!(out, "{}", line.join("  ").trim_end())
+            .map_err(|error| AdminError::Failed(error.to_string()))?;
+    }
+    for warning in &warnings {
+        writeln!(out, "{}", sanitize(warning))
             .map_err(|error| AdminError::Failed(error.to_string()))?;
     }
     if errors.is_empty() {
