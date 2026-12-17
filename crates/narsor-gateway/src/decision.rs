@@ -82,6 +82,7 @@ pub fn decide(observation: &Observation, timing: &Timing, now: DateTime<Utc>) ->
         until,
         owner,
         claimed: true,
+        ..
     }) = &observation.status
     {
         let quiet = observation.open_connections == 0
@@ -122,6 +123,7 @@ mod tests {
             until,
             owner: claimed.then(alice),
             claimed,
+            owner_rule: None,
         })
     }
 

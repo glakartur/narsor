@@ -5,6 +5,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::api::OwnerMatch;
+
 /// `GET /internal/v1/bootstrap-status`: whether the instance has an owner,
 /// the claim code while it has none, and its bootstrap controller.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,6 +18,21 @@ pub struct BootstrapStatus {
     /// The bootstrap controller of `server.bootstrap_enrollment`; `None`
     /// without it.
     pub controller: Option<BootstrapControllerStatus>,
+    /// The owner rule in force; absent without one (and from older
+    /// servers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_rule: Option<OwnerRuleStatus>,
+}
+
+/// The owner rule of an instance, for the admin: its mode and whether a
+/// token has matched it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerRuleStatus {
+    /// How the rule applies.
+    #[serde(rename = "match")]
+    pub r#match: OwnerMatch,
+    /// Whether the rule has an owner now (always for `every_request`).
+    pub bound: bool,
 }
 
 /// The state of the server's bootstrap-enrolled controller.
@@ -71,7 +88,23 @@ pub enum SleepStatus {
         owner: Option<OwnerIdentity>,
         /// Whether somebody owns the instance.
         claimed: bool,
+        /// The `every_request` owner rule: whoever's token matches it is
+        /// the owner. Absent otherwise (and from older servers).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner_rule: Option<OwnerRuleIdentity>,
     },
+}
+
+/// An `every_request` owner rule: a token of issuer `iss` whose claim
+/// `claim` holds `value` is the owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerRuleIdentity {
+    /// The issuer.
+    pub iss: String,
+    /// The claim name.
+    pub claim: String,
+    /// The value the claim must hold.
+    pub value: String,
 }
 
 /// An OIDC identity: issuer and subject.
@@ -98,6 +131,7 @@ mod tests {
                 sub: "alice".into(),
             }),
             claimed: true,
+            owner_rule: None,
         };
         let cases = [
             (SleepStatus::Busy, r#"{"state":"busy"}"#),
@@ -110,13 +144,50 @@ mod tests {
                     until: None,
                     owner: None,
                     claimed: false,
+                    owner_rule: None,
                 },
                 r#"{"state":"idle","until":null,"owner":null,"claimed":false}"#,
+            ),
+            (
+                SleepStatus::Idle {
+                    until: None,
+                    owner: None,
+                    claimed: true,
+                    owner_rule: Some(OwnerRuleIdentity {
+                        iss: "https://issuer".into(),
+                        claim: "email".into(),
+                        value: "alice@example.com".into(),
+                    }),
+                },
+                r#"{"state":"idle","until":null,"owner":null,"claimed":true,"owner_rule":{"iss":"https://issuer","claim":"email","value":"alice@example.com"}}"#,
             ),
         ];
         for (status, wire) in cases {
             assert_eq!(serde_json::to_string(&status).unwrap(), wire);
             assert_eq!(serde_json::from_str::<SleepStatus>(wire).unwrap(), status);
         }
+    }
+
+    #[test]
+    fn bootstrap_status_carries_the_owner_rule_only_when_there_is_one() {
+        // An older server's answer, and this server's without a rule.
+        let old = r#"{"claimed":false,"claim_code":"nsclaim-x","controller":null}"#;
+        let status: BootstrapStatus = serde_json::from_str(old).unwrap();
+        assert_eq!(status.owner_rule, None);
+        assert_eq!(serde_json::to_string(&status).unwrap(), old);
+
+        let ruled = BootstrapStatus {
+            claimed: false,
+            claim_code: None,
+            controller: None,
+            owner_rule: Some(OwnerRuleStatus {
+                r#match: OwnerMatch::FirstBinding,
+                bound: false,
+            }),
+        };
+        assert_eq!(
+            serde_json::to_value(&ruled).unwrap()["owner_rule"],
+            serde_json::json!({"match": "first_binding", "bound": false})
+        );
     }
 }

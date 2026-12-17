@@ -18,8 +18,8 @@
 //!
 //! A request is authorized once, when it arrives; an SSE stream then lives
 //! on. So the gate wraps every event-stream response it lets through: the
-//! stream ends when the token that opened it expires, and as soon as its
-//! identity stops being the owner (R33's rebinding). A former owner keeps
+//! stream ends when the token that opened it expires, and as soon as that
+//! token stops being the owner's (R33's rebinding). A former owner keeps
 //! nothing — reconnecting with an old cursor goes through the gate again.
 
 use std::future::Future as _;
@@ -47,9 +47,10 @@ use narsor_engine::observers::RunId;
 use narsor_engine::orchestration::OwnerRef;
 
 use narsor_engine::auth::oidc::{OidcIdentity, OidcVerifier, VerifiedToken};
-use narsor_engine::auth::owner::{ClaimOutcome, OwnerRecord, OwnerStore};
+use narsor_engine::auth::owner::{Authorization, ClaimOutcome, OwnerRecord, OwnerStore};
 use narsor_engine::auth::settings::{CorsPolicy, ProxyPolicy};
-use narsor_protocol::api::OidcClientConfig;
+use narsor_protocol::api::{OidcClientConfig, OwnerRuleView};
+use narsor_protocol::display::without_unsafe_chars;
 
 pub use narsor_engine::auth::{ClaimRequest, OwnerBindingSource, OwnerView, WhoAmIResponse};
 
@@ -110,6 +111,19 @@ impl NetworkAuth {
     /// The installation owner.
     pub fn owners(&self) -> &OwnerStore {
         &self.owners
+    }
+
+    /// What `token` may do; a store that cannot record a binding refuses
+    /// (and logs why).
+    fn authorize(&self, token: &VerifiedToken) -> Option<OwnerRef> {
+        match self.owners.authorize(token) {
+            Ok(Authorization::Owner(owner)) => Some(owner),
+            Ok(Authorization::NotOwner) => None,
+            Err(error) => {
+                tracing::warn!(error = %error, "auth: the owner decision failed");
+                None
+            }
+        }
     }
 
     /// Verifies a bearer token. It takes the token by value, copied out of
@@ -192,12 +206,12 @@ pub async fn require_owner(
             else {
                 return StatusCode::UNAUTHORIZED.into_response();
             };
-            if !network.owners.is_owner(&verified.identity) {
+            let Some(owner) = network.authorize(&verified) else {
                 return StatusCode::FORBIDDEN.into_response();
-            }
+            };
             let mut request = request;
             let extensions = request.extensions_mut();
-            extensions.insert(verified.identity.owner_ref());
+            extensions.insert(owner);
             extensions.insert(Principal::Owner {
                 identity: verified.identity.clone(),
                 expires_at: verified.expires_at,
@@ -205,9 +219,9 @@ pub async fn require_owner(
             extensions.insert(Operator);
             let response = next.run(request).await;
             if is_event_stream(&response) {
-                let identity = verified.identity;
-                guard_stream(response, verified.expires_at, move || {
-                    network.owners.is_owner(&identity)
+                let expires_at = verified.expires_at;
+                guard_stream(response, expires_at, move || {
+                    network.authorize(&verified).is_some()
                 })
             } else {
                 response
@@ -418,6 +432,7 @@ async fn get_whoami(
                 owner: true,
                 claimed: true,
                 expires_at: None,
+                owner_rule: None,
             }))
         }
         OwnerAuth::Network(network) => {
@@ -425,13 +440,28 @@ async fn get_whoami(
                 .authenticate(bearer(&request).map(str::to_owned))
                 .await
                 .ok_or(StatusCode::UNAUTHORIZED)?;
+            // The same decision as the owner gate: the first `whoami` of a
+            // token that matches a `first_binding` rule binds it.
+            let owner = network.authorize(&verified).is_some();
+            let owners = &network.owners;
+            let owner_rule =
+                owners
+                    .rule()
+                    .zip(owners.rule_state())
+                    .map(|(rule, state)| OwnerRuleView {
+                        claim: rule.claim.clone(),
+                        r#match: state.mode,
+                        your_value: verified.claim(&rule.claim).map(without_unsafe_chars),
+                        bound: state.bound,
+                    });
             Ok(Json(WhoAmIResponse {
                 mode: auth.mode().to_string(),
-                owner: network.owners.is_owner(&verified.identity),
-                claimed: network.owners.is_claimed(),
+                owner,
+                claimed: owners.is_claimed(),
                 issuer: Some(verified.identity.issuer),
                 subject: Some(verified.identity.subject),
                 expires_at: Some(verified.expires_at),
+                owner_rule,
             }))
         }
     }
@@ -536,6 +566,171 @@ mod tests {
                     assert!(body.is_empty());
                 }
             }
+        }
+    }
+
+    mod owner_rule {
+        use std::path::PathBuf;
+
+        use axum::Extension;
+        use narsor_auth::testing::FakeIssuer;
+        use narsor_engine::auth::owner::{OwnerConfig, OwnerRule};
+        use narsor_engine::auth::OidcSettings;
+        use narsor_engine::persistence::ServerStatePaths;
+        use narsor_protocol::api::OwnerMatch;
+        use serde_json::json;
+
+        use super::*;
+
+        const AUDIENCE: &str = "narsor";
+        const ALICE: &str = "alice@example.com";
+
+        /// An owner route and the identity routes of a network server whose
+        /// owner is the verified e-mail [`ALICE`] (`first_binding`).
+        struct Gate {
+            issuer: FakeIssuer,
+            auth: Arc<NetworkAuth>,
+            router: Router,
+            root: PathBuf,
+        }
+
+        impl Drop for Gate {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+        }
+
+        impl Gate {
+            async fn start() -> Gate {
+                let issuer = FakeIssuer::start().await;
+                let root =
+                    std::env::temp_dir().join(format!("narsor-gate-{}", uuid::Uuid::new_v4()));
+                let rule = OwnerRule {
+                    claim: "email".to_string(),
+                    value: ALICE.to_string(),
+                    mode: OwnerMatch::FirstBinding,
+                };
+                let (owners, _) = OwnerStore::open(
+                    &ServerStatePaths::new(&root),
+                    &issuer.issuer(),
+                    &OwnerConfig::Rule(rule),
+                )
+                .expect("open the owner store");
+                let verifier =
+                    OidcVerifier::new(OidcSettings::new(issuer.issuer(), AUDIENCE)).unwrap();
+                let auth = Arc::new(NetworkAuth::new(verifier, owners));
+                let gate = OwnerAuth::Network(Arc::clone(&auth));
+                let router = Router::new()
+                    .route(
+                        "/owner",
+                        get(|Extension(owner): Extension<OwnerRef>| async move { owner.0 }),
+                    )
+                    .layer(axum::middleware::from_fn_with_state(
+                        gate.clone(),
+                        require_owner,
+                    ))
+                    .merge(auth_routes(gate));
+                Gate {
+                    issuer,
+                    auth,
+                    router,
+                    root,
+                }
+            }
+
+            fn token(&self, sub: &str, claims: serde_json::Value) -> String {
+                self.issuer
+                    .token_with_claims(sub, AUDIENCE, chrono::Duration::hours(1), claims)
+            }
+
+            async fn get(&self, path: &str, token: &str) -> (StatusCode, String) {
+                let request = Request::get(path)
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap();
+                let response = self.router.clone().oneshot(request).await.unwrap();
+                let status = response.status();
+                let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+                (status, String::from_utf8(body.to_vec()).unwrap())
+            }
+
+            async fn whoami(&self, token: &str) -> (WhoAmIResponse, String) {
+                let (status, body) = self.get("/auth/v1/whoami", token).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                (serde_json::from_str(&body).unwrap(), body)
+            }
+        }
+
+        #[tokio::test]
+        async fn the_first_whoami_of_a_matching_token_binds_the_owner() {
+            let gate = Gate::start().await;
+            let alice = gate.token("alice", json!({"email": ALICE, "email_verified": true}));
+
+            let (whoami, _) = gate.whoami(&alice).await;
+
+            assert!(whoami.owner && whoami.claimed);
+            assert_eq!(
+                whoami.owner_rule,
+                Some(OwnerRuleView {
+                    claim: "email".to_string(),
+                    r#match: OwnerMatch::FirstBinding,
+                    your_value: Some(ALICE.to_string()),
+                    bound: true,
+                })
+            );
+            let record = gate.auth.owners().owner().expect("the owner is recorded");
+            assert_eq!(record.subject, "alice");
+            assert_eq!(record.bound_by, OwnerBindingSource::Rule);
+            let (status, owner) = gate.get("/owner", &alice).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                owner,
+                OidcIdentity::new(gate.issuer.issuer(), "alice")
+                    .owner_ref()
+                    .0,
+                "tasks are scoped to the bound identity"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_token_that_does_not_match_the_rule_is_refused_and_sees_only_its_own_value() {
+            let gate = Gate::start().await;
+            // (case, token, the caller's own value)
+            let cases = [
+                (
+                    "another address",
+                    gate.token(
+                        "carol",
+                        json!({"email": "carol@example.com", "email_verified": true}),
+                    ),
+                    "carol@example.com",
+                ),
+                (
+                    "an unverified address",
+                    gate.token("mallory", json!({"email": ALICE, "email_verified": false})),
+                    ALICE,
+                ),
+                (
+                    "an address without verification",
+                    gate.token("mallory", json!({"email": ALICE})),
+                    ALICE,
+                ),
+            ];
+            for (case, token, own_value) in cases {
+                let (status, _) = gate.get("/owner", &token).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{case}");
+
+                let (whoami, body) = gate.whoami(&token).await;
+
+                assert!(!whoami.owner && !whoami.claimed, "{case}");
+                let rule = whoami.owner_rule.expect(case);
+                assert_eq!(rule.your_value.as_deref(), Some(own_value), "{case}");
+                assert!(!rule.bound, "{case}");
+                if own_value != ALICE {
+                    assert!(!body.contains(ALICE), "{case}: the owner's value leaked");
+                }
+            }
+            assert_eq!(gate.auth.owners().owner(), None, "nobody was bound");
         }
     }
 }

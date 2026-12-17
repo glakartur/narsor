@@ -44,6 +44,7 @@ pub(crate) fn status(claimed: bool, state: BootstrapState) -> BootstrapStatus {
             state,
             detail: Some("the code waits".to_string()),
         }),
+        owner_rule: None,
     }
 }
 

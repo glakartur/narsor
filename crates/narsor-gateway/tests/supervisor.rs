@@ -74,6 +74,7 @@ fn idle_until(until: Option<DateTime<Utc>>) -> SleepStatus {
         until,
         owner: Some(alice()),
         claimed: true,
+        owner_rule: None,
     }
 }
 

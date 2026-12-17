@@ -451,6 +451,11 @@ impl OwnerStore {
         })
     }
 
+    /// The configured issuer.
+    pub fn issuer(&self) -> &str {
+        &self.issuer
+    }
+
     /// The configured owner rule, `None` without one.
     pub fn rule(&self) -> Option<&OwnerRule> {
         self.rule.as_ref()
