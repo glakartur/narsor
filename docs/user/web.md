@@ -56,19 +56,11 @@ The sign-in form says which token it needs (*Where to get a token*).
 
 ### Claim the instance
 
-After the interface connects, it asks the server who the token is
-(`/auth/v1/whoami`):
-
-- The token is the owner's: the interface opens.
-- The instance has no owner and no owner value: the interface shows a
-  **claim code** field. Enter the code of the administrator; the interface
-  then opens. A wrong code shows
-  `The code is wrong or no longer valid (it changes when the server restarts). Ask the administrator for the current code.`
-  You can try again.
-- The instance has an owner value of a claim other than `sub`, or in the
-  `every_request` mode, that the token does not match: the sign-in form
-  shows `This instance is assigned to another identity. Your <claim> is <value>. Send it to the administrator.`
-- Another identity owns the instance: the sign-in form says so.
+Before it opens, the interface asks the server who the token is. For an
+instance without an owner it shows a **claim code** field; when the token
+does not own the instance, the sign-in form shows the reason. The cases are
+the same as for `auth login` (see
+[Sign in and claim](connecting.md#sign-in-and-claim)).
 
 In the `server` mode the claim binds the identity of the token that
 `narsor-web` sends to the server: the person who started `narsor-web`, not

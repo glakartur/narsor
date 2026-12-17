@@ -90,40 +90,21 @@ These keys tell `narsor-admin` how the cluster delivers the contract:
 
 ### `owner`
 
-`owner` applies to `instance add --owner <value>`. An instance with an
-owner value has no claim code: a token whose claim `owner.claim` holds the
-value owns it.
+The owner rule of `instance add --owner <value>`. What the claim and the
+mode mean, and which claims are safe, is in
+[The owner](server.md#the-owner).
 
 - `owner.claim`: the token claim compared with the owner value. Default:
-  `sub`. The claim must be in the access token of the platform issuer.
-  Use a claim that the issuer verifies or that the user cannot change; `sub`
-  is the safe default. The claim `email` matches only when the token also
-  has `email_verified: true`.
-- `owner.match`: how the value applies. `first_binding` (the default): the
-  first token that matches becomes the owner, and from then on only that
-  identity (`iss`, `sub`) counts. `every_request`: the server compares the
-  claim at every request, and the gateway compares it when it wakes the
-  instance. The instance goes with the claim value: whoever gets the value
-  at the provider later also gets the instance and its tasks.
+  `sub`.
+- `owner.match`: `first_binding` (default) or `every_request`.
 
-The owner value is a value of `owner.claim`, as the issuer writes it into
-the access token; for `sub`, the user's subject. The comparison is exact
-(upper and lower case, no spaces removed). The user finds it with
-`narsor-cli auth whoami`: the `Identity: <sub> at <issuer>` line for `sub`,
-the `Owner claim: <claim> = <value>` line for another claim. When the
-line shows `(not in your token)`, configure the provider to put the claim
-into the access token.
-
-**The owner settings are pinned for each instance.** `instance add` writes
-the claim, the mode and the value into the chart values of the release
-(`owner.claim`, `owner.match`, `owner.value`). A later change of `owner` in
-`admin.yaml` applies only to new instances; `upgrade` keeps the pinned
-settings and prints a notice. No command changes or removes the owner value
-of an installed instance. To change the value, the claim or the mode, run
-`instance remove` and then `instance add`; `remove` deletes the data of the
-instance. Do not change `owner.match` of a release by hand: the tasks
-recorded for the owner of one mode are not reachable for the owner of the
-other mode.
+**Each instance keeps the owner settings it was added with.** `instance add`
+writes the claim, the mode and the value into the release (`owner.claim`,
+`owner.match`, `owner.value`). A later change of `owner` in `admin.yaml`
+applies only to new instances: `upgrade` keeps the settings of the release
+and prints a notice. No command changes the owner of an installed instance.
+To change it, run `instance remove` and `instance add` (`remove` deletes the
+data of the instance).
 
 `admin.yaml` no longer accepts `network_policies_enforced`: `narsor-admin`
 refuses a file that names it and tells you to delete it. The site profile's
@@ -180,19 +161,8 @@ Send the user the URL and the claim code, and these commands (`auth login` asks 
   narsor-cli auth login
 ```
 
-With `--owner`, the end of the output names the owner value and no claim
-code:
-
-```console
-$ narsor-admin instance add alice --subject User:alice@example.com --owner 2c4e9a71-5b0d-4f7e-9c1a-8d3b6e2f4a10
-…
-Instance narsor-u-alice is ready.
-URL:        https://alice.narsor.example.com
-Owner:      2c4e9a71-5b0d-4f7e-9c1a-8d3b6e2f4a10
-Send the user these commands:
-  export NARSOR_SERVER=https://alice.narsor.example.com
-  narsor-cli auth login
-```
+With `--owner <value>`, the output shows `Owner: <value>` in place of the
+claim code, and the user needs only the URL.
 
 `<user>` is 1 to 44 lower-case letters, digits and `-`; the Helm release
 is `narsor-u-<user>`. In host mode, the name that gives the address of the
@@ -205,13 +175,10 @@ the login host from the installed gateway release: `gateway.release` of
 - `--namespace`: the instance namespace. Default: the namespace in the registry, else
   `narsor-u-<user>`. `add` refuses a namespace other than the registered
   one, and the system namespace.
-- `--owner`: the owner value, a value of the claim `owner.claim` of
-  `admin.yaml` (see [`owner`](#owner)). The instance then has no claim code.
-  Without it, the server makes a claim code. `add` refuses an empty value.
-  `add` pins the value with the claim and the mode of `admin.yaml`. A rerun
-  after the instance started does not change it: when `--owner` differs
-  from the installed value, `add` prints
-  `Notice: --owner differs from the installed owner value (<value>); the owner rule stays as installed.`
+- `--owner`: the owner value, a value of the claim `owner.claim` (see
+  [`owner`](#owner)). The instance then has no claim code. `add` refuses an
+  empty value. A rerun after the instance started does not change the
+  installed value; it prints a notice when `--owner` differs.
 - `--images`: an `images.json` file or a release tag. Default: `images` in
   `admin.yaml`.
 - `--adopt`: install into a Namespace (in the `create` mode) and keep Secrets that
@@ -438,15 +405,9 @@ anything. Instances are upgraded one after another; a failure is reported
 and the next instance goes on; the command then exits with 1. Every upgrade
 renders the chart from `admin.yaml` (no `--reuse-values`) with `seed:
 false`, and takes only `user`, `namespace` and `owner` back from the release.
-So an instance keeps the owner claim, mode and value that `instance add`
-pinned. When they differ from `owner` in `admin.yaml`, `upgrade` prints a
-notice and changes nothing:
-
-```console
-alice: notice: the owner rule stays as installed (claim email, match first_binding); admin.yaml now names claim sub, match every_request, which applies only to new instances
-```
-
-An instance installed before owner values has none and gets none.
+So an instance keeps its owner settings (see [`owner`](#owner)); `upgrade`
+prints a notice when they differ from `admin.yaml`. An instance installed
+before owner values has none and gets none.
 
 - An **awake** instance is upgraded server first: one Helm revision with the
   new server and the old controller, a wait for the server's rollout, then
@@ -500,13 +461,12 @@ restart is needed (the kubelet updates the mounted file within a minute).
 - **A lost claim code.** `narsor-admin instance claim-code <user>`. A server
   restart makes a new claim code.
 - **The user is not the owner of an instance with an owner value.**
-  `auth login` prints `Owner: no` and, for a claim other than `sub` or with
-  `every_request`, the user's own value of the claim. Compare it with the
-  value of `instance add` (`helm get values -n <system_namespace>
-  narsor-u-<user>`, key `owner.value`). When they differ, or the user's
-  value is `(not in your token)`, remove the instance and add it again with
-  the right value, or configure the provider to put the claim into the
-  access token.
+  Ask the user for their value (see
+  [Your owner value](../user/connecting.md#your-owner-value)) and compare it
+  with `owner.value` of the release (`helm get values -n <system_namespace>
+  narsor-u-<user>`). When they differ, remove the instance and add it again
+  with the right value. `(not in your token)`: configure the provider to put
+  the claim into the access token.
 - **`add` refuses a namespace or Secret narsor-admin did not create.**
   Check whose it is; pass `--adopt` only when it is meant for this instance.
 - **`add` or `doctor` reports an outcome as not delivered or unverified.**

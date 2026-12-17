@@ -9,9 +9,9 @@ listed here need no special order.
 `narsor-cli auth login`, the TUI and the browser interface now take the
 claim code in the sign-in step. `narsor-admin instance add --owner <value>`
 gives an instance to an owner value without a claim code (see
-[`owner`](narsor-admin.md#owner)). Without `--owner` and without the new
+[The owner](server.md#the-owner)). Without `--owner` and without the new
 server settings, the servers behave as before, and the update needs no
-special order.
+special order. The order below is for platforms that use owner values.
 
 The new fields of the protocol are additive: `owner_rule` in the answer of
 `GET /auth/v1/whoami`, in `GET /internal/v1/bootstrap-status` and in

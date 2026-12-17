@@ -170,9 +170,9 @@ its new one; the program still starts on the values it found.
 | `server.bind` | `NARSOR_SERVER__BIND` | `127.0.0.1:0` |
 | `server.internal.bind` | `NARSOR_SERVER__INTERNAL__BIND` | empty (no internal listener; network mode only) |
 | `server.owner_subject` | `NARSOR_SERVER__OWNER_SUBJECT` | empty |
-| `server.owner_claim` | `NARSOR_SERVER__OWNER_CLAIM` | `sub`. The token claim the owner rule compares with `server.owner_value`. It must be in the access token. `email` matches only when the token has `email_verified: true`. |
-| `server.owner_value` | `NARSOR_SERVER__OWNER_VALUE` | empty (no owner rule; network mode only). A token whose claim `server.owner_claim` is this string, byte for byte, gets owner rights, and the server makes no claim code. Refused together with `server.owner_subject`. See [Owner rule](../operations/server.md#network-mode). |
-| `server.owner_match` | `NARSOR_SERVER__OWNER_MATCH` (`first_binding` or `every_request`) | `first_binding`: the first matching token becomes the owner. `every_request`: every request is compared, so the owner goes with the claim value. |
+| `server.owner_claim` | `NARSOR_SERVER__OWNER_CLAIM` | `sub` (see [The owner](../operations/server.md#the-owner)) |
+| `server.owner_value` | `NARSOR_SERVER__OWNER_VALUE` | empty: no owner rule (network mode only; not with `server.owner_subject`) |
+| `server.owner_match` | `NARSOR_SERVER__OWNER_MATCH` | `first_binding` (or `every_request`) |
 | `server.cors_allowed_origins` | `NARSOR_SERVER__CORS_ALLOWED_ORIGINS` | empty |
 | `server.oidc.issuer` | `NARSOR_SERVER__OIDC__ISSUER` | empty |
 | `server.oidc.audience` | `NARSOR_SERVER__OIDC__AUDIENCE` | empty |

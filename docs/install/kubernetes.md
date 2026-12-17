@@ -369,10 +369,9 @@ values:
 ```
 
 Every key is described in [`admin.yaml`](../operations/narsor-admin.md#adminyaml).
-`owner` sets the token claim that `instance add --owner` compares, and how
-the comparison applies (see [Hand the instance over](#10-hand-the-instance-over)).
-Decide it before you add the first user: each instance keeps the `owner`
-settings it was installed with.
+Decide `owner` before you add the first user: each instance keeps the
+owner settings it was added with (see
+[Hand the instance over](#10-hand-the-instance-over)).
 With `mode: existing`, `narsor-admin` never creates, changes or deletes a
 namespace. With `mode: create` (vanilla), it creates each instance
 namespace with `namespace.labels`, for example `narsor.dev/policy: enforce`,
@@ -462,21 +461,9 @@ Send the user the URL and the claim code, and these commands (`auth login` asks 
   narsor-cli auth login
 ```
 
-When you know the user's owner value, give it with `--owner`. The instance
-then has no claim code (see [Hand the instance over](#10-hand-the-instance-over)):
-
-```bash
-narsor-admin instance add alice --subject User:alice@example.com --owner 2c4e9a71-5b0d-4f7e-9c1a-8d3b6e2f4a10
-```
-
-```console
-Instance narsor-u-alice is ready.
-URL:        https://alice.narsor.example.com
-Owner:      2c4e9a71-5b0d-4f7e-9c1a-8d3b6e2f4a10
-Send the user these commands:
-  export NARSOR_SERVER=https://alice.narsor.example.com
-  narsor-cli auth login
-```
+When you know the user's owner value, add `--owner <value>`: the output
+then shows `Owner: <value>` in place of the claim code (see
+[Hand the instance over](#10-hand-the-instance-over)).
 
 When an outcome is not delivered or unverified, `add` stops with the
 instance at 0 replicas and names the outcomes:
@@ -501,66 +488,38 @@ What each step of `add` does, and what to do when it stops, is in
 
 ## 10. Hand the instance over
 
-There are two paths. In both, the user runs only `narsor-cli auth login`
-and is the owner when the command ends. The user signs in as
-[Connect to a server](../user/connecting.md) describes.
+```mermaid
+flowchart LR
+    q{"Do you know the user's<br/>owner value?"}
+    q -- yes --> withowner["instance add …<br/>--owner &lt;value&gt;"] --> url["send the URL"]
+    q -- no --> plain["instance add …"] --> code["send the URL<br/>and the claim code"]
+    url --> login(["user: narsor-cli auth login<br/>Owner: yes"])
+    code --> login
+    class login focal
+    class withowner,plain narsor
+    class url,code ext
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
 
-**With a claim code** (`instance add` without `--owner`). Send the user the
-URL and the claim code. `auth login` asks for the code after the sign-in.
-The first identity that presents the code becomes the owner. An unclaimed
-instance never sleeps. The code changes at every restart of the server:
-when the user gets `the code is wrong`, run
-`narsor-admin instance claim-code <user>` and send the new code. Anyone who
-gets the code before the user can take the instance, so send it through a
-channel that only the user reads.
+In both paths the user runs only `narsor-cli auth login` (see
+[Connect to a server](../user/connecting.md)).
 
-**With an owner value** (`instance add --owner <value>`). Send the user
-only the URL. There is no claim code. A token whose owner claim has this
-value owns the instance. The owner value is a value of the claim that
-`owner.claim` of `admin.yaml` names, as the issuer of the platform writes it
-into the access token. For the default claim `sub`, it is the user's
-subject at the issuer.
-
-- **How you get the value.** The user signs in to any instance of the
-  platform and runs `narsor-cli auth whoami`. For the claim `sub`, the value
-  is the subject on the `Identity:` line (`Identity: <sub> at <issuer>`).
-  For another claim, the line `Owner claim: <claim> = <value>` shows it,
-  on an instance whose owner settings name that claim. When the user
-  signs in to an instance whose owner value is not theirs, `auth login`
-  prints `Owner: no`; with a claim other than `sub`, or with
-  `every_request`, it also prints the user's own value and asks the user to
-  send it to you. The value must be exactly the same, with the same upper
-  and lower case.
-- **The claim must be in the access token.** Some providers put a claim
-  only into the ID token, or only when you configure a scope or a mapper.
-  Check with `auth whoami`: `Owner claim: <claim> = (not in your token)`
-  means that the token does not have it.
-- **The claim must be safe.** Use a claim that the issuer verifies, or that
-  the user cannot change. `sub` is the safe default. The claim `email`
-  matches only when the token also has `email_verified: true`. Do not use a
-  claim that the user can edit in the provider's profile: anyone who sets
-  that value gets the instance.
-- **`owner.match`.** With `first_binding` (the default), the first token
-  that matches becomes the owner, and from then on only that identity
-  (`iss`, `sub`) is the owner. A later change of the claim at the provider
-  does not change the owner. With `every_request`, the server compares the
-  claim at every request, and the gateway compares it when it wakes the
-  instance. The instance goes with the claim value: when the provider later
-  gives the value to another person, that person gets the instance and its
-  tasks.
-- **The owner settings are pinned.** `instance add` writes the claim, the
-  mode and the value into the release of the instance. `upgrade` keeps them,
-  also when `admin.yaml` changes later; a change of `owner` in `admin.yaml`
-  applies only to new instances. No command changes the owner value of an
-  installed instance. To change the value, the claim or the mode, run
-  `instance remove` and `instance add`. `remove` deletes the data of the
-  instance. Do not change `owner.match` of an installed instance with Helm:
-  the tasks recorded for the owner of one mode are not reachable for the
-  owner of the other mode.
-
-`narsor-admin instance list` shows `not yet bound` in the CLAIMED column
-while no token matched a `first_binding` owner value of a claim other than
-`sub`.
+- **Owner value.** The value of the claim `owner.claim` (default `sub`) in
+  the user's token. The user finds it as
+  [Your owner value](../user/connecting.md#your-owner-value) shows. The
+  claim must be safe and in the access token: see
+  [The owner](../operations/server.md#the-owner). `instance list` shows
+  `not yet bound` until the first sign-in of the user, for a claim other
+  than `sub`.
+- **Claim code.** The first identity that presents it owns the instance,
+  so send it through a channel that only the user reads. It changes at
+  every restart of the server: get the current one with
+  `narsor-admin instance claim-code <user>`. An instance without an owner
+  never sleeps.
+- **A wrong owner value** cannot be changed: run `instance remove` and
+  `instance add` (see [`owner`](../operations/narsor-admin.md#owner)).
 
 The user configures the instance as
 [Your instance on Kubernetes](../user/kubernetes.md) describes (including

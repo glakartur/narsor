@@ -23,29 +23,38 @@ browser and stores a refreshable token for that server in
 computer, for example over SSH). `narsor-cli`, `narsor` and `narsor-web` then use the
 stored login.
 
-After the sign-in, `auth login` tells you whether you own the instance.
-There are two paths:
+After the sign-in, `auth login` makes sure that you own the instance:
 
-- **The administrator gave you a claim code.** The instance has no owner
-  yet, and `auth login` asks for the code (the text is hidden; Esc skips).
-  The first identity that presents the code owns the instance; every other
-  identity is refused (`403`). The code changes when the server restarts:
-  when it is refused, ask the administrator for the current code. A
-  refused code does not undo the sign-in. Try again with
-  `narsor-cli auth login --claim-code-stdin` or `narsor-cli auth claim <code>`.
-- **The administrator gave you only the URL.** The instance has an owner
-  value: a value of a claim in your token. When it is your value,
-  `auth login` prints `Owner: yes`, and you need no code.
+```mermaid
+flowchart LR
+    login["narsor-cli auth login"] --> q{"the instance"}
+    q -- "is yours<br/>(your owner value, or claimed before)" --> yes(["Owner: yes"])
+    q -- "has no owner" --> code["enter the claim code<br/>of the administrator"] --> yes
+    q -- "is someone else's" --> no(["Owner: no<br/>and the reason"])
+    class yes focal
+    class login,code narsor
+    class no ext
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
 
-The TUI and the browser interface ask for the claim code in the same way
-when the instance has no owner.
+| `auth login` prints | What to do |
+| --- | --- |
+| `Owner: yes` | Nothing: you own the instance. |
+| `This instance has no owner yet. …` | Type the claim code of the administrator (hidden; 3 attempts; Esc skips). Without a terminal: `printf '%s\n' "$CODE" \| narsor-cli auth login --claim-code-stdin`. |
+| `The claim failed: …` (exit code 1) | The code is wrong or old: it changes when the server restarts. Ask for the current code and run `auth login` again. You stay signed in. |
+| `This instance is assigned to another identity.` | The instance has an owner value that is not yours. Send the `Owner claim:` line of the output to the administrator. |
+| `This instance is owned by another identity.` | Someone else owns the instance. Send your `Identity:` line of `narsor-cli auth whoami` to the administrator. |
+
+`narsor` (the TUI) and `narsor-web` do the same before they open: they
+ask for the claim code, or show the reason and do not open.
 
 ### Your owner value
 
-The administrator can give you the instance by your owner value. It is the
-value of one claim of your token at the identity provider of the platform.
-By default the claim is `sub`, your subject. Run `narsor-cli auth whoami`
-on any instance of the platform:
+The administrator can give you an instance by your owner value: the value
+of one claim of your token, by default `sub`. `narsor-cli auth whoami` on
+any instance of the platform shows it:
 
 ```console
 $ narsor-cli auth whoami
@@ -56,13 +65,11 @@ Claimed: yes
 Owner claim: email = alice@example.com
 ```
 
-For `sub`, send the subject of the `Identity:` line. When the platform uses
-another claim, send the value of the `Owner claim:` line. That line shows
-only on an instance whose owner value names a claim other than `sub`, or
-uses `every_request`. When an instance names another owner value,
-`auth login` prints the line too, and asks you to send your value to the
-administrator. `(not in your token)` means that your access token does not
-have the claim: tell the administrator.
+- Claim `sub`: send the subject of the `Identity:` line.
+- Another claim: send the value of the `Owner claim:` line. The line shows
+  only on an instance that uses that claim.
+- `(not in your token)`: your access token does not have the claim. Tell
+  the administrator.
 
 `--server <URL>` on the command line wins over `NARSOR_SERVER`. The URL
 must be `https://` (plain `http://` only for a loopback host).
