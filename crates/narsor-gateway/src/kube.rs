@@ -33,6 +33,10 @@ pub const GATEWAY_SECRET_KEY: &str = "secret";
 /// State keys.
 pub const OWNER_ISS: &str = "owner-iss";
 pub const OWNER_SUB: &str = "owner-sub";
+/// The claim of an `every_request` owner rule (with [`OWNER_ISS`]).
+pub const OWNER_CLAIM: &str = "owner-claim";
+/// The value the claim of [`OWNER_CLAIM`] must hold.
+pub const OWNER_VALUE: &str = "owner-value";
 pub const WAKE_AT: &str = "wake-at";
 
 /// Longest one API request may take.

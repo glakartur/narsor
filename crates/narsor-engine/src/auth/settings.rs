@@ -22,6 +22,7 @@ use crate::config::{
 };
 
 use super::oidc::OidcSettings;
+use super::owner::{OwnerConfig, OwnerMatch, OwnerRule};
 
 /// How the server authenticates its users (R35, R36).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +60,12 @@ pub struct SecuritySettings {
     pub oidc_audience: Option<String>,
     /// The installation owner's subject, when bound by deployment config.
     pub owner_subject: Option<String>,
+    /// The claim of the owner rule; `None` is `sub`.
+    pub owner_claim: Option<String>,
+    /// The value of the owner rule; `None` is no rule.
+    pub owner_value: Option<String>,
+    /// How the owner rule applies; `None` is `first_binding`.
+    pub owner_match: Option<String>,
     /// Who terminates TLS.
     pub tls_termination: TlsTermination,
     /// Addresses or CIDR ranges of the TLS-terminating proxies.
@@ -87,6 +94,9 @@ impl SecuritySettings {
             oidc_issuer: None,
             oidc_audience: None,
             owner_subject: None,
+            owner_claim: None,
+            owner_value: None,
+            owner_match: None,
             tls_termination: TlsTermination::None,
             trusted_proxies: Vec::new(),
             cors_allowed_origins: Vec::new(),
@@ -121,6 +131,9 @@ impl SecuritySettings {
             oidc_issuer: config.text(SettingKey::OidcIssuer).map(str::to_string),
             oidc_audience: config.text(SettingKey::OidcAudience).map(str::to_string),
             owner_subject: config.text(SettingKey::OwnerSubject).map(str::to_string),
+            owner_claim: config.text(SettingKey::OwnerClaim).map(str::to_string),
+            owner_value: config.text(SettingKey::OwnerValue).map(str::to_string),
+            owner_match: config.text(SettingKey::OwnerMatch).map(str::to_string),
             tls_termination,
             trusted_proxies: config.list(SettingKey::TrustedProxies),
             cors_allowed_origins: config.list(SettingKey::CorsAllowedOrigins),
@@ -190,6 +203,19 @@ impl SecuritySettings {
             (SettingKey::OidcIssuer, self.oidc_issuer.is_some()),
             (SettingKey::OidcAudience, self.oidc_audience.is_some()),
             (SettingKey::OwnerSubject, self.owner_subject.is_some()),
+            (SettingKey::OwnerValue, self.owner_value.is_some()),
+            (
+                SettingKey::OwnerClaim,
+                self.owner_claim
+                    .as_deref()
+                    .is_some_and(|claim| claim.trim() != settings::DEFAULT_OWNER_CLAIM),
+            ),
+            (
+                SettingKey::OwnerMatch,
+                self.owner_match
+                    .as_deref()
+                    .is_some_and(|mode| mode.trim() != settings::OWNER_MATCH_FIRST_BINDING),
+            ),
             (SettingKey::OidcClientId, self.oidc_client_id.is_some()),
             (
                 SettingKey::OidcClientScopes,
@@ -328,16 +354,14 @@ impl SecuritySettings {
         };
         let internal_bind = self.internal_bind_address(bind.as_deref(), problems);
         let client = self.client_config(issuer.as_deref(), problems);
+        let owner = self.owner_config(problems);
         let bind = *bind?.first()?;
         Some(SecurityPlan::Network(NetworkPlan {
             bind,
             internal_bind: internal_bind?,
             client: client?,
             oidc: OidcSettings::new(issuer?, audience?),
-            owner_subject: self
-                .owner_subject
-                .as_ref()
-                .map(|subject| subject.trim().to_string()),
+            owner: owner?,
             proxy: proxy?,
             cors,
         }))
@@ -345,6 +369,73 @@ impl SecuritySettings {
 }
 
 impl SecuritySettings {
+    /// Who owns the installation, `None` when a value is unusable (the
+    /// problems are recorded). The claim and the mode are checked even
+    /// without a value, so a typo surfaces before the rule is used.
+    ///
+    /// A `sub` rule in `first_binding` mode is the subject form (KTD2): the
+    /// `(iss, sub)` is known without a token, so it binds at start, exactly
+    /// like `server.owner_subject`.
+    fn owner_config(&self, problems: &mut Vec<Problem>) -> Option<OwnerConfig> {
+        let before = problems.len();
+        let claim = match self.owner_claim.as_deref().map(str::trim) {
+            None => settings::DEFAULT_OWNER_CLAIM.to_string(),
+            Some("") => {
+                problems.push(Problem::at(
+                    SettingKey::OwnerClaim,
+                    format!("{} must name a token claim", SettingKey::OwnerClaim),
+                ));
+                String::new()
+            }
+            Some(claim) => claim.to_string(),
+        };
+        let mode = match self.owner_match.as_deref().map(str::trim) {
+            None | Some(settings::OWNER_MATCH_FIRST_BINDING) => OwnerMatch::FirstBinding,
+            Some(settings::OWNER_MATCH_EVERY_REQUEST) => OwnerMatch::EveryRequest,
+            Some(other) => {
+                problems.push(Problem::at(
+                    SettingKey::OwnerMatch,
+                    format!(
+                        "{}: unknown owner match mode '{other}'; allowed values are: {}, {}",
+                        SettingKey::OwnerMatch,
+                        settings::OWNER_MATCH_FIRST_BINDING,
+                        settings::OWNER_MATCH_EVERY_REQUEST
+                    ),
+                ));
+                OwnerMatch::FirstBinding
+            }
+        };
+        let subject = self.owner_subject.as_deref().map(str::trim);
+        let value = self.owner_value.as_deref().map(str::trim);
+        if subject.is_some() && value.is_some() {
+            problems.push(Problem::at(
+                SettingKey::OwnerValue,
+                format!(
+                    "{} and {} are both set; configure the owner with one of them",
+                    SettingKey::OwnerSubject,
+                    SettingKey::OwnerValue
+                ),
+            ));
+        }
+        if problems.len() != before {
+            return None;
+        }
+        Some(match (subject, value) {
+            (Some(subject), _) => OwnerConfig::Subject(subject.to_string()),
+            (None, Some(value))
+                if claim == settings::DEFAULT_OWNER_CLAIM && mode == OwnerMatch::FirstBinding =>
+            {
+                OwnerConfig::Subject(value.to_string())
+            }
+            (None, Some(value)) => OwnerConfig::Rule(OwnerRule {
+                claim,
+                value: value.to_string(),
+                mode,
+            }),
+            (None, None) => OwnerConfig::None,
+        })
+    }
+
     /// The login configuration the server publishes: `Some(None)` without a
     /// client id, `None` when a value is unusable (the problems are
     /// recorded). Each value was checked on its own while the configuration
@@ -508,8 +599,8 @@ pub struct NetworkPlan {
     /// The login configuration published on `GET /auth/v1/client-config`,
     /// `Some` exactly when `server.oidc.client_id` is set.
     pub client: Option<OidcClientConfig>,
-    /// The owner bound by deployment config, if any.
-    pub owner_subject: Option<String>,
+    /// Who owns the installation, as configured.
+    pub owner: OwnerConfig,
     /// Which peers may connect.
     pub proxy: ProxyPolicy,
     /// Which browser origins may call.
@@ -683,6 +774,9 @@ mod tests {
             oidc_issuer: Some("https://issuer.example".to_string()),
             oidc_audience: Some("narsor".to_string()),
             owner_subject: None,
+            owner_claim: None,
+            owner_value: None,
+            owner_match: None,
             tls_termination: TlsTermination::Proxy,
             trusted_proxies: vec!["10.0.0.0/8".to_string()],
             cors_allowed_origins: Vec::new(),
@@ -763,6 +857,112 @@ mod tests {
                 (other, want) => panic!("{internal:?}: {other:?}, expected {want:?}"),
             }
         }
+    }
+
+    #[test]
+    fn the_owner_settings_give_one_owner_configuration() {
+        let owner = |subject: Option<&str>,
+                     claim: Option<&str>,
+                     value: Option<&str>,
+                     mode: Option<&str>| {
+            SecuritySettings {
+                owner_subject: subject.map(str::to_string),
+                owner_claim: claim.map(str::to_string),
+                owner_value: value.map(str::to_string),
+                owner_match: mode.map(str::to_string),
+                ..network()
+            }
+            .validate()
+        };
+        let rule = |claim: &str, value: &str, mode| {
+            OwnerConfig::Rule(OwnerRule {
+                claim: claim.to_string(),
+                value: value.to_string(),
+                mode,
+            })
+        };
+        // (subject, claim, value, match, Ok(owner) or Err(named keys))
+        for (subject, claim, value, mode, expected) in [
+            (None, None, None, None, Ok(OwnerConfig::None)),
+            (
+                None,
+                Some("email"),
+                Some("a@x"),
+                None,
+                Ok(rule("email", "a@x", OwnerMatch::FirstBinding)),
+            ),
+            (
+                None,
+                Some("email"),
+                Some("a@x"),
+                Some("every_request"),
+                Ok(rule("email", "a@x", OwnerMatch::EveryRequest)),
+            ),
+            // KTD2: a `sub` rule in first-binding mode is `owner_subject`.
+            (
+                None,
+                Some("sub"),
+                Some("abc"),
+                Some("first_binding"),
+                Ok(OwnerConfig::Subject("abc".to_string())),
+            ),
+            (
+                Some("abc"),
+                None,
+                None,
+                None,
+                Ok(OwnerConfig::Subject("abc".to_string())),
+            ),
+            (
+                Some("abc"),
+                None,
+                Some("abc"),
+                None,
+                Err(&["server.owner_subject", "server.owner_value"][..]),
+            ),
+            // Checked even without a value.
+            (
+                None,
+                None,
+                None,
+                Some("sometimes"),
+                Err(&["server.owner_match", "first_binding, every_request"][..]),
+            ),
+            (
+                None,
+                Some(" "),
+                None,
+                None,
+                Err(&["server.owner_claim"][..]),
+            ),
+        ] {
+            match (owner(subject, claim, value, mode), expected) {
+                (Ok(SecurityPlan::Network(plan)), Ok(want)) => assert_eq!(plan.owner, want),
+                (Err(error), Err(named)) => {
+                    let error = error.to_string();
+                    for name in named {
+                        assert!(error.contains(name), "{name} missing from: {error}");
+                    }
+                }
+                (other, want) => panic!("{value:?}/{mode:?}: {other:?}, expected {want:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn trusted_mode_refuses_an_owner_rule_but_not_the_defaults() {
+        let defaults = SecuritySettings {
+            owner_claim: Some("sub".to_string()),
+            owner_match: Some("first_binding".to_string()),
+            ..trusted("127.0.0.1:0")
+        };
+        assert!(defaults.validate().is_ok());
+        let ruled = SecuritySettings {
+            owner_value: Some("a@x".to_string()),
+            ..defaults
+        };
+        let error = ruled.validate().expect_err("an owner rule in trusted mode");
+        assert!(error.to_string().contains("server.owner_value"), "{error}");
     }
 
     #[test]

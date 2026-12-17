@@ -353,6 +353,9 @@ manifests: manifests
 allow_probe_pod: true                          # vanilla: leave it out
 gateway:
   chart: /path/to/narsor/deploy/helm/narsor-gateway
+owner:                                         # optional; the default is sub, first_binding
+  claim: sub
+  match: first_binding
 values:
   server:
     trustedProxies: [10.42.0.0/16]
@@ -366,6 +369,9 @@ values:
 ```
 
 Every key is described in [`admin.yaml`](../operations/narsor-admin.md#adminyaml).
+Decide `owner` before you add the first user: each instance keeps the
+owner settings it was added with (see
+[Hand the instance over](#10-hand-the-instance-over)).
 With `mode: existing`, `narsor-admin` never creates, changes or deletes a
 namespace. With `mode: create` (vanilla), it creates each instance
 namespace with `namespace.labels`, for example `narsor.dev/policy: enforce`,
@@ -450,11 +456,14 @@ Cluster contract of narsor-u-alice:
 Instance narsor-u-alice is ready.
 URL:        https://alice.narsor.example.com
 Claim code: nsc-3f9c…
-Send the user these commands:
+Send the user the URL and the claim code, and these commands (`auth login` asks for the code):
   export NARSOR_SERVER=https://alice.narsor.example.com
   narsor-cli auth login
-  narsor-cli auth claim nsc-3f9c…
 ```
+
+When you know the user's owner value, add `--owner <value>`: the output
+then shows `Owner: <value>` in place of the claim code (see
+[Hand the instance over](#10-hand-the-instance-over)).
 
 When an outcome is not delivered or unverified, `add` stops with the
 instance at 0 replicas and names the outcomes:
@@ -475,15 +484,45 @@ instance at 0 replicas and names the outcomes:
   `allow_probe_pod: true` and run the same command again.
 
 What each step of `add` does, and what to do when it stops, is in
-[`narsor-admin` reference](../operations/narsor-admin.md#narsor-admin-instance-add-user---subject-kindname---namespace-namespace---images-filetag---adopt---accept-outcome).
+[`narsor-admin` reference](../operations/narsor-admin.md#narsor-admin-instance-add-user---subject-kindname---namespace-namespace---owner-value---images-filetag---adopt---accept-outcome).
 
 ## 10. Hand the instance over
 
-Send the user the URL and the claim code. The first identity that presents
-the code becomes the owner; an unclaimed instance never sleeps. The user
-signs in and claims the instance as
-[Connect to a server](../user/connecting.md) describes, and configures it
-as [Your instance on Kubernetes](../user/kubernetes.md) describes (including
+```mermaid
+flowchart LR
+    q{"Do you know the user's<br/>owner value?"}
+    q -- yes --> withowner["instance add …<br/>--owner &lt;value&gt;"] --> url["send the URL"]
+    q -- no --> plain["instance add …"] --> code["send the URL<br/>and the claim code"]
+    url --> login(["user: narsor-cli auth login<br/>Owner: yes"])
+    code --> login
+    class login focal
+    class withowner,plain narsor
+    class url,code ext
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
+
+In both paths the user runs only `narsor-cli auth login` (see
+[Connect to a server](../user/connecting.md)).
+
+- **Owner value.** The value of the claim `owner.claim` (default `sub`) in
+  the user's token. The user finds it as
+  [Your owner value](../user/connecting.md#your-owner-value) shows. The
+  claim must be safe and in the access token: see
+  [The owner](../operations/server.md#the-owner). `instance list` shows
+  `not yet bound` until the first sign-in of the user, for a claim other
+  than `sub`.
+- **Claim code.** The first identity that presents it owns the instance,
+  so send it through a channel that only the user reads. It changes at
+  every restart of the server: get the current one with
+  `narsor-admin instance claim-code <user>`. An instance without an owner
+  never sleeps.
+- **A wrong owner value** cannot be changed: run `instance remove` and
+  `instance add` (see [`owner`](../operations/narsor-admin.md#owner)).
+
+The user configures the instance as
+[Your instance on Kubernetes](../user/kubernetes.md) describes (including
 `kubectl` access to their namespace). The chart does not create the task
 Secret `narsor-task-secrets`: the user creates it with the secrets their
 tasks need (see [Secrets](../user/catalogue.md#secrets)).

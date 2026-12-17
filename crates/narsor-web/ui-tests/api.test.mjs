@@ -64,6 +64,18 @@ test('request sends the bearer token and resolves 202 as success', async () => {
   assert.deepEqual(JSON.parse(seen[0].init.body), { text: 'hi', idempotency_key: 'key', expected_generation: 7 });
 });
 
+test('claim posts the code to the claim route and maps a refusal to forbidden', async () => {
+  const seen = [];
+  const api = new Api('https://h/narsor/', 't', fakeFetch(200, '{"claimed":true}', seen));
+  await api.claim('code-1');
+  assert.equal(seen[0].url, 'https://h/narsor/auth/v1/claim');
+  assert.equal(seen[0].init.method, 'POST');
+  assert.deepEqual(JSON.parse(seen[0].init.body), { claim_code: 'code-1' });
+
+  const refusing = new Api('http://h/', 't', fakeFetch(403, ''));
+  await assert.rejects(refusing.claim('old'), (error) => error.kind === 'forbidden');
+});
+
 test('request keeps a path prefix of the base address', async () => {
   const seen = [];
   const api = new Api('https://h/narsor/', 't', fakeFetch(200, '{"tasks":[],"cursor":""}', seen));

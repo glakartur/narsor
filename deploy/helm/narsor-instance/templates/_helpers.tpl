@@ -30,6 +30,9 @@
 {{- if not .Values.server.trustedProxies -}}
 {{- fail "server.trustedProxies is required: the addresses of the TLS-terminating proxies" -}}
 {{- end -}}
+{{- if and .Values.server.ownerSubject .Values.owner.value -}}
+{{- fail "server.ownerSubject and owner.value are both set; an instance has one owner: set only one of them" -}}
+{{- end -}}
 {{- end -}}
 
 {{/* "true" when the user-owned object `name` is to be rendered: seeding is
@@ -118,6 +121,11 @@ server:
     bind: "0.0.0.0:{{ .Values.server.internalPort }}"
   {{- with .Values.server.ownerSubject }}
   owner_subject: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.owner.value }}
+  owner_claim: {{ $.Values.owner.claim | default "sub" | quote }}
+  owner_value: {{ . | quote }}
+  owner_match: {{ $.Values.owner.match | default "first_binding" | quote }}
   {{- end }}
   oidc:
     issuer: {{ .Values.oidc.issuer | quote }}

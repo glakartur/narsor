@@ -4,6 +4,46 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to one-step onboarding and owner values
+
+`narsor-cli auth login`, the TUI and the browser interface now take the
+claim code in the sign-in step. `narsor-admin instance add --owner <value>`
+gives an instance to an owner value without a claim code (see
+[The owner](server.md#the-owner)). Without `--owner` and without the new
+server settings, the servers behave as before, and the update needs no
+special order. The order below is for platforms that use owner values.
+
+The new fields of the protocol are additive: `owner_rule` in the answer of
+`GET /auth/v1/whoami`, in `GET /internal/v1/bootstrap-status` and in
+`GET /internal/v1/sleep-status`. A server leaves them out when the
+instance has no owner rule. Earlier clients, an earlier `narsor-admin` and
+an earlier gateway ignore them. An earlier `narsor-cli` has no claim step
+in `auth login`: its users run `narsor-cli auth claim <code>`, which still
+works.
+
+### Update order
+
+1. Update every copy of `narsor-admin`. An earlier `narsor-admin` refuses
+   an `admin.yaml` that has `owner`, and does not know `--owner`.
+2. Update the gateway (`narsor-admin upgrade --all`, or Helm) **before**
+   you add an instance with `owner.match: every_request`. An earlier
+   gateway does not know the rule of such an instance: it lets every valid
+   token of the issuer wake the instance. The server still refuses every
+   token that does not match.
+3. Update the instances (`narsor-admin upgrade --all`). `upgrade` keeps the
+   owner settings of each instance; an instance installed earlier has no
+   owner value and keeps its claim code path.
+4. Update `narsor-cli`, `narsor` and `narsor-web` of the users, so that
+   they can claim an instance in the sign-in step.
+
+### Rollback
+
+An instance with an owner value has `server.owner_claim`,
+`server.owner_value` and `server.owner_match` in its configuration. An
+earlier server refuses these keys and does not start. Do not roll back such
+an instance; remove it and add it again with an earlier `narsor-admin`
+without `--owner`. Instances without an owner value can roll back.
+
 ## Update to acceptances with a state and the probe Pod
 
 `narsor-admin` now records whether you accepted a hardening outcome as

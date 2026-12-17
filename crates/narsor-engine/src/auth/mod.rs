@@ -8,7 +8,7 @@
 //! | for | one person on one machine (R36) | a shared, reachable control plane (R35) |
 //! | listens on | loopback only — a wildcard, IPv4-mapped or non-loopback bind refuses to start | any address, behind a TLS-terminating proxy |
 //! | users prove | a random per-process token from the `0600` discovery file | an OIDC access token of the configured issuer and audience |
-//! | owner | the local token holder | one OIDC identity, bound by config or a one-time claim (R38) |
+//! | owner | the local token holder | one OIDC identity, bound by config, an owner rule or a one-time claim (R38) |
 //!
 //! The mode is a setting (`server.mode`), never inferred: a misconfiguration
 //! stops the daemon with a message naming every problem
@@ -36,8 +36,8 @@ pub mod settings;
 pub use narsor_protocol::api::{ClaimRequest, OwnerView, WhoAmIResponse};
 pub use oidc::{OidcIdentity, OidcSettings, OidcVerifier, TokenRejected, VerifiedToken};
 pub use owner::{
-    ClaimCode, ClaimOutcome, OwnerBindingSource, OwnerRecord, OwnerStore, OwnerStoreError,
-    StartupOwnership,
+    Authorization, ClaimCode, ClaimOutcome, OwnerBindingSource, OwnerConfig, OwnerMatch,
+    OwnerRecord, OwnerRule, OwnerStore, OwnerStoreError, RuleBinding, RuleState, StartupOwnership,
 };
 pub use pop::{ControllerCredential, ControllerKey};
 pub use settings::{

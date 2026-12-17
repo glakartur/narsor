@@ -45,7 +45,8 @@ enum Command {
 
 #[derive(Subcommand)]
 enum InstanceCommand {
-    /// Install a user's instance and print its URL and claim code.
+    /// Install a user's instance and print its URL, and its claim code when
+    /// it has no owner value.
     Add {
         /// The user name (Helm release narsor-u-<user>).
         user: String,
@@ -58,6 +59,12 @@ enum InstanceCommand {
         /// ServiceAccount:<namespace>/<name>; repeatable.
         #[arg(long = "subject", required = true)]
         subjects: Vec<String>,
+        /// The value of the platform's configured owner claim (the owner
+        /// section of the configuration; default claim sub), for example
+        /// the user's e-mail or sub: a token with this value owns the
+        /// instance, and no claim code is needed. Pinned at install.
+        #[arg(long, value_name = "VALUE")]
+        owner: Option<String>,
         /// An images.json file or a release tag (default: images in the
         /// configuration).
         #[arg(long)]
@@ -125,6 +132,7 @@ fn run(cli: Cli) -> Result<()> {
             user,
             namespace,
             subjects,
+            owner,
             images,
             adopt,
             accept,
@@ -138,6 +146,7 @@ fn run(cli: Cli) -> Result<()> {
                 user: &user,
                 namespace: namespace.as_deref(),
                 subjects: &subjects,
+                owner: owner.as_deref(),
                 images: &images,
                 adopt,
                 accept: &accept,

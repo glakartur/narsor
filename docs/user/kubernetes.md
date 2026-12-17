@@ -7,8 +7,8 @@ the instance from your own computer with `narsor-cli`, `narsor` or
 `narsor-web`. The instance sleeps when nothing happens and wakes when you
 connect.
 
-You get a URL and a claim code from the administrator. To sign in and claim
-the instance, see [Connect to a server](connecting.md). This page tells you
+You get a URL from the administrator, sometimes with a claim code. To sign
+in, see [Connect to a server](connecting.md). This page tells you
 what you configure yourself, with `kubectl`, in your namespace.
 
 ## `kubectl` access

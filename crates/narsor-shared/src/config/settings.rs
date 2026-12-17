@@ -170,6 +170,18 @@ pub const TLS_TERMINATION_NONE: &str = "none";
 /// spoke HTTPS.
 pub const TLS_TERMINATION_PROXY: &str = "proxy";
 
+/// The owner claim when nothing says otherwise: the subject, which an issuer
+/// never reassigns.
+pub const DEFAULT_OWNER_CLAIM: &str = "sub";
+
+/// `server.owner_match`: the first token that matches the owner rule binds
+/// its `(iss, sub)` as the owner, and the rule is not consulted again.
+pub const OWNER_MATCH_FIRST_BINDING: &str = "first_binding";
+
+/// `server.owner_match`: every request compares its token's claim with the
+/// owner value, so the instance follows the value.
+pub const OWNER_MATCH_EVERY_REQUEST: &str = "every_request";
+
 /// Where `narsor-web` listens when nothing says otherwise: a fixed loopback
 /// port, so the address of the browser interface can be bookmarked.
 pub const DEFAULT_WEB_BIND: &str = "127.0.0.1:8484";
@@ -356,6 +368,16 @@ pub enum SettingKey {
     /// The OIDC subject that owns the installation (R38); unset means the
     /// first identity presenting the one-time claim code becomes the owner.
     OwnerSubject,
+    /// The token claim the owner rule compares with `server.owner_value`;
+    /// `sub` by default.
+    OwnerClaim,
+    /// The value of `server.owner_claim` that makes a token the owner's;
+    /// unset means no owner rule.
+    OwnerValue,
+    /// How the owner rule applies: `first_binding` (the first matching
+    /// identity becomes the owner) or `every_request` (each request is
+    /// compared).
+    OwnerMatch,
     /// Who terminates TLS in network mode: `proxy` (or `none` in trusted mode).
     TlsTermination,
     /// Addresses (or CIDR ranges) of the TLS-terminating proxies.
@@ -442,7 +464,7 @@ pub enum SettingKey {
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 52] = [
+    pub const ALL: [SettingKey; 55] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
         SettingKey::CatalogDir,
@@ -468,6 +490,9 @@ impl SettingKey {
         SettingKey::OidcClientExtraParams,
         SettingKey::OidcClientRedirectUri,
         SettingKey::OwnerSubject,
+        SettingKey::OwnerClaim,
+        SettingKey::OwnerValue,
+        SettingKey::OwnerMatch,
         SettingKey::TlsTermination,
         SettingKey::TrustedProxies,
         SettingKey::CorsAllowedOrigins,
@@ -536,6 +561,9 @@ impl SettingKey {
             SettingKey::OidcClientExtraParams => "server.oidc.client_extra_params",
             SettingKey::OidcClientRedirectUri => "server.oidc.client_redirect_uri",
             SettingKey::OwnerSubject => "server.owner_subject",
+            SettingKey::OwnerClaim => "server.owner_claim",
+            SettingKey::OwnerValue => "server.owner_value",
+            SettingKey::OwnerMatch => "server.owner_match",
             SettingKey::TlsTermination => "server.tls.termination",
             SettingKey::TrustedProxies => "server.tls.trusted_proxies",
             SettingKey::CorsAllowedOrigins => "server.cors_allowed_origins",
@@ -580,6 +608,9 @@ impl SettingKey {
             | SettingKey::OidcClientScopes
             | SettingKey::OidcClientExtraParams
             | SettingKey::OidcClientRedirectUri
+            | SettingKey::OwnerClaim
+            | SettingKey::OwnerValue
+            | SettingKey::OwnerMatch
             | SettingKey::ServerController
             | SettingKey::BootstrapEnrollmentName
             | SettingKey::BootstrapEnrollmentCodeFile
@@ -698,6 +729,9 @@ impl SettingKey {
             | SettingKey::OidcClientExtraParams
             | SettingKey::OidcClientRedirectUri
             | SettingKey::OwnerSubject
+            | SettingKey::OwnerClaim
+            | SettingKey::OwnerValue
+            | SettingKey::OwnerMatch
             | SettingKey::TlsTermination
             | SettingKey::TrustedProxies
             | SettingKey::CorsAllowedOrigins
@@ -755,6 +789,8 @@ impl SettingKey {
             SettingKey::ServerMode => SettingValue::Text(SERVER_MODE_TRUSTED.to_string()),
             SettingKey::ServerBind => SettingValue::Text(DEFAULT_SERVER_BIND.to_string()),
             SettingKey::TlsTermination => SettingValue::Text(TLS_TERMINATION_NONE.to_string()),
+            SettingKey::OwnerClaim => SettingValue::Text(DEFAULT_OWNER_CLAIM.to_string()),
+            SettingKey::OwnerMatch => SettingValue::Text(OWNER_MATCH_FIRST_BINDING.to_string()),
             SettingKey::LocalHome => SettingValue::Text(DEFAULT_LOCAL_HOME.to_string()),
             SettingKey::LocalMode => SettingValue::Text(DEFAULT_LOCAL_MODE.to_string()),
             SettingKey::LocalDockerUpdateInterval => {
@@ -788,6 +824,7 @@ impl SettingKey {
             | SettingKey::OidcClientExtraParams
             | SettingKey::OidcClientRedirectUri
             | SettingKey::OwnerSubject
+            | SettingKey::OwnerValue
             | SettingKey::ServerInternalBind
             // Not set: a trusted server's `local`; a network server refuses
             // to start (`narsor-server`'s configuration step).

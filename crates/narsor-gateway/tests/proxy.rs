@@ -35,6 +35,7 @@ struct Seen {
 struct Upstream {
     seen: Mutex<Vec<Seen>>,
     ready_at: Mutex<Option<Instant>>,
+    sleep_status: Mutex<Option<serde_json::Value>>,
 }
 
 impl Upstream {
@@ -88,6 +89,15 @@ async fn ready(axum::extract::State(upstream): axum::extract::State<Arc<Upstream
     }
 }
 
+async fn sleep_status(
+    axum::extract::State(upstream): axum::extract::State<Arc<Upstream>>,
+) -> Response {
+    match upstream.sleep_status.lock().unwrap().clone() {
+        Some(status) => axum::Json(status).into_response(),
+        None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
 async fn serve(router: Router) -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -114,6 +124,16 @@ impl Gateway {
     /// A gateway in front of alice's instance, both Deployments at
     /// `replicas`, owned by alice.
     async fn start(replicas: u32, extra: &[&str]) -> Gateway {
+        Self::start_owned(replicas, extra, None).await
+    }
+
+    /// Like [`Gateway::start`], owned by an `every_request` rule: every
+    /// token whose verified `email` is `email`.
+    async fn start_with_email_rule(replicas: u32, email: &str) -> Gateway {
+        Self::start_owned(replicas, &[], Some(email)).await
+    }
+
+    async fn start_owned(replicas: u32, extra: &[&str], email_rule: Option<&str>) -> Gateway {
         let issuer = FakeIssuer::start().await;
         let upstream = Arc::new(Upstream::default());
         let public_port = serve(
@@ -125,6 +145,7 @@ impl Gateway {
         let internal_port = serve(
             Router::new()
                 .route("/internal/v1/ready", get(ready))
+                .route("/internal/v1/sleep-status", get(sleep_status))
                 .with_state(Arc::clone(&upstream)),
         )
         .await;
@@ -159,7 +180,20 @@ impl Gateway {
         kube.set_deployment(NS, "narsor-controller", replicas);
         kube.set_secret(NS, "s3cret");
         kube.set_state(NS, "owner-iss", &issuer.issuer());
-        kube.set_state(NS, "owner-sub", "alice");
+        match email_rule {
+            None => kube.set_state(NS, "owner-sub", "alice"),
+            Some(email) => {
+                kube.set_state(NS, "owner-claim", "email");
+                kube.set_state(NS, "owner-value", email);
+                *upstream.sleep_status.lock().unwrap() = Some(serde_json::json!({
+                    "state": "idle",
+                    "until": null,
+                    "owner": null,
+                    "claimed": true,
+                    "owner_rule": {"iss": issuer.issuer(), "claim": "email", "value": email},
+                }));
+            }
+        }
         let api =
             HttpInstanceApi::new(&settings.upstream_template, settings.internal_port).unwrap();
         let supervisor = Supervisor::new(
@@ -183,6 +217,16 @@ impl Gateway {
 
     fn token(&self, sub: &str) -> String {
         self.issuer.token(sub, AUDIENCE, chrono::Duration::hours(1))
+    }
+
+    /// A token of `sub` with a verified `email`.
+    fn token_with_email(&self, sub: &str, email: &str) -> String {
+        self.issuer.token_with_claims(
+            sub,
+            AUDIENCE,
+            chrono::Duration::hours(1),
+            serde_json::json!({"email": email, "email_verified": true}),
+        )
     }
 
     fn get(&self, path: &str) -> reqwest::RequestBuilder {
@@ -292,6 +336,60 @@ async fn a_sleeping_instance_wakes_only_for_its_owner() {
     assert_eq!(response.text().await.unwrap(), "ok");
     assert_eq!(gateway.kube.replicas(NS, "narsor-server"), Some(1));
     assert_eq!(gateway.kube.replicas(NS, "narsor-controller"), Some(1));
+}
+
+#[tokio::test]
+async fn a_sleeping_instance_with_an_owner_rule_wakes_for_any_matching_token() {
+    let gateway = Gateway::start_with_email_rule(0, "alice@x").await;
+
+    let refused = gateway
+        .get("/u/alice/control/v1/tasks")
+        .bearer_auth(gateway.token_with_email("alice", "alice@other"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 403);
+    assert_eq!(gateway.kube.replicas(NS, "narsor-server"), Some(0));
+
+    gateway.upstream.ready_after(Some(Duration::ZERO));
+    let response = gateway
+        .get("/u/alice/control/v1/tasks")
+        .bearer_auth(gateway.token_with_email("bob", "alice@x"))
+        .header("Prefer", "wait=10")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), 200);
+    assert_eq!(gateway.kube.replicas(NS, "narsor-server"), Some(1));
+}
+
+#[tokio::test]
+async fn a_token_that_misses_the_owner_rule_does_not_keep_an_instance_awake() {
+    let gateway = Gateway::start_with_email_rule(1, "alice@x").await;
+    let fleet = gateway.state.supervisor().fleet().clone();
+    let before = fleet.last_request_at("alice").unwrap();
+
+    let response = gateway
+        .get("/u/alice/control/v1/tasks")
+        .bearer_auth(gateway.token_with_email("alice", "alice@other"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    drop(response.bytes().await);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(fleet.last_request_at("alice"), Some(before));
+
+    let response = gateway
+        .get("/u/alice/control/v1/tasks")
+        .bearer_auth(gateway.token_with_email("bob", "alice@x"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    drop(response.bytes().await);
+    assert!(fleet.last_request_at("alice").unwrap() > before);
 }
 
 #[tokio::test]

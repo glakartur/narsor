@@ -6,8 +6,7 @@ to configure the server so that a user needs only the instance URL:
 
 ```bash
 export NARSOR_SERVER=https://narsor.example.com/u/ann
-narsor-cli auth login
-narsor-cli auth claim <code>     # once, for an instance without an owner
+narsor-cli auth login            # asks for the claim code when the instance has no owner
 narsor                            # the TUI
 ```
 

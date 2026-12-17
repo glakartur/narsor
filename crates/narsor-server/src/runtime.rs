@@ -167,11 +167,8 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     // configured, read at each use.
     if let ServerSecurity::Network { auth, .. } = &security {
         let auth = Arc::clone(auth);
-        service = service.with_installation_owner(Arc::new(move || {
-            auth.owners()
-                .owner()
-                .map(|owner| owner.identity().owner_ref())
-        }));
+        service = service
+            .with_installation_owner(Arc::new(move || auth.owners().installation_owner_ref()));
     }
     let control = Arc::new(service);
     // Before the API serves: the backend's controller may already be
@@ -482,8 +479,8 @@ fn server_security(
     let issuer = network.oidc.issuer.clone();
     let verifier = OidcVerifier::new(network.oidc)
         .map_err(|error| CliError::failure(format!("{}: {error}", SettingKey::OidcIssuer)))?;
-    let (owners, ownership) = OwnerStore::open(paths, &issuer, network.owner_subject.as_deref())
-        .map_err(|error| {
+    let (owners, ownership) =
+        OwnerStore::open(paths, &issuer, &network.owner).map_err(|error| {
             CliError::failure(format!(
                 "could not open the installation owner record: {error}"
             ))
@@ -504,6 +501,10 @@ fn server_security(
             );
             tracing::warn!("daemon: network mode; the installation is unclaimed");
         }
+        StartupOwnership::Ruled(mode) => tracing::info!(
+            ?mode,
+            "daemon: network mode; an owner rule decides the installation owner"
+        ),
     }
     Ok(ServerSecurity::Network {
         bind: network.bind,

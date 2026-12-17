@@ -8,8 +8,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
-use narsor_protocol::internal::OwnerIdentity;
 use tokio::sync::watch;
+
+use crate::wake_gate::Owner;
 
 /// Where an instance stands, as the gateway saw it last.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,7 +20,7 @@ pub enum Phase {
     /// The server is scaled to 0; the owner and next wake time are those
     /// written at sleep time.
     Asleep {
-        owner: Option<OwnerIdentity>,
+        owner: Option<Owner>,
         wake_at: Option<DateTime<Utc>>,
     },
     /// The gateway is putting it to sleep or waking it: requests wait.
@@ -44,7 +45,7 @@ struct EntryState {
     last_request_at: DateTime<Utc>,
     secret: Option<String>,
     /// The owner the server last named, kept while it says busy.
-    owner: Option<OwnerIdentity>,
+    owner: Option<Owner>,
     wake: Option<watch::Receiver<Option<WakeResult>>>,
 }
 
@@ -276,7 +277,7 @@ impl Fleet {
 
     /// The owner of `user`'s instance as last known: from the server's
     /// sleep status, or the state written at sleep time.
-    pub fn owner(&self, user: &str) -> Option<OwnerIdentity> {
+    pub fn owner(&self, user: &str) -> Option<Owner> {
         let entry = self.entry(user)?;
         let state = entry.state();
         match &state.phase {
@@ -286,7 +287,7 @@ impl Fleet {
     }
 
     /// Records the owner the server named.
-    pub(crate) fn set_owner(&self, user: &str, owner: Option<OwnerIdentity>) {
+    pub(crate) fn set_owner(&self, user: &str, owner: Option<Owner>) {
         if let Some(entry) = self.entry(user) {
             entry.state().owner = owner;
         }

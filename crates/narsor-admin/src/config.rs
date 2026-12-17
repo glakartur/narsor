@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use narsor_protocol::api::OwnerMatch;
 use serde::Deserialize;
 
 use crate::{AdminError, Result};
@@ -65,6 +66,48 @@ pub struct AdminConfig {
     /// image; `None`: the gateway is upgraded by hand.
     #[serde(default)]
     pub gateway: Option<GatewayRelease>,
+    /// The owner rule `instance add --owner` pins on a new instance.
+    #[serde(default)]
+    pub owner: OwnerSettings,
+}
+
+/// The owner rule of new instances: which token claim holds the owner
+/// value of `instance add --owner`, and how it applies. Pinned for each
+/// instance at `instance add`; a later change applies only to new ones.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerSettings {
+    /// The token claim compared with the owner value.
+    #[serde(default = "default_owner_claim")]
+    pub claim: String,
+    /// `first_binding` or `every_request`.
+    #[serde(default = "default_owner_match", rename = "match")]
+    pub r#match: OwnerMatch,
+}
+
+impl Default for OwnerSettings {
+    fn default() -> Self {
+        Self {
+            claim: default_owner_claim(),
+            r#match: default_owner_match(),
+        }
+    }
+}
+
+fn default_owner_claim() -> String {
+    "sub".to_string()
+}
+
+fn default_owner_match() -> OwnerMatch {
+    OwnerMatch::FirstBinding
+}
+
+/// The chart word of `mode` (`first_binding` or `every_request`).
+pub fn owner_match_word(mode: OwnerMatch) -> &'static str {
+    match mode {
+        OwnerMatch::FirstBinding => "first_binding",
+        OwnerMatch::EveryRequest => "every_request",
+    }
 }
 
 /// Who creates the instance namespace.
@@ -214,6 +257,9 @@ impl AdminConfig {
         {
             return refuse("task_storage_class is empty; name a StorageClass or leave it out");
         }
+        if config.owner.claim.trim().is_empty() {
+            return refuse("owner.claim is empty; name a token claim (for example sub or email)");
+        }
         if let Some(gateway) = &config.gateway {
             let release = gateway.release.as_bytes();
             let label = !release.is_empty()
@@ -306,6 +352,30 @@ mod tests {
             assert!(config.task_storage_class.is_some(), "{profile}");
             let manifests = config.manifests.expect("a manifests directory");
             assert!(manifests.is_dir(), "{profile}: {}", manifests.display());
+        }
+    }
+
+    #[test]
+    fn the_owner_section_defaults_to_sub_first_binding_and_refuses_unknown_words() {
+        let config = AdminConfig::parse(BASE).unwrap();
+        assert_eq!(config.owner, OwnerSettings::default());
+        assert_eq!(config.owner.claim, "sub");
+        assert_eq!(config.owner.r#match, OwnerMatch::FirstBinding);
+        let set = AdminConfig::parse(&format!(
+            "{BASE}owner: {{claim: email, match: every_request}}\n"
+        ))
+        .unwrap();
+        assert_eq!(set.owner.claim, "email");
+        assert_eq!(set.owner.r#match, OwnerMatch::EveryRequest);
+        for bad in [
+            "owner: {match: always}",
+            "owner: {claim: ''}",
+            "owner: {value: alice}",
+        ] {
+            assert!(
+                AdminConfig::parse(&format!("{BASE}{bad}\n")).is_err(),
+                "{bad}"
+            );
         }
     }
 

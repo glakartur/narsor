@@ -27,3 +27,5 @@ libc = "0.2"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+# Signed tokens of an in-process issuer for the owner gate tests.
+narsor-auth = { path = "../narsor-auth", features = ["test-support"] }

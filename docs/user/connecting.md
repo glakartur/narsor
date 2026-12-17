@@ -11,8 +11,7 @@ URL.
 
 ```bash
 export NARSOR_SERVER=https://<user>.narsor.example.com   # or https://narsor.example.com/u/<user>
-narsor-cli auth login            # sign in with the company identity provider
-narsor-cli auth claim <code>     # once, for an instance without an owner
+narsor-cli auth login            # sign in; asks for the claim code when the instance has no owner
 narsor                           # the TUI
 ```
 
@@ -24,10 +23,53 @@ browser and stores a refreshable token for that server in
 computer, for example over SSH). `narsor-cli`, `narsor` and `narsor-web` then use the
 stored login.
 
-`auth claim` makes you the owner of an instance with the one-time code you
-got from the administrator (or from the server's log). The first identity
-that presents the code owns the instance; every other identity is refused
-(`403`). `narsor-cli auth whoami` shows who you are to the server.
+After the sign-in, `auth login` makes sure that you own the instance:
+
+```mermaid
+flowchart LR
+    login["narsor-cli auth login"] --> q{"the instance"}
+    q -- "is yours<br/>(your owner value, or claimed before)" --> yes(["Owner: yes"])
+    q -- "has no owner" --> code["enter the claim code<br/>of the administrator"] --> yes
+    q -- "is someone else's" --> no(["Owner: no<br/>and the reason"])
+    class yes focal
+    class login,code narsor
+    class no ext
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
+
+| `auth login` prints | What to do |
+| --- | --- |
+| `Owner: yes` | Nothing: you own the instance. |
+| `This instance has no owner yet. …` | Type the claim code of the administrator (hidden; 3 attempts; Esc skips). Without a terminal: `printf '%s\n' "$CODE" \| narsor-cli auth login --claim-code-stdin`. |
+| `The claim failed: …` (exit code 1) | The code is wrong or old: it changes when the server restarts. Ask for the current code and run `auth login` again. You stay signed in. |
+| `This instance is assigned to another identity.` | The instance has an owner value that is not yours. Send the `Owner claim:` line of the output to the administrator. |
+| `This instance is owned by another identity.` | Someone else owns the instance. Send your `Identity:` line of `narsor-cli auth whoami` to the administrator. |
+
+`narsor` (the TUI) and `narsor-web` do the same before they open: they
+ask for the claim code, or show the reason and do not open.
+
+### Your owner value
+
+The administrator can give you an instance by your owner value: the value
+of one claim of your token, by default `sub`. `narsor-cli auth whoami` on
+any instance of the platform shows it:
+
+```console
+$ narsor-cli auth whoami
+Mode: network
+Identity: 2c4e9a71-5b0d-4f7e-9c1a-8d3b6e2f4a10 at https://issuer.example.com
+Owner: no
+Claimed: yes
+Owner claim: email = alice@example.com
+```
+
+- Claim `sub`: send the subject of the `Identity:` line.
+- Another claim: send the value of the `Owner claim:` line. The line shows
+  only on an instance that uses that claim.
+- `(not in your token)`: your access token does not have the claim. Tell
+  the administrator.
 
 `--server <URL>` on the command line wins over `NARSOR_SERVER`. The URL
 must be `https://` (plain `http://` only for a loopback host).

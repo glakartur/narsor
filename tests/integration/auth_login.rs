@@ -15,7 +15,10 @@ use narsor::api::login::{
     LoginError, LoginFlow, ProviderMetadata, StoredLogin, TokenSet,
 };
 use narsor::api::{OidcClientConfig, TokenSource};
-use narsor::cli::remote::{login, logout, LoginOptions};
+use narsor::cli::remote::{
+    claim_after_login, login, logout, ClaimInput, ClaimStepOutcome, CodeSource, LoginOptions,
+    LoginSummary, TerminalPrompt,
+};
 
 use crate::oidc_issuer_support::{follow, FakeIssuer, FakeIssuerOptions};
 
@@ -638,4 +641,183 @@ async fn logout_revokes_and_removes_the_login() {
     assert!(signed_out);
     assert!(!path.exists());
     assert_eq!(issuer.revocations(), vec![refresh.unwrap()]);
+}
+
+// ---------------------------------------------------------------------------
+// The claim step of `auth login`.
+
+/// What the stand-in server of the claim step answers, and the claim codes
+/// it was sent. `right-code` claims an instance without an owner.
+#[derive(Default)]
+struct Ownership {
+    owner: bool,
+    claimed: bool,
+    owner_rule: Option<serde_json::Value>,
+    claims: Vec<String>,
+}
+
+type SharedOwnership = std::sync::Arc<std::sync::Mutex<Ownership>>;
+
+async fn claim_server(issuer: &FakeIssuer, ownership: Ownership) -> (String, SharedOwnership) {
+    let config = client(&issuer.issuer(), &[]);
+    let shared = SharedOwnership::new(std::sync::Mutex::new(ownership));
+    let (read, write) = (shared.clone(), shared.clone());
+    let router = Router::new()
+        .route(
+            "/auth/v1/client-config",
+            get(move || async move { Json(config) }),
+        )
+        .route(
+            "/auth/v1/whoami",
+            get(move || async move {
+                let state = read.lock().unwrap();
+                Json(serde_json::json!({
+                    "mode": "network", "issuer": "i", "subject": "carol",
+                    "owner": state.owner, "claimed": state.claimed, "expires_at": null,
+                    "owner_rule": state.owner_rule,
+                }))
+            }),
+        )
+        .route(
+            "/auth/v1/claim",
+            axum::routing::post(move |Json(body): Json<serde_json::Value>| async move {
+                let mut state = write.lock().unwrap();
+                let code = body["claim_code"].as_str().unwrap().to_string();
+                state.claims.push(code.clone());
+                if code != "right-code" || state.claimed {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                (state.owner, state.claimed) = (true, true);
+                Ok(Json(serde_json::json!({
+                    "issuer": "i", "subject": "carol", "bound_by": "claim",
+                    "bound_at": chrono::Utc::now(), "revision": 1,
+                })))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (url, shared)
+}
+
+/// A person at the terminal who types `answers` into the hidden prompt.
+struct Typist(Vec<&'static str>);
+
+impl ClaimInput for Typist {
+    fn line(&mut self) -> futures::future::BoxFuture<'_, Option<String>> {
+        panic!("stdin is not read without --claim-code-stdin")
+    }
+
+    fn hidden(&mut self, _: &str) -> futures::future::BoxFuture<'_, Option<String>> {
+        let answer = (!self.0.is_empty()).then(|| self.0.remove(0).to_string());
+        Box::pin(async move { Some(answer.expect("no more prompts")) })
+    }
+}
+
+/// Signs in to `server` and runs the claim step with `source` and `input`;
+/// returns the step's result and what it printed.
+async fn sign_in_and_claim(
+    server: &str,
+    dir: &std::path::Path,
+    source: CodeSource,
+    input: &mut dyn ClaimInput,
+) -> (narsor::cli::commands::Result<ClaimStepOutcome>, String) {
+    let summary: LoginSummary = login(server, login_options(), dir, &browser(None))
+        .await
+        .unwrap_or_else(|error| panic!("{}", error.message));
+    let mut out = Vec::new();
+    let result = claim_after_login(server, dir, &summary, source, input, &mut out).await;
+    (result, String::from_utf8(out).unwrap())
+}
+
+#[tokio::test]
+async fn a_claim_code_on_stdin_makes_the_login_the_owner() {
+    let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
+    let (server, ownership) = claim_server(&issuer, Ownership::default()).await;
+    let dir = TempDir::new();
+    let mut stdin = TerminalPrompt::from_reader(std::io::Cursor::new("right-code\n"));
+
+    let (result, printed) = sign_in_and_claim(&server, &dir.0, CodeSource::Stdin, &mut stdin).await;
+
+    assert_eq!(result.ok(), Some(ClaimStepOutcome::Owner));
+    assert!(printed.ends_with("Owner: yes\n"), "{printed}");
+    assert_eq!(ownership.lock().unwrap().claims, ["right-code"]);
+}
+
+#[tokio::test]
+async fn a_refused_claim_code_keeps_the_login_and_fails_the_command() {
+    for (source, typed, attempts) in [
+        (CodeSource::Given("old-code".to_string()), vec![], 1),
+        (CodeSource::Terminal, vec!["old-code"; 3], 3),
+    ] {
+        let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
+        let (server, ownership) = claim_server(&issuer, Ownership::default()).await;
+        let dir = TempDir::new();
+
+        let (result, _) = sign_in_and_claim(&server, &dir.0, source, &mut Typist(typed)).await;
+
+        let error = result.unwrap_err();
+        assert_eq!(error.exit_code, 1);
+        assert!(error.message.contains("claim failed"), "{}", error.message);
+        assert!(
+            error.message.contains("still signed in"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.contains("auth login --claim-code-stdin"),
+            "{}",
+            error.message
+        );
+        assert!(login_path(&dir.0, &server).unwrap().exists());
+        assert_eq!(ownership.lock().unwrap().claims.len(), attempts);
+    }
+}
+
+#[tokio::test]
+async fn the_claim_step_sends_no_code_when_it_cannot_or_need_not_claim() {
+    let rule = serde_json::json!({
+        "claim": "email", "match": "first_binding",
+        "your_value": "carol@example.com", "bound": false,
+    });
+    for (ownership, source, outcome, expected) in [
+        (
+            Ownership {
+                owner_rule: Some(rule),
+                ..Ownership::default()
+            },
+            CodeSource::Terminal,
+            ClaimStepOutcome::NotOwner,
+            vec!["assigned to another identity", "email = carol@example.com"],
+        ),
+        (
+            Ownership {
+                owner: true,
+                claimed: true,
+                ..Ownership::default()
+            },
+            CodeSource::Terminal,
+            ClaimStepOutcome::Owner,
+            vec!["Owner: yes"],
+        ),
+        (
+            Ownership::default(),
+            CodeSource::Absent,
+            ClaimStepOutcome::NotClaimed,
+            vec!["auth login --claim-code-stdin", "auth claim <code>"],
+        ),
+    ] {
+        let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
+        let (server, shared) = claim_server(&issuer, ownership).await;
+        let dir = TempDir::new();
+
+        let (result, printed) =
+            sign_in_and_claim(&server, &dir.0, source, &mut Typist(vec![])).await;
+
+        assert_eq!(result.ok(), Some(outcome), "{printed}");
+        for text in expected {
+            assert!(printed.contains(text), "{printed}");
+        }
+        assert!(shared.lock().unwrap().claims.is_empty());
+    }
 }

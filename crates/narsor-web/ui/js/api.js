@@ -179,6 +179,8 @@ export class Api {
 
   // Identity and settings
   whoami() { return this.get('/auth/v1/whoami'); }
+  /** Claims an instance without an owner with the code of the administrator. */
+  claim(code) { return this.post('/auth/v1/claim', { claim_code: code }); }
   capabilities() { return this.get('/control/v1/capabilities'); }
   usage() { return this.get('/control/v1/usage'); }
   harness() { return this.get('/settings/agent-harness'); }

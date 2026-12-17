@@ -87,6 +87,9 @@ server:
   controller: local            # local (the server starts its own controller) or external (one enrolls from outside); network mode needs it
   bind: 0.0.0.0:8080           # what the TLS proxy connects to
   owner_subject: ""
+  owner_claim: sub             # the claim of the owner rule; network mode only
+  owner_value: ""              # the owner rule's value; empty: no rule (not with owner_subject)
+  owner_match: first_binding   # first_binding or every_request
   cors_allowed_origins: []
   oidc:                        # network mode only; trusted mode refuses it
     issuer: https://login.example.com/realms/dev
@@ -167,6 +170,9 @@ its new one; the program still starts on the values it found.
 | `server.bind` | `NARSOR_SERVER__BIND` | `127.0.0.1:0` |
 | `server.internal.bind` | `NARSOR_SERVER__INTERNAL__BIND` | empty (no internal listener; network mode only) |
 | `server.owner_subject` | `NARSOR_SERVER__OWNER_SUBJECT` | empty |
+| `server.owner_claim` | `NARSOR_SERVER__OWNER_CLAIM` | `sub` (see [The owner](../operations/server.md#the-owner)) |
+| `server.owner_value` | `NARSOR_SERVER__OWNER_VALUE` | empty: no owner rule (network mode only; not with `server.owner_subject`) |
+| `server.owner_match` | `NARSOR_SERVER__OWNER_MATCH` | `first_binding` (or `every_request`) |
 | `server.cors_allowed_origins` | `NARSOR_SERVER__CORS_ALLOWED_ORIGINS` | empty |
 | `server.oidc.issuer` | `NARSOR_SERVER__OIDC__ISSUER` | empty |
 | `server.oidc.audience` | `NARSOR_SERVER__OIDC__AUDIENCE` | empty |
@@ -348,6 +354,9 @@ for the upgrade steps.
 | `server.oidc.issuer` | `oidc_issuer` | server |
 | `server.oidc.audience` | `oidc_audience` | server |
 | `server.owner_subject` | `owner_subject` | server |
+| `server.owner_claim` | (new) | server |
+| `server.owner_value` | (new) | server |
+| `server.owner_match` | (new) | server |
 | `server.tls.termination` | `tls_termination` | server |
 | `server.tls.trusted_proxies` | `trusted_proxies` | server |
 | `server.cors_allowed_origins` | `cors_allowed_origins` | server |

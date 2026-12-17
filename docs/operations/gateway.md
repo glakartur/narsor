@@ -196,7 +196,9 @@ than `sleep.minSleepWindow` away. It wakes at that timer minus
 So:
 
 - **An unclaimed instance never sleeps.** Its claim code lives only as long
-  as the server runs.
+  as the server runs. An instance with a `first_binding` owner value that
+  no token matched yet does not sleep either. An instance with an
+  `every_request` owner value can sleep.
 - **An open TUI or web page keeps it awake**: its event stream is an open
   connection.
 - **An automation every few minutes keeps it awake.** That is correct;
@@ -212,8 +214,10 @@ So:
 
 Only the owner wakes a sleeping instance: the gateway checks the bearer
 token with the server's own rules (issuer, audience, keys) and compares
-`(iss, sub)` with the owner it wrote at sleep time. No token answers `401`,
-another user's token `403`; the instance stays asleep. An instance with no
+`(iss, sub)` with the owner it wrote at sleep time. For an instance with an
+`every_request` owner value, it compares the configured claim of the token
+with the value instead, so every token that matches wakes it. No token
+answers `401`, another user's token `403`; the instance stays asleep. An instance with no
 recorded owner (scaled down by hand) wakes for any valid token.
 
 ```mermaid

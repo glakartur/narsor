@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use narsor_engine::auth::owner::OwnerStore;
+use narsor_engine::auth::owner::{OwnerConfig, OwnerStore};
 use narsor_engine::auth::{parse_proxy, CorsPolicy, OidcSettings, OidcVerifier, ProxyPolicy};
 use narsor_engine::controller_protocol::ProtocolService;
 use narsor_engine::orchestration::ControlPlane;
@@ -100,7 +100,8 @@ fn control_plane(state: &Path) -> ProtocolService {
 fn network_auth(state: &Path) -> NetworkAuth {
     let issuer = "https://issuer.example";
     let verifier = OidcVerifier::new(OidcSettings::new(issuer, "narsor")).unwrap();
-    let (owners, _) = OwnerStore::open(&ServerStatePaths::new(state), issuer, None).unwrap();
+    let (owners, _) =
+        OwnerStore::open(&ServerStatePaths::new(state), issuer, &OwnerConfig::None).unwrap();
     NetworkAuth::new(verifier, owners)
 }
 

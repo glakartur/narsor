@@ -2,7 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use narsor_protocol::internal::{BootstrapControllerStatus, BootstrapState, BootstrapStatus};
+use narsor_protocol::api::OwnerMatch;
+use narsor_protocol::internal::{
+    BootstrapControllerStatus, BootstrapState, BootstrapStatus, OwnerRuleStatus,
+};
 
 use serde_json::Value;
 
@@ -44,6 +47,7 @@ pub(crate) fn status(claimed: bool, state: BootstrapState) -> BootstrapStatus {
             state,
             detail: Some("the code waits".to_string()),
         }),
+        owner_rule: None,
     }
 }
 
@@ -63,11 +67,47 @@ pub(crate) fn add_user(
         user,
         namespace,
         subjects: &subjects,
+        owner: None,
         images: &images(version),
         adopt,
         accept: &[],
     };
     add::run(cluster, config, &request, out)
+}
+
+/// A ready status of an instance with an owner rule in mode `mode`.
+pub(crate) fn rule_status(mode: OwnerMatch, bound: bool) -> BootstrapStatus {
+    BootstrapStatus {
+        claimed: bound,
+        claim_code: None,
+        owner_rule: Some(OwnerRuleStatus {
+            r#match: mode,
+            bound,
+        }),
+        ..status(true, BootstrapState::Ready)
+    }
+}
+
+/// `instance add` of `user` with `--owner owner`; its output.
+pub(crate) fn add_owned(
+    cluster: &FakeCluster,
+    config: &AdminConfig,
+    user: &str,
+    owner: &str,
+) -> (crate::Result<()>, String) {
+    let subjects = [Subject::parse(&format!("User:{user}")).unwrap()];
+    let request = add::AddRequest {
+        user,
+        namespace: None,
+        subjects: &subjects,
+        owner: Some(owner),
+        images: &images("1.4.0"),
+        adopt: false,
+        accept: &[],
+    };
+    let mut out = Vec::new();
+    let result = add::run(cluster, config, &request, &mut out);
+    (result, String::from_utf8(out).unwrap())
 }
 
 /// `instance add` of alice in the default namespace, accepting `accept`;
@@ -89,6 +129,7 @@ fn add_alice(
         user: "alice",
         namespace: None,
         subjects: &subjects,
+        owner: None,
         images: &images("1.4.0"),
         adopt: false,
         accept: &accept,
@@ -172,7 +213,7 @@ fn add_applies_the_profile_before_the_chart_and_registers_after_it() {
         "{out}"
     );
     assert!(out.contains("Claim code: claim-code-1"), "{out}");
-    assert!(out.contains("narsor-cli auth claim claim-code-1"), "{out}");
+    assert!(out.contains("narsor-cli auth login"), "{out}");
 }
 
 #[test]
@@ -506,6 +547,78 @@ fn claim_code_prints_the_code_until_claimed() {
     assert!(String::from_utf8(out)
         .unwrap()
         .contains("alice has claimed the instance"));
+}
+
+#[test]
+fn add_with_an_owner_value_pins_the_rule_and_hands_out_no_claim_code() {
+    let cluster = FakeCluster::default();
+    let config = config("owner: {claim: email}\n");
+    cluster.set_status(
+        "narsor-u-alice",
+        rule_status(OwnerMatch::FirstBinding, false),
+    );
+    let (result, out) = add_owned(&cluster, &config, "alice", "alice@example.com");
+    result.expect("add");
+    let values = cluster.release_values("narsor-u-alice").unwrap();
+    assert_eq!(values["owner"]["value"], "alice@example.com");
+    assert_eq!(values["owner"]["claim"], "email");
+    assert_eq!(values["owner"]["match"], "first_binding");
+    assert!(out.contains("export NARSOR_SERVER=https://narsor.example.com/u/alice"));
+    assert!(out.contains("narsor-cli auth login"), "{out}");
+    assert!(!out.contains("Claim code"), "{out}");
+    assert!(!out.contains("auth claim"), "{out}");
+
+    // A rerun with another value keeps the installed rule.
+    let (result, out) = add_owned(&cluster, &config, "alice", "mallory@example.com");
+    result.expect("rerun");
+    assert!(out.contains("owner rule stays as installed"), "{out}");
+    let values = cluster.release_values("narsor-u-alice").unwrap();
+    assert_eq!(values["owner"]["value"], "alice@example.com");
+
+    // Without --owner: the code, and `auth login` asks for it.
+    cluster.set_status("narsor-u-bob", status(false, BootstrapState::Ready));
+    let mut out = Vec::new();
+    add_user(&cluster, &config, "bob", None, "1.4.0", false, &mut out).expect("add");
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("Claim code: claim-code-1"), "{out}");
+    assert!(out.contains("narsor-cli auth login"), "{out}");
+    assert!(!out.contains("auth claim"), "{out}");
+}
+
+#[test]
+fn list_and_claim_code_show_an_owner_rule() {
+    let cluster = FakeCluster::default();
+    let config = config("");
+    for (user, mode, bound) in [
+        ("alice", OwnerMatch::FirstBinding, false),
+        ("bob", OwnerMatch::EveryRequest, true),
+    ] {
+        cluster.set_status(&format!("narsor-u-{user}"), rule_status(mode, bound));
+        add_owned(&cluster, &config, user, &format!("{user}@example.com"))
+            .0
+            .expect("add");
+    }
+    let mut out = Vec::new();
+    list::run(&cluster, &config, &mut out).expect("list");
+    let out = String::from_utf8(out).unwrap();
+    let claimed = |user: &str| {
+        let line = out.lines().find(|line| line.starts_with(user)).unwrap();
+        line.split("  ")
+            .filter(|cell| !cell.trim().is_empty())
+            .nth(4)
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    assert_eq!(claimed("alice"), "not yet bound", "{out}");
+    assert_eq!(claimed("bob"), "yes", "{out}");
+
+    let mut out = Vec::new();
+    claim_code::run(&cluster, "alice", &mut out).unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap().trim(),
+        "alice's instance has an owner rule; there is no claim code"
+    );
 }
 
 #[test]

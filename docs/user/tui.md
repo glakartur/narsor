@@ -8,7 +8,11 @@ narsor                                    # the local server (started when none 
 narsor --server https://control.example   # a remote server
 ```
 
-For a remote server, see [Connect to a server](connecting.md).
+For a remote server, see [Connect to a server](connecting.md). Before the
+full screen opens, the TUI asks for the claim code of an instance without
+an owner, as `auth login` does. When you do not own the instance, it prints
+the reason and does not open (see
+[Sign in and claim](connecting.md#sign-in-and-claim)).
 
 ## The screen
 

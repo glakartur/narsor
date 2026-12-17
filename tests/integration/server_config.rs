@@ -462,6 +462,51 @@ fn client_settings_are_refused_where_they_cannot_work() {
     }
 }
 
+/// A configuration file, its environment, and the names the problems must
+/// mention (empty: the server starts).
+type OwnerRuleCase = (
+    String,
+    Vec<(&'static str, &'static str)>,
+    &'static [&'static str],
+);
+
+#[test]
+fn the_owner_rule_settings_are_read_and_checked_from_file_and_environment() {
+    let with = |owner: &str| format!("{}{owner}", network_with_oidc(""));
+    // (file, environment, names in the problems; empty: the server starts)
+    let cases: [OwnerRuleCase; 4] = [
+        (
+            with("  owner_claim: email\n  owner_value: alice@example.com\n"),
+            vec![],
+            &[],
+        ),
+        (
+            network_with_oidc(""),
+            vec![("NARSOR_SERVER__OWNER_VALUE", "alice")],
+            &[],
+        ),
+        (
+            with("  owner_subject: alice\n  owner_value: alice\n"),
+            vec![],
+            &["server.owner_subject", "server.owner_value"],
+        ),
+        (
+            with("  owner_match: sometimes\n"),
+            vec![],
+            &["server.owner_match", "first_binding, every_request"],
+        ),
+    ];
+    for (contents, env, names) in cases {
+        let problems = ConfigFile::new(&contents).server_problems(&env);
+        assert_eq!(
+            problems.is_empty(),
+            names.is_empty(),
+            "{contents}{env:?}: {problems:?}"
+        );
+        assert_names(&problems, names);
+    }
+}
+
 #[test]
 fn a_complete_network_client_config_is_accepted() {
     use std::collections::BTreeMap;

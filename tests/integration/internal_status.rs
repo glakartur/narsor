@@ -7,13 +7,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use narsor_engine::auth::{
-    ControllerKey, OidcIdentity, OidcSettings, OidcVerifier, OwnerStore, StartupOwnership,
+    ControllerKey, OidcIdentity, OidcSettings, OidcVerifier, OwnerConfig, OwnerRule, OwnerStore,
+    StartupOwnership,
 };
 use narsor_engine::controller_protocol::wire::AcquireLeaseRequest;
 use narsor_engine::controller_protocol::{ControllerIdentity, ProtocolService};
 use narsor_engine::orchestration::ControlPlane;
 use narsor_engine::persistence::ServerStatePaths;
-use narsor_protocol::internal::{BootstrapState, BootstrapStatus, OwnerIdentity, SleepStatus};
+use narsor_protocol::api::OwnerMatch;
+use narsor_protocol::internal::{
+    BootstrapState, BootstrapStatus, OwnerIdentity, OwnerRuleIdentity, OwnerRuleStatus, SleepStatus,
+};
 use narsor_server::auth_gate::NetworkAuth;
 use narsor_server::bootstrap::{register, BootstrapPlan};
 use narsor_server::gateway_secret::GatewaySecret;
@@ -40,6 +44,12 @@ impl Drop for Instance {
 /// An unclaimed instance with the backend `k8s` bootstrapped from a code
 /// file, its status routes served with `secret_file`.
 async fn instance(secret_file: Option<&str>) -> Instance {
+    instance_with(secret_file, &OwnerConfig::None).await
+}
+
+/// Like [`instance`], with the owner configured by `owner`; `claim_code` is
+/// empty when the start issued none.
+async fn instance_with(secret_file: Option<&str>, owner: &OwnerConfig) -> Instance {
     let root = std::env::temp_dir().join(format!("narsor-status-{}", uuid::Uuid::new_v4()));
     let state = root.join("state");
     fs::create_dir_all(&state).expect("state root");
@@ -47,10 +57,11 @@ async fn instance(secret_file: Option<&str>) -> Instance {
         ControlPlane::new(ServerStatePaths::new(&state)),
         crate::environment_support::seeded_resolver(&state),
     ));
-    let (owners, startup) = OwnerStore::open(&ServerStatePaths::new(&state), ISSUER, None)
+    let (owners, startup) = OwnerStore::open(&ServerStatePaths::new(&state), ISSUER, owner)
         .expect("open the owner store");
-    let StartupOwnership::Unclaimed { code, .. } = startup else {
-        panic!("a fresh instance is unclaimed");
+    let claim_code = match startup {
+        StartupOwnership::Unclaimed { code, .. } => code.expose().to_string(),
+        _ => String::new(),
     };
     let verifier = OidcVerifier::new(OidcSettings::new(ISSUER, "narsor")).expect("verifier");
     let auth = Arc::new(NetworkAuth::new(verifier, owners));
@@ -93,7 +104,7 @@ async fn instance(secret_file: Option<&str>) -> Instance {
         url,
         control,
         auth,
-        claim_code: code.expose().to_string(),
+        claim_code,
         root,
     }
 }
@@ -198,7 +209,8 @@ async fn sleep_status_needs_the_gateway_secret() {
         SleepStatus::Idle {
             until: None,
             owner: None,
-            claimed: false
+            claimed: false,
+            owner_rule: None,
         }
     );
 
@@ -215,7 +227,8 @@ async fn sleep_status_needs_the_gateway_secret() {
                 iss: ISSUER.to_string(),
                 sub: "alice".to_string()
             }),
-            claimed: true
+            claimed: true,
+            owner_rule: None,
         }
     );
 
@@ -223,4 +236,47 @@ async fn sleep_status_needs_the_gateway_secret() {
     let task = crate::gate_support::queued_task(&instance.control, "task-1", &owner);
     crate::gate_support::running(&instance.control, &task);
     assert_eq!(sleep_status().await, SleepStatus::Busy);
+}
+
+#[tokio::test]
+async fn an_every_request_rule_counts_as_claimed_and_names_the_rule_for_the_gateway() {
+    let rule = OwnerRule {
+        claim: "email".to_string(),
+        value: "alice@example.com".to_string(),
+        mode: OwnerMatch::EveryRequest,
+    };
+    let instance = instance_with(Some("s3cret"), &OwnerConfig::Rule(rule)).await;
+
+    let bootstrap = status(&instance).await;
+    assert_eq!(bootstrap.claim_code, None, "a rule never issues a code");
+    assert_eq!(
+        bootstrap.owner_rule,
+        Some(OwnerRuleStatus {
+            r#match: OwnerMatch::EveryRequest,
+            bound: true,
+        })
+    );
+
+    let sleep = get_at(
+        &instance,
+        narsor_protocol::internal::SLEEP_STATUS_PATH,
+        Some("Bearer s3cret"),
+    )
+    .await
+    .json::<SleepStatus>()
+    .await
+    .expect("a sleep status");
+    assert_eq!(
+        sleep,
+        SleepStatus::Idle {
+            until: None,
+            owner: None,
+            claimed: true,
+            owner_rule: Some(OwnerRuleIdentity {
+                iss: ISSUER.to_string(),
+                claim: "email".to_string(),
+                value: "alice@example.com".to_string(),
+            }),
+        }
+    );
 }

@@ -12,6 +12,13 @@
 //!   it becomes the owner; the code is then destroyed. Claims are serialized,
 //!   so of concurrent claims exactly one wins.
 //!
+//! * **by an owner rule** — `server.owner_claim` = `server.owner_value`
+//!   ([`OwnerConfig::Rule`]). In `first_binding` mode the first verified
+//!   token whose claim matches binds its `(iss, sub)` (lazily, under the
+//!   store's lock); in `every_request` mode every request compares the
+//!   claim and the owner is the rule itself ([`OwnerRule::owner_ref`]). A
+//!   rule never issues a claim code.
+//!
 //! Every other identity gets no access at all.
 //!
 //! # Built to change later (R33)
@@ -34,9 +41,11 @@ use crate::persistence::{
     read_json, write_json_atomic_with_mode, PersistenceError, ServerStatePaths,
 };
 
-use super::oidc::OidcIdentity;
+use narsor_protocol::controller::OwnerRef;
 
-pub use narsor_protocol::api::OwnerBindingSource;
+use super::oidc::{OidcIdentity, VerifiedToken};
+
+pub use narsor_protocol::api::{OwnerBindingSource, OwnerMatch};
 
 /// Current schema version of [`OwnerRecord`].
 pub const OWNER_RECORD_VERSION: u32 = 1;
@@ -51,6 +60,88 @@ const AUTH_FILE_MODE: u32 = 0o600;
 /// Prefix of a claim code, so an operator recognises one.
 const CLAIM_CODE_PREFIX: &str = "nsclaim";
 
+/// Prefix of the owner ref of an `every_request` rule. No identity ref
+/// (`oidc:…`) can start with it.
+const RULE_OWNER_REF_PREFIX: &str = "oidc-rule:";
+
+/// Who owns the installation, as the deployment configures it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum OwnerConfig {
+    /// Nobody: the one-time claim code decides.
+    #[default]
+    None,
+    /// This subject of the configured issuer, bound at every start
+    /// (`server.owner_subject`, or a `sub` rule in `first_binding` mode).
+    Subject(String),
+    /// The identity whose token carries the configured claim value.
+    Rule(OwnerRule),
+}
+
+/// An owner rule: a claim, its value and how it applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnerRule {
+    /// The claim name.
+    pub claim: String,
+    /// The value it must hold, byte for byte.
+    pub value: String,
+    /// When the rule is consulted.
+    pub mode: OwnerMatch,
+}
+
+impl OwnerRule {
+    /// Whether `token` matches the rule (a JSON string claim equal to the
+    /// value; an `email` must also be verified).
+    pub fn matches(&self, token: &VerifiedToken) -> bool {
+        token.claim_matches(&self.claim, &self.value)
+    }
+
+    /// The owner ref of tasks in `every_request` mode:
+    /// `oidc-rule:<iss>#<claim>=<value>`, claim and value percent-encoded
+    /// so `#` and `=` in them stay unambiguous.
+    pub fn owner_ref(&self, issuer: &str) -> OwnerRef {
+        OwnerRef::new(format!(
+            "{RULE_OWNER_REF_PREFIX}{issuer}#{}={}",
+            percent_encode(&self.claim),
+            percent_encode(&self.value)
+        ))
+    }
+
+    fn binding(&self) -> RuleBinding {
+        RuleBinding {
+            claim: self.claim.clone(),
+            value: self.value.clone(),
+        }
+    }
+}
+
+/// The rule an owner record was bound by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleBinding {
+    /// The claim name.
+    pub claim: String,
+    /// The value it held.
+    pub value: String,
+}
+
+/// What a verified token may do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Authorization {
+    /// The owner; tasks are scoped to this ref.
+    Owner(OwnerRef),
+    /// Anybody else.
+    NotOwner,
+}
+
+/// The owner rule in force, for the status routes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuleState {
+    /// How the rule applies.
+    pub mode: OwnerMatch,
+    /// Whether a matching token can act as the owner now: a `first_binding`
+    /// rule bound its owner; an `every_request` rule always is.
+    pub bound: bool,
+}
+
 /// The durable record of the installation owner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnerRecord {
@@ -62,6 +153,10 @@ pub struct OwnerRecord {
     pub subject: String,
     /// How the binding was made.
     pub bound_by: OwnerBindingSource,
+    /// The owner rule that bound it, when one did. Absent in records of
+    /// older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<RuleBinding>,
     /// When.
     pub bound_at: DateTime<Utc>,
     /// Grows with every rebinding, so a change of owner is never silent.
@@ -119,6 +214,10 @@ pub enum StartupOwnership {
         /// Where the operator can read it again.
         code_file: std::path::PathBuf,
     },
+    /// An owner rule decides, and no identity is bound yet: a
+    /// `first_binding` rule waits for its first matching token; an
+    /// `every_request` rule never binds one.
+    Ruled(OwnerMatch),
 }
 
 /// What a claim achieved.
@@ -172,6 +271,7 @@ struct OwnerState {
 pub struct OwnerStore {
     paths: ServerStatePaths,
     issuer: String,
+    rule: Option<OwnerRule>,
     state: Mutex<OwnerState>,
 }
 
@@ -187,17 +287,24 @@ impl std::fmt::Debug for OwnerStore {
 impl OwnerStore {
     /// Opens the ownership records under `paths` for `issuer`.
     ///
-    /// With `configured_subject`, that identity is (re)bound as the owner.
-    /// Without it, a recorded owner stays; with neither, a new claim code is
-    /// generated — a restart invalidates the previous one.
+    /// With [`OwnerConfig::Subject`], that identity is (re)bound as the
+    /// owner. With [`OwnerConfig::Rule`], no claim code is issued (a leftover
+    /// one is removed); a `first_binding` rule keeps a recorded owner only
+    /// when that rule of this issuer bound it. With [`OwnerConfig::None`], a
+    /// recorded owner stays; with neither, a new claim code is generated — a
+    /// restart invalidates the previous one.
     pub fn open(
         paths: &ServerStatePaths,
         issuer: &str,
-        configured_subject: Option<&str>,
+        config: &OwnerConfig,
     ) -> Result<(Self, StartupOwnership), OwnerStoreError> {
         let store = Self {
             paths: paths.clone(),
             issuer: issuer.to_string(),
+            rule: match config {
+                OwnerConfig::Rule(rule) => Some(rule.clone()),
+                _ => None,
+            },
             state: Mutex::new(OwnerState {
                 owner: None,
                 claim_digest: None,
@@ -205,8 +312,12 @@ impl OwnerStore {
             }),
         };
         let recorded = store.read_owner()?;
-        let startup = match (configured_subject, recorded) {
-            (Some(subject), recorded) => {
+        let startup = match (config, recorded) {
+            (OwnerConfig::Rule(rule), recorded) => {
+                store.remove_claim()?;
+                store.open_with_rule(rule, recorded)
+            }
+            (OwnerConfig::Subject(subject), recorded) => {
                 let identity = OidcIdentity::new(issuer, subject);
                 let record = match recorded {
                     Some(record) if record.identity() == identity => record,
@@ -216,7 +327,7 @@ impl OwnerStore {
                 store.remove_claim()?;
                 StartupOwnership::Owned(record)
             }
-            (None, Some(record)) => {
+            (OwnerConfig::None, Some(record)) => {
                 if record.issuer != issuer {
                     return Err(OwnerStoreError::IssuerMismatch {
                         recorded: record.issuer,
@@ -227,7 +338,7 @@ impl OwnerStore {
                 store.remove_claim()?;
                 StartupOwnership::Owned(record)
             }
-            (None, None) => {
+            (OwnerConfig::None, None) => {
                 let code = store.issue_claim()?;
                 StartupOwnership::Unclaimed {
                     code,
@@ -238,22 +349,130 @@ impl OwnerStore {
         Ok((store, startup))
     }
 
+    /// The configuration is the authority: a recorded owner counts only
+    /// when this very rule of this issuer bound it. An `every_request` rule
+    /// does not use the record at all.
+    fn open_with_rule(&self, rule: &OwnerRule, recorded: Option<OwnerRecord>) -> StartupOwnership {
+        if rule.mode == OwnerMatch::EveryRequest {
+            return StartupOwnership::Ruled(OwnerMatch::EveryRequest);
+        }
+        match recorded {
+            Some(record)
+                if record.rule.as_ref() == Some(&rule.binding())
+                    && record.issuer == self.issuer =>
+            {
+                self.lock().owner = Some(record.clone());
+                StartupOwnership::Owned(record)
+            }
+            recorded => {
+                if let Some(record) = recorded {
+                    tracing::warn!(
+                        subject = %record.subject,
+                        "auth: the recorded owner was not bound by the configured owner rule; \
+                         waiting for the first matching token"
+                    );
+                }
+                StartupOwnership::Ruled(OwnerMatch::FirstBinding)
+            }
+        }
+    }
+
+    /// What `token` may do: the one ownership decision of every request.
+    ///
+    /// Without a rule, the token's identity must be the owner's. With a
+    /// `first_binding` rule and no owner yet, the first matching token
+    /// becomes the owner; the record is written under the store's lock, so
+    /// of concurrent matching tokens exactly one binds. With an
+    /// `every_request` rule, the claim is compared on every call and the
+    /// owner ref is the rule's.
+    pub fn authorize(&self, token: &VerifiedToken) -> Result<Authorization, OwnerStoreError> {
+        let identity = &token.identity;
+        if let Some(rule) = self
+            .rule
+            .as_ref()
+            .filter(|rule| rule.mode == OwnerMatch::EveryRequest)
+        {
+            return Ok(if identity.issuer == self.issuer && rule.matches(token) {
+                Authorization::Owner(rule.owner_ref(&self.issuer))
+            } else {
+                Authorization::NotOwner
+            });
+        }
+        let mut state = self.lock();
+        if let Some(owner) = &state.owner {
+            return Ok(if owner.identity() == *identity {
+                Authorization::Owner(identity.owner_ref())
+            } else {
+                Authorization::NotOwner
+            });
+        }
+        let Some(rule) = &self.rule else {
+            return Ok(Authorization::NotOwner);
+        };
+        if identity.issuer != self.issuer || !rule.matches(token) {
+            return Ok(Authorization::NotOwner);
+        }
+        let previous = self.read_owner()?;
+        let record = self.write_owner(
+            identity,
+            OwnerBindingSource::Rule,
+            Some(rule.binding()),
+            previous.as_ref(),
+        )?;
+        tracing::info!(
+            subject = %record.subject,
+            revision = record.revision,
+            "auth: the owner rule bound the installation owner"
+        );
+        state.owner = Some(record);
+        Ok(Authorization::Owner(identity.owner_ref()))
+    }
+
+    /// The owner ref of the tasks the installation itself creates (queue
+    /// tasks): the bound owner's, or an `every_request` rule's.
+    pub fn installation_owner_ref(&self) -> Option<OwnerRef> {
+        match &self.rule {
+            Some(rule) if rule.mode == OwnerMatch::EveryRequest => {
+                Some(rule.owner_ref(&self.issuer))
+            }
+            _ => self.owner().map(|owner| owner.identity().owner_ref()),
+        }
+    }
+
+    /// The owner rule in force, `None` without one.
+    pub fn rule_state(&self) -> Option<RuleState> {
+        let rule = self.rule.as_ref()?;
+        Some(RuleState {
+            mode: rule.mode,
+            bound: match rule.mode {
+                OwnerMatch::EveryRequest => true,
+                OwnerMatch::FirstBinding => self.lock().owner.is_some(),
+            },
+        })
+    }
+
+    /// The configured issuer.
+    pub fn issuer(&self) -> &str {
+        &self.issuer
+    }
+
+    /// The configured owner rule, `None` without one.
+    pub fn rule(&self) -> Option<&OwnerRule> {
+        self.rule.as_ref()
+    }
+
     /// The current owner, if the installation has one.
     pub fn owner(&self) -> Option<OwnerRecord> {
         self.lock().owner.clone()
     }
 
-    /// Whether `identity` is the installation owner right now.
-    pub fn is_owner(&self, identity: &OidcIdentity) -> bool {
-        self.lock()
-            .owner
-            .as_ref()
-            .is_some_and(|owner| owner.identity() == *identity)
-    }
-
-    /// Whether somebody owns the installation.
+    /// Whether somebody owns the installation: a bound owner, or an
+    /// `every_request` rule (whoever matches it is the owner).
     pub fn is_claimed(&self) -> bool {
-        self.lock().owner.is_some()
+        self.rule
+            .as_ref()
+            .is_some_and(|rule| rule.mode == OwnerMatch::EveryRequest)
+            || self.lock().owner.is_some()
     }
 
     /// The claim code of this start, only while nobody owns the
@@ -271,11 +490,15 @@ impl OwnerStore {
     /// Serialized by the store's lock: the first valid claim writes the
     /// owner and destroys the code before the lock is released, so every
     /// concurrent claim after it — the right code or not — is refused.
+    /// With an owner rule there is no code, and every claim is refused.
     pub fn claim(
         &self,
         identity: &OidcIdentity,
         code: &str,
     ) -> Result<ClaimOutcome, OwnerStoreError> {
+        if self.rule.is_some() {
+            return Ok(ClaimOutcome::Refused);
+        }
         let mut state = self.lock();
         if let Some(owner) = &state.owner {
             return Ok(if owner.identity() == *identity {
@@ -291,7 +514,7 @@ impl OwnerStore {
         if !valid || identity.issuer != self.issuer {
             return Ok(ClaimOutcome::Refused);
         }
-        let record = self.write_owner(identity, OwnerBindingSource::Claim, None)?;
+        let record = self.write_owner(identity, OwnerBindingSource::Claim, None, None)?;
         state.owner = Some(record.clone());
         state.claim_digest = None;
         state.claim_code = None;
@@ -318,7 +541,7 @@ impl OwnerStore {
                 "auth: the installation owner changes"
             );
         }
-        let record = self.write_owner(identity, source, previous.as_ref())?;
+        let record = self.write_owner(identity, source, None, previous.as_ref())?;
         let mut state = self.lock();
         state.owner = Some(record.clone());
         state.claim_digest = None;
@@ -330,6 +553,7 @@ impl OwnerStore {
         &self,
         identity: &OidcIdentity,
         source: OwnerBindingSource,
+        rule: Option<RuleBinding>,
         previous: Option<&OwnerRecord>,
     ) -> Result<OwnerRecord, OwnerStoreError> {
         let record = OwnerRecord {
@@ -337,6 +561,7 @@ impl OwnerStore {
             issuer: identity.issuer.clone(),
             subject: identity.subject.clone(),
             bound_by: source,
+            rule,
             bound_at: Utc::now(),
             revision: previous.map_or(1, |previous| previous.revision + 1),
         };
@@ -395,8 +620,301 @@ fn remove_if_present(path: &Path) -> Result<(), OwnerStoreError> {
     }
 }
 
+/// Percent-encodes every byte outside the URI unreserved set, so the result
+/// holds no `#`, `=` or `%` of the input.
+fn percent_encode(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
 fn digest(code: &str) -> String {
     let hash = Sha256::digest(code.as_bytes());
     let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
     format!("sha256:{hex}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Barrier};
+
+    use serde_json::{json, Value};
+
+    use super::*;
+    use crate::auth::oidc::TokenClaims;
+
+    const ISSUER: &str = "https://issuer.example";
+
+    /// A state root that deletes itself.
+    struct State(PathBuf);
+
+    impl State {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!("narsor-owner-{}", uuid::Uuid::new_v4())))
+        }
+
+        fn paths(&self) -> ServerStatePaths {
+            ServerStatePaths::new(&self.0)
+        }
+
+        fn open(&self, config: &OwnerConfig) -> (OwnerStore, StartupOwnership) {
+            OwnerStore::open(&self.paths(), ISSUER, config).expect("open the owner store")
+        }
+
+        fn recorded(&self) -> Option<OwnerRecord> {
+            let path = self.paths().owner_file();
+            path.exists()
+                .then(|| read_json(&path).expect("read the owner record"))
+        }
+    }
+
+    impl Drop for State {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn token(subject: &str, claims: Value) -> VerifiedToken {
+        let Value::Object(mut claims) = claims else {
+            panic!("claims are an object");
+        };
+        claims.insert("sub".to_string(), json!(subject));
+        VerifiedToken {
+            identity: OidcIdentity::new(ISSUER, subject),
+            expires_at: Utc::now() + chrono::Duration::hours(1),
+            claims: TokenClaims::new(claims),
+        }
+    }
+
+    fn email(subject: &str, address: &str) -> VerifiedToken {
+        token(subject, json!({"email": address, "email_verified": true}))
+    }
+
+    fn email_rule(value: &str, mode: OwnerMatch) -> OwnerConfig {
+        OwnerConfig::Rule(OwnerRule {
+            claim: "email".to_string(),
+            value: value.to_string(),
+            mode,
+        })
+    }
+
+    fn owner_of(subject: &str) -> Authorization {
+        Authorization::Owner(OidcIdentity::new(ISSUER, subject).owner_ref())
+    }
+
+    #[test]
+    fn a_version_1_record_without_a_rule_loads_and_keeps_its_configured_owner() {
+        // R17: records written before owner rules existed.
+        let state = State::new();
+        let v1 = json!({
+            "record_version": 1,
+            "issuer": ISSUER,
+            "subject": "alice",
+            "bound_by": "configuration",
+            "bound_at": "2026-10-12T12:00:00Z",
+            "revision": 3,
+        });
+        write_json_atomic_with_mode(&state.paths().owner_file(), &v1, AUTH_FILE_MODE).unwrap();
+
+        let (store, startup) = state.open(&OwnerConfig::Subject("alice".to_string()));
+
+        let StartupOwnership::Owned(record) = startup else {
+            panic!("the configured owner stays: {startup:?}");
+        };
+        assert_eq!((record.revision, record.rule), (3, None), "not rebound");
+        assert_eq!(
+            store.authorize(&token("alice", json!({}))).unwrap(),
+            owner_of("alice")
+        );
+        let written = std::fs::read_to_string(state.paths().owner_file()).unwrap();
+        assert!(
+            !written.contains("rule"),
+            "no rule field without a rule: {written}"
+        );
+    }
+
+    #[test]
+    fn a_first_binding_rule_binds_the_first_matching_identity_for_good() {
+        // AE1, AE2.
+        let state = State::new();
+        let (store, startup) = state.open(&email_rule("alice@x", OwnerMatch::FirstBinding));
+        assert!(matches!(
+            startup,
+            StartupOwnership::Ruled(OwnerMatch::FirstBinding)
+        ));
+
+        let unverified = token("mallory", json!({"email": "alice@x"}));
+        assert_eq!(
+            store.authorize(&unverified).unwrap(),
+            Authorization::NotOwner
+        );
+        assert_eq!(
+            store.authorize(&email("alice", "alice@x")).unwrap(),
+            owner_of("alice")
+        );
+
+        let record = state.recorded().expect("the binding is written");
+        assert_eq!(record.identity(), OidcIdentity::new(ISSUER, "alice"));
+        assert_eq!(record.bound_by, OwnerBindingSource::Rule);
+        assert_eq!(
+            record.rule,
+            Some(RuleBinding {
+                claim: "email".to_string(),
+                value: "alice@x".to_string()
+            })
+        );
+        assert_eq!(
+            store.authorize(&email("bob", "alice@x")).unwrap(),
+            Authorization::NotOwner,
+            "the value moved to another identity after the binding"
+        );
+        assert_eq!(
+            store.authorize(&email("alice", "alice@new")).unwrap(),
+            owner_of("alice"),
+            "the bound owner no longer needs the claim"
+        );
+        assert_eq!(
+            store.rule_state(),
+            Some(RuleState {
+                mode: OwnerMatch::FirstBinding,
+                bound: true
+            })
+        );
+        assert_eq!(
+            store.installation_owner_ref(),
+            Some(OidcIdentity::new(ISSUER, "alice").owner_ref())
+        );
+    }
+
+    #[test]
+    fn an_every_request_rule_follows_the_claim_value() {
+        // AE3.
+        let state = State::new();
+        let config = email_rule("alice#1=x@example.com", OwnerMatch::EveryRequest);
+        let (store, startup) = state.open(&config);
+        assert!(matches!(
+            startup,
+            StartupOwnership::Ruled(OwnerMatch::EveryRequest)
+        ));
+        let rule_ref =
+            OwnerRef::new("oidc-rule:https://issuer.example#email=alice%231%3Dx%40example.com");
+
+        let alice = email("alice", "alice#1=x@example.com");
+        let bob = email("bob", "alice#1=x@example.com");
+        assert_eq!(
+            store.authorize(&alice).unwrap(),
+            Authorization::Owner(rule_ref.clone())
+        );
+        assert_eq!(
+            store.authorize(&bob).unwrap(),
+            Authorization::Owner(rule_ref.clone())
+        );
+        assert_eq!(
+            store.authorize(&email("alice", "alice@new")).unwrap(),
+            Authorization::NotOwner
+        );
+        assert_eq!(store.installation_owner_ref(), Some(rule_ref));
+        assert!(store.is_claimed());
+        assert!(
+            state.recorded().is_none(),
+            "the record is not used in this mode"
+        );
+    }
+
+    #[test]
+    fn a_rule_issues_no_claim_code_and_refuses_every_claim() {
+        // AE6, R4: a rule nobody matches yet leaves the instance unbound.
+        let state = State::new();
+        let (_, startup) = state.open(&OwnerConfig::None);
+        let StartupOwnership::Unclaimed { code, .. } = startup else {
+            panic!("no owner, no rule: a claim code");
+        };
+
+        let (store, startup) = state.open(&email_rule("nobody@x", OwnerMatch::FirstBinding));
+
+        assert!(matches!(
+            startup,
+            StartupOwnership::Ruled(OwnerMatch::FirstBinding)
+        ));
+        assert!(!state.paths().claim_file().exists());
+        assert!(!state.paths().claim_code_file().exists());
+        assert!(store.pending_claim_code().is_none());
+        assert!(!store.is_claimed());
+        assert_eq!(
+            store.rule_state(),
+            Some(RuleState {
+                mode: OwnerMatch::FirstBinding,
+                bound: false
+            })
+        );
+        let alice = OidcIdentity::new(ISSUER, "alice");
+        assert_eq!(
+            store.claim(&alice, code.expose()).unwrap(),
+            ClaimOutcome::Refused
+        );
+        assert!(state.recorded().is_none());
+    }
+
+    #[test]
+    fn a_restart_with_another_rule_value_drops_the_owner_until_a_new_match() {
+        let state = State::new();
+        let (store, _) = state.open(&email_rule("alice@x", OwnerMatch::FirstBinding));
+        store.authorize(&email("alice", "alice@x")).unwrap();
+        drop(store);
+
+        let (same, startup) = state.open(&email_rule("alice@x", OwnerMatch::FirstBinding));
+        assert!(
+            matches!(startup, StartupOwnership::Owned(_)),
+            "the same rule keeps it"
+        );
+        drop(same);
+
+        let (store, startup) = state.open(&email_rule("bob@x", OwnerMatch::FirstBinding));
+        assert!(matches!(
+            startup,
+            StartupOwnership::Ruled(OwnerMatch::FirstBinding)
+        ));
+        assert_eq!(
+            store.authorize(&email("alice", "alice@x")).unwrap(),
+            Authorization::NotOwner
+        );
+        assert_eq!(
+            store.authorize(&email("bob", "bob@x")).unwrap(),
+            owner_of("bob")
+        );
+        assert_eq!(state.recorded().unwrap().revision, 2);
+    }
+
+    #[test]
+    fn of_two_concurrent_matching_tokens_exactly_one_binds() {
+        let state = State::new();
+        let (store, _) = state.open(&email_rule("shared@x", OwnerMatch::FirstBinding));
+        let store = Arc::new(store);
+        let barrier = Arc::new(Barrier::new(2));
+        let results: Vec<Authorization> = ["alice", "bob"]
+            .map(|subject| {
+                let (store, barrier) = (Arc::clone(&store), Arc::clone(&barrier));
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    store.authorize(&email(subject, "shared@x")).unwrap()
+                })
+            })
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+
+        let owners = results
+            .iter()
+            .filter(|result| matches!(result, Authorization::Owner(_)))
+            .count();
+        assert_eq!(owners, 1, "{results:?}");
+        assert_eq!(state.recorded().unwrap().revision, 1);
+    }
 }

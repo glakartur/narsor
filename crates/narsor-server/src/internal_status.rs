@@ -13,9 +13,10 @@ use axum::{Json, Router};
 use narsor_engine::controller_protocol::{
     BootstrapOutcome, BusyReason, ProtocolService, SleepVerdict,
 };
+use narsor_protocol::api::OwnerMatch;
 use narsor_protocol::internal::{
-    BootstrapControllerStatus, BootstrapState, BootstrapStatus, OwnerIdentity, SleepStatus,
-    SLEEP_STATUS_PATH,
+    BootstrapControllerStatus, BootstrapState, BootstrapStatus, OwnerIdentity, OwnerRuleIdentity,
+    OwnerRuleStatus, SleepStatus, SLEEP_STATUS_PATH,
 };
 
 use crate::auth_gate::NetworkAuth;
@@ -65,6 +66,10 @@ async fn bootstrap_status(
             .pending_claim_code()
             .map(|code| code.expose().to_string()),
         controller,
+        owner_rule: owners.rule_state().map(|rule| OwnerRuleStatus {
+            r#match: rule.mode,
+            bound: rule.bound,
+        }),
     }))
 }
 
@@ -149,19 +154,41 @@ async fn sleep_status(State(state): State<Arc<SleepStatusState>>) -> Json<SleepS
             tracing::debug!(%reason, "sleep status: busy");
             SleepStatus::Busy
         }
-        SleepVerdict::Idle { until } => {
-            let owners = state.auth.owners();
-            SleepStatus::Idle {
-                until,
-                owner: owners.owner().map(|owner| {
-                    let identity = owner.identity();
-                    OwnerIdentity {
-                        iss: identity.issuer,
-                        sub: identity.subject,
-                    }
-                }),
-                claimed: owners.is_claimed(),
-            }
-        }
+        SleepVerdict::Idle { until } => idle_status(state.auth.owners(), until),
     })
+}
+
+/// The idle answer: an `every_request` rule stands in for the owner (the
+/// gateway wakes for whoever matches it); otherwise the bound owner.
+fn idle_status(
+    owners: &narsor_engine::auth::owner::OwnerStore,
+    until: Option<chrono::DateTime<chrono::Utc>>,
+) -> SleepStatus {
+    if let Some(rule) = owners
+        .rule()
+        .filter(|rule| rule.mode == OwnerMatch::EveryRequest)
+    {
+        return SleepStatus::Idle {
+            until,
+            owner: None,
+            claimed: true,
+            owner_rule: Some(OwnerRuleIdentity {
+                iss: owners.issuer().to_string(),
+                claim: rule.claim.clone(),
+                value: rule.value.clone(),
+            }),
+        };
+    }
+    SleepStatus::Idle {
+        until,
+        owner: owners.owner().map(|owner| {
+            let identity = owner.identity();
+            OwnerIdentity {
+                iss: identity.issuer,
+                sub: identity.subject,
+            }
+        }),
+        claimed: owners.is_claimed(),
+        owner_rule: None,
+    }
 }

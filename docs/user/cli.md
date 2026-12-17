@@ -322,7 +322,7 @@ narsor-cli task materials download <task> <material> <dest-dir> [--force]
 narsor-cli task materials delete <task> <material>
 
 # the server (owner)
-narsor-cli auth login [--device] [--no-browser] | logout | whoami | claim <code>
+narsor-cli auth login [--device] [--no-browser] [--claim-code-stdin | --claim-code <CODE>] | logout | whoami | claim <code>
 narsor-cli controller enroll-code | list | revoke <id>
 ```
 
@@ -412,9 +412,26 @@ The login is stored in
 | `--redirect-uri <URI>` | A loopback redirect URI, for example `http://127.0.0.1:8400/callback`. |
 | `--device` | Sign in with a browser on another device (see above). |
 | `--no-browser` | Do not open a browser. |
+| `--claim-code-stdin` | Read the claim code from one line of stdin after the sign-in. Use this form in scripts. |
+| `--claim-code <CODE>` | Send this claim code after the sign-in. Other users can see the code in the process list, and it stays in the shell history: use `--claim-code-stdin`. |
 
-`auth login` ends with `Signed in as <subject> at <issuer>.` A token that
-the server rejects is reported at once. `auth logout` revokes the refresh
+`auth login` prints `Signed in as <subject> at <issuer>.` A token that
+the server rejects is reported at once. Then it claims an instance without
+an owner and tells you whether you own the instance; the messages are in
+[Sign in and claim](connecting.md#sign-in-and-claim). It ends with exit
+code 0 when you are signed in, also when you do not own the instance, and
+with 1 when the claim code is refused (the login stays). In a script:
+
+```bash
+printf '%s\n' "$CODE" | narsor-cli auth login --claim-code-stdin
+```
+
+`auth whoami` prints your identity, whether you are the owner and, for an
+instance with an owner value, your own value of its claim (see
+[Your owner value](connecting.md#your-owner-value)). `auth claim <code>`
+claims an instance with a token source in place of `auth login`.
+
+`auth logout` revokes the refresh
 token (when the provider can) and deletes the stored login. See
 [the login configuration](../operations/oidc-login.md).
 

@@ -10,6 +10,7 @@ follow the part that matches what you want to do.
 | connect to an instance I was given | [Connect to a server](user/connecting.md) |
 | write or run a workflow | [Workflows](user/workflows.md), [Running AI agents](user/agents.md) |
 | give each developer an instance on Kubernetes | [Install on Kubernetes](install/kubernetes.md) |
+| give a user their instance | [Hand the instance over](install/kubernetes.md#10-hand-the-instance-over) |
 | work on Narsor itself | [CONTRIBUTING.md](../CONTRIBUTING.md), [Building and testing](dev/building-and-testing.md) |
 
 ## Install (`docs/install/`)
@@ -63,7 +64,7 @@ Configuring:
 Reference for the people who run Narsor for others.
 
 - [The control plane](operations/server.md) — trusted and network mode,
-  one controller per server, controller identities, an external local
+  the owner (claim code, owner value), one controller per server, controller identities, an external local
   controller.
 - [The observer worker](operations/observer-worker.md) — runs the scripts of
   automations: settings, secrets, isolation.
@@ -74,8 +75,8 @@ Reference for the people who run Narsor for others.
 
 Kubernetes:
 
-- [`narsor-admin` reference](operations/narsor-admin.md) — `admin.yaml`, add,
-  doctor, list, remove, upgrade.
+- [`narsor-admin` reference](operations/narsor-admin.md) — `admin.yaml`, add
+  (with a claim code or `--owner`), doctor, list, remove, upgrade.
 - [Cluster contract](operations/cluster-contract.md) — what the cluster must
   deliver, and how `doctor` checks it.
 - [The gateway and sleeping instances](operations/gateway.md) — routing,
@@ -98,6 +99,8 @@ Kubernetes:
 - [Domain model](dev/domain-model.md)
 - [Workflow schema](dev/workflow-schema.md)
 - [Conductor chat: security notes](dev/conductor-chat-security.md)
+- [Writing documentation](dev/writing-docs.md) — how to write the
+  documentation for administrators and users.
 - [CONTRIBUTING.md](../CONTRIBUTING.md)
 
 ## Working artifacts

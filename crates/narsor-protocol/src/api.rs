@@ -142,6 +142,18 @@ pub struct ConductorStateResponse {
 pub enum OwnerBindingSource {
     Configuration,
     Claim,
+    /// The first token that matched the configured owner rule.
+    Rule,
+}
+
+/// How an owner rule (`server.owner_claim` = `server.owner_value`) applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnerMatch {
+    /// The first matching token binds its `(iss, sub)` as the owner.
+    FirstBinding,
+    /// Every request compares its token's claim with the value.
+    EveryRequest,
 }
 
 /// Request to claim an unowned installation.
@@ -169,6 +181,25 @@ pub struct WhoAmIResponse {
     pub owner: bool,
     pub claimed: bool,
     pub expires_at: Option<DateTime<Utc>>,
+    /// The owner rule in force; absent without one (and from older servers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_rule: Option<OwnerRuleView>,
+}
+
+/// The owner rule as the caller of `whoami` sees it. It never holds the
+/// owner's value: only the caller's own value of the claim.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OwnerRuleView {
+    /// The claim the rule compares.
+    pub claim: String,
+    /// How the rule applies.
+    #[serde(rename = "match")]
+    pub r#match: OwnerMatch,
+    /// The caller's own value of the claim (a JSON string only), with
+    /// unsafe characters removed; `None` when the token has none.
+    pub your_value: Option<String>,
+    /// Whether the rule has an owner now (always for `every_request`).
+    pub bound: bool,
 }
 
 /// The public OIDC client settings an instance publishes on
@@ -594,9 +625,10 @@ mod tests {
         ExecutionStatusDto, HarnessSelectionSnapshot, HumanInputActionDto, HumanInputDeliveryDto,
         HumanInputTypeView, InputContinuationView, MaterialAnnouncement, MaterialFile,
         MaterialListResponse, MaterialOrigin, MaterialSummary, MaterialUploadResponse,
-        MaterialView, OidcClientConfig, OwnerBindingSource, OwnerView, PendingHumanInputView,
-        Position, PositionStatus, ProblemKindDto, ProposalOutcome, ProposalStatus, RecoveryRequest,
-        Timeline, UndoOutcome, UploadManifest, WhoAmIResponse, BUNDLE_CONTENT_TYPE,
+        MaterialView, OidcClientConfig, OwnerBindingSource, OwnerMatch, OwnerRuleView, OwnerView,
+        PendingHumanInputView, Position, PositionStatus, ProblemKindDto, ProposalOutcome,
+        ProposalStatus, RecoveryRequest, Timeline, UndoOutcome, UploadManifest, WhoAmIResponse,
+        BUNDLE_CONTENT_TYPE,
     };
 
     #[test]
@@ -1163,6 +1195,7 @@ mod tests {
             owner: true,
             claimed: true,
             expires_at: None,
+            owner_rule: None,
         };
 
         let claim = serde_json::to_value(claim).unwrap();
@@ -1174,6 +1207,27 @@ mod tests {
         assert_eq!(whoami["mode"], "network");
         assert_eq!(whoami["owner"], true);
         assert!(whoami.get("expires_at").is_some());
+        assert!(whoami.get("owner_rule").is_none(), "no rule, no field");
+
+        // An older server's answer has no `owner_rule`.
+        let old: WhoAmIResponse = serde_json::from_value(whoami).unwrap();
+        assert_eq!(old.owner_rule, None);
+
+        let rule = OwnerRuleView {
+            claim: "email".into(),
+            r#match: OwnerMatch::EveryRequest,
+            your_value: Some("carol@example.com".into()),
+            bound: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&rule).unwrap(),
+            serde_json::json!({
+                "claim": "email",
+                "match": "every_request",
+                "your_value": "carol@example.com",
+                "bound": true
+            })
+        );
     }
 
     #[test]

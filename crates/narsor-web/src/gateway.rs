@@ -4,7 +4,8 @@
 //! # What goes through
 //!
 //! Only the routes of the owner API the interface uses: `/control/v1/…`,
-//! `/settings/…`, `/auth/v1/whoami` and `POST /tasks`. Anything else is a
+//! `/settings/…`, `/auth/v1/whoami`, `POST /auth/v1/claim` (the claim code
+//! of an instance without an owner) and `POST /tasks`. Anything else is a
 //! `404`, so `narsor-web` is never an open relay. Requests and answers flow
 //! through as they are; an event stream (SSE) is passed on chunk by chunk.
 //!
@@ -212,19 +213,20 @@ async fn info(State(gateway): State<Arc<Gateway>>) -> Json<serde_json::Value> {
     Json(serde_json::json!({ "token": gateway.mode.word() }))
 }
 
-/// The path and query to send when the interface may reach it; else `None`.
+/// The path and query to send when the interface may reach it with
+/// `method`; else `None`.
 ///
 /// The check runs on the path as a URL parser normalizes it, and the same
 /// normalized text is what goes to the server: a dot segment written with
 /// percent escapes (`/control/v1/%2e%2e/auth/v1/claim`) is resolved before
 /// the allowlist sees it, so the checked path and the sent path are one.
-pub fn checked_path(raw: &str) -> Option<String> {
+pub fn checked_path(method: &Method, raw: &str) -> Option<String> {
     // A backslash, plain or escaped, is a separator to some servers.
     if raw.contains('\\') || raw.to_ascii_lowercase().contains("%5c") {
         return None;
     }
     let parsed = reqwest::Url::parse(&format!("http://gateway.invalid{raw}")).ok()?;
-    if parsed.host_str() != Some("gateway.invalid") || !is_proxied(parsed.path()) {
+    if parsed.host_str() != Some("gateway.invalid") || !is_proxied(method, parsed.path()) {
         return None;
     }
     Some(match parsed.query() {
@@ -233,12 +235,13 @@ pub fn checked_path(raw: &str) -> Option<String> {
     })
 }
 
-/// Whether the interface may reach `path` on the server.
-pub fn is_proxied(path: &str) -> bool {
+/// Whether the interface may reach `path` on the server with `method`.
+pub fn is_proxied(method: &Method, path: &str) -> bool {
     path.starts_with("/control/v1/")
         || path.starts_with("/settings/")
         || path == "/auth/v1/whoami"
         || path == "/tasks"
+        || (method == Method::POST && path == "/auth/v1/claim")
 }
 
 async fn proxy(State(gateway): State<Arc<Gateway>>, request: Request) -> Response {
@@ -246,7 +249,7 @@ async fn proxy(State(gateway): State<Arc<Gateway>>, request: Request) -> Respons
         || request.uri().path().to_string(),
         |value| value.as_str().to_string(),
     );
-    let Some(path_and_query) = checked_path(&raw) else {
+    let Some(path_and_query) = checked_path(request.method(), &raw) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let auth = match gateway.mode {
@@ -320,44 +323,70 @@ mod tests {
 
     #[test]
     fn only_the_routes_of_the_interface_are_proxied() {
-        for path in [
-            "/control/v1/tasks",
-            "/settings/agent-harness",
-            "/auth/v1/whoami",
-            "/tasks",
+        for (method, path) in [
+            (Method::GET, "/control/v1/tasks"),
+            (Method::PUT, "/settings/agent-harness"),
+            (Method::GET, "/auth/v1/whoami"),
+            (Method::POST, "/tasks"),
+            (Method::POST, "/auth/v1/claim"),
         ] {
-            assert!(is_proxied(path), "{path}");
+            assert!(is_proxied(&method, path), "{method} {path}");
         }
-        for path in [
-            "/auth/v1/claim",
-            "/executions/x",
-            "/control/v1",
-            "/tasks/x",
-            "/metrics",
+        for (method, path) in [
+            (Method::GET, "/auth/v1/claim"),
+            (Method::PUT, "/auth/v1/claim"),
+            (Method::POST, "/auth/v1/claim/x"),
+            (Method::POST, "/auth/v1/claim/"),
+            (Method::GET, "/executions/x"),
+            (Method::GET, "/control/v1"),
+            (Method::GET, "/tasks/x"),
+            (Method::GET, "/metrics"),
         ] {
-            assert!(!is_proxied(path), "{path}");
+            assert!(!is_proxied(&method, path), "{method} {path}");
         }
     }
 
     #[test]
     fn a_dot_segment_cannot_leave_the_allowlist() {
-        for raw in [
-            "/control/v1/%2e%2e/%2e%2e/auth/v1/claim",
-            "/control/v1/%2E%2E/%2E%2E/executions",
-            "/control/v1/../../auth/v1/claim",
-            "/settings/%2e%2e/auth/v1/claim",
-            "/control/v1/..%5c..%5cauth",
-            "/control/v1\\..\\auth",
-            "//evil.example/control/v1/tasks",
+        for (method, raw) in [
+            (Method::GET, "/control/v1/%2e%2e/%2e%2e/auth/v1/claim"),
+            (Method::GET, "/control/v1/%2E%2E/%2E%2E/executions"),
+            (Method::GET, "/control/v1/../../auth/v1/claim"),
+            (Method::GET, "/settings/%2e%2e/auth/v1/claim"),
+            (Method::POST, "/control/v1/%2e%2e/%2e%2e/executions"),
+            (Method::POST, "/auth/v1/claim/%2e%2e/%2e%2e/executions"),
+            (Method::POST, "/control/v1/..%5c..%5cauth/v1/claim"),
+            (Method::POST, "/control/v1\\..\\..\\auth\\v1\\claim"),
+            (Method::GET, "/control/v1/..%5c..%5cauth"),
+            (Method::GET, "/control/v1\\..\\auth"),
+            (Method::GET, "//evil.example/control/v1/tasks"),
+            (Method::POST, "//evil.example/auth/v1/claim"),
         ] {
-            assert_eq!(checked_path(raw), None, "{raw}");
+            assert_eq!(checked_path(&method, raw), None, "{method} {raw}");
+        }
+        // A POST whose path resolves to the claim route is sent as that
+        // resolved path: the checked path and the sent path are one.
+        for raw in [
+            "/auth/v1/claim",
+            "/control/v1/%2e%2e/%2e%2e/auth/v1/claim",
+            "/settings/../auth/v1/claim",
+        ] {
+            assert_eq!(
+                checked_path(&Method::POST, raw).as_deref(),
+                Some("/auth/v1/claim"),
+                "{raw}"
+            );
         }
         assert_eq!(
-            checked_path("/control/v1/tasks?archived=false").as_deref(),
+            checked_path(&Method::GET, "/control/v1/tasks?archived=false").as_deref(),
             Some("/control/v1/tasks?archived=false")
         );
         assert_eq!(
-            checked_path("/control/v1/events/stream?cursor=a%3A1%2Cb%3A2").as_deref(),
+            checked_path(
+                &Method::GET,
+                "/control/v1/events/stream?cursor=a%3A1%2Cb%3A2"
+            )
+            .as_deref(),
             Some("/control/v1/events/stream?cursor=a%3A1%2Cb%3A2")
         );
     }

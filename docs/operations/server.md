@@ -19,7 +19,7 @@ every problem.
 | For | one person on one machine | a shared, reachable control plane |
 | Listens on | loopback only; a wildcard, IPv4-mapped or non-loopback bind is refused | any address, behind a TLS-terminating proxy |
 | Users prove | the random per-process token in the `0600` discovery file `{state}/run/daemon.json` | an OIDC access token of the configured issuer and audience |
-| Owner | the local token holder | one OIDC identity `(issuer, subject)` |
+| Owner | the local token holder | one OIDC identity `(issuer, subject)`, or each token that matches an `every_request` owner rule |
 
 ### Trusted mode
 
@@ -35,6 +35,9 @@ server:
   mode: network
   bind: 0.0.0.0:8080                 # what the proxy connects to
   owner_subject: ""                  # optional: bind the owner by config
+  owner_claim: sub                   # optional: the claim of the owner rule
+  owner_value: ""                    # optional: the owner rule's value (not with owner_subject)
+  owner_match: first_binding         # optional: first_binding | every_request
   cors_allowed_origins: []           # browser origins allowed to call the API
   oidc:
     issuer: https://login.example.com/realms/dev
@@ -59,23 +62,8 @@ setting that it would ignore.
 JWKS (refreshed on an unknown key id, rate-limited), with exact issuer and
 audience, an asymmetric algorithm allow list (no `none`, no HMAC), signature,
 `exp`/`nbf` and a 30 s leeway. The owner is identified by the immutable pair
-`(iss, sub)` — never by e-mail or name.
-
-**Owner.** Either set `server.owner_subject` (the owner is bound at startup), or
-leave it empty: the daemon then prints a one-time **claim code** and stores it
-`0600` at `{state}/narsor-server/auth/claim-code`. The first user who presents a valid
-token together with the code owns the installation:
-
-```bash
-export NARSOR_SERVER=https://narsor.example.com
-export NARSOR_TOKEN_FILE=~/.cache/narsor/token     # see Tokens for clients below
-narsor-cli auth claim <code>
-narsor-cli auth whoami
-```
-
-The claim is atomic and the code is spent by it; every other identity gets
-`403` on every owner route. In v1 the owner is also the operator (controller
-enrollment and revocation).
+`(iss, sub)`, except with an `every_request` owner rule (see
+[The owner](#the-owner)).
 
 **Trusted proxy and TLS.** In network mode the daemon speaks plain HTTP and
 accepts requests only from `server.tls.trusted_proxies`, and only when the proxy says
@@ -108,6 +96,46 @@ configuration and a user needs no token helper: see
 request retried once; a `403` (not the owner, or not through the proxy) is
 never retried. The server URL must be `https://` (plain `http://` is
 accepted for a loopback host only).
+
+### The owner
+
+In network mode one identity owns the installation. There are three ways
+to choose it:
+
+| Setting | The owner is | Claim code |
+| --- | --- | --- |
+| `owner_subject: <sub>` | the identity with this `sub`, bound at start | no |
+| `owner_value: <value>` (an **owner rule**) | a token whose claim `owner_claim` is exactly `<value>` | no |
+| neither | the first token that presents the claim code | yes: printed at start, stored `0600` at `{state}/narsor-server/auth/claim-code`, new at every restart |
+
+`owner_subject` and `owner_value` together are refused. `owner_claim: sub`
+with `first_binding` is the same as `owner_subject`. The claim is atomic:
+every other identity gets `403` on every owner route. In v1 the owner is
+also the operator (controller enrollment and revocation). Users claim the
+installation in the sign-in step, see
+[Sign in and claim](../user/connecting.md#sign-in-and-claim).
+
+`owner_match` sets how an owner rule applies:
+
+| `owner_match` | The owner is | The provider later gives the value to another person |
+| --- | --- | --- |
+| `first_binding` (default) | the first token that matches; the server records its `(iss, sub)` | nothing changes |
+| `every_request` | every token that matches, at each request and when the gateway wakes the instance | that person gets the installation and its tasks |
+
+Rules for the claim of an owner rule:
+
+* It must be in the **access token**, not only in the ID token. Some
+  providers need a scope or a mapper. `narsor-cli auth whoami` shows
+  `(not in your token)` when the claim is missing.
+* The issuer must verify it, or the user must not be able to change it.
+  `sub` is the safe default. `email` matches only with
+  `email_verified: true`. A claim that the user can edit gives the
+  installation to anyone who sets that value.
+* Do not change `owner_match` later: the tasks of one mode belong to
+  another owner than the tasks of the other mode, and become unreachable.
+
+On Kubernetes, `narsor-admin instance add --owner` sets the owner rule for
+each instance (see [`owner`](narsor-admin.md#owner)).
 
 ## One controller per server
 

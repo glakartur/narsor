@@ -48,6 +48,7 @@ use crate::domain::without_unsafe_chars;
 use crate::materials::{snapshot_paths, write_files, MaterialLimits, WriteMode};
 use narsor_protocol::api::MaterialOrigin;
 use narsor_protocol::api::{GatewayLogin, GATEWAY_REVOKE_PATH, GATEWAY_TOKEN_PATH};
+use narsor_protocol::api::{OwnerRuleView, WhoAmIResponse};
 use narsor_protocol::controller::{
     MoveTaskTarget, OperatorCommand, OperatorCommandStatus, OwnerCommand,
     RefreshEnvironmentRequest, TaskEvent, MAIN_THREAD_ID,
@@ -767,6 +768,16 @@ pub enum AuthCommand {
         /// Print the sign-in URL only; do not open a browser.
         #[arg(long = "no-browser")]
         no_browser: bool,
+        /// Read the claim code of an instance without an owner from one
+        /// line of stdin, after the sign-in. This is the recommended form
+        /// for scripts.
+        #[arg(long = "claim-code-stdin", conflicts_with = "claim_code")]
+        claim_code_stdin: bool,
+        /// The claim code of an instance without an owner, sent after the
+        /// sign-in. Other users can see it in the process list, and it stays
+        /// in the shell history: use --claim-code-stdin.
+        #[arg(long = "claim-code", value_name = "CODE")]
+        claim_code: Option<String>,
     },
     /// Revokes and deletes the stored login of this server.
     Logout,
@@ -806,10 +817,26 @@ impl Default for LoginOptions {
 /// Who `auth login` signed in, as the server sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginSummary {
+    pub mode: String,
     pub issuer: Option<String>,
     pub subject: Option<String>,
     pub owner: bool,
     pub claimed: bool,
+    /// The owner rule in force, with the caller's own value of its claim.
+    pub owner_rule: Option<OwnerRuleView>,
+}
+
+impl From<WhoAmIResponse> for LoginSummary {
+    fn from(who: WhoAmIResponse) -> Self {
+        Self {
+            mode: who.mode,
+            issuer: who.issuer,
+            subject: who.subject,
+            owner: who.owner,
+            claimed: who.claimed,
+            owner_rule: who.owner_rule,
+        }
+    }
 }
 
 /// `narsor-cli controller …` for the installation operator.
@@ -2218,7 +2245,15 @@ pub async fn auth(
             redirect_uri,
             device,
             no_browser,
+            claim_code_stdin,
+            claim_code,
         } => {
+            let source = match (claim_code, claim_code_stdin) {
+                (Some(code), _) => CodeSource::Given(code),
+                (None, true) => CodeSource::Stdin,
+                (None, false) if super::prompt::is_available() => CodeSource::Terminal,
+                (None, false) => CodeSource::Absent,
+            };
             let options = LoginOptions {
                 issuer,
                 client_id,
@@ -2228,7 +2263,7 @@ pub async fn auth(
                 device,
                 environment: FlowEnvironment::from_process(),
             };
-            return login_command(target, options, no_browser).await;
+            return login_command(target, options, no_browser, source).await;
         }
         AuthCommand::Logout => return logout_command(target).await,
         other => other,
@@ -2264,6 +2299,12 @@ pub async fn auth(
             }
             println!("Owner: {}", if who.owner { "yes" } else { "no" });
             println!("Claimed: {}", if who.claimed { "yes" } else { "no" });
+            if let Some(rule) = &who.owner_rule {
+                println!(
+                    "{}",
+                    owner_claim_line(&rule.claim, rule.your_value.as_deref())
+                );
+            }
             if let Some(expires_at) = who.expires_at {
                 println!("Token expires: {}", expires_at.to_rfc3339());
             }
@@ -2296,6 +2337,7 @@ async fn login_command(
     target: &ServerTarget,
     options: LoginOptions,
     no_browser: bool,
+    source: CodeSource,
 ) -> Result<()> {
     let (server, dir) = login_target(target, "login")?;
     let open = move |url: &str| {
@@ -2303,14 +2345,23 @@ async fn login_command(
             open_browser(url);
         }
     };
-    let summary = login(&server, options, &dir, &open).await?;
-    let subject = summary.subject.as_deref().unwrap_or("an unknown subject");
-    let issuer = summary.issuer.as_deref().unwrap_or("an unknown issuer");
+    // One reader of stdin for the whole command: the gateway's typed code
+    // and the claim code come through the same prompt.
+    let mut prompt = TerminalPrompt::default();
+    let summary = login_with_prompt(&server, options, &dir, &open, &mut prompt).await?;
+    let subject = without_unsafe_chars(summary.subject.as_deref().unwrap_or("an unknown subject"));
+    let issuer = without_unsafe_chars(summary.issuer.as_deref().unwrap_or("an unknown issuer"));
     println!("Signed in as {subject} at {issuer}.");
-    if !summary.claimed {
-        println!("This instance has no owner yet: run `narsor-cli auth claim <code>`.");
-    }
-    Ok(())
+    claim_after_login(
+        &server,
+        &dir,
+        &summary,
+        source,
+        &mut prompt,
+        &mut std::io::stdout(),
+    )
+    .await
+    .map(|_| ())
 }
 
 async fn logout_command(target: &ServerTarget) -> Result<()> {
@@ -2411,11 +2462,56 @@ pub async fn login(
     .await
 }
 
-/// Reads codes from stdin on a thread of its own: a read that nobody answers
-/// must not hold up the end of the process.
+/// The one reader of stdin of a command: the gateway's typed code, the
+/// claim code of `--claim-code-stdin` and, once stdin is held, a claim code
+/// typed at the terminal. Lines come from a thread of its own: a read that
+/// nobody answers must not hold up the end of the process.
 #[derive(Default)]
-struct TerminalPrompt {
+pub struct TerminalPrompt {
+    /// The lines to read; stdin when `None`.
+    source: Option<Box<dyn std::io::BufRead + Send>>,
     lines: Option<tokio::sync::mpsc::Receiver<String>>,
+}
+
+impl TerminalPrompt {
+    /// A prompt that reads `source` in place of stdin.
+    pub fn from_reader(source: impl std::io::BufRead + Send + 'static) -> Self {
+        Self {
+            source: Some(Box::new(source)),
+            lines: None,
+        }
+    }
+
+    /// The next line; starts the reader thread on the first call.
+    fn next_line(&mut self) -> futures::future::BoxFuture<'_, Option<String>> {
+        let source = &mut self.source;
+        let lines = self.lines.get_or_insert_with(|| {
+            let (sender, lines) = tokio::sync::mpsc::channel(1);
+            let source = source.take();
+            std::thread::spawn(move || {
+                let mut source: Box<dyn std::io::BufRead + Send> = match source {
+                    Some(source) => source,
+                    None => Box::new(std::io::BufReader::new(std::io::stdin())),
+                };
+                let mut line = String::new();
+                while matches!(source.read_line(&mut line), Ok(read) if read > 0) {
+                    let text = line.trim_end_matches(['\r', '\n']).to_string();
+                    line.clear();
+                    if sender.blocking_send(text).is_err() {
+                        break;
+                    }
+                }
+            });
+            lines
+        });
+        Box::pin(lines.recv())
+    }
+
+    /// Whether a line reader holds the input, so the terminal cannot be
+    /// read in raw mode.
+    fn reads_lines(&self) -> bool {
+        self.lines.is_some() || self.source.is_some()
+    }
 }
 
 impl login::CodePrompt for TerminalPrompt {
@@ -2433,18 +2529,280 @@ impl login::CodePrompt for TerminalPrompt {
             );
         }
         eprint!("Code from the page: ");
-        let lines = self.lines.get_or_insert_with(|| {
-            let (sender, lines) = tokio::sync::mpsc::channel(1);
-            std::thread::spawn(move || {
-                for line in std::io::stdin().lines().map_while(std::result::Result::ok) {
-                    if sender.blocking_send(line).is_err() {
-                        break;
-                    }
-                }
-            });
-            lines
+        self.next_line()
+    }
+}
+
+impl ClaimInput for TerminalPrompt {
+    fn line(&mut self) -> futures::future::BoxFuture<'_, Option<String>> {
+        self.next_line()
+    }
+
+    fn hidden(&mut self, label: &str) -> futures::future::BoxFuture<'_, Option<String>> {
+        if self.reads_lines() {
+            // The reader thread holds stdin: raw mode would compete with it.
+            eprint!("{label} (the text is shown): ");
+            return self.next_line();
+        }
+        let label = label.to_string();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || super::prompt::input_hidden(&label))
+                .await
+                .ok()?
+                .ok()
+        })
+    }
+}
+
+/// Where the claim step reads a claim code.
+pub trait ClaimInput: Send {
+    /// One line of input (`--claim-code-stdin`); `None` at its end.
+    fn line(&mut self) -> futures::future::BoxFuture<'_, Option<String>>;
+    /// Asks the person at the terminal, without showing the text; `None`
+    /// when they cancel.
+    fn hidden(&mut self, label: &str) -> futures::future::BoxFuture<'_, Option<String>>;
+}
+
+/// Where the claim code of the step after sign-in comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodeSource {
+    /// `--claim-code`.
+    Given(String),
+    /// `--claim-code-stdin`: one line of stdin.
+    Stdin,
+    /// No code given; a person at a terminal can type it.
+    Terminal,
+    /// No code given and no terminal.
+    Absent,
+}
+
+/// What follows the sign-in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NextStep {
+    /// The signed-in identity owns the instance.
+    Owner,
+    /// An owner rule gives the instance to an identity that the token does
+    /// not match.
+    AssignedToAnother {
+        claim: String,
+        your_value: Option<String>,
+    },
+    /// Another identity claimed the instance.
+    OwnedByAnother,
+    /// Send this claim code.
+    SendCode(String),
+    /// Read the claim code from one line of stdin.
+    ReadCode,
+    /// Ask for the claim code at the terminal.
+    AskForCode,
+    /// No code and nobody to ask: say how to claim later.
+    ShowHowToClaim,
+}
+
+/// How the claim step ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimStepOutcome {
+    /// The identity owns the instance (before or after a claim).
+    Owner,
+    /// Another identity owns the instance, or an owner rule names one.
+    NotOwner,
+    /// Nothing was claimed: no code, or the person cancelled.
+    NotClaimed,
+}
+
+/// The step after sign-in, from the server's answer and the code source.
+pub fn next_step(summary: &LoginSummary, source: CodeSource) -> NextStep {
+    if summary.owner {
+        return NextStep::Owner;
+    }
+    if let Some(rule) = &summary.owner_rule {
+        return NextStep::AssignedToAnother {
+            claim: rule.claim.clone(),
+            your_value: rule.your_value.clone(),
+        };
+    }
+    if summary.claimed {
+        return NextStep::OwnedByAnother;
+    }
+    match source {
+        CodeSource::Given(code) => NextStep::SendCode(code),
+        CodeSource::Stdin => NextStep::ReadCode,
+        CodeSource::Terminal => NextStep::AskForCode,
+        CodeSource::Absent => NextStep::ShowHowToClaim,
+    }
+}
+
+const OWNER_YES: &str = "Owner: yes";
+
+/// How a person claims an instance without an owner.
+const HOW_TO_CLAIM: &str = "To claim it, run `narsor-cli auth login --claim-code-stdin` and give \
+                            the claim code on stdin, or run `narsor-cli auth claim <code>`.";
+
+/// How many claim codes the terminal prompt takes.
+const CLAIM_ATTEMPTS: usize = 3;
+
+/// The text of a step that ends the claim step; `None` for a step that
+/// still reads or sends a code.
+pub fn step_text(step: &NextStep) -> Option<String> {
+    match step {
+        NextStep::Owner => Some(OWNER_YES.to_string()),
+        NextStep::AssignedToAnother { claim, your_value } => {
+            let claim = without_unsafe_chars(claim);
+            let value = your_value.as_deref().map(without_unsafe_chars);
+            Some(format!(
+                "Owner: no\nThis instance is assigned to another identity. Your {claim} is {}. \
+                 Send it to the administrator.\n{}",
+                value.as_deref().unwrap_or("not in your token"),
+                owner_claim_line(&claim, value.as_deref()),
+            ))
+        }
+        NextStep::OwnedByAnother => {
+            Some("Owner: no\nThis instance is owned by another identity.".to_string())
+        }
+        NextStep::ShowHowToClaim => Some(format!("This instance has no owner yet. {HOW_TO_CLAIM}")),
+        NextStep::SendCode(_) | NextStep::ReadCode | NextStep::AskForCode => None,
+    }
+}
+
+/// `Owner claim: <claim> = <your value>`, with unsafe characters removed.
+fn owner_claim_line(claim: &str, your_value: Option<&str>) -> String {
+    format!(
+        "Owner claim: {} = {}",
+        without_unsafe_chars(claim),
+        your_value.map_or("(not in your token)".to_string(), without_unsafe_chars)
+    )
+}
+
+/// The error of a refused claim: the login stays.
+fn claim_failed(reason: &str) -> CliError {
+    CliError::failure(format!(
+        "The claim failed: {reason}. You are still signed in. Try again with `narsor-cli auth \
+         login --claim-code-stdin` or `narsor-cli auth claim <code>`."
+    ))
+}
+
+/// Sends `code`; `false` when the server refuses it.
+async fn send_claim(api: &ApiClient, code: &str) -> Result<bool> {
+    match api.claim(code.trim()).await {
+        Ok(_) => Ok(true),
+        Err(ClientError::Forbidden) => Ok(false),
+        Err(ClientError::NotFound) => Err(CliError::failure(
+            "This control plane runs in trusted mode: there is no owner to claim.",
+        )),
+        Err(error) => Err(failure("Claim failed", error)),
+    }
+}
+
+/// The claim step after sign-in: reports the owner state, or reads and
+/// sends the claim code of an instance without an owner. A refused code is
+/// an error (exit 1); the stored login is not touched.
+pub async fn claim_step(
+    api: &ApiClient,
+    summary: &LoginSummary,
+    source: CodeSource,
+    input: &mut dyn ClaimInput,
+    out: &mut dyn std::io::Write,
+) -> Result<ClaimStepOutcome> {
+    const REFUSED: &str = "the code is wrong or spent, or the instance has an owner now";
+    let step = next_step(summary, source);
+    if let Some(text) = step_text(&step) {
+        let _ = writeln!(out, "{text}");
+        return Ok(match step {
+            NextStep::Owner => ClaimStepOutcome::Owner,
+            NextStep::ShowHowToClaim => ClaimStepOutcome::NotClaimed,
+            _ => ClaimStepOutcome::NotOwner,
         });
-        Box::pin(lines.recv())
+    }
+    let code = match step {
+        NextStep::SendCode(code) => code,
+        NextStep::ReadCode => match input.line().await {
+            Some(line) if !line.trim().is_empty() => line,
+            _ => return Err(claim_failed("no claim code came on stdin")),
+        },
+        _ => {
+            let _ = writeln!(
+                out,
+                "This instance has no owner yet. Enter the claim code that the administrator \
+                 gave you (Esc to skip)."
+            );
+            for attempt in 1..=CLAIM_ATTEMPTS {
+                let Some(code) = input.hidden("Claim code").await else {
+                    let _ = writeln!(out, "Not claimed. {HOW_TO_CLAIM}");
+                    return Ok(ClaimStepOutcome::NotClaimed);
+                };
+                if send_claim(api, &code).await? {
+                    let _ = writeln!(out, "{OWNER_YES}");
+                    return Ok(ClaimStepOutcome::Owner);
+                }
+                if attempt < CLAIM_ATTEMPTS {
+                    let _ = writeln!(out, "This is not the claim code. Try again.");
+                }
+            }
+            return Err(claim_failed(REFUSED));
+        }
+    };
+    if !send_claim(api, &code).await? {
+        return Err(claim_failed(REFUSED));
+    }
+    let _ = writeln!(out, "{OWNER_YES}");
+    Ok(ClaimStepOutcome::Owner)
+}
+
+/// [`claim_step`] with the login that `auth login` stored for `server`.
+pub async fn claim_after_login(
+    server: &str,
+    login_dir: &Path,
+    summary: &LoginSummary,
+    source: CodeSource,
+    input: &mut dyn ClaimInput,
+    out: &mut dyn std::io::Write,
+) -> Result<ClaimStepOutcome> {
+    let path = login::login_path(login_dir, server)
+        .map_err(|error| CliError::failure(error.to_string()))?;
+    let api = ApiClient::remote(server, TokenSource::Login(path))
+        .map_err(|error| failure("Login", error))?;
+    claim_step(&api, summary, source, input, out).await
+}
+
+/// The claim step of the TUI, before the full screen: `Ok` when the
+/// identity owns the instance (after a claim, maybe), an error when the
+/// interface cannot open.
+pub(crate) async fn claim_before_tui(api: &ApiClient) -> Result<()> {
+    let who = match api.whoami().await {
+        Ok(who) => who,
+        // A bad or foreign token cannot open the interface.
+        Err(error @ (ClientError::Unauthorized | ClientError::Forbidden)) => {
+            return Err(failure("Who am I", error));
+        }
+        // Anything else (a waking instance, a network fault) is the
+        // interface's own business: it opens and shows the connection state.
+        Err(error) => {
+            tracing::warn!(error = %error, "tui: the owner check before the start failed");
+            return Ok(());
+        }
+    };
+    let summary = LoginSummary::from(who);
+    if summary.owner {
+        return Ok(());
+    }
+    let source = if super::prompt::is_available() {
+        CodeSource::Terminal
+    } else {
+        CodeSource::Absent
+    };
+    let outcome = claim_step(
+        api,
+        &summary,
+        source,
+        &mut TerminalPrompt::default(),
+        &mut std::io::stdout(),
+    )
+    .await?;
+    match outcome {
+        ClaimStepOutcome::Owner => Ok(()),
+        ClaimStepOutcome::NotOwner | ClaimStepOutcome::NotClaimed => Err(CliError::failure(
+            "The terminal interface does not open: you do not own this instance.",
+        )),
     }
 }
 
@@ -2481,12 +2839,7 @@ pub async fn login_with_prompt(
     let api = ApiClient::remote(server, TokenSource::Login(path))
         .map_err(|error| failure("Login", error))?;
     match api.whoami().await {
-        Ok(who) => Ok(LoginSummary {
-            issuer: who.issuer,
-            subject: who.subject,
-            owner: who.owner,
-            claimed: who.claimed,
-        }),
+        Ok(who) => Ok(LoginSummary::from(who)),
         Err(ClientError::Unauthorized) => Err(CliError::failure(format!(
             "Signed in, but {server} rejects the token: check that the access token's \
              audience is server.oidc.audience (scopes or extra parameters of the login \
@@ -2680,5 +3033,107 @@ pub async fn controller_admin(
             );
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use narsor_protocol::api::OwnerMatch;
+
+    fn summary(owner: bool, claimed: bool, rule_value: Option<Option<&str>>) -> LoginSummary {
+        LoginSummary {
+            mode: "network".to_string(),
+            issuer: Some("https://issuer.example".to_string()),
+            subject: Some("carol".to_string()),
+            owner,
+            claimed,
+            owner_rule: rule_value.map(|value| OwnerRuleView {
+                claim: "email".to_string(),
+                r#match: OwnerMatch::FirstBinding,
+                your_value: value.map(str::to_string),
+                bound: false,
+            }),
+        }
+    }
+
+    #[test]
+    fn the_step_after_sign_in_follows_the_owner_state_then_the_code_source() {
+        let given = || CodeSource::Given("code".to_string());
+        let rule = Some(Some("carol@example.com"));
+        let assigned = NextStep::AssignedToAnother {
+            claim: "email".to_string(),
+            your_value: Some("carol@example.com".to_string()),
+        };
+        for (summary, source, expected) in [
+            (summary(true, true, rule), given(), NextStep::Owner),
+            (summary(false, true, rule), given(), assigned.clone()),
+            (summary(false, false, rule), CodeSource::Terminal, assigned),
+            (
+                summary(false, true, None),
+                given(),
+                NextStep::OwnedByAnother,
+            ),
+            (
+                summary(false, false, None),
+                given(),
+                NextStep::SendCode("code".to_string()),
+            ),
+            (
+                summary(false, false, None),
+                CodeSource::Stdin,
+                NextStep::ReadCode,
+            ),
+            (
+                summary(false, false, None),
+                CodeSource::Terminal,
+                NextStep::AskForCode,
+            ),
+            (
+                summary(false, false, None),
+                CodeSource::Absent,
+                NextStep::ShowHowToClaim,
+            ),
+        ] {
+            assert_eq!(next_step(&summary, source.clone()), expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn a_token_the_rule_does_not_match_gets_its_own_claim_value_to_send() {
+        // The TUI shows the same text before it refuses to open.
+        let step = next_step(
+            &summary(false, false, Some(Some("carol@example.com\u{1b}[2J"))),
+            CodeSource::Terminal,
+        );
+
+        let text = step_text(&step).unwrap();
+
+        assert!(text.contains("assigned to another identity"), "{text}");
+        assert!(text.contains("Your email is carol@example.com"), "{text}");
+        assert!(text.contains("email = carol@example.com"), "{text}");
+        assert!(!text.contains('\u{1b}'), "{text}");
+        let missing = step_text(&next_step(
+            &summary(false, false, Some(None)),
+            CodeSource::Terminal,
+        ))
+        .unwrap();
+        assert!(
+            missing.contains("Your email is not in your token"),
+            "{missing}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_gateway_code_and_the_claim_code_are_two_lines_of_one_stream() {
+        let mut prompt =
+            TerminalPrompt::from_reader(std::io::Cursor::new("GATE-CODE\r\nclaim-code\n"));
+
+        let gateway_code = login::CodePrompt::ask(&mut prompt, "https://login", false).await;
+        let claim_code = ClaimInput::line(&mut prompt).await;
+
+        assert_eq!(gateway_code.as_deref(), Some("GATE-CODE"));
+        assert_eq!(claim_code.as_deref(), Some("claim-code"));
+        assert_eq!(ClaimInput::line(&mut prompt).await, None);
     }
 }
