@@ -8,11 +8,21 @@
 //   access token of the installation owner; no OIDC in the browser yet).
 
 import { html, useEffect, useState } from '../lib.js';
+import { assignedText } from './claim.js';
 
 const REASONS = {
   unauthorized: 'The token is not valid or it has expired. Paste a new token.',
   forbidden: 'This account is not the owner of the installation. Use the owner token.',
 };
+
+/**
+ * The text of `reason`: a key of `REASONS`, an owner rule the token does
+ * not match (`{ kind: 'assigned', claim, value }`), or a text as it is.
+ */
+export function reasonText(reason) {
+  if (reason && typeof reason === 'object' && reason.kind === 'assigned') return assignedText(reason);
+  return REASONS[reason] ?? String(reason);
+}
 
 function useMode() {
   const [mode, setMode] = useState(null);
@@ -64,7 +74,7 @@ export function SignIn({ reason, onToken }) {
     <main class="signin">
       <form class="signin-card" onSubmit=${submit}>
         <img class="signin-logo" src="img/narsor-logo.svg" alt="Narsor" width="232" height="64" />
-        ${reason && html`<p class="alert role-problem" role="alert">${REASONS[reason] ?? reason}</p>`}
+        ${reason && html`<p class="alert role-problem" role="alert">${reasonText(reason)}</p>`}
         <label for="token">Access token</label>
         <input id="token" type="password" autocomplete="off" spellcheck="false" autofocus
           placeholder="paste the token"
