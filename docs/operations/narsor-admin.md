@@ -156,9 +156,8 @@ Cluster contract of narsor-u-alice:
 Instance narsor-u-alice is ready.
 URL:        https://alice.narsor.example.com
 Claim code: nsc-3f9c…
-Send the user the URL and the claim code, and these commands (`auth login` asks for the code):
-  export NARSOR_SERVER=https://alice.narsor.example.com
-  narsor-cli auth login
+Send the user the URL and the claim code, and this command (`auth login` asks for the code and saves the URL):
+  narsor-cli auth login --server https://alice.narsor.example.com
 ```
 
 With `--owner <value>`, the output shows `Owner: <value>` in place of the

@@ -58,10 +58,11 @@ section belongs to one program:
 | `tui` | `narsor` and `narsor-cli` (which hosts the `tui` command) |
 | `web` | `narsor-web` |
 | `cli` | `narsor-cli`; it has no settings yet |
+| `client` | the clients: `narsor`, `narsor-cli` and `narsor-web` |
 
 **Section ownership.** A program reads `global` and its own sections, and
-nothing else, with two named exceptions: the clients (`narsor-cli`, `narsor`,
-`narsor-web`) read `server.state` to find the local daemon in `state/run/`, `narsor-cli`
+nothing else, with named exceptions: the clients (`narsor-cli`, `narsor`,
+`narsor-web`) read the `client` section and `server.state` (to find the local daemon in `state/run/`), `narsor-cli`
 reads `server.catalog` (for `image build`), and `narsor-cli` reads the whole `tui` section. A program checks only what it reads, so an
 error in the `web` section does not stop the server or a runner, and an error
 in `global` stops every program. Each setting has exactly one place in the
@@ -204,8 +205,9 @@ its new one; the program still starts on the values it found.
 | `runner.conductor.effort` | `NARSOR_RUNNER__CONDUCTOR__EFFORT` | empty |
 | `tui.refresh_interval` | `NARSOR_TUI__REFRESH_INTERVAL` | `10s` |
 | `web.bind` | `NARSOR_WEB__BIND` | `127.0.0.1:8484` |
-| `web.upstream` | `NARSOR_WEB__UPSTREAM` | `local` |
+| `web.upstream` | `NARSOR_WEB__UPSTREAM` | `local`; when not set, `client.server` when that is set. |
 | `web.token` | `NARSOR_WEB__TOKEN` | `server` |
+| `client.server` | `NARSOR_CLIENT__SERVER` | empty (the local daemon). The server `narsor` and `narsor-cli` use when there is no `--server` or `NARSOR_SERVER`, and `narsor-web` when `web.upstream` is not set. `https://` (plain `http://` only for a loopback host). `narsor-cli auth login --server` saves it; see [Save the server](connecting.md#save-the-server). |
 
 **Environment variables.** The name of a setting's variable is `NARSOR_`
 plus the segments of its path in capitals, joined by `__` (two

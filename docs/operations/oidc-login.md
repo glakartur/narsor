@@ -5,9 +5,8 @@ tells you how to register one OIDC client at your identity provider and how
 to configure the server so that a user needs only the instance URL:
 
 ```bash
-export NARSOR_SERVER=https://narsor.example.com/u/ann
-narsor-cli auth login            # asks for the claim code when the instance has no owner
-narsor                            # the TUI
+narsor-cli auth login --server https://narsor.example.com/u/ann   # asks for the claim code when the instance has no owner
+narsor                            # the TUI, on the saved server
 ```
 
 Sections 1 to 3 describe a **public client**: the CLI signs in at the

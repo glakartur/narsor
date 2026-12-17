@@ -222,11 +222,14 @@ pub enum Section {
     Web,
     /// `narsor-cli`; it has no setting of its own yet.
     Cli,
+    /// The clients (`narsor`, `narsor-cli`, `narsor-web`): which server they
+    /// talk to.
+    Client,
 }
 
 impl Section {
     /// Every section, in the order `config show` prints them.
-    pub const ALL: [Section; 7] = [
+    pub const ALL: [Section; 8] = [
         Section::Global,
         Section::Server,
         Section::Controller,
@@ -234,6 +237,7 @@ impl Section {
         Section::Tui,
         Section::Web,
         Section::Cli,
+        Section::Client,
     ];
 
     /// The root key as it is written in the file.
@@ -246,6 +250,7 @@ impl Section {
             Section::Tui => "tui",
             Section::Web => "web",
             Section::Cli => "cli",
+            Section::Client => "client",
         }
     }
 
@@ -459,12 +464,15 @@ pub enum SettingKey {
     /// Whose token `narsor-web` sends to the server: `server` (its own) or
     /// `passthrough` (the browser's).
     WebToken,
+    /// The server the clients talk to when neither `--server` nor
+    /// `NARSOR_SERVER` names one; empty is the local daemon.
+    ClientServer,
 }
 
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 55] = [
+    pub const ALL: [SettingKey; 56] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
         SettingKey::CatalogDir,
@@ -520,6 +528,7 @@ impl SettingKey {
         SettingKey::WebBind,
         SettingKey::WebUpstream,
         SettingKey::WebToken,
+        SettingKey::ClientServer,
     ];
 
     /// The three server directories, which are joined to `global.root` when
@@ -591,6 +600,7 @@ impl SettingKey {
             SettingKey::WebBind => "web.bind",
             SettingKey::WebUpstream => "web.upstream",
             SettingKey::WebToken => "web.token",
+            SettingKey::ClientServer => "client.server",
         }
     }
 
@@ -624,7 +634,8 @@ impl SettingKey {
             | SettingKey::SlotReleaseReadExtension
             | SettingKey::SlotReaderIdle
             | SettingKey::UsageWaitRetry
-            | SettingKey::UsageWaitMargin => return None,
+            | SettingKey::UsageWaitMargin
+            | SettingKey::ClientServer => return None,
             SettingKey::LogLevel => "log_level",
             SettingKey::CatalogDir => "catalog_dir",
             SettingKey::StateDir => "state_dir",
@@ -758,7 +769,8 @@ impl SettingKey {
             | SettingKey::TuiRefreshInterval
             | SettingKey::WebBind
             | SettingKey::WebUpstream
-            | SettingKey::WebToken => false,
+            | SettingKey::WebToken
+            | SettingKey::ClientServer => false,
         }
     }
 
@@ -845,7 +857,8 @@ impl SettingKey {
             | SettingKey::LocalClaudeProfileSource
             | SettingKey::ObserverServerUrl
             | SettingKey::ObserverSecretsDir
-            | SettingKey::ObserverScriptUser => SettingValue::Text(String::new()),
+            | SettingKey::ObserverScriptUser
+            | SettingKey::ClientServer => SettingValue::Text(String::new()),
         }
     }
 

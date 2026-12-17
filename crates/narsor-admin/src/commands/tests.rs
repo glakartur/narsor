@@ -563,8 +563,11 @@ fn add_with_an_owner_value_pins_the_rule_and_hands_out_no_claim_code() {
     assert_eq!(values["owner"]["value"], "alice@example.com");
     assert_eq!(values["owner"]["claim"], "email");
     assert_eq!(values["owner"]["match"], "first_binding");
-    assert!(out.contains("export NARSOR_SERVER=https://narsor.example.com/u/alice"));
-    assert!(out.contains("narsor-cli auth login"), "{out}");
+    assert!(
+        out.contains("narsor-cli auth login --server https://narsor.example.com/u/alice"),
+        "{out}"
+    );
+    assert!(!out.contains("export NARSOR_SERVER"), "{out}");
     assert!(!out.contains("Claim code"), "{out}");
     assert!(!out.contains("auth claim"), "{out}");
 
@@ -581,7 +584,10 @@ fn add_with_an_owner_value_pins_the_rule_and_hands_out_no_claim_code() {
     add_user(&cluster, &config, "bob", None, "1.4.0", false, &mut out).expect("add");
     let out = String::from_utf8(out).unwrap();
     assert!(out.contains("Claim code: claim-code-1"), "{out}");
-    assert!(out.contains("narsor-cli auth login"), "{out}");
+    assert!(
+        out.contains("narsor-cli auth login --server https://narsor.example.com/u/bob"),
+        "{out}"
+    );
     assert!(!out.contains("auth claim"), "{out}");
 }
 

@@ -19,18 +19,25 @@ impl Scope {
     /// `narsor-server`.
     pub const SERVER: Scope = Scope::new(&[Section::Global, Section::Server], &[]);
 
-    /// `narsor-web`: it finds the local daemon through `server.state`.
-    pub const WEB: Scope = Scope::new(&[Section::Global, Section::Web], &[SettingKey::StateDir]);
+    /// `narsor-web`: it finds the local daemon through `server.state`, and
+    /// a remote server through `client.server`.
+    pub const WEB: Scope = Scope::new(
+        &[Section::Global, Section::Web, Section::Client],
+        &[SettingKey::StateDir],
+    );
 
     /// `narsor` (the terminal interface): it finds the local daemon through
-    /// `server.state`.
-    pub const TUI: Scope = Scope::new(&[Section::Global, Section::Tui], &[SettingKey::StateDir]);
+    /// `server.state`, and a remote server through `client.server`.
+    pub const TUI: Scope = Scope::new(
+        &[Section::Global, Section::Tui, Section::Client],
+        &[SettingKey::StateDir],
+    );
 
     /// `narsor-cli`: it also hosts the `tui` command (R25), finds the local
     /// daemon through `server.state`, and `image build` reads the
     /// catalogue's `runtime/runtime.yaml` through `server.catalog`.
     pub const CLI: Scope = Scope::new(
-        &[Section::Global, Section::Cli, Section::Tui],
+        &[Section::Global, Section::Cli, Section::Tui, Section::Client],
         &[SettingKey::StateDir, SettingKey::CatalogDir],
     );
 
@@ -86,7 +93,11 @@ mod tests {
         for client in [Scope::WEB, Scope::TUI, Scope::CLI] {
             assert!(client.includes(SettingKey::StateDir));
             assert!(client.includes(SettingKey::LogLevel));
+            assert!(client.includes(SettingKey::ClientServer));
             assert!(!client.includes(SettingKey::ServerMode));
+        }
+        for service in [Scope::SERVER, Scope::RUNNER, Scope::CONTROLLER] {
+            assert!(!service.includes(SettingKey::ClientServer));
         }
         assert!(!Scope::WEB.includes(SettingKey::CatalogDir));
         assert!(!Scope::TUI.includes(SettingKey::CatalogDir));

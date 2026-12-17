@@ -3,7 +3,9 @@
 //! Three keys of the shared configuration (`config show` lists them):
 //!
 //! - `web.bind` — where the browser interface listens;
-//! - `web.upstream` — `local` (the local daemon) or the server's URL;
+//! - `web.upstream` — `local` (the local daemon) or the server's URL; when
+//!   it is not set, `client.server` (the clients' saved server) when that is
+//!   set, else `local`;
 //! - `web.token` — `server`: `narsor-web` holds the server's token and gives
 //!   the browser a session token of its own; `passthrough`: the browser's
 //!   own token goes to the server unchanged.
@@ -22,7 +24,7 @@ use std::net::{SocketAddr, ToSocketAddrs as _};
 use narsor_shared::config::settings::{
     SettingKey, WEB_TOKEN_PASSTHROUGH, WEB_TOKEN_SERVER, WEB_UPSTREAM_LOCAL,
 };
-use narsor_shared::config::{Problem, Resolved};
+use narsor_shared::config::{Problem, Resolved, Source};
 
 /// Where the API is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +61,9 @@ pub struct WebSettings {
     pub bind: SocketAddr,
     pub upstream: Upstream,
     pub token: TokenMode,
+    /// Whether the upstream is `client.server` because `web.upstream` is
+    /// not set.
+    pub upstream_from_client_server: bool,
 }
 
 /// `narsor-web`'s configuration step: its settings from `config`, or every
@@ -79,11 +84,18 @@ pub fn configure(config: &Resolved) -> Result<WebSettings, Vec<Problem>> {
 impl WebSettings {
     /// The settings from the resolved configuration, or every problem at once.
     pub fn from_config(config: &Resolved) -> Result<Self, Vec<Problem>> {
-        Self::parse(
-            config.text(SettingKey::WebBind).unwrap_or_default(),
+        let (upstream, from_client_server) = upstream_text(
             config.text(SettingKey::WebUpstream).unwrap_or_default(),
+            config.source(SettingKey::WebUpstream) == &Source::BuiltIn,
+            config.text(SettingKey::ClientServer).unwrap_or_default(),
+        );
+        let mut settings = Self::parse(
+            config.text(SettingKey::WebBind).unwrap_or_default(),
+            upstream,
             config.text(SettingKey::WebToken).unwrap_or_default(),
-        )
+        )?;
+        settings.upstream_from_client_server = from_client_server;
+        Ok(settings)
     }
 
     /// The settings from the three texts.
@@ -134,9 +146,25 @@ impl WebSettings {
                 bind,
                 upstream,
                 token,
+                upstream_from_client_server: false,
             }),
             _ => Err(problems),
         }
+    }
+}
+
+/// The upstream text in force, and whether it is `client.server`:
+/// `web.upstream` when it is set (not built-in), else `client.server` when
+/// that is set, else the built-in `local`.
+fn upstream_text<'a>(
+    web_upstream: &'a str,
+    web_upstream_is_built_in: bool,
+    client_server: &'a str,
+) -> (&'a str, bool) {
+    if web_upstream_is_built_in && !client_server.trim().is_empty() {
+        (client_server, true)
+    } else {
+        (web_upstream, false)
     }
 }
 
@@ -204,6 +232,26 @@ mod tests {
             problems[0].message().contains("web.upstream"),
             "{problems:?}"
         );
+    }
+
+    #[test]
+    fn the_saved_client_server_is_the_upstream_only_when_web_upstream_is_not_set() {
+        let saved = "https://a.example.com";
+        let cases = [
+            (("local", true, saved), (saved, true)),
+            (("local", true, ""), ("local", false)),
+            (("local", false, saved), ("local", false)),
+            (
+                ("https://b.example.com", false, saved),
+                ("https://b.example.com", false),
+            ),
+        ];
+        for ((web, built_in, client), expected) in cases {
+            assert_eq!(upstream_text(web, built_in, client), expected);
+        }
+        // Passthrough is allowed: the upstream is a URL, not the local daemon.
+        let (upstream, _) = upstream_text("local", true, saved);
+        assert!(WebSettings::parse("127.0.0.1:1", upstream, "passthrough").is_ok());
     }
 
     #[test]

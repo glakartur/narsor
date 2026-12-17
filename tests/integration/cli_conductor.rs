@@ -113,6 +113,7 @@ async fn run(address: SocketAddr, arguments: &[&str]) -> Result<(), String> {
     let target = ServerTarget {
         server: Some(format!("http://{address}")),
         token: Some(TokenSource::Static("token".to_string())),
+        ..ServerTarget::default()
     };
     task(
         command,

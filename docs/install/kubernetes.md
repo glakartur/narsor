@@ -456,9 +456,8 @@ Cluster contract of narsor-u-alice:
 Instance narsor-u-alice is ready.
 URL:        https://alice.narsor.example.com
 Claim code: nsc-3f9c…
-Send the user the URL and the claim code, and these commands (`auth login` asks for the code):
-  export NARSOR_SERVER=https://alice.narsor.example.com
-  narsor-cli auth login
+Send the user the URL and the claim code, and this command (`auth login` asks for the code and saves the URL):
+  narsor-cli auth login --server https://alice.narsor.example.com
 ```
 
 When you know the user's owner value, add `--owner <value>`: the output
@@ -503,8 +502,8 @@ flowchart LR
     classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
 ```
 
-In both paths the user runs only `narsor-cli auth login` (see
-[Connect to a server](../user/connecting.md)).
+In both paths the user runs only `narsor-cli auth login --server <URL>`,
+which also saves the URL (see [Connect to a server](../user/connecting.md)).
 
 - **Owner value.** The value of the claim `owner.claim` (default `sub`) in
   the user's token. The user finds it as

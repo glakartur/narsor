@@ -16,6 +16,31 @@ pub fn parse_bind(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks and normalizes the URL of a Narsor server (`--server`,
+/// `NARSOR_SERVER`, `client.server`): `https://`, plain `http://` only to a
+/// loopback host, no credentials, query or fragment, no trailing slash.
+pub fn normalize_server_url(raw: &str) -> Result<String, String> {
+    let url = Url::parse(raw.trim()).map_err(|error| format!("'{raw}' is not a URL: {error}"))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("the server URL must not carry credentials".to_string());
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("the server URL must not have a query or a fragment".to_string());
+    }
+    match url.scheme() {
+        "https" => {}
+        "http" if is_loopback_host(&url) => {}
+        "http" => {
+            return Err(format!(
+                "'{raw}' is plain http to a non-loopback host; the control plane must be \
+                 reached over https so the token is never sent in clear text"
+            ))
+        }
+        other => return Err(format!("unsupported URL scheme '{other}'")),
+    }
+    Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
 pub fn parse_issuer(text: &str) -> Result<Url, String> {
     let url = Url::parse(text.trim()).map_err(|error| format!("'{text}' is not a URL: {error}"))?;
     if url.query().is_some() || url.fragment().is_some() {
@@ -181,4 +206,40 @@ pub fn parse_redirect_uri(text: &str) -> Result<String, String> {
         return Err(format!("'{written}' must not carry user information"));
     }
     Ok(written.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_server_url;
+
+    #[test]
+    fn a_server_url_is_https_or_loopback_http_without_extras() {
+        let accepted = [
+            ("https://a.example.com/", "https://a.example.com"),
+            (
+                "https://a.example.com/narsor/",
+                "https://a.example.com/narsor",
+            ),
+            ("http://127.0.0.1:8080", "http://127.0.0.1:8080"),
+            ("http://localhost", "http://localhost"),
+        ];
+        for (raw, normalized) in accepted {
+            assert_eq!(
+                normalize_server_url(raw).as_deref(),
+                Ok(normalized),
+                "{raw}"
+            );
+        }
+        let refused = [
+            "http://a.example.com",
+            "https://u:p@a.example.com",
+            "https://a.example.com/?x=1",
+            "https://a.example.com/#x",
+            "ftp://a.example.com",
+            "a.example.com",
+        ];
+        for raw in refused {
+            assert!(normalize_server_url(raw).is_err(), "{raw} was accepted");
+        }
+    }
 }

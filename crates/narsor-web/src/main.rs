@@ -103,7 +103,7 @@ async fn run(cli: Cli) -> Result<(), String> {
     let page = format!("http://{address}/ui/");
     println!(
         "narsor-web: {page} → {} (token: {})",
-        describe(&settings.upstream),
+        describe(&settings),
         settings.token.word()
     );
     if session.is_some() {
@@ -136,9 +136,12 @@ async fn run(cli: Cli) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-fn describe(upstream: &UpstreamSetting) -> String {
-    match upstream {
+fn describe(settings: &WebSettings) -> String {
+    match &settings.upstream {
         UpstreamSetting::Local => "the local daemon".to_string(),
+        UpstreamSetting::Url(url) if settings.upstream_from_client_server => {
+            format!("{url} (client.server)")
+        }
         UpstreamSetting::Url(url) => url.clone(),
     }
 }

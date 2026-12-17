@@ -29,10 +29,7 @@ pub fn tui(config: &Resolved, flags: &Flags, target: &crate::api::ServerTarget) 
                 .map_err(CliError::failure)?;
             // A remote instance without an owner takes its claim code
             // before the full screen; a local daemon is trusted.
-            if crate::api::resolve_server(target)
-                .map_err(CliError::failure)?
-                .is_some()
-            {
+            if crate::api::resolve_server(target).is_some() {
                 crate::cli::remote::claim_before_tui(&client).await?;
             }
             crate::tui::run(client, connection_name, refresh_interval)

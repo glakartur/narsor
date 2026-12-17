@@ -1,7 +1,7 @@
 # Connect to a server
 
-Without `--server`, `narsor`, `narsor-cli` and `narsor-web` use the local
-daemon of your computer, and start it when it does not run. This page is
+Without a server address, `narsor`, `narsor-cli` and `narsor-web` use the
+local daemon of your computer, and start it when it does not run. This page is
 for a server elsewhere: an instance on a Kubernetes platform, or a network
 server. You need the frontend programs (see
 [Install on Linux](../install/linux.md), role `frontend`) and the server's
@@ -10,10 +10,14 @@ URL.
 ## Sign in and claim
 
 ```bash
-export NARSOR_SERVER=https://<user>.narsor.example.com   # or https://narsor.example.com/u/<user>
-narsor-cli auth login            # sign in; asks for the claim code when the instance has no owner
-narsor                           # the TUI
+# sign in; asks for the claim code when the instance has no owner
+narsor-cli auth login --server https://<user>.narsor.example.com   # or https://narsor.example.com/u/<user>
+narsor                           # the TUI, on the saved server
 ```
+
+When you own the instance at the end, `auth login` saves the URL as
+`client.server` (see [Save the server](#save-the-server)). Later commands
+need no address.
 
 `auth login` reads the server's published login configuration, opens your
 browser and stores a refreshable token for that server in
@@ -71,24 +75,40 @@ Owner claim: email = alice@example.com
 - `(not in your token)`: your access token does not have the claim. Tell
   the administrator.
 
-`--server <URL>` on the command line wins over `NARSOR_SERVER`. The URL
-must be `https://` (plain `http://` only for a loopback host).
+## Save the server
 
-## A connection profile instead of a variable
+`narsor` and `narsor-cli` use the first server they find:
 
-The operator of a server can give you a connection profile, a file with
-only the server's HTTPS URL. Import it once:
+| Order | Source | Example |
+| --- | --- | --- |
+| 1 | `--server <URL>` | `narsor-cli --server https://a.example.com task list` |
+| 2 | `NARSOR_SERVER` | `export NARSOR_SERVER=https://a.example.com` |
+| 3 | the `client.server` setting (`NARSOR_CLIENT__SERVER` or the configuration file) | `client:`<br>`  server: "https://a.example.com"` |
+| 4 | none of them | the local daemon |
 
-```bash
-narsor-cli connection-profile import narsor-connection.yaml
-```
+`narsor-web` has no `--server` and does not read `NARSOR_SERVER`. It uses
+`web.upstream` when that is set, else `client.server`, else the local
+daemon (see [Configuration](configuration.md)).
 
-The interactive import prints the endpoint and asks whether to trust its
-HTTPS origin; add `--trust-server` to accept it without the question. The
-endpoint is saved to `$XDG_CONFIG_HOME/narsor/connection.yaml` (default
-`~/.config/narsor/connection.yaml`). The file contains no token.
-`--server` and `NARSOR_SERVER` take precedence over the imported profile.
-If none is set, the local daemon is used.
+The URL must be `https://` (plain `http://` only for a loopback host).
+
+`narsor-cli auth login --server <URL>` saves the URL as `client.server` in
+the configuration file only when all of these are true:
+
+- the URL came from `--server`, not from `NARSOR_SERVER`;
+- you own the instance at the end of the command (`Owner: yes`);
+- the configuration in force has no `client.server` yet.
+
+| Configuration in force | What `auth login` does |
+| --- | --- |
+| no file | creates `$XDG_CONFIG_HOME/narsor/config.yaml` (default `~/.config/narsor/config.yaml`) with only `client.server` |
+| your user file, or the file of `--config` | adds `client.server`; every other line and comment stays |
+| only `/etc/narsor/config.yaml` | saves nothing (a user file would hide every system setting) and prints the lines to add |
+| `client.server` names another server | changes nothing and prints the saved server |
+
+You stay signed in when the address is not saved. `auth logout` does not
+change `client.server`. To change or remove a saved server, edit the
+configuration file.
 
 ## Tokens
 

@@ -28,8 +28,8 @@
 //! Conversely a missing `--input` is [`EXIT_USAGE`], because nothing was run —
 //! which is also the code clap itself returns for a malformed command line.
 
+pub mod client_server;
 pub mod commands;
-pub mod connection_profile;
 pub mod control_text;
 pub mod daemon;
 pub mod harness_profile;
@@ -46,7 +46,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
-use crate::config::{Flags, Resolved};
+use crate::config::{Flags, Resolved, SettingKey};
 
 /// The command did what it was asked.
 pub const EXIT_SUCCESS: i32 = 0;
@@ -84,10 +84,13 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "FILE")]
     pub config: Option<PathBuf>,
 
-    /// The control plane to talk to, as an `https://` URL (U8). Without it,
-    /// remote-task commands use the trusted local daemon of the state
-    /// directory.
-    #[arg(long, global = true, env = "NARSOR_SERVER", value_name = "URL")]
+    /// The control plane to talk to, as an `https://` URL [env: NARSOR_SERVER].
+    /// Without it and NARSOR_SERVER, commands use `client.server`, else the
+    /// trusted local daemon of the state directory.
+    ///
+    /// `NARSOR_SERVER` is read by [`remote::server_target`], not by clap, so
+    /// that `auth login` can tell the flag from the variable.
+    #[arg(long, global = true, value_name = "URL")]
     pub server: Option<String>,
 
     /// A file holding the OIDC access token for `--server`, re-read after
@@ -108,28 +111,6 @@ pub struct Cli {
     /// The subcommand to run.
     #[command(subcommand)]
     pub command: Command,
-}
-
-/// What `connection-profile` can be asked to do.
-#[derive(Debug, Subcommand)]
-pub enum ConnectionProfileCommand {
-    /// Writes a non-secret profile for the selected HTTPS server.
-    Export {
-        /// A file to write; without it, the profile is printed to stdout.
-        #[arg(long, value_name = "FILE")]
-        output: Option<PathBuf>,
-    },
-
-    /// Imports a profile after explicitly trusting its HTTPS origin.
-    Import {
-        /// The profile file to import.
-        #[arg(value_name = "FILE")]
-        profile: PathBuf,
-
-        /// Explicitly trust the profile's HTTPS origin without an interactive prompt.
-        #[arg(long)]
-        trust_server: bool,
-    },
 }
 
 /// Everything the operator can ask for.
@@ -283,12 +264,6 @@ pub enum Command {
         /// What to do with the configuration.
         #[command(subcommand)]
         command: ConfigCommand,
-    },
-
-    /// Exports or imports a non-secret remote server connection profile.
-    ConnectionProfile {
-        #[command(subcommand)]
-        command: ConnectionProfileCommand,
     },
 
     /// Creates or updates the Narsor configuration for a role (binaries are installed by the release installer).
@@ -521,7 +496,6 @@ impl Command {
             Command::Config { command } => match command {
                 ConfigCommand::Show { .. } => true,
             },
-            Command::ConnectionProfile { .. } => true,
             Command::Init(_) | Command::Purge(_) => true,
             // It reads no Narsor configuration: kubectl and the controller's
             // ConfigMap say everything it needs.
@@ -606,7 +580,15 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
         root: cli.root.clone(),
         config: cli.config.clone(),
     };
-    let target = remote::server_target(cli.server, cli.token_file, cli.token_command);
+    let target = remote::server_target(
+        remote::ServerSources {
+            flag: cli.server,
+            env: std::env::var(remote::SERVER_ENV).ok(),
+            config: config.text(SettingKey::ClientServer).map(str::to_string),
+        },
+        cli.token_file,
+        cli.token_command,
+    );
     let config_file = cli.config.clone();
     let state = config.state_dir().to_path_buf();
     let outcome = match cli.command {
@@ -659,15 +641,6 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
                 commands::config_show(&config, flags.root.as_deref(), format)
             }
         },
-        Command::ConnectionProfile { command } => match command {
-            ConnectionProfileCommand::Export { output } => {
-                connection_profile::export(target.server.as_deref(), output.as_deref())
-            }
-            ConnectionProfileCommand::Import {
-                profile,
-                trust_server,
-            } => connection_profile::import(&profile, trust_server),
-        },
         Command::Init(options) => init::run(options, config_file.as_deref()),
         Command::Purge(options) => init::purge(options, config_file.as_deref()),
         Command::Task { command } => {
@@ -677,7 +650,7 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
         Command::Queue { command } => queue::queue(command, &target, &state, &flags).await,
         Command::Harness { command } => remote::harness(command, &target, &state, &flags).await,
         Command::Usage { json } => remote::usage(json, &target, &state, &flags).await,
-        Command::Auth { command } => remote::auth(command, &target, &state, &flags).await,
+        Command::Auth { command } => remote::auth(command, &target, &config, &state, &flags).await,
         Command::Controller(ControllerCli { admin, .. }) => match admin {
             Some(command) => remote::controller_admin(command, &target, &state, &flags).await,
             None => Err(commands::CliError::usage(
@@ -770,6 +743,17 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn the_connection_profile_commands_are_gone() {
+        for removed in [
+            vec!["narsor-cli", "connection-profile", "import", "profile.yaml"],
+            vec!["narsor-cli", "connection-profile", "export"],
+        ] {
+            let error = Cli::try_parse_from(&removed).unwrap_err();
+            assert_eq!(error.exit_code(), 2, "{removed:?}: {error}");
+        }
     }
 
     #[test]

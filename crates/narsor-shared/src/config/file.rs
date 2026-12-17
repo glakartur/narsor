@@ -677,6 +677,12 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
             }
         }
 
+        // Empty text is "not set": the local daemon.
+        SettingKey::ClientServer if text.trim().is_empty() => Ok(SettingValue::Text(String::new())),
+        SettingKey::ClientServer => {
+            super::security_validation::normalize_server_url(text).map(SettingValue::Text)
+        }
+
         SettingKey::WebToken => one_of(
             text,
             "web token mode",

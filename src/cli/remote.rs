@@ -33,11 +33,11 @@ use super::task_text::{
 use crate::api::login::{self, FlowEnvironment};
 use crate::api::{
     ApiClient, ClientError, ConversationResponse as PageResponse, HumanInputDeliveryDto,
-    OidcClientConfig, ServerTarget, TokenSource, UsageSource,
+    OidcClientConfig, ServerOrigin, ServerTarget, TokenSource, UsageSource,
 };
 use crate::chat_entry_text::chat_entry_lines;
 use crate::conductor::{ChatEntry, ConductorView};
-use crate::config::Flags;
+use crate::config::{Flags, Resolved, SettingKey};
 use crate::controller_protocol::{
     ConductorReadQuery, ConductorReadResponse, ConversationPageQuery, CreateEnrollmentRequest,
     CreateTaskRequest, ExecutionEventsQuery, ExecutionEventsResponse, LaunchRequest,
@@ -63,6 +63,20 @@ use super::WorkflowCommand;
 
 /// The environment variable holding a fixed token.
 pub const TOKEN_ENV: &str = "NARSOR_TOKEN";
+
+/// The environment variable naming the server.
+pub const SERVER_ENV: &str = "NARSOR_SERVER";
+
+/// The places a server can come from, before the first one is chosen.
+#[derive(Debug, Clone, Default)]
+pub struct ServerSources {
+    /// `--server`.
+    pub flag: Option<String>,
+    /// `NARSOR_SERVER`.
+    pub env: Option<String>,
+    /// `client.server` in force.
+    pub config: Option<String>,
+}
 
 /// Workflow inspection uses the server's resolved catalogue through its owner API.
 pub(super) async fn workflow(
@@ -861,11 +875,13 @@ pub enum ControllerAdminCommand {
     },
 }
 
-/// Builds the target from the command line and the environment.
+/// Builds the target from the command line, the environment and the
+/// configuration: `--server`, then `NARSOR_SERVER`, then `client.server`;
+/// none of them is the local daemon. A blank value counts as unset.
 ///
 /// `NARSOR_TOKEN` is read here only, never accepted as a flag.
 pub fn server_target(
-    server: Option<String>,
+    servers: ServerSources,
     token_file: Option<PathBuf>,
     token_command: Option<String>,
 ) -> ServerTarget {
@@ -877,8 +893,16 @@ pub fn server_target(
             .filter(|token| !token.trim().is_empty())
             .map(|token| TokenSource::Static(token.trim().to_string())),
     };
+    let set = |value: Option<String>| value.filter(|value| !value.trim().is_empty());
+    let (server, origin) = match (set(servers.flag), set(servers.env), set(servers.config)) {
+        (Some(flag), _, _) => (Some(flag), ServerOrigin::Flag),
+        (None, Some(env), _) => (Some(env), ServerOrigin::Env),
+        (None, None, Some(config)) => (Some(config), ServerOrigin::Config),
+        (None, None, None) => (None, ServerOrigin::default()),
+    };
     ServerTarget {
-        server: server.filter(|server| !server.trim().is_empty()),
+        server,
+        origin,
         token,
     }
 }
@@ -2233,6 +2257,7 @@ pub async fn usage_output(
 pub async fn auth(
     command: AuthCommand,
     target: &ServerTarget,
+    config: &Resolved,
     state: &Path,
     flags: &Flags,
 ) -> Result<()> {
@@ -2263,7 +2288,7 @@ pub async fn auth(
                 device,
                 environment: FlowEnvironment::from_process(),
             };
-            return login_command(target, options, no_browser, source).await;
+            return login_command(target, config, options, no_browser, source).await;
         }
         AuthCommand::Logout => return logout_command(target).await,
         other => other,
@@ -2318,13 +2343,11 @@ const LOGIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The remote server of `auth login` / `auth logout` and the login store.
 fn login_target(target: &ServerTarget, what: &str) -> Result<(String, PathBuf)> {
-    let server = crate::api::resolve_server(target)
-        .map_err(CliError::failure)?
-        .ok_or_else(|| {
-            CliError::usage(format!(
-                "auth {what} needs --server, NARSOR_SERVER or a connection profile"
-            ))
-        })?;
+    let server = crate::api::resolve_server(target).ok_or_else(|| {
+        CliError::usage(format!(
+            "auth {what} needs --server, NARSOR_SERVER or the client.server setting"
+        ))
+    })?;
     let dir = login::default_login_dir().ok_or_else(|| {
         CliError::failure(
             "cannot find the cache directory for the login: set HOME or XDG_CACHE_HOME",
@@ -2335,6 +2358,7 @@ fn login_target(target: &ServerTarget, what: &str) -> Result<(String, PathBuf)> 
 
 async fn login_command(
     target: &ServerTarget,
+    config: &Resolved,
     options: LoginOptions,
     no_browser: bool,
     source: CodeSource,
@@ -2352,7 +2376,7 @@ async fn login_command(
     let subject = without_unsafe_chars(summary.subject.as_deref().unwrap_or("an unknown subject"));
     let issuer = without_unsafe_chars(summary.issuer.as_deref().unwrap_or("an unknown issuer"));
     println!("Signed in as {subject} at {issuer}.");
-    claim_after_login(
+    let outcome = claim_after_login(
         &server,
         &dir,
         &summary,
@@ -2360,8 +2384,18 @@ async fn login_command(
         &mut prompt,
         &mut std::io::stdout(),
     )
-    .await
-    .map(|_| ())
+    .await?;
+    let user_config_dir = crate::config::user_config_dir();
+    let context = super::client_server::SaveContext {
+        origin: target.origin,
+        outcome,
+        server: &server,
+        configured: config.text(SettingKey::ClientServer),
+        winner: config.file().winner.as_ref(),
+        user_config_dir: user_config_dir.as_deref(),
+    };
+    super::client_server::save_server(&context, &mut std::io::stdout())
+        .map_err(|error| CliError::failure(format!("could not write the output: {error}")))
 }
 
 async fn logout_command(target: &ServerTarget) -> Result<()> {
@@ -3040,6 +3074,43 @@ pub async fn controller_admin(
 mod tests {
     use super::*;
     use narsor_protocol::api::OwnerMatch;
+
+    #[test]
+    fn the_server_is_the_flag_then_the_variable_then_the_saved_setting() {
+        let some = |value: &str| Some(value.to_string());
+        let cases = [
+            (
+                (some("https://f"), some("https://e"), some("https://c")),
+                Some(("https://f", ServerOrigin::Flag)),
+            ),
+            (
+                (None, some("https://e"), some("https://c")),
+                Some(("https://e", ServerOrigin::Env)),
+            ),
+            (
+                (some(" "), some(""), some("https://c")),
+                Some(("https://c", ServerOrigin::Config)),
+            ),
+            ((None, None, some("")), None),
+        ];
+        for ((flag, env, config), expected) in cases {
+            let target = server_target(ServerSources { flag, env, config }, None, None);
+            let actual = target
+                .server
+                .as_deref()
+                .map(|server| (server, target.origin));
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn auth_without_a_server_names_every_place_to_give_one() {
+        let error = login_target(&ServerTarget::default(), "login").unwrap_err();
+        for name in ["--server", "NARSOR_SERVER", "client.server"] {
+            assert!(error.message.contains(name), "{}", error.message);
+        }
+        assert!(!error.message.contains("profile"), "{}", error.message);
+    }
 
     fn summary(owner: bool, claimed: bool, rule_value: Option<Option<&str>>) -> LoginSummary {
         LoginSummary {

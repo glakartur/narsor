@@ -1,6 +1,6 @@
 # Command-line interface
 
-Reference for the `narsor-cli` command line: global options, the most-used commands, and exit codes. Run `narsor-cli --help` for the full list (also `task`, `workflow`, `harness`, `usage`, `auth`, `controller`, `init`, `purge` and `connection-profile`). For the full-screen interface see [the TUI guide](tui.md).
+Reference for the `narsor-cli` command line: global options, the most-used commands, and exit codes. Run `narsor-cli --help` for the full list (also `task`, `workflow`, `harness`, `usage`, `auth`, `controller`, `init` and `purge`). For the full-screen interface see [the TUI guide](tui.md).
 
 ## Global options
 
@@ -8,7 +8,7 @@ Reference for the `narsor-cli` command line: global options, the most-used comma
 |---|---|---|
 | `--root <DIRECTORY>` | `./.narsor` | Sets `global.root`, the base directory of the installation; a relative `server.state` is resolved against it (see [Configuration](configuration.md#directories-relative-to-the-root)). Used by the TUI and by CLI commands that need local state. |
 | `--config <FILE>` | searched for | The configuration file to read instead of searching. A path that is not there is a usage error, not a fall-through. |
-| `--server <URL>` | `NARSOR_SERVER`, else the local server | The control plane for `narsor` and `narsor-cli`: `https://` (plain `http://` only for loopback). See [Connect to a server](connecting.md). |
+| `--server <URL>` | `NARSOR_SERVER`, else `client.server`, else the local server | The control plane for `narsor` and `narsor-cli`: `https://` (plain `http://` only for loopback). See [Connect to a server](connecting.md). |
 | `--token-file <FILE>`, `--token-command <CMD>` | `NARSOR_TOKEN_FILE`, `NARSOR_TOKEN_COMMAND`, `NARSOR_TOKEN`, else the login of `auth login` | Where the OIDC token for `--server` comes from; a file, command or login is read again after a `401`. Never a command-line value. |
 | `--help`, `--version` | — | Help and version. |
 
@@ -385,9 +385,10 @@ $ narsor-cli task conductor history task-1 --thread 3f9a...-77b0
 
 ### `auth login` and `auth logout`
 
-`narsor-cli --server <URL> auth login` signs you in with the identity
+`narsor-cli auth login --server <URL>` signs you in with the identity
 provider of the instance. The instance publishes the login configuration,
-so you need only its URL. The CLI prints a URL and opens your browser
+so you need only its URL. When you own the instance at the end, the URL is
+saved as `client.server` (see [Save the server](connecting.md#save-the-server)). The CLI prints a URL and opens your browser
 (`--no-browser`: it only prints the URL).
 
 When the browser is on another computer, for example over SSH, use `--device`:

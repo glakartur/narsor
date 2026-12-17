@@ -615,3 +615,40 @@ fn the_tui_refresh_interval_defaults_to_ten_seconds_and_the_environment_beats_th
     assert!(resolved.is_ok(), "{:?}", resolved.errors());
     assert_eq!(resolved.tui_refresh_interval(), None, "none turns it off");
 }
+
+#[test]
+fn the_clients_server_is_normalized_layered_and_refused_when_not_https() {
+    let root = TempRoot::new();
+    let path = root.user_config("client:\n  server: https://a.example.com/\n");
+
+    let from_file = root.resolve(&Flags::default(), &[], Scope::CLI);
+    assert!(from_file.is_ok(), "{:?}", from_file.errors());
+    assert_eq!(
+        from_file.text(SettingKey::ClientServer),
+        Some("https://a.example.com")
+    );
+    assert_eq!(
+        from_file.source(SettingKey::ClientServer),
+        &Source::File(path.clone())
+    );
+
+    let from_env = root.resolve(
+        &Flags::default(),
+        &[("NARSOR_CLIENT__SERVER", "https://b.example.com")],
+        Scope::TUI,
+    );
+    assert_eq!(
+        from_env.text(SettingKey::ClientServer),
+        Some("https://b.example.com")
+    );
+
+    root.user_config("client:\n  server: http://a.example.com\n");
+    let refused = root.resolve(&Flags::default(), &[], Scope::WEB);
+    assert!(!refused.is_ok());
+    let message = refused.errors()[0].to_string();
+    assert!(message.contains("client.server"), "{message}");
+    assert!(message.contains(&path.display().to_string()), "{message}");
+
+    // The server does not read the clients' section, so it is not stopped.
+    assert!(root.resolve(&Flags::default(), &[], Scope::SERVER).is_ok());
+}
