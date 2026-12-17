@@ -120,6 +120,18 @@ impl FakeIssuer {
         self.sign(sub, audience, ttl, json!({}))
     }
 
+    /// Like [`FakeIssuer::token`], with `extra` claims (a JSON object) in
+    /// the payload.
+    pub fn token_with_claims(
+        &self,
+        sub: &str,
+        audience: &str,
+        ttl: chrono::Duration,
+        extra: Value,
+    ) -> String {
+        self.sign(sub, audience, ttl, extra)
+    }
+
     fn sign(&self, sub: &str, audience: &str, ttl: chrono::Duration, extra: Value) -> String {
         let now = chrono::Utc::now();
         let mut claims = json!({

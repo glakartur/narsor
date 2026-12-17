@@ -855,6 +855,21 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         "Loopback redirect URI of the CLI login; empty is http://127.0.0.1/callback on any port.",
     ),
     (
+        SettingKey::OwnerClaim,
+        "sub",
+        "Token claim the owner rule compares with server.owner_value (network mode).",
+    ),
+    (
+        SettingKey::OwnerValue,
+        "\"\"",
+        "Value of server.owner_claim that makes a token the owner's; empty is no owner rule.",
+    ),
+    (
+        SettingKey::OwnerMatch,
+        "first_binding",
+        "first_binding (the first matching identity becomes the owner) or every_request.",
+    ),
+    (
         SettingKey::BootstrapEnrollmentName,
         "\"\"",
         "Name of the bootstrap-enrolled controller identity.",

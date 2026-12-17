@@ -142,6 +142,18 @@ pub struct ConductorStateResponse {
 pub enum OwnerBindingSource {
     Configuration,
     Claim,
+    /// The first token that matched the configured owner rule.
+    Rule,
+}
+
+/// How an owner rule (`server.owner_claim` = `server.owner_value`) applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnerMatch {
+    /// The first matching token binds its `(iss, sub)` as the owner.
+    FirstBinding,
+    /// Every request compares its token's claim with the value.
+    EveryRequest,
 }
 
 /// Request to claim an unowned installation.

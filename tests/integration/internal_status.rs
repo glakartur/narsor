@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use narsor_engine::auth::{
-    ControllerKey, OidcIdentity, OidcSettings, OidcVerifier, OwnerStore, StartupOwnership,
+    ControllerKey, OidcIdentity, OidcSettings, OidcVerifier, OwnerConfig, OwnerStore,
+    StartupOwnership,
 };
 use narsor_engine::controller_protocol::wire::AcquireLeaseRequest;
 use narsor_engine::controller_protocol::{ControllerIdentity, ProtocolService};
@@ -47,8 +48,9 @@ async fn instance(secret_file: Option<&str>) -> Instance {
         ControlPlane::new(ServerStatePaths::new(&state)),
         crate::environment_support::seeded_resolver(&state),
     ));
-    let (owners, startup) = OwnerStore::open(&ServerStatePaths::new(&state), ISSUER, None)
-        .expect("open the owner store");
+    let (owners, startup) =
+        OwnerStore::open(&ServerStatePaths::new(&state), ISSUER, &OwnerConfig::None)
+            .expect("open the owner store");
     let StartupOwnership::Unclaimed { code, .. } = startup else {
         panic!("a fresh instance is unclaimed");
     };

@@ -19,7 +19,10 @@
 //! * `sub` is present.
 //!
 //! The identity is the immutable pair `(iss, sub)` — never an e-mail or a
-//! display name, which an issuer may reassign.
+//! display name, which an issuer may reassign. The whole verified payload
+//! travels with it ([`VerifiedToken::claims`]) for an owner rule that names
+//! another claim; it is read only after every check above passed and is
+//! never logged.
 //!
 //! # Keys: discovery, caching and rotation
 //!
@@ -39,6 +42,7 @@ use jsonwebtoken::jwk::{AlgorithmParameters, Jwk, JwkSet, PublicKeyUse};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use reqwest::Url;
 use serde::Deserialize;
+use serde_json::{Map, Value};
 use tokio::sync::Mutex;
 
 use narsor_protocol::controller::OwnerRef;
@@ -124,6 +128,50 @@ impl OidcIdentity {
     }
 }
 
+/// The claim whose value must be confirmed by the issuer before an owner
+/// rule may match on [`EMAIL_CLAIM`].
+const EMAIL_VERIFIED_CLAIM: &str = "email_verified";
+
+/// The e-mail claim: a user can often set it freely, so it matches only
+/// together with `email_verified: true`.
+pub const EMAIL_CLAIM: &str = "email";
+
+/// The verified payload of a token: every claim, registered or not.
+///
+/// `Debug` is redacted: claims hold personal data (an e-mail, a name) and
+/// must never reach a log.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct TokenClaims(Map<String, Value>);
+
+impl TokenClaims {
+    /// The claims of a verified payload.
+    pub fn new(claims: Map<String, Value>) -> Self {
+        Self(claims)
+    }
+
+    /// The value of claim `name`, only when it is a JSON string.
+    pub fn string(&self, name: &str) -> Option<&str> {
+        self.0.get(name).and_then(Value::as_str)
+    }
+
+    /// Whether claim `name` is the JSON string `value`, byte for byte.
+    ///
+    /// For [`EMAIL_CLAIM`] the token must also carry `email_verified: true`;
+    /// an unverified address never matches.
+    pub fn matches(&self, name: &str, value: &str) -> bool {
+        if self.string(name) != Some(value) {
+            return false;
+        }
+        name != EMAIL_CLAIM || self.0.get(EMAIL_VERIFIED_CLAIM) == Some(&Value::Bool(true))
+    }
+}
+
+impl std::fmt::Debug for TokenClaims {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TokenClaims(<redacted>)")
+    }
+}
+
 /// A token that verified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedToken {
@@ -131,6 +179,21 @@ pub struct VerifiedToken {
     pub identity: OidcIdentity,
     /// When it stops being valid: a stream it opened ends then.
     pub expires_at: DateTime<Utc>,
+    /// The whole verified payload.
+    pub claims: TokenClaims,
+}
+
+impl VerifiedToken {
+    /// The value of claim `name`, only when it is a JSON string.
+    pub fn claim(&self, name: &str) -> Option<&str> {
+        self.claims.string(name)
+    }
+
+    /// Whether claim `name` matches `value` as an owner rule requires (see
+    /// [`TokenClaims::matches`]).
+    pub fn claim_matches(&self, name: &str, value: &str) -> bool {
+        self.claims.matches(name, value)
+    }
 }
 
 /// Why a token was refused. Only ever logged — the client sees a bare `401`.
@@ -243,9 +306,11 @@ impl OidcVerifier {
         validation.leeway = leeway;
         validation.validate_exp = true;
         validation.validate_nbf = true;
-        let data = jsonwebtoken::decode::<Claims>(token, &key, &validation)
+        let payload = jsonwebtoken::decode::<Map<String, Value>>(token, &key, &validation)
+            .map_err(|error| TokenRejected::Invalid(error.to_string()))?
+            .claims;
+        let claims: Claims = serde_json::from_value(Value::Object(payload.clone()))
             .map_err(|error| TokenRejected::Invalid(error.to_string()))?;
-        let claims = data.claims;
 
         let now = Utc::now().timestamp();
         if claims.iat.is_some_and(|iat| iat > now + leeway as i64) {
@@ -261,6 +326,7 @@ impl OidcVerifier {
         Ok(VerifiedToken {
             identity: OidcIdentity::new(claims.iss, claims.sub),
             expires_at,
+            claims: TokenClaims::new(payload),
         })
     }
 
@@ -386,6 +452,66 @@ mod tests {
             identity.owner_ref(),
             OwnerRef::new("oidc:https://issuer.example/realm#a#b")
         );
+    }
+
+    #[test]
+    fn only_a_string_claim_matches_and_an_email_also_needs_verification() {
+        let claims = |value: Value| match value {
+            Value::Object(map) => TokenClaims::new(map),
+            _ => unreachable!(),
+        };
+        // (case, claims, claim, value, matches)
+        for (case, set, name, value, expected) in [
+            (
+                "string",
+                serde_json::json!({"team": "a"}),
+                "team",
+                "a",
+                true,
+            ),
+            (
+                "other case",
+                serde_json::json!({"team": "A"}),
+                "team",
+                "a",
+                false,
+            ),
+            ("number", serde_json::json!({"team": 1}), "team", "1", false),
+            (
+                "array",
+                serde_json::json!({"team": ["a"]}),
+                "team",
+                "a",
+                false,
+            ),
+            ("absent", serde_json::json!({}), "team", "a", false),
+            (
+                "verified email",
+                serde_json::json!({"email": "a@x", "email_verified": true}),
+                "email",
+                "a@x",
+                true,
+            ),
+            (
+                "unverified email",
+                serde_json::json!({"email": "a@x", "email_verified": false}),
+                "email",
+                "a@x",
+                false,
+            ),
+            (
+                "email without verification",
+                serde_json::json!({"email": "a@x"}),
+                "email",
+                "a@x",
+                false,
+            ),
+        ] {
+            assert_eq!(claims(set).matches(name, value), expected, "{case}");
+        }
+        let set = claims(serde_json::json!({"email": "a@x"}));
+        assert_eq!(set.string("email"), Some("a@x"));
+        assert!(!format!("{set:?}").contains("a@x"), "claims are redacted");
     }
 
     #[test]

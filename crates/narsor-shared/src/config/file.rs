@@ -691,9 +691,29 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
                 .map(|_| SettingValue::Text(text.trim().to_string()))
         }
 
-        SettingKey::OidcAudience | SettingKey::OwnerSubject => {
+        SettingKey::OidcAudience | SettingKey::OwnerSubject | SettingKey::OwnerValue => {
             Ok(SettingValue::Text(text.trim().to_string()))
         }
+
+        SettingKey::OwnerClaim => {
+            let claim = text.trim();
+            if claim.is_empty() {
+                return Err(format!(
+                    "a token claim name was expected (for example '{}' or 'email')",
+                    settings::DEFAULT_OWNER_CLAIM
+                ));
+            }
+            Ok(SettingValue::Text(claim.to_string()))
+        }
+
+        SettingKey::OwnerMatch => one_of(
+            text,
+            "owner match mode",
+            &[
+                settings::OWNER_MATCH_FIRST_BINDING,
+                settings::OWNER_MATCH_EVERY_REQUEST,
+            ],
+        ),
 
         SettingKey::AgentArgs => {
             if text.trim().is_empty() {
