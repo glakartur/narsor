@@ -36,6 +36,9 @@ pub struct AddRequest<'a> {
     pub namespace: Option<&'a str>,
     /// Who may administer the namespace.
     pub subjects: &'a [Subject],
+    /// The owner value (`--owner`): the value of the configured owner claim
+    /// that makes a token the owner; `None` hands out a claim code.
+    pub owner: Option<&'a str>,
     /// The images to install.
     pub images: &'a ImageSet,
     /// Install into a Namespace, and keep Secrets, narsor-admin did not
@@ -80,7 +83,19 @@ pub fn run(
     let installed = cluster
         .release(&name.release)?
         .is_some_and(|release| release.status == "deployed");
-    let mut values = instance_values(config, &name, request.subjects, request.images, true);
+    if request.owner.is_some_and(|owner| owner.trim().is_empty()) {
+        return Err(AdminError::Invalid(
+            "--owner is empty; give the value of the owner claim or leave it out".to_string(),
+        ));
+    }
+    let mut values = instance_values(
+        config,
+        &name,
+        request.subjects,
+        request.owner,
+        request.images,
+        true,
+    );
     set_path(&mut values, HELD, json!(true));
 
     let checked = doctor::check_configuration(&InstanceConfig::rendered(
@@ -98,7 +113,12 @@ pub fn run(
     }
 
     let write = |error: std::io::Error| AdminError::Failed(error.to_string());
-    let started = installed && cluster.release_values(&name.release)?[HELD] != true;
+    let release_values = if installed {
+        cluster.release_values(&name.release)?
+    } else {
+        Value::Null
+    };
+    let started = installed && release_values[HELD] != true;
     if started {
         // A rerun after the instance started (the registry, the rollout or
         // the wait failed), or an add of a finished instance: the chart is
@@ -110,6 +130,16 @@ pub fn run(
             name.release
         )
         .map_err(write)?;
+        let installed_owner = release_values["owner"]["value"].as_str().unwrap_or("");
+        if installed_owner != request.owner.unwrap_or("") {
+            writeln!(
+                out,
+                "Notice: --owner differs from the installed owner value ({}); the owner rule \
+                 stays as installed.",
+                display_owner(installed_owner)
+            )
+            .map_err(write)?;
+        }
     } else {
         install(cluster, config, &name, request, &values)?;
     }
@@ -166,17 +196,43 @@ pub fn run(
     cluster.rollout_status(&name.namespace, "narsor-server", timeout)?;
     let status = wait_until_ready(cluster, &name, timeout)?;
 
-    let url = config.instance_url_for(user);
-    let code = sanitize(status.claim_code.as_deref().unwrap_or("-"));
-    writeln!(
-        out,
-        "Instance {} is ready.\nURL:        {url}\nClaim code: {code}\n\
-         Send the user these commands:\n  export NARSOR_SERVER={url}\n  \
-         narsor-cli auth login\n  narsor-cli auth claim {code}",
-        name.namespace
-    )
-    .map_err(write)?;
+    let url = sanitize(&config.instance_url_for(user));
+    let installed_owner = cluster.release_values(&name.release)?["owner"]["value"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    if installed_owner.is_empty() {
+        let code = sanitize(status.claim_code.as_deref().unwrap_or("-"));
+        writeln!(
+            out,
+            "Instance {} is ready.\nURL:        {url}\nClaim code: {code}\n\
+             Send the user the URL and the claim code, and these commands \
+             (`auth login` asks for the code):\n  export NARSOR_SERVER={url}\n  \
+             narsor-cli auth login",
+            name.namespace
+        )
+        .map_err(write)?;
+    } else {
+        writeln!(
+            out,
+            "Instance {} is ready.\nURL:        {url}\nOwner:      {}\n\
+             Send the user these commands:\n  export NARSOR_SERVER={url}\n  \
+             narsor-cli auth login",
+            name.namespace,
+            sanitize(&installed_owner)
+        )
+        .map_err(write)?;
+    }
     Ok(())
+}
+
+/// The installed owner value for a message, `none` when it is empty.
+fn display_owner(value: &str) -> String {
+    if value.is_empty() {
+        "none".to_string()
+    } else {
+        sanitize(value)
+    }
 }
 
 /// Starts the held workloads: the release's own values without the hold.

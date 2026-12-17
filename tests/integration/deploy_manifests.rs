@@ -376,3 +376,85 @@ fn the_catalog_fallback_of_the_template_is_the_default_of_the_chart() {
     let values: serde_json::Value = serde_yaml::from_str(&read("values.yaml")).unwrap();
     assert_eq!(fallback, values["server"]["catalogInit"]["resources"]);
 }
+
+/// `helm template` of the instance chart with `values`: its output, or
+/// its error. `None` when `helm` is not on `PATH`.
+fn helm_template(values: &serde_json::Value) -> Option<Result<String, String>> {
+    let helm = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join("helm"))
+            .find(|candidate| candidate.is_file())
+    })?;
+    let chart =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/helm/narsor-instance");
+    let mut child = std::process::Command::new(helm)
+        .args(["template", "narsor-u-alice", "--namespace", "narsor-system"])
+        .arg(&chart)
+        .args(["--values", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(
+        &mut child.stdin.take().unwrap(),
+        values.to_string().as_bytes(),
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+    Some(if output.status.success() {
+        Ok(text(output.stdout))
+    } else {
+        Err(text(output.stderr))
+    })
+}
+
+/// The owner rule reaches the server configuration only with an owner
+/// value, and never together with `server.ownerSubject`.
+#[test]
+fn the_chart_renders_the_owner_rule_only_with_a_value_and_never_with_an_owner_subject() {
+    let image = |name: &str| format!("r.example/narsor/{name}@sha256:{}", "0".repeat(64));
+    let values = |owner: serde_json::Value, owner_subject: &str| {
+        serde_json::json!({
+            "user": "alice",
+            "images": {
+                "server": image("server"),
+                "controller": image("controller"),
+                "runtime": image("runtime"),
+                "taskBase": image("task-base"),
+            },
+            "oidc": {"issuer": "https://issuer.example", "audience": "narsor"},
+            "server": {"trustedProxies": ["10.0.0.0/8"], "ownerSubject": owner_subject},
+            "owner": owner,
+        })
+    };
+    let rule = serde_json::json!({
+        "claim": "email", "match": "every_request", "value": "alice@example.com"
+    });
+    let Some(rendered) = helm_template(&values(rule.clone(), "")) else {
+        eprintln!("skipping: `helm` is not on PATH");
+        return;
+    };
+    let rendered = rendered.expect("the chart renders");
+    for line in [
+        "owner_claim: \"email\"",
+        "owner_value: \"alice@example.com\"",
+        "owner_match: \"every_request\"",
+    ] {
+        assert!(rendered.contains(line), "{line} in\n{rendered}");
+    }
+
+    let without = helm_template(&values(serde_json::json!({}), ""))
+        .unwrap()
+        .expect("the chart renders");
+    assert!(!without.contains("owner_value"), "{without}");
+
+    let error = helm_template(&values(rule, "alice"))
+        .unwrap()
+        .expect_err("both owners");
+    assert!(
+        error.contains("server.ownerSubject and owner.value"),
+        "{error}"
+    );
+}

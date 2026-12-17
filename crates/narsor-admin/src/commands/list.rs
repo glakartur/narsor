@@ -2,6 +2,9 @@
 
 use std::io::Write;
 
+use narsor_protocol::api::OwnerMatch;
+use narsor_protocol::internal::{BootstrapStatus, OwnerRuleStatus};
+
 use super::login_host::{is_login_host, login_host};
 use super::status::{fetch_bootstrap_status, fetch_sleep_status};
 use crate::cluster::{Cluster, RegistryEntry};
@@ -141,8 +144,7 @@ fn row(cluster: &dyn Cluster, user: &str, entry: &RegistryEntry) -> ([String; 7]
                 _ => "-".to_string(),
             };
             let claimed = match fetch_bootstrap_status(cluster, &name) {
-                Ok(Some(status)) if status.claimed => "yes",
-                Ok(Some(_)) => "no",
+                Ok(Some(status)) => claimed_cell(&status),
                 _ => "?",
             };
             (state, claimed.to_string(), next_wake)
@@ -160,6 +162,20 @@ fn row(cluster: &dyn Cluster, user: &str, entry: &RegistryEntry) -> ([String; 7]
         ],
         errors,
     )
+}
+
+/// The CLAIMED cell: `not yet bound` only for a first-binding owner rule
+/// no token has matched yet; an every-request rule always has an owner.
+fn claimed_cell(status: &BootstrapStatus) -> &'static str {
+    match status.owner_rule {
+        Some(OwnerRuleStatus {
+            r#match: OwnerMatch::FirstBinding,
+            bound: false,
+        }) => "not yet bound",
+        Some(_) => "yes",
+        None if status.claimed => "yes",
+        None => "no",
+    }
 }
 
 /// The hardening outcomes the operator accepted, each with the accepted

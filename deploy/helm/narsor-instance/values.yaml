@@ -102,6 +102,19 @@ seed: true
 owner:
   # Kubernetes subjects bound to the ClusterRole admin in the namespace.
   kubeSubjects: []
+  # The owner rule (narsor-admin `instance add --owner` sets it): a token
+  # whose claim `claim` is exactly `value` owns the instance, without a
+  # claim code. Empty `value`: no rule. Cannot be combined with
+  # server.ownerSubject.
+  # The token claim compared with the value (`email` also needs
+  # email_verified: true).
+  claim: sub
+  # first_binding: the first matching token binds its identity as the
+  # owner. every_request: each request compares its token's claim with the
+  # value, so the owner follows the value.
+  match: first_binding
+  # The owner value, for example the user's e-mail or sub.
+  value: ""
 
 # The pre-shared one-time enrollment code (key `code` of the Secret, made
 # by narsor-admin before the install): the server registers it at every

@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 
-use crate::config::AdminConfig;
+use crate::config::{owner_match_word, AdminConfig};
 use crate::images::ImageSet;
 use crate::names::InstanceName;
 use crate::{AdminError, Result};
@@ -56,11 +56,13 @@ impl Subject {
     }
 }
 
-/// The chart values of `name`'s instance.
+/// The chart values of `name`'s instance. `owner_value` is the value of
+/// `instance add --owner`; without it the instance has no owner rule.
 pub fn instance_values(
     config: &AdminConfig,
     name: &InstanceName,
     subjects: &[Subject],
+    owner_value: Option<&str>,
     images: &ImageSet,
     seed: bool,
 ) -> Value {
@@ -79,6 +81,10 @@ pub fn instance_values(
             "owner.kubeSubjects",
             Value::Array(subjects.iter().map(Subject::to_value).collect()),
         ),
+        // Always written, so the admin's `values` never supply a rule.
+        ("owner.claim", json!(config.owner.claim)),
+        ("owner.match", json!(owner_match_word(config.owner.r#match))),
+        ("owner.value", json!(owner_value.unwrap_or_default())),
         ("bootstrapEnrollment.secretName", json!(BOOTSTRAP_SECRET)),
         ("gateway.namespace", json!(config.system_namespace)),
     ];
@@ -154,12 +160,13 @@ mod tests {
         let config = AdminConfig::parse(
             "chart: ./chart\ninstance_url: https://n.example/u/{user}\n\
              oidc: {issuer: https://issuer.example, audience: narsor}\n\
-             values: {quota: {enabled: true}, user: mallory, seed: false}\n",
+             values: {quota: {enabled: true}, user: mallory, seed: false, \
+             owner: {value: mallory@example.com, claim: email, match: every_request}}\n",
         )
         .unwrap();
         let name = InstanceName::new("alice").unwrap();
         let subjects = [Subject::parse("group:devs").unwrap()];
-        let values = instance_values(&config, &name, &subjects, &image_set(), true);
+        let values = instance_values(&config, &name, &subjects, None, &image_set(), true);
         assert_eq!(values["quota"]["enabled"], true);
         assert_eq!(values["user"], "alice");
         assert_eq!(values["namespace"], "narsor-u-alice");
@@ -169,6 +176,10 @@ mod tests {
             values["owner"]["kubeSubjects"][0],
             json!({"kind": "Group", "name": "devs", "apiGroup": "rbac.authorization.k8s.io"})
         );
+        // Without --owner the instance has no rule, whatever `values` say.
+        assert_eq!(values["owner"]["value"], "");
+        assert_eq!(values["owner"]["claim"], "sub");
+        assert_eq!(values["owner"]["match"], "first_binding");
         assert_eq!(values["oidc"]["issuer"], "https://issuer.example");
         assert_eq!(
             values["bootstrapEnrollment"]["secretName"],
@@ -183,7 +194,7 @@ mod tests {
              task_storage_class: ceph-delete\nvalues: {storageClass: other}\n",
         )
         .unwrap();
-        let values = instance_values(&with_class, &name, &subjects, &image_set(), true);
+        let values = instance_values(&with_class, &name, &subjects, None, &image_set(), true);
         assert_eq!(values["storageClass"], "ceph-delete");
     }
 
@@ -195,7 +206,7 @@ mod tests {
             "{base}oidc: {{issuer: https://issuer.example, audience: narsor}}\n"
         ))
         .unwrap();
-        let values = instance_values(&without, &name, &[], &image_set(), true);
+        let values = instance_values(&without, &name, &[], None, &image_set(), true);
         assert_eq!(
             values["oidc"],
             json!({"issuer": "https://issuer.example", "audience": "narsor"})
@@ -208,7 +219,7 @@ mod tests {
              client_redirect_uri: http://127.0.0.1:8400/callback\n"
         ))
         .unwrap();
-        let values = instance_values(&with, &name, &[], &image_set(), true);
+        let values = instance_values(&with, &name, &[], None, &image_set(), true);
         assert_eq!(values["oidc"]["clientId"], "narsor-cli");
         assert_eq!(values["oidc"]["clientScopes"], json!(["openid"]));
         assert_eq!(

@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::cluster::{Cluster, Deployment};
-use crate::config::AdminConfig;
+use crate::config::{owner_match_word, AdminConfig};
 use crate::images::ImageSet;
 use crate::names::InstanceName;
 use crate::output::sanitize;
@@ -121,8 +121,8 @@ pub fn run(
         outcomes: Vec::new(),
     };
     for user in users {
-        let outcome = match upgrade_one(cluster, config, &user, &registry[&user].namespace, images)
-        {
+        let namespace = &registry[&user].namespace;
+        let outcome = match upgrade_one(cluster, config, &user, namespace, images, out) {
             Ok(outcome) => outcome,
             Err(error) => Outcome::Failed(error.to_string()),
         };
@@ -193,6 +193,7 @@ fn upgrade_one(
     user: &str,
     namespace: &str,
     images: &ImageSet,
+    out: &mut dyn Write,
 ) -> Result<Outcome> {
     let name = InstanceName::in_namespace(user, namespace)?;
     let server = cluster
@@ -205,6 +206,9 @@ fn upgrade_one(
         .map_or_else(|| images.controller.clone(), str::to_string);
     let asleep = server.replicas == 0;
     let values = upgrade_values(cluster, config, &name, images)?;
+    if let Some(notice) = pinned_rule_notice(config, &values["owner"]) {
+        writeln!(out, "{user}: {notice}").map_err(|error| AdminError::Failed(error.to_string()))?;
+    }
     let description = format!("narsor {}", images.version);
     let timeout = Duration::from_secs(config.ready_timeout_secs);
     for step in upgrade_steps(asleep, &server, &current_controller, images) {
@@ -247,7 +251,10 @@ fn upgrade_values(
         .cloned()
         .map(Subject::from_value)
         .collect();
-    let mut values = instance_values(config, name, &subjects, images, false);
+    let mut values = instance_values(config, name, &subjects, None, images, false);
+    // The whole `owner` key: the rule pinned at `instance add` stays. A
+    // release from before owner rules has no claim, match or value, so the
+    // chart's defaults apply: an empty value, no rule.
     for key in ["user", "namespace", "owner"] {
         if !current[key].is_null() {
             set_path(&mut values, key, current[key].clone());
@@ -256,11 +263,31 @@ fn upgrade_values(
     Ok(values)
 }
 
+/// A notice when the instance's owner rule differs from the `owner`
+/// section of `admin.yaml`: the instance keeps its pinned rule.
+fn pinned_rule_notice(config: &AdminConfig, owner: &Value) -> Option<String> {
+    owner["value"].as_str().filter(|value| !value.is_empty())?;
+    let claim = owner["claim"].as_str().unwrap_or("sub");
+    let mode = owner["match"].as_str().unwrap_or("first_binding");
+    let configured_mode = owner_match_word(config.owner.r#match);
+    if claim == config.owner.claim && mode == configured_mode {
+        return None;
+    }
+    Some(format!(
+        "notice: the owner rule stays as installed (claim {}, match {}); admin.yaml now \
+         names claim {}, match {configured_mode}, which applies only to new instances",
+        sanitize(claim),
+        sanitize(mode),
+        sanitize(&config.owner.claim)
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cluster::fake::{FakeCluster, Op};
-    use crate::commands::tests::{add_ready, config, images};
+    use crate::commands::tests::{add_owned, add_ready, config, images, rule_status};
+    use narsor_protocol::api::OwnerMatch;
 
     fn deployment(image: &str) -> Deployment {
         Deployment {
@@ -340,6 +367,61 @@ mod tests {
         let values = cluster.release_values("narsor-u-alice").unwrap();
         assert_eq!(values["seed"], false);
         assert_eq!(values["owner"]["kubeSubjects"][0]["name"], "alice");
+    }
+
+    #[test]
+    fn upgrade_keeps_the_pinned_owner_rule_when_admin_yaml_changes() {
+        let cluster = FakeCluster::default();
+        cluster.set_status(
+            "narsor-u-alice",
+            rule_status(OwnerMatch::FirstBinding, false),
+        );
+        add_owned(
+            &cluster,
+            &config("owner: {claim: email}\n"),
+            "alice",
+            "alice@example.com",
+        )
+        .0
+        .expect("add");
+        let changed = config("owner: {claim: sub, match: every_request}\n");
+
+        let mut out = Vec::new();
+        run(
+            &cluster,
+            &changed,
+            Selection::All,
+            &images("1.5.0"),
+            &mut out,
+        )
+        .unwrap();
+        let owner = &cluster.release_values("narsor-u-alice").unwrap()["owner"];
+        assert_eq!(owner["value"], "alice@example.com");
+        assert_eq!(owner["claim"], "email");
+        assert_eq!(owner["match"], "first_binding");
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("alice: notice: the owner rule stays"), "{out}");
+
+        // A release from before owner rules gets no rule from admin.yaml.
+        add_ready(&cluster, &changed, "bob", "1.4.0");
+        let release = "narsor-u-bob".to_string();
+        let mut releases = cluster.releases.borrow_mut();
+        let owner = &mut releases.get_mut(&release).unwrap().1["owner"];
+        let subjects = owner["kubeSubjects"].clone();
+        *owner = serde_json::json!({"kubeSubjects": subjects});
+        drop(releases);
+        let mut out = Vec::new();
+        run(
+            &cluster,
+            &changed,
+            Selection::Users(vec!["bob".to_string()]),
+            &images("1.5.0"),
+            &mut out,
+        )
+        .unwrap();
+        let owner = &cluster.release_values(&release).unwrap()["owner"];
+        assert_eq!(*owner, serde_json::json!({"kubeSubjects": subjects}));
+        assert!(!String::from_utf8(out).unwrap().contains("notice"));
     }
 
     #[test]
