@@ -1,7 +1,9 @@
 //! What the supervisor does with one instance, from what it observed.
 
 use chrono::{DateTime, Utc};
-use narsor_protocol::internal::{OwnerIdentity, SleepStatus};
+use narsor_protocol::internal::SleepStatus;
+
+use crate::wake_gate::Owner;
 
 /// The timing of sleep and wake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +52,7 @@ pub enum Action {
     /// and when to wake.
     Sleep {
         wake_at: Option<DateTime<Utc>>,
-        owner: Option<OwnerIdentity>,
+        owner: Option<Owner>,
     },
     /// Wake it: server to 1, then controller.
     Wake,
@@ -82,7 +84,7 @@ pub fn decide(observation: &Observation, timing: &Timing, now: DateTime<Utc>) ->
         until,
         owner,
         claimed: true,
-        ..
+        owner_rule,
     }) = &observation.status
     {
         let quiet = observation.open_connections == 0
@@ -91,7 +93,7 @@ pub fn decide(observation: &Observation, timing: &Timing, now: DateTime<Utc>) ->
         if quiet && window {
             return Action::Sleep {
                 wake_at: until.map(|until| until - timing.start_margin),
-                owner: owner.clone(),
+                owner: Owner::from_status(owner.as_ref(), owner_rule.as_ref()),
             };
         }
     }
@@ -104,6 +106,8 @@ pub fn decide(observation: &Observation, timing: &Timing, now: DateTime<Utc>) ->
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone;
+
+    use narsor_protocol::internal::OwnerIdentity;
 
     use super::*;
 
@@ -151,7 +155,7 @@ mod tests {
         };
         let sleep = |wake_at| Action::Sleep {
             wake_at,
-            owner: Some(alice()),
+            owner: Some(Owner::Identity(alice())),
         };
         let cases = [
             ("idle, nothing due", awake.clone(), sleep(None)),

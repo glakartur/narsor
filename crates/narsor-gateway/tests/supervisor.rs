@@ -10,7 +10,8 @@ use narsor_gateway::fleet::Fleet;
 use narsor_gateway::instance_api::{InstanceApi, InstanceError, InstanceFuture};
 use narsor_gateway::kube::{KubeApi, MemoryKube};
 use narsor_gateway::supervisor::Supervisor;
-use narsor_protocol::internal::{OwnerIdentity, SleepStatus};
+use narsor_gateway::wake_gate::Owner;
+use narsor_protocol::internal::{OwnerIdentity, OwnerRuleIdentity, SleepStatus};
 
 const NS: &str = "narsor-u-alice";
 
@@ -125,6 +126,85 @@ async fn an_idle_claimed_instance_sleeps_with_its_owner_and_wake_time() {
             format!("scale {NS} narsor-server 0"),
         ]
     );
+}
+
+#[tokio::test]
+async fn an_instance_owned_by_a_rule_sleeps_with_the_rule() {
+    let now = Utc::now();
+    let kube = cluster(1);
+    // Left from an earlier sleep under a claimed owner.
+    kube.set_state(NS, "owner-sub", "alice");
+    let rule = OwnerRuleIdentity {
+        iss: "https://issuer.example".into(),
+        claim: "email".into(),
+        value: "alice@x".into(),
+    };
+    let api = FakeInstance::answering(Ok(SleepStatus::Idle {
+        until: None,
+        owner: None,
+        claimed: true,
+        owner_rule: Some(rule.clone()),
+    }));
+    let supervisor = supervisor(&kube, &api);
+    supervisor.tick(now - Duration::minutes(20)).await;
+
+    supervisor.tick(now).await;
+
+    let state = kube.state_of(NS);
+    let owner_keys: Vec<_> = ["owner-iss", "owner-sub", "owner-claim", "owner-value"]
+        .into_iter()
+        .map(|key| state.get(key).map(String::as_str))
+        .collect();
+    assert_eq!(
+        owner_keys,
+        [
+            Some("https://issuer.example"),
+            None,
+            Some("email"),
+            Some("alice@x")
+        ]
+    );
+    assert_eq!(kube.replicas(NS, "narsor-server"), Some(0));
+    assert_eq!(supervisor.fleet().owner("alice"), Some(Owner::Rule(rule)));
+}
+
+#[tokio::test]
+async fn a_half_written_owner_is_no_owner() {
+    let cases = [
+        (
+            "identity",
+            &[
+                ("owner-iss", "https://issuer.example"),
+                ("owner-sub", "alice"),
+            ][..],
+            Some(Owner::Identity(alice())),
+        ),
+        (
+            "a claim without its value",
+            &[
+                ("owner-iss", "https://issuer.example"),
+                ("owner-sub", "alice"),
+                ("owner-claim", "email"),
+            ],
+            None,
+        ),
+        (
+            "a value without its issuer",
+            &[("owner-claim", "email"), ("owner-value", "alice@x")],
+            None,
+        ),
+    ];
+    for (case, state, expected) in cases {
+        let kube = cluster(0);
+        for (key, value) in state {
+            kube.set_state(NS, key, value);
+        }
+        let supervisor = supervisor(&kube, &Arc::new(FakeInstance::default()));
+
+        supervisor.tick(Utc::now()).await;
+
+        assert_eq!(supervisor.fleet().owner("alice"), expected, "{case}");
+    }
 }
 
 #[tokio::test]

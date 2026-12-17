@@ -13,15 +13,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use narsor_protocol::internal::OwnerIdentity;
+use narsor_protocol::internal::{OwnerIdentity, OwnerRuleIdentity};
 use tokio::sync::watch;
 
 use crate::decision::{decide, Action, Observation, Timing};
 use crate::fleet::{Fleet, Phase, WakeResult};
 use crate::instance_api::{InstanceApi, InstanceError};
 use crate::kube::{
-    KubeApi, KubeError, CONTROLLER_DEPLOYMENT, OWNER_ISS, OWNER_SUB, SERVER_DEPLOYMENT, WAKE_AT,
+    KubeApi, KubeError, CONTROLLER_DEPLOYMENT, OWNER_CLAIM, OWNER_ISS, OWNER_SUB, OWNER_VALUE,
+    SERVER_DEPLOYMENT, WAKE_AT,
 };
+use crate::wake_gate::Owner;
 
 /// How often a waking server is asked whether it is ready.
 const READY_POLL: Duration = Duration::from_secs(1);
@@ -216,8 +218,14 @@ impl Supervisor {
         };
         match self.api.sleep_status(namespace, &secret).await {
             Ok(status) => {
-                if let narsor_protocol::internal::SleepStatus::Idle { owner, .. } = &status {
-                    self.fleet.set_owner(user, owner.clone());
+                if let narsor_protocol::internal::SleepStatus::Idle {
+                    owner, owner_rule, ..
+                } = &status
+                {
+                    self.fleet.set_owner(
+                        user,
+                        Owner::from_status(owner.as_ref(), owner_rule.as_ref()),
+                    );
                 }
                 Some(status)
             }
@@ -241,17 +249,14 @@ impl Supervisor {
         user: &str,
         namespace: &str,
         wake_at: Option<DateTime<Utc>>,
-        owner: Option<OwnerIdentity>,
+        owner: Option<Owner>,
         now: DateTime<Utc>,
     ) -> Result<(), KubeError> {
         if !self.fleet.begin_sleep(user, now, self.timing.idle_period) {
             return Ok(());
         }
-        let entries: BTreeMap<String, Option<String>> = BTreeMap::from([
-            (OWNER_ISS.to_string(), owner.as_ref().map(|o| o.iss.clone())),
-            (OWNER_SUB.to_string(), owner.as_ref().map(|o| o.sub.clone())),
-            (WAKE_AT.to_string(), wake_at.map(|at| at.to_rfc3339())),
-        ]);
+        let mut entries = owner_entries(owner.as_ref());
+        entries.insert(WAKE_AT.to_string(), wake_at.map(|at| at.to_rfc3339()));
         let steps = async {
             self.kube.write_state(namespace, &entries).await?;
             self.kube.scale(namespace, CONTROLLER_DEPLOYMENT, 0).await?;
@@ -371,12 +376,46 @@ impl Supervisor {
     }
 }
 
-/// The owner written at sleep time, when both halves are there.
-fn owner_of(state: &BTreeMap<String, String>) -> Option<OwnerIdentity> {
-    let iss = state.get(OWNER_ISS)?.trim();
-    let sub = state.get(OWNER_SUB)?.trim();
-    (!iss.is_empty() && !sub.is_empty()).then(|| OwnerIdentity {
-        iss: iss.to_string(),
-        sub: sub.to_string(),
-    })
+/// The state keys of `owner`: the keys of the other kind (and all of them
+/// without an owner) are removed.
+fn owner_entries(owner: Option<&Owner>) -> BTreeMap<String, Option<String>> {
+    let (iss, sub, claim, value) = match owner {
+        None => (None, None, None, None),
+        Some(Owner::Identity(owner)) => (Some(&owner.iss), Some(&owner.sub), None, None),
+        Some(Owner::Rule(rule)) => (Some(&rule.iss), None, Some(&rule.claim), Some(&rule.value)),
+    };
+    [
+        (OWNER_ISS, iss),
+        (OWNER_SUB, sub),
+        (OWNER_CLAIM, claim),
+        (OWNER_VALUE, value),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_string(), value.cloned()))
+    .collect()
+}
+
+/// The owner written at sleep time, when all its parts are there: a rule
+/// when a claim is written, otherwise the identity. A half-written owner
+/// is none.
+fn owner_of(state: &BTreeMap<String, String>) -> Option<Owner> {
+    let part = |key: &str| {
+        state
+            .get(key)
+            .map(|text| text.trim())
+            .filter(|text| !text.is_empty())
+    };
+    let iss = part(OWNER_ISS)?.to_string();
+    if state.contains_key(OWNER_CLAIM) || state.contains_key(OWNER_VALUE) {
+        return Some(Owner::Rule(OwnerRuleIdentity {
+            iss,
+            claim: part(OWNER_CLAIM)?.to_string(),
+            // The value is compared byte for byte: it is not trimmed.
+            value: state.get(OWNER_VALUE).filter(|v| !v.is_empty())?.clone(),
+        }));
+    }
+    Some(Owner::Identity(OwnerIdentity {
+        iss,
+        sub: part(OWNER_SUB)?.to_string(),
+    }))
 }
