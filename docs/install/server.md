@@ -108,21 +108,26 @@ to itself, never on `PATH`: keep all binaries in one directory.
 
 ## 3. Claim the server
 
-If `server.owner_subject` is not set, the server prints a one-time **claim
-code** at its first start and stores it at
-`{state}/narsor-server/auth/claim-code` (mode `0600`). The first person who
-presents a valid token with the code owns the installation. From any
-computer with the frontend:
+If neither `server.owner_subject` nor `server.owner_value` is set, the
+server prints a one-time **claim code** at its first start and stores it at
+`{state}/narsor-server/auth/claim-code` (mode `0600`). The code changes at
+every restart. The first person who presents a valid token with the code
+owns the installation. From any computer with the frontend:
 
 ```bash
 export NARSOR_SERVER=https://narsor.example.com
-narsor-cli auth login
-narsor-cli auth claim '<claim-code>'
+narsor-cli auth login            # asks for the claim code after the sign-in
 narsor-cli auth whoami
 ```
 
 `auth login` needs the client settings of step 1. Without them, use a
-token source instead (see [Tokens](../user/connecting.md#tokens)).
+token source instead (see [Tokens](../user/connecting.md#tokens)) and run
+`narsor-cli auth claim '<claim-code>'`.
+
+To give the installation to a known person without a code, set
+`server.owner_subject` to their `sub`, or an owner rule
+(`server.owner_value` with `server.owner_claim` and `server.owner_match`).
+See [Owner rule](../operations/server.md#network-mode).
 
 ## 4. Optional: run the tasks on another computer
 

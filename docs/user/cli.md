@@ -322,7 +322,7 @@ narsor-cli task materials download <task> <material> <dest-dir> [--force]
 narsor-cli task materials delete <task> <material>
 
 # the server (owner)
-narsor-cli auth login [--device] [--no-browser] | logout | whoami | claim <code>
+narsor-cli auth login [--device] [--no-browser] [--claim-code-stdin | --claim-code <CODE>] | logout | whoami | claim <code>
 narsor-cli controller enroll-code | list | revoke <id>
 ```
 
@@ -412,9 +412,51 @@ The login is stored in
 | `--redirect-uri <URI>` | A loopback redirect URI, for example `http://127.0.0.1:8400/callback`. |
 | `--device` | Sign in with a browser on another device (see above). |
 | `--no-browser` | Do not open a browser. |
+| `--claim-code-stdin` | Read the claim code from one line of stdin after the sign-in. Use this form in scripts. |
+| `--claim-code <CODE>` | Send this claim code after the sign-in. Other users can see the code in the process list, and it stays in the shell history: use `--claim-code-stdin`. |
 
-`auth login` ends with `Signed in as <subject> at <issuer>.` A token that
-the server rejects is reported at once. `auth logout` revokes the refresh
+`auth login` prints `Signed in as <subject> at <issuer>.` A token that
+the server rejects is reported at once. Then it tells you whether you own
+the instance:
+
+- `Owner: yes`: you own it, from before, by the owner value of the
+  administrator, or after the claim.
+- The instance has no owner and no owner value: `auth login` claims it in
+  the same step. Without `--claim-code-stdin` or `--claim-code`, it asks
+  for the code at the terminal (the text is hidden; three attempts; Esc
+  skips). Without a terminal, it prints the next step and ends with exit
+  code 0.
+- `Owner: no` and `This instance is owned by another identity.`: another
+  identity claimed the instance, or it has an owner value of the claim
+  `sub` in the `first_binding` mode that is not yours. When the instance is meant for you, send the
+  subject of the `Identity:` line of `auth whoami` to the administrator.
+- `Owner: no` and `This instance is assigned to another identity.`: the
+  instance has an owner value of another claim, or in the `every_request`
+  mode, that your token does not match. The output
+  shows your own value of the claim (`Owner claim: <claim> = <value>`):
+  send it to the administrator. The command ends with exit code 0.
+
+A refused claim code does not undo the sign-in: the login stays, and the
+command ends with exit code 1. Try again with
+`narsor-cli auth login --claim-code-stdin` or `narsor-cli auth claim <code>`.
+The claim code changes when the server restarts.
+
+```bash
+printf '%s\n' "$CODE" | narsor-cli auth login --claim-code-stdin
+```
+
+`auth whoami` prints your identity (`Identity: <sub> at <issuer>`), whether
+you are the owner and whether the instance has one. When the instance has
+an owner value of a claim other than `sub`, or in the `every_request` mode,
+it also prints `Owner claim: <claim> = <your value>`, or
+`(not in your token)` when your access token does not have the claim. See
+[Your owner value](connecting.md#your-owner-value).
+
+`auth claim <code>` makes you the owner of an instance without an owner,
+with the claim code. It still works, for example with a token source in
+place of `auth login`.
+
+`auth logout` revokes the refresh
 token (when the provider can) and deletes the stored login. See
 [the login configuration](../operations/oidc-login.md).
 

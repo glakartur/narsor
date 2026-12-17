@@ -10,6 +10,15 @@ narsor --server https://control.example   # a remote server
 
 For a remote server, see [Connect to a server](connecting.md).
 
+For a remote server, the TUI first asks the server who you are, before the
+full screen opens. When the instance has no owner and no owner value, it
+asks for the claim code in the terminal, as `narsor-cli auth login` does
+(the text is hidden; three attempts; Esc skips). When you do not own the
+instance, it prints the reason (with your own value of the owner claim,
+when the instance has an owner value of a claim other than `sub` or in the
+`every_request` mode) and does not open:
+`The terminal interface does not open: you do not own this instance.`
+
 ## The screen
 
 ```text

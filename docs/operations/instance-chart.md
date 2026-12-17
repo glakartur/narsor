@@ -76,7 +76,7 @@ refuses a release in the instance namespace.
 | `oidc.issuer`, `oidc.audience` | required | `server.oidc.*` |
 | `oidc.clientId`, `oidc.clientScopes`, `oidc.clientExtraParams` (a map), `oidc.clientRedirectUri` | empty (no login configuration) | `server.oidc.client_*`; see [the login configuration](oidc-login.md) |
 | `server.trustedProxies` | required, non-empty list | `server.tls.trusted_proxies` |
-| `server.ownerSubject` | `""` | `server.owner_subject` when set |
+| `server.ownerSubject` | `""` | `server.owner_subject` when set; the chart refuses it together with `owner.value` |
 | `server.publicPort`, `server.internalPort` | `8080`, `8081` | binds, container ports, Service |
 | `server.resources`, `controller.resources` | requests `50m/128Mi`, limit `1Gi`; requests `50m/64Mi`, limit `256Mi` | containers |
 | `server.catalogInit.resources` | requests `50m/64Mi`, limits `250m/128Mi` | the init container `catalog` of the server; an absent value gets its default. Keep the values at or below those of the server, so that they add nothing to the quota use |
@@ -92,6 +92,9 @@ refuses a release in the instance namespace.
 | `catalog.files` | `{}` | extra keys of the seeded catalogue (key scheme in [The catalogue in a ConfigMap](../user/catalogue.md#the-catalogue-in-a-configmap)) |
 | `seed` | `true` | render the user-owned objects that do not exist yet (below) |
 | `owner.kubeSubjects` | `[]` | RoleBinding `narsor-owner` to the ClusterRole `admin`; none when empty |
+| `owner.value` | `""` (no owner rule: the server makes a claim code) | `server.owner_value`. The owner value: a value of the claim `owner.claim` of the platform issuer, for example the user's `sub`. `narsor-admin instance add --owner` sets it |
+| `owner.claim` | `sub` | `server.owner_claim`, only when `owner.value` is set. `email` matches only with `email_verified: true` |
+| `owner.match` | `first_binding` | `server.owner_match`, only when `owner.value` is set: `first_binding` or `every_request` (see [Owner rule](server.md#network-mode)) |
 | `bootstrapEnrollment.secretName` | `narsor-bootstrap-enrollment` | the controller's `NARSOR_ENROLLMENT_CODE` and the server's `server.bootstrap_enrollment.code_file` (key `code`, optional) |
 | `bootstrapEnrollment.name` | `narsor-controller` | `server.bootstrap_enrollment.name` |
 | `gateway.namespace`, `gateway.serviceAccount`, `gateway.podLabels` | `narsor-system`, `narsor-gateway`, `{app.kubernetes.io/name: narsor-gateway}` | the gateway's scale RoleBinding and NetworkPolicy peer |

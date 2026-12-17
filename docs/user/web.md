@@ -54,6 +54,27 @@ passes the proxy's `X-Forwarded-Proto` on in the `passthrough` mode.
 
 The sign-in form says which token it needs (*Where to get a token*).
 
+### Claim the instance
+
+After the interface connects, it asks the server who the token is
+(`/auth/v1/whoami`):
+
+- The token is the owner's: the interface opens.
+- The instance has no owner and no owner value: the interface shows a
+  **claim code** field. Enter the code of the administrator; the interface
+  then opens. A wrong code shows
+  `The code is wrong or no longer valid (it changes when the server restarts). Ask the administrator for the current code.`
+  You can try again.
+- The instance has an owner value of a claim other than `sub`, or in the
+  `every_request` mode, that the token does not match: the sign-in form
+  shows `This instance is assigned to another identity. Your <claim> is <value>. Send it to the administrator.`
+- Another identity owns the instance: the sign-in form says so.
+
+In the `server` mode the claim binds the identity of the token that
+`narsor-web` sends to the server: the person who started `narsor-web`, not
+the person at the browser. In the `passthrough` mode it binds the identity
+of the browser's own token.
+
 ### Security
 
 - In the `server` mode anyone who reaches `narsor-web` acts as the owner of
@@ -63,7 +84,8 @@ The sign-in form says which token it needs (*Where to get a token*).
   `Origin` is another site, is refused with `403` (other sites and DNS
   rebinding).
 - Only the routes the interface uses go through (`/control/v1/…`,
-  `/settings/…`, `/auth/v1/whoami`, `/tasks`); anything else is a
+  `/settings/…`, `/auth/v1/whoami`, `POST /auth/v1/claim`, `/tasks`);
+  anything else is a
   `404`, so `narsor-web` is no open relay.
 - `--open` never puts the session token in a process argument: the browser
   opener gets a page in its own state directory
