@@ -99,6 +99,8 @@ Kubernetes:
 - [Domain model](dev/domain-model.md)
 - [Workflow schema](dev/workflow-schema.md)
 - [Conductor chat: security notes](dev/conductor-chat-security.md)
+- [Writing documentation](dev/writing-docs.md) — how to write the
+  documentation for administrators and users.
 - [CONTRIBUTING.md](../CONTRIBUTING.md)
 
 ## Working artifacts

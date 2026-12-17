@@ -54,6 +54,11 @@ change needs them. Binaries must sit next to each other; see
 
 - Run `cargo test --workspace` before you report a change as done.
 - Keep changes in scope; follow the patterns of the crate you touch.
+- When you write or change documentation for administrators or users
+  (`docs/install/`, `docs/user/`, `docs/operations/`), follow
+  [Writing documentation](docs/dev/writing-docs.md): one place per topic,
+  update every old description when behavior changes, diagrams and tables
+  over long prose, and a passing `docs_links` test.
 - Do not commit or push unless asked. Commit format:
   `<gitmoji> [NARSOR] <type>(<scope>): <summary>`.
 - Never commit `.compound-engineering/config.local.yaml` or other local

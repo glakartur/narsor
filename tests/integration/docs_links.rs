@@ -20,7 +20,7 @@ fn markdown_files() -> Vec<PathBuf> {
             files.push(path);
         }
     }
-    for dir in ["docs/user", "docs/dev", "docs/operations"] {
+    for dir in ["docs/install", "docs/user", "docs/dev", "docs/operations"] {
         for entry in fs::read_dir(root().join(dir)).expect("read docs dir") {
             let path = entry.expect("entry").path();
             if path.extension().is_some_and(|ext| ext == "md") {
