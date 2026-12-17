@@ -1,7 +1,7 @@
 ---
 title: "feat: The client's server as the client.server setting (remove the connection profile)"
 type: feat
-status: active
+status: completed
 date: 2026-12-18
 origin: docs/brainstorms/2026-12-18-client-server-setting-requirements.md
 ---
