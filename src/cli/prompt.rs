@@ -1,6 +1,8 @@
-//! Terminal prompts for `narsor-cli init`: an arrow-key menu and a path field
-//! with a prefilled default and Tab completion. Both draw on stderr and need
-//! a terminal on stdin; callers fall back to plain line prompts otherwise.
+//! Terminal prompts: an arrow-key menu and a path field with a prefilled
+//! default and Tab completion (`narsor-cli init`), and a hidden field for a
+//! secret such as a claim code (`auth login`, the TUI). All draw on stderr
+//! and need a terminal on stdin; callers fall back to plain line prompts
+//! otherwise.
 
 use std::{
     env, fs,
@@ -166,6 +168,39 @@ pub fn input_path(label: &str, default: &str) -> Result<String> {
     queue!(err, Print("\r\n")).map_err(terminal_error)?;
     err.flush().map_err(terminal_error)?;
     Ok(text)
+}
+
+/// A one-line field whose text is not shown: nothing goes to the screen or
+/// to the shell history. Enter accepts; Esc or Ctrl-C cancels.
+pub fn input_hidden(label: &str) -> Result<String> {
+    let mut err = io::stderr();
+    let _raw = RawMode::enter()?;
+    queue!(err, MoveToColumn(0), Print(format!("{label}: "))).map_err(terminal_error)?;
+    err.flush().map_err(terminal_error)?;
+    let mut text = String::new();
+    let outcome = loop {
+        let key = match read_key() {
+            Ok(key) => key,
+            Err(error) => break Err(error),
+        };
+        match key.code {
+            KeyCode::Enter => break Ok(text),
+            KeyCode::Backspace => {
+                text.pop();
+            }
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => text.clear(),
+            KeyCode::Char(character)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                text.push(character);
+            }
+            _ => {}
+        }
+    };
+    queue!(err, Print("\r\n")).map_err(terminal_error)?;
+    err.flush().map_err(terminal_error)?;
+    outcome
 }
 
 /// Completes the last path segment of `text` against existing directories.
