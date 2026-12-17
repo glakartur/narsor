@@ -466,14 +466,6 @@ impl OwnerStore {
         self.lock().owner.clone()
     }
 
-    /// Whether `identity` is the installation owner right now.
-    pub fn is_owner(&self, identity: &OidcIdentity) -> bool {
-        self.lock()
-            .owner
-            .as_ref()
-            .is_some_and(|owner| owner.identity() == *identity)
-    }
-
     /// Whether somebody owns the installation: a bound owner, or an
     /// `every_request` rule (whoever matches it is the owner).
     pub fn is_claimed(&self) -> bool {

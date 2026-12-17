@@ -2768,10 +2768,19 @@ pub async fn claim_after_login(
 /// identity owns the instance (after a claim, maybe), an error when the
 /// interface cannot open.
 pub(crate) async fn claim_before_tui(api: &ApiClient) -> Result<()> {
-    let who = api
-        .whoami()
-        .await
-        .map_err(|error| failure("Who am I", error))?;
+    let who = match api.whoami().await {
+        Ok(who) => who,
+        // A bad or foreign token cannot open the interface.
+        Err(error @ (ClientError::Unauthorized | ClientError::Forbidden)) => {
+            return Err(failure("Who am I", error));
+        }
+        // Anything else (a waking instance, a network fault) is the
+        // interface's own business: it opens and shows the connection state.
+        Err(error) => {
+            tracing::warn!(error = %error, "tui: the owner check before the start failed");
+            return Ok(());
+        }
+    };
     let summary = LoginSummary::from(who);
     if summary.owner {
         return Ok(());
