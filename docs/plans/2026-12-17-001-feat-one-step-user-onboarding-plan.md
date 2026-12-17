@@ -1,7 +1,7 @@
 ---
 title: "feat: One-step user onboarding (owner rule and claim code in the client)"
 type: feat
-status: active
+status: completed
 date: 2026-12-17
 origin: docs/brainstorms/2026-12-17-one-step-user-onboarding-requirements.md
 ---

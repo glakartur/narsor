@@ -462,11 +462,19 @@ fn client_settings_are_refused_where_they_cannot_work() {
     }
 }
 
+/// A configuration file, its environment, and the names the problems must
+/// mention (empty: the server starts).
+type OwnerRuleCase = (
+    String,
+    Vec<(&'static str, &'static str)>,
+    &'static [&'static str],
+);
+
 #[test]
 fn the_owner_rule_settings_are_read_and_checked_from_file_and_environment() {
     let with = |owner: &str| format!("{}{owner}", network_with_oidc(""));
     // (file, environment, names in the problems; empty: the server starts)
-    let cases: [(String, Vec<(&str, &str)>, &[&str]); 4] = [
+    let cases: [OwnerRuleCase; 4] = [
         (
             with("  owner_claim: email\n  owner_value: alice@example.com\n"),
             vec![],
