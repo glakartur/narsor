@@ -2,7 +2,7 @@ use std::{
     env,
     fs::{self, File, OpenOptions},
     io::{self, IsTerminal, Write},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
     time::{SystemTime, UNIX_EPOCH},
@@ -1530,6 +1530,14 @@ pub(super) fn replace_file(path: &Path, contents: &[u8], mode: u32) -> Result<()
         .map_err(|error| {
             CliError::failure(format!(
                 "cannot create temporary file '{}': {error}",
+                temporary.display()
+            ))
+        })?;
+    // The mode exactly, whatever the umask: an edited file keeps its own.
+    file.set_permissions(fs::Permissions::from_mode(mode))
+        .map_err(|error| {
+            CliError::failure(format!(
+                "cannot set the mode of '{}': {error}",
                 temporary.display()
             ))
         })?;

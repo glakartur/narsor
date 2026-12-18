@@ -213,7 +213,10 @@ fn insert_server(text: &str, server: &str) -> Result<String, String> {
             Ok(edited)
         }
         [header] => {
-            let rest = lines[*header].trim_end()["client:".len()..].trim();
+            let rest = lines[*header]
+                .split_once(':')
+                .map_or("", |(_, rest)| rest)
+                .trim();
             if !rest.is_empty() && !rest.starts_with('#') {
                 return Err("its client section is not written as a block".to_string());
             }
@@ -263,7 +266,10 @@ fn top_level_key(line: &str) -> Option<&str> {
     if line.starts_with([' ', '\t', '#', '-']) {
         return None;
     }
-    line.split_once(':').map(|(key, _)| key.trim())
+    // Only ASCII blanks: a key the YAML parser reads as another name (for
+    // example with a no-break space) must not count as `client`.
+    line.split_once(':')
+        .map(|(key, _)| key.trim_end_matches([' ', '\t']))
 }
 
 /// The indexes of the lines below `header` that belong to its block: up to
@@ -459,6 +465,14 @@ mod tests {
         ] {
             assert!(edit_config_text(text, URL).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_key_that_only_looks_like_client_is_not_the_client_section() {
+        // A no-break space makes another key; the edit must not panic on it.
+        let text = "client\u{a0}:\n";
+        let edited = edit_config_text(text, URL).unwrap();
+        assert_eq!(edited, format!("{text}client:\n  server: \"{URL}\"\n"));
     }
 
     #[test]
