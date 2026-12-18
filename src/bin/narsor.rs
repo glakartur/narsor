@@ -22,8 +22,9 @@ struct Args {
     #[arg(long, global = true, value_name = "FILE")]
     config: Option<PathBuf>,
 
-    /// The control plane to talk to.
-    #[arg(long, global = true, env = "NARSOR_SERVER", value_name = "URL")]
+    /// The control plane to talk to [env: NARSOR_SERVER]; without both,
+    /// `client.server`, else the local daemon.
+    #[arg(long, global = true, value_name = "URL")]
     server: Option<String>,
 
     /// File holding the OIDC access token for `--server`.
@@ -95,7 +96,17 @@ async fn main() {
             }
         }
     }
-    let target = cli::remote::server_target(args.server, args.token_file, args.token_command);
+    let target = cli::remote::server_target(
+        cli::remote::ServerSources {
+            flag: args.server,
+            env: std::env::var(cli::remote::SERVER_ENV).ok(),
+            config: resolved
+                .text(config::SettingKey::ClientServer)
+                .map(str::to_string),
+        },
+        args.token_file,
+        args.token_command,
+    );
     if let Err(error) = cli::commands::tui(&resolved, &flags, &target) {
         eprintln!("{}", error.message);
         std::process::exit(error.exit_code);

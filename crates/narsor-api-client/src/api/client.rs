@@ -46,7 +46,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1404,41 +1404,10 @@ fn path_segment<'a>(what: &str, value: &'a str) -> Result<&'a str, ClientError> 
     Ok(value)
 }
 
-/// Checks and normalizes the base URL of [`ApiClient::remote`].
+/// Checks and normalizes the base URL of [`ApiClient::remote`]: the rule
+/// of `--server`, `NARSOR_SERVER` and `client.server`.
 pub(crate) fn normalize_base_url(raw: &str) -> Result<String, String> {
-    let url = reqwest::Url::parse(raw.trim())
-        .map_err(|error| format!("'{raw}' is not a URL: {error}"))?;
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err("the server URL must not carry credentials".to_string());
-    }
-    if url.query().is_some() || url.fragment().is_some() {
-        return Err("the server URL must not have a query or a fragment".to_string());
-    }
-    match url.scheme() {
-        "https" => {}
-        "http" if is_loopback_host(&url) => {}
-        "http" => {
-            return Err(format!(
-                "'{raw}' is plain http to a non-loopback host; the control plane must be \
-                 reached over https so the token is never sent in clear text"
-            ))
-        }
-        other => return Err(format!("unsupported URL scheme '{other}'")),
-    }
-    Ok(url.as_str().trim_end_matches('/').to_string())
-}
-
-fn is_loopback_host(url: &reqwest::Url) -> bool {
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    host.trim_start_matches('[')
-        .trim_end_matches(']')
-        .parse::<IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback())
+    narsor_shared::config::normalize_server_url(raw)
 }
 
 /// What [`ApiClient::follow_control_events`] unfolds over.

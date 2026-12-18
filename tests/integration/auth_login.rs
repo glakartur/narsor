@@ -821,3 +821,67 @@ async fn the_claim_step_sends_no_code_when_it_cannot_or_need_not_claim() {
         assert!(shared.lock().unwrap().claims.is_empty());
     }
 }
+
+// ---------------------------------------------------------------------------
+// Saving the server of `auth login --server` as `client.server`.
+
+#[tokio::test]
+async fn an_owners_login_saves_the_server_and_logout_keeps_it() {
+    use narsor::api::ServerOrigin;
+    use narsor::cli::client_server::{save_server, SaveContext};
+    use narsor::config::cascade::ConfigCascade;
+    use narsor::config::resolve::resolve_with;
+    use narsor::config::{Flags, Scope, SettingKey};
+
+    let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
+    let (server, _) = claim_server(
+        &issuer,
+        Ownership {
+            owner: true,
+            claimed: true,
+            ..Ownership::default()
+        },
+    )
+    .await;
+    let dir = TempDir::new();
+    let user_dir = dir.0.join("config/narsor");
+    let system_dir = dir.0.join("etc");
+    let cascade =
+        || ConfigCascade::with_dirs(None, Some(user_dir.clone()), Some(system_dir.clone()));
+    let config = || {
+        resolve_with(
+            &Flags::default(),
+            &Default::default(),
+            &cascade(),
+            Scope::CLI,
+        )
+    };
+
+    let (outcome, _) =
+        sign_in_and_claim(&server, &dir.0, CodeSource::Absent, &mut Typist(vec![])).await;
+    let before = config();
+    let context = SaveContext {
+        origin: ServerOrigin::Flag,
+        outcome: outcome.unwrap_or_else(|error| panic!("{}", error.message)),
+        server: &server,
+        configured: before.text(SettingKey::ClientServer),
+        winner: before.file().winner.as_ref(),
+        user_config_dir: Some(&user_dir),
+    };
+    let mut out = Vec::new();
+    save_server(&context, &mut out).unwrap();
+
+    // AE1: a new user file, and the clients now resolve the server from it.
+    let printed = String::from_utf8(out).unwrap();
+    assert!(printed.starts_with("Saved the server"), "{printed}");
+    let after = config();
+    assert_eq!(after.text(SettingKey::ClientServer), Some(server.as_str()));
+    let file = user_dir.join("config.yaml");
+    let saved = std::fs::read(&file).unwrap();
+
+    // AE7: signing out keeps the saved server.
+    logout(&server, &dir.0)
+        .await
+        .unwrap_or_else(|error| panic!("{}", error.message));
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+}

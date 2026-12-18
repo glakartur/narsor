@@ -114,9 +114,11 @@ start and stores it at `{state}/narsor-server/auth/claim-code` (mode
 computer with the frontend:
 
 ```bash
-export NARSOR_SERVER=https://narsor.example.com
-narsor-cli auth login            # asks for the claim code after the sign-in
+narsor-cli auth login --server https://narsor.example.com   # asks for the claim code after the sign-in
 ```
+
+When you own the server at the end, `auth login` saves its URL as
+`client.server`, so later commands need no `--server`.
 
 `auth login` needs the client settings of step 1. Without them, use a
 token source (see [Tokens](../user/connecting.md#tokens)) and
@@ -177,14 +179,8 @@ describes.
 
 ## 6. Connect your other computers
 
-Export a profile that contains only the server's HTTPS URL, and copy the
-file to each computer where you use the frontend:
-
-```bash
-narsor-cli connection-profile export \
-  --server https://narsor.example.com \
-  --output narsor-connection.yaml
-```
-
-Import it there and sign in as [Connect to a server](../user/connecting.md)
-describes.
+Give each user the server's HTTPS URL. On each computer with the
+frontend, the user signs in once with
+`narsor-cli auth login --server https://narsor.example.com`, as
+[Connect to a server](../user/connecting.md) describes. The sign-in saves
+the URL for later commands.

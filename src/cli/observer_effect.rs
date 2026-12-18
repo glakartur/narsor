@@ -211,7 +211,13 @@ pub async fn perform<A: EffectApi + ?Sized>(
 /// The client of an observer's script: the run's token on `NARSOR_SERVER`,
 /// never the local daemon of a state directory.
 pub fn effect_client(target: &ServerTarget) -> Result<ApiClient> {
-    let Some(server) = target.server.as_deref() else {
+    // A saved `client.server` is the person's own server, never the place
+    // a run's token goes.
+    let server = target
+        .server
+        .as_deref()
+        .filter(|_| target.origin != crate::api::ServerOrigin::Config);
+    let Some(server) = server else {
         return Err(CliError::usage(format!(
             "An observer's script reaches the control plane through NARSOR_SERVER, which is not \
              set ({OBSERVER_RUN_ENV} is)"
@@ -228,4 +234,26 @@ pub fn effect_client(target: &ServerTarget) -> Result<ApiClient> {
     };
     ApiClient::remote(server, token)
         .map_err(|error| failure("Cannot reach the control plane", error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::ServerOrigin;
+
+    #[test]
+    fn a_run_token_never_goes_to_the_saved_client_server() {
+        let target = |origin| ServerTarget {
+            server: Some("https://a.example.com".to_string()),
+            origin,
+            token: Some(TokenSource::Static("run-token".to_string())),
+        };
+        let refused = effect_client(&target(ServerOrigin::Config)).unwrap_err();
+        assert!(
+            refused.message.contains("NARSOR_SERVER"),
+            "{}",
+            refused.message
+        );
+        assert!(effect_client(&target(ServerOrigin::Env)).is_ok());
+    }
 }

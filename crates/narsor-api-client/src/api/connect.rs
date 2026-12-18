@@ -15,12 +15,26 @@ use super::client::ApiClient;
 use super::discovery::{ensure_daemon_running, DiscoveryError};
 use super::token::TokenSource;
 
+/// Where the server of a [`ServerTarget`] came from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ServerOrigin {
+    /// `--server` on the command line.
+    #[default]
+    Flag,
+    /// The `NARSOR_SERVER` environment variable.
+    Env,
+    /// The `client.server` setting (its file or its environment variable).
+    Config,
+}
+
 /// Where the control plane is, as the operator named it.
 #[derive(Debug, Clone, Default)]
 pub struct ServerTarget {
-    /// The control plane's base URL (`--server` / `NARSOR_SERVER`); `None`
-    /// means the local daemon of the state directory.
+    /// The control plane's base URL (`--server`, `NARSOR_SERVER` or
+    /// `client.server`); `None` means the local daemon of the state directory.
     pub server: Option<String>,
+    /// Where `server` came from; meaningless when `server` is `None`.
+    pub origin: ServerOrigin,
     /// The token to present to `server`. Ignored for the local daemon, whose
     /// token is in its protected discovery file.
     pub token: Option<TokenSource>,
@@ -33,16 +47,9 @@ impl ServerTarget {
     }
 }
 
-/// The remote server of `target`: `--server` / `NARSOR_SERVER`, else the
-/// connection profile; `None` means the local daemon.
-pub fn resolve_server(target: &ServerTarget) -> Result<Option<String>, String> {
-    Ok(match &target.server {
-        Some(server) => Some(server.clone()),
-        None => match super::connection_profile::default_connection_profile_path() {
-            Some(path) => super::connection_profile::read_connection_profile(&path)?,
-            None => None,
-        },
-    })
+/// The remote server of `target`; `None` means the local daemon.
+pub fn resolve_server(target: &ServerTarget) -> Option<String> {
+    target.server.clone()
 }
 
 /// A client for `target`: the remote control plane when it names one,
@@ -54,7 +61,7 @@ pub async fn connect(
     state_root: &Path,
     flags: &Flags,
 ) -> Result<ApiClient, String> {
-    match resolve_server(target)? {
+    match resolve_server(target) {
         Some(server) => {
             let login_dir = super::login::default_login_dir();
             let token = super::login::choose_token_source(

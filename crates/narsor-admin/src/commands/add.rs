@@ -206,9 +206,9 @@ pub fn run(
         writeln!(
             out,
             "Instance {} is ready.\nURL:        {url}\nClaim code: {code}\n\
-             Send the user the URL and the claim code, and these commands \
-             (`auth login` asks for the code):\n  export NARSOR_SERVER={url}\n  \
-             narsor-cli auth login",
+             Send the user the URL and the claim code, and this command \
+             (`auth login` asks for the code and saves the URL):\n  \
+             narsor-cli auth login --server {url}",
             name.namespace
         )
         .map_err(write)?;
@@ -216,8 +216,8 @@ pub fn run(
         writeln!(
             out,
             "Instance {} is ready.\nURL:        {url}\nOwner:      {}\n\
-             Send the user these commands:\n  export NARSOR_SERVER={url}\n  \
-             narsor-cli auth login",
+             Send the user this command (`auth login` saves the URL):\n  \
+             narsor-cli auth login --server {url}",
             name.namespace,
             sanitize(&installed_owner)
         )

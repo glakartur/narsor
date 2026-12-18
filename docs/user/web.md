@@ -15,7 +15,7 @@ binary; nothing else is installed and the build needs no Node toolchain.
 
 | Setup | `narsor-web` runs | `web.upstream` | `web.token` |
 |---|---|---|---|
-| Everything on your computer | on your computer | `local` (default): the local daemon, discovered or launched like the CLI and TUI do | `server` (default) |
+| Everything on your computer | on your computer | `local` (default): the local daemon, discovered or launched like the CLI and TUI do. When `web.upstream` is not set and `client.server` is (see [Save the server](connecting.md#save-the-server)), `narsor-web` uses `client.server` | `server` (default) |
 | Your computer in front of a remote server | on your computer | `https://narsor.example.com` | `server`, with the server's token from `NARSOR_TOKEN_FILE`, `NARSOR_TOKEN_COMMAND` or `NARSOR_TOKEN` |
 | Everything on the remote side | next to the server, behind a TLS proxy | the server's address | `passthrough`: every browser presents its own token |
 

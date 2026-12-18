@@ -2,7 +2,7 @@ use std::{
     env,
     fs::{self, File, OpenOptions},
     io::{self, IsTerminal, Write},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
     time::{SystemTime, UNIX_EPOCH},
@@ -222,7 +222,7 @@ fn run_with(
     let contents = validate_config(&target, &config)?.0;
     prepare_config_directory(&target)?;
     if keep_existing {
-        replace_file(&target, contents.as_bytes())?;
+        replace_file(&target, contents.as_bytes(), 0o600)?;
     } else {
         write_new_atomic(&target, contents.as_bytes(), 0o600)?;
     }
@@ -244,6 +244,12 @@ fn run_with(
     }
     if role == InitRole::Server {
         print_server_steps(local_mode, &target);
+    }
+    if role == InitRole::Frontend {
+        println!(
+            "Next: sign in to your server; this also saves it as client.server:\n  \
+             narsor-cli auth login --server <URL>"
+        );
     }
     if let Some((runtime, written)) = &task_image {
         print_docker_steps(runtime, *written);
@@ -924,6 +930,11 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         "server",
         "Whose token narsor-web sends: server (its own; the browser gets a session token) or passthrough (the browser's).",
     ),
+    (
+        SettingKey::ClientServer,
+        "\"\"",
+        "HTTPS URL of the server narsor, narsor-cli and narsor-web use when no --server or NARSOR_SERVER is given; empty is the local daemon. narsor-cli auth login --server saves it.",
+    ),
 ];
 
 /// Settings never suggested as commented defaults: `init` writes the root
@@ -1486,7 +1497,8 @@ fn reject_loopback_bind(bind: &str) -> Result<()> {
     Ok(())
 }
 
-fn replace_file(path: &Path, contents: &[u8]) -> Result<()> {
+/// Replaces the regular file at `path` atomically; the new file gets `mode`.
+pub(super) fn replace_file(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
     let parent = path.parent().ok_or_else(|| {
         CliError::failure(format!(
             "configuration path '{}' has no parent directory",
@@ -1513,11 +1525,19 @@ fn replace_file(path: &Path, contents: &[u8]) -> Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .mode(mode)
         .open(&temporary)
         .map_err(|error| {
             CliError::failure(format!(
                 "cannot create temporary file '{}': {error}",
+                temporary.display()
+            ))
+        })?;
+    // The mode exactly, whatever the umask: an edited file keeps its own.
+    file.set_permissions(fs::Permissions::from_mode(mode))
+        .map_err(|error| {
+            CliError::failure(format!(
+                "cannot set the mode of '{}': {error}",
                 temporary.display()
             ))
         })?;
@@ -1532,7 +1552,8 @@ fn replace_file(path: &Path, contents: &[u8]) -> Result<()> {
     sync_directory(parent)
 }
 
-fn write_new_atomic(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
+/// Creates the file at `path` atomically; it fails when the file exists.
+pub(super) fn write_new_atomic(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
     let parent = path.parent().ok_or_else(|| {
         CliError::failure(format!("path '{}' has no parent directory", path.display()))
     })?;
@@ -1929,6 +1950,25 @@ mod tests {
         for (setting, _, _) in OPTIONAL_SETTINGS {
             assert!(all.get(*setting).is_some(), "{setting} is not switched on");
         }
+    }
+
+    #[test]
+    fn auth_login_can_save_the_server_in_the_file_init_writes() {
+        let url = "https://a.example.com";
+        let mut config = Value::Mapping(Mapping::new());
+        set_root_paths(&mut config, Path::new("/srv/narsor")).unwrap();
+        let text = validate_config(Path::new(PATH), &config).unwrap().0;
+
+        // The commented template stays; the section is added below it.
+        let edited = super::super::client_server::edit_config_text(&text, url).unwrap();
+        assert!(edited.starts_with(&text));
+        // The uncommented default (`server: ""`) is filled in, not doubled.
+        let uncommented = uncomment_all(&text);
+        let edited = super::super::client_server::edit_config_text(&uncommented, url).unwrap();
+        assert_eq!(
+            edited.matches("server: ").count(),
+            uncommented.matches("server: ").count()
+        );
     }
 
     #[test]
