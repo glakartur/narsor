@@ -166,9 +166,10 @@ pub enum RegistryError {
 
 /// One registered repository.
 ///
-/// The `id` is the key a workflow writes in `globals.workspace.repository`; it
-/// doubles as the name of the file the entry is stored in and as the directory
-/// name the checkout lands in, which is why it is validated as one.
+/// The `id` is the key a workflow writes in
+/// `globals.workspaces.<name>.repository`; it doubles as the name of the file
+/// the entry is stored in, which is why it is validated as one. The checkout
+/// lands in the folder of the workspace name, never one named after the id.
 ///
 /// It is deliberately **not** serialized. The file name is the identifier, so
 /// writing it inside the file too would create a second place for it to be
@@ -339,14 +340,6 @@ impl RepositoryEntry {
             }
         }
         Ok(())
-    }
-
-    /// The folder a checkout of this repository lands in when the task
-    /// names none: the id, or its plain part for an entry of a shared
-    /// catalog set (`api` for `team/api`), so a qualified id never makes
-    /// nested folders.
-    pub fn checkout_name(&self) -> &str {
-        plain_part(&self.id)
     }
 
     /// The context-level reference to this repository.
@@ -537,7 +530,7 @@ impl RepositoryRegistry {
     /// invalid. This is not the same judgement as
     /// [`add`](Self::add) makes about the same string, and the difference is
     /// the caller: `add` is an operator naming a repository, while this is
-    /// asked about every expanded `globals.workspace.repository` value — most
+    /// asked about every expanded `globals.workspaces.<name>.repository` value — most
     /// of which are raw git remotes that were never meant to be ids. Refusing
     /// them here would break the fallback that lets a workflow name a URL
     /// directly.
@@ -738,7 +731,7 @@ impl<'a> SetSource<'a> {
 fn check_set_entry(entry: &RepositoryEntry, set: SetSource<'_>) -> std::result::Result<(), String> {
     // The id is checked as the file name it came from: its plain part.
     let as_stored = RepositoryEntry {
-        id: entry.checkout_name().to_string(),
+        id: plain_part(&entry.id).to_string(),
         ..entry.clone()
     };
     as_stored.validate().map_err(|error| error.to_string())?;

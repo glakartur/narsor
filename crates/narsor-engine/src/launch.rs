@@ -260,7 +260,7 @@ impl CatalogLaunchResolver {
             .with_task_fields(intent.ticket.as_deref(), intent.title.as_deref());
         // Errors name the repository's own entry.
         let field = |repository: &RepositoryDefinition, field: &str| {
-            format!("globals.repositories[{}].{field}", repository.name)
+            format!("globals.workspaces.{}.{field}", repository.name)
         };
         let render = |template: &str, field: &str| {
             scope
@@ -307,7 +307,7 @@ impl CatalogLaunchResolver {
                 ),
             };
             let task_repository = self.git_repository(
-                Some(name),
+                name,
                 &repository,
                 GitRefs {
                     user: user_ref.as_deref(),
@@ -320,7 +320,8 @@ impl CatalogLaunchResolver {
         Ok(TaskWorkspace { repositories })
     }
 
-    /// Resolves one Git repository: a registry entry, or a local Git
+    /// Resolves one Git repository checked out in the folder `name` (its
+    /// workspace name): a registry entry, or a local Git
     /// directory outside the registry named by its absolute path, which the
     /// server does not read (the local controller checks it, and a
     /// controller that runs images refuses it).
@@ -329,7 +330,7 @@ impl CatalogLaunchResolver {
     /// first clones it, on every controller.
     fn git_repository(
         &self,
-        name: Option<&str>,
+        name: &str,
         repository: &str,
         refs: GitRefs<'_>,
     ) -> Result<TaskRepository, LaunchError> {
@@ -340,9 +341,6 @@ impl CatalogLaunchResolver {
                 if !commit.is_empty() {
                     GitIdentity::check_commit(&commit)?;
                 }
-                let name = name
-                    .map(str::to_string)
-                    .unwrap_or_else(|| crate::domain::repository_name(repository));
                 return Ok(TaskRepository::new(
                     name,
                     TaskRepositorySource::Git(Box::new(GitIdentity {
@@ -387,9 +385,6 @@ impl CatalogLaunchResolver {
             ref_origin,
             credential,
         };
-        let name = name
-            .map(str::to_string)
-            .unwrap_or_else(|| entry.checkout_name().to_string());
         let mut task_repository =
             TaskRepository::new(name, TaskRepositorySource::Git(Box::new(identity)));
         task_repository.branch = branch;

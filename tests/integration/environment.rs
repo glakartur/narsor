@@ -1873,7 +1873,7 @@ fn write_catalog_file(root: &TempRoot, relative: &str, contents: &str) {
 }
 
 #[test]
-fn a_set_repository_checks_out_under_its_plain_name_and_keeps_its_qualified_identity() {
+fn a_set_repository_checks_out_under_its_workspace_name_and_keeps_its_qualified_identity() {
     let root = TempRoot::new();
     seed_task_image(root.path());
     write_catalog_file(
@@ -1890,14 +1890,12 @@ fn a_set_repository_checks_out_under_its_plain_name_and_keeps_its_qualified_iden
     );
     root.write_workflow(
         "on-api",
-        &repository_workflow("")
-            .replace("    app:\n", "    api:\n")
-            .replace("repository: app", "repository: team/api"),
+        &repository_workflow("").replace("repository: app", "repository: team/api"),
     );
 
     let launch = root
         .resolve(&LaunchIntent {
-            workspaces: commit_for("api", COMMIT),
+            workspaces: commit_for("app", COMMIT),
             ..intent("on-api")
         })
         .expect("a set repository launches like a local one");
@@ -1906,7 +1904,7 @@ fn a_set_repository_checks_out_under_its_plain_name_and_keeps_its_qualified_iden
     let TaskRepositorySource::Git(git) = &primary.source else {
         panic!("git workspace expected");
     };
-    assert_eq!(primary.name, "api");
+    assert_eq!(primary.name, "app", "the workspace name, not the plain id");
     assert_eq!(git.repository.as_deref(), Some("team/api"));
     assert_eq!(
         git.credential

@@ -201,7 +201,9 @@ impl Workspace {
 /// none.
 pub const FALLBACK_WORKSPACE_NAME: &str = "workspace";
 
-/// The directory name a remote or path is checked out into.
+/// A short label for a remote or path outside the registry: its last segment
+/// without `.git`. A label only (in headers and errors); a checkout always
+/// lands in the folder of its workspace name.
 pub fn repository_name(remote: &str) -> String {
     let trimmed = remote.trim_end_matches('/');
     let last = trimmed

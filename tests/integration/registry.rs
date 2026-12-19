@@ -765,7 +765,7 @@ fn an_old_repositories_json_is_ignored_entirely() {
 
 /// A lookup key that cannot name a file is absent, not invalid.
 ///
-/// `globals.workspace.repository` is looked up here *first* and falls back to
+/// `globals.workspaces.<name>.repository` is looked up here *first* and falls back to
 /// being treated as a raw git remote. Most values reaching this function are
 /// therefore URLs and paths that were never meant to be ids; refusing them
 /// would break the fallback and stop a workflow that names a remote directly.
@@ -906,7 +906,6 @@ fn a_set_entry_is_read_and_listed_by_its_qualified_id() {
     assert_eq!(entry.id, "team/api");
     assert_eq!(entry.default_branch.as_deref(), Some("develop"));
     assert_eq!(entry.git_credential.as_deref(), Some("missing-token"));
-    assert_eq!(entry.checkout_name(), "api");
     assert!(
         root.registry().get("api").unwrap().is_none(),
         "no local 'api'"
