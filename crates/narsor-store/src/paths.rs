@@ -28,6 +28,7 @@
 //!                                        controller identities, runner sessions
 //!     materials/…                     -- bounded task materials (U9): manifests
 //!                                        and blobs, outside any workspace
+//!     catalog-sets/{prefix}.json      -- status of each shared catalog set
 //!     observer-queues/entries/…       -- entries of observer queues (wait
 //!                                        episodes of decision gates)
 //!     observer-queues/automations/{queue}/{automation}/…
@@ -304,6 +305,11 @@ pub const AUTOMATION_STATE_LOCK_FILE: &str = "state.lock";
 /// Directory of the execution errors of a pair's runs (failed or lost
 /// runs only).
 pub const AUTOMATION_ERRORS_DIR: &str = "errors";
+
+/// The status files of the shared catalog sets, one `<prefix>.json` each:
+/// attempt times, the next attempt, the registration fingerprint and
+/// problems. The copies themselves live under the catalog root.
+pub const CATALOG_SETS_STATUS_DIR: &str = "catalog-sets";
 
 /// The runtime state of observer queues, directly under the state root
 /// (see `narsor_engine::observers::store`): the queue entries, and the
@@ -807,6 +813,12 @@ impl ServerStatePaths {
     pub fn automation_error_file(&self, queue: &str, automation: &str, sequence: u64) -> PathBuf {
         self.automation_errors_dir(queue, automation)
             .join(event_file_name(sequence))
+    }
+
+    /// `{state}/narsor-server/catalog-sets`: the status files of the
+    /// shared catalog sets.
+    pub fn catalog_sets_dir(&self) -> PathBuf {
+        self.dir.join(CATALOG_SETS_STATUS_DIR)
     }
 
     /// `{state}/narsor-server/observer-queues`

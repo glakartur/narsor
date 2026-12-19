@@ -17,6 +17,7 @@
 //! The domain types describing a workspace live in [`crate::domain::workspace`];
 //! this module only provisions them.
 
+pub(crate) mod bounded_run;
 pub mod checkpoint;
 pub mod conductor_repos;
 pub mod provisioner;

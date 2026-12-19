@@ -8,25 +8,18 @@
 //! with an empty list. The call never prompts and ends after a bounded time,
 //! and nothing it returns or says carries the credentials of a remote URL.
 
-use std::io::Read;
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use thiserror::Error;
 
 use super::remote_policy::without_credentials;
+use crate::workspace::bounded_run::{run_bounded, Finished, Stopped};
 use crate::workspace::provisioner::{
     check_remote, git_command, redact_credentials, GitAccess, WorkspaceError,
 };
 
 pub const DEFAULT_LISTING_LIMIT: Duration = Duration::from_secs(20);
-
-/// The most of git's answer that is read: a remote with more refs than this
-/// is not a list a branch field can use.
-const MAX_ANSWER_BYTES: u64 = 8 * 1024 * 1024;
-
-const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Error)]
 pub enum BranchListError {
@@ -97,65 +90,16 @@ fn check_listable(remote: &str) -> Result<(), BranchListError> {
     })
 }
 
-struct Answer {
-    success: bool,
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
-}
-
-fn run_with_limit(mut command: Command, limit: Duration) -> Result<Answer, BranchListError> {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| BranchListError::Failed(format!("could not run git: {error}")))?;
-    let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
-
-    let deadline = Instant::now() + limit;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(BranchListError::TimedOut { limit });
-            }
-            Ok(None) => thread::sleep(POLL_INTERVAL),
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(BranchListError::Failed(format!(
-                    "could not wait for git: {error}"
-                )));
-            }
-        }
-    };
-    let text = |reader: thread::JoinHandle<Vec<u8>>| {
-        String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned()
-    };
-    Ok(Answer {
-        success: status.success(),
-        code: status.code(),
-        stdout: text(stdout),
-        stderr: text(stderr),
+fn run_with_limit(command: Command, limit: Duration) -> Result<Finished, BranchListError> {
+    run_bounded(command, limit, None).map_err(|stopped| match stopped {
+        Stopped::TimedOut => BranchListError::TimedOut { limit },
+        Stopped::Spawn(error) => BranchListError::Failed(format!("could not run git: {error}")),
+        Stopped::Wait(error) => BranchListError::Failed(format!("could not wait for git: {error}")),
+        Stopped::Watch(reason) => BranchListError::Failed(reason),
     })
 }
 
-/// Reads a pipe on its own thread, so a full pipe never stops git.
-fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(pipe) = pipe {
-            let _ = pipe.take(MAX_ANSWER_BYTES).read_to_end(&mut bytes);
-        }
-        bytes
-    })
-}
-
-fn failure_reason(answer: &Answer, remote: &str) -> String {
+fn failure_reason(answer: &Finished, remote: &str) -> String {
     let said = answer.stderr.trim();
     let reason = if said.is_empty() {
         match answer.code {

@@ -3,8 +3,15 @@
 //!
 //! The set file, the registration file and the qualified names live in
 //! [`narsor_model::domain::catalog_set`]. This module keeps the local copies
-//! on disk ([`store`]).
+//! on disk ([`store`]), fetches a set repository ([`fetch`]) and syncs one
+//! set from fetch to swap, with its status and the due rule ([`sync`]).
 
+pub mod fetch;
 pub mod store;
+pub mod sync;
 
+pub use fetch::{FetchError, GitSetFetcher, RemotePolicy, SetFetcher};
 pub use store::{SetEntries, SetMeta, SetStore, SetStoreError, StagingGeneration};
+pub use sync::{
+    fingerprint, ReadRegistrations, RegistrationEntry, SetStatus, SetSync, SyncTrigger,
+};

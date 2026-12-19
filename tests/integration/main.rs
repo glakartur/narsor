@@ -33,6 +33,7 @@ mod backend_removal_compat;
 mod bootstrap_enrollment;
 mod branches;
 mod builtin_workflows;
+mod catalog_sets;
 mod claude_code_classification;
 mod cli_conductor;
 mod cli_control_text;

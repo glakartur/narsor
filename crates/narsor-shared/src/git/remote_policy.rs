@@ -20,6 +20,14 @@ impl RemoteWording {
         internal_rule: "a control plane beyond this machine may only have repositories \
                         cloned from beyond it",
     };
+
+    /// The server fetching a registered shared catalog set.
+    pub const CATALOG_SET: Self = Self {
+        subject: "catalog set URL",
+        not_https_rule: "a shared catalog set is fetched over https:// only",
+        internal_rule: "a shared catalog set is fetched only from a host beyond this \
+                        machine and its private network",
+    };
 }
 
 /// Refuses a Git remote other than an `https://` URL naming a host beyond
