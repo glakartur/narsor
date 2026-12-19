@@ -40,14 +40,17 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::domain::catalog_set::{set_prefix_problem, split_qualified, QUALIFIED_SEPARATOR};
+use crate::domain::catalog_set::{
+    set_prefix_problem, split_qualified, Registrations, QUALIFIED_SEPARATOR,
+};
 use crate::domain::is_usable_directory_name;
 use crate::domain::{ImageError, ImageSpec, RefOrigin, RepositoryInfo, RepositoryReference};
 use crate::persistence::{write_atomic, write_atomic_exclusive, PersistenceError};
 use crate::workspace::provisioner::check_remote;
 
 pub use crate::persistence::paths::REPOSITORIES_DIR;
-use crate::persistence::paths::SETS_DIR;
+use crate::persistence::paths::{CATALOG_SETS_FILE, SETS_DIR};
+use narsor_shared::git::{check_https_remote, RemoteWording};
 
 /// The file extensions a registry entry may use, in lookup order.
 ///
@@ -456,6 +459,7 @@ impl RegistryListing {
 pub struct RepositoryRegistry {
     dir: PathBuf,
     sets_dir: PathBuf,
+    catalog_sets_file: PathBuf,
 }
 
 impl RepositoryRegistry {
@@ -467,6 +471,7 @@ impl RepositoryRegistry {
         Self {
             dir: root.as_ref().join(REPOSITORIES_DIR),
             sets_dir: root.as_ref().join(SETS_DIR),
+            catalog_sets_file: root.as_ref().join(CATALOG_SETS_FILE),
         }
     }
 
@@ -702,7 +707,49 @@ impl RepositoryRegistry {
         let mut entry: RepositoryEntry =
             serde_yaml::from_str(&contents).map_err(|source| source.to_string())?;
         entry.id = id;
+        if let Some(prefix) = prefix {
+            self.check_set_entry(&entry, prefix)?;
+        }
         Ok(entry)
+    }
+
+    /// The rules for an entry that came from a shared catalog set, which
+    /// no `repo add` checked: the provisioner's own rules, an `https://`
+    /// remote beyond this machine, and a `git_credential` only when the
+    /// set's registration allows it. Otherwise a set could send an
+    /// instance credential to a host of its choice.
+    fn check_set_entry(
+        &self,
+        entry: &RepositoryEntry,
+        prefix: &str,
+    ) -> std::result::Result<(), String> {
+        // The id is checked as the file name it came from: its plain part.
+        let as_stored = RepositoryEntry {
+            id: entry.checkout_name().to_string(),
+            ..entry.clone()
+        };
+        as_stored.validate().map_err(|error| error.to_string())?;
+        check_https_remote(&entry.remote, &RemoteWording::SET_REPOSITORY)?;
+        let Some(credential) = &entry.git_credential else {
+            return Ok(());
+        };
+        let allowed = std::fs::read_to_string(&self.catalog_sets_file)
+            .ok()
+            .and_then(|text| Registrations::parse(&text).ok())
+            .is_some_and(|registrations| {
+                registrations
+                    .sets
+                    .iter()
+                    .any(|set| set.prefix == prefix && set.credentials.contains(credential))
+            });
+        if allowed {
+            Ok(())
+        } else {
+            Err(format!(
+                "it names git_credential '{credential}', which the registration of catalog \
+                 set '{prefix}' does not allow (add it to the set's 'credentials')"
+            ))
+        }
     }
 
     /// Renders one entry as the YAML that is stored for it.

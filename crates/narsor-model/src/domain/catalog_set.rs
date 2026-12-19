@@ -245,6 +245,11 @@ pub struct RegisteredSet {
     /// directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
+    /// The task secrets (`git_credential`) the set's repository entries may
+    /// name. A set entry that names any other one is not usable: a set
+    /// never reaches an instance credential the owner did not give it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credentials: Vec<String>,
 }
 
 fn blank_as_none<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
@@ -296,6 +301,11 @@ impl RegisteredSet {
         if let Some(secret) = &self.secret {
             if let Some(problem) = name_like_problem(secret, true) {
                 problems.push(format!("secret: {problem}"));
+            }
+        }
+        for credential in &self.credentials {
+            if let Some(problem) = name_like_problem(credential, true) {
+                problems.push(format!("credentials: {problem}"));
             }
         }
         problems

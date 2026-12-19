@@ -21,6 +21,14 @@ impl RemoteWording {
                         cloned from beyond it",
     };
 
+    /// A repository entry of a shared catalog set.
+    pub const SET_REPOSITORY: Self = Self {
+        subject: "remote of a catalog set repository",
+        not_https_rule: "a repository of a shared catalog set is cloned over https:// only",
+        internal_rule: "a repository of a shared catalog set is cloned only from a host \
+                        beyond this machine and its private network",
+    };
+
     /// The server fetching a registered shared catalog set.
     pub const CATALOG_SET: Self = Self {
         subject: "catalog set URL",

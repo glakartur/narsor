@@ -900,10 +900,24 @@ const SET_ENTRY: &str =
     "name: API\nprovider: gitlab\nremote: https://gitlab.example.com/team/api.git\n\
                          default_branch: develop\ngit_credential: missing-token\n";
 
+/// Registers set `prefix` and lets its repository entries name `credentials`.
+fn register_set(root: &TempRoot, prefix: &str, credentials: &[&str]) {
+    let credentials = credentials.join(", ");
+    fs::write(
+        root.path().join("catalog-sets.yaml"),
+        format!(
+            "sets:\n  - prefix: {prefix}\n    url: https://git.example.com/{prefix}.git\n    \
+             file: narsor-set.yaml\n    credentials: [{credentials}]\n"
+        ),
+    )
+    .expect("write the registrations");
+}
+
 #[test]
 fn a_set_entry_is_read_and_listed_by_its_qualified_id() {
     let root = TempRoot::new();
     root.registry().add(full_entry()).unwrap();
+    register_set(&root, "team", &["missing-token"]);
     plant_in_set(&root, "team", "api.yaml", SET_ENTRY);
     let broken = plant_in_set(&root, "team", "broken.yaml", "name: [");
 
@@ -933,6 +947,47 @@ fn a_set_entry_is_read_and_listed_by_its_qualified_id() {
             .collect::<Vec<_>>(),
         [&broken]
     );
+}
+
+#[test]
+fn a_set_entry_cannot_reach_a_credential_or_a_remote_the_owner_did_not_allow() {
+    // A set entry passed no `repo add`: a credential the registration does
+    // not list, or a remote that is not https beyond this machine, would let
+    // the set send an instance credential where it likes.
+    let cases = [
+        ("not allowed", &[][..], SET_ENTRY, "does not allow"),
+        (
+            "other credential allowed",
+            &["other-token"][..],
+            SET_ENTRY,
+            "does not allow",
+        ),
+        (
+            "plain http",
+            &["missing-token"][..],
+            "name: API\nprovider: git\nremote: http://git.example.com/team/api.git\n",
+            "https",
+        ),
+        (
+            "internal host",
+            &["missing-token"][..],
+            "name: API\nprovider: git\nremote: https://169.254.169.254/team/api.git\n",
+            "private network",
+        ),
+    ];
+    for (case, allowed, contents, reason) in cases {
+        let root = TempRoot::new();
+        register_set(&root, "team", allowed);
+        let path = plant_in_set(&root, "team", "api.yaml", contents);
+
+        let refused = root.registry().get("team/api").unwrap_err().to_string();
+        let listing = root.registry().list().unwrap();
+
+        assert!(refused.contains(reason), "{case}: {refused}");
+        assert!(listing.entries.is_empty(), "{case}");
+        assert_eq!(listing.failures.len(), 1, "{case}");
+        assert_eq!(listing.failures[0].path, path, "{case}");
+    }
 }
 
 #[test]
