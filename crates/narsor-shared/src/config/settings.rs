@@ -121,6 +121,13 @@ pub const LOCAL_MODES: [&str; 2] = ["process", "docker"];
 /// component versions again, when nothing says otherwise: one day.
 pub const DEFAULT_DOCKER_UPDATE_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
+/// How often the task image is checked for updates when nothing says
+/// otherwise (`client.image.check_interval`): one day.
+pub const DEFAULT_IMAGE_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
+
+/// How `client.image.check_interval` may also spell "no automatic check".
+pub const IMAGE_CHECK_OFF: &str = "off";
+
 /// How long a task waits in a transient state (input needed, failed)
 /// before the server frees its slot, when nothing says otherwise.
 pub const DEFAULT_SLOT_RELEASE_GRACE_SECS: u64 = 300;
@@ -464,15 +471,24 @@ pub enum SettingKey {
     /// Whose token `narsor-web` sends to the server: `server` (its own) or
     /// `passthrough` (the browser's).
     WebToken,
+    /// `true` lets `narsor-web` check the task image for updates on its
+    /// own and offer the build.
+    WebImageCheck,
     /// The server the clients talk to when neither `--server` nor
     /// `NARSOR_SERVER` names one; empty is the local daemon.
     ClientServer,
+    /// How often a client checks the task image for updates at most;
+    /// `off` (or `none`) turns the automatic check off.
+    ClientImageCheckInterval,
+    /// The registry prefix a task image is pushed to when the instance
+    /// needs a registry image and no build recorded one; empty is not set.
+    ClientImageRegistry,
 }
 
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 56] = [
+    pub const ALL: [SettingKey; 59] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
         SettingKey::CatalogDir,
@@ -528,7 +544,10 @@ impl SettingKey {
         SettingKey::WebBind,
         SettingKey::WebUpstream,
         SettingKey::WebToken,
+        SettingKey::WebImageCheck,
         SettingKey::ClientServer,
+        SettingKey::ClientImageCheckInterval,
+        SettingKey::ClientImageRegistry,
     ];
 
     /// The three server directories, which are joined to `global.root` when
@@ -600,7 +619,10 @@ impl SettingKey {
             SettingKey::WebBind => "web.bind",
             SettingKey::WebUpstream => "web.upstream",
             SettingKey::WebToken => "web.token",
+            SettingKey::WebImageCheck => "web.image_check",
             SettingKey::ClientServer => "client.server",
+            SettingKey::ClientImageCheckInterval => "client.image.check_interval",
+            SettingKey::ClientImageRegistry => "client.image.registry",
         }
     }
 
@@ -635,7 +657,10 @@ impl SettingKey {
             | SettingKey::SlotReaderIdle
             | SettingKey::UsageWaitRetry
             | SettingKey::UsageWaitMargin
-            | SettingKey::ClientServer => return None,
+            | SettingKey::WebImageCheck
+            | SettingKey::ClientServer
+            | SettingKey::ClientImageCheckInterval
+            | SettingKey::ClientImageRegistry => return None,
             SettingKey::LogLevel => "log_level",
             SettingKey::CatalogDir => "catalog_dir",
             SettingKey::StateDir => "state_dir",
@@ -770,7 +795,10 @@ impl SettingKey {
             | SettingKey::WebBind
             | SettingKey::WebUpstream
             | SettingKey::WebToken
-            | SettingKey::ClientServer => false,
+            | SettingKey::WebImageCheck
+            | SettingKey::ClientServer
+            | SettingKey::ClientImageCheckInterval
+            | SettingKey::ClientImageRegistry => false,
         }
     }
 
@@ -827,6 +855,10 @@ impl SettingKey {
             SettingKey::WebBind => SettingValue::Text(DEFAULT_WEB_BIND.to_string()),
             SettingKey::WebUpstream => SettingValue::Text(WEB_UPSTREAM_LOCAL.to_string()),
             SettingKey::WebToken => SettingValue::Text(WEB_TOKEN_SERVER.to_string()),
+            SettingKey::WebImageCheck => SettingValue::Text("true".to_string()),
+            SettingKey::ClientImageCheckInterval => {
+                SettingValue::Duration(Some(DEFAULT_IMAGE_CHECK_INTERVAL_SECS))
+            }
             // Empty text is "not set": network mode refuses to start without
             // the ones it needs (`crate::auth::SecuritySettings::validate`).
             SettingKey::OidcIssuer
@@ -858,7 +890,8 @@ impl SettingKey {
             | SettingKey::ObserverServerUrl
             | SettingKey::ObserverSecretsDir
             | SettingKey::ObserverScriptUser
-            | SettingKey::ClientServer => SettingValue::Text(String::new()),
+            | SettingKey::ClientServer
+            | SettingKey::ClientImageRegistry => SettingValue::Text(String::new()),
         }
     }
 
@@ -881,7 +914,9 @@ impl SettingKey {
     pub fn is_duration(self) -> bool {
         matches!(
             self,
-            SettingKey::TuiRefreshInterval | SettingKey::LocalDockerUpdateInterval
+            SettingKey::TuiRefreshInterval
+                | SettingKey::LocalDockerUpdateInterval
+                | SettingKey::ClientImageCheckInterval
         ) || self.is_slot_period()
     }
 
@@ -906,6 +941,7 @@ impl SettingKey {
             SettingKey::ObserverEnabled
                 | SettingKey::ObserverInsecureSameUser
                 | SettingKey::LocalInsecureProcessMode
+                | SettingKey::WebImageCheck
         )
     }
 }

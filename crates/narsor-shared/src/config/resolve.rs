@@ -276,6 +276,27 @@ impl Resolved {
             .expect("the update interval is a duration")
     }
 
+    /// How often a client checks the task image for updates at most
+    /// (`client.image.check_interval`), in seconds; `None` turns the
+    /// automatic check off.
+    pub fn image_check_interval(&self) -> Option<u64> {
+        self.value(SettingKey::ClientImageCheckInterval)
+            .as_duration()
+            .expect("the image check interval is a duration")
+    }
+
+    /// The registry prefix a task image is pushed to
+    /// (`client.image.registry`); `None` when it is not set.
+    pub fn image_registry(&self) -> Option<&str> {
+        self.text(SettingKey::ClientImageRegistry)
+    }
+
+    /// Whether `narsor-web` checks the task image for updates
+    /// (`web.image_check`).
+    pub fn web_image_check(&self) -> bool {
+        self.text(SettingKey::WebImageCheck) != Some("false")
+    }
+
     /// The observer worker the server starts (`server.observer.*`), `None`
     /// when it starts none.
     pub fn observer_worker(&self) -> Option<ObserverWorkerConfig> {

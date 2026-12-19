@@ -412,7 +412,9 @@ impl FakeState {
     }
 
     fn add_image(&mut self, reference: &str, labels: BTreeMap<String, String>) -> String {
-        let id = self.fresh_id("sha256:fake");
+        // Shaped as a real content id, so a published record accepts it.
+        self.next_id += 1;
+        let id = format!("sha256:{:064x}", self.next_id);
         self.images.insert(id.clone(), labels);
         self.tags.insert(reference.to_string(), id.clone());
         id

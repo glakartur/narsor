@@ -931,9 +931,24 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         "Whose token narsor-web sends: server (its own; the browser gets a session token) or passthrough (the browser's).",
     ),
     (
+        SettingKey::WebImageCheck,
+        "true",
+        "true lets narsor-web check the task image for updates on its own and offer the build.",
+    ),
+    (
         SettingKey::ClientServer,
         "\"\"",
         "HTTPS URL of the server narsor, narsor-cli and narsor-web use when no --server or NARSOR_SERVER is given; empty is the local daemon. narsor-cli auth login --server saves it.",
+    ),
+    (
+        SettingKey::ClientImageCheckInterval,
+        "24h",
+        "How often narsor, narsor-cli and narsor-web check the task image for updates at most; off turns the automatic check off.",
+    ),
+    (
+        SettingKey::ClientImageRegistry,
+        "\"\"",
+        "Registry prefix a task image is pushed to when the instance needs a registry image, for example registry.example/team; empty is not set.",
     ),
 ];
 

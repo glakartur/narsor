@@ -207,7 +207,10 @@ its new one; the program still starts on the values it found.
 | `web.bind` | `NARSOR_WEB__BIND` | `127.0.0.1:8484` |
 | `web.upstream` | `NARSOR_WEB__UPSTREAM` | `local`; when not set, `client.server` when that is set. |
 | `web.token` | `NARSOR_WEB__TOKEN` | `server` |
+| `web.image_check` | `NARSOR_WEB__IMAGE_CHECK` (`false` or `true`) | `true`: `narsor-web` checks the task image for updates on its own and offers the build. |
 | `client.server` | `NARSOR_CLIENT__SERVER` | empty (the local daemon). The server `narsor` and `narsor-cli` use when there is no `--server` or `NARSOR_SERVER`, and `narsor-web` when `web.upstream` is not set. `https://` (plain `http://` only for a loopback host). `narsor-cli auth login --server` saves it; see [Save the server](connecting.md#save-the-server). |
+| `client.image.check_interval` | `NARSOR_CLIENT__IMAGE__CHECK_INTERVAL` | `24h`. How often `narsor`, `narsor-cli` and `narsor-web` check the task image for updates at most; `off` turns the automatic check off. |
+| `client.image.registry` | `NARSOR_CLIENT__IMAGE__REGISTRY` | empty. The registry prefix (for example `registry.example/team`) a task image is pushed to when the instance needs a registry image. No credentials: the push uses your own `docker login`. |
 
 **Environment variables.** The name of a setting's variable is `NARSOR_`
 plus the segments of its path in capitals, joined by `__` (two

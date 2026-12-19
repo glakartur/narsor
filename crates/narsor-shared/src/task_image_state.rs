@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use narsor_protocol::controller::{ImageUser, TaskImageRecord};
+use narsor_protocol::controller::{ImageUser, PublishedTaskImage, TaskImageRecord};
 use serde::{Deserialize, Serialize};
 
 use crate::run_paths::{prepare_private_dir, RunDirError};
@@ -403,6 +403,35 @@ impl TaskImageStateStore {
         self.write_file(&self.paths.state_file(), &bytes)
     }
 
+    /// Replaces `baseline.json` with the published record a check compares
+    /// against (KTD8); `None` is "nothing is published". Needs no lock: the
+    /// frontend writes it before it starts the one-shot controller, which
+    /// takes the lock itself.
+    pub fn write_baseline(
+        &self,
+        baseline: Option<&PublishedTaskImage>,
+    ) -> Result<(), TaskImageStateError> {
+        let bytes = serde_json::to_vec_pretty(&baseline).expect("a published record serializes");
+        self.write_file(&self.paths.baseline_file(), &bytes)
+    }
+
+    /// The published record in `baseline.json`; `None` when the file says
+    /// nothing is published or does not exist.
+    pub fn read_baseline(&self) -> Result<Option<PublishedTaskImage>, TaskImageStateError> {
+        if !self.paths.dir.exists() {
+            return Ok(None);
+        }
+        prepare_private_dir(&self.paths.dir)?;
+        match read_baseline_file(&self.paths.baseline_file()) {
+            Err(TaskImageStateError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Ok(None)
+            }
+            other => other,
+        }
+    }
+
     /// Takes the lock, reads the state, applies `change`, writes it back
     /// and returns it.
     pub fn update(
@@ -470,6 +499,20 @@ impl TaskImageStateStore {
         }
         Ok(())
     }
+}
+
+/// The published record in the baseline file `path` (the JSON of an
+/// `Option<PublishedTaskImage>`, as [`TaskImageStateStore::write_baseline`]
+/// writes it). A missing file is an error here; a symbolic link is refused.
+pub fn read_baseline_file(path: &Path) -> Result<Option<PublishedTaskImage>, TaskImageStateError> {
+    let mut file = open_no_follow(path, OpenOptions::new().read(true))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|source| io(path, source))?;
+    serde_json::from_slice(&bytes).map_err(|source| TaskImageStateError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 /// Opens `path` without following a symbolic link at its last component.
@@ -594,6 +637,33 @@ mod tests {
         );
         drop(lock);
         assert!(store.try_lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn the_baseline_reads_back_as_written_and_a_missing_one_is_no_record() {
+        let root = TempRoot::new("baseline");
+        let store = TaskImageStateStore::new(&root.0);
+        assert_eq!(store.read_baseline().unwrap(), None);
+
+        let digest = format!("sha256:{}", "0a".repeat(32));
+        let published: PublishedTaskImage = serde_json::from_value(serde_json::json!({
+            "generation": 3,
+            "published_at": "2026-12-19T08:00:00Z",
+            "record": {
+                "version": 1,
+                "image": { "kind": "local", "id": digest, "daemon_id": "D" },
+                "user": "1000:1000",
+                "base": { "reference": "debian:trixie-slim" },
+                "definition_hash": "ab".repeat(32),
+            },
+        }))
+        .expect("a published record");
+        store.write_baseline(Some(&published)).unwrap();
+        assert_eq!(store.read_baseline().unwrap(), Some(published));
+        assert_eq!(mode_of(&store.paths().baseline_file()), 0o600);
+
+        store.write_baseline(None).unwrap();
+        assert_eq!(store.read_baseline().unwrap(), None);
     }
 
     #[test]

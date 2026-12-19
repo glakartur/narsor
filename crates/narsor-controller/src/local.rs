@@ -87,6 +87,7 @@ use untrusted::UntrustedServer;
 
 pub mod backend;
 pub mod container;
+mod image_command;
 pub mod paths;
 mod process;
 #[cfg(test)]
@@ -96,6 +97,7 @@ mod workload;
 use backend::{LaunchCheck, LocalBackend, LocalBackendConfig};
 use container::docker::{DockerCli, DockerTransport};
 use container::{image, secrets, ContainerMode};
+pub use image_command::{ImageBuildArgs, ImageCheckArgs};
 use narsor_controller_client::controller_runtime::load_or_enroll_with_options;
 use narsor_controller_client::{ClientOptions, ControllerClient};
 use narsor_controller_runtime::environment::{
@@ -217,7 +219,7 @@ pub enum LocalCommand {
         #[command(subcommand)]
         command: SecretCommand,
     },
-    /// Manages the task images of the docker work mode.
+    /// Checks and builds the task image on this computer.
     #[command(hide = true)]
     Image {
         /// What to do with the images.
@@ -245,6 +247,15 @@ pub enum DockerCommand {
 /// What `narsor-controller local image` can do.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum ImageCommand {
+    /// Compares the task image definition with the published record and
+    /// writes the findings to the task image state; does nothing while the
+    /// last check is younger than the interval, unless forced. Prints
+    /// `{"checked": bool, "proposal": bool}`.
+    Check(ImageCheckArgs),
+    /// Builds the task image (pushes it with `--push`) and stores the
+    /// record waiting for publication in the task image state. Prints
+    /// `{"image": "...", "pushed": bool}`.
+    Build(ImageBuildArgs),
     /// Asks for a version check of every task image at its next use, even
     /// inside the update interval: writes the refresh marker.
     Refresh(ImageRefreshArgs),
@@ -303,6 +314,12 @@ pub fn run_local_helper(
         LocalCommand::Secret {
             command: SecretCommand::Set(args),
         } => secret_set(&args, input),
+        LocalCommand::Image {
+            command: ImageCommand::Check(args),
+        } => image_command::image_check(&args),
+        LocalCommand::Image {
+            command: ImageCommand::Build(args),
+        } => image_command::image_build(&args),
         LocalCommand::Image {
             command: ImageCommand::Refresh(args),
         } => image_refresh(&args),
