@@ -183,6 +183,18 @@ pub(crate) fn count_loss(record: &mut TaskRecord, policy: &ResumePolicy, now: Da
     if loss.from == RunnerState::PauseRequested {
         return;
     }
+    // A launch spec this build does not run fails every attempt the same
+    // way: give up at once, with why, so the task waits for its owner.
+    if let Some(problem) = narsor_protocol::launch::unrunnable_launch_spec_version(u64::from(
+        record.launch_spec.version,
+    )) {
+        resume.exhausted = Some(ResumeExhaustion {
+            reason: exhaustion_reason(Some(&problem)),
+            at: now,
+            announced: false,
+        });
+        return;
+    }
     // A runner that stayed up starts the count anew, whatever lost it.
     if started_successfully {
         resume.consecutive_losses = 0;

@@ -152,9 +152,12 @@ fn reported_state(record: &TaskRecord) -> Option<(WorkflowDefinition, &str)> {
 /// reported, read from the sealed workflow snapshot. A running task offers
 /// its exits and, where the workflow allows it, the override. A stopped task
 /// offers its declared exits only: the runner of its next start carries the
-/// exit out, and a jump anywhere is the choice of a step. Any other state
-/// offers none.
+/// exit out, and a jump anywhere is the choice of a step. Any other state,
+/// and a task this build does not run ([`runnable`]), offers none.
 pub(crate) fn manual_transitions(record: &TaskRecord) -> Option<TransitionOffer> {
+    if !runnable(record) {
+        return None;
+    }
     let declared_only = match record.runner_state {
         RunnerState::Running => false,
         RunnerState::Stopped => true,
@@ -191,9 +194,10 @@ pub(crate) fn at_workflow_terminal_state(record: &TaskRecord) -> bool {
 /// Every step of the workflow, for the stop in which the owner may choose
 /// one: the task is stopped (a finished workflow is stopped too). The first is the
 /// initial step, the rest follow by name. `None` elsewhere, so a list of
-/// tasks does not carry it, and when the sealed workflow cannot be read.
+/// tasks does not carry it, when the sealed workflow cannot be read, and for
+/// a task this build does not run ([`runnable`]).
 pub(crate) fn workflow_steps(record: &TaskRecord) -> Option<Vec<StepView>> {
-    if record.runner_state != RunnerState::Stopped {
+    if record.runner_state != RunnerState::Stopped || !runnable(record) {
         return None;
     }
     let definition = record.launch_spec.stored_definition().ok()?;
@@ -216,6 +220,14 @@ pub(crate) fn workflow_steps(record: &TaskRecord) -> Option<Vec<StepView>> {
             })
             .collect(),
     )
+}
+
+/// Whether this build runs the task's launch spec version. A task of a
+/// stored-only version keeps its history, but is offered no step and no
+/// exit: neither could run.
+fn runnable(record: &TaskRecord) -> bool {
+    narsor_protocol::launch::unrunnable_launch_spec_version(u64::from(record.launch_spec.version))
+        .is_none()
 }
 
 /// What kind of step `state` is, as the owner's choice of a step shows it.

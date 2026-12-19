@@ -22,16 +22,16 @@ below. The full schema is in [the workflow schema](../dev/workflow-schema.md).
 | Task image | `globals.image`, else the repository `base_image`, else `task_image` of `runtime/runtime.yaml`. | Always `task_image` of `runtime/runtime.yaml`. |
 | Repository file | An unknown key was ignored. `base_image` was read. | A key that the file does not know is refused, `base_image` among them. |
 | Launch spec | Version 4 for a task of a `v1` or older-shape workflow, version 5 for the others. Both ran. | Only version 5 is written and run. A version 4 task is listed, archived and shows its history, but it does not start or resume. |
-| Pinned definition of a task | A copy with a removed key (for example `prompt`) loaded. | A task whose pinned copy has a removed key does not resume. |
+| Pinned definition of a local CLI execution | A `definition.yaml` copy with a removed key (for example `prompt`) loaded. | An execution whose pinned copy has a removed key does not resume. The definition snapshot in the launch spec of a server task is not affected. |
 | Checkout folder | A converted `v1` workspace was named after the registry id or the last segment of the path. | Always the workspace name of `globals.workspaces`: `workspace/<name>/`. |
 
 ### Before the update
 
 1. Finish or cancel the tasks that the new version cannot run:
    * the tasks of a `v1` or older-shape workflow (launch spec version 4);
-   * the tasks whose pinned definition has a removed key of the table
-     below (for example `prompt`, `display` or `globals.image`);
-   * the local CLI executions of a workflow file in an old form.
+   * the local CLI executions of a workflow file in an old form, or whose
+     pinned `definition.yaml` has a removed key of the table below (for
+     example `prompt`, `display` or `globals.image`).
 
    After the update such a task stops with a message that ends with
    "archive the task and create it again". Archive it, and create it again
@@ -111,9 +111,9 @@ below. The full schema is in [the workflow schema](../dev/workflow-schema.md).
 
 | Task | After the update |
 |---|---|
-| A task of a `v1` or older-shape workflow (launch spec version 4) | Listed, archived and shows its history. Does not start or resume. |
-| A task whose pinned definition has a removed key | Does not resume. |
-| A local CLI execution of a workflow file in an old form | Does not resume. |
+| A task of a `v1` or older-shape workflow (launch spec version 4) | Listed, archived and shows its history. Does not start or resume: the server does not resume it automatically, and it offers no step or exit to choose. |
+| A server task of a `schema: v2` workflow (launch spec version 5) | Runs on. Its definition snapshot is read as stored, also when the workflow file had a key that this update removes. |
+| A local CLI execution of a workflow file in an old form, or whose pinned `definition.yaml` has a removed key | Does not resume. |
 | A task that was created before the update and has not started | Gets the `task_image` of `runtime/runtime.yaml` at its first start, also when the earlier server chose `globals.image` or `base_image` for it. |
 | A task with a pinned environment | Keeps its pinned image. |
 
@@ -123,6 +123,13 @@ The previous release reads the converted `schema: v2` files and the
 version 5 launch specs. Roll back the server, the controller and the runner
 together. The converted files stay valid: you do not need to convert them
 back.
+
+A task created by the new version does not run correctly in the previous
+release. The new version does not write the `shape` key in the definition
+snapshot of a task. The previous release reads a snapshot without this key
+as the older shape, so it refuses a forced jump in such a task. After a
+rollback, archive each task that was created after the update, and create
+it again.
 
 ## Update to shared catalog sets
 

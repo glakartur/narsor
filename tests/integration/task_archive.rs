@@ -7,11 +7,12 @@ use std::str::FromStr;
 
 use chrono::{Duration, Utc};
 use narsor_engine::controller_protocol::{
-    CredentialStore, OwnerCommandRequest, RunnerIdentity, RunnerRole, StreamCursor,
+    CredentialStore, OwnerCommandRequest, ProtocolError, RunnerIdentity, RunnerRole, StreamCursor,
+    SubmitOperatorCommandRequest,
 };
 use narsor_engine::orchestration::{
     archived_timeline, CommandRequest, ControllerReport, NewTask, Observation, ObservedSummary,
-    OrchestrationError, OwnerCommand, OwnerRef, RunnerState, SchedulingPolicy,
+    OperatorCommand, OrchestrationError, OwnerCommand, OwnerRef, RunnerState, SchedulingPolicy,
 };
 use narsor_engine::persistence::paths::unique_temp_path_for;
 use narsor_engine::persistence::read_stats::measure;
@@ -961,11 +962,12 @@ fn stored_only_launch_spec() -> narsor_engine::domain::TaskLaunchSpec {
 }
 
 /// Covers R13: a task of the stored-only launch spec version is listed and
-/// its history reads; stopped, its view shows its steps; finished before
-/// the update and archived after it, it keeps its terminal outcome and its
-/// step headers.
+/// its history reads; stopped, its view offers no step and no exit, and a
+/// step choice, a forced transition or a resume is refused with why;
+/// finished before the update and archived after it, it keeps its terminal
+/// outcome and its step headers.
 #[test]
-fn a_finished_task_of_the_stored_only_spec_version_reads_and_archives_with_its_outcome() {
+fn a_finished_task_of_the_stored_only_spec_version_reads_refuses_to_run_and_archives() {
     let store = Store::new();
     store.running_with("task-1", stored_only_launch_spec());
     let finished = |sequence: u64, safe_point: bool| {
@@ -1004,13 +1006,61 @@ fn a_finished_task_of_the_stored_only_spec_version_reads_and_archives_with_its_o
     finished(2, true);
     store.observe("task-1", Observation::PausedAtSafePoint);
     let view = serde_json::to_value(store.service().task(&owner, "task-1").unwrap()).unwrap();
-    let steps: Vec<&str> = view["steps"]
-        .as_array()
-        .unwrap_or_else(|| panic!("a stopped task shows its steps: {view}"))
-        .iter()
-        .map(|step| step["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(steps, ["review", "done"]);
+    assert!(view["steps"].is_null(), "{view}");
+    assert!(view["manual_transitions"].is_null(), "{view}");
+    let archive_message = narsor_protocol::launch::unrunnable_launch_spec_version(u64::from(
+        narsor_protocol::launch::STORED_ONLY_LAUNCH_SPEC_VERSION,
+    ))
+    .unwrap();
+    let refusal = |result: Result<(), ProtocolError>| match result {
+        Err(ProtocolError::BadRequest { code, message }) => (code, message),
+        other => panic!("expected a bad request, got {other:?}"),
+    };
+    for (key, command) in [
+        (
+            "select",
+            OperatorCommand::SelectStep {
+                target: "review".to_string(),
+                note: None,
+            },
+        ),
+        (
+            "jump",
+            OperatorCommand::Transition {
+                target: "review".to_string(),
+                forced: true,
+                reason: Some("redo the review".to_string()),
+            },
+        ),
+    ] {
+        let sent = store.service().submit_operator_command(
+            &owner,
+            "task-1",
+            SubmitOperatorCommandRequest {
+                command,
+                idempotency_key: key.to_string(),
+                expected_generation: None,
+            },
+        );
+        assert_eq!(
+            refusal(sent.map(|_| ())),
+            ("task_unrunnable", archive_message.clone()),
+            "{key}"
+        );
+    }
+    let resumed = store.service().command(
+        &owner,
+        "task-1",
+        OwnerCommandRequest {
+            command: OwnerCommand::Resume,
+            idempotency_key: "resume-1".to_string(),
+            expected_generation: None,
+        },
+    );
+    assert_eq!(
+        refusal(resumed.map(|_| ())),
+        ("task_unrunnable", archive_message)
+    );
 
     store.archive("task-1");
 
@@ -1022,4 +1072,27 @@ fn a_finished_task_of_the_stored_only_spec_version_reads_and_archives_with_its_o
     );
     let served = store.service().timeline(&owner, "task-1").unwrap();
     assert_eq!(served.timeline, Some(archived_timeline(&before)));
+}
+
+/// A controller refuses to run a task of the stored-only launch spec
+/// version and reports its workload lost: the resume policy gives up at
+/// once, and the task waits for its owner with the reason to archive it.
+#[test]
+fn a_lost_task_of_the_stored_only_spec_version_is_not_resumed_and_shows_why() {
+    let store = Store::new();
+    store.running_with("task-1", stored_only_launch_spec());
+
+    store.observe("task-1", Observation::WorkloadLost { state_known: true });
+    let pass = store.service().auto_resume_pass();
+
+    assert!(pass.resumed.is_empty(), "{pass:?}");
+    assert_eq!(pass.exhausted, [task("task-1")]);
+    let record = store.control.task(&task("task-1")).unwrap();
+    assert_eq!(record.runner_state, RunnerState::Interrupted);
+    let reason = record.resume.exhausted.expect("given up").reason;
+    let archive_message = narsor_protocol::launch::unrunnable_launch_spec_version(u64::from(
+        narsor_protocol::launch::STORED_ONLY_LAUNCH_SPEC_VERSION,
+    ))
+    .unwrap();
+    assert!(reason.ends_with(&archive_message), "{reason}");
 }
