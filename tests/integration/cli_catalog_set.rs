@@ -27,7 +27,11 @@ struct PausedClock(Mutex<DateTime<Utc>>);
 
 impl PausedClock {
     fn new() -> Self {
-        Self(Mutex::new(start()))
+        Self::at(start())
+    }
+
+    fn at(time: DateTime<Utc>) -> Self {
+        Self(Mutex::new(time))
     }
 }
 
@@ -226,7 +230,21 @@ async fn update_waits_for_the_update_and_fails_only_on_a_problem_from_it() {
         problems: vec!["an old fetch failed".to_string()],
         ..team()
     };
-    for (end, fails) in [(updated, false), (failed_now, true), (failed_before, false)] {
+    // The client clock is the server's, a day ahead or a day behind: only
+    // the server's times decide whether a problem is new.
+    let clocks = [
+        start(),
+        start() + chrono::Duration::days(1),
+        start() - chrono::Duration::days(1),
+    ];
+    let cases = clocks.into_iter().flat_map(|client| {
+        [
+            (client, updated.clone(), false),
+            (client, failed_now.clone(), true),
+            (client, failed_before.clone(), false),
+        ]
+    });
+    for (client, end, fails) in cases {
         let api = ScriptedApi::new(
             list(vec![requested.clone()]),
             vec![
@@ -236,7 +254,7 @@ async fn update_waits_for_the_update_and_fails_only_on_a_problem_from_it() {
             ],
         );
 
-        let outcome = operate(&api, command(&["update", "team"]), &PausedClock::new())
+        let outcome = operate(&api, command(&["update", "team"]), &PausedClock::at(client))
             .await
             .unwrap();
 
@@ -249,7 +267,11 @@ async fn update_waits_for_the_update_and_fails_only_on_a_problem_from_it() {
             3,
             "reads until the update ends"
         );
-        assert_eq!(outcome.failure.is_some(), fails, "{end:?}: {outcome:?}");
+        assert_eq!(
+            outcome.failure.is_some(),
+            fails,
+            "client clock {client}, {end:?}: {outcome:?}"
+        );
         if fails {
             assert!(outcome.output.contains("team: the update failed"));
             assert!(outcome.output.contains("authentication required"));

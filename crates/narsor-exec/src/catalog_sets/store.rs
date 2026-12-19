@@ -221,20 +221,39 @@ impl SetStore {
     /// generation.
     ///
     /// Refused with [`SetStoreError::NotALink`] when `sets/<prefix>` exists
-    /// and is not a link; the staging generation is then left for
-    /// [`prune`](Self::prune).
+    /// and is not a link. On every error the new generation is deleted and
+    /// the current one stays.
     pub fn commit(&self, staging: StagingGeneration, meta: &SetMeta) -> Result<PathBuf> {
+        let generation_dir = self
+            .generations_dir(&staging.prefix)
+            .join(&staging.generation);
+        let result = self.swap_in(&staging, &generation_dir, meta);
+        if result.is_err() {
+            // Before the rename the staging folder is still there; after it,
+            // the new generation is, and no link points at it.
+            if staging.path.exists() {
+                let _ = fs::remove_dir_all(&staging.path);
+            } else {
+                let _ = fs::remove_dir_all(&generation_dir);
+            }
+        }
+        result.map(|()| generation_dir)
+    }
+
+    fn swap_in(
+        &self,
+        staging: &StagingGeneration,
+        generation_dir: &Path,
+        meta: &SetMeta,
+    ) -> Result<()> {
         let link = self.link_path(&staging.prefix);
         if !is_link_or_missing(&link)? {
             return Err(SetStoreError::NotALink { path: link });
         }
 
         write_json_atomic(&staging.path.join(SET_META_FILE), meta)?;
-        let generation_dir = self
-            .generations_dir(&staging.prefix)
-            .join(&staging.generation);
-        fs::rename(&staging.path, &generation_dir)
-            .map_err(|source| SetStoreError::io(&generation_dir, source))?;
+        fs::rename(&staging.path, generation_dir)
+            .map_err(|source| SetStoreError::io(generation_dir, source))?;
 
         let temporary = self.sets_dir.join(format!(
             "{STAGING_PREFIX}{}-{}",
@@ -250,7 +269,7 @@ impl SetStore {
             SetStoreError::io(&link, source)
         })?;
         sync_parent_dir(&link);
-        Ok(generation_dir)
+        Ok(())
     }
 
     /// The metadata of the current generation of `prefix`; `None` when the

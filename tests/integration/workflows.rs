@@ -94,7 +94,7 @@ mod catalog_sets {
     use std::fs;
     use std::path::Path;
 
-    use narsor_engine::domain::ActionConfig;
+    use narsor_engine::domain::{ActionConfig, RepositorySource};
     use narsor_engine::workflows::{ResolveError, WorkflowOrigin, WorkflowResolver};
 
     /// A workflow titled by its description, with one gate on `queue`.
@@ -235,5 +235,44 @@ mod catalog_sets {
         assert_eq!(sealed_queue(root.path(), "team/own"), "team/review");
         assert_eq!(sealed_queue(root.path(), "team/other"), "triage");
         assert_eq!(sealed_queue(root.path(), "local"), "review");
+    }
+
+    #[test]
+    fn a_set_workflow_works_on_the_set_repository_only_when_the_set_has_it() {
+        let root = TempRoot::new();
+        let on = |repository: &str| {
+            format!(
+                "schema: v2\nname: on\nversion: 1\nglobals:\n  workspaces:\n    \
+                 code: {{ primary: true, repository: {repository} }}\n\
+                 states:\n  done:\n    description: done\nterminal_states: [done]\n"
+            )
+        };
+        write(root.path(), "sets/team/workflows/own.yaml", &on("api"));
+        write(root.path(), "sets/team/workflows/other.yaml", &on("web"));
+        write(
+            root.path(),
+            "sets/team/repositories/api.yaml",
+            "url: https://git.example.com/api.git\n",
+        );
+        write(root.path(), "workflows/local.yaml", &on("api"));
+        let sealed_repository = |name: &str| {
+            let definition = resolver(root.path())
+                .resolve_name(name)
+                .expect("resolves")
+                .load()
+                .expect("loads");
+            match &definition
+                .primary_repository()
+                .expect("a repository")
+                .source
+            {
+                RepositorySource::Git { repository } => repository.clone(),
+                other => panic!("a registered repository expected, got {other:?}"),
+            }
+        };
+
+        assert_eq!(sealed_repository("team/own"), "team/api");
+        assert_eq!(sealed_repository("team/other"), "web");
+        assert_eq!(sealed_repository("local"), "api");
     }
 }

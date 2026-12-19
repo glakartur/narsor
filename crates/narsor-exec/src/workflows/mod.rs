@@ -53,8 +53,8 @@ use crate::catalog_sets::set_prefixes;
 use crate::domain::catalog_set::{
     qualify, set_prefix_problem, split_qualified, QUALIFIED_SEPARATOR,
 };
-use crate::domain::{ActionConfig, ValidationError, WorkflowDefinition};
-use crate::persistence::paths::QUEUES_DIR;
+use crate::domain::{ActionConfig, RepositorySource, ValidationError, WorkflowDefinition};
+use crate::persistence::paths::{QUEUES_DIR, REPOSITORIES_DIR};
 use crate::persistence::CatalogPaths;
 use crate::workflow::{load_from_str, validate_source, LoadError};
 
@@ -192,10 +192,11 @@ impl ResolvedWorkflow {
     /// Compiles it into the domain model.
     ///
     /// For a set workflow, a plain `watch.queue` that names a queue of the
-    /// same set is qualified with the set's prefix here, the one place a set
-    /// definition is loaded: task creation, validation and views see the
-    /// same queue, and the sealed definition names `<prefix>/<queue>`. A
-    /// plain name the set does not have stays a local queue.
+    /// same set, and a plain repository id that names a repository of the
+    /// same set, are qualified with the set's prefix here, the one place a
+    /// set definition is loaded: task creation, validation and views see the
+    /// same names, and the sealed definition names `<prefix>/<queue>` and
+    /// `<prefix>/<id>`. A plain name the set does not have stays local.
     ///
     /// The id of a set definition is its qualified name (`team/review`), not
     /// the plain `name` its file declares: a task's launch spec names the
@@ -206,6 +207,7 @@ impl ResolvedWorkflow {
             definition.id = self.name.clone();
             if let Some(set_dir) = path.parent().and_then(Path::parent) {
                 qualify_set_queues(&mut definition, prefix, set_dir);
+                qualify_set_repositories(&mut definition, prefix, set_dir);
             }
         }
         Ok(definition)
@@ -563,15 +565,37 @@ fn qualify_set_queues(definition: &mut WorkflowDefinition, prefix: &str, set_dir
         let Some(watch) = &mut decision.watch else {
             continue;
         };
-        let queue = watch.queue.trim();
-        let in_set = is_plain_name(queue)
-            && EXTENSIONS.iter().any(|extension| {
-                definition_file_in(&queues, &format!("{queue}.{extension}")).is_some()
-            });
-        if in_set {
-            watch.queue = qualify(prefix, queue);
+        if let Some(qualified) = qualified_in_set(&queues, prefix, &watch.queue) {
+            watch.queue = qualified;
         }
     }
+}
+
+/// Qualifies, in the definition of a set workflow, each plain repository id
+/// (`globals.repositories[].repository`, or the converted `repository` of a
+/// `v1` file) that names a repository of the same set. A plain id the set
+/// does not have stays a local repository.
+fn qualify_set_repositories(definition: &mut WorkflowDefinition, prefix: &str, set_dir: &Path) {
+    let repositories = set_dir.join(REPOSITORIES_DIR);
+    for definition in &mut definition.repositories {
+        let RepositorySource::Git { repository } = &mut definition.source else {
+            continue;
+        };
+        if let Some(qualified) = qualified_in_set(&repositories, prefix, repository) {
+            *repository = qualified;
+        }
+    }
+}
+
+/// `<prefix>/<name>` when `name` is plain and `directory` (a folder of the
+/// set) holds `<name>.yaml` or `<name>.yml`.
+fn qualified_in_set(directory: &Path, prefix: &str, name: &str) -> Option<String> {
+    let name = name.trim();
+    let in_set = is_plain_name(name)
+        && EXTENSIONS.iter().any(|extension| {
+            definition_file_in(directory, &format!("{name}.{extension}")).is_some()
+        });
+    in_set.then(|| qualify(prefix, name))
 }
 
 /// The definition names a directory holds.

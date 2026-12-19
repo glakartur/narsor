@@ -11,7 +11,9 @@
 //! A failure at any step is a problem of that set: the staging generation is
 //! dropped, the previous generation stays in use, and the next attempt is
 //! one hour later. A success sets the next attempt one day later. The
-//! temporary fetch folder is always removed.
+//! temporary fetch folder is always removed. Only a copy that came from
+//! another URL than the registered one is removed first: the registration
+//! must never apply to the items of another repository.
 //!
 //! An item whose *contents* are broken (a workflow that is not valid) is
 //! copied: it shows in the views of its kind, like a broken local item. Only
@@ -198,8 +200,6 @@ pub struct SetSync {
     fetcher: Arc<dyn SetFetcher>,
     secrets_dir: Option<PathBuf>,
     status_dir: PathBuf,
-    max_files: usize,
-    max_bytes: u64,
 }
 
 impl SetSync {
@@ -219,16 +219,7 @@ impl SetSync {
             fetcher,
             secrets_dir,
             status_dir: status_dir.into(),
-            max_files: MAX_SET_FILES,
-            max_bytes: MAX_SET_BYTES,
         }
-    }
-
-    /// The same sync with other copy limits.
-    pub fn with_limits(mut self, max_files: usize, max_bytes: u64) -> Self {
-        self.max_files = max_files;
-        self.max_bytes = max_bytes;
-        self
     }
 
     /// The store of the local copies.
@@ -289,7 +280,8 @@ impl SetSync {
 
     /// Syncs `set` at `now` and writes its status, which it returns. A
     /// failure is in the status; the error is only a status that could not
-    /// be written.
+    /// be written. A copy that came from another URL than the registered one
+    /// is removed before the fetch, so a failed fetch leaves no copy.
     pub fn sync_one(
         &self,
         set: &RegisteredSet,
@@ -312,7 +304,8 @@ impl SetSync {
     }
 
     /// Records a failed attempt of `set` that ended at `now` with
-    /// `problems`: the copy stays, and the next attempt is one hour later.
+    /// `problems`: the copy stays (unless it came from another repository,
+    /// see [`Self::sync_one`]), and the next attempt is one hour later.
     /// The caller of [`Self::sync_one`] uses it when the attempt panicked,
     /// so that every path that ends an attempt resets the next attempt.
     pub fn record_failure(
@@ -412,6 +405,7 @@ impl SetSync {
         now: DateTime<Utc>,
         trigger: SyncTrigger,
     ) -> Result<(), Vec<String>> {
+        self.remove_copy_of_another_repository(set)?;
         let secret = self.secret_file(set).map_err(|problem| vec![problem])?;
         let fetch_dir = self
             .store
@@ -428,6 +422,32 @@ impl SetSync {
             }
         }
         result
+    }
+
+    /// Removes the copy of `set` when it came from another URL than the one
+    /// registered now: the prefix was pointed at another repository. The
+    /// registration (its credentials allowlist above all) must never apply
+    /// to items of another repository, even when the new fetch fails.
+    fn remove_copy_of_another_repository(&self, set: &RegisteredSet) -> Result<(), Vec<String>> {
+        let Ok(Some(meta)) = self.store.current(&set.prefix) else {
+            return Ok(());
+        };
+        if meta.url == without_credentials(&set.url) {
+            return Ok(());
+        }
+        self.store.remove(&set.prefix).map_err(|error| {
+            vec![format!(
+                "the set now names another repository, and the copy of '{}' could not be \
+                 removed: {error}",
+                meta.url
+            )]
+        })?;
+        tracing::info!(
+            prefix = %set.prefix,
+            old_url = %meta.url,
+            "catalog set copy removed: the set names another repository"
+        );
+        Ok(())
     }
 
     fn secret_file(&self, set: &RegisteredSet) -> Result<Option<PathBuf>, String> {
@@ -525,12 +545,7 @@ impl SetSync {
         set_file: &SetFile,
         staging: &Path,
     ) -> Result<(), Vec<String>> {
-        let mut budget = Budget {
-            files: 0,
-            bytes: 0,
-            max_files: self.max_files,
-            max_bytes: self.max_bytes,
-        };
+        let mut budget = Budget::default();
         let mut problems = Vec::new();
         for kind in SetItemKind::ALL {
             for item in set_file.items(kind) {
@@ -630,27 +645,25 @@ fn is_inside_checkout(checkout: &Path, path: &Path) -> bool {
     }
 }
 
+#[derive(Default)]
 struct Budget {
     files: usize,
     bytes: u64,
-    max_files: usize,
-    max_bytes: u64,
 }
 
 impl Budget {
     fn take(&mut self, bytes: u64) -> Result<(), CopyStop> {
         self.files += 1;
         self.bytes += bytes;
-        if self.files > self.max_files {
+        if self.files > MAX_SET_FILES {
             return Err(CopyStop::Limit(format!(
-                "the set has more than {} files",
-                self.max_files
+                "the set has more than {MAX_SET_FILES} files"
             )));
         }
-        if self.bytes > self.max_bytes {
+        if self.bytes > MAX_SET_BYTES {
             return Err(CopyStop::Limit(format!(
                 "the set is larger than {} MiB",
-                self.max_bytes / (1024 * 1024)
+                MAX_SET_BYTES / (1024 * 1024)
             )));
         }
         Ok(())
@@ -1111,6 +1124,55 @@ mod tests {
         assert_eq!(status.problems.len(), 1);
         assert!(status.problems[0].contains("'team-git'"), "{status:?}");
         assert_eq!(status.next_attempt_at, now() + Duration::hours(1));
+    }
+
+    #[test]
+    fn a_prefix_pointed_at_another_repository_drops_the_old_copy_even_when_the_fetch_fails() {
+        let fx = Fixture::new();
+        fx.fetcher.serve(URL, "aaaa1111", &good_files());
+        fx.sync
+            .sync_one(&team(None), now(), SyncTrigger::Start)
+            .unwrap();
+        let other_url = "https://git.example.com/other/catalog.git";
+        fx.fetcher.fail(other_url, "access refused");
+        let mut moved = team(None);
+        moved.url = other_url.into();
+
+        let status = fx
+            .sync
+            .sync_one(&moved, now(), SyncTrigger::Request)
+            .unwrap();
+
+        assert_eq!(fx.commit("team"), None);
+        assert_eq!(fx.copy("team/workflows/review.yaml"), None);
+        assert!(
+            status.problems.iter().any(|p| p.contains("access refused")),
+            "{status:?}"
+        );
+    }
+
+    #[test]
+    fn a_refused_swap_leaves_no_staging_generation() {
+        let fx = Fixture::new();
+        fx.fetcher.serve(URL, "aaaa1111", &good_files());
+        let plain = fx.scratch.0.join("catalog/sets/team");
+        fs::create_dir_all(&plain).unwrap();
+
+        let status = fx
+            .sync
+            .sync_one(&team(None), now(), SyncTrigger::Start)
+            .unwrap();
+
+        assert!(
+            status.problems.iter().any(|p| p.contains("could not swap")),
+            "{status:?}"
+        );
+        let generations = fx.scratch.0.join("catalog/sets/.generations/team");
+        let leftovers: Vec<_> = fs::read_dir(&generations)
+            .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
+            .unwrap_or_default();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        assert!(plain.is_dir());
     }
 
     #[test]

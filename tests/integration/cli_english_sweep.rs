@@ -358,7 +358,12 @@ fn the_catalog_set_texts_and_refusals_are_english() {
     let listing = sets.list();
     let prefixes: Vec<String> = listing.sets.iter().map(|set| set.prefix.clone()).collect();
     texts.push(catalog_set_list_output(&listing, now));
-    texts.push(catalog_set_update_output(&listing, &prefixes, now, now));
+    // No attempt before the request: every problem is from the update.
+    let before = prefixes
+        .iter()
+        .map(|prefix| (prefix.clone(), None))
+        .collect();
+    texts.push(catalog_set_update_output(&listing, &prefixes, &before, now));
     let _ = fs::remove_dir_all(&root);
 
     assert!(

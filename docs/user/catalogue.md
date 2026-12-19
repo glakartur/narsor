@@ -403,7 +403,10 @@ components: [components/glab]                # folders
 
 The server copies only the listed items. A set with a problem is not
 copied. The previous copy stays in use, and the set status shows the
-problem. Problems are:
+problem. Only when you change the `url` of a prefix, the server removes the
+copy of the old repository before it fetches the new one: the
+registration, with its `credentials`, never applies to the items of
+another repository. Problems are:
 
 | Problem | Example |
 | --- | --- |
@@ -432,6 +435,9 @@ Inside a set, a plain name points to the set first:
   automation of another set.
 * A set workflow with `watch.queue: merge-requests` uses the set's queue
   when the set lists it.
+* A set workflow with `repository: api` in `globals.workspaces` (or in
+  `globals.workspace` of a `v1` file) uses the set's repository `team/api`
+  when the set lists it. Otherwise it uses the local `api`.
 * A task that a set automation creates looks up a plain workflow or
   repository name in the set first.
 

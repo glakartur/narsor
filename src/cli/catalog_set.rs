@@ -9,7 +9,9 @@
 //! then reads the list every [`POLL_INTERVAL`] until no requested set is
 //! requested or updating, for at most [`WAIT_LIMIT`]. It fails when a
 //! requested set has a problem from an attempt that ended after the
-//! request. The commands go through [`CatalogSetApi`] and a [`PollClock`],
+//! request: its last attempt is later than in the answer to the request.
+//! Only server times are compared, so a skewed client clock does not
+//! matter. The commands go through [`CatalogSetApi`] and a [`PollClock`],
 //! and print through the pure functions of [`super::catalog_set_text`]:
 //! all three are what the tests drive.
 
@@ -21,7 +23,8 @@ use clap::Subcommand;
 use futures::future::BoxFuture;
 
 use super::catalog_set_text::{
-    catalog_set_list_output, catalog_set_update_output, failed_sets, update_pending,
+    attempts_before, catalog_set_list_output, catalog_set_update_output, failed_sets,
+    update_pending,
 };
 use super::commands::{CliError, Result};
 use super::remote::failure;
@@ -179,7 +182,7 @@ where
     A: CatalogSetApi + ?Sized,
     C: PollClock + ?Sized,
 {
-    let since = clock.now();
+    let started = clock.now();
     let mut listing = api
         .update_catalog_sets(prefix)
         .await
@@ -188,15 +191,16 @@ where
         Some(prefix) => vec![prefix.to_string()],
         None => listing.sets.iter().map(|set| set.prefix.clone()).collect(),
     };
+    let before = attempts_before(&listing, &requested);
     if no_wait {
-        let mut output = catalog_set_update_output(&listing, &requested, since, clock.now());
+        let mut output = catalog_set_update_output(&listing, &requested, &before, clock.now());
         output.push_str("Follow the update with `narsor-cli catalog-set list`.\n");
         return Ok(Outcome::done(output));
     }
-    let deadline = since + chrono::Duration::from_std(WAIT_LIMIT).expect("a short limit");
+    let deadline = started + chrono::Duration::from_std(WAIT_LIMIT).expect("a short limit");
     while update_pending(&listing, &requested) {
         if clock.now() >= deadline {
-            let output = catalog_set_update_output(&listing, &requested, since, clock.now());
+            let output = catalog_set_update_output(&listing, &requested, &before, clock.now());
             return Ok(Outcome {
                 output,
                 failure: Some(
@@ -212,8 +216,8 @@ where
             .await
             .map_err(|error| failure("Could not read the catalog sets", error))?;
     }
-    let output = catalog_set_update_output(&listing, &requested, since, clock.now());
-    let failed: Vec<String> = failed_sets(&listing, &requested, since)
+    let output = catalog_set_update_output(&listing, &requested, &before, clock.now());
+    let failed: Vec<String> = failed_sets(&listing, &requested, &before)
         .into_iter()
         .map(|set| format!("'{}'", without_unsafe_chars(&set.prefix)))
         .collect();

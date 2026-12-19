@@ -19,7 +19,7 @@ pub(crate) struct Finished {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
-    /// Whether stdout reached `MAX_OUTPUT_BYTES` and may be cut.
+    /// Whether stdout was longer than `MAX_OUTPUT_BYTES` and was cut.
     pub stdout_cut: bool,
 }
 
@@ -109,14 +109,14 @@ pub(crate) fn run_bounded(
         }
         thread::sleep(POLL_INTERVAL);
     };
-    let bytes = |reader: thread::JoinHandle<Vec<u8>>| reader.join().unwrap_or_default();
-    let stdout = bytes(stdout);
+    let read = |reader: thread::JoinHandle<Drained>| reader.join().unwrap_or_default();
+    let stdout = read(stdout);
     Ok(Finished {
         success: status.success(),
         code: status.code(),
-        stdout_cut: stdout.len() as u64 >= MAX_OUTPUT_BYTES,
-        stdout: String::from_utf8_lossy(&stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&bytes(stderr)).into_owned(),
+        stdout_cut: stdout.cut,
+        stdout: String::from_utf8_lossy(&stdout.bytes).into_owned(),
+        stderr: String::from_utf8_lossy(&read(stderr).bytes).into_owned(),
     })
 }
 
@@ -132,13 +132,92 @@ fn kill(child: &mut Child) {
     let _ = child.kill();
 }
 
-/// Reads a pipe on its own thread, so a full pipe never stops the process.
-fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
+/// The first `MAX_OUTPUT_BYTES` of a stream, and whether it had more.
+#[derive(Default)]
+struct Drained {
+    bytes: Vec<u8>,
+    cut: bool,
+}
+
+/// Reads a pipe to its end on its own thread, so a full pipe never stops
+/// the process: the first `MAX_OUTPUT_BYTES` are kept, the rest is read and
+/// dropped.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Drained> {
     thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(pipe) = pipe {
-            let _ = pipe.take(MAX_OUTPUT_BYTES).read_to_end(&mut bytes);
+        let mut drained = Drained::default();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe
+                .by_ref()
+                .take(MAX_OUTPUT_BYTES)
+                .read_to_end(&mut drained.bytes);
+            let rest = io::copy(&mut pipe, &mut io::sink()).unwrap_or(0);
+            drained.cut = rest > 0;
         }
-        bytes
+        drained
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.arg("-c").arg(script);
+        command
+    }
+
+    fn is_alive(pid: libc::pid_t) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    #[test]
+    fn a_process_over_the_limit_is_stopped_with_its_background_children() {
+        let scratch = std::env::temp_dir().join(format!("narsor-bounded-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let pid_file = scratch.join("pid");
+        let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
+
+        let started = Instant::now();
+        let result = run_bounded(shell(&script), Duration::from_millis(200), None);
+
+        assert!(matches!(result, Err(Stopped::TimedOut)));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let pid: libc::pid_t = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // The killed child may take a moment to be reaped by its new parent.
+        let gone_by = Instant::now() + Duration::from_secs(2);
+        while is_alive(pid) && Instant::now() < gone_by {
+            thread::sleep(POLL_INTERVAL);
+        }
+        assert!(!is_alive(pid), "the background child {pid} still runs");
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn a_program_that_does_not_exist_is_a_spawn_error() {
+        let result = run_bounded(
+            Command::new("narsor-no-such-program"),
+            Duration::from_secs(5),
+            None,
+        );
+
+        assert!(matches!(result, Err(Stopped::Spawn(_))));
+    }
+
+    #[test]
+    fn output_over_the_limit_is_cut_and_the_process_still_ends() {
+        let script = format!("head -c {} /dev/zero", MAX_OUTPUT_BYTES + 100_000);
+
+        let finished = run_bounded(shell(&script), Duration::from_secs(20), None)
+            .unwrap_or_else(|_| panic!("the process did not end by itself"));
+
+        assert!(finished.success);
+        assert!(finished.stdout_cut);
+        assert_eq!(finished.stdout.len() as u64, MAX_OUTPUT_BYTES);
+    }
 }

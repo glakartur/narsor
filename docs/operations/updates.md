@@ -13,17 +13,22 @@ folder `{state}/narsor-server/catalog-sets/` when the first set is fetched.
 
 Set items have names with `/` (`team/ci-green`). So the id of an automation
 run can hold `/`, and the clients percent-encode it in a path (`%2F`). A
-proxy or a gateway in front of the server must pass `%2F` unchanged.
+proxy in front of the server must pass `%2F` unchanged. The Narsor gateway
+passes `%2F` inside a path segment unchanged. It refuses (`400`) a segment
+in which `%2F` leaves an empty, `.` or `..` part (`a%2F..`, `%2Fetc`,
+`a%2F%2Fb`).
 
 ### Update order
 
 1. Update the server.
-2. Update the observer worker. An earlier worker does not percent-encode
+2. Update the gateway (`narsor-admin upgrade --all`, or Helm), if the
+   instances are behind one. An earlier gateway refuses a path with `%2F`.
+3. Update the observer worker. An earlier worker does not percent-encode
    a run id that holds `/`.
-3. Update `narsor-cli`, `narsor` and `narsor-web`. An earlier client lists
+4. Update `narsor-cli`, `narsor` and `narsor-web`. An earlier client lists
    the set items, but has no `catalog-set` commands and no *Catalog sets*
    page.
-4. Register the sets. On Kubernetes, add the key `catalog-sets.yaml` to
+5. Register the sets. On Kubernetes, add the key `catalog-sets.yaml` to
    `narsor-catalog` and the fetch tokens to `narsor-observer-secrets`, then
    restart the server Pod.
 
