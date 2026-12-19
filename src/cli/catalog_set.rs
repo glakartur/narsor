@@ -4,6 +4,7 @@
 //! | --- | --- |
 //! | `catalog-set list [--json]` | the registered sets with their copy, updates and problems, and the problems of `catalog-sets.yaml` |
 //! | `catalog-set update [<PREFIX>] [--no-wait]` | asks for an update of one set or of all sets, and waits until it ends |
+//! | `catalog-set check` | asks for a local check of `catalog-sets.yaml` now, without a git update |
 //!
 //! The server does not wait for an update (KTD10): `update` asks for it,
 //! then reads the list every [`POLL_INTERVAL`] until no requested set is
@@ -61,6 +62,11 @@ pub enum CatalogSetCommand {
         #[arg(long)]
         no_wait: bool,
     },
+
+    /// Asks the server to read catalog-sets.yaml now instead of at its next
+    /// check (every 15 minutes). It updates only a due set, for example one
+    /// whose registration changed; it does not fetch the other sets.
+    Check,
 }
 
 /// What a command prints, and the failure it ends with, if any: `update`
@@ -112,6 +118,11 @@ pub trait CatalogSetApi: Send + Sync {
         &'a self,
         prefix: Option<&'a str>,
     ) -> BoxFuture<'a, std::result::Result<CatalogSetListResponse, ClientError>>;
+
+    /// Asks for a local check of the registration file now.
+    fn check_catalog_sets(
+        &self,
+    ) -> BoxFuture<'_, std::result::Result<CatalogSetListResponse, ClientError>>;
 }
 
 impl CatalogSetApi for ApiClient {
@@ -126,6 +137,12 @@ impl CatalogSetApi for ApiClient {
         prefix: Option<&'a str>,
     ) -> BoxFuture<'a, std::result::Result<CatalogSetListResponse, ClientError>> {
         Box::pin(ApiClient::update_catalog_sets(self, prefix))
+    }
+
+    fn check_catalog_sets(
+        &self,
+    ) -> BoxFuture<'_, std::result::Result<CatalogSetListResponse, ClientError>> {
+        Box::pin(ApiClient::check_catalog_sets(self))
     }
 }
 
@@ -171,6 +188,17 @@ where
         }
         CatalogSetCommand::Update { prefix, no_wait } => {
             update(api, prefix.as_deref(), no_wait, clock).await
+        }
+        CatalogSetCommand::Check => {
+            api.check_catalog_sets()
+                .await
+                .map_err(|error| failure("Could not check the catalog sets", error))?;
+            Ok(Outcome::done(
+                "The server checks catalog-sets.yaml now. It updates only a set that is due, \
+                 for example one whose registration changed. Follow it with \
+                 `narsor-cli catalog-set list`.\n"
+                    .to_string(),
+            ))
         }
     }
 }

@@ -231,8 +231,11 @@ Properties of the runtime:
   answer as a queued input, as a person's answer; a held exit reaches it at
   its next poll. The runner protocol has no event delivery (D77, D78).
 - Shared catalog sets (D100) are kept up to date by a loop of
-  `narsor-server`, separate from the observer schedule. It checks every
-  60 s, reads `{catalog}/catalog-sets.yaml`, and updates each due set with
+  `narsor-server`, separate from the observer schedule. Every 15 min, or
+  at once on the owner's check (`POST /control/v1/catalog-sets/check`) or
+  update request, it reads `{catalog}/catalog-sets.yaml` and the set
+  statuses (no git), and updates each due set (at most once a day after a
+  success) with
   `narsor-exec` (`catalog_sets/`): fetch, copy the listed items into a new
   generation, swap the link `{catalog}/sets/<prefix>`, and write the status
   to `{state}/narsor-server/catalog-sets/<prefix>.json`. One set's failure

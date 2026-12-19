@@ -71,6 +71,10 @@ pub(super) fn routes() -> Router<AppState> {
             "/control/v1/catalog-sets/update",
             post(post_catalog_sets_update),
         )
+        .route(
+            "/control/v1/catalog-sets/check",
+            post(post_catalog_sets_check),
+        )
 }
 
 /// Runs blocking file work off the async threads.
@@ -587,6 +591,22 @@ async fn post_catalog_sets_update(
             },
         }
     })?;
+    Ok((StatusCode::ACCEPTED, Json(list)))
+}
+
+/// `POST /control/v1/catalog-sets/check` — wakes the server loop for a
+/// local check of `catalog-sets.yaml` now and answers `202` with the list
+/// at once. It asks for no git update: the pass updates only a due set, for
+/// example one whose registration changed. The body is ignored.
+async fn post_catalog_sets_check(
+    State(state): State<AppState>,
+) -> Result<(StatusCode, Json<CatalogSetListResponse>), ApiError> {
+    let sets = catalog_sets(&state)?;
+    let list = blocking(move || {
+        sets.check();
+        sets.list()
+    })
+    .await?;
     Ok((StatusCode::ACCEPTED, Json(list)))
 }
 

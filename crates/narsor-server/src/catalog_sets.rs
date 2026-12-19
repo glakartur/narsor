@@ -32,8 +32,10 @@ use narsor_protocol::controller::{CatalogSetListResponse, CatalogSetView};
 use narsor_shared::git::without_credentials;
 use tokio::sync::Notify;
 
-/// How often the loop checks whether a set is due.
-pub const CHECK_INTERVAL: Duration = Duration::from_secs(60);
+/// How often the loop reads `catalog-sets.yaml` and the set statuses to
+/// find a due set. The check is local; git runs only for a due set, at most
+/// once a day per set after a success (see `SetSync::due`).
+pub const CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 /// Why an update request was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,6 +150,14 @@ impl CatalogSets {
         }
         self.wake.notify_one();
         Ok(())
+    }
+
+    /// Wakes the loop for a local check now: it reads `catalog-sets.yaml`,
+    /// removes unregistered sets and updates only the due ones (for example
+    /// a set whose registration changed). Asks for no update and does not
+    /// wait for the pass.
+    pub fn check(&self) {
+        self.wake.notify_one();
     }
 
     /// One pass at `now`: removes unregistered sets and syncs every due set
@@ -337,7 +347,8 @@ fn panic_text(panic: &Box<dyn std::any::Any + Send>) -> String {
 }
 
 /// Starts the loop: a sweep of unfinished generations, the first pass at
-/// once, then a pass every [`CHECK_INTERVAL`] or on an owner's request. The
+/// once, then a pass every [`CHECK_INTERVAL`], on an owner's request or on
+/// an owner's check. The
 /// handle is dropped with the daemon's runtime.
 pub fn spawn_loop(sets: Arc<CatalogSets>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
