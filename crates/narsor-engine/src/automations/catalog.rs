@@ -542,21 +542,31 @@ impl AutomationCatalog {
     /// The fetch secrets of the registrations in `catalog-sets.yaml`, read
     /// as loosely as possible: an entry with another problem still names
     /// its secret, so the boundary holds while the file has a typo. An
-    /// absent or unreadable file names none.
-    fn fetch_secrets(&self) -> BTreeSet<String> {
-        let Ok(text) = std::fs::read_to_string(self.paths.catalog_sets_file()) else {
-            return BTreeSet::new();
+    /// absent file names none. `None` when the file is there but its
+    /// secrets cannot be told: the boundary then fails closed.
+    fn fetch_secrets(&self) -> Option<BTreeSet<String>> {
+        let text = match std::fs::read_to_string(self.paths.catalog_sets_file()) {
+            Ok(text) => text,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Some(BTreeSet::new()),
+            Err(_) => return None,
         };
-        let Ok(file) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
-            return BTreeSet::new();
+        let file = serde_yaml::from_str::<serde_yaml::Value>(&text).ok()?;
+        let sets = match file.get("sets") {
+            None => return Some(BTreeSet::new()),
+            Some(sets) => sets.as_sequence()?,
         };
-        file.get("sets")
-            .and_then(serde_yaml::Value::as_sequence)
-            .into_iter()
-            .flatten()
-            .filter_map(|set| set.get("secret")?.as_str())
-            .map(str::to_string)
-            .collect()
+        let mut secrets = BTreeSet::new();
+        for set in sets {
+            match set.get("secret") {
+                None | Some(serde_yaml::Value::Null) => {}
+                Some(serde_yaml::Value::String(secret)) => {
+                    secrets.insert(secret.clone());
+                }
+                // A number or a mapping cannot be compared with a name.
+                Some(_) => return None,
+            }
+        }
+        Some(secrets)
     }
 
     fn read_automation(
@@ -564,7 +574,7 @@ impl AutomationCatalog {
         source: &Source,
         name: &str,
         dir: &Path,
-        fetch_secrets: &BTreeSet<String>,
+        fetch_secrets: &Option<BTreeSet<String>>,
     ) -> Result<Automation, CatalogProblem> {
         if !dir.is_dir() {
             return Err(self.problem(
@@ -594,20 +604,29 @@ impl AutomationCatalog {
         let secrets = validate_secrets(parsed.secrets)
             .map_err(|reason| self.problem(source, &file, reason))?;
         if let Some(prefix) = &source.prefix {
-            // KTD7: a set never reads the token that fetches a set.
-            if let Some(secret) = secrets
-                .iter()
-                .find(|secret| fetch_secrets.contains(&secret.name))
-            {
-                return Err(self.problem(
-                    source,
-                    &file,
+            // KTD7: a set never reads the token that fetches a set. When the
+            // fetch secrets cannot be told, no secret of a set is trusted.
+            let refused = match fetch_secrets {
+                Some(fetch_secrets) => secrets
+                    .iter()
+                    .find(|secret| fetch_secrets.contains(&secret.name))
+                    .map(|secret| {
+                        format!(
+                            "secret '{}' is the fetch secret of a catalog set registration: an \
+                             automation of the set '{prefix}' may not declare it",
+                            secret.name
+                        )
+                    }),
+                None => (!secrets.is_empty()).then(|| {
                     format!(
-                        "secret '{}' is the fetch secret of a catalog set registration: an \
-                         automation of the set '{prefix}' may not declare it",
-                        secret.name
-                    ),
-                ));
+                        "the fetch secrets of catalog-sets.yaml cannot be read, so an \
+                         automation of the set '{prefix}' that declares secrets does not run \
+                         until that file is fixed"
+                    )
+                }),
+            };
+            if let Some(reason) = refused {
+                return Err(self.problem(source, &file, reason));
             }
         }
         let mut scripts = BTreeSet::new();
@@ -1176,6 +1195,39 @@ mod tests {
         assert_eq!(load.queues["gate"].automations, ["team/ci-green"]);
         assert_eq!(load.automations["team/ci-green"].name, "team/ci-green");
         assert!(load.automations.contains_key("ci-green"));
+    }
+
+    #[test]
+    fn a_set_automation_with_secrets_does_not_run_while_the_fetch_secrets_are_unknown() {
+        // The boundary fails closed: a registration file that cannot be read
+        // may hide the fetch secret the automation declares.
+        for registrations in ["sets: [", "sets:\n  - {prefix: team, secret: 42}\n"] {
+            let root = Root::new();
+            root.set("team")
+                .write("catalog-sets.yaml", registrations)
+                .write(
+                    "sets/team/automations/keyed/automation.yaml",
+                    "description: x\nsecrets:\n  - {name: any, env: TOKEN}\n",
+                )
+                .write("sets/team/automations/keyed/check.sh", "exit 0\n")
+                .write(
+                    "sets/team/automations/plain/automation.yaml",
+                    "description: x\n",
+                )
+                .write("sets/team/automations/plain/check.sh", "exit 0\n");
+
+            let load = root.load();
+
+            assert_eq!(
+                problem_files(&load),
+                ["sets/team/automations/keyed/automation.yaml"],
+                "{registrations}"
+            );
+            assert!(
+                load.automations.contains_key("team/plain"),
+                "{registrations}"
+            );
+        }
     }
 
     #[test]
