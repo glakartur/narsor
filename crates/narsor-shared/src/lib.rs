@@ -39,3 +39,4 @@ pub mod pkce;
 pub mod process_liveness;
 pub mod qualified_name;
 pub mod run_paths;
+pub mod task_image_state;

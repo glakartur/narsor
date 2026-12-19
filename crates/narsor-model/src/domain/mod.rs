@@ -19,6 +19,7 @@ pub mod runner_snapshot;
 pub mod runtime_catalog;
 pub mod state;
 pub mod task;
+pub mod task_image_record;
 pub mod workflow_definition;
 pub mod workflow_execution;
 pub mod workspace;

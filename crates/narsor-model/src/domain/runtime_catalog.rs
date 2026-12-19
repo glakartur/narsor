@@ -225,7 +225,7 @@ impl ComponentSecretConfig {
     /// Adds the problems of the entry at `field` to `problems`, and refuses
     /// a target (an environment variable or a file) that an entry checked
     /// before already delivers: `targets` maps each target to that entry.
-    fn check(
+    pub(crate) fn check(
         &self,
         field: &str,
         targets: &mut BTreeMap<String, String>,
@@ -532,14 +532,14 @@ fn split_set_script(set: &str) -> Result<(&str, &str, &str), String> {
     Ok((prefix, component, file))
 }
 
-fn is_fingerprint(value: &str) -> bool {
+pub(crate) fn is_fingerprint(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn is_component_name(name: &str) -> bool {
+pub(crate) fn is_component_name(name: &str) -> bool {
     name.bytes()
         .next()
         .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
@@ -562,7 +562,7 @@ pub(crate) fn is_relative_inside(path: &str) -> bool {
 /// Why a home source's host path cannot be used, if it cannot. It must be
 /// absolute or start with `~`, and must name neither a filesystem root nor
 /// the Docker socket: either would hand the task the whole host.
-fn home_from_problem(from: &str) -> Option<String> {
+pub(crate) fn home_from_problem(from: &str) -> Option<String> {
     let path = Path::new(from);
     if !(from.starts_with('/') || from == "~" || from.starts_with("~/")) {
         return Some(format!(

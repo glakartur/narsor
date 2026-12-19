@@ -10,6 +10,7 @@ mod relay;
 mod repository;
 mod runner;
 mod task;
+mod task_image;
 mod usage;
 mod workflow;
 
@@ -23,6 +24,7 @@ pub use relay::*;
 pub use repository::*;
 pub use runner::*;
 pub use task::*;
+pub use task_image::*;
 pub use usage::*;
 pub use workflow::*;
 

@@ -72,46 +72,46 @@ impl RunPaths {
     /// discovery file and its token must never be written where somebody
     /// else can read or replace them.
     pub fn prepare(&self) -> Result<(), RunDirError> {
-        if let Some(parent) = self.dir.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| self.io(error))?;
-        }
-        match std::fs::DirBuilder::new()
-            .mode(RUN_DIR_MODE)
-            .create(&self.dir)
-        {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(self.io(error)),
-        }
-        let metadata = std::fs::symlink_metadata(&self.dir).map_err(|error| self.io(error))?;
-        let found = Found {
-            is_symlink: metadata.file_type().is_symlink(),
-            is_dir: metadata.is_dir(),
-            owner: metadata.uid(),
-            mode: metadata.mode(),
-        };
-        match verdict(&found, current_uid()) {
-            Verdict::Keep => Ok(()),
-            Verdict::Tighten => {
-                std::fs::set_permissions(&self.dir, std::fs::Permissions::from_mode(RUN_DIR_MODE))
-                    .map_err(|error| self.io(error))
-            }
-            Verdict::Refuse(reason) => Err(RunDirError {
-                dir: self.dir.clone(),
-                problem: Problem::Refused(reason),
-            }),
-        }
-    }
-
-    fn io(&self, error: std::io::Error) -> RunDirError {
-        RunDirError {
-            dir: self.dir.clone(),
-            problem: Problem::Io(error),
-        }
+        prepare_private_dir(&self.dir)
     }
 }
 
-/// The rendezvous directory cannot be used.
+/// Makes sure `dir` exists, belongs to this user, is not a symbolic link
+/// and has mode `0700`; [`RunPaths::prepare`] for any directory that holds
+/// private files (the task image state, too).
+pub fn prepare_private_dir(dir: &Path) -> Result<(), RunDirError> {
+    let io = |error: std::io::Error| RunDirError {
+        dir: dir.to_path_buf(),
+        problem: Problem::Io(error),
+    };
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent).map_err(io)?;
+    }
+    match std::fs::DirBuilder::new().mode(RUN_DIR_MODE).create(dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(io(error)),
+    }
+    let metadata = std::fs::symlink_metadata(dir).map_err(io)?;
+    let found = Found {
+        is_symlink: metadata.file_type().is_symlink(),
+        is_dir: metadata.is_dir(),
+        owner: metadata.uid(),
+        mode: metadata.mode(),
+    };
+    match verdict(&found, current_uid()) {
+        Verdict::Keep => Ok(()),
+        Verdict::Tighten => {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(RUN_DIR_MODE)).map_err(io)
+        }
+        Verdict::Refuse(reason) => Err(RunDirError {
+            dir: dir.to_path_buf(),
+            problem: Problem::Refused(reason),
+        }),
+    }
+}
+
+/// The rendezvous directory (or another private directory) cannot be used.
 #[derive(Debug)]
 pub struct RunDirError {
     dir: PathBuf,
