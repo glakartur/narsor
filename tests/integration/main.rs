@@ -35,6 +35,7 @@ mod branches;
 mod builtin_workflows;
 mod catalog_sets;
 mod claude_code_classification;
+mod cli_catalog_set;
 mod cli_conductor;
 mod cli_control_text;
 mod cli_conversation_text;

@@ -257,6 +257,14 @@ export class Api {
   observerQueues() { return this.get('/control/v1/observer-queues'); }
   observerQueue(queue) { return this.get(`/control/v1/observer-queues/${path(queue)}`); }
 
+  // The shared catalog sets of the owner. An update does not wait for the
+  // fetch: the answer is the list, with the sets `requested` or `updating`.
+  catalogSets() { return this.get('/control/v1/catalog-sets'); }
+  /** Asks for an update of the set `prefix`, or of every set when it is `null`. */
+  updateCatalogSets(prefix = null) {
+    return this.post('/control/v1/catalog-sets/update', prefix ? { prefix } : {});
+  }
+
   /**
    * The event stream from `cursor`: an async generator of envelopes
    * `{cursor, event}`. It ends when the server ends the stream; it throws

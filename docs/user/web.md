@@ -92,8 +92,9 @@ of the browser's own token.
 
 ## The screen
 
-The interface has four views, as the TUI has: *Tasks*, *History*,
-*Automations* and *Repositories*. Each view is a page with its own address:
+The interface has five views: *Tasks*, *History*, *Automations* and
+*Repositories*, as the TUI has, and *Catalog sets*. Each view is a page with
+its own address:
 
 | View | Address |
 |---|---|
@@ -101,6 +102,7 @@ The interface has four views, as the TUI has: *Tasks*, *History*,
 | *History* | `#/history`, or `#/history/<id>` with an archived task selected |
 | *Automations* | `#/automations`, or `#/automations/<queue>` with a queue open |
 | *Repositories* | `#/repositories` |
+| *Catalog sets* | `#/catalog-sets` |
 
 A new view is a new entry in the browser history, so the browser's back and
 forward buttons switch the views, and a reload comes back to the same place.
@@ -112,7 +114,7 @@ interface does not know opens *Tasks*.
   with the age of the data when not live), the name of the view shown, the
   default harness, the slots, the counters `?` (tasks that ask) and `!`
   (tasks with a problem) and the usage limits of the harnesses. The view name
-  (`Tasks ▾`) is a button: it drops down a menu with the four views, a
+  (`Tasks ▾`) is a button: it drops down a menu with the five views, a
   separator, then *Harness*, *Limit* and *Help*. There is no *Quit*: close
   the browser tab. In the menu `↓` / `↑` / `Home` / `End` move, `Enter`
   chooses, and `Esc` or a click outside closes it.
@@ -217,11 +219,14 @@ Changes are blocked while the connection is not live, as in the TUI.
 
 ### Catalog sets
 
-The **Catalog sets** page lists the [catalog sets](catalogue.md#catalog-sets)
-of the instance, as `narsor-cli catalog-set list` does: each set with its
-commit, its last update and its problems. **Update now** asks the server to
-update all sets, or one set. The page shows a set as updating until the
-update ends. Only the installation's owner can use it.
+The **Catalog sets** page (`#/catalog-sets`) lists the
+[catalog sets](catalogue.md#catalog-sets) of the instance, as
+`narsor-cli catalog-set list` does: each set with its commit, its last update
+and its problems, then the problems of `catalog-sets.yaml`. **Update now** at
+the top asks the server to update all sets; the button on a set updates only
+that set. The server does not wait for the fetch: the page shows the set as
+*update requested*, then *updating*, and reads the list again every 2 seconds
+until the update ends. Only the installation's owner can use it.
 
 ## Keyboard
 

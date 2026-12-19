@@ -1,5 +1,6 @@
 // The shell: the header with the view menu, the current view (tasks,
-// history, automations or repositories, each a page with its own address),
+// history, automations, repositories or catalog sets, each a page with its
+// own address),
 // the notification and the dialogs. Keyboard shortcuts (`keys.js`) follow
 // the TUI where they make sense in a browser; they do nothing while the
 // focus is in a text field.
@@ -16,6 +17,7 @@ import { History, focusHistoryRow } from './history.js';
 import { Help } from './help.js';
 import { useNow, useStore } from './hooks.js';
 import { Queues } from './queues.js';
+import { CatalogSets } from './sets.js';
 import { pageKeyAction } from '../keys.js';
 import { hashOf, routeOf } from '../store.js';
 import { TaskList } from './tasklist.js';
@@ -194,6 +196,7 @@ export function App({ store, onSignOut }) {
       onOpen=${() => setHistoryDetailsOpen(true)} onBack=${closeHistoryDetails} onClone=${openClone} />`,
     automations: () => html`<${Queues} store=${store} state=${state} onOpenTask=${openTask} />`,
     repositories: () => html`<${Repositories} store=${store} />`,
+    sets: () => html`<${CatalogSets} store=${store} />`,
   };
 
   return html`

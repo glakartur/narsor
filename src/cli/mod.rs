@@ -28,6 +28,8 @@
 //! Conversely a missing `--input` is [`EXIT_USAGE`], because nothing was run —
 //! which is also the code clap itself returns for a malformed command line.
 
+pub mod catalog_set;
+pub mod catalog_set_text;
 pub mod client_server;
 pub mod commands;
 pub mod control_text;
@@ -287,6 +289,14 @@ pub enum Command {
         command: queue::QueueCommand,
     },
 
+    /// The shared catalog sets of the instance: their copy, updates and
+    /// problems, and an update now.
+    CatalogSet {
+        /// What to do.
+        #[command(subcommand)]
+        command: catalog_set::CatalogSetCommand,
+    },
+
     /// The default agent harness of the daemon: which agent CLI runs new
     /// agent steps.
     Harness {
@@ -517,7 +527,8 @@ impl Command {
             | Command::Daemon { .. }
             | Command::Secret { .. }
             | Command::Image { .. }
-            | Command::Queue { .. } => false,
+            | Command::Queue { .. }
+            | Command::CatalogSet { .. } => false,
             // Configured by its own flags and environment only, like the
             // runner: it reads no Narsor configuration file. Its operator
             // subcommands talk to a control plane and need none either.
@@ -648,6 +659,9 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
             remote::task(command, &target, observer_run.as_deref(), &state, &flags).await
         }
         Command::Queue { command } => queue::queue(command, &target, &state, &flags).await,
+        Command::CatalogSet { command } => {
+            catalog_set::catalog_set(command, &target, &state, &flags).await
+        }
         Command::Harness { command } => remote::harness(command, &target, &state, &flags).await,
         Command::Usage { json } => remote::usage(json, &target, &state, &flags).await,
         Command::Auth { command } => remote::auth(command, &target, &config, &state, &flags).await,
