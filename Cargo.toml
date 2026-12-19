@@ -53,8 +53,6 @@ strip = "symbols"
 narsor-protocol = { path = "crates/narsor-protocol" }
 narsor-shared = { path = "crates/narsor-shared" }
 narsor-api-client = { path = "crates/narsor-api-client" }
-narsor-model = { path = "crates/narsor-model" }
-narsor-docker = { path = "crates/narsor-docker" }
 
 tokio = { version = "1", features = ["full"] }
 
@@ -105,6 +103,7 @@ narsor-web = { path = "crates/narsor-web" }
 narsor-controller = { path = "crates/narsor-controller" }
 # The login through the real gateway (tests/integration/gateway_login.rs).
 narsor-auth = { path = "crates/narsor-auth", features = ["test-support"] }
+narsor-api-client = { path = "crates/narsor-api-client", features = ["test-support"] }
 narsor-gateway = { path = "crates/narsor-gateway" }
 narsor-controller-client = { path = "crates/narsor-controller-client" }
 narsor-controller-runtime = { path = "crates/narsor-controller-runtime" }
