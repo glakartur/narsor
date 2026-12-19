@@ -14,11 +14,6 @@ use crate::domain::without_unsafe_chars;
 /// How many characters of a commit the text shows.
 const SHORT_COMMIT: usize = 12;
 
-/// `text` cleaned of what a terminal would act on.
-fn clean(text: &str) -> String {
-    without_unsafe_chars(text)
-}
-
 /// `catalog-set list`: one block per set, then the problems of
 /// `catalog-sets.yaml`.
 pub fn catalog_set_list_output(listing: &CatalogSetListResponse, now: DateTime<Utc>) -> String {
@@ -102,7 +97,7 @@ fn failed_since(set: &CatalogSetView, since: DateTime<Utc>) -> bool {
 /// `team: updated to <commit>`, `team: the update failed`, or what it
 /// still waits for.
 fn result_line(set: &CatalogSetView, since: DateTime<Utc>) -> String {
-    let prefix = clean(&set.prefix);
+    let prefix = without_unsafe_chars(&set.prefix);
     if set.updating {
         return format!("{prefix}: updating");
     }
@@ -121,19 +116,22 @@ fn result_line(set: &CatalogSetView, since: DateTime<Utc>) -> String {
 /// One set: what it is, where it comes from, its copy, its updates and its
 /// problems.
 fn set_block(set: &CatalogSetView, now: DateTime<Utc>) -> String {
-    let mut lines = vec![clean(&set.prefix)];
+    let mut lines = vec![without_unsafe_chars(&set.prefix)];
     if let Some(name) = &set.name {
-        lines.push(format!("  name: {}", clean(name)));
+        lines.push(format!("  name: {}", without_unsafe_chars(name)));
     }
     if let Some(description) = set.description.as_deref().filter(|text| !text.is_empty()) {
-        lines.push(format!("  description: {}", clean(description)));
+        lines.push(format!(
+            "  description: {}",
+            without_unsafe_chars(description)
+        ));
     }
-    lines.push(format!("  url: {}", clean(&set.url)));
+    lines.push(format!("  url: {}", without_unsafe_chars(&set.url)));
     lines.push(format!(
         "  ref: {}",
         set.git_ref
             .as_deref()
-            .map(clean)
+            .map(without_unsafe_chars)
             .unwrap_or_else(|| "the default branch".to_string())
     ));
     lines.push(format!(
@@ -161,7 +159,7 @@ fn set_block(set: &CatalogSetView, now: DateTime<Utc>) -> String {
         lines.push("  state: update requested".to_string());
     }
     for problem in &set.problems {
-        lines.push(format!("  problem: {}", clean(problem)));
+        lines.push(format!("  problem: {}", without_unsafe_chars(problem)));
     }
     let mut out = lines.join("\n");
     out.push('\n');
@@ -175,12 +173,15 @@ fn registration_problems(listing: &CatalogSetListResponse) -> String {
     }
     let mut out = String::from("\nProblems of catalog-sets.yaml:\n");
     for problem in &listing.problems {
-        out.push_str(&format!("  {}\n", clean(problem)));
+        out.push_str(&format!("  {}\n", without_unsafe_chars(problem)));
     }
     out
 }
 
 /// The first characters of a commit id.
 fn short_commit(commit: &str) -> String {
-    clean(commit).chars().take(SHORT_COMMIT).collect()
+    without_unsafe_chars(commit)
+        .chars()
+        .take(SHORT_COMMIT)
+        .collect()
 }

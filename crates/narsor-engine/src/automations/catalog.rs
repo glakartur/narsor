@@ -45,7 +45,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::domain::catalog_set::{set_prefix_problem, split_qualified, QUALIFIED_SEPARATOR};
+use crate::domain::catalog_set::{qualify, set_prefix_problem, split_qualified};
 use crate::domain::observer_name::{name_like_problem, param_name_problem, queue_name_problem};
 use crate::observers::store::script_digest;
 use crate::observers::{
@@ -266,7 +266,7 @@ pub(crate) fn problem_queue_name(file: &Path) -> Option<String> {
         return Some(stem.to_string());
     }
     let prefix = set_part(parent, QUEUES_DIR)?;
-    Some(format!("{prefix}{QUALIFIED_SEPARATOR}{stem}"))
+    Some(qualify(prefix, stem))
 }
 
 /// Whether the catalogue file `file` (relative to the catalogue root) is the
@@ -420,14 +420,17 @@ impl AutomationCatalog {
         let mut load = AutomationCatalogLoad::default();
         let mut sources = vec![Source::local(self.paths.root())];
         sources.extend(self.set_sources(&mut load.problems));
-        let fetch_secrets = self.fetch_secrets();
+        // Only an automation of a set is checked against the fetch secrets.
+        let fetch_secrets = if sources.iter().any(|source| source.prefix.is_some()) {
+            self.fetch_secrets()
+        } else {
+            Some(BTreeSet::new())
+        };
         let mut invalid = BTreeSet::new();
-        let mut listed = BTreeSet::new();
         for source in &sources {
             let dir = source.dir.join(AUTOMATIONS_DIR);
             for (name, path) in self.list(source, &dir, &mut load.problems) {
                 let qualified = source.qualified(&name);
-                listed.insert(qualified.clone());
                 match self.read_automation(source, &name, &path, &fetch_secrets) {
                     Ok(automation) => {
                         load.automations.insert(qualified, automation);
@@ -442,7 +445,6 @@ impl AutomationCatalog {
         let known = KnownAutomations {
             valid: &load.automations,
             invalid: &invalid,
-            listed: &listed,
         };
         let mut queues = BTreeMap::new();
         for source in &sources {
@@ -835,7 +837,7 @@ impl Source {
     /// The name of the item `name` of this source: qualified for a set.
     fn qualified(&self, name: &str) -> String {
         match &self.prefix {
-            Some(prefix) => format!("{prefix}{QUALIFIED_SEPARATOR}{name}"),
+            Some(prefix) => qualify(prefix, name),
             None => name.to_string(),
         }
     }
@@ -845,11 +847,14 @@ impl Source {
 struct KnownAutomations<'a> {
     valid: &'a BTreeMap<String, Automation>,
     invalid: &'a BTreeSet<String>,
-    /// Every automation directory, valid or not.
-    listed: &'a BTreeSet<String>,
 }
 
 impl KnownAutomations<'_> {
+    /// Whether the load found an automation directory `name`, valid or not.
+    fn is_listed(&self, name: &str) -> bool {
+        self.valid.contains_key(name) || self.invalid.contains(name)
+    }
+
     /// The automation a queue of `source` means by `written` (KTD12): in a
     /// set's queue, a plain name is the set's own automation when the set
     /// has it and the local one otherwise (AE5), and a qualified name of
@@ -868,7 +873,7 @@ impl KnownAutomations<'_> {
             Some(_) => Ok(written.to_string()),
             None => {
                 let own = source.qualified(written);
-                Ok(if self.listed.contains(&own) {
+                Ok(if self.is_listed(&own) {
                     own
                 } else {
                     written.to_string()

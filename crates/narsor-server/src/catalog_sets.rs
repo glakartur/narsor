@@ -151,7 +151,8 @@ impl CatalogSets {
     }
 
     /// One pass at `now`: removes unregistered sets and syncs every due set
-    /// in turn. Returns the status of each set it synced.
+    /// in turn, the requested ones first. Returns the status of each set it
+    /// synced.
     pub fn run_pass(&self, now: DateTime<Utc>) -> Vec<(String, SetStatus)> {
         let _pass = self
             .pass
@@ -165,9 +166,11 @@ impl CatalogSets {
         self.drop_requests_of_unusable(&registrations);
 
         let requested: BTreeSet<String> = self.requests().open.keys().cloned().collect();
-        let due = self
+        let mut due = self
             .sync
             .due(&registrations, now, &|prefix| requested.contains(prefix));
+        // A set an owner asked for goes first: they wait for it.
+        due.sort_by_key(|set| !requested.contains(&set.prefix));
         let mut synced = Vec::new();
         for set in due {
             let trigger = if requested.contains(&set.prefix) {

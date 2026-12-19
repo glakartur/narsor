@@ -44,7 +44,7 @@ use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::tasks::launch_refusal;
 use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::*;
-use crate::domain::catalog_set::{split_qualified, SetItemKind, QUALIFIED_SEPARATOR};
+use crate::domain::catalog_set::{qualify, split_qualified, SetItemKind, QUALIFIED_SEPARATOR};
 use crate::domain::TaskId;
 use crate::engine::actions::check_gate_answer;
 use crate::engine::HumanInputDelivery;
@@ -148,7 +148,7 @@ impl ProtocolService {
         };
         let in_set = |kind: SetItemKind, name: &str| {
             (!name.contains(QUALIFIED_SEPARATOR) && self.launch.set_has_item(prefix, kind, name))
-                .then(|| format!("{prefix}{QUALIFIED_SEPARATOR}{name}"))
+                .then(|| qualify(prefix, name))
         };
         if let Some(qualified) = in_set(SetItemKind::Workflow, &launch.workflow_id) {
             launch.workflow_id = qualified;

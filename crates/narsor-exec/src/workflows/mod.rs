@@ -49,9 +49,13 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::domain::catalog_set::{set_prefix_problem, split_qualified, QUALIFIED_SEPARATOR};
+use crate::catalog_sets::set_prefixes;
+use crate::domain::catalog_set::{
+    qualify, set_prefix_problem, split_qualified, QUALIFIED_SEPARATOR,
+};
 use crate::domain::{ActionConfig, ValidationError, WorkflowDefinition};
-use crate::persistence::paths::{QUEUES_DIR, SETS_DIR};
+use crate::persistence::paths::QUEUES_DIR;
+use crate::persistence::CatalogPaths;
 use crate::workflow::{load_from_str, validate_source, LoadError};
 
 pub use crate::persistence::paths::WORKFLOWS_DIR;
@@ -442,29 +446,19 @@ impl WorkflowResolver {
 
     /// `{root}/sets/<prefix>`: a link to the set's current copy.
     fn set_dir(&self, prefix: &str) -> PathBuf {
-        self.root.join(SETS_DIR).join(prefix)
+        CatalogPaths::new(&self.root).sets_dir().join(prefix)
     }
 
     /// The workflows of every set copy, by qualified name, sorted.
     fn set_entries(&self) -> Vec<WorkflowEntry> {
-        let Ok(entries) = std::fs::read_dir(self.root.join(SETS_DIR)) else {
-            return Vec::new();
-        };
-        let mut prefixes: Vec<String> = entries
-            .flatten()
-            .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
-            .filter(|prefix| set_prefix_problem(prefix).is_none())
-            .collect();
-        prefixes.sort();
-
         let mut listed = Vec::new();
-        for prefix in prefixes {
+        for prefix in set_prefixes(&CatalogPaths::new(&self.root).sets_dir()) {
             let mut names = definition_names_in(&self.set_dir(&prefix).join(WORKFLOWS_DIR));
             names.retain(|name| is_plain_name(name));
             names.sort();
             names.dedup();
             for name in names {
-                let qualified = format!("{prefix}{QUALIFIED_SEPARATOR}{name}");
+                let qualified = qualify(&prefix, &name);
                 let Ok(resolved) = self.resolve_name(&qualified) else {
                     continue;
                 };
@@ -575,7 +569,7 @@ fn qualify_set_queues(definition: &mut WorkflowDefinition, prefix: &str, set_dir
                 definition_file_in(&queues, &format!("{queue}.{extension}")).is_some()
             });
         if in_set {
-            watch.queue = format!("{prefix}{QUALIFIED_SEPARATOR}{queue}");
+            watch.queue = qualify(prefix, queue);
         }
     }
 }

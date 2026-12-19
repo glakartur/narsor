@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::domain::catalog_set::set_prefix_problem;
+use crate::persistence::atomic::{remove_file_if_exists, sync_parent_dir};
 use crate::persistence::{read_json, write_json_atomic, CatalogPaths, PersistenceError};
 
 /// The folder of all generations, inside `sets/`.
@@ -139,16 +140,6 @@ impl StagingGeneration {
     /// The folder to copy the set items into.
     pub fn path(&self) -> &Path {
         &self.path
-    }
-
-    /// The prefix of the set.
-    pub fn prefix(&self) -> &str {
-        &self.prefix
-    }
-
-    /// The generation name, `<commit12>-<unix-nanos>`.
-    pub fn generation(&self) -> &str {
-        &self.generation
     }
 }
 
@@ -258,7 +249,7 @@ impl SetStore {
             let _ = fs::remove_file(&temporary);
             SetStoreError::io(&link, source)
         })?;
-        sync_dir(&self.sets_dir);
+        sync_parent_dir(&link);
         Ok(generation_dir)
     }
 
@@ -317,7 +308,7 @@ impl SetStore {
         remove_file_if_exists(&link)?;
         self.remove_staging_links(prefix)?;
         remove_dir_all_if_exists(&self.generations_dir(prefix))?;
-        sync_dir(&self.sets_dir);
+        sync_parent_dir(&link);
         Ok(())
     }
 
@@ -414,6 +405,23 @@ impl SetStore {
     }
 }
 
+/// The names under `sets_dir` that are valid set prefixes, sorted: the
+/// set copies a reader looks into. A link and a plain folder both count, so
+/// a hand-made copy is read like a fetched one. An unreadable or missing
+/// `sets_dir` has none.
+pub fn set_prefixes(sets_dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(sets_dir) else {
+        return Vec::new();
+    };
+    let mut prefixes: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .filter(|prefix| set_prefix_problem(prefix).is_none())
+        .collect();
+    prefixes.sort();
+    prefixes
+}
+
 fn check_prefix(prefix: &str) -> Result<()> {
     match set_prefix_problem(prefix) {
         Some(problem) => Err(SetStoreError::InvalidPrefix {
@@ -477,26 +485,10 @@ fn create_dir_all(dir: &Path) -> Result<()> {
     fs::create_dir_all(dir).map_err(|source| SetStoreError::io(dir, source))
 }
 
-fn remove_file_if_exists(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Err(source) if source.kind() != ErrorKind::NotFound => Err(SetStoreError::io(path, source)),
-        _ => Ok(()),
-    }
-}
-
 fn remove_dir_all_if_exists(path: &Path) -> Result<()> {
     match fs::remove_dir_all(path) {
         Err(source) if source.kind() != ErrorKind::NotFound => Err(SetStoreError::io(path, source)),
         _ => Ok(()),
-    }
-}
-
-/// Makes the rename of a link durable. Best effort, like
-/// `narsor_store::atomic`: a failed `fsync` of a folder loses nothing that
-/// the next sync does not write again.
-fn sync_dir(dir: &Path) {
-    if let Ok(handle) = fs::File::open(dir) {
-        let _ = handle.sync_all();
     }
 }
 

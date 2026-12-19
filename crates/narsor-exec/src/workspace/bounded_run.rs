@@ -23,6 +23,27 @@ pub(crate) struct Finished {
     pub stdout_cut: bool,
 }
 
+impl Finished {
+    /// Why a git command that ended without success failed: its stderr, or
+    /// its exit status when it said nothing. `step` names the git command
+    /// (`git <step>`); without it the text is about `git`, and stderr is
+    /// given as it is.
+    pub fn failure_text(&self, step: Option<&str>) -> String {
+        let command = step.map_or_else(|| "git".to_string(), |step| format!("git {step}"));
+        let said = self.stderr.trim();
+        if !said.is_empty() {
+            return match step {
+                Some(_) => format!("{command} failed: {said}"),
+                None => said.to_string(),
+            };
+        }
+        match self.code {
+            Some(code) => format!("{command} exited with status {code}"),
+            None => format!("{command} was stopped by a signal"),
+        }
+    }
+}
+
 /// Why a process did not end by itself.
 pub(crate) enum Stopped {
     /// The process could not be started.

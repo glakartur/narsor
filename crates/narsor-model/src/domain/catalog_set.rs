@@ -37,17 +37,16 @@ use narsor_shared::catalog_paths::{
     AUTOMATIONS_DIR, CATALOG_SETS_FILE, COMPONENTS_DIR, QUEUES_DIR, REPOSITORIES_DIR, WORKFLOWS_DIR,
 };
 
+pub use narsor_shared::qualified_name::{
+    plain_part, qualify, set_prefix_problem, split_qualified, MAX_SET_PREFIX_LEN,
+    QUALIFIED_SEPARATOR,
+};
+
 use crate::domain::observer_name::name_like_problem;
 use crate::domain::runtime_catalog::is_relative_inside;
 
 /// The only set file version this server reads.
 pub const SET_FILE_VERSION: u32 = 1;
-
-/// Longest set prefix.
-pub const MAX_SET_PREFIX_LEN: usize = 32;
-
-/// The separator of a qualified name `<prefix>/<name>`.
-pub const QUALIFIED_SEPARATOR: char = '/';
 
 /// The kinds of items a set can hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -310,35 +309,6 @@ impl RegisteredSet {
         }
         problems
     }
-}
-
-/// Why `value` is not a valid set prefix, if it is not:
-/// 1–[`MAX_SET_PREFIX_LEN`] characters of `[a-z0-9-]`, starting with a
-/// letter or a digit.
-pub fn set_prefix_problem(value: &str) -> Option<String> {
-    let valid = value.len() <= MAX_SET_PREFIX_LEN
-        && value
-            .bytes()
-            .next()
-            .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
-    (!valid).then(|| {
-        format!(
-            "'{value}' is not valid: use 1-{MAX_SET_PREFIX_LEN} characters of [a-z0-9-], \
-             starting with a letter or a digit"
-        )
-    })
-}
-
-/// The prefix and the plain name of a qualified name `<prefix>/<name>`:
-/// exactly one `/`, with both parts non-empty. `None` for a plain name or
-/// any other shape. The parts are not checked against their rules.
-pub fn split_qualified(name: &str) -> Option<(&str, &str)> {
-    let (prefix, plain) = name.split_once(QUALIFIED_SEPARATOR)?;
-    (!prefix.is_empty() && !plain.is_empty() && !plain.contains(QUALIFIED_SEPARATOR))
-        .then_some((prefix, plain))
 }
 
 /// Why `value` is not a valid name of an item type, if it is not. A value

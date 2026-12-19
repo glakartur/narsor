@@ -25,7 +25,7 @@ use super::catalog_set_text::{
 };
 use super::commands::{CliError, Result};
 use super::remote::failure;
-use super::task_text::safe_json;
+use super::task_text::safe_json_output;
 use crate::api::{ApiClient, ClientError, ServerTarget};
 use crate::config::Flags;
 use crate::controller_protocol::CatalogSetListResponse;
@@ -159,7 +159,7 @@ where
                 .await
                 .map_err(|error| failure("Could not list the catalog sets", error))?;
             if json {
-                return json_output(&listing).map(Outcome::done);
+                return safe_json_output(&listing).map(Outcome::done);
             }
             Ok(Outcome::done(catalog_set_list_output(
                 &listing,
@@ -238,12 +238,4 @@ fn update_failure(prefix: Option<&str>, error: ClientError) -> CliError {
         ),
         (None, error) => failure("Could not update the catalog sets", error),
     }
-}
-
-/// `value` as pretty JSON, cleaned like `task show --json`, with a final
-/// newline.
-fn json_output<T: serde::Serialize>(value: &T) -> Result<String> {
-    safe_json(value)
-        .map(|json| format!("{json}\n"))
-        .map_err(|error| CliError::failure(format!("Could not write JSON: {error}")))
 }

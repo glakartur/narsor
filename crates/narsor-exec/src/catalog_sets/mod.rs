@@ -11,7 +11,7 @@ pub mod store;
 pub mod sync;
 
 pub use fetch::{FetchError, GitSetFetcher, RemotePolicy, SetFetcher};
-pub use store::{SetEntries, SetMeta, SetStore, SetStoreError, StagingGeneration};
+pub use store::{set_prefixes, SetEntries, SetMeta, SetStore, SetStoreError, StagingGeneration};
 pub use sync::{
     fingerprint, ReadRegistrations, RegistrationEntry, SetStatus, SetSync, SyncTrigger,
 };

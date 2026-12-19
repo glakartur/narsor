@@ -55,6 +55,7 @@ use futures::future::FutureExt as _;
 use futures::stream::{self, Stream, StreamExt as _};
 pub use narsor_shared::api_error::ClientError;
 use narsor_shared::api_error::{handle_json_response, service_unavailable};
+use narsor_shared::qualified_name::{set_prefix_problem, MAX_SET_PREFIX_LEN};
 use reqwest::StatusCode;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -1417,9 +1418,6 @@ impl ApiClient {
     }
 }
 
-/// The longest set prefix (`narsor_model::domain::catalog_set`).
-const MAX_SET_PREFIX_LEN: usize = 32;
-
 /// `value` as one path segment. A plain name must not be empty or able to
 /// leave its segment (`/`, `?`, `#`, `%`, `..`, whitespace or control
 /// characters). A qualified name `<prefix>/<name>` of a shared catalog
@@ -1430,7 +1428,7 @@ fn path_segment(what: &str, value: &str) -> Result<String, ClientError> {
     let Some((prefix, name)) = value.split_once('/') else {
         return plain_segment(what, value).map(str::to_string);
     };
-    if !is_set_prefix(prefix) {
+    if set_prefix_problem(prefix).is_some() {
         return Err(ClientError::Request {
             code: "invalid_identifier".to_string(),
             message: format!(
@@ -1441,19 +1439,6 @@ fn path_segment(what: &str, value: &str) -> Result<String, ClientError> {
         });
     }
     Ok(format!("{prefix}%2F{}", plain_segment(what, name)?))
-}
-
-/// Whether `value` is a valid set prefix: 1-[`MAX_SET_PREFIX_LEN`]
-/// characters of `[a-z0-9-]`, starting with a letter or a digit.
-fn is_set_prefix(value: &str) -> bool {
-    value.len() <= MAX_SET_PREFIX_LEN
-        && value
-            .bytes()
-            .next()
-            .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
 /// `value` as one path segment of a plain name: refused when it is empty or

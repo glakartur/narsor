@@ -18,13 +18,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use narsor_shared::git::{check_https_remote, without_credentials, RemoteWording};
+use narsor_shared::git::{check_https_remote, RemoteWording};
 use thiserror::Error;
 
 use crate::workspace::bounded_run::{run_bounded, Stopped, Watch};
 use crate::workspace::provisioner::{
     check_ref, check_remote, git_command, pinned_credential_args, pinned_credential_helper,
-    redact_credentials, GitAccess, WorkspaceError,
+    redact_credentials, redact_remote, GitAccess, WorkspaceError,
 };
 
 /// The time limit of each git command of a fetch.
@@ -125,12 +125,6 @@ impl GitSetFetcher {
         self
     }
 
-    /// The same fetcher with another time limit of each git command.
-    pub fn with_command_limit(mut self, limit: Duration) -> Self {
-        self.command_limit = limit;
-        self
-    }
-
     fn check(&self, url: &str, git_ref: Option<&str>) -> Result<(), FetchError> {
         check_remote("", url).map_err(refusal)?;
         if self.policy == RemotePolicy::HttpsOnly {
@@ -186,22 +180,17 @@ impl GitSetFetcher {
                     FetchError::Failed(format!("could not wait for git: {error}"))
                 }
             })?;
-        // A command can end between two checks with the folder already
-        // too large.
-        if folder_size(target) > limit {
+        // A command that writes the folder (fetch, checkout) can end between
+        // two checks with the folder already too large. The other steps
+        // write nothing that counts.
+        if matches!(step, "fetch" | "checkout") && folder_size(target) > limit {
             return Err(FetchError::TooLarge { limit });
         }
         if !finished.success {
-            let said = finished.stderr.trim();
-            let reason = if said.is_empty() {
-                match finished.code {
-                    Some(code) => format!("git {step} exited with status {code}"),
-                    None => format!("git {step} was stopped by a signal"),
-                }
-            } else {
-                format!("git {step} failed: {said}")
-            };
-            return Err(FetchError::Failed(clean(&reason, url)));
+            return Err(FetchError::Failed(redact_remote(
+                &finished.failure_text(Some(step)),
+                url,
+            )));
         }
         // Only a listing has long output: one that reached the cap of the
         // runner may be cut, so it is refused rather than counted short.
@@ -312,11 +301,6 @@ fn refusal(error: WorkspaceError) -> FetchError {
     }
 }
 
-/// `text` without the credentials of `url` or of any other URL in it.
-fn clean(text: &str, url: &str) -> String {
-    redact_credentials(&text.replace(url, &without_credentials(url)))
-}
-
 /// A failed fetch of a full commit id: some git hosts refuse it.
 fn with_commit_advice(error: FetchError, git_ref: Option<&str>) -> FetchError {
     match (error, git_ref) {
@@ -344,13 +328,15 @@ fn folder_size(dir: &Path) -> u64 {
             continue;
         };
         for entry in entries.flatten() {
-            let Ok(metadata) = entry.path().symlink_metadata() else {
+            // The type of the entry itself: a link is neither followed nor
+            // counted.
+            let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-            if metadata.is_dir() {
+            if file_type.is_dir() {
                 pending.push(entry.path());
-            } else if metadata.is_file() {
-                total += metadata.len();
+            } else if file_type.is_file() {
+                total += entry.metadata().map_or(0, |metadata| metadata.len());
             }
         }
     }

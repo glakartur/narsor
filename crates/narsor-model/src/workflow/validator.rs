@@ -25,9 +25,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 use crate::config::{effort_rank, tier_rank, EFFORT_SCALE, MODEL_TIERS};
-use crate::domain::catalog_set::qualified_name_problem;
 use crate::domain::is_usable_directory_name;
-use crate::domain::observer_name::{param_name_problem, queue_name_problem};
+use crate::domain::observer_name::{param_name_problem, qualified_queue_name_problem};
 use crate::domain::{
     ActionConfig, AgentActionConfig, DecisionConfig, DecisionMaker, DefinitionShape,
     GateWatchConfig, ImageSpec, OutputLabel, ProfileActionConfig, PromptPart, PromptText,
@@ -575,7 +574,7 @@ fn validate_gate_watch(
         invalid(format!(
             "'queue' cannot be templated ('{queue}'): name the queue explicitly"
         ));
-    } else if let Some(reason) = qualified_name_problem(&watch.queue, queue_name_problem) {
+    } else if let Some(reason) = qualified_queue_name_problem(&watch.queue) {
         invalid(format!("invalid 'queue': {reason}"));
     }
     for problem in watch

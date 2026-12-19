@@ -36,8 +36,9 @@ use sha2::{Digest, Sha256};
 use super::fetch::SetFetcher;
 use super::store::{SetMeta, SetStore, SetStoreError, StagingGeneration};
 use crate::domain::catalog_set::{RegisteredSet, Registrations, SetFile, SetItemKind};
+use crate::materials::hex;
 use crate::persistence::{read_json, write_json_atomic, CatalogPaths, PersistenceError};
-use crate::workspace::provisioner::redact_credentials;
+use crate::workspace::provisioner::redact_remote;
 
 /// The next attempt after a successful sync.
 pub const SUCCESS_INTERVAL_HOURS: i64 = 24;
@@ -186,10 +187,7 @@ pub fn fingerprint(set: &RegisteredSet) -> String {
         hash.update(part.len().to_le_bytes());
         hash.update(part.as_bytes());
     }
-    hash.finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hex(&hash.finalize())
 }
 
 /// Syncs the registered sets of one catalog into its [`SetStore`].
@@ -333,7 +331,7 @@ impl SetSync {
                 next_attempt_at: now + Duration::hours(FAILURE_INTERVAL_HOURS),
                 problems: problems
                     .iter()
-                    .map(|problem| clean(problem, &set.url))
+                    .map(|problem| redact_remote(problem, &set.url))
                     .collect(),
             },
         )
@@ -385,33 +383,6 @@ impl SetSync {
         }
         removed.sort();
         Ok(removed)
-    }
-
-    /// One pass: reads the registrations, removes unregistered sets, and
-    /// syncs every due set. Returns the registrations it read and the
-    /// status of each set it synced.
-    pub fn run_pass(
-        &self,
-        now: DateTime<Utc>,
-        requested: &dyn Fn(&str) -> bool,
-        trigger: SyncTrigger,
-    ) -> (ReadRegistrations, Vec<(String, SetStatus)>) {
-        let registrations = self.read_registrations();
-        if let Err(error) = self.remove_unregistered(&registrations) {
-            tracing::warn!(error = %error, "could not remove an unregistered catalog set");
-        }
-        let mut synced = Vec::new();
-        for set in self.due(&registrations, now, requested) {
-            match self.sync_one(set, now, trigger) {
-                Ok(status) => synced.push((set.prefix.clone(), status)),
-                Err(error) => tracing::warn!(
-                    prefix = %set.prefix,
-                    error = %error,
-                    "could not write the status of a catalog set"
-                ),
-            }
-        }
-        (registrations, synced)
     }
 
     fn status_file(&self, prefix: &str) -> PathBuf {
@@ -750,11 +721,6 @@ fn drop_staging(staging: StagingGeneration) {
     let _ = fs::remove_dir_all(staging.path());
 }
 
-/// `problem` without the credentials of `url` or of any other URL in it.
-fn clean(problem: &str, url: &str) -> String {
-    redact_credentials(&problem.replace(url, &without_credentials(url)))
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -884,6 +850,28 @@ mod tests {
                 .map(|meta| meta.commit)
         }
 
+        /// One pass the way the server runs it: removes unregistered sets
+        /// and syncs every due set.
+        fn pass(
+            &self,
+            now: DateTime<Utc>,
+            requested: bool,
+            trigger: SyncTrigger,
+        ) -> (ReadRegistrations, Vec<(String, SetStatus)>) {
+            let registrations = self.sync.read_registrations();
+            self.sync.remove_unregistered(&registrations).unwrap();
+            let synced = self
+                .sync
+                .due(&registrations, now, &|_| requested)
+                .into_iter()
+                .map(|set| {
+                    let status = self.sync.sync_one(set, now, trigger).unwrap();
+                    (set.prefix.clone(), status)
+                })
+                .collect();
+            (registrations, synced)
+        }
+
         fn fetch_dir_is_empty(&self) -> bool {
             fs::read_dir(self.sync.store().fetch_dir())
                 .map(|mut entries| entries.next().is_none())
@@ -986,7 +974,7 @@ mod tests {
         );
         fx.fetcher.serve(URL, "aaaa1111", &good_files());
 
-        let (_, synced) = fx.sync.run_pass(now(), &|_| false, SyncTrigger::Start);
+        let (_, synced) = fx.pass(now(), false, SyncTrigger::Start);
 
         let statuses: HashMap<_, _> = synced.into_iter().collect();
         assert!(statuses["b"].problems.is_empty());
@@ -1101,7 +1089,7 @@ mod tests {
         let calls = fx.fetcher.calls.load(Ordering::SeqCst);
 
         let later = now() + Duration::hours(48);
-        let (registrations, synced) = fx.sync.run_pass(later, &|_| true, SyncTrigger::Request);
+        let (registrations, synced) = fx.pass(later, true, SyncTrigger::Request);
 
         assert!(registrations.has_problems());
         assert!(synced.is_empty());

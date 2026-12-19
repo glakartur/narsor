@@ -13,10 +13,9 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-use super::remote_policy::without_credentials;
 use crate::workspace::bounded_run::{run_bounded, Finished, Stopped};
 use crate::workspace::provisioner::{
-    check_remote, git_command, redact_credentials, GitAccess, WorkspaceError,
+    check_remote, git_command, redact_remote, GitAccess, WorkspaceError,
 };
 
 pub const DEFAULT_LISTING_LIMIT: Duration = Duration::from_secs(20);
@@ -61,7 +60,10 @@ impl BranchLister for GitBranchLister {
         check_listable(remote)?;
         let answer = run_with_limit(ls_remote_command(remote), self.limit)?;
         if !answer.success {
-            return Err(BranchListError::Failed(failure_reason(&answer, remote)));
+            return Err(BranchListError::Failed(redact_remote(
+                &answer.failure_text(None),
+                remote,
+            )));
         }
         Ok(branch_names(&answer.stdout))
     }
@@ -97,20 +99,6 @@ fn run_with_limit(command: Command, limit: Duration) -> Result<Finished, BranchL
         Stopped::Wait(error) => BranchListError::Failed(format!("could not wait for git: {error}")),
         Stopped::Watch(reason) => BranchListError::Failed(reason),
     })
-}
-
-fn failure_reason(answer: &Finished, remote: &str) -> String {
-    let said = answer.stderr.trim();
-    let reason = if said.is_empty() {
-        match answer.code {
-            Some(code) => format!("git exited with status {code}"),
-            None => "git was stopped by a signal".to_string(),
-        }
-    } else {
-        said.to_string()
-    };
-    // Git repeats the remote as it was written, and that may hold a token.
-    redact_credentials(&reason.replace(remote, &without_credentials(remote)))
 }
 
 fn branch_names(stdout: &str) -> Vec<String> {

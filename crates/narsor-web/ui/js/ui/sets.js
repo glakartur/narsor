@@ -7,8 +7,8 @@
 // fetch supplied is shown as text.
 
 import { html, useEffect, useState } from '../lib.js';
-import { refusalReason } from '../store.js';
 import { dateTime } from '../text.js';
+import { ReadState, Spinner, useLoaded } from './read.js';
 
 /** How often the page reads the list while a set waits for or runs its update. */
 export const SETS_POLL_MS = 2000;
@@ -34,17 +34,8 @@ export function setState(set) {
 
 /** The page: reads the list, polls while an update waits or runs. */
 export function CatalogSets({ store }) {
-  const [read, setRead] = useState({ data: null, error: null, loading: true });
   const [tick, setTick] = useState(0);
-  useEffect(() => {
-    let live = true;
-    setRead((old) => ({ ...old, loading: true }));
-    store.api.catalogSets().then(
-      (data) => { if (live) setRead({ data, error: null, loading: false }); },
-      (error) => { if (live) setRead((old) => ({ data: old.data, error, loading: false })); },
-    );
-    return () => { live = false; };
-  }, [tick]);
+  const [read, setRead] = useLoaded(() => store.api.catalogSets(), tick);
   useEffect(() => {
     if (read.loading || !updatePending(read.data)) return undefined;
     const timer = setTimeout(() => setTick((value) => value + 1), SETS_POLL_MS);
@@ -64,11 +55,10 @@ export function CatalogSets({ store }) {
   return html`<main class="view-page" aria-label="Catalog sets">
     <section class="pane view-pane">
       <div class="pane-head">
-        <h2 class="details-title">Catalog sets${read.loading && read.data ? html` <span class="spinner" aria-hidden="true">⠋</span>` : ''}</h2>
+        <h2 class="details-title">Catalog sets<${Spinner} read=${read} /></h2>
       </div>
       <div class="view-body">
-        ${read.loading && !read.data && html`<p class="muted">loading…</p>`}
-        ${read.error && html`<p class="role-problem">${refusalReason(read.error)}</p>`}
+        <${ReadState} read=${read} />
         ${read.data && html`<${SetList} list=${read.data} onUpdate=${update} />`}
       </div>
     </section>

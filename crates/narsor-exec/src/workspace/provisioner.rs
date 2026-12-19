@@ -1016,6 +1016,13 @@ pub(crate) fn redact_credentials(text: &str) -> String {
     out
 }
 
+/// `text` without the credentials of the remote `url` or of any other URL
+/// in it. Git repeats a remote as it was written, and that may hold a token
+/// in a form [`redact_credentials`] alone does not see.
+pub(crate) fn redact_remote(text: &str, url: &str) -> String {
+    redact_credentials(&text.replace(url, &narsor_shared::git::without_credentials(url)))
+}
+
 /// Rejects a remote `git` would not read as a plain URL.
 ///
 /// Two cases matter. A value starting with `-` is read as an option, and the
