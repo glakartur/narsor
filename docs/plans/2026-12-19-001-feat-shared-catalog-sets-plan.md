@@ -1,7 +1,7 @@
 ---
 title: "feat: Shared catalog sets from git"
 type: feat
-status: active
+status: completed
 date: 2026-12-19
 origin: docs/brainstorms/2026-12-19-shared-catalog-sets-requirements.md
 depth: deep
