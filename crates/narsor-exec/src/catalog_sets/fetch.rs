@@ -247,6 +247,23 @@ impl SetFetcher for GitSetFetcher {
         self.run("fetch", target, &fetch, url)
             .map_err(|error| with_commit_advice(error, git_ref))?;
 
+        // A pack is compressed: a small fetch can expand to far more than
+        // the limit at checkout, faster than the size watch sees it. The
+        // tree's own sizes are known before anything is written.
+        let tree = self.run(
+            "ls-tree",
+            target,
+            &["ls-tree", "-r", "-l", "FETCH_HEAD"],
+            url,
+        )?;
+        let (entries, bytes) = tree_size(&tree);
+        if entries > MAX_TREE_ENTRIES || folder_size(target).saturating_add(bytes) > self.size_limit
+        {
+            return Err(FetchError::TooLarge {
+                limit: self.size_limit,
+            });
+        }
+
         self.run(
             "checkout",
             target,
@@ -255,6 +272,27 @@ impl SetFetcher for GitSetFetcher {
         )?;
         self.run("rev-parse", target, &["rev-parse", "HEAD"], url)
     }
+}
+
+/// The most entries a fetched tree may have; more is refused before
+/// checkout, as a tree too large.
+const MAX_TREE_ENTRIES: usize = 20_000;
+
+/// The number of entries and the sum of the blob sizes in the output of
+/// `git ls-tree -r -l` (`<mode> <type> <object> <size>\t<path>`). Entries
+/// without a size (a submodule) count as entries only.
+fn tree_size(listing: &str) -> (usize, u64) {
+    listing
+        .lines()
+        .filter_map(|line| line.split('\t').next())
+        .fold((0, 0), |(entries, bytes), head| {
+            let size = head
+                .split_whitespace()
+                .nth(3)
+                .and_then(|size| size.parse::<u64>().ok())
+                .unwrap_or(0);
+            (entries + 1, bytes.saturating_add(size))
+        })
 }
 
 fn refusal(error: WorkspaceError) -> FetchError {
@@ -312,4 +350,19 @@ fn folder_size(dir: &Path) -> u64 {
         }
     }
     total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tree_size_sums_blobs_and_counts_every_entry() {
+        let listing = "100644 blob 1111111111111111111111111111111111111111    2097152\tflows/large.bin\n\
+                       100755 blob 2222222222222222222222222222222222222222         12\tcheck sh.sh\n\
+                       160000 commit 3333333333333333333333333333333333333333       -\tvendor/lib\n";
+
+        assert_eq!(tree_size(listing), (3, 2_097_164));
+        assert_eq!(tree_size(""), (0, 0));
+    }
 }
