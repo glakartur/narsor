@@ -468,8 +468,8 @@ fn is_component_name(name: &str) -> bool {
 }
 
 /// Whether `path` is a non-empty relative path made only of normal
-/// components.
-fn is_relative_inside(path: &str) -> bool {
+/// components. Shared with the set file of a catalog set.
+pub(crate) fn is_relative_inside(path: &str) -> bool {
     !path.is_empty()
         && !path.contains('\\')
         && !path.chars().any(char::is_control)

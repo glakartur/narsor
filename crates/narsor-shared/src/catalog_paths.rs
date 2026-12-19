@@ -35,6 +35,13 @@ pub const RUNTIME_FILE: &str = "runtime.yaml";
 /// [`RUNTIME_DIR`]. Older catalogues keep it at the catalogue root.
 pub const COMPONENTS_DIR: &str = "components";
 
+/// Directory holding the local copies of the shared catalog sets (one
+/// entry per registered prefix), under the catalogue root.
+pub const SETS_DIR: &str = "sets";
+
+/// The registration file of the shared catalog sets, at the catalogue root.
+pub const CATALOG_SETS_FILE: &str = "catalog-sets.yaml";
+
 /// Resolves every path of the *catalogue* below a configurable root.
 ///
 /// What a deployment declares: the workflow definitions and the repository
@@ -95,6 +102,16 @@ impl CatalogPaths {
     /// `{root}/runtime/components`
     pub fn runtime_components_dir(&self) -> PathBuf {
         self.runtime_dir().join(COMPONENTS_DIR)
+    }
+
+    /// `{root}/sets`: the local copies of the shared catalog sets.
+    pub fn sets_dir(&self) -> PathBuf {
+        self.root.join(SETS_DIR)
+    }
+
+    /// `{root}/catalog-sets.yaml`: the registered shared catalog sets.
+    pub fn catalog_sets_file(&self) -> PathBuf {
+        self.root.join(CATALOG_SETS_FILE)
     }
 }
 

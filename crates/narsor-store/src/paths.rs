@@ -17,6 +17,8 @@
 //! {catalog}/queues/{name}.yaml       -- queues served by automations
 //! {catalog}/runtime/runtime.yaml     -- runtime catalogue: bundle, tools,
 //! {catalog}/runtime/components/…        task image and the scripts it names
+//! {catalog}/catalog-sets.yaml        -- registered shared catalog sets
+//! {catalog}/sets/{prefix}/…          -- local copies of the shared sets
 //!
 //! {state}/narsor-server/…            -- ServerStatePaths: the server's own state
 //!     daemon.instance.lock            -- held by the running daemon
@@ -53,8 +55,8 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_ROOT: &str = "./.narsor";
 
 pub use narsor_shared::catalog_paths::{
-    CatalogPaths, AUTOMATIONS_DIR, COMPONENTS_DIR, PROFILES_DIR, QUEUES_DIR, REPOSITORIES_DIR,
-    RUNTIME_DIR, RUNTIME_FILE, WORKFLOWS_DIR,
+    CatalogPaths, AUTOMATIONS_DIR, CATALOG_SETS_FILE, COMPONENTS_DIR, PROFILES_DIR, QUEUES_DIR,
+    REPOSITORIES_DIR, RUNTIME_DIR, RUNTIME_FILE, SETS_DIR, WORKFLOWS_DIR,
 };
 
 /// Directory holding every execution workspace, under the work root.
