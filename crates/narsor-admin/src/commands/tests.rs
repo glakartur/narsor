@@ -34,7 +34,6 @@ pub(crate) fn images(version: &str) -> ImageSet {
         server: image("server"),
         controller: image("controller"),
         runtime: image("runtime"),
-        task_base: image("task-base"),
         extra: BTreeMap::new(),
     }
 }
@@ -1147,6 +1146,32 @@ fn drop_protection(cluster: &FakeCluster) {
     contract.privileged_allowed = true;
     contract.host_path_allowed = true;
     contract.state_pvc_delete_allowed = true;
+}
+
+#[test]
+fn doctor_dry_runs_task_pods_from_the_runtime_bundle_without_a_runtime_catalogue() {
+    let cluster = FakeCluster::default();
+    add_ready(&cluster, &config(""), "alice", "1.4.0");
+    let catalog = cluster
+        .object(Some("narsor-u-alice"), "configmap", "narsor-catalog")
+        .unwrap()
+        .expect("the seeded catalogue");
+    assert!(catalog["data"].get("runtime.yaml").is_none(), "{catalog}");
+    cluster.dry_run_pods.borrow_mut().clear();
+
+    doctor_alice(&cluster, false)
+        .0
+        .expect("every outcome is delivered");
+
+    let pods = cluster.dry_run_pods.borrow();
+    assert!(!pods.is_empty());
+    for pod in pods.iter() {
+        assert_eq!(
+            pod["spec"]["containers"][0]["image"],
+            images("1.4.0").runtime.as_str(),
+            "{pod}"
+        );
+    }
 }
 
 #[test]

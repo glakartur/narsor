@@ -123,7 +123,6 @@ fn rendered(values: &Value, contract: &FakeContract) -> Vec<Value> {
          max_task_resources: {{ cpu_millicores: {max_cpu}, memory_mib: 4096 }}\n{}",
         contract.backend_yaml_extra
     );
-    let runtime = format!("task_image:\n  base: \"{}\"\n", image(values, "taskBase"));
     let container = |name: &str, set: &Value, mut resources: Value| {
         for kind in ["requests", "limits"] {
             for (resource, value) in set["resources"][kind].as_object().into_iter().flatten() {
@@ -155,11 +154,14 @@ fn rendered(values: &Value, contract: &FakeContract) -> Vec<Value> {
         &values["server"],
         json!({"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"memory": "1Gi"}}),
     );
-    let controller = container(
+    let mut controller = container(
         "controller",
         &values["controller"],
         json!({"requests": {"cpu": "50m", "memory": "64Mi"}, "limits": {"memory": "256Mi"}}),
     );
+    controller["env"] = json!([
+        {"name": "NARSOR_RUNTIME_BUNDLE", "value": image(values, "runtime")},
+    ]);
     vec![
         json!({
             "kind": "ConfigMap",
@@ -169,7 +171,7 @@ fn rendered(values: &Value, contract: &FakeContract) -> Vec<Value> {
         json!({
             "kind": "ConfigMap",
             "metadata": {"name": "narsor-catalog"},
-            "data": {"runtime.yaml": runtime},
+            "data": {"profile-default.yaml": "version: 1\n"},
         }),
         deployment("narsor-server", vec![catalog], server),
         deployment("narsor-controller", Vec::new(), controller),
@@ -218,6 +220,8 @@ pub struct FakeCluster {
     pub installed: RefCell<BTreeMap<String, Vec<Value>>>,
     /// `(namespace, name)` → the probe Pods.
     pub probe_pods: RefCell<BTreeMap<(String, String), Value>>,
+    /// The task Pods the cluster dry-ran, directly or for a probe Pod.
+    pub dry_run_pods: RefCell<Vec<Value>>,
 }
 
 impl FakeCluster {
@@ -711,6 +715,7 @@ impl Cluster for FakeCluster {
 /// What the contract's admission answers the controller.
 impl FakeCluster {
     fn admit_task_pod(&self, manifest: &Value) -> DryRun {
+        self.dry_run_pods.borrow_mut().push(manifest.clone());
         let contract = self.contract.borrow();
         let spec = &manifest["spec"];
         let privileged = spec["containers"]

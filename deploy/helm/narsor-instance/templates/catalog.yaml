@@ -2,8 +2,10 @@
 # The catalogue, seeded once and then owned by the user (key scheme in
 # files/catalog-init.sh). The server copies it at every start; edit it with
 # kubectl and restart the server (kubectl rollout restart
-# deploy/narsor-server). The controller reads runtime.yaml and the
-# profile-<id>.yaml keys from its read-only mount at every task start.
+# deploy/narsor-server). The controller reads the profile-<id>.yaml keys
+# from its read-only mount at every task start. The task image comes from
+# the record the owner publishes, and the runtime bundle from the
+# controller Deployment, so the catalogue has no runtime.yaml.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -16,10 +18,6 @@ metadata:
 data:
   profile-default.yaml: |
     version: 1
-  runtime.yaml: |
-    bundle: {{ .Values.images.runtime | quote }}
-    task_image:
-      base: {{ .Values.images.taskBase | quote }}
   {{- with .Values.catalog.files }}
   {{- toYaml . | nindent 2 }}
   {{- end }}

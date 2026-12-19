@@ -10,8 +10,9 @@ namespace: ""
 images:
   server: ""
   controller: ""
+  # The runtime bundle of the task Pods; the controller Deployment gets it
+  # as NARSOR_RUNTIME_BUNDLE, so an upgrade changes it.
   runtime: ""
-  taskBase: ""
 
 # Required: the OIDC issuer the server trusts and the audience of its tokens.
 oidc:
@@ -81,7 +82,8 @@ backend:
   # Optional name of the read-only Claude profile Secret.
   profileSecret: ""
   # The Secret the task credentials come from: each key is a secret name
-  # that runtime.yaml or a profile declares. The chart does not create it.
+  # that the published task image or a profile declares. The chart does not
+  # create it.
   taskSecret: narsor-task-secrets
 
 # Extra keys of the seeded catalogue ConfigMap (key scheme in

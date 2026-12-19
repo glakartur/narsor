@@ -15,7 +15,7 @@
 {{- if eq (include "narsor-instance.namespace" .) .Release.Namespace -}}
 {{- fail (printf "namespace %q is the release namespace; install the release in another namespace (for example narsor-system)" .Release.Namespace) -}}
 {{- end -}}
-{{- range $key := list "server" "controller" "runtime" "taskBase" -}}
+{{- range $key := list "server" "controller" "runtime" -}}
 {{- $image := toString (index $.Values.images $key) -}}
 {{- if not (regexMatch "^[a-z0-9.:_-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$" $image) -}}
 {{- fail (printf "images.%s %q must be an image by digest with its registry (<registry>/<repository>@sha256:<64 hex>)" $key $image) -}}

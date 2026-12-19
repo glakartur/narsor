@@ -73,7 +73,6 @@ pub fn instance_values(
         ("images.server", json!(images.server)),
         ("images.controller", json!(images.controller)),
         ("images.runtime", json!(images.runtime)),
-        ("images.taskBase", json!(images.task_base)),
         ("oidc.issuer", json!(config.oidc.issuer)),
         ("oidc.audience", json!(config.oidc.audience)),
         ("seed", json!(seed)),
@@ -150,7 +149,6 @@ mod tests {
             server: format!("r.example/narsor/server@{DIGEST}"),
             controller: format!("r.example/narsor/controller@{DIGEST}"),
             runtime: format!("r.example/narsor/runtime@{DIGEST}"),
-            task_base: format!("r.example/narsor/task-base@{DIGEST}"),
             extra: Default::default(),
         }
     }
@@ -171,7 +169,7 @@ mod tests {
         assert_eq!(values["user"], "alice");
         assert_eq!(values["namespace"], "narsor-u-alice");
         assert_eq!(values["seed"], true);
-        assert_eq!(values["images"]["taskBase"], image_set().task_base);
+        assert_eq!(values["images"]["runtime"], image_set().runtime);
         assert_eq!(
             values["owner"]["kubeSubjects"][0],
             json!({"kind": "Group", "name": "devs", "apiGroup": "rbac.authorization.k8s.io"})

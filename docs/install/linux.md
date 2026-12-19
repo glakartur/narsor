@@ -44,7 +44,7 @@ names the installed version.
 | Role | Installed programs | Use |
 | --- | --- | --- |
 | `local` | `narsor`, `narsor-cli`, `narsor-web`, `narsor-server`, `narsor-controller`, `narsor-runner`, `narsor-observer-worker` | Run the TUI, CLI and browser interface with the local server and controller. |
-| `frontend` | `narsor`, `narsor-cli`, `narsor-web` | Connect the TUI, CLI or browser interface to a separately operated server. |
+| `frontend` | `narsor`, `narsor-cli`, `narsor-web`, `narsor-controller` | Connect the TUI, CLI or browser interface to a separately operated server. `narsor-controller` checks and builds the task image that the frontends publish. |
 | `server` | `narsor-server`, `narsor-controller`, `narsor-runner`, `narsor-observer-worker` | Run a network control plane. Add `--with-frontend` to install the TUI, CLI and `narsor-web` too. See [Install a network server](server.md). |
 | `admin` | `narsor-admin` | Administer a multi-user Kubernetes platform. Writes no configuration; see [Install on Kubernetes](kubernetes.md). |
 
