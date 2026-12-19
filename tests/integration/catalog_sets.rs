@@ -169,9 +169,8 @@ fn a_url_beyond_the_policy_is_refused_before_git_runs() {
 
 #[test]
 fn a_fetch_past_the_size_limit_is_stopped_and_its_folder_removed() {
-    let root = TempRoot::new();
-    let (work, bare) = set_repository(root.path());
-    // Bytes that do not compress, so the fetched pack is as large as they are.
+    // Bytes that do not compress, so the fetched pack is as large as they
+    // are; and zeros, whose pack is small but which expand at checkout.
     let mut state: u64 = 0x2545_f491_4f6c_dd1d;
     let noise: Vec<u8> = (0..2 * 1024 * 1024)
         .map(|_| {
@@ -181,26 +180,32 @@ fn a_fetch_past_the_size_limit_is_stopped_and_its_folder_removed() {
             state as u8
         })
         .collect();
-    fs::write(work.join("flows/large.bin"), noise).unwrap();
-    git(&work, &["add", "."]);
-    git(&work, &["commit", "--quiet", "-m", "large"]);
-    git(&work, &["push", "--quiet", bare.to_str().unwrap(), "main"]);
-    let sync = local_sync(
-        root.path(),
-        GitSetFetcher::for_local_tests(root.path().join("git-home")).with_size_limit(256 * 1024),
-    );
+    let zeros = vec![0u8; 2 * 1024 * 1024];
+    for (case, content) in [("noise", noise), ("zeros", zeros)] {
+        let root = TempRoot::new();
+        let (work, bare) = set_repository(root.path());
+        fs::write(work.join("flows/large.bin"), content).unwrap();
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "--quiet", "-m", "large"]);
+        git(&work, &["push", "--quiet", bare.to_str().unwrap(), "main"]);
+        let sync = local_sync(
+            root.path(),
+            GitSetFetcher::for_local_tests(root.path().join("git-home"))
+                .with_size_limit(256 * 1024),
+        );
 
-    let status = sync
-        .sync_one(&registered("team", &bare, None), now(), SyncTrigger::Start)
-        .unwrap();
+        let status = sync
+            .sync_one(&registered("team", &bare, None), now(), SyncTrigger::Start)
+            .unwrap();
 
-    assert!(
-        status.problems.iter().any(|p| p.contains("larger than")),
-        "{status:?}"
-    );
-    assert!(sync.store().current("team").unwrap().is_none());
-    let leftovers = fs::read_dir(sync.store().fetch_dir())
-        .map(|entries| entries.count())
-        .unwrap_or(0);
-    assert_eq!(leftovers, 0);
+        assert!(
+            status.problems.iter().any(|p| p.contains("larger than")),
+            "{case}: {status:?}"
+        );
+        assert!(sync.store().current("team").unwrap().is_none(), "{case}");
+        let leftovers = fs::read_dir(sync.store().fetch_dir())
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        assert_eq!(leftovers, 0, "{case}");
+    }
 }
