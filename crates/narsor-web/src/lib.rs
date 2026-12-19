@@ -36,6 +36,7 @@ pub mod gateway;
 pub mod launch;
 pub mod paths;
 pub mod settings;
+pub mod task_image;
 
 use axum::extract::Path;
 use axum::http::{header, HeaderName, HeaderValue, StatusCode};

@@ -27,7 +27,15 @@
 //! or whose `Origin` is another site, is refused with `403` before anything
 //! else: a page of another site, even one whose name an attacker pointed at
 //! 127.0.0.1, can neither read the interface nor act through it.
+//!
+//! # Routes of `narsor-web` itself
+//!
+//! `GET /gateway/v1/info`, and in the server mode with `web.image_check`
+//! on, the task image routes of [`crate::task_image`]
+//! (`/gateway/v1/task-image…`, session token required). They are answered
+//! here and never sent to the server.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -42,6 +50,7 @@ use narsor_api_client::api::{ApiClient, ClientError, ForwardAuth};
 use tokio::sync::RwLock;
 
 use crate::settings::TokenMode;
+use crate::task_image::TaskImageService;
 
 /// The largest request body passed on (the interface sends small JSON).
 const BODY_LIMIT: usize = 16 * 1024 * 1024;
@@ -91,17 +100,27 @@ impl Upstream {
         }
     }
 
-    async fn forward(&self, request: &Forwarded) -> Result<reqwest::Response, ClientError> {
+    /// `call` with the current client; once more with a fresh client when
+    /// the server stopped answering and it can be found again.
+    pub(crate) async fn call<T, F, Fut>(&self, call: F) -> Result<T, ClientError>
+    where
+        F: Fn(ApiClient) -> Fut,
+        Fut: Future<Output = Result<T, ClientError>>,
+    {
         let current = self.client.read().await.clone();
-        let first = send(current, request).await;
+        let first = call(current).await;
         match (&first, &self.reconnect) {
             (Err(ClientError::Unavailable(_)), Some(reconnect)) => {
                 let fresh = reconnect().await.map_err(ClientError::Unavailable)?;
                 *self.client.write().await = fresh.clone();
-                send(fresh, request).await
+                call(fresh).await
             }
             _ => first,
         }
+    }
+
+    async fn forward(&self, request: &Forwarded) -> Result<reqwest::Response, ClientError> {
+        self.call(|client| send(client, request)).await
     }
 }
 
@@ -128,39 +147,64 @@ async fn send(client: ApiClient, request: &Forwarded) -> Result<reqwest::Respons
 
 /// What the gateway knows to answer a request.
 pub struct Gateway {
-    upstream: Upstream,
+    upstream: Arc<Upstream>,
     mode: TokenMode,
     /// The session token of the server mode.
     session: Option<String>,
     /// `Host` values accepted in the server mode.
     hosts: Vec<String>,
+    /// The task image check, when `web.image_check` is on.
+    task_image: Option<Arc<TaskImageService>>,
 }
 
 impl Gateway {
     /// A gateway to `upstream`. `port` is the port `narsor-web` listens on;
     /// `session` is required in the server mode.
-    pub fn new(upstream: Upstream, mode: TokenMode, session: Option<String>, port: u16) -> Self {
+    pub fn new(
+        upstream: impl Into<Arc<Upstream>>,
+        mode: TokenMode,
+        session: Option<String>,
+        port: u16,
+    ) -> Self {
         let hosts = ["127.0.0.1", "localhost", "[::1]"]
             .iter()
             .map(|host| format!("{host}:{port}"))
             .collect();
         Self {
-            upstream,
+            upstream: upstream.into(),
             mode,
             session,
             hosts,
+            task_image: None,
         }
     }
 
-    /// The routes: the interface, its mode, the proxy.
+    /// The same gateway with the task image routes (server mode only).
+    pub fn with_task_image(mut self, service: Arc<TaskImageService>) -> Self {
+        self.task_image = Some(service);
+        self
+    }
+
+    /// The routes: the interface, its mode, the task image routes, the
+    /// proxy.
     pub fn router(self) -> Router {
+        let task_image_routes = self.mode == TokenMode::Server && self.task_image.is_some();
         let state = Arc::new(self);
-        Router::new()
+        let mut router = Router::new()
             .merge(crate::routes::<Arc<Gateway>>())
-            .route("/gateway/v1/info", get(info))
+            .route("/gateway/v1/info", get(info));
+        if task_image_routes {
+            router = router.merge(crate::task_image::routes(Arc::clone(&state)));
+        }
+        router
             .fallback(proxy)
             .layer(middleware::from_fn_with_state(Arc::clone(&state), guard))
             .with_state(state)
+    }
+
+    /// The task image check, when it is on.
+    pub(crate) fn task_image(&self) -> Option<&Arc<TaskImageService>> {
+        self.task_image.as_ref()
     }
 
     fn allows_host(&self, headers: &HeaderMap) -> bool {
@@ -179,7 +223,7 @@ impl Gateway {
         host_ok && origin_ok
     }
 
-    fn session_matches(&self, headers: &HeaderMap) -> bool {
+    pub(crate) fn session_matches(&self, headers: &HeaderMap) -> bool {
         let Some(session) = &self.session else {
             return false;
         };

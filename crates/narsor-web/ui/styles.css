@@ -367,6 +367,14 @@ button.chip:hover { outline: 1px solid var(--accent); }
   animation: rise 0.15s ease-out;
 }
 .toast-error { border-color: var(--problem); }
+.task-image-banner {
+  position: fixed; right: 16px; bottom: 72px; z-index: 19;
+  width: min(460px, calc(100% - 32px)); max-height: 60vh; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--attention); border-radius: var(--radius);
+  padding: 10px 12px; box-shadow: var(--shadow); display: grid; gap: 6px;
+}
+.task-image-banner p, .task-image-result p, .task-image-section p { margin: 0; }
+.task-image-proposal, .task-image-result, .task-image-section { display: grid; gap: 6px; }
 .toast-warning { border-color: var(--attention); }
 @keyframes rise { from { transform: translateY(8px); opacity: 0; } }
 .overlay { position: fixed; inset: 0; background: rgb(0 0 0 / 0.4); display: grid; place-items: center; padding: 16px; z-index: 30; }

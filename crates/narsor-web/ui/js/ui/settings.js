@@ -1,10 +1,12 @@
-// Repositories, the default harness and the task limit. Repositories is a
-// page (a view of the header menu); the harness and the limit are dialogs
-// over the shell. History is its own page (`history.js`).
+// Repositories, the default harness, the task limit and the task image.
+// Repositories is a page (a view of the header menu); the harness, the limit
+// and the task image are dialogs over the shell. History is its own page
+// (`history.js`).
 
 import { html, useEffect, useRef, useState } from '../lib.js';
 import { Field } from './fields.js';
 import { useLoad } from './read.js';
+import { TaskImageSection, readTaskImage } from './task_image.js';
 
 export function Dialog({ title, onClose, children, wide = false }) {
   const ref = useRef(null);
@@ -149,5 +151,15 @@ export function Limit({ store, onClose }) {
         <button onClick=${() => change((data.limit ?? data.slots_held) + 1)}>+ 1</button>
       </div>
       <p class="muted small-text">The change lasts until the server restarts. After that, <code>max_concurrent_tasks</code> from the configuration applies.</p>`}
+  </${Dialog}>`;
+}
+
+// ---------------------------------------------------------------------------
+
+/** The task image check of this narsor-web, with **Check now**. */
+export function TaskImage({ store, state, onClose }) {
+  useEffect(() => { readTaskImage(store); }, []);
+  return html`<${Dialog} title="Task image" onClose=${onClose} wide>
+    <${TaskImageSection} store=${store} overview=${state.taskImage} error=${state.taskImageError} />
   </${Dialog}>`;
 }

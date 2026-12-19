@@ -1,6 +1,6 @@
 //! The settings of `narsor-web` and the rules between them.
 //!
-//! Three keys of the shared configuration (`config show` lists them):
+//! Four keys of the shared configuration (`config show` lists them):
 //!
 //! - `web.bind` — where the browser interface listens;
 //! - `web.upstream` — `local` (the local daemon) or the server's URL; when
@@ -8,7 +8,9 @@
 //!   set, else `local`;
 //! - `web.token` — `server`: `narsor-web` holds the server's token and gives
 //!   the browser a session token of its own; `passthrough`: the browser's
-//!   own token goes to the server unchanged.
+//!   own token goes to the server unchanged;
+//! - `web.image_check` — whether `narsor-web` checks the task image for
+//!   updates (see [`crate::task_image`]); on unless set to `false`.
 //!
 //! The rules refuse a start rather than run unsafely:
 //!
@@ -64,6 +66,8 @@ pub struct WebSettings {
     /// Whether the upstream is `client.server` because `web.upstream` is
     /// not set.
     pub upstream_from_client_server: bool,
+    /// Whether the task image check runs (`web.image_check`).
+    pub image_check: bool,
 }
 
 /// `narsor-web`'s configuration step: its settings from `config`, or every
@@ -95,6 +99,7 @@ impl WebSettings {
             config.text(SettingKey::WebToken).unwrap_or_default(),
         )?;
         settings.upstream_from_client_server = from_client_server;
+        settings.image_check = config.web_image_check();
         Ok(settings)
     }
 
@@ -147,6 +152,7 @@ impl WebSettings {
                 upstream,
                 token,
                 upstream_from_client_server: false,
+                image_check: true,
             }),
             _ => Err(problems),
         }

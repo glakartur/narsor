@@ -2249,6 +2249,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "bytes",
+ "chrono",
  "clap",
  "futures",
  "include_dir",
@@ -2256,6 +2257,7 @@ dependencies = [
  "narsor-protocol",
  "narsor-shared",
  "reqwest",
+ "serde",
  "serde_json",
  "tokio",
  "tower",
