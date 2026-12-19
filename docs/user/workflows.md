@@ -107,6 +107,14 @@ order, first hit wins:
 A copy in one of the directories **overrides** the built-in of the same
 name. When nothing matches, the error names the built-ins.
 
+A qualified name `<prefix>/<name>`, for example `team/review`, is a workflow
+of a [catalog set](catalogue.md#catalog-sets). The server looks it up only
+in the copy of that set, `{catalog}/sets/team/workflows/review.yaml` (then
+`.yml`). Its source is shown as `set`, and `workflow list` shows the set
+workflows after the local ones. A set workflow with a plain `watch.queue`
+uses the set's queue when the set lists one with that name (see
+[Names](catalogue.md#names)).
+
 A task never runs a file from a path: the server does not open a path that
 a client sends. To run a definition you are writing, put it in one of the
 directories above and run it by its name. `validate` also takes a file:

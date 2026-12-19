@@ -52,8 +52,8 @@ Configuring:
 
 - [Configuration](user/configuration.md) — the configuration file and the
   on-disk layout.
-- [The catalogue](user/catalogue.md) — profiles, task images, secrets;
-  what the server and the controller read.
+- [The catalogue](user/catalogue.md) — profiles, task images, secrets,
+  shared catalog sets from git; what the server and the controller read.
 - [Local tasks in Docker](user/local-docker.md) — the Docker work mode: task
   image, tokens, limits.
 - [Your instance on Kubernetes](user/kubernetes.md) — what you configure in

@@ -83,6 +83,11 @@ The directory name is the name of the automation, and the file name is the
 name of the queue: 1–64 characters of `A-Z a-z 0-9 . _ -`, not starting
 with `.`. A `watch` block of a gate names the queue.
 
+A [catalog set](catalogue.md#catalog-sets) adds automations and queues with
+a qualified name, `<prefix>/<name>` (for example `team/ci-green`). A set
+queue that names a plain automation uses the set's automation first, then
+the local one. The rules are in [Names](catalogue.md#names).
+
 ### Automation
 
 ```yaml
@@ -323,7 +328,7 @@ One JSON document, contract version 3:
 |---|---|
 | `contract_version` | `3`. Stop with an error when it has a different value. |
 | `phase` | The script that runs: `in`, `check` or `out`. |
-| `queue`, `automation` | The pair of the run. |
+| `queue`, `automation` | The pair of the run. A set item has its qualified name, for example `team/ci-green`. |
 | `condition` | The `condition` of the queue file, as it is (`{}` when it has none). |
 | `state` | What the last successful `check` run of the pair printed in `state`. `null` before the first one, and always `null` for an `on_episodes` queue. |
 | `entry` | The one queue entry of the run. Only for an `on_episodes` queue; an `always` run has no `entry` field. |
@@ -437,7 +442,9 @@ printf '%s' "$JSON" | narsor-cli task create --stdin >&2
   profile, with the options of `narsor-cli task create`
   ([CLI](cli.md#commands-for-an-automations-script)). Narsor checks the
   request as for a task that a person creates. Without
-  `--workflow-version` the task runs the catalogue's version.
+  `--workflow-version` the task runs the catalogue's version. A script of a
+  set automation that names a plain workflow or repository gets the set's
+  item first ([Names](catalogue.md#names)).
 - **A new task on each call.** Narsor does not check whether the object
   already has a task. The script decides that from its state (section 5).
   It also decides how many tasks one run creates.

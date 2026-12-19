@@ -19,7 +19,9 @@ A server has exactly one controller (`server.controller`, see
   the queues. When a task is **created**, it seals the task definition
   (the workflow, the inputs, the repositories, the workspace, the title and
   the ticket, and the profile and harness the owner asks for, by name) with
-  a digest.
+  a digest. It also fetches the registered
+  [catalog sets](#catalog-sets) into `{catalog}/sets/` and reads their items
+  as it reads the local ones.
 * **The controller** reads `runtime/runtime.yaml` and the profiles. At the
   first start of a task it assembles the task's **environment** from them
   (the images, the runtime bundle, the tools, the profile and the secret
@@ -81,6 +83,7 @@ flowchart LR
 | Global task image (fallback) | `{catalog}/runtime/runtime.yaml`, key `task_image`; its scripts in `{catalog}/runtime/components/` | the controller, at the first start |
 | Default profile | setting `server.defaults.profile` (default `default`) | the server, at creation |
 | Automations and queues | `{catalog}/automations/{name}/` (`automation.yaml`, `check.sh`, optional `in.sh`, `out.sh`), `{catalog}/queues/{name}.yaml` | the server, at every run; not sealed into a task (see [Automations and queues](automations.md#2-the-catalogue-files)) |
+| Catalog sets | registration `{catalog}/catalog-sets.yaml`; copies in `{catalog}/sets/{prefix}/` | the server, every 60 s; the copies as the local items (see [Catalog sets](#catalog-sets)) |
 
 An old `{catalog}/backends/` directory is ignored.
 
@@ -231,6 +234,7 @@ A ConfigMap key cannot hold `/`, so the key names the target file:
 | `automation-{name}--{file}` | `automations/{name}/{file}`, where `{file}` is `automation.yaml`, `check.sh`, `in.sh` or `out.sh` |
 | `queue-{name}.yaml` | `queues/{name}.yaml` |
 | `runtime.yaml` | `runtime/runtime.yaml` |
+| `catalog-sets.yaml` | `catalog-sets.yaml` (the [catalog sets](#catalog-sets)) |
 | any other key | the same name at the catalogue root |
 
 A key that starts with `backend-` is ignored. The init script splits an
@@ -238,7 +242,9 @@ automation key at its last `--`: the file names have no `--`, so an automation n
 `automations/` and `queues/` before the copy, so an automation or a queue
 removed from the ConfigMap is gone after the next start. It never touches
 `repositories/`: the repository registry that `narsor-cli repo add` writes
-stays on the server's volume. The ConfigMap does not carry
+stays on the server's volume. It never touches `sets/` either: the copies of
+the [catalog sets](#catalog-sets) stay on the server's volume and survive a
+restart. The ConfigMap does not carry
 component scripts, and needs none: a global task image with components
 needs its `built` record (see above), and the scripts stay on the machine
 that runs `narsor-cli image build`. A queue is used
@@ -318,3 +324,183 @@ one file for each name, readable by the server's user only (see
 [The observer worker](../operations/observer-worker.md#secrets)). For each run the
 worker gives the script only the secrets its automation declares, as
 environment variables, and masks their values in the logs it reports.
+
+The fetch token of a catalog set is a file of the same directory. Only the
+server reads it, for the fetch (see
+[Secrets and credentials](#secrets-and-credentials)).
+
+## Catalog sets
+
+A **catalog set** is a group of catalogue items that a team keeps in a git
+repository. Many instances can use one set. A set can hold workflows,
+automations, queues, repositories and task-image components. The server
+fetches each registered set, keeps a copy and updates it every day. The
+items of a set have the names `<prefix>/<name>`, for example `team/review`.
+
+```mermaid
+flowchart LR
+    reg["{catalog}/catalog-sets.yaml<br/>prefix, url, ref, file"] --> loop["server<br/>checks every 60 s"]
+    repo["git repository<br/>set file + items"] -- "shallow fetch<br/>over https" --> loop
+    loop -- "copy the listed items,<br/>swap the link" --> copy["{catalog}/sets/&lt;prefix&gt;"]
+    loop -- "problem:<br/>keep the previous copy" --> status["set status"]
+    copy --> use["team/review, team/api,<br/>team/ci-green, …"]
+    local["local items<br/>review, api, …"] --> use
+    class loop narsor
+    class copy,use focal
+    class repo,reg,local,status ext
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
+
+### Register a set
+
+The owner registers the sets of an instance in `{catalog}/catalog-sets.yaml`.
+On Kubernetes this file is the ConfigMap key `catalog-sets.yaml` (see
+[The catalogue in a ConfigMap](#the-catalogue-in-a-configmap)). A change of
+the key applies at the next start of the server Pod.
+
+```yaml
+# {catalog}/catalog-sets.yaml
+sets:
+  - prefix: team
+    url: https://git.example.com/team/narsor-catalog.git
+    ref: v1.4.0                  # optional: the default branch when unset
+    file: narsor-set.yaml
+    secret: team-catalog-token   # optional
+    credentials: [gitlab-token]  # optional
+```
+
+| Field | Meaning |
+| --- | --- |
+| `prefix` | Required. The first part of the names of the set's items. 1–32 characters of `[a-z0-9-]`, starting with a letter or a digit. Unique in the file. |
+| `url` | Required. The repository. `https` only. A host on this machine or on its private network is refused. |
+| `ref` | A branch, a tag or a full commit id. Without it, the default branch. A commit id needs a git host that allows a fetch of a reachable commit (GitHub and GitLab do). |
+| `file` | Required. The path of the set file in the repository. |
+| `secret` | The name of a file in the server's secrets directory. Its content is the HTTPS token for the fetch. See [Secrets and credentials](#secrets-and-credentials). |
+| `credentials` | The task secrets that the set's repositories may name as `git_credential`. |
+
+The catalogue root must be writable by the server: the copies are in
+`{catalog}/sets/`. An example with comments is
+[`examples/catalog/catalog-sets.yaml.example`](../../examples/catalog/catalog-sets.yaml.example).
+
+### The set file
+
+The set file is in the set repository. It lists the items by their path
+from the repository root.
+
+```yaml
+# narsor-set.yaml in the set repository
+version: 1                                   # optional, the only version
+name: Team tools                             # required
+description: Shared review flow
+workflows: [workflows/review.yaml]           # files; name: the file stem
+automations: [automations/ci-green]          # folders; name: the folder name
+queues: [queues/merge-requests.yaml]         # files
+repositories: [repositories/api.yaml]        # files
+components: [components/glab]                # folders
+```
+
+The server copies only the listed items. A set with a problem is not
+copied. The previous copy stays in use, and the set status shows the
+problem. Problems are:
+
+| Problem | Example |
+| --- | --- |
+| The set file | An unknown key, no `name`, a `version` other than `1`, a name listed twice. |
+| A listed path | Missing, outside the repository, in `.git`, a file where a folder is expected (or the reverse), a symbolic link in a copied folder. |
+| A limit | More than 1000 files or 20 MiB copied, a fetched tree over 100 MiB, a git command over 120 s. |
+| The fetch | The host refuses the URL or the token, the ref does not exist, the secret file is missing. |
+
+### Names
+
+Every set item has a qualified name `<prefix>/<name>`. A local name never
+holds `/`, so a set item never replaces a local item.
+
+| Item | Qualified name | Where you use it |
+| --- | --- | --- |
+| Workflow | `team/review` | `narsor-cli task create team/review`, the workflow lists |
+| Repository | `team/api` | `--repository code=team/api` |
+| Automation | `team/ci-green` | the queue lists, the run input `automation` |
+| Queue | `team/merge-requests` | `watch.queue`, `narsor-cli queue list` |
+| Component | `team/glab` | `install: { set: team/glab/install.sh }` in `runtime.yaml` |
+
+Inside a set, a plain name points to the set first:
+
+* A set queue that names `ci-green` uses the set's automation `team/ci-green`.
+  When the set has none, it uses the local `ci-green`. It cannot name an
+  automation of another set.
+* A set workflow with `watch.queue: merge-requests` uses the set's queue
+  when the set lists it.
+* A task that a set automation creates looks up a plain workflow or
+  repository name in the set first.
+
+A set repository checks out under its plain name: `team/api` is in the
+folder `api` of the workspace. Set repositories are read-only. A write of a
+set repository (for example `narsor-cli repo add team/api` or
+`repo remove team/api`) is refused with HTTP 409 `repository_in_set`. Change
+the repository entry in the set repository.
+
+### Updates and status
+
+The server checks the sets every 60 s. It updates a set when:
+
+* the set has no copy;
+* its registration changed;
+* 24 h passed after the last success, or 1 h after the last failure;
+* the owner asked for an update.
+
+A sleeping instance updates its sets when it wakes. A running update keeps
+the instance awake. An update swaps the whole copy at once. A task that
+already uses a set workflow keeps the definition it sealed at creation.
+
+| Where | What |
+| --- | --- |
+| [`narsor-cli catalog-set list`](cli.md#catalog-set) | Each set: commit, last and next attempt, problems. |
+| [`narsor-cli catalog-set update [<prefix>]`](cli.md#catalog-set) | Ask for an update now (owner). |
+| The **Catalog sets** page of the [browser interface](web.md#catalog-sets) | The same list, with **Update now**. |
+
+### Secrets and credentials
+
+| Secret | Where the value is | Who uses it |
+| --- | --- | --- |
+| The fetch token (`secret`) | A file of the server's secrets directory, `server.observer.secrets_dir`. On Kubernetes, a key of the Secret `narsor-observer-secrets`. | The server, for the fetch only. |
+| The secrets of a set automation | The same directory, as for a local automation (see [Secrets of automations](#secrets-of-automations)). | The observer worker. |
+| A set repository's `git_credential` | The task secrets (see [Secrets](#secrets)). | The task, for the clone. |
+
+* A set automation that declares the fetch token of any registered set is
+  refused. A set cannot read the token that fetches a set.
+* A set repository can name only the credentials of its `credentials` list.
+  A repository that names another credential is not usable.
+
+### Trust
+
+Anyone who can push to the tracked ref changes, within a day, the workflows
+that drive your agents and the automation scripts that run with your
+automation secrets. Protect the ref in the set repository. To control when
+a change arrives, pin a tag or a commit in `ref`.
+
+### Components
+
+A set component is a folder of scripts for the task image. Name a script in
+the local `runtime/runtime.yaml`, for `install` or for `version`:
+
+```yaml
+task_image:
+  components:
+    - { name: glab, install: { set: team/glab/install.sh } }
+```
+
+The script is read from `{catalog}/sets/team/components/glab/`. Only a
+reader of a catalogue with the `sets` folder finds it:
+
+| Reader | Set components |
+| --- | --- |
+| The local controller, without `controller.local.catalog` | Read from the server's catalogue. |
+| The local controller with `controller.local.catalog` | Read from `sets/` of that catalogue. The server does not write copies there. |
+| `narsor-cli image build` | Read from `sets/` of its catalogue: use it on the computer of a local server. |
+| The Kubernetes controller | Not read: its catalogue is the ConfigMap. The copies stay on the server volume, so a Kubernetes instance cannot use set components. |
+
+The fingerprint of a built image does not include the script text. After
+the set changes a script, build the image again (`narsor-cli image build`),
+or change the output of the component's `version` script.

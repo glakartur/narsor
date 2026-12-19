@@ -215,6 +215,14 @@ shown one at a time; the `←` button in the details goes back to the list
 
 Changes are blocked while the connection is not live, as in the TUI.
 
+### Catalog sets
+
+The **Catalog sets** page lists the [catalog sets](catalogue.md#catalog-sets)
+of the instance, as `narsor-cli catalog-set list` does: each set with its
+commit, its last update and its problems. **Update now** asks the server to
+update all sets, or one set. The page shows a set as updating until the
+update ends. Only the installation's owner can use it.
+
 ## Keyboard
 
 Shortcuts do nothing while the focus is in a text field. `?` shows them.
