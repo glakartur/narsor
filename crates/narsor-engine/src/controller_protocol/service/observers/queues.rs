@@ -29,7 +29,7 @@ use crate::controller_protocol::wire::*;
 use crate::observers::{AutomationKey, AutomationRecord, AutomationState, QueueEntry, RunFailure};
 use crate::orchestration::OwnerRef;
 
-use crate::automations::problem_names_queue;
+use crate::automations::{problem_names_queue, problem_queue_name, queue_file};
 
 /// Why a queue name that only waiting gates name does not run.
 const NOT_IN_CATALOGUE: &str = "the catalogue has no such queue; its gates wait for a person";
@@ -112,7 +112,7 @@ impl ProtocolService {
                 return Err(ProtocolError::NotFound);
             }
             problems.push(CatalogProblemView {
-                file: format!("queues/{queue}.yaml"),
+                file: queue_file(queue),
                 reason: NOT_IN_CATALOGUE.to_string(),
             });
         }
@@ -193,10 +193,10 @@ impl ProtocolService {
 
 /// The names of the queue files that failed to load.
 fn problem_queues(catalog: &AutomationCatalogLoad) -> impl Iterator<Item = String> + '_ {
-    catalog.problems.iter().filter_map(|problem| {
-        let stem = problem.file.file_stem()?.to_str()?;
-        problem_names_queue(&problem.file, stem).then(|| stem.to_string())
-    })
+    catalog
+        .problems
+        .iter()
+        .filter_map(|problem| problem_queue_name(&problem.file))
 }
 
 /// The problems of the file of queue `queue`.

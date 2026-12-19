@@ -689,6 +689,41 @@ fn a_run_whose_phase_is_not_check_has_no_effect() {
 }
 
 #[test]
+fn a_set_queue_runs_under_qualified_names_and_a_broken_one_shows_its_problem() {
+    let fx = Fixture::new();
+    fx.queue("mr-review", "gitlab-mr-label", ObserverMode::OnEpisodes);
+    fx.write(
+        "sets/team/automations/ci-green/automation.yaml",
+        "description: set automation\n",
+    );
+    fx.write(
+        "sets/team/automations/ci-green/check.sh",
+        "echo '{\"state\": {}}'\n",
+    );
+    fx.write(
+        "sets/team/queues/intake.yaml",
+        "automations: [ci-green]\nmode: always\nschedule: {interval_secs: 300}\n",
+    );
+    fx.write("sets/team/queues/review.yaml", "automations: [ci-green\n");
+    let pair = key("team/intake", "team/ci-green");
+
+    assert_eq!(fx.service.observer_pass().due, vec![pair.clone()]);
+    let run = fx.claim().expect("a due run");
+    assert_eq!(run.run_id, RunId::new(pair.clone(), 1));
+    assert_eq!(run.input.automation, "team/ci-green");
+    fx.finish(&run, exited(0, r#"{"state": {"seen": 1}}"#));
+    assert_eq!(fx.record(&pair).script_state, Some(json!({"seen": 1})));
+
+    let list = fx.service.observer_queues_of(&owner()).unwrap();
+    let names: Vec<_> = list.queues.iter().map(|q| q.queue.as_str()).collect();
+    assert_eq!(names, ["mr-review", "team/intake", "team/review"]);
+    assert!(list.queues[2].problem.is_some());
+    let broken = fx.service.observer_queue(&owner(), "team/review").unwrap();
+    assert_eq!(broken.problems.len(), 1);
+    assert_eq!(broken.problems[0].file, "sets/team/queues/review.yaml");
+}
+
+#[test]
 fn the_queue_views_list_catalogue_queues_bad_files_and_pair_state() {
     // R21, AE8: read only; a bad queue file is listed with its problem, the
     // others normally.

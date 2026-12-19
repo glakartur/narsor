@@ -49,13 +49,14 @@ pub use narsor_protocol::controller::WorkspaceRequest;
 use crate::automations::{
     AutomationCatalog, AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
 };
+use crate::domain::catalog_set::{set_prefix_problem, SetItemKind};
 use crate::domain::{
     ActionConfig, Context, DecisionConfig, EnvironmentRequest, GitIdentity, ImageSource, ImageSpec,
     ProfileRequest, RefOrigin, RepositoryDefinition, RepositorySource, ResolvedImage,
     SchemaVersion, SecretDelivery, SecretReference, TaskLaunchSpec, TaskRepository,
     TaskRepositorySource, TaskWorkspace, WorkflowDefinition,
 };
-use crate::persistence::{DefaultHarnessSelector, HarnessSelectionSnapshot};
+use crate::persistence::{CatalogPaths, DefaultHarnessSelector, HarnessSelectionSnapshot};
 use crate::registry::{RepositoryEntry, RepositoryRegistry};
 use crate::workflow::TemplateScope;
 use crate::workflows::WorkflowResolver;
@@ -666,6 +667,24 @@ impl LaunchResolver for CatalogLaunchResolver {
 
     fn has_repository(&self, id: &str) -> Result<bool, LaunchError> {
         Ok(self.registry.get(id)?.is_some())
+    }
+
+    fn set_has_item(&self, prefix: &str, kind: SetItemKind, name: &str) -> bool {
+        if kind.is_folder()
+            || set_prefix_problem(prefix).is_some()
+            || name.is_empty()
+            || name.starts_with('.')
+            || name.contains(['/', '\\'])
+        {
+            return false;
+        }
+        let dir = CatalogPaths::new(&self.catalog_root)
+            .sets_dir()
+            .join(prefix)
+            .join(kind.key());
+        controller_environment::catalog::EXTENSIONS
+            .iter()
+            .any(|extension| dir.join(format!("{name}.{extension}")).is_file())
     }
 
     fn automation_catalog(&self) -> AutomationCatalogLoad {

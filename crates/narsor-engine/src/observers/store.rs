@@ -53,7 +53,9 @@ use crate::persistence::atomic::{
     write_json_atomic, write_json_atomic_exclusive,
 };
 use crate::persistence::lock::{FileLock, FileLockError};
-use crate::persistence::paths::{is_temp_file, parse_event_file_name, ServerStatePaths};
+use crate::persistence::paths::{
+    decode_segment, is_temp_file, parse_event_file_name, ServerStatePaths,
+};
 use crate::persistence::PersistenceError;
 use chrono::{DateTime, Utc};
 use narsor_protocol::controller::OwnerRef;
@@ -462,9 +464,12 @@ impl ObserverStore {
     /// Every directory named like a pair, record or not, sorted.
     fn pair_dirs(&self) -> Result<Vec<AutomationKey>> {
         let mut keys = Vec::new();
+        // A folder name is a name through `encode_segment`: decode it
+        // first, so a qualified pair is found by its qualified names.
         for queue in sub_dirs(&self.paths.automation_states_dir())? {
+            let queue = decode_segment(&queue);
             for automation in sub_dirs(&self.paths.automation_queue_dir(&queue))? {
-                if let Ok(key) = AutomationKey::new(queue.clone(), automation) {
+                if let Ok(key) = AutomationKey::new(queue.clone(), decode_segment(&automation)) {
                     keys.push(key);
                 }
             }

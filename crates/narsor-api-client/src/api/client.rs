@@ -1073,6 +1073,7 @@ impl ApiClient {
         run_id: &str,
         report: &ObserverRunReport,
     ) -> Result<ObserverRunResultResponse, ClientError> {
+        let run_id = run_segment(run_id)?;
         let url = format!("{}/observer/v1/worker/runs/{run_id}/result", self.base_url);
         self.post_json(&url, report).await
     }
@@ -1103,7 +1104,7 @@ impl ApiClient {
         run_id: &str,
         request: &CreateTaskRequest,
     ) -> Result<ObserverEffectResponse, ClientError> {
-        let run_id = path_segment("run", run_id)?;
+        let run_id = run_segment(run_id)?;
         let url = format!("{}/observer/v1/runs/{run_id}/tasks", self.base_url);
         self.post_json(&url, request).await
     }
@@ -1115,7 +1116,7 @@ impl ApiClient {
         run_id: &str,
         request: &ObserverDecideRequest,
     ) -> Result<ObserverEffectResponse, ClientError> {
-        let run_id = path_segment("run", run_id)?;
+        let run_id = run_segment(run_id)?;
         let url = format!("{}/observer/v1/runs/{run_id}/decide", self.base_url);
         self.post_json(&url, request).await
     }
@@ -1402,6 +1403,30 @@ fn path_segment<'a>(what: &str, value: &'a str) -> Result<&'a str, ClientError> 
         });
     }
     Ok(value)
+}
+
+/// The run id `value` (`{queue}~{automation}~{sequence}`) as one path
+/// segment. The queue and the automation may each be the qualified name
+/// `<prefix>/<name>` of a shared catalog set's item: its one `/` is sent as
+/// `%2F`, and the prefix and the name must each be a valid segment
+/// ([`path_segment`]).
+fn run_segment(value: &str) -> Result<String, ClientError> {
+    let parts: Vec<&str> = value.split('~').collect();
+    let mut encoded = Vec::with_capacity(parts.len());
+    for part in &parts {
+        let names: Vec<&str> = part.split('/').collect();
+        if names.len() > 2 {
+            return Err(ClientError::Request {
+                code: "invalid_identifier".to_string(),
+                message: "not a valid run id: a qualified name holds one '/'".to_string(),
+            });
+        }
+        for name in &names {
+            path_segment("run", name)?;
+        }
+        encoded.push(names.join("%2F"));
+    }
+    Ok(encoded.join("~"))
 }
 
 /// Checks and normalizes the base URL of [`ApiClient::remote`]: the rule
@@ -1757,5 +1782,29 @@ mod material_transfer_tests {
             material_sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_id_with_qualified_names_is_one_encoded_path_segment() {
+        assert_eq!(run_segment("q~a~1").unwrap(), "q~a~1");
+        assert_eq!(
+            run_segment("team/review~team/ci-green~7").unwrap(),
+            "team%2Freview~team%2Fci-green~7"
+        );
+        for refused in [
+            "",
+            "a/b/c/d~x~1",
+            "team/~a~1",
+            "../x~a~1",
+            "q~a~1?x",
+            "q%2F~a~1",
+        ] {
+            assert!(run_segment(refused).is_err(), "{refused}");
+        }
     }
 }

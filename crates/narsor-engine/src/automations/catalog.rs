@@ -24,6 +24,18 @@
 //! Nothing is cached. The loader records which scripts exist; the script
 //! text is read with [`AutomationCatalog::script`] when a run is claimed,
 //! so a change applies to the next run (R2).
+//!
+//! # Automations and queues of shared catalog sets
+//!
+//! The copy of a set, `sets/<prefix>/{automations,queues}/`, loads beside
+//! the local catalogue under qualified names `<prefix>/<name>`. Its link is
+//! resolved once per load, so a load never mixes two generations of a set;
+//! a problem still names the file as `sets/<prefix>/…`. In a set's queue a
+//! plain automation name is the set's own automation when the set has it,
+//! and the local one otherwise; a name of another set is refused. A local
+//! queue names a set automation by its qualified name. A set automation
+//! that declares the fetch secret of any registration in
+//! `catalog-sets.yaml` is a problem and does not run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -33,6 +45,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::domain::catalog_set::{set_prefix_problem, split_qualified, QUALIFIED_SEPARATOR};
 use crate::domain::observer_name::{name_like_problem, param_name_problem, queue_name_problem};
 use crate::observers::store::script_digest;
 use crate::observers::{
@@ -40,6 +53,7 @@ use crate::observers::{
 };
 use crate::persistence::CatalogPaths;
 use narsor_controller_runtime::environment::catalog::EXTENSIONS;
+use narsor_shared::catalog_paths::{AUTOMATIONS_DIR, QUEUES_DIR, SETS_DIR};
 
 /// The definition file inside an automation directory.
 pub const AUTOMATION_FILE: &str = "automation.yaml";
@@ -242,17 +256,58 @@ impl AutomationCatalogLoad {
     }
 }
 
+/// The queue whose file `file` (relative to the catalogue root) is:
+/// `queues/<n>.yaml` is queue `<n>`, and `sets/<prefix>/queues/<n>.yaml` is
+/// queue `<prefix>/<n>` of a shared catalog set. `None` for any other file.
+pub(crate) fn problem_queue_name(file: &Path) -> Option<String> {
+    let stem = file.file_stem()?.to_str()?;
+    let parent = file.parent()?;
+    if parent == Path::new(QUEUES_DIR) {
+        return Some(stem.to_string());
+    }
+    let prefix = set_part(parent, QUEUES_DIR)?;
+    Some(format!("{prefix}{QUALIFIED_SEPARATOR}{stem}"))
+}
+
 /// Whether the catalogue file `file` (relative to the catalogue root) is the
-/// file of queue `queue`.
+/// file of queue `queue`, plain or qualified.
 pub(crate) fn problem_names_queue(file: &Path, queue: &str) -> bool {
-    file.parent() == Some(Path::new("queues"))
-        && file.file_stem().and_then(|stem| stem.to_str()) == Some(queue)
+    problem_queue_name(file).as_deref() == Some(queue)
+}
+
+/// The file a problem names for queue `queue` when the catalogue has none:
+/// `queues/<n>.yaml`, or `sets/<prefix>/queues/<n>.yaml` for a qualified
+/// name.
+pub(crate) fn queue_file(queue: &str) -> String {
+    match split_qualified(queue) {
+        Some((prefix, plain)) => format!("{SETS_DIR}/{prefix}/{QUEUES_DIR}/{plain}.yaml"),
+        None => format!("{QUEUES_DIR}/{queue}.yaml"),
+    }
 }
 
 /// Whether the catalogue file or directory `file` (relative to the
-/// catalogue root) belongs to automation `automation`.
+/// catalogue root) belongs to automation `automation`, plain or qualified.
 fn problem_names_automation(file: &Path, automation: &str) -> bool {
-    file.starts_with(Path::new("automations").join(automation))
+    match split_qualified(automation) {
+        Some((prefix, plain)) => file.starts_with(
+            Path::new(SETS_DIR)
+                .join(prefix)
+                .join(AUTOMATIONS_DIR)
+                .join(plain),
+        ),
+        None => file.starts_with(Path::new(AUTOMATIONS_DIR).join(automation)),
+    }
+}
+
+/// The prefix of `dir` when it is `sets/<prefix>/<kind>`.
+fn set_part<'a>(dir: &'a Path, kind: &str) -> Option<&'a str> {
+    let mut parts = dir.iter().map(|part| part.to_str());
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(Some(SETS_DIR)), Some(Some(prefix)), Some(Some(found)), None) if found == kind => {
+            Some(prefix)
+        }
+        _ => None,
+    }
 }
 
 /// Why a script could not be read.
@@ -359,34 +414,54 @@ impl AutomationCatalog {
         }
     }
 
-    /// Reads every automation and queue now.
+    /// Reads every automation and queue now: the local ones, then those of
+    /// each shared catalog set under their qualified names.
     pub fn load(&self) -> AutomationCatalogLoad {
         let mut load = AutomationCatalogLoad::default();
+        let mut sources = vec![Source::local(self.paths.root())];
+        sources.extend(self.set_sources(&mut load.problems));
+        let fetch_secrets = self.fetch_secrets();
         let mut invalid = BTreeSet::new();
-        for (name, path) in self.list(&self.paths.automations_dir(), &mut load.problems) {
-            match self.read_automation(&name, &path) {
-                Ok(automation) => {
-                    load.automations.insert(name, automation);
-                }
-                Err(problem) => {
-                    invalid.insert(name);
-                    load.problems.push(problem);
+        let mut listed = BTreeSet::new();
+        for source in &sources {
+            let dir = source.dir.join(AUTOMATIONS_DIR);
+            for (name, path) in self.list(source, &dir, &mut load.problems) {
+                let qualified = source.qualified(&name);
+                listed.insert(qualified.clone());
+                match self.read_automation(source, &name, &path, &fetch_secrets) {
+                    Ok(automation) => {
+                        load.automations.insert(qualified, automation);
+                    }
+                    Err(problem) => {
+                        invalid.insert(qualified);
+                        load.problems.push(problem);
+                    }
                 }
             }
         }
-        for (name, path) in self.queue_files(&mut load.problems) {
-            match self.read_queue(&name, &path, &load.automations, &invalid) {
-                Ok(queue) => {
-                    load.queues.insert(name, queue);
+        let known = KnownAutomations {
+            valid: &load.automations,
+            invalid: &invalid,
+            listed: &listed,
+        };
+        let mut queues = BTreeMap::new();
+        for source in &sources {
+            for (stem, path) in self.queue_files(source, &mut load.problems) {
+                match self.read_queue(source, &stem, &path, &known) {
+                    Ok(queue) => {
+                        queues.insert(queue.name.clone(), queue);
+                    }
+                    Err(reason) => load.problems.push(self.problem(source, &path, reason)),
                 }
-                Err(reason) => load.problems.push(self.problem(&path, reason)),
             }
         }
+        load.queues = queues;
         load.problems.sort_by(|a, b| a.file.cmp(&b.file));
         load
     }
 
-    /// The text of `automation`'s `phase` script as it is on disk now.
+    /// The text of `automation`'s `phase` script as it is on disk now. A
+    /// qualified name reads the script from the set's current copy.
     pub fn script(
         &self,
         automation: &str,
@@ -396,14 +471,22 @@ impl AutomationCatalog {
             automation: automation.to_string(),
             phase,
         };
-        if name_like_problem(automation, true).is_some() {
-            return Err(missing());
-        }
-        let path = self
-            .paths
-            .automations_dir()
-            .join(automation)
-            .join(phase.script_file());
+        let dir = match split_qualified(automation) {
+            Some((prefix, plain))
+                if set_prefix_problem(prefix).is_none()
+                    && name_like_problem(plain, true).is_none() =>
+            {
+                self.paths
+                    .sets_dir()
+                    .join(prefix)
+                    .join(AUTOMATIONS_DIR)
+                    .join(plain)
+            }
+            Some(_) => return Err(missing()),
+            None if name_like_problem(automation, true).is_some() => return Err(missing()),
+            None => self.paths.automations_dir().join(automation),
+        };
+        let path = dir.join(phase.script_file());
         let unusable = |reason: String| AutomationCatalogError::Unusable {
             path: path.clone(),
             reason,
@@ -423,41 +506,120 @@ impl AutomationCatalog {
         Ok(AutomationScript { text, digest })
     }
 
-    fn read_automation(&self, name: &str, dir: &Path) -> Result<Automation, CatalogProblem> {
+    /// The copy of each shared catalog set: every entry of `sets/` that is
+    /// not hidden and is named like a prefix. The link of a set is resolved
+    /// once here, so one load reads all files of a set from one generation
+    /// even while an update swaps the link.
+    fn set_sources(&self, problems: &mut Vec<CatalogProblem>) -> Vec<Source> {
+        let local = Source::local(self.paths.root());
+        let sets_dir = self.paths.sets_dir();
+        let mut sources = Vec::new();
+        for (prefix, path) in self.list(&local, &sets_dir, problems) {
+            if set_prefix_problem(&prefix).is_some() {
+                continue;
+            }
+            match std::fs::canonicalize(&path) {
+                Ok(dir) if dir.is_dir() => sources.push(Source {
+                    shown: Path::new(SETS_DIR).join(&prefix),
+                    prefix: Some(prefix),
+                    dir,
+                }),
+                Ok(_) => problems.push(self.problem(
+                    &local,
+                    &path,
+                    "not a directory: the copy of a catalog set is a directory",
+                )),
+                Err(error) => problems.push(self.problem(
+                    &local,
+                    &path,
+                    format!("the copy of the catalog set cannot be read: {error}"),
+                )),
+            }
+        }
+        sources
+    }
+
+    /// The fetch secrets of the registrations in `catalog-sets.yaml`, read
+    /// as loosely as possible: an entry with another problem still names
+    /// its secret, so the boundary holds while the file has a typo. An
+    /// absent or unreadable file names none.
+    fn fetch_secrets(&self) -> BTreeSet<String> {
+        let Ok(text) = std::fs::read_to_string(self.paths.catalog_sets_file()) else {
+            return BTreeSet::new();
+        };
+        let Ok(file) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
+            return BTreeSet::new();
+        };
+        file.get("sets")
+            .and_then(serde_yaml::Value::as_sequence)
+            .into_iter()
+            .flatten()
+            .filter_map(|set| set.get("secret")?.as_str())
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn read_automation(
+        &self,
+        source: &Source,
+        name: &str,
+        dir: &Path,
+        fetch_secrets: &BTreeSet<String>,
+    ) -> Result<Automation, CatalogProblem> {
         if !dir.is_dir() {
             return Err(self.problem(
+                source,
                 dir,
                 "not a directory: an automation is a directory with automation.yaml and check.sh",
             ));
         }
         if let Some(reason) = name_like_problem(name, true) {
-            return Err(self.problem(dir, format!("invalid automation name: {reason}")));
+            return Err(self.problem(source, dir, format!("invalid automation name: {reason}")));
         }
         let file = dir.join(AUTOMATION_FILE);
         let (parsed, definition_digest): (AutomationFile, String) =
             match std::fs::read_to_string(&file) {
                 Ok(text) => (
-                    serde_yaml::from_str(&text).map_err(|error| self.problem(&file, error))?,
+                    serde_yaml::from_str(&text)
+                        .map_err(|error| self.problem(source, &file, error))?,
                     script_digest(text.as_bytes()),
                 ),
                 Err(error) if error.kind() == ErrorKind::NotFound => {
-                    return Err(self.problem(&file, "missing: every automation needs one"))
+                    return Err(self.problem(source, &file, "missing: every automation needs one"))
                 }
-                Err(error) => return Err(self.problem(&file, error)),
+                Err(error) => return Err(self.problem(source, &file, error)),
             };
         let params =
-            validate_params(parsed.params).map_err(|reason| self.problem(&file, reason))?;
-        let secrets =
-            validate_secrets(parsed.secrets).map_err(|reason| self.problem(&file, reason))?;
+            validate_params(parsed.params).map_err(|reason| self.problem(source, &file, reason))?;
+        let secrets = validate_secrets(parsed.secrets)
+            .map_err(|reason| self.problem(source, &file, reason))?;
+        if let Some(prefix) = &source.prefix {
+            // KTD7: a set never reads the token that fetches a set.
+            if let Some(secret) = secrets
+                .iter()
+                .find(|secret| fetch_secrets.contains(&secret.name))
+            {
+                return Err(self.problem(
+                    source,
+                    &file,
+                    format!(
+                        "secret '{}' is the fetch secret of a catalog set registration: an \
+                         automation of the set '{prefix}' may not declare it",
+                        secret.name
+                    ),
+                ));
+            }
+        }
         let mut scripts = BTreeSet::new();
         for phase in HookPhase::ALL {
             let script = dir.join(phase.script_file());
             match std::fs::metadata(&script) {
                 Ok(meta) if !meta.is_file() => {
-                    return Err(self.problem(&script, "not a regular file"))
+                    return Err(self.problem(source, &script, "not a regular file"))
                 }
                 Ok(meta) if meta.len() > MAX_SCRIPT_BYTES as u64 => {
                     return Err(self.problem(
+                        source,
                         &script,
                         format!("the script has more than {MAX_SCRIPT_BYTES} bytes"),
                     ))
@@ -467,16 +629,18 @@ impl AutomationCatalog {
                 }
                 Err(error) if error.kind() == ErrorKind::NotFound => {
                     if phase == HookPhase::Check {
-                        return Err(
-                            self.problem(&script, "missing: every automation needs a check script")
-                        );
+                        return Err(self.problem(
+                            source,
+                            &script,
+                            "missing: every automation needs a check script",
+                        ));
                     }
                 }
-                Err(error) => return Err(self.problem(&script, error)),
+                Err(error) => return Err(self.problem(source, &script, error)),
             }
         }
         Ok(Automation {
-            name: name.to_string(),
+            name: source.qualified(name),
             description: parsed.description,
             params,
             secrets,
@@ -487,12 +651,12 @@ impl AutomationCatalog {
 
     fn read_queue(
         &self,
-        name: &str,
+        source: &Source,
+        stem: &str,
         file: &Path,
-        automations: &BTreeMap<String, Automation>,
-        invalid: &BTreeSet<String>,
+        known: &KnownAutomations<'_>,
     ) -> Result<Queue, String> {
-        if let Some(reason) = queue_name_problem(name) {
+        if let Some(reason) = queue_name_problem(stem) {
             return Err(format!("invalid queue name: {reason}"));
         }
         let text = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
@@ -503,27 +667,30 @@ impl AutomationCatalog {
         if parsed.automations.is_empty() {
             return Err("'automations' must name at least one automation".into());
         }
+        let mut automations = Vec::with_capacity(parsed.automations.len());
         let mut seen = BTreeSet::new();
-        for automation in &parsed.automations {
-            if !seen.insert(automation.as_str()) {
+        for written in &parsed.automations {
+            let automation = known.resolve(source, written)?;
+            if !seen.insert(automation.clone()) {
                 return Err(format!("automation '{automation}' is listed twice"));
             }
-            if invalid.contains(automation) {
+            if known.invalid.contains(&automation) {
                 return Err(format!(
                     "automation '{automation}' is invalid (see its own problem)"
                 ));
             }
-            if !automations.contains_key(automation) {
+            if !known.valid.contains_key(&automation) {
                 return Err(format!("automation '{automation}' is not in the catalogue"));
             }
+            automations.push(automation);
         }
         let schedule =
             ScheduleConfig::from_parts(parsed.schedule.interval_secs, parsed.schedule.cron)
                 .map_err(|error| error.to_string())?;
         let condition = validate_condition(parsed.condition)?;
         Ok(Queue {
-            name: name.to_string(),
-            automations: parsed.automations,
+            name: source.qualified(stem),
+            automations,
             mode: parsed.mode,
             schedule,
             condition,
@@ -531,12 +698,17 @@ impl AutomationCatalog {
         })
     }
 
-    /// The queue files by name: `.yaml` before `.yml`; any other file is
-    /// not a queue and is ignored, as the environment catalogue does.
-    fn queue_files(&self, problems: &mut Vec<CatalogProblem>) -> Vec<(String, PathBuf)> {
+    /// The queue files of `source` by file stem: `.yaml` before `.yml`; any
+    /// other file is not a queue and is ignored, as the environment
+    /// catalogue does.
+    fn queue_files(
+        &self,
+        source: &Source,
+        problems: &mut Vec<CatalogProblem>,
+    ) -> Vec<(String, PathBuf)> {
         let mut files: BTreeMap<String, PathBuf> = BTreeMap::new();
         let mut listed: Vec<(usize, String, PathBuf)> = self
-            .list(&self.paths.queues_dir(), problems)
+            .list(source, &source.dir.join(QUEUES_DIR), problems)
             .into_iter()
             .filter_map(|(file_name, path)| {
                 let (stem, extension) = file_name.rsplit_once('.')?;
@@ -549,8 +721,12 @@ impl AutomationCatalog {
             match files.entry(stem) {
                 std::collections::btree_map::Entry::Occupied(taken) => {
                     problems.push(self.problem(
+                        source,
                         &path,
-                        format!("another file already defines queue '{}'", taken.key()),
+                        format!(
+                            "another file already defines queue '{}'",
+                            source.qualified(taken.key())
+                        ),
                     ));
                 }
                 std::collections::btree_map::Entry::Vacant(free) => {
@@ -563,12 +739,17 @@ impl AutomationCatalog {
 
     /// The entries of `dir` by name, without hidden ones (a mounted
     /// ConfigMap holds `..data` links). An absent directory is empty.
-    fn list(&self, dir: &Path, problems: &mut Vec<CatalogProblem>) -> Vec<(String, PathBuf)> {
+    fn list(
+        &self,
+        source: &Source,
+        dir: &Path,
+        problems: &mut Vec<CatalogProblem>,
+    ) -> Vec<(String, PathBuf)> {
         let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::NotFound => return Vec::new(),
             Err(error) => {
-                problems.push(self.problem(dir, error));
+                problems.push(self.problem(source, dir, error));
                 return Vec::new();
             }
         };
@@ -577,7 +758,7 @@ impl AutomationCatalog {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
-                    problems.push(self.problem(dir, error));
+                    problems.push(self.problem(source, dir, error));
                     continue;
                 }
             };
@@ -585,20 +766,95 @@ impl AutomationCatalog {
             match entry.file_name().into_string() {
                 Ok(name) if name.starts_with('.') => {}
                 Ok(name) => listed.push((name, path)),
-                Err(_) => problems.push(self.problem(&path, "the name is not UTF-8")),
+                Err(_) => problems.push(self.problem(source, &path, "the name is not UTF-8")),
             }
         }
         listed.sort();
         listed
     }
 
-    fn problem(&self, path: &Path, reason: impl ToString) -> CatalogProblem {
-        CatalogProblem {
-            file: path
+    /// A problem of `path`, a file read from `source`, shown relative to
+    /// the catalogue root: a set file as `sets/<prefix>/…`, never as the
+    /// generation folder it was read from.
+    fn problem(&self, source: &Source, path: &Path, reason: impl ToString) -> CatalogProblem {
+        let file = match path.strip_prefix(&source.dir) {
+            Ok(relative) => source.shown.join(relative),
+            Err(_) => path
                 .strip_prefix(self.paths.root())
                 .unwrap_or(path)
                 .to_path_buf(),
+        };
+        CatalogProblem {
+            file,
             reason: reason.to_string(),
+        }
+    }
+}
+
+/// Where one load reads a group of catalogue files from: the local
+/// catalogue, or the copy of one shared catalog set.
+struct Source {
+    /// The set's prefix; `None` for the local catalogue.
+    prefix: Option<String>,
+    /// The folder the files are read from: the catalogue root, or the
+    /// set's generation folder, resolved once per load.
+    dir: PathBuf,
+    /// That folder as problems show it, relative to the catalogue root:
+    /// empty, or `sets/<prefix>`.
+    shown: PathBuf,
+}
+
+impl Source {
+    fn local(root: &Path) -> Self {
+        Self {
+            prefix: None,
+            dir: root.to_path_buf(),
+            shown: PathBuf::new(),
+        }
+    }
+
+    /// The name of the item `name` of this source: qualified for a set.
+    fn qualified(&self, name: &str) -> String {
+        match &self.prefix {
+            Some(prefix) => format!("{prefix}{QUALIFIED_SEPARATOR}{name}"),
+            None => name.to_string(),
+        }
+    }
+}
+
+/// The automations one load found, by (qualified) name, for the queues.
+struct KnownAutomations<'a> {
+    valid: &'a BTreeMap<String, Automation>,
+    invalid: &'a BTreeSet<String>,
+    /// Every automation directory, valid or not.
+    listed: &'a BTreeSet<String>,
+}
+
+impl KnownAutomations<'_> {
+    /// The automation a queue of `source` means by `written` (KTD12): in a
+    /// set's queue, a plain name is the set's own automation when the set
+    /// has it and the local one otherwise (AE5), and a qualified name of
+    /// another set is refused (no dependencies between sets). A local queue
+    /// names a set automation by its qualified name.
+    fn resolve(&self, source: &Source, written: &str) -> Result<String, String> {
+        let Some(prefix) = &source.prefix else {
+            return Ok(written.to_string());
+        };
+        match split_qualified(written) {
+            Some((other, _)) if other != prefix => Err(format!(
+                "automation '{written}' belongs to the catalog set '{other}': a queue of the \
+                 set '{prefix}' names its own automations or local ones (no dependencies \
+                 between sets)"
+            )),
+            Some(_) => Ok(written.to_string()),
+            None => {
+                let own = source.qualified(written);
+                Ok(if self.listed.contains(&own) {
+                    own
+                } else {
+                    written.to_string()
+                })
+            }
         }
     }
 }
@@ -685,13 +941,18 @@ mod tests {
 
         /// An automation with a definition and the given scripts.
         fn automation(&self, name: &str, scripts: &[&str]) -> &Self {
+            self.automation_in("", name, scripts)
+        }
+
+        /// An automation under `dir` (`""` or `sets/<prefix>/`).
+        fn automation_in(&self, dir: &str, name: &str, scripts: &[&str]) -> &Self {
             self.write(
-                &format!("automations/{name}/automation.yaml"),
+                &format!("{dir}automations/{name}/automation.yaml"),
                 "description: test\nparams: [mr_url]\nsecrets:\n  - {name: gitlab-token, env: GITLAB_TOKEN}\n",
             );
             for script in scripts {
                 self.write(
-                    &format!("automations/{name}/{script}"),
+                    &format!("{dir}automations/{name}/{script}"),
                     "#!/bin/sh\nexit 0\n",
                 );
             }
@@ -699,12 +960,27 @@ mod tests {
         }
 
         fn queue(&self, name: &str, automation: &str) -> &Self {
+            self.queue_in("", name, automation)
+        }
+
+        /// A queue under `dir` (`""` or `sets/<prefix>/`).
+        fn queue_in(&self, dir: &str, name: &str, automation: &str) -> &Self {
             self.write(
-                &format!("queues/{name}.yaml"),
+                &format!("{dir}queues/{name}.yaml"),
                 &format!(
                     "automations: [{automation}]\nmode: on_episodes\nschedule: {{cron: \"*/5 * * * *\"}}\n"
                 ),
             )
+        }
+
+        /// The copy of the set `prefix`, as a sync leaves it: `sets/<prefix>`
+        /// is a relative link to a generation folder.
+        fn set(&self, prefix: &str) -> &Self {
+            let generation = format!(".generations/{prefix}/g1");
+            std::fs::create_dir_all(self.0.join("sets").join(&generation)).expect("generation");
+            std::os::unix::fs::symlink(&generation, self.0.join("sets").join(prefix))
+                .expect("set link");
+            self
         }
 
         fn load(&self) -> AutomationCatalogLoad {
@@ -878,5 +1154,111 @@ mod tests {
             catalog.script("gitlab-mr-label", HookPhase::In),
             Err(AutomationCatalogError::MissingScript { .. })
         ));
+    }
+
+    #[test]
+    fn a_set_queue_uses_its_own_automation_first_and_a_local_queue_names_it_qualified() {
+        let root = Root::new();
+        root.set("team")
+            .automation("ci-green", &["check.sh"])
+            .automation("local-only", &["check.sh"])
+            .automation_in("sets/team/", "ci-green", &["check.sh"])
+            .queue_in("sets/team/", "review", "ci-green")
+            .queue_in("sets/team/", "fallback", "local-only")
+            .queue("gate", "team/ci-green");
+
+        let load = root.load();
+
+        assert_eq!(load.problems, Vec::new());
+        assert_eq!(load.queues["team/review"].automations, ["team/ci-green"]);
+        assert_eq!(load.queues["team/review"].name, "team/review");
+        assert_eq!(load.queues["team/fallback"].automations, ["local-only"]);
+        assert_eq!(load.queues["gate"].automations, ["team/ci-green"]);
+        assert_eq!(load.automations["team/ci-green"].name, "team/ci-green");
+        assert!(load.automations.contains_key("ci-green"));
+    }
+
+    #[test]
+    fn a_bad_set_file_is_a_problem_of_its_item_named_by_the_set_path() {
+        let root = Root::new();
+        root.set("team")
+            .write(
+                "catalog-sets.yaml",
+                "sets:\n  - {prefix: other, url: u, file: f.yaml, secret: team-git, typo: x}\n",
+            )
+            .automation("ok", &["check.sh"])
+            .queue("good", "ok")
+            .write(
+                "sets/team/automations/leaky/automation.yaml",
+                "description: x\nsecrets:\n  - {name: team-git, env: TOKEN}\n",
+            )
+            .write("sets/team/automations/leaky/check.sh", "exit 0\n")
+            .queue_in("sets/team/", "leaks", "leaky")
+            .queue_in("sets/team/", "foreign", "other/x")
+            .queue_in("sets/team/", "review", "ci-green")
+            .write(
+                "sets/team/queues/broken.yaml",
+                "automations: [ok\nmode: :\n",
+            );
+
+        let load = root.load();
+
+        assert_eq!(
+            problem_files(&load),
+            [
+                "sets/team/automations/leaky/automation.yaml",
+                "sets/team/queues/broken.yaml",
+                "sets/team/queues/foreign.yaml",
+                "sets/team/queues/leaks.yaml",
+                "sets/team/queues/review.yaml",
+            ]
+        );
+        let reason = |file: &str| {
+            load.problems
+                .iter()
+                .find(|problem| problem.file == Path::new(file))
+                .map(|problem| problem.reason.clone())
+                .unwrap()
+        };
+        assert!(reason("sets/team/automations/leaky/automation.yaml").contains("fetch secret"));
+        assert!(reason("sets/team/queues/foreign.yaml").contains("'other/x'"));
+        // AE3: the set no longer has `ci-green`, and no local one exists.
+        assert!(reason("sets/team/queues/review.yaml").contains("not in the catalogue"));
+        assert_eq!(load.queues.keys().collect::<Vec<_>>(), ["good"]);
+        assert!(load
+            .gate_queue("team/broken")
+            .unwrap_err()
+            .contains("cannot be used"));
+        assert_eq!(
+            load.pair_problem("team/leaks", "team/leaky")
+                .map(|p| &p.file),
+            Some(&PathBuf::from(
+                "sets/team/automations/leaky/automation.yaml"
+            ))
+        );
+    }
+
+    #[test]
+    fn a_set_script_is_read_from_the_set_copy() {
+        let root = Root::new();
+        root.set("team")
+            .automation_in("sets/team/", "ci-green", &["check.sh"])
+            .write("sets/team/automations/ci-green/check.sh", "echo set\n");
+        let catalog = AutomationCatalog::new(&root.0);
+
+        let script = catalog
+            .script("team/ci-green", HookPhase::Check)
+            .expect("check");
+
+        assert_eq!(script.text, "echo set\n");
+        for missing in ["other/ci-green", "Team/ci-green", "team/ci-green/x"] {
+            assert!(
+                matches!(
+                    catalog.script(missing, HookPhase::Check),
+                    Err(AutomationCatalogError::MissingScript { .. })
+                ),
+                "{missing}"
+            );
+        }
     }
 }

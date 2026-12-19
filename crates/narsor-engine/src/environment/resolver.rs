@@ -20,6 +20,7 @@ pub use narsor_protocol::controller::WorkspaceRequest;
 use crate::automations::{
     AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
 };
+use crate::domain::catalog_set::SetItemKind;
 use crate::domain::{
     GitIdentityError, ImageError, ResourceProfile, TaskLaunchSpec, WorkflowDefinition,
 };
@@ -178,6 +179,15 @@ pub trait LaunchResolver: Send + Sync {
             workflow: workflow_id.to_string(),
             message: "this server has no workflow catalogue".to_string(),
         })
+    }
+
+    /// Whether the copy of the shared catalog set `prefix` holds the item
+    /// `name` of `kind` as a file (`{catalog}/sets/<prefix>/<kind>/<name>.yaml`
+    /// or `.yml`). Only file items (workflows, queues, repositories) are
+    /// found. A resolver without a catalogue has no sets.
+    fn set_has_item(&self, prefix: &str, kind: SetItemKind, name: &str) -> bool {
+        let _ = (prefix, kind, name);
+        false
     }
 
     /// The catalogue's automations and queues, read now (no cache), with a

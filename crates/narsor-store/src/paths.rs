@@ -33,7 +33,8 @@
 //!                                        episodes of decision gates)
 //!     observer-queues/automations/{queue}/{automation}/…
 //!                                     -- runtime state of a catalogue (queue,
-//!                                        automation) pair: runs, run errors
+//!                                        automation) pair: runs, run errors;
+//!                                        each name through `encode_segment`
 //!
 //! {storage}/executions/{id}/…        -- StatePaths: one task storage, written
 //! {storage}/launch-specs/{task}.json    by its runner
@@ -781,14 +782,17 @@ impl ServerStatePaths {
         self.observer_queues_dir().join(AUTOMATION_STATES_DIR)
     }
 
-    /// `{state}/narsor-server/observer-queues/automations/{queue}`
+    /// `{state}/narsor-server/observer-queues/automations/{queue}`, the
+    /// queue name through [`encode_segment`].
     pub fn automation_queue_dir(&self, queue: &str) -> PathBuf {
-        self.automation_states_dir().join(queue)
+        self.automation_states_dir().join(encode_segment(queue))
     }
 
-    /// `{state}/narsor-server/observer-queues/automations/{queue}/{automation}`
+    /// `{state}/narsor-server/observer-queues/automations/{queue}/{automation}`,
+    /// each name through [`encode_segment`].
     pub fn automation_state_dir(&self, queue: &str, automation: &str) -> PathBuf {
-        self.automation_queue_dir(queue).join(automation)
+        self.automation_queue_dir(queue)
+            .join(encode_segment(automation))
     }
 
     /// `{state}/narsor-server/observer-queues/automations/{queue}/{automation}/state.json`
@@ -929,6 +933,21 @@ impl Default for WorkPaths {
     fn default() -> Self {
         Self::new(DEFAULT_ROOT)
     }
+}
+
+/// The state path segment of a queue or automation name: the qualified
+/// name `<prefix>/<name>` of a shared catalog set's item maps `/` to `+`, so
+/// it stays one folder. Injective: no name or prefix holds `+` or `/`
+/// otherwise. `~` is not used, because it separates the parts of a run id.
+pub fn encode_segment(name: &str) -> String {
+    name.replace('/', "+")
+}
+
+/// The queue or automation name of a state path segment, the inverse of
+/// [`encode_segment`]. A reader that builds a name from a folder name
+/// decodes it first.
+pub fn decode_segment(segment: &str) -> String {
+    segment.replace('+', "/")
 }
 
 /// Renders the file name of an event: zero-padded sequence plus `.json`.

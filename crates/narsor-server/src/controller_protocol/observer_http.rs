@@ -399,6 +399,11 @@ mod tests {
                 .merge(observer_routes(Arc::clone(&self.service)))
         }
 
+        /// The run the pass made due, claimed now.
+        fn claim_observer_run_now(&self) -> ClaimedObserverRun {
+            self.service.claim_observer_run().unwrap().unwrap()
+        }
+
         /// The claimed run of the `jira-intake` queue.
         fn effect_run(&self) -> ClaimedObserverRun {
             self.jira_queue();
@@ -637,6 +642,53 @@ mod tests {
             )
             .await;
         assert_eq!(again.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn a_run_of_a_set_pair_is_one_percent_encoded_path_segment() {
+        // KTD13, KTD14: the run id of (`team/intake`, `team/ci-green`)
+        // holds `/`, sent as `%2F`.
+        let fx = Fixture::new();
+        fx.write(
+            "sets/team/automations/ci-green/automation.yaml",
+            "description: set automation\n",
+        );
+        fx.write(
+            "sets/team/automations/ci-green/check.sh",
+            "echo '{\"state\": {}}'\n",
+        );
+        fx.write(
+            "sets/team/queues/intake.yaml",
+            "automations: [ci-green]\nmode: always\nschedule: {interval_secs: 300}\n",
+        );
+        fx.service.observer_pass();
+        let run = fx.claim_observer_run_now();
+        let encoded = run.run_id.to_string().replace('/', "%2F");
+        assert_eq!(encoded, "team%2Fintake~team%2Fci-green~1");
+
+        let task = fx
+            .send(
+                "POST",
+                &format!("/observer/v1/runs/{encoded}/tasks"),
+                run.token.expose(),
+                effect(),
+            )
+            .await;
+        assert_ne!(task.status(), StatusCode::UNAUTHORIZED);
+        assert_ne!(task.status(), StatusCode::NOT_FOUND);
+        let result = fx
+            .send(
+                "POST",
+                &format!("/observer/v1/worker/runs/{encoded}/result"),
+                &worker_key(&fx),
+                json!({"outcome": {"kind": "exited", "exit_code": 0}, "stdout": "{\"state\": {}}"}),
+            )
+            .await;
+
+        assert_eq!(result.status(), StatusCode::OK);
+        let body = json_body(result).await;
+        assert_eq!(body["run_id"], "team/intake~team/ci-green~1");
+        assert_eq!(body["status"], "succeeded");
     }
 
     #[tokio::test]

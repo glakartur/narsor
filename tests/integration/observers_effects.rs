@@ -75,13 +75,52 @@ impl Fixture {
     }
 
     fn owned_by(owner: Option<OwnerRef>) -> Self {
+        Self::seeded(owner, |root| {
+            automation(root, AUTOMATION, CHECK_SCRIPT, &[]);
+            always_queue(root, QUEUE, AUTOMATION, "{interval_secs: 300}");
+        })
+    }
+
+    /// The `always` queue `team/intake` of the set `team`, served by the
+    /// set's `ci-green`, with a `review` workflow in the set and locally.
+    fn of_a_set() -> Self {
+        Self::seeded(Some(installation_owner()), |root| {
+            let review = crate::environment_support::workflow_yaml(
+                "review",
+                Some(&crate::environment_support::workflow_image()),
+            );
+            write(root, "workflows/review.yaml", &review);
+            // The set's copy is version 2, so a task shows which one it runs.
+            write(
+                root,
+                "sets/team/workflows/review.yaml",
+                &review.replace("version: 1", "version: 2"),
+            );
+            write(
+                root,
+                "sets/team/automations/ci-green/automation.yaml",
+                "description: set automation\n",
+            );
+            write(
+                root,
+                "sets/team/automations/ci-green/check.sh",
+                CHECK_SCRIPT,
+            );
+            write(
+                root,
+                "sets/team/queues/intake.yaml",
+                "automations: [ci-green]\nmode: always\nschedule: {interval_secs: 300}\n",
+            );
+        })
+    }
+
+    fn seeded(owner: Option<OwnerRef>, seed: impl FnOnce(&std::path::Path)) -> Self {
         let root =
             std::env::temp_dir().join(format!("narsor-obs-effects-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let resolver = crate::environment_support::seeded_resolver(&root);
         write(&root, "workflows/triage.yaml", &triage_yaml());
-        automation(&root, AUTOMATION, CHECK_SCRIPT, &[]);
-        always_queue(&root, QUEUE, AUTOMATION, "{interval_secs: 300}");
+        seed(&root);
         let clock = Arc::new(ManualClock(Mutex::new(
             Utc.with_ymd_and_hms(2026, 11, 13, 12, 0, 0).unwrap(),
         )));
@@ -304,4 +343,34 @@ fn an_owner_key_with_the_observer_prefix_is_refused() {
         }
         other => panic!("expected a 400, got {other:?}"),
     }
+}
+
+#[test]
+fn a_set_run_creates_its_task_from_the_sets_workflow_first_then_the_local_one() {
+    // KTD12: a plain workflow name of a set automation's task resolves in
+    // the run's set first.
+    let fx = Fixture::of_a_set();
+    let run = fx.claim();
+    assert_eq!(run.run_id.to_string(), "team/intake~team/ci-green~1");
+    let review = json!({"launch": {"workflow_id": "review", "workflow_version": 0}});
+    let version_of = |response: ObserverEffectResponse| {
+        let task_id = TaskId::parse(response.task_id.unwrap()).unwrap();
+        let record = fx.service.control_plane().task(&task_id).unwrap();
+        record.launch_spec.workflow_version
+    };
+
+    let from_set = fx.create(&run, review.clone()).unwrap();
+    fs::remove_file(fx.root.join("sets/team/workflows/review.yaml")).unwrap();
+    let local = fx.create(&run, review).unwrap();
+    fx.finish(&run);
+
+    assert_eq!(version_of(from_set), 2, "the set's review");
+    assert_eq!(version_of(local), 1, "the local review");
+    let record = fx
+        .service
+        .observers()
+        .load(&run.run_id.key)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.last_run.unwrap().status, RunStatus::Succeeded);
 }

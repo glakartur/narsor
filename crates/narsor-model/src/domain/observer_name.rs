@@ -1,6 +1,8 @@
 //! The naming rules of observers and their queues, shared by the observer
 //! store and the workflow validator (a `decision` step's `watch.queue`).
 
+use crate::domain::catalog_set::qualified_name_problem;
+
 /// Longest observer name.
 pub const MAX_OBSERVER_NAME_LEN: usize = 64;
 
@@ -56,4 +58,20 @@ pub fn param_name_problem(name: &str) -> Option<String> {
 /// an observer name, so an observer's own name is always a valid queue.
 pub fn queue_name_problem(value: &str) -> Option<String> {
     name_like_problem(value, true)
+}
+
+/// Why `value` is not a valid queue name at run time, if it is not: a
+/// plain queue name ([`queue_name_problem`]), or the qualified name
+/// `<prefix>/<queue>` of a shared catalog set's queue. A queue file name
+/// stays plain.
+pub fn qualified_queue_name_problem(value: &str) -> Option<String> {
+    qualified_name_problem(value, queue_name_problem)
+}
+
+/// Why `value` is not a valid automation name at run time, if it is not: a
+/// plain automation name (a catalogue directory name), or the qualified
+/// name `<prefix>/<automation>` of a shared catalog set's automation. An
+/// automation directory name stays plain.
+pub fn qualified_automation_name_problem(value: &str) -> Option<String> {
+    qualified_name_problem(value, |plain| name_like_problem(plain, true))
 }
