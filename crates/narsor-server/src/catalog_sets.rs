@@ -251,9 +251,9 @@ impl CatalogSets {
         if registrations.has_problems() {
             let copies = self.sync.store().prefixes().map(|entries| entries.prefixes);
             for prefix in copies.unwrap_or_default() {
-                if !sets.contains_key(&prefix) {
-                    let view = self.view(&prefix, None, None);
-                    sets.insert(prefix, view);
+                if let std::collections::btree_map::Entry::Vacant(slot) = sets.entry(prefix) {
+                    let view = self.view(slot.key(), None, None);
+                    slot.insert(view);
                 }
             }
         }
