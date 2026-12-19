@@ -18,13 +18,20 @@
 //!       version: { inline: "glab --version" } # or the script text itself
 //!       secrets: [{ name: gitlab-token, env: GITLAB_TOKEN }]
 //!       home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }]
+//!     - name: team-glab
+//!       install: { set: team/glab/install.sh } # a file of a set component
 //! ```
+//!
+//! `{ set: <prefix>/<component>/<file> }` names a file of the component
+//! `<component>` of the shared catalog set `<prefix>`, read from
+//! `{catalog}/sets/<prefix>/components/<component>/<file>`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::domain::catalog_set::{set_prefix_problem, SetItemKind};
 use crate::domain::{
     canonical_sha256, is_reference_name, ComponentSecret, HomeSource, ImageReference, ImageSpec,
     SecretDelivery, TaskImage, TaskImageComponent,
@@ -136,7 +143,8 @@ pub struct ComponentConfig {
 }
 
 /// A component script: a bare string is a path relative to the catalogue
-/// directory, `{ inline: … }` is the script text itself.
+/// directory, `{ inline: … }` is the script text itself and
+/// `{ set: <prefix>/<component>/<file> }` is a file of a set component.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum ScriptSource {
@@ -146,6 +154,11 @@ pub enum ScriptSource {
     Inline {
         /// The text.
         inline: String,
+    },
+    /// A file of a component of a shared catalog set.
+    Set {
+        /// `<prefix>/<component>/<relative file>`.
+        set: String,
     },
 }
 
@@ -157,19 +170,27 @@ impl<'de> Deserialize<'de> for ScriptSource {
             inline: String,
         }
         #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Set {
+            set: String,
+        }
+        #[derive(Deserialize)]
         #[serde(untagged)]
         enum Either {
             Path(String),
             Inline(Inline),
+            Set(Set),
         }
         match Either::deserialize(deserializer).map_err(|_| {
             serde::de::Error::custom(
-                "a script is a path relative to the catalogue, or a mapping with 'inline' \
-                 and the script text",
+                "a script is a path relative to the catalogue, a mapping with 'inline' \
+                 and the script text, or a mapping with 'set' and \
+                 '<prefix>/<component>/<file>' of a set component",
             )
         })? {
             Either::Path(path) => Ok(Self::Path(path)),
             Either::Inline(Inline { inline }) => Ok(Self::Inline { inline }),
+            Either::Set(Set { set }) => Ok(Self::Set { set }),
         }
     }
 }
@@ -335,7 +356,9 @@ impl TaskImageConfig {
     /// version script as written (a path or the inline text), in order.
     /// Secrets, `home` and `built` do not change the image and are left out;
     /// so is the content of a script file, which the control plane on
-    /// Kubernetes does not have.
+    /// Kubernetes does not have. A set component script counts as written
+    /// too, so a set update that changes only its text keeps the
+    /// fingerprint.
     pub fn fingerprint(&self) -> String {
         let components: Vec<serde_json::Value> = self
             .components
@@ -360,16 +383,22 @@ impl TaskImageConfig {
 
     /// The definition as a task seals it, with the text of every script
     /// read from under `script_dir`, the directory of the `runtime.yaml` in
-    /// use. A script outside that directory (through a symbolic link, too)
-    /// is refused. Call it on a definition without [`Self::problems`].
-    pub fn seal(&self, script_dir: &Path) -> Result<TaskImage, Vec<String>> {
+    /// use, and every set component script from under `sets_dir`, the
+    /// catalogue's sets folder (`None` for a reader without one). A script
+    /// outside its directory (through a symbolic link, too) is refused.
+    /// Call it on a definition without [`Self::problems`].
+    pub fn seal(
+        &self,
+        script_dir: &Path,
+        sets_dir: Option<&Path>,
+    ) -> Result<TaskImage, Vec<String>> {
         let mut problems = Vec::new();
         let mut components = Vec::new();
         for (index, component) in self.components.iter().enumerate() {
             let field = format!("task_image.components[{index}]");
             let mut load = |script_field: &str, script: &ScriptSource| {
                 script
-                    .text(script_dir)
+                    .text(script_dir, sets_dir)
                     .map_err(|problem| problems.push(format!("{field}.{script_field}: {problem}")))
                     .ok()
             };
@@ -429,26 +458,78 @@ impl ScriptSource {
             ScriptSource::Inline { inline } if inline.trim().is_empty() => {
                 Some("the inline script is blank".to_string())
             }
+            ScriptSource::Set { set } => split_set_script(set).err(),
             _ => None,
         }
     }
 
-    fn text(&self, script_dir: &Path) -> Result<String, String> {
-        let path = match self {
-            ScriptSource::Inline { inline } => return Ok(inline.clone()),
-            ScriptSource::Path(path) => path,
-        };
-        let unreadable = |error: std::io::Error| format!("script '{path}' cannot be read: {error}");
-        let root = script_dir.canonicalize().map_err(unreadable)?;
-        let file = root.join(path).canonicalize().map_err(unreadable)?;
-        if !file.starts_with(&root) {
-            return Err(format!(
-                "script '{path}' lies outside the runtime directory '{}'",
-                script_dir.display()
-            ));
+    fn text(&self, script_dir: &Path, sets_dir: Option<&Path>) -> Result<String, String> {
+        match self {
+            ScriptSource::Inline { inline } => Ok(inline.clone()),
+            ScriptSource::Path(path) => {
+                read_inside(script_dir, path, path, "the runtime directory")
+            }
+            ScriptSource::Set { set } => {
+                let (prefix, component, file) = split_set_script(set)?;
+                let sets_dir = sets_dir.ok_or_else(|| {
+                    format!(
+                        "set component script '{set}' needs the catalogue's sets folder, \
+                         which this reader does not have"
+                    )
+                })?;
+                let component_dir = sets_dir
+                    .join(prefix)
+                    .join(SetItemKind::Component.key())
+                    .join(component);
+                read_inside(
+                    &component_dir,
+                    file,
+                    set,
+                    &format!("the folder of set component '{prefix}/{component}'"),
+                )
+            }
         }
-        std::fs::read_to_string(&file).map_err(unreadable)
     }
+}
+
+/// Reads `path` under `root`, refusing a file that lies outside `root` once
+/// canonicalized (through a symbolic link, too). `shown` names the script in
+/// problems and `place` names `root`.
+fn read_inside(root: &Path, path: &str, shown: &str, place: &str) -> Result<String, String> {
+    let unreadable = |error: std::io::Error| format!("script '{shown}' cannot be read: {error}");
+    let canonical_root = root.canonicalize().map_err(unreadable)?;
+    let file = canonical_root
+        .join(path)
+        .canonicalize()
+        .map_err(unreadable)?;
+    if !file.starts_with(&canonical_root) {
+        return Err(format!(
+            "script '{shown}' lies outside {place} '{}'",
+            root.display()
+        ));
+    }
+    std::fs::read_to_string(&file).map_err(unreadable)
+}
+
+/// The prefix, the component and the relative file of a set component
+/// script `<prefix>/<component>/<file>`, else the problem.
+fn split_set_script(set: &str) -> Result<(&str, &str, &str), String> {
+    let shape = || {
+        format!(
+            "set script '{set}' must be '<prefix>/<component>/<file>': a set prefix, a \
+             component name ([a-z0-9][a-z0-9-]*) and a relative file inside the component, \
+             without '.' or '..' components"
+        )
+    };
+    let (prefix, rest) = set.split_once('/').ok_or_else(shape)?;
+    let (component, file) = rest.split_once('/').ok_or_else(shape)?;
+    if let Some(problem) = set_prefix_problem(prefix) {
+        return Err(format!("set script '{set}': prefix {problem}"));
+    }
+    if !is_component_name(component) || !is_relative_inside(file) {
+        return Err(shape());
+    }
+    Ok((prefix, component, file))
 }
 
 fn is_fingerprint(value: &str) -> bool {
@@ -746,7 +827,102 @@ mod tests {
             image: format!("r.example/t@sha256:{}", "1".repeat(64)),
             fingerprint: "2".repeat(64),
         });
-        assert_eq!(with.seal(&dir), without.seal(&dir));
+        assert_eq!(with.seal(&dir, None), without.seal(&dir, None));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    const SET_COMPONENT: &str = "task_image:\n  base: debian:trixie-slim\n  \
+         components: [{ name: glab, install: { set: team/glab/install.sh } }]\n";
+
+    /// A catalogue folder with `runtime/` and a set copy
+    /// `sets/team/components/glab/install.sh` holding `script`.
+    fn catalog_with_set(name: &str, script: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("narsor-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        let component = root.join("sets/team/components/glab");
+        std::fs::create_dir_all(&component).unwrap();
+        std::fs::create_dir_all(root.join("runtime")).unwrap();
+        std::fs::write(component.join("install.sh"), script).unwrap();
+        root
+    }
+
+    #[test]
+    fn a_set_component_script_seals_with_the_text_of_the_set_copy() {
+        let root = catalog_with_set("set-seal", "apt-get install -y glab\n");
+        let definition = task_image(SET_COMPONENT);
+        assert_eq!(definition.problems(), Vec::<String>::new());
+
+        let sealed = definition
+            .seal(&root.join("runtime"), Some(&root.join("sets")))
+            .expect("the set script loads");
+        assert_eq!(sealed.components[0].install, "apt-get install -y glab\n");
+
+        let without_sets = definition.seal(&root.join("runtime"), None).unwrap_err();
+        assert!(
+            without_sets[0].contains("needs the catalogue's sets folder"),
+            "{without_sets:?}"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_set_script_that_is_not_prefix_component_and_file_is_refused() {
+        for set in [
+            "team/glab/../x",
+            "glab/install.sh",
+            "team/glab",
+            "Team/glab/install.sh",
+            "team/Glab/install.sh",
+            "team/glab//install.sh",
+        ] {
+            let problems = runtime(&SET_COMPONENT.replace("team/glab/install.sh", set)).problems();
+            assert!(
+                problems
+                    .iter()
+                    .any(|problem| problem.starts_with("task_image.components[0].install: set")),
+                "{set}: {problems:?}"
+            );
+        }
+        let unknown_key = serde_yaml::from_str::<RuntimeCatalog>(
+            &SET_COMPONENT.replace("{ set: ", "{ other: x, set: "),
+        );
+        assert!(unknown_key.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_set_script_linked_out_of_its_component_folder_is_refused() {
+        let root = catalog_with_set("set-escape", "true\n");
+        let outside = root.join("sets/team/components/secret.sh");
+        std::fs::write(&outside, "cat /etc/shadow\n").unwrap();
+        let link = root.join("sets/team/components/glab/link.sh");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+        let problems = task_image(&SET_COMPONENT.replace("install.sh", "link.sh"))
+            .seal(&root.join("runtime"), Some(&root.join("sets")))
+            .unwrap_err();
+        assert!(
+            problems[0].contains("lies outside the folder of set component 'team/glab'"),
+            "{problems:?}"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_fingerprint_of_a_set_script_ignores_its_text() {
+        let root = catalog_with_set("set-fingerprint", "echo one\n");
+        let definition = task_image(SET_COMPONENT);
+        let before = definition.fingerprint();
+        std::fs::write(
+            root.join("sets/team/components/glab/install.sh"),
+            "echo two\n",
+        )
+        .unwrap();
+        assert_eq!(definition.fingerprint(), before);
+        assert_ne!(
+            task_image(&SET_COMPONENT.replace("glab/install.sh", "glab/other.sh")).fingerprint(),
+            before
+        );
+        std::fs::remove_dir_all(&root).ok();
     }
 }
