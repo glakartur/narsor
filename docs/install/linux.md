@@ -70,8 +70,9 @@ the question asks whether to write the docker mode anyway (default: no, use
 `process`); an explicit `--local-mode docker` is written with a warning.
 The `server` role refuses `--local-mode docker`.
 
-After the installation, store the Claude Code token and check the task
-image as [Local tasks in Docker](../user/local-docker.md#setup) describes.
+After the installation, store the Claude Code token, then build and
+publish the task image as [Local tasks in Docker](../user/local-docker.md#setup)
+describes. Until you publish it, a new task waits in the queue.
 
 ## 3. What the installer writes
 

@@ -4,6 +4,74 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to the published task image
+
+The task image is no longer read from the catalogue of the instance. The
+owner builds it on their own computer and publishes it through the server
+(see [The task image: check, build and publish](../user/task-image.md)).
+The runtime bundle of Kubernetes task Pods comes from the Narsor release.
+Nothing is migrated.
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| Task image of a new task | `task_image` of `runtime/runtime.yaml` in the catalogue of the instance: the local Docker controller built it, Kubernetes used `task_image.built`. | The image that the owner published (`PUT /control/v1/task-image`). Until the first publication a new task waits with `waiting for a task image to be published (narsor-cli image build)`. |
+| Local Docker mode | The controller checked the versions every `controller.local.docker.update_interval` and rebuilt the image by itself. | The controller builds nothing. The clients check and propose a build; nothing is built without the owner's confirmation. |
+| Kubernetes runtime bundle | `bundle` of `runtime.yaml` in `narsor-catalog`, seeded once. | `NARSOR_RUNTIME_BUNDLE` of the controller, which the chart sets from `images.runtime` at every upgrade. |
+| `narsor-catalog` | Seeded with `runtime.yaml`. | No `runtime.yaml` key. A key that is still there is ignored. |
+| `runtime.yaml` on the owner's computer | `bundle` and `task_image.built` were read. | Both keys are refused with a message that says to delete them. |
+| Instance chart | `images.taskBase` was required. | `images.taskBase` is gone. `narsor-admin doctor` probes with the runtime bundle. |
+| CLI | `image refresh`; `image build --push PREFIX [--user UID:GID]` wrote `task_image.built`. | `image check`, `image build [--push PREFIX]`, `image publish`, `image skip`. `image refresh` and `--user` are usage errors (exit code 2). |
+| Settings | `controller.local.docker.update_interval`. | `client.image.check_interval` and `client.image.registry`, `web.image_check`. The old key gives a warning at start. |
+| `frontend` install role | `narsor`, `narsor-cli`, `narsor-web`. | Also `narsor-controller`, which checks and builds the task image. |
+
+### Update order
+
+1. Update the server.
+2. Update the controllers. On Kubernetes, `narsor-admin upgrade` or
+   `helm upgrade` sets `NARSOR_RUNTIME_BUNDLE`. With the plain manifests,
+   set `NARSOR_RUNTIME_BUNDLE` in `deploy/kubernetes/controller.yaml`. An
+   older controller reports no image capability, so no task waits for it.
+3. Update the clients on the owner's computer: `narsor-cli`, `narsor`,
+   `narsor-web` and `narsor-controller`.
+
+### What the owner does
+
+1. Delete `bundle` and `task_image.built` from the local
+   `runtime/runtime.yaml`.
+2. Build and publish the task image:
+
+   ```console
+   $ narsor-cli image build --push registry.example/team   # Kubernetes, or a network server
+   $ narsor-cli image build                                # a local Docker-mode server
+   ```
+
+3. Replace `controller.local.docker.update_interval` with
+   `client.image.check_interval`, if the configuration sets it.
+4. Optional: delete the `runtime.yaml` key of `narsor-catalog`.
+
+New tasks start after the publication without another action. No edit of
+the runtime bundle and no `kubectl` is needed.
+
+### Running tasks
+
+* A Kubernetes task keeps the image and the runtime bundle that its
+  environment pins until the owner refreshes it
+  (`narsor-cli task refresh-env`).
+* A local Docker-mode task created before the update keeps the image that
+  the controller built for its definition, as long as that image exists.
+  When the image is gone, the task stops with a problem that says to
+  publish an image and refresh the task's environment.
+
+### Rollback
+
+An older version reads the task image and the runtime bundle from
+`runtime.yaml` of the catalogue again. Before you roll back, put back
+`bundle` and `task_image.built` (on Kubernetes, the `runtime.yaml` key of
+`narsor-catalog`). Tasks created or refreshed on the new version pin the
+published image: refresh their environment after the rollback.
+
 ## Update that removes workflow schema v1
 
 This update removes `schema: v1` and the older state shape of a workflow
@@ -985,26 +1053,20 @@ version does not know the refresh: it finds a launch spec with a new digest
 on task storage that holds the old one and refuses it as foreign storage.
 The task then fails to start; it starts again after you update the runner.
 
-### Kubernetes: publish the runner in the runtime bundle first
+### Kubernetes: update the controller first
 
 On Kubernetes the runner of a task comes from the runtime bundle sealed in
-the task's environment (`runtime.yaml` → `bundle`), not from the
-controller's machine. A refresh seals the bundle that `runtime.yaml` names
-at that moment. So before you refresh any Kubernetes task:
-
-1. Publish a runtime bundle image that contains the new runner.
-2. Set it as `bundle` in `runtime.yaml` (by digest).
-3. Then refresh the tasks.
-
-When you refresh with an older bundle in `runtime.yaml`, the refreshed task
-gets an older runner, which refuses its storage as above. Set the new bundle
-and refresh again.
+the task's environment, not from the controller's machine. A refresh seals
+the bundle of the controller at that moment: the `runtime` image of its
+Narsor release (see
+[Update to the published task image](#update-to-the-published-task-image)).
+So refresh a Kubernetes task only after its controller runs the new
+release.
 
 **Known risk.** A refresh can give a task a newer runtime bundle than the
 one that started its execution. There is no documented compatibility rule
 for a newer runner that resumes an older execution, so a resume can fail.
-This risk is accepted: fix the catalogue (for example, set the bundle back)
-and refresh the task again.
+This risk is accepted.
 
 ### Rollback
 

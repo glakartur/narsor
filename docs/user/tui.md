@@ -52,8 +52,9 @@ Press `?` at any time to see the keys that work where you are.
 | *Automations* | `Alt+3` | The queues and their automations (read only). See [Automations and queues](automations.md#9-queue-views). |
 | *Repositories* | `Alt+4` | The registered repositories. `a` adds, `d` removes. |
 
-The **view menu** lists the views and also *Harness*, *Limit*, *Help* and
-*Quit*. To open it, press `Esc` on the list of a view, `Alt+0`, or click the
+The **view menu** lists the views and also *Harness*, *Limit*, *Task image*,
+*Help* and *Quit*. *Task image* is listed only when the TUI checks the task
+image (see below). To open it, press `Esc` on the list of a view, `Alt+0`, or click the
 view name in the header. `q` opens it on *Quit*; press `q` again to quit.
 
 > **Note:** Some terminals use `Alt+digit` for their own functions. There, use
@@ -171,6 +172,29 @@ list as `↻ sending…` until the server lists it.
   call of the conductor.
 - **Limit** (view menu): raise or lower the number of tasks that run at the
   same time. The change stays until the server restarts.
+
+## The task image
+
+At start the TUI publishes a build that waits for publication, then checks
+the task image in the background (at most once per
+`client.image.check_interval`). It needs `narsor-controller` next to
+`narsor`, and a controller that runs tasks in images. A proposal shows as a
+notification, and *Task image* in the view menu gets a marker.
+
+*Task image* (view menu) opens a dialog with the published image, the last
+check, the changes and the warnings, and these choices:
+
+| Choice | Shown when | What it does |
+| --- | --- | --- |
+| **Build** (**Publish new version** for an image without components) | a proposal waits and Docker is available | Builds, pushes when needed, and publishes. |
+| **Skip these versions** | a proposal waits | Hides these values. Any other value shows the proposal again. |
+| **Later** | a proposal or warnings | Closes the dialog. The proposal stays. |
+| **Check now** | always | Checks at once, whatever the interval says, and runs a changed `version` script of a catalog set. |
+| **Publish** | a build waits for publication | Sends the build to the server. |
+| **Refresh environment** | after a publication, stopped tasks run an older image | Refreshes the environment of each of these tasks. |
+
+Without Docker the dialog says "Docker is not available" and offers no
+**Build**. See [The task image: check, build and publish](task-image.md).
 
 ## Connection
 

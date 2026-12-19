@@ -275,8 +275,8 @@ A task's launch spec has two parts, each sealed by a digest:
   from the owner's catalogue and requests. The server seals it when the task
   is created.
 * **The environment** (images, runtime bundle, tools, profile, secret names)
-  is assembled by the controller from its own configuration at the task's
-  first start (see [The catalogue](../user/catalogue.md#who-reads-what)).
+  is assembled by the controller from its own configuration and the
+  published task image at the task's first start (see [The catalogue](../user/catalogue.md#who-reads-what)).
   The controller seals it with its own digest and reports it; the server
   stores it as the task's pinned environment. Later starts use it again,
   and the controller checks it with its own rules each time. Only
@@ -324,16 +324,18 @@ what tasks must not see.
 
 The setup steps (set the controller, create the code, start the
 controller) are in
-[Install a network server](../install/server.md#4-optional-run-the-tasks-on-another-computer).
+[Install a network server](../install/server.md#5-optional-run-the-tasks-on-another-computer).
 The rest of this section describes what the controller allows.
 
 **Its own catalogue and secrets.** The controller assembles each task's
-environment from its own configuration, never from the server's: the
-profiles and `runtime.yaml` of `controller.local.catalog` (required: without
+environment from its own configuration and the task image that the owner
+published: the profiles of `controller.local.catalog` (required: without
 it every task stops at start with a problem that names the setting), and
 the secrets of its own token store (`narsor-controller local secret set
 <name>` on that computer, value from standard input). A task that needs a secret the store does not hold stops at
-start. The controller also records each environment it assembles, and
+start. The controller checks the published record again before it uses
+it, and accepts no `home` source from a server beyond this machine. The
+controller also records each environment it assembles, and
 refuses an environment the server presents for a task that it did not
 assemble itself.
 

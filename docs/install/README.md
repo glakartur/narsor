@@ -107,7 +107,7 @@ never both.
 | Part | Holds | Never holds |
 | --- | --- | --- |
 | **Control plane** (`narsor-server`) | The authoritative orchestration state: task assignment, desired lifecycle and generation, owner commands, the scheduler's queue, controller leases, the *last observed* runner and workload summaries, the pinned environment of each task, a durable per-task event log | Workspace files, raw conversation transcripts, secret values |
-| **Controller** (`narsor-controller`) | Its own identity (`nsk.` credential), its platform's native credentials, and the configuration it assembles task environments from (`runtime.yaml`, profiles, where the task secrets are) | Any user token; any task state of its own |
+| **Controller** (`narsor-controller`) | Its own identity (`nsk.` credential), its platform's native credentials, and the configuration it assembles task environments from (profiles, where the task secrets are; on Kubernetes the runtime bundle), together with the task image record that the owner published | Any user token; any task state of its own |
 | **Runner** (`narsor-runner`) | The task's real work state on **task storage**: engine files, workspace, private `$HOME`, conversation records | Anything central — it reports cursors and summaries only |
 | **Task storage** | The authoritative work state of one task, surviving pause and resume | It is not a backup; archive deletes it |
 

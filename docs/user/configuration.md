@@ -113,7 +113,7 @@ controller:
     mode: process              # process (built-in: on the host) or docker (in a container; needs the local daemon, HOME is private); a network server's own controller: docker
     insecure_process_mode: false   # true lets a network server's own controller run tasks in the process mode
     workspace_roots: []        # not set: server.local_workspace_roots; a list set here counts, even an empty one
-    catalog: ""                # where runtime/runtime.yaml and profiles/ are; empty: server.catalog of the server that starts the controller
+    catalog: ""                # where profiles/ and the task image definition runtime/runtime.yaml are; empty: server.catalog
 runner:
   agent_args:                  # by harness (claude, codex, opencode, copilot); only the running harness's list is added to its command
     claude:                    # one list item is one argument, spaces included; win over Narsor's own values of the same flag
@@ -129,6 +129,11 @@ web:
   bind: 127.0.0.1:8484         # loopback only
   upstream: local              # `local` (the local daemon) or the server's URL
   token: server                # `server` (its own token) or `passthrough` (the browser's)
+  image_check: true            # narsor-web checks the task image for updates; false next to a server
+client:
+  image:
+    check_interval: 24h        # how often the clients check the task image at most; `off`: only a manual check
+    registry: ""               # the registry prefix a task image is pushed to, for example registry.example/team
 ```
 
 > **Warning — an unknown root is ignored.** A top-level key that is not a
@@ -196,7 +201,7 @@ its new one; the program still starts on the values it found.
 | `controller.local.mode` | `NARSOR_CONTROLLER__LOCAL__MODE` (`process` or `docker`) | `process`; `docker` for the local controller of a network server |
 | `controller.local.insecure_process_mode` | `NARSOR_CONTROLLER__LOCAL__INSECURE_PROCESS_MODE` (`false` or `true`) | `false`. `true` lets the local controller of a network server run tasks in the `process` work mode: a task then runs as the server's account and can read the server's state, other tasks and the automation secrets. Without it such a server refuses to start. |
 | `controller.local.workspace_roots` | `NARSOR_CONTROLLER__LOCAL__WORKSPACE_ROOTS` | empty: a controller the server starts uses `server.local_workspace_roots`. The host directories a task of this controller may use as its workspace. |
-| `controller.local.catalog` | `NARSOR_CONTROLLER__LOCAL__CATALOG` | empty: a controller the server starts uses `server.catalog`. The catalogue directory the controller reads `runtime/runtime.yaml` and `profiles/` from when it assembles a task's environment. A controller started by hand has no other source: without this setting it cannot assemble an environment, and each task stops at start with a problem that names the setting. |
+| `controller.local.catalog` | `NARSOR_CONTROLLER__LOCAL__CATALOG` | empty: a controller the server starts uses `server.catalog`. The catalogue directory the controller reads `profiles/` from when it assembles a task's environment, and `runtime/runtime.yaml` from when it checks a `home` source of the published task image. `narsor-controller local image check` and `build` read the task image definition there too, else in `server.catalog`. A controller started by hand has no other source: without this setting it cannot assemble an environment, and each task stops at start with a problem that names the setting. |
 | `runner.agent_args` | `NARSOR_RUNNER__AGENT_ARGS` (a mapping as YAML text; see below) | empty |
 | `runner.conductor.model` | `NARSOR_RUNNER__CONDUCTOR__MODEL` | empty |
 | `runner.conductor.effort` | `NARSOR_RUNNER__CONDUCTOR__EFFORT` | empty |
@@ -269,11 +274,13 @@ the controller and the server. Docker mode needs the local daemon as the
 control plane: a controller started by hand for a control plane beyond this
 machine refuses to start in Docker mode.
 The controller builds no task image itself: it runs the task image the
-owner published (`client.image.check_interval` sets how often a client
-checks it for updates). The former `controller.local.docker.update_interval`
-is no longer read; a configuration that still sets it gets a warning at
-start. See [Local tasks in Docker](local-docker.md) for the
-task image, the token store and the limits of the Docker mode, and
+owner published (see [The task image](task-image.md);
+`client.image.check_interval` sets how often a client checks it for
+updates). `controller.local.docker.update_interval` is not read; a
+configuration that still sets it gets a warning at start that names
+`client.image.check_interval`. See [Local tasks in Docker](local-docker.md)
+for the definition of the task image, the token store and the limits of
+the Docker mode, and
 [An external local controller](../operations/server.md#an-external-local-controller)
 for a controller started by hand.
 
@@ -522,8 +529,9 @@ repository registry and the other catalogue files. With the built-in values
 │   │   ├── credential(.lock)        # its identity, written at enrollment
 │   │   ├── controller-id            # label of the Docker images it builds
 │   │   ├── secrets/                 # token store of the Docker mode (`secret set`), 0700
-│   │   ├── images/                  # task image cache and refresh marker
+│   │   ├── images/                  # task image cache entries of tasks from older versions
 │   │   └── tasks/{task_id}.json     # last runner kind and image of a task
+│   ├── narsor-image/                # the task image check, shared by the clients (see task-image.md)
 │   ├── narsor-web/                  # web-session, web-open.html (0600)
 │   └── narsor/                      # the TUI: narsor.log, only with RUST_LOG set
 └── work/                            # the work root (server.work)
@@ -562,8 +570,8 @@ other program finds its own directory:
 
 - `narsor-server` starts the local controller with `--state-root` and
   `--work-root`;
-- `narsor-cli secret set` and `narsor-cli image refresh` run
-  `narsor-controller` with `--state-root`;
+- `narsor-cli secret set`, `narsor-cli image check` and `image build`, the
+  TUI and `narsor-web` run `narsor-controller` with `--state-root`;
 - the controller gives each runner the paths of one task only (workload
   directory, task storage, secrets directory).
 

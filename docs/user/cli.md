@@ -668,24 +668,24 @@ standard input (a trailing newline is dropped), never from the command line.
 Works only next to the local daemon. See
 [Local tasks in Docker](local-docker.md#tokens).
 
-### `image refresh`
+### `image`
 
-Asks the local controller to check the versions of its Docker-mode task
-images at the next task start, without waiting for
-`controller.local.docker.update_interval`. See
-[Local tasks in Docker](local-docker.md#updates).
+Checks, builds and publishes the task image of the instance. Only the
+installation's owner can publish. See
+[The task image](task-image.md) for the check, the proposal and the
+publication.
 
-### `image build --push <REGISTRY_PREFIX> [--runtime FILE] [--user UID:GID]`
+| Command | What it does | Exit code |
+| --- | --- | --- |
+| `image check [--force] [--runtime FILE]` | Compares the task image with the published one and prints the changes, the warnings and the next step. Without `--force` it shows the last result when the last check is younger than `client.image.check_interval`. `--force` checks now and runs a changed `version` script of a catalog set. | `0` nothing to do, `3` a build or a publication waits, `1` a failure |
+| `image build [--push PREFIX] [--runtime FILE]` | Builds the task image for the controller of the instance, pushes it when the controller needs a registry image, and publishes it. Then lists the stopped tasks on an older image. `--push` pushes to `PREFIX` (also for a local target) and wins over the prefix of the last build and `client.image.registry`. | `0` built and published, `1` a failure (a build that was not published waits) |
+| `image publish` | Publishes a build that waits for publication. | `0` published or nothing waits, `1` a failure |
+| `image skip` | Hides the proposed versions until another value shows up. Works without a server. | `0` |
 
-Builds the task image of `runtime.yaml` (default
-`{catalog}/runtime/runtime.yaml`) for the Kubernetes controller, as the
-local controller builds it, pushes it as
-`REGISTRY_PREFIX/narsor-task-image:<tag>` with your own `docker login`, and
-records its digest in `runtime.yaml` as `task_image.built`. Every comment and
-every other value of the file stays. `--user` is the user the task runs as
-(default `1000:1000`, the Kubernetes controller's default). Needs `docker`. A
-push that fails leaves `runtime.yaml` unchanged. See
-[The same image on Kubernetes](local-docker.md#the-same-image-on-kubernetes).
+`--runtime FILE` names the `runtime.yaml` (default
+`{catalog}/runtime/runtime.yaml`). `image check` and `image build` start
+`narsor-controller local image` from the directory of `narsor-cli`, and
+`image build` needs `docker`.
 
 ### `harness-profile edit --secret NAME [--namespace NS] [--context CTX] [--yes] [--trust-stored-profile]`
 
@@ -710,6 +710,7 @@ The exit codes are a contract for CI:
 | `0` | The command did what it was asked. |
 | `1` | A definition failed validation, an execution failed, an id is unknown, or the store could not be read. |
 | `2` | Incorrect usage: bad argument syntax, an unknown input, a missing required input. |
+| `3` | Only `image check`: a build or a publication of the task image waits. |
 
 The distinction is deliberate: **a failed workflow is code `1`** — the engine
 did exactly what it was asked, and the process ended in a terminal state that

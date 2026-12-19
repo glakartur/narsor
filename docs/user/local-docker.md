@@ -5,8 +5,8 @@ as a process on your host: it runs as your user, sees your whole file system and
 `controller.local.home: host`, uses your own HOME and logins. The **Docker
 work mode** runs the working runner of each local task in a container on the
 local Docker daemon instead. The container has only the task's storage and a
-few read-only files mounted, a private HOME, and the tools of an image that
-Narsor builds from your definition.
+few read-only files mounted, a private HOME, and the tools of the task image
+that you build from your definition and publish.
 
 The Docker work mode is a setting of the local controller. Nothing changes
 for workflows, the TUI, the CLI or the web interface. The local controller
@@ -40,7 +40,8 @@ If you chose the `docker` work mode when you installed Narsor (see
 or `narsor-cli init --role local --local-mode docker`), steps 1 and 3 are
 done: the configuration has `controller.local.mode: docker` and the
 catalogue has the example task image. Store the Claude Code token (step 2)
-and go on with step 4.
+and go on with step 4. Until you publish an image, a new task waits in the
+queue.
 
 The steps:
 
@@ -64,9 +65,15 @@ The steps:
        mode: docker
    ```
 
-4. Create a task as usual. The first start builds the image in the
-   background; the task shows as provisioning until the image is ready.
-   Check the settings with `narsor-cli config show`.
+4. Build and publish the task image (see
+   [The task image: check, build and publish](task-image.md)):
+
+   ```console
+   $ narsor-cli image build
+   ```
+
+5. Create a task as usual. Check the settings with
+   `narsor-cli config show`.
 
 In Docker mode the HOME of the tools is always the **private HOME** on task
 storage. When `controller.local.home` is not set, Docker mode uses
@@ -75,18 +82,19 @@ storage. When `controller.local.home` is not set, Docker mode uses
 
 ## The task image
 
-The task image is defined once, in `{catalog}/runtime/runtime.yaml` under
-`task_image`: a base image, a list of components installed on it, in order,
-and optionally secrets for every task of the image. The scripts it names sit
-beside it, in `{catalog}/runtime/components/`.
+The task image is defined once, on your computer, in
+`{catalog}/runtime/runtime.yaml` under `task_image`: a base image, a list of
+components installed on it, in order, and optionally secrets for every task
+of the image. The scripts it names sit beside it, in
+`{catalog}/runtime/components/`. `{catalog}` is `controller.local.catalog`,
+else `server.catalog`. No controller reads this file: the clients check and
+build the image from it and publish the result (see
+[The task image: check, build and publish](task-image.md)). The same
+definition serves the local Docker mode and Kubernetes.
 
-Older catalogues keep `runtime.yaml` and `components/` at the catalogue
-root. Narsor still reads them there, resolves their scripts from the
-catalogue root, and logs a warning once per process. The installer moves
-them into `runtime/` on an update (see [Updates](../operations/updates.md)).
-A catalogue with both `{catalog}/runtime.yaml` and
-`{catalog}/runtime/runtime.yaml` is refused: task creation and environment
-refresh fail with an error that names both files.
+The keys `bundle` and `task_image.built` are refused with a message that
+says to delete them: the runtime bundle comes from the controller, and a
+built image is published through the server.
 
 ```yaml
 # {catalog}/runtime/runtime.yaml
@@ -108,22 +116,26 @@ task_image:
       install: { inline: "echo hello > /usr/local/share/hello" }
 ```
 
-- **`base`** — any image reference. A tag is pulled again at every version
-  check; pin a digest (`debian:trixie-slim@sha256:…`) for repeatable builds.
+- **`base`** — any image reference. The check reads the digest of a tag
+  and proposes a build when the tag moves; a base pinned by digest
+  (`debian:trixie-slim@sha256:…`) is not checked. A task image without
+  components is a ready image: the build only resolves its digest.
 - **`install`** — a shell script, run with `sh` as root during the build, one
   image layer per component. A bare string is a path relative to the
   directory of `runtime.yaml`, `{catalog}/runtime/` (it must stay inside
   it, also through symbolic links); `{ inline: "…" }` is the
-  script text itself. The scripts are read when a task is created and sealed
-  into the task, so a later edit affects only new tasks and tasks whose
+  script text itself; `{ set: <prefix>/<component>/<file> }` is a script of a
+  [catalog set](catalogue.md#components). A changed script is a change that
+  the check reports. A new build affects only new tasks and tasks whose
   environment you refresh (see "Refresh the environment of a task").
 - **`version`** (optional) — a script that prints the version to install. It
   runs **on the host**, not in the image, with only `PATH`, `HOME` and
   `LANG`, for at most 60 s; its output (up to 1 KiB) becomes the build
   argument `NARSOR_<NAME>_VERSION` of the component's layer and the
   `NARSOR_COMPONENT_VERSION` variable of its `install` script. A new version
-  rebuilds that layer and the ones after it. A component without a `version`
-  script is rebuilt only when the base or an earlier layer changes.
+  is a change that the check reports; the build then rebuilds that layer
+  and the ones after it. A component without a `version` script is rebuilt
+  only when the base or an earlier layer changes.
 - **`secrets`** (optional) — token store entries the component needs, each
   delivered as an environment variable (`env: NAME`) or as a file under the
   private HOME (`file: relative/path`). Names such as `PATH`, `LD_*`,
@@ -138,7 +150,10 @@ task_image:
   starting with `~`) copied into the private HOME (`to`, relative) at every
   start of the runner. They are mounted read-only; a target is replaced as a
   whole each time. A source that does not exist on the host refuses the
-  task. `/` and the Docker socket are refused as sources.
+  task. `/` and the Docker socket are refused as sources. The local
+  controller accepts a `home` source of the published image only when the
+  `runtime.yaml` of its own computer names it, and never for a control
+  plane beyond this machine. Kubernetes refuses `home`.
 
 **The runner's contract.** The runner checks the image before any work, as
 on Kubernetes: `/bin/sh`, **`git`** and a **CA bundle** must be present (on
@@ -146,8 +161,9 @@ Debian: `apt-get install git ca-certificates`). An image without them fails
 the task with a `base_image_contract` problem. The example's `base-tools`
 component installs them.
 
-The build adds a passwd and group entry for your uid and gid (named
-`narsor`) when the base has none, so tools that look up the user work.
+The build adds a passwd and group entry for the task user (named `narsor`)
+when the base has none, so tools that look up the user work. A ready image
+without components must have them itself.
 
 The scripts of the example are a starting point, not a supported
 distribution:
@@ -161,90 +177,44 @@ distribution:
 
 ### Updates
 
-The controller builds no image. A new task runs the task image the owner
-published; a task keeps the image its environment pins until
-`narsor-cli task refresh-env`. A task created before this version, with the
-sealed definition and no published image, keeps the image the controller
-built for it then. `narsor-cli image check` compares the definition with the
-published image and proposes a build (`client.image.check_interval`, 24 h by
-default). The former `controller.local.docker.update_interval` and
-`narsor-cli image refresh` are gone.
+The controller builds no image. A new task runs the task image that the
+owner published last. A task keeps the image its environment pins until
+`narsor-cli task refresh-env`. A task that pins the sealed definition of an
+older Narsor version, and no published image, keeps the image the
+controller built for it then. When that image is gone, the task stops with a
+problem that says to publish an image and refresh the task's environment.
 
-A **resumed** task runs on the image it last ran on, as long as that image
-exists and was built from the same definition, so a resume never changes the
-tools under a running piece of work. A new task gets the current image. Only
-a refresh of the task's environment gives it a new definition (see "Refresh
-the environment of a task").
+A **resumed** task runs on the image it last ran on, so a resume never
+changes the tools under a running piece of work. A new task gets the
+published image. Only a refresh of the task's environment gives an
+existing task the new image (see "Refresh the environment of a task").
 
-A build that fails is reported in the controller log (in the daemon log,
-prefix `narsor-controller:`). When the cause can pass on its own (the Docker
-daemon or the registry did not answer, a `docker` call timed out), the task
-keeps waiting and the build runs again after 60 s. When an install script or
-the definition failed, the task's workload ends and the next resume is
-refused with the build message until you fix the cause and run
-`narsor-cli image refresh`.
+The clients check the definition for updates and propose a build: see
+[The task image: check, build and publish](task-image.md).
+
+When the published image is a registry image that is not in the local
+Docker daemon, the controller pulls it in the background, and the task
+waits. When the daemon or the registry does not answer, the pull runs again
+after 60 s.
 
 Every `docker` call has a deadline: 15 minutes for a pull or a build, 30 s for
 the other calls. A call that does not end in time is stopped and counts as a
 daemon that does not answer, so the controller tries again later. A daemon
 that does not answer when a task starts delays the task; it does not fail it.
 
-### The same image on Kubernetes
-
-The Kubernetes controller builds nothing. Build the task image
-of the same `runtime.yaml` on your computer or in CI, and push it to a
-registry the cluster can pull from:
-
-```console
-$ narsor-cli image build --push registry.example/team
-```
-
-The command runs the `version` scripts, builds the image as the local
-controller does (with a passwd and group entry for `--user`, default
-`1000:1000`, the user Kubernetes task Pods run as), pushes it with your own
-`docker login`, and writes one line into `runtime.yaml`, keeping every
-comment:
-
-```yaml
-task_image:
-  built: { image: "registry.example/team/narsor-task-image@sha256:…", fingerprint: "…" }
-  base: debian:trixie-slim
-  components: …
-```
-
-`built` names the pushed image by digest and the `fingerprint` of the
-definition it was built from: the `base` and each component's name,
-`install` and `version` as written in `runtime.yaml`. Copy `runtime.yaml` to
-the catalogue of the control plane (on Kubernetes, the `runtime.yaml` key of
-the catalogue ConfigMap). When your cluster's admission policy allows
-images only from certain registries, your registry must be one of them;
-Narsor itself has no registry allowlist.
-
-* A later edit of `base` or of a component in `runtime.yaml` stops a new
-  task on Kubernetes at its first start, with a problem that says the image
-  was built from another definition: build again.
-* A changed script *file* or a new upstream version does **not** change the
-  fingerprint (the control plane has no scripts); build again when you want
-  them.
-* A component with `home` stops a task on Kubernetes at its first start:
-  there is no host to copy from. The local
-  controller still uses it; the build warns.
-* Every secret a component or `task_image.secrets` names must be a key of
-  the task Secret on Kubernetes (see [Secrets](catalogue.md#secrets)).
-
 ### Refresh the environment of a task
 
-A task keeps the environment it was created with. A task created before
-`task_image` was in `runtime.yaml` has no task image, and the Docker mode
-refuses it:
+A task keeps the environment it was created with. A task without a task
+image (for example, one created in the process mode) is refused by the
+Docker mode:
 
 ```text
-the docker work mode needs a task image, and this task has none: define
-`task_image` in runtime/runtime.yaml of the catalogue, then run
-`narsor-cli task refresh-env <task>` …
+the docker work mode needs a task image, and this task has none: publish a
+task image (`narsor-cli image build`), then run `narsor-cli task
+refresh-env <task>`, or set controller.local.mode to 'process'
 ```
 
-To fix it, define `task_image`, stop the task if it runs, and refresh its
+To fix it, publish a task image, stop the task if it runs, and refresh its
 environment:
 
 ```console
@@ -253,21 +223,21 @@ $ narsor-cli task refresh-env <task>
 $ narsor-cli task resume <task>
 ```
 
-The TUI and the web offer the same action as *Refresh environment*. Use it
-also when you add a component or a secret to `runtime.yaml` and want an
+The TUI and the web offer the same action as *Refresh environment*. After a
+publication they list the stopped tasks on an older image and offer it for
+them. Use it also when you publish a new component or secret and want an
 existing task to get it.
 
 **What a refresh changes.** The control plane marks the task's pinned
 environment for re-assembly and answers that the refresh is requested. At
 the next start the controller assembles the environment again from its
-current configuration, with the rules of a first start: the task image (its
-components and their scripts), the images, the runtime bundle, the tools,
-the profile (by the id the task has) and the secret names. The task's
+current configuration, with the rules of a first start: the published task
+image (with its components, tools and secrets), the runtime bundle, the
+profile (by the id the task has) and the secret names. The task's
 events then record "environment refreshed", with the old and new
 environment identity and the difference, or "environment unchanged" when
-the configuration gives the same environment. The task image of a new
-environment has a new definition, so the controller builds or reuses the
-image of that definition, not the image the task ran on before.
+the configuration gives the same environment. A refreshed task runs the
+image that is published at that time, not the image it ran on before.
 
 **What a refresh keeps.** The workflow and its version, the inputs, the
 workspace (repositories, branch, commit, git credentials), the resources,
@@ -281,9 +251,9 @@ task storage from where it stopped.
   until it stops.
 - The task is finished or archived.
 
-A catalogue that does not resolve (for example, an invalid `runtime.yaml`
-or a profile that no longer exists), or a secret that is not in the token
-store, does not refuse the refresh: the next start of the task stops with
+A problem of the environment (for example, no published image, or a profile
+that no longer exists), or a secret that is not in the token store, does not
+refuse the refresh: the next start of the task stops with
 the problem, which names it. For a missing secret the message gives the
 `narsor-cli secret set <name>` command to run (see "Tokens").
 
@@ -433,8 +403,8 @@ HOME settings, and tools installed only in the image are missing.
 ## Cleaning up
 
 The controller removes old task images by itself: at its start and after a
-new image is first used, it removes the images it or `narsor-cli image
-build` built (label `io.narsor.controller`, whose value is the controller id
+new image is first used, it removes the images that it or
+`narsor-controller local image build` built (label `io.narsor.controller`, whose value is the controller id
 in `<server.state>/narsor-controller-local/controller-id`; an updated
 installation keeps the id of its old directory, so the images it built
 before stay its own) that nothing keeps. It keeps the published task image of this computer,

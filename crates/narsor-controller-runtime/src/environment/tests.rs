@@ -390,7 +390,7 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
             none(),
             "dev",
             Some(other_user.clone()),
-            &["501:20", "--user 1000:1000"],
+            &["501:20", "runs tasks as 1000:1000", "narsor-cli image build`"],
         ),
         (
             "an image built for another user in the docker mode",
@@ -398,7 +398,7 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
             none(),
             "dev",
             Some(other_user),
-            &["--user 1000:1000"],
+            &["runs tasks as 1000:1000"],
         ),
         (
             "a local image of another daemon",

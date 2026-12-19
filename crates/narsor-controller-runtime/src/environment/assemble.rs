@@ -353,8 +353,8 @@ fn base_image(
 fn user_mismatch(built: ImageUser, expected: ImageUser) -> String {
     format!(
         "the published task image was built for the user {built}, but this controller runs \
-         tasks as {expected}: build it again with `narsor-cli image build --user {expected}` \
-         and publish it"
+         tasks as {expected}: build and publish it again with `narsor-cli image build`, \
+         which builds for the user this controller reports"
     )
 }
 
