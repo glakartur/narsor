@@ -1140,24 +1140,14 @@ async fn post_rotate_key(
     ))
 }
 
-/// A heartbeat, with what the controller reports in its body. An empty
-/// body is an empty report, like `{}`: every field of the report is
-/// optional, so controllers of any version can call it.
+/// A heartbeat, with what the controller reports in its body. Every field
+/// of the report is optional, so a controller of any version can send it;
+/// one older than a field sends `{}`.
 async fn post_heartbeat(
     State(service): State<Service>,
     Extension(identity): Extension<ControllerIdentity>,
-    body: Bytes,
+    Json(request): Json<HeartbeatRequest>,
 ) -> ProtocolResult<Json<HeartbeatResponse>> {
-    let request = if body.iter().all(u8::is_ascii_whitespace) {
-        HeartbeatRequest::default()
-    } else {
-        serde_json::from_slice(&body).map_err(|error| {
-            ProtocolError::bad_request(
-                "invalid_request",
-                format!("the heartbeat body is not a valid report: {error}"),
-            )
-        })?
-    };
     if let Some(problem) = request.problem() {
         return Err(ProtocolError::bad_request("invalid_request", problem).into());
     }
