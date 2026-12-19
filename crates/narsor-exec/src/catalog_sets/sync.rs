@@ -429,23 +429,24 @@ impl SetSync {
     /// registration (its credentials allowlist above all) must never apply
     /// to items of another repository, even when the new fetch fails.
     fn remove_copy_of_another_repository(&self, set: &RegisteredSet) -> Result<(), Vec<String>> {
-        let Ok(Some(meta)) = self.store.current(&set.prefix) else {
-            return Ok(());
+        // A copy whose source cannot be read cannot be shown to come from
+        // this registration: it is removed as one from another repository.
+        let old_url = match self.store.current(&set.prefix) {
+            Ok(None) => return Ok(()),
+            Ok(Some(meta)) if meta.url == without_credentials(&set.url) => return Ok(()),
+            Ok(Some(meta)) => meta.url,
+            Err(_) => "an unknown repository".to_string(),
         };
-        if meta.url == without_credentials(&set.url) {
-            return Ok(());
-        }
         self.store.remove(&set.prefix).map_err(|error| {
             vec![format!(
-                "the set now names another repository, and the copy of '{}' could not be \
-                 removed: {error}",
-                meta.url
+                "the set names another repository than its copy ({old_url}), and the copy \
+                 could not be removed: {error}"
             )]
         })?;
         tracing::info!(
             prefix = %set.prefix,
-            old_url = %meta.url,
-            "catalog set copy removed: the set names another repository"
+            old_url = %old_url,
+            "catalog set copy removed: it does not come from the registered repository"
         );
         Ok(())
     }
@@ -1127,28 +1128,37 @@ mod tests {
     }
 
     #[test]
-    fn a_prefix_pointed_at_another_repository_drops_the_old_copy_even_when_the_fetch_fails() {
-        let fx = Fixture::new();
-        fx.fetcher.serve(URL, "aaaa1111", &good_files());
-        fx.sync
-            .sync_one(&team(None), now(), SyncTrigger::Start)
-            .unwrap();
+    fn a_copy_not_shown_to_come_from_the_registered_repository_is_dropped_even_when_the_fetch_fails(
+    ) {
+        // A prefix pointed at another repository, and a copy whose source
+        // cannot be read: neither keeps serving, even if the fetch fails.
         let other_url = "https://git.example.com/other/catalog.git";
-        fx.fetcher.fail(other_url, "access refused");
-        let mut moved = team(None);
-        moved.url = other_url.into();
+        for case in ["moved", "unreadable source"] {
+            let fx = Fixture::new();
+            fx.fetcher.serve(URL, "aaaa1111", &good_files());
+            fx.sync
+                .sync_one(&team(None), now(), SyncTrigger::Start)
+                .unwrap();
+            let mut registered = team(None);
+            if case == "moved" {
+                registered.url = other_url.into();
+                fx.fetcher.fail(other_url, "access refused");
+            } else {
+                fs::write(fx.scratch.0.join("catalog/sets/team/set.json"), "{").unwrap();
+                fx.fetcher.fail(URL, "access refused");
+            }
 
-        let status = fx
-            .sync
-            .sync_one(&moved, now(), SyncTrigger::Request)
-            .unwrap();
+            let status = fx
+                .sync
+                .sync_one(&registered, now(), SyncTrigger::Request)
+                .unwrap();
 
-        assert_eq!(fx.commit("team"), None);
-        assert_eq!(fx.copy("team/workflows/review.yaml"), None);
-        assert!(
-            status.problems.iter().any(|p| p.contains("access refused")),
-            "{status:?}"
-        );
+            assert_eq!(fx.copy("team/workflows/review.yaml"), None, "{case}");
+            assert!(
+                status.problems.iter().any(|p| p.contains("access refused")),
+                "{case}: {status:?}"
+            );
+        }
     }
 
     #[test]
