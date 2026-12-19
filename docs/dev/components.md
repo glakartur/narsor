@@ -16,7 +16,7 @@ decisions behind this structure, see `architecture.md`.
 | `narsor-controller-client` | The client side of the controller protocol: `ControllerClient`, `RunnerClient`, the wire types, proof-of-possession signing, and the adapter to `narsor-controller-runtime`. |
 | `narsor-model` | The model layer: domain types, workflow definitions (schema, loading, templates, validation) and shared configuration. No I/O beyond reading workflow files. |
 | `narsor-store` | File-backed storage primitives: `ServerStatePaths` (`state/narsor-server/`; engine stores take it as a parameter, only `narsor-server` constructs it), the task-storage `StatePaths` (execution entries only), atomic writes, file locks, the execution store, event logs and conversation records. |
-| `narsor-exec` | The execution layer: the Engine that runs a workflow, the conductor, task workspaces, the repository registry, task definitions and their sources, and the API projections of an execution. |
+| `narsor-exec` | The execution layer: the Engine that runs a workflow, the conductor, task workspaces, the repository registry, task definitions and their sources, the shared catalog sets (`catalog_sets/`: the git fetch, the copy store with its generations and the sync with its schedule and status), and the API projections of an execution. |
 | `narsor-engine` | The control plane: orchestration, controller protocol service, auth, observers, materials, and launch resolution (the sealed task definition; the environment is the controller's). Re-exports `narsor-exec`, `narsor-model`, `narsor-store` (as `persistence`) and `narsor-controller-client` under its old module paths. |
 | `narsor-server` | The daemon (control plane): the API server, its lifecycle and the child processes it supervises. It passes the state and work roots to the local controller. |
 | `narsor-runner` | The isolated task runner: the Engine run against one portable task storage. It also serves the operation socket of the conductor chat (`runner/operations.rs`), writes `runner-state.json` (`runner/runner_state.rs`) and is the MCP helper of the chat (`narsor-runner conductor-tools`, `conductor_tools.rs`). |
@@ -173,6 +173,7 @@ graph TD
 | `narsor-cli` | `narsor-gateway` (login host) | Start a login, redeem its one-time code, refresh and revoke tokens | HTTP (`narsor-api-client/src/api/login/gateway.rs`, `narsor-gateway/src/login/routes.rs`) |
 | `narsor-gateway` | Identity provider | Discovery; with a login host also the token and revocation endpoints, with the client secret | HTTPS (`narsor-auth/src/oidc.rs`, `narsor-gateway/src/login/provider.rs`) |
 | `narsor-gateway` | Kubernetes | Read the registry `narsor-instances`; per instance read the Deployments, scale them through `deployments/scale`, read and write `narsor-gateway-state`, read `narsor-gateway-secret` | Kubernetes API (`narsor-gateway/src/kube.rs`) |
+| `narsor-server` | git host of a catalog set | Fetch each registered set (shallow `git fetch` over `https`, a token from the server's secrets directory) | `git` process (`narsor-exec/src/catalog_sets/fetch.rs`) |
 | `narsor-observer-worker` | `narsor-server` | Claim due runs (the server holds the claim up to 25 s), report results | HTTP, `/observer/v1/worker` |
 | Automation script (`check` only) | `narsor-cli` → `narsor-server` | Create tasks (`task create`, as the owner does); answer the decision gate of its queue entry (`task decide`, `POST /observer/v1/runs/{run}/decide`) | process, then HTTP `/observer/v1/runs` |
 
@@ -229,6 +230,16 @@ Properties of the runtime:
   scripts ended, and then removes the entry. A runner gets an automation's
   answer as a queued input, as a person's answer; a held exit reaches it at
   its next poll. The runner protocol has no event delivery (D77, D78).
+- Shared catalog sets (D100) are kept up to date by a loop of
+  `narsor-server`, separate from the observer schedule. It checks every
+  60 s, reads `{catalog}/catalog-sets.yaml`, and updates each due set with
+  `narsor-exec` (`catalog_sets/`): fetch, copy the listed items into a new
+  generation, swap the link `{catalog}/sets/<prefix>`, and write the status
+  to `{state}/narsor-server/catalog-sets/<prefix>.json`. One set's failure
+  does not stop the others. A running update reports the instance as busy,
+  so it does not sleep. Every other reader (workflows, the repository
+  registry, the automation catalog, `runtime.yaml` components) reads the
+  copies as files, with qualified names `<prefix>/<name>`.
 - The conductor chat has a local channel inside one task. The helper is the
   `narsor-runner` binary run with the subcommand `conductor-tools` (it finds
   itself with `current_exe`), so no extra binary has to sit beside the runner.

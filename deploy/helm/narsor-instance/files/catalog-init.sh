@@ -7,10 +7,14 @@
 #   automation-<name>--<file>   -> automations/<name>/<file> (split at the last --)
 #   queue-<name>.yaml           -> queues/<name>.yaml
 #   runtime.yaml                -> runtime/runtime.yaml
+#   catalog-sets.yaml           -> catalog-sets.yaml (an "other key": the
+#                                  registration of the catalog sets)
 #   any other key               -> the same name at the catalogue root
 #   backend-*                   -> ignored (no catalogue backends)
 # automations/ and queues/ are emptied first, so one removed from the
 # ConfigMap is gone. repositories/ (written by the server) is never touched.
+# sets/ (the copies of the catalog sets, written by the server) is never
+# touched either, so the copies survive a restart of the Pod.
 #
 # The observer secrets come from a Secret whose keys are the secret names.
 # The worker refuses a secrets directory that others can open, and a Secret

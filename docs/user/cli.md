@@ -468,6 +468,10 @@ catalogue without that directory is an empty registry, not an error. The
 commands go through the control plane, so `--server` selects the registry
 they change.
 
+The registry also lists the repositories of the
+[catalog sets](catalogue.md#catalog-sets) by their qualified id, for example
+`team/api`. They are read-only: `repo add` and `repo remove` refuse a set id.
+
 #### `repo add <ID> --remote <URL|PATH> [--name …] [--provider …] [--default-branch …] [--description …]`
 
 Registers a repository. `--remote` is required; `--name` defaults to the id and
@@ -636,6 +640,22 @@ Without `NARSOR_OBSERVER_RUN`, `task decide` is a usage error (exit code
 
 Text that came from a script or a source (answer reasons, stderr) is
 printed without control characters.
+
+### `catalog-set`
+
+Shows the [catalog sets](catalogue.md#catalog-sets) of the instance and asks
+the server to update them. Only the installation's owner can use these
+commands.
+
+| Command | What it does |
+|---|---|
+| `catalog-set list [--json]` | One block per set: prefix, name, description, URL and ref, commit, last update and problems. Then the problems of `catalog-sets.yaml`. A set that was never fetched shows "never updated". With `--json`, the server's whole answer. |
+| `catalog-set update [<PREFIX>] [--no-wait]` | Asks for an update of one set, or of all sets without a prefix. It waits until the update ends (at most 10 minutes) and prints the result. It exits with a non-zero code when a requested set has a problem from this update. `--no-wait` returns at once. |
+
+```console
+$ narsor-cli catalog-set list
+$ narsor-cli catalog-set update team
+```
 
 ### `secret set <NAME>`
 
