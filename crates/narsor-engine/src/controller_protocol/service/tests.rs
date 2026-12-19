@@ -366,13 +366,13 @@ states:
     action:
       type: profile
       harness: claude-code
-      prompt: Decide the models of the later steps.
+      message: Decide the models of the later steps.
     exit: { next: work }
   work:
     action:
       type: agent
       harness: claude-code
-      prompt: Do the work.
+      message: Do the work.
     exit: { next: completed }
   completed: {}
 terminal_states: { completed: completed }

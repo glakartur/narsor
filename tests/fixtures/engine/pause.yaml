@@ -1,9 +1,10 @@
+schema: v2
 name: pausable
 version: 1
 description: >
-  Two states whose first action takes long enough to be paused while it runs.
-  Pausing means "do not start the next action" (D34), so the slow action still
-  finishes and its transition is still taken.
+  Two states whose first action takes long enough to be paused while it runs. Pausing
+  means "do not start the next action" (D34), so the slow action still finishes and
+  its transition is still taken.
 
 states:
   slow:
@@ -11,14 +12,14 @@ states:
       type: script
       command: ./sleep_then_emit.sh
       args:
-        - "0.4"
+        - '0.4'
         - '{"choice": "done", "variables": {"slow": "finished"}}'
     variables:
-      - { name: slow, description: What the step reports as slow. }
+      - name: slow
+        description: What the step reports as slow.
     choices:
-      - done
-    transitions:
-      done: fast
+      done:
+        next: fast
 
   fast:
     action:
@@ -27,14 +28,14 @@ states:
       args:
         - '{"choice": "done", "variables": {"fast": "finished"}}'
     variables:
-      - { name: fast, description: What the step reports as fast. }
+      - name: fast
+        description: What the step reports as fast.
     choices:
-      - done
-    transitions:
-      done: completed
+      done:
+        next: completed
 
   completed:
     description: Done.
 
 terminal_states:
-  - completed
+  completed: completed

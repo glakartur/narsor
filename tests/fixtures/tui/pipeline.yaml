@@ -1,14 +1,13 @@
+schema: v2
 name: tui-pipeline
 version: 1
 description: >
-  Workflow fixture for the TUI state tests: one script state, one human state
-  and two terminals. Deliberately declares no `globals.workspace`, so the CLI
-  path creates an empty working directory, and the script is reached through an
-  absolute path handed in as an input — the test therefore never writes into the
-  repository. The `review` state declares `allow_manual_override`, which is what
-  makes the override mode reachable; `prepare` deliberately does not. Its
-  `approved` output carries a description and `rejected` does not, so both
-  forms of an output reach the transition menu.
+  Workflow fixture for the TUI state tests: one script state, one human decision
+  and two terminals. Deliberately declares no `globals.workspaces`, so the CLI path
+  creates an empty working directory, and the script is reached through an absolute
+  path handed in as an input — the test therefore never writes into the repository.
+  The `approved` choice of `review` carries a description and `rejected` does not,
+  so both forms of a choice reach the transition menu.
 
 inputs:
   - name: script_path
@@ -25,43 +24,43 @@ states:
     description: Prepares the change and records the ticket in the context.
     action:
       type: script
-      command: "{{ inputs.script_path }}"
+      command: '{{ inputs.script_path }}'
       args:
-        - "{{ inputs.ticket }}"
+        - '{{ inputs.ticket }}'
       exit_codes:
         0: prepared
         1: broken
     choices:
-      - prepared
-      - broken
-    transitions:
-      prepared: review
-      broken: aborted
+      prepared:
+        next: review
+      broken:
+        next: aborted
 
   review:
     description: A person approves or rejects the prepared change.
-    allow_manual_override: true
     action:
-      type: human
-      message: "Approve the prepared change?"
-      inputs:
-        - name: approval_status
-          type: select
-          required: true
-          options:
-            - approved
-            - rejected
-        - name: comment
-          type: text
-          required: true
-          description: Note for the record; the reviewer must write one.
+      type: decision
+      by: human
+      message: Approve the prepared change?
+    variables:
+      - name: approval_status
+        type: select
+        options:
+          - approved
+          - rejected
+      - name: comment
+        description: Note for the record; the reviewer must write one.
+        type: text
     choices:
-      - label: approved
+      approved:
         description: The change is ready to land.
-      - rejected
-    transitions:
-      approved: done
-      rejected: aborted
+        requires_variables:
+          - comment
+        next: done
+      rejected:
+        requires_variables:
+          - comment
+        next: aborted
 
   done:
     description: The change was approved.

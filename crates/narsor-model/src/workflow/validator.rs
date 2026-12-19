@@ -1567,8 +1567,19 @@ states:
 terminal_states: [done]
 "#;
 
+    const UNIFIED_TAIL: &str = r#"
+states:
+  work:
+    action: { type: script, command: ./a.sh }
+    choices:
+      success: { next: done }
+  done:
+    description: end
+terminal_states: { done: completed }
+"#;
+
     fn errors_of(header: &str, step_workspace: &str) -> Vec<ValidationError> {
-        let tail = TAIL.replace("  work:\n", &format!("  work:\n{step_workspace}"));
+        let tail = UNIFIED_TAIL.replace("  work:\n", &format!("  work:\n{step_workspace}"));
         validate_source(&format!("{header}{tail}")).expect("the file must parse")
     }
 
@@ -1586,7 +1597,7 @@ globals:
 
     fn profile_errors(action: &str) -> Vec<ValidationError> {
         let source = format!(
-            "{PROFILE_HEADER}states:\n  work:\n    action: {action}\n    choices: [success]\n    transitions: {{ success: done }}\n  done:\n    description: end\nterminal_states: [done]\n"
+            "{PROFILE_HEADER}states:\n  work:\n    action: {action}\n    choices:\n      success: {{ next: done }}\n  done:\n    description: end\nterminal_states:\n  done: completed\n"
         );
         validate_source(&source).expect("the file must parse")
     }
@@ -1600,7 +1611,7 @@ globals:
     #[test]
     fn a_valid_profile_passes() {
         let errors = profile_errors(
-            "{ type: agent, prompt: x, model: medium, effort: medium, ceiling: { model: large, effort: high } }",
+            "{ type: agent, message: x, model: medium, effort: medium, ceiling: { model: large, effort: high } }",
         );
         assert!(
             !errors
@@ -1612,33 +1623,33 @@ globals:
 
     #[test]
     fn an_effort_outside_the_scale_is_rejected() {
-        let errors = profile_errors("{ type: agent, prompt: x, effort: ultra }");
+        let errors = profile_errors("{ type: agent, message: x, effort: ultra }");
         assert!(profile_field_rejected(&errors, "action.effort"));
     }
 
     #[test]
     fn a_ceiling_below_the_default_is_rejected() {
         let errors =
-            profile_errors("{ type: agent, prompt: x, effort: high, ceiling: { effort: low } }");
+            profile_errors("{ type: agent, message: x, effort: high, ceiling: { effort: low } }");
         assert!(profile_field_rejected(&errors, "ceiling.effort"));
     }
 
     #[test]
     fn a_ceiling_model_outside_the_tiers_is_rejected() {
-        let errors = profile_errors("{ type: agent, prompt: x, ceiling: { model: mystery } }");
+        let errors = profile_errors("{ type: agent, message: x, ceiling: { model: mystery } }");
         assert!(profile_field_rejected(&errors, "ceiling.model"));
     }
 
     #[test]
     fn a_ceiling_model_below_the_step_model_is_rejected() {
         let errors =
-            profile_errors("{ type: agent, prompt: x, model: large, ceiling: { model: medium } }");
+            profile_errors("{ type: agent, message: x, model: large, ceiling: { model: medium } }");
         assert!(profile_field_rejected(&errors, "ceiling.model"));
     }
 
     #[test]
     fn a_templated_effort_is_rejected() {
-        let errors = profile_errors("{ type: agent, prompt: x, effort: \"{{ vars.level }}\" }");
+        let errors = profile_errors("{ type: agent, message: x, effort: \"{{ vars.level }}\" }");
         assert!(errors.iter().any(|error| matches!(
             error,
             ValidationError::InvalidGlobalsField { field, reason, .. }
@@ -1648,13 +1659,13 @@ globals:
 
     #[test]
     fn a_model_that_is_not_a_tier_is_rejected() {
-        let errors = profile_errors("{ type: agent, prompt: x, model: opus }");
+        let errors = profile_errors("{ type: agent, message: x, model: opus }");
         assert!(profile_field_rejected(&errors, "action.model"));
     }
 
     #[test]
     fn a_step_with_a_ceiling_needs_a_model_and_an_effort() {
-        let errors = profile_errors("{ type: agent, prompt: x, ceiling: { model: large } }");
+        let errors = profile_errors("{ type: agent, message: x, ceiling: { model: large } }");
         assert!(profile_field_rejected(&errors, "action.model"));
         assert!(profile_field_rejected(&errors, "action.effort"));
     }
@@ -1662,7 +1673,7 @@ globals:
     #[test]
     fn a_ceiling_must_name_every_field_the_step_sets() {
         let errors = profile_errors(
-            "{ type: agent, prompt: x, model: medium, effort: low, ceiling: { model: large } }",
+            "{ type: agent, message: x, model: medium, effort: low, ceiling: { model: large } }",
         );
         assert!(profile_field_rejected(&errors, "ceiling.effort"));
         assert!(!profile_field_rejected(&errors, "ceiling.model"));
@@ -1670,7 +1681,7 @@ globals:
 
     #[test]
     fn globals_supply_what_a_step_with_a_ceiling_needs() {
-        let source = "schema: v2\nname: p\nversion: 1\nglobals:\n  default_model: medium\n  default_effort: low\n  ceiling: { model: large, effort: high }\nstates:\n  work:\n    action: { type: agent, prompt: x }\n    choices: [success]\n    transitions: { success: done }\n  done:\n    description: end\nterminal_states: [done]\n";
+        let source = "schema: v2\nname: p\nversion: 1\nglobals:\n  default_model: medium\n  default_effort: low\n  ceiling: { model: large, effort: high }\nstates:\n  work:\n    action: { type: agent, message: x }\n    choices:\n      success: { next: done }\n  done:\n    description: end\nterminal_states:\n  done: completed\n";
         let errors = validate_source(source).expect("the file must parse");
         assert!(
             !errors
@@ -1682,7 +1693,7 @@ globals:
 
     #[test]
     fn a_general_ceiling_without_a_default_model_and_effort_is_rejected() {
-        let source = "schema: v2\nname: p\nversion: 1\nglobals:\n  ceiling: { model: large, effort: high }\nstates:\n  work:\n    action: { type: agent, prompt: x }\n    choices: [success]\n    transitions: { success: done }\n  done:\n    description: end\nterminal_states: [done]\n";
+        let source = "schema: v2\nname: p\nversion: 1\nglobals:\n  ceiling: { model: large, effort: high }\nstates:\n  work:\n    action: { type: agent, message: x }\n    choices:\n      success: { next: done }\n  done:\n    description: end\nterminal_states:\n  done: completed\n";
         let errors = validate_source(source).expect("the file must parse");
         assert!(profile_field_rejected(&errors, "action.model"));
         assert!(profile_field_rejected(&errors, "action.effort"));
@@ -1690,7 +1701,7 @@ globals:
 
     #[test]
     fn a_step_without_the_new_fields_is_unchanged() {
-        let errors = profile_errors("{ type: agent, prompt: x, model: medium }");
+        let errors = profile_errors("{ type: agent, message: x, model: medium }");
         assert!(!errors
             .iter()
             .any(|e| matches!(e, ValidationError::InvalidGlobalsField { .. })));
@@ -1744,7 +1755,7 @@ globals:
         assert!(workspace_errors("{ root: \".\", write: [code] }").is_empty());
         assert!(validate_source(&format!(
             "{REPOS}{}",
-            TAIL.replace("  work:\n", "  work:\n    workspaces: { write: [code] }\n")
+            UNIFIED_TAIL.replace("  work:\n", "  work:\n    workspaces: { write: [code] }\n")
         ))
         .is_err());
     }
@@ -1883,7 +1894,7 @@ globals:
     /// fields) that leads to the agent step `work`.
     fn profile_step_errors(body: &str) -> Vec<String> {
         let source = format!(
-            "schema: v2\nname: p\nversion: 1\nstates:\n  profile:\n{body}\n  work:\n    action: {{ type: agent, prompt: w }}\n    exit: {{ next: done }}\n  done:\n    description: end\nterminal_states:\n  done: completed\n"
+            "schema: v2\nname: p\nversion: 1\nstates:\n  profile:\n{body}\n  work:\n    action: {{ type: agent, message: w }}\n    exit: {{ next: done }}\n  done:\n    description: end\nterminal_states:\n  done: completed\n"
         );
         validate_source(&source)
             .expect("the file must parse")
@@ -1895,7 +1906,7 @@ globals:
     #[test]
     fn a_profile_step_with_an_exit_is_valid() {
         let errors = profile_step_errors(
-            "    action: { type: profile, prompt: judge, model: small, effort: low, ceiling: { model: medium, effort: high } }\n    exit: { next: work }",
+            "    action: { type: profile, message: judge, model: small, effort: low, ceiling: { model: medium, effort: high } }\n    exit: { next: work }",
         );
         assert!(errors.is_empty(), "{errors:?}");
     }
@@ -1903,7 +1914,7 @@ globals:
     #[test]
     fn a_profile_step_with_choices_is_rejected() {
         let errors = profile_step_errors(
-            "    action: { type: profile, prompt: judge }\n    choices:\n      easy: { next: work }\n      hard: { next: work }",
+            "    action: { type: profile, message: judge }\n    choices:\n      easy: { next: work }\n      hard: { next: work }",
         );
         assert!(
             errors
@@ -1916,7 +1927,7 @@ globals:
     #[test]
     fn a_profile_step_defines_no_variables() {
         let errors = profile_step_errors(
-            "    action: { type: profile, prompt: judge }\n    variables:\n      - { name: size, type: text }\n    exit: { next: work }",
+            "    action: { type: profile, message: judge }\n    variables:\n      - { name: size, type: text }\n    exit: { next: work }",
         );
         assert!(
             errors
@@ -1929,7 +1940,7 @@ globals:
     #[test]
     fn a_profile_step_defines_no_artifacts() {
         let errors = profile_step_errors(
-            "    action: { type: profile, prompt: judge }\n    artifacts:\n      - { name: report, description: a report }\n    exit: { next: work }",
+            "    action: { type: profile, message: judge }\n    artifacts:\n      - { name: report, description: a report }\n    exit: { next: work }",
         );
         assert!(
             errors
@@ -1942,7 +1953,7 @@ globals:
     #[test]
     fn a_profile_step_needs_a_message_and_a_usable_harness() {
         let errors = profile_step_errors(
-            "    action: { type: profile, prompt: \"  \", harness: \" \" }\n    exit: { next: work }",
+            "    action: { type: profile, message: \"  \", harness: \" \" }\n    exit: { next: work }",
         );
         assert!(
             errors
@@ -1961,7 +1972,7 @@ globals:
     #[test]
     fn a_profile_step_keeps_the_step_profile_rules() {
         let templated = profile_step_errors(
-            "    action: { type: profile, prompt: judge, effort: \"{{ inputs.e }}\" }\n    exit: { next: work }",
+            "    action: { type: profile, message: judge, effort: \"{{ inputs.e }}\" }\n    exit: { next: work }",
         );
         assert!(
             templated
@@ -1970,7 +1981,7 @@ globals:
             "{templated:?}"
         );
         let low_ceiling = profile_step_errors(
-            "    action: { type: profile, prompt: judge, model: large, effort: low, ceiling: { model: small, effort: low } }\n    exit: { next: work }",
+            "    action: { type: profile, message: judge, model: large, effort: low, ceiling: { model: small, effort: low } }\n    exit: { next: work }",
         );
         assert!(
             low_ceiling
@@ -1983,7 +1994,7 @@ globals:
     #[test]
     fn a_profile_prompt_is_checked_like_an_agent_prompt() {
         let errors = profile_step_errors(
-            "    action: { type: profile, prompt: \"{{ inputs.ghost }} {{ steps.work.reply }}\" }\n    exit: { next: work }",
+            "    action: { type: profile, message: \"{{ inputs.ghost }} {{ steps.work.reply }}\" }\n    exit: { next: work }",
         );
         assert!(
             errors

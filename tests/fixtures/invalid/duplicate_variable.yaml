@@ -7,7 +7,7 @@ states:
   work:
     action:
       type: agent
-      prompt: Zaimplementuj.
+      message: Zaimplementuj.
     variables:
       - name: summary
       - name: summary

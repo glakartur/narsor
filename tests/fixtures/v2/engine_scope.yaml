@@ -9,7 +9,7 @@ states:
   plan:
     action:
       type: agent
-      prompt: "Plan. Memory: [{{ local.memory }}]."
+      message: "Plan. Memory: [{{ local.memory }}]."
     variables:
       - name: memory
         scope: local
@@ -39,7 +39,7 @@ states:
   brainstorm:
     action:
       type: agent
-      prompt: Brainstorm.
+      message: Brainstorm.
     variables:
       - name: ideas
         description: What came up.

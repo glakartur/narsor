@@ -185,7 +185,7 @@ mod tests {
     const CURRENT: &str = "schema: v2\nname: wf\nversion: 5\ninputs:\n  - name: goal\n    \
         type: string\nglobals:\n  workspaces:\n    code: { primary: true }\n    \
         docs: { repository: handbook }\n    extra: {}\nstates:\n  done:\n    \
-        description: done\nterminal_states: [done]\n";
+        description: done\nterminal_states:\n  done: completed\n";
 
     fn git(
         name: &str,

@@ -31,7 +31,7 @@ fn workflow(version: u32, inputs: &[&str]) -> String {
     format!(
         "schema: v2\nname: clonable\nversion: {version}\ninputs:\n{inputs}globals:\n  \
          workspaces:\n    code: {{ primary: true }}\n    docs: {{ repository: handbook }}\n\
-         states:\n  done:\n    description: done\nterminal_states: [done]\n"
+         states:\n  done:\n    description: done\nterminal_states:\n  done: completed\n"
     )
 }
 

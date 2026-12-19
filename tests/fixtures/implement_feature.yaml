@@ -1,3 +1,4 @@
+schema: v2
 name: implement-feature
 version: 1
 description: Implementuje funkcję, testuje ją i tworzy Pull Request.
@@ -12,10 +13,11 @@ globals:
   retry_policy:
     max_attempts: 2
     backoff: 10s
-  workspace:
-    type: git
-    repository: target-repo
-    ref: main
+  workspaces:
+    target-repo:
+      primary: true
+      repository: target-repo
+      base_branch: main
 
 states:
   analyze:
@@ -23,48 +25,49 @@ states:
     action:
       type: agent
       harness: claude-code
-      prompt: |
+      message: |
         Przeanalizuj repozytorium pod kątem implementacji: {{ inputs.description }}.
         Zidentyfikuj pliki, które trzeba zmodyfikować.
         Zapisz plan w pliku plan.md.
     choices:
-      - ready
-      - ambiguous
-    transitions:
-      ready: implement
-      ambiguous: human_clarification
-    
+      ready:
+        next: implement
+      ambiguous:
+        next: human_clarification
+
   human_clarification:
     description: Człowiek wyjaśnia niejasności.
     action:
-      type: human
-      message: "Agent ma wątpliwości. Proszę doprecyzować wymagania."
-      inputs:
-        - name: clarification_text
-          type: text
-          required: true
+      type: decision
+      by: human
+      message: Agent ma wątpliwości. Proszę doprecyzować wymagania.
+    variables:
+      - name: clarification_text
+        type: text
     choices:
-      - clarified
-      - abort
-    transitions:
-      clarified: implement
-      abort: failed
+      clarified:
+        requires_variables:
+          - clarification_text
+        next: implement
+      abort:
+        requires_variables:
+          - clarification_text
+        next: failed
 
   implement:
     description: Implementacja funkcji.
     action:
       type: agent
       harness: claude-code
-      prompt: |
+      message: |
         Zaimplementuj funkcję zgodnie z planem w plan.md
         oraz wymaganiem: {{ inputs.description }}.
         Upewnij się, że kod kompiluje się.
     choices:
-      - implemented
-      - blocked
-    transitions:
-      implemented: test
-      blocked: failed
+      implemented:
+        next: test
+      blocked:
+        next: failed
 
   test:
     description: Uruchomienie testów jednostkowych.
@@ -76,37 +79,36 @@ states:
         1: failure
         2: partial_failure
     choices:
-      - success
-      - failure
-      - partial_failure
-    transitions:
-      success: create_pr
-      failure: fix_code
-      partial_failure: human_review_tests
+      success:
+        next: create_pr
+      failure:
+        next: fix_code
+      partial_failure:
+        next: human_review_tests
 
   fix_code:
     description: Naprawa błędów wykrytych przez testy.
     action:
       type: agent
       harness: claude-code
-      prompt: |
-        Testy nie przeszły. Przeanalizuj logi i napraw kod.
+      message: 'Testy nie przeszły. Przeanalizuj logi i napraw kod.
+
+        '
     choices:
-      - fixed
-    transitions:
-      fixed: test  # Pętla powrotu do testów
+      fixed:
+        next: test  # Pętla powrotu do testów
 
   human_review_tests:
     description: Człowiek ocenia częściowe niepowodzenie testów.
     action:
-      type: human
-      message: "Część testów nie przeszła. Czy ignorować?"
+      type: decision
+      by: human
+      message: Część testów nie przeszła. Czy ignorować?
     choices:
-      - ignore
-      - fix_it
-    transitions:
-      ignore: create_pr
-      fix_it: fix_code
+      ignore:
+        next: create_pr
+      fix_it:
+        next: fix_code
 
   create_pr:
     description: Tworzenie Pull Requesta.
@@ -114,22 +116,22 @@ states:
       type: script
       command: ./create_pr.sh
       args:
-        - "--title"
-        - "Feature: {{ inputs.description }}"
+        - --title
+        - 'Feature: {{ inputs.description }}'
     variables:
-      - { name: pr_number, description: What the step reports as pr_number. }
+      - name: pr_number
+        description: What the step reports as pr_number.
     choices:
-      - created
-    transitions:
-      created: completed
+      created:
+        next: completed
 
   completed:
+    # Brak akcji, stan terminalny
     description: Sukces.
-    # Brak akcji, stan terminalny
-  
+
   failed:
-    description: Niepowodzenie.
     # Brak akcji, stan terminalny
+    description: Niepowodzenie.
 
 terminal_states:
   completed: completed

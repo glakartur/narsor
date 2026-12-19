@@ -1,4 +1,5 @@
 # A step reply is prose for a prompt, never a script parameter.
+schema: v2
 name: step-reply-in-script-args
 version: 1
 
@@ -7,25 +8,23 @@ states:
     action:
       type: agent
       harness: claude-code
-      prompt: Zaimplementuj.
+      message: Zaimplementuj.
     choices:
-      - done
-    transitions:
-      done: check
+      done:
+        next: check
 
   check:
     action:
       type: script
       command: echo
       args:
-        - "{{ steps.work.reply }}"
+        - '{{ steps.work.reply }}'
     choices:
-      - success
-    transitions:
-      success: finished
+      success:
+        next: finished
 
   finished:
     description: Koniec.
 
 terminal_states:
-  - finished
+  finished: completed

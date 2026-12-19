@@ -24,6 +24,13 @@ fn load_reference() -> WorkflowDefinition {
         .expect("the §4 example must load without modification")
 }
 
+/// The §4 example as it was written before the unified shape: a `v1` file in
+/// the legacy shape. Only the compatibility tests read it.
+fn load_legacy_reference() -> WorkflowDefinition {
+    load_from_file(fixture_path("legacy/implement_feature.yaml"))
+        .expect("the legacy §4 example must load")
+}
+
 fn state<'a>(definition: &'a WorkflowDefinition, id: &str) -> &'a State {
     definition
         .states
@@ -63,28 +70,23 @@ fn terminal_states_have_no_action() {
 #[test]
 fn output_approval_and_resume_metadata_loads() {
     let yaml = r#"
+schema: v2
 name: approval-demo
 version: 1
 states:
   agent:
-    action: { type: agent, prompt: do it }
+    action: { type: agent, message: do it }
     choices:
-      - label: reviewed
-        requires_human_approval: true
-    transitions: { reviewed: gate }
+      reviewed: { requires_human_approval: true, next: gate }
   gate:
-    action:
-      type: human
-      message: review
-      inputs:
-        - { name: note, type: text, required: true }
+    action: { type: decision, by: human, message: review }
+    variables:
+      - { name: note, type: text }
     choices:
-      - label: revise
-        resume_comment_field: note
-      - done
-    transitions: { revise: agent, done: finished }
+      revise: { resume_comment_field: note, next: agent }
+      done: { next: finished }
   finished: { description: done }
-terminal_states: [finished]
+terminal_states: { finished: completed }
 "#;
     let definition = load_from_str(yaml).expect("metadata is valid");
     let output = &state(&definition, "agent").choices[0];
@@ -100,25 +102,26 @@ terminal_states: [finished]
 #[test]
 fn a_step_contract_with_variables_artifacts_and_choices_loads() {
     let yaml = r#"
+schema: v2
 name: entry-contract
 version: 1
 states:
   agent:
     max_entries: 3
-    action: { type: agent, prompt: return data }
+    action: { type: agent, message: return data }
     variables:
       - { name: summary, description: One-line summary }
-      - { name: local.memory, description: Notes for the next attempt }
+      - { name: memory, description: Notes for the next attempt, scope: local }
     artifacts:
       - { name: plan_doc, description: The plan document }
     choices:
-      - label: ready
-        requires_variables: [summary, local.memory]
+      ready:
+        requires_variables: [summary, memory]
         requires_artifacts: [plan_doc]
-      - blocked
-    transitions: { ready: done, blocked: done }
+        next: done
+      blocked: { next: done }
   done: { description: done }
-terminal_states: [done]
+terminal_states: { done: completed }
 "#;
     let definition = load_from_str(yaml).expect("the step contract is valid");
     let agent = state(&definition, "agent");
@@ -138,14 +141,14 @@ terminal_states: [done]
         variables,
         [
             ("summary", "One-line summary"),
-            ("local.memory", "Notes for the next attempt")
+            ("memory", "Notes for the next attempt")
         ]
     );
     assert_eq!(agent.artifacts[0].name, "plan_doc");
     assert_eq!(agent.artifacts[0].description, "The plan document");
 
     let ready = &agent.choices[0];
-    assert_eq!(ready.requires_variables, ["summary", "local.memory"]);
+    assert_eq!(ready.requires_variables, ["summary", "memory"]);
     assert_eq!(ready.requires_artifacts, ["plan_doc"]);
     assert_eq!(agent.choices[1].label, "blocked");
     assert!(agent.choices[1].requires_artifacts.is_empty());
@@ -154,15 +157,15 @@ terminal_states: [done]
 #[test]
 fn the_retired_outputs_key_is_an_unknown_field() {
     let yaml = r#"
+schema: v2
 name: old-format
 version: 1
 states:
   work:
-    action: { type: agent, prompt: do it }
+    action: { type: agent, message: do it }
     outputs: [done]
-    transitions: { done: finished }
   finished: { description: done }
-terminal_states: [finished]
+terminal_states: { finished: completed }
 "#;
     let message = load_from_str(yaml)
         .expect_err("the old key must be rejected")
@@ -176,18 +179,19 @@ terminal_states: [finished]
 #[test]
 fn a_described_required_variable_is_no_longer_accepted() {
     let yaml = r#"
+schema: v2
 name: old-requirement
 version: 1
 states:
   work:
-    action: { type: agent, prompt: do it }
+    action: { type: agent, message: do it }
     variables: [{ name: report, description: Full report }]
     choices:
-      - label: done
+      done:
         requires_variables: [{ name: report, description: Full report }]
-    transitions: { done: finished }
+        next: finished
   finished: { description: done }
-terminal_states: [finished]
+terminal_states: { finished: completed }
 "#;
     assert!(
         load_from_str(yaml).is_err(),
@@ -198,19 +202,20 @@ terminal_states: [finished]
 #[test]
 fn an_agent_action_keeps_history_unless_it_turns_it_off() {
     let yaml = r#"
+schema: v2
 name: history-switch
 version: 1
 states:
   default_history:
-    action: { type: agent, prompt: one }
-    choices: [done]
-    transitions: { done: no_history }
+    action: { type: agent, message: one }
+    choices:
+      done: { next: no_history }
   no_history:
-    action: { type: agent, prompt: two, history: false }
-    choices: [done]
-    transitions: { done: finished }
+    action: { type: agent, message: two, history: false }
+    choices:
+      done: { next: finished }
   finished: { description: done }
-terminal_states: [finished]
+terminal_states: { finished: completed }
 "#;
     let definition = load_from_str(yaml).expect("history is a valid agent field");
     let history = |id: &str| match &state(&definition, id).action {
@@ -235,6 +240,7 @@ fn inputs_keep_their_declared_types() {
 #[test]
 fn a_text_input_keeps_its_type_default_and_required_flag() {
     let yaml = r#"
+schema: v2
 name: prompts
 version: 1
 inputs:
@@ -243,9 +249,9 @@ inputs:
   - { name: ticket_id, type: string }
 states:
   start:
-    action: { type: agent, prompt: do it }
-    choices: [done]
-    transitions: { done: end }
+    action: { type: agent, message: do it }
+    choices:
+      done: { next: end }
 terminal_states:
   end: completed
 "#;
@@ -270,7 +276,7 @@ fn global_workspace_becomes_a_definition_level_spec() {
 
     match definition
         .primary_workspace_spec()
-        .expect("globals.workspace must be kept")
+        .expect("globals.workspaces must be kept")
     {
         WorkspaceSpec::Git {
             repository,
@@ -288,31 +294,29 @@ fn global_workspace_becomes_a_definition_level_spec() {
 #[test]
 fn local_workspace_preserve_paths_reaches_the_domain_model() {
     let yaml = r#"
+schema: v2
 name: preserve-paths-demo
 version: 1
 globals:
-  workspace:
-    type: local
-    path: "."
-    preserve_paths: [".env"]
+  workspaces:
+    workspace: { primary: true, path: ., preserve_paths: [.env] }
 states:
   only:
     action:
       type: script
       command: ./a.sh
-    choices: [success]
-    transitions:
-      success: done
+    choices:
+      success: { next: done }
   done:
     description: end
-terminal_states: [done]
+terminal_states: { done: completed }
 "#;
 
     let definition = load_from_str(yaml).unwrap();
 
     match definition
         .primary_workspace_spec()
-        .expect("globals.workspace must be kept")
+        .expect("globals.workspaces must be kept")
     {
         WorkspaceSpec::Local {
             path,
@@ -328,30 +332,29 @@ terminal_states: [done]
 #[test]
 fn local_workspace_without_preserve_paths_has_an_empty_list() {
     let yaml = r#"
+schema: v2
 name: preserve-paths-default
 version: 1
 globals:
-  workspace:
-    type: local
-    path: "."
+  workspaces:
+    workspace: { primary: true, path: . }
 states:
   only:
     action:
       type: script
       command: ./a.sh
-    choices: [success]
-    transitions:
-      success: done
+    choices:
+      success: { next: done }
   done:
     description: end
-terminal_states: [done]
+terminal_states: { done: completed }
 "#;
 
     let definition = load_from_str(yaml).unwrap();
 
     match definition
         .primary_workspace_spec()
-        .expect("globals.workspace must be kept")
+        .expect("globals.workspaces must be kept")
     {
         WorkspaceSpec::Local { preserve_paths, .. } => {
             assert!(preserve_paths.is_empty());
@@ -363,32 +366,33 @@ terminal_states: [done]
 #[test]
 fn git_workspace_preserve_paths_reaches_the_domain_model() {
     let yaml = r#"
+schema: v2
 name: preserve-paths-git-demo
 version: 1
 globals:
-  workspace:
-    type: git
-    repository: some-repo
-    ref: main
-    preserve_paths: [".env"]
+  workspaces:
+    some-repo:
+      primary: true
+      repository: some-repo
+      base_branch: main
+      preserve_paths: [.env]
 states:
   only:
     action:
       type: script
       command: ./a.sh
-    choices: [success]
-    transitions:
-      success: done
+    choices:
+      success: { next: done }
   done:
     description: end
-terminal_states: [done]
+terminal_states: { done: completed }
 "#;
 
     let definition = load_from_str(yaml).unwrap();
 
     match definition
         .primary_workspace_spec()
-        .expect("globals.workspace must be kept")
+        .expect("globals.workspaces must be kept")
     {
         WorkspaceSpec::Git {
             repository,
@@ -405,31 +409,29 @@ terminal_states: [done]
 #[test]
 fn git_workspace_without_preserve_paths_has_an_empty_list() {
     let yaml = r#"
+schema: v2
 name: preserve-paths-git-default
 version: 1
 globals:
-  workspace:
-    type: git
-    repository: some-repo
-    ref: main
+  workspaces:
+    some-repo: { primary: true, repository: some-repo, base_branch: main }
 states:
   only:
     action:
       type: script
       command: ./a.sh
-    choices: [success]
-    transitions:
-      success: done
+    choices:
+      success: { next: done }
   done:
     description: end
-terminal_states: [done]
+terminal_states: { done: completed }
 "#;
 
     let definition = load_from_str(yaml).unwrap();
 
     match definition
         .primary_workspace_spec()
-        .expect("globals.workspace must be kept")
+        .expect("globals.workspaces must be kept")
     {
         WorkspaceSpec::Git { preserve_paths, .. } => {
             assert!(preserve_paths.is_empty());
@@ -441,6 +443,7 @@ terminal_states: [done]
 #[test]
 fn global_retry_policy_is_propagated_and_can_be_overridden() {
     let yaml = r#"
+schema: v2
 name: retry-demo
 version: 1
 globals:
@@ -452,22 +455,19 @@ states:
     action:
       type: script
       command: ./a.sh
-    choices: [success]
-    transitions:
-      success: overrides
+    choices:
+      success: { next: overrides }
   overrides:
     action:
       type: script
       command: ./b.sh
     retry_policy:
       max_attempts: 3
-    choices: [success]
-    transitions:
-      success: done
+    choices:
+      success: { next: done }
   done:
     description: end
-terminal_states:
-  - done
+terminal_states: { done: completed }
 "#;
 
     let definition = load_from_str(yaml).unwrap();
@@ -539,7 +539,7 @@ fn script_args_stay_separate_arguments() {
 
 #[test]
 fn human_action_inputs_are_loaded() {
-    let definition = load_reference();
+    let definition = load_legacy_reference();
 
     let action = state(&definition, "human_clarification")
         .action
@@ -617,6 +617,7 @@ terminal_states: [done]
 #[test]
 fn explicit_initial_flag_beats_file_order() {
     let yaml = r#"
+schema: v2
 name: flagged-initial
 version: 1
 states:
@@ -624,20 +625,18 @@ states:
     action:
       type: script
       command: ./a.sh
-    choices: [success]
-    transitions:
-      success: done
+    choices:
+      success: { next: done }
   real_start:
     initial: true
     action:
       type: script
       command: ./b.sh
-    choices: [success]
-    transitions:
-      success: first_in_file
+    choices:
+      success: { next: first_in_file }
   done:
     description: end
-terminal_states: [done]
+terminal_states: { done: completed }
 "#;
 
     let definition = load_from_str(yaml).unwrap();
@@ -647,6 +646,7 @@ terminal_states: [done]
 #[test]
 fn workflow_without_globals_has_no_per_state_defaults() {
     let yaml = r#"
+schema: v2
 name: bare
 version: 1
 states:
@@ -654,12 +654,11 @@ states:
     action:
       type: script
       command: ./a.sh
-    choices: [success]
-    transitions:
-      success: done
+    choices:
+      success: { next: done }
   done:
     description: end
-terminal_states: [done]
+terminal_states: { done: completed }
 "#;
 
     let definition = load_from_str(yaml).unwrap();
@@ -842,6 +841,7 @@ terminal_states:
 #[test]
 fn agent_action_keeps_read_only_paths_and_parameters() {
     let yaml = r#"
+schema: v2
 name: agent-demo
 version: 1
 states:
@@ -850,19 +850,18 @@ states:
       type: agent
       harness: claude-code
       model: medium
-      prompt: |
+      message: |
         Analizuj kod.
       parameters:
         max_tokens: 4096
         temperature: 0.7
       read_only_paths:
         - ../other-repo/src
-    choices: [success]
-    transitions:
-      success: done
+    choices:
+      success: { next: done }
   done:
     description: end
-terminal_states: [done]
+terminal_states: { done: completed }
 "#;
 
     let definition = load_from_str(yaml).unwrap();
@@ -967,6 +966,7 @@ terminal_states: [done]
 #[test]
 fn unknown_key_is_reported_with_its_name() {
     let yaml = r#"
+schema: v2
 name: typo
 version: 1
 states:
@@ -974,12 +974,11 @@ states:
     action:
       type: script
       commnad: ./a.sh
-    choices: [success]
-    transitions:
-      success: done
+    choices:
+      success: { next: done }
   done:
     description: end
-terminal_states: [done]
+terminal_states: { done: completed }
 "#;
 
     let error = load_from_str(yaml).expect_err("a misspelled key must be rejected");
@@ -993,6 +992,7 @@ terminal_states: [done]
 #[test]
 fn unsupported_action_type_is_reported() {
     let yaml = r#"
+schema: v2
 name: docker
 version: 1
 states:
@@ -1000,12 +1000,11 @@ states:
     action:
       type: docker
       image: alpine
-    choices: [success]
-    transitions:
-      success: done
+    choices:
+      success: { next: done }
   done:
     description: end
-terminal_states: [done]
+terminal_states: { done: completed }
 "#;
 
     let error = load_from_str(yaml).expect_err("an unknown action type must be rejected");
@@ -1019,6 +1018,7 @@ terminal_states: [done]
 #[test]
 fn unparseable_duration_is_an_error_not_a_panic() {
     let yaml = r#"
+schema: v2
 name: bad-duration
 version: 1
 globals:
@@ -1026,7 +1026,7 @@ globals:
 states:
   only:
     description: end
-terminal_states: [only]
+terminal_states: { only: completed }
 "#;
 
     let error = load_from_str(yaml).expect_err("an invalid duration must be rejected");
@@ -1041,14 +1041,13 @@ terminal_states: [only]
 fn terminal_state_naming_a_missing_state_still_loads() {
     // U1 only has to carry the information through; rejecting it is U2's job.
     let yaml = r#"
+schema: v2
 name: dangling-terminal
 version: 1
 states:
   only:
     description: end
-terminal_states:
-  - only
-  - cancelled
+terminal_states: { only: completed, cancelled: completed }
 "#;
 
     let definition = load_from_str(yaml).expect("loading must not fail here");
@@ -1077,6 +1076,7 @@ fn the_reference_example_declares_its_failure_terminal_explicitly() {
 #[test]
 fn the_mapping_form_gives_each_terminal_its_declared_status() {
     let yaml = r#"
+schema: v2
 name: mapped-terminals
 version: 1
 states:
@@ -1084,9 +1084,8 @@ states:
     action:
       type: script
       command: /bin/true
-    choices: [ok]
-    transitions:
-      ok: completed
+    choices:
+      ok: { next: completed }
   completed:
     description: done
   failed:
@@ -1164,6 +1163,7 @@ terminal_states:
 #[test]
 fn an_unknown_terminal_status_names_the_state_the_value_and_the_permitted_set() {
     let yaml = r#"
+schema: v2
 name: bad-terminal-status
 version: 1
 states:
@@ -1190,6 +1190,7 @@ fn the_mapping_form_carries_a_missing_state_through_to_the_validator() {
     // Same contract as the list form: the loader does not reject it, the
     // validator's `UnknownTerminalState` rule does (U2).
     let yaml = r#"
+schema: v2
 name: dangling-mapped-terminal
 version: 1
 states:
@@ -1326,10 +1327,11 @@ fn a_two_repository_v2_fixture_loads_and_validates() {
 // Output labels with descriptions (§3.3)
 // ---------------------------------------------------------------------------
 
-/// A two-state workflow whose `review` state declares `outputs` as given.
-fn with_outputs(outputs: &str) -> String {
+/// A two-state workflow whose `review` state declares `choices` as given.
+fn with_choices(choices: &str) -> String {
     format!(
         r#"
+schema: v2
 name: described-outputs
 version: 1
 states:
@@ -1338,21 +1340,18 @@ states:
       type: script
       command: ./review.sh
     choices:
-{outputs}
-    transitions:
-      approved: done
-      rejected: done
+{choices}
   done:
     description: end
-terminal_states: [done]
+terminal_states: {{ done: completed }}
 "#
     )
 }
 
 #[test]
 fn outputs_mix_bare_labels_and_described_ones() {
-    let yaml = with_outputs(
-        "      - approved\n      - label: rejected\n        description: The change needs another pass.",
+    let yaml = with_choices(
+        "      approved: { next: done }\n      rejected:\n        description: The change needs another pass.\n        next: done",
     );
 
     let definition = load_from_str(&yaml).expect("the mixed form should load");
@@ -1373,8 +1372,9 @@ fn outputs_mix_bare_labels_and_described_ones() {
 
 #[test]
 fn a_described_output_without_a_description_is_a_bare_label() {
-    let yaml =
-        with_outputs("      - label: approved\n      - label: rejected\n        description: '  '");
+    let yaml = with_choices(
+        "      approved: { next: done }\n      rejected: { description: '  ', next: done }",
+    );
 
     let definition = load_from_str(&yaml).expect("the object form without a description loads");
     let outputs = &state(&definition, "review").choices;
@@ -1385,8 +1385,8 @@ fn a_described_output_without_a_description_is_a_bare_label() {
 
 #[test]
 fn an_output_object_with_an_unknown_key_is_rejected_with_the_state() {
-    let yaml = with_outputs(
-        "      - approved\n      - label: rejected\n        descripton: typo in the key",
+    let yaml = with_choices(
+        "      approved: { next: done }\n      rejected: { descripton: typo in the key, next: done }",
     );
 
     let message = load_from_str(&yaml)
@@ -1401,7 +1401,24 @@ fn an_output_object_with_an_unknown_key_is_rejected_with_the_state() {
 
 #[test]
 fn an_output_object_without_a_label_is_rejected_with_the_state() {
-    let yaml = with_outputs("      - approved\n      - description: a label is missing here");
+    let yaml = r#"
+name: described-outputs
+version: 1
+states:
+  review:
+    action:
+      type: script
+      command: ./review.sh
+    choices:
+      - approved
+      - description: a label is missing here
+    transitions:
+      approved: done
+      rejected: done
+  done:
+    description: end
+terminal_states: [done]
+"#;
 
     let message = load_from_str(&yaml)
         .expect_err("an output object needs a label")
@@ -1639,17 +1656,6 @@ fn choices_as_a_mapping_compile_to_choices_and_transitions_in_file_order() {
 }
 
 #[test]
-fn an_old_shape_choice_labelled_exit_does_not_make_a_linear_exit_step() {
-    let definition = load_fixture("legacy_exit_label.yaml");
-
-    for id in ["work", "check"] {
-        let step = state(&definition, id);
-        assert_eq!(labels(step), [EXIT_LABEL, "retry"], "{id}");
-        assert!(!step.has_exit(), "{id}");
-    }
-}
-
-#[test]
 fn an_exit_compiles_to_one_reserved_choice_and_one_transition() {
     let definition = load_fixture("v2/exit.yaml");
     let implement = state(&definition, "implement");
@@ -1827,7 +1833,7 @@ fn set_workspace_is_not_available_outside_the_unified_shape() {
 #[test]
 fn a_step_variable_named_workspace_does_not_load() {
     let unified_yaml = unified(
-        "  work:\n    action: { type: agent, prompt: p }\n    variables:\n      - { name: workspace }\n    \
+        "  work:\n    action: { type: agent, message: p }\n    variables:\n      - { name: workspace }\n    \
          exit: { next: done }",
     );
     let error = load_error(&unified_yaml);
@@ -1843,7 +1849,7 @@ fn a_step_variable_named_workspace_does_not_load() {
     assert!(load_error(legacy).contains("reserved"));
 
     let other = unified(
-        "  work:\n    action: { type: agent, prompt: p }\n    variables:\n      - { name: workspaces }\n    \
+        "  work:\n    action: { type: agent, message: p }\n    variables:\n      - { name: workspaces }\n    \
          exit: { next: done }",
     );
     assert!(load_from_str(&other).is_ok());
@@ -1852,7 +1858,7 @@ fn a_step_variable_named_workspace_does_not_load() {
 #[test]
 fn a_variable_of_a_unified_step_is_never_named_with_the_local_prefix() {
     let yaml = unified(
-        "  work:\n    action: { type: agent, prompt: p }\n    variables:\n      - { name: local.x }\n    \
+        "  work:\n    action: { type: agent, message: p }\n    variables:\n      - { name: local.x }\n    \
          exit: { next: done }",
     );
     assert!(load_error(&yaml).contains("scope: local"));
@@ -1888,7 +1894,7 @@ fn a_decision_action_needs_the_unified_shape() {
 
 #[test]
 fn a_v2_file_in_the_legacy_shape_loads_and_is_reported_as_deprecated() {
-    let yaml = std::fs::read_to_string(fixture_path("multirepo/code_and_docs.yaml")).unwrap();
+    let yaml = std::fs::read_to_string(fixture_path("legacy/code_and_docs.yaml")).unwrap();
     let loaded = load_from_str_with_diagnostics(&yaml).expect("the legacy v2 shape must load");
 
     assert_eq!(loaded.definition.source_schema, SchemaVersion::V2);
@@ -1915,7 +1921,7 @@ fn a_legacy_v2_file_without_any_transitions_is_still_legacy_through_its_list_for
 
 #[test]
 fn v1_files_and_unified_files_raise_no_diagnostics() {
-    let v1 = std::fs::read_to_string(fixture_path("implement_feature.yaml")).unwrap();
+    let v1 = std::fs::read_to_string(fixture_path("legacy/implement_feature.yaml")).unwrap();
     assert!(load_from_str_with_diagnostics(&v1)
         .unwrap()
         .diagnostics
@@ -1982,7 +1988,7 @@ fn a_definition_round_trips_through_json_with_its_new_fields() {
 
 #[test]
 fn a_legacy_definition_serializes_without_the_new_fields() {
-    let json = serde_json::to_value(load_reference()).unwrap();
+    let json = serde_json::to_value(load_legacy_reference()).unwrap();
     let mut variables_seen = 0;
 
     for state in json["states"].as_object().unwrap().values() {
@@ -2193,7 +2199,7 @@ globals:
     code: { primary: true, repository: code-repo }
 states:
   profile:
-    action: { type: profile, prompt: judge }
+    action: { type: profile, message: judge }
     workspaces: { root: code }
     exit: { next: done }
   done:
@@ -2249,7 +2255,7 @@ fn a_model_and_effort_from_the_globals_do_not_pin_a_step() {
 #[test]
 fn a_step_with_only_one_own_value_is_not_pinned() {
     let yaml = unified(
-        "  build:\n    action: { type: agent, prompt: b, model: small }\n    exit: { next: done }",
+        "  build:\n    action: { type: agent, message: b, model: small }\n    exit: { next: done }",
     );
     let definition = load_from_str(&yaml).expect("the workflow loads");
     assert!(!harness_step(&definition, "build").is_pinned());
@@ -2267,7 +2273,7 @@ globals:
   ceiling: { model: large, effort: high }
 states:
   build:
-    action: { type: agent, prompt: b, model: small, effort: low }
+    action: { type: agent, message: b, model: small, effort: low }
     exit: { next: done }
   done:
     description: end
@@ -2315,7 +2321,7 @@ fn a_definition_saved_before_the_marker_reads_as_not_pinned() {
 #[test]
 fn an_unknown_field_in_a_profile_action_is_rejected() {
     let error = load_error(&unified(
-        "  profile:\n    action: { type: profile, prompt: judge, history: false }\n    exit: { next: done }",
+        "  profile:\n    action: { type: profile, message: judge, history: false }\n    exit: { next: done }",
     ));
     assert!(error.contains("history"), "{error}");
 }
@@ -2334,7 +2340,7 @@ fn a_profile_step_needs_the_unified_shape() {
 #[test]
 fn a_profile_step_with_choices_is_rejected_when_validated() {
     let yaml = unified(
-        "  profile:\n    action: { type: profile, prompt: judge }\n    choices:\n      easy: { next: done }\n      hard: { next: done }",
+        "  profile:\n    action: { type: profile, message: judge }\n    choices:\n      easy: { next: done }\n      hard: { next: done }",
     );
     let errors = load_from_str(&yaml)
         .expect("the workflow loads")
@@ -2356,7 +2362,7 @@ fn a_profile_step_with_variables_or_artifacts_is_rejected_when_validated() {
         "    artifacts:\n      - { name: report, description: a report }",
     ] {
         let yaml = unified(&format!(
-            "  profile:\n    action: {{ type: profile, prompt: judge }}\n{definitions}\n    exit: {{ next: done }}"
+            "  profile:\n    action: {{ type: profile, message: judge }}\n{definitions}\n    exit: {{ next: done }}"
         ));
         let errors = load_from_str(&yaml)
             .expect("the workflow loads")
@@ -2429,7 +2435,7 @@ fn a_step_with_message_and_prompt_is_rejected_with_the_alias_hint() {
 
 #[test]
 fn an_agent_step_without_step_text_names_message_as_missing() {
-    let error = load_from_str(&legacy_step("{ type: agent }"))
+    let error = load_from_str(&unified_step("{ type: agent }"))
         .unwrap_err()
         .to_string();
     assert!(error.contains("states.work"), "{error}");

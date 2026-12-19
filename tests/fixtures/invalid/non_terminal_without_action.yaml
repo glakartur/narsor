@@ -1,4 +1,5 @@
 # §5.2: only a terminal state may omit its action.
+schema: v2
 name: non-terminal-without-action
 version: 1
 
@@ -6,12 +7,11 @@ states:
   start:
     description: Brak akcji, a stan nie jest terminalny.
     choices:
-      - success
-    transitions:
-      success: done
+      success:
+        next: done
 
   done:
     description: Koniec.
 
 terminal_states:
-  - done
+  done: completed

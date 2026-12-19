@@ -1,18 +1,30 @@
+schema: v2
 name: step-reply-loop
 version: 1
 description: >
-  A review that may run more than once, and a fix step reading its newest
-  reply.
+  A review that may run more than once, and a fix step reading its newest reply.
+
 states:
   review:
-    action: { type: agent, prompt: review the changes }
-    choices: [findings, clean]
-    transitions: { findings: fix, clean: completed }
+    action:
+      type: agent
+      message: review the changes
+    choices:
+      findings:
+        next: fix
+      clean:
+        next: completed
+
   fix:
     action:
       type: agent
-      prompt: "Fix these findings: {{ steps.review.reply }}"
-    choices: [fixed]
-    transitions: { fixed: review }
-  completed: { description: done }
-terminal_states: [completed]
+      message: 'Fix these findings: {{ steps.review.reply }}'
+    choices:
+      fixed:
+        next: review
+
+  completed:
+    description: done
+
+terminal_states:
+  completed: completed

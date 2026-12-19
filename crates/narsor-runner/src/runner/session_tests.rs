@@ -619,75 +619,77 @@ fn available(harness: &str) -> Option<TaskDefaultHarness> {
 
 /// One agent step.
 const ONE_STEP: &str = r#"
+schema: v2
 name: one-step
 version: 1
 states:
   work:
     action:
       type: agent
-      prompt: Do the work.
-    choices: [done]
-    transitions:
-      done: completed
+      message: Do the work.
+    choices:
+      done: { next: completed }
   completed:
     description: Done.
-terminal_states: [completed]
+terminal_states: { completed: completed }
 "#;
 
 /// Two agent steps.
 const TWO_STEPS: &str = r#"
+schema: v2
 name: two-steps
 version: 1
 states:
   one:
     action:
       type: agent
-      prompt: First.
-    choices: [done]
-    transitions:
-      done: two
+      message: First.
+    choices:
+      done: { next: two }
   two:
     action:
       type: agent
-      prompt: Second.
-    choices: [done]
-    transitions:
-      done: completed
+      message: Second.
+    choices:
+      done: { next: completed }
   completed:
     description: Done.
-terminal_states: [completed]
+terminal_states: { completed: completed }
 "#;
 
 /// An agent step, then an owner's gate.
 const GATED: &str = r#"
+schema: v2
 name: gated
 version: 1
 states:
   think:
     action:
       type: agent
-      prompt: Think about it.
-    choices: [done]
-    transitions:
-      done: gate
+      message: Think about it.
+    choices:
+      done: { next: gate }
   gate:
     action:
       type: agent
-      prompt: Gate.
-    choices: [ok, rejected]
-    transitions:
-      ok: review
-      rejected: failed
-    decision:
-      type: human
+      message: Gate.
+    choices:
+      ok: { next: approve }
+      rejected: { next: approve }
+  approve:
+    action:
+      type: decision
+      by: human
       message: Ship it?
+    choices:
+      ok: { next: review }
+      rejected: { next: failed }
   review:
     action:
       type: agent
-      prompt: Review it.
-    choices: [done]
-    transitions:
-      done: completed
+      message: Review it.
+    choices:
+      done: { next: completed }
   completed:
     description: Done.
   failed:
@@ -1270,7 +1272,7 @@ states:
   open_pr:
     action:
       type: agent
-      prompt: Open the PR.
+      message: Open the PR.
     variables:
       - { name: pr_url, description: What the step reports as pr_url. }
     choices:
@@ -1363,14 +1365,14 @@ states:
   one:
     action:
       type: agent
-      prompt: First.
+      message: First.
     choices:
       done:
         next: two
   two:
     action:
       type: agent
-      prompt: Second.
+      message: Second.
     choices:
       done:
         next: completed
@@ -2082,20 +2084,19 @@ fn a_problem_waits_for_the_owner_under_its_code() {
 
 /// An agent step that allows overrides.
 const OVERRIDABLE: &str = r#"
+schema: v2
 name: agent-task
 version: 1
 states:
   think:
-    allow_manual_override: true
     action:
       type: agent
-      prompt: Think about it.
-    choices: [done]
-    transitions:
-      done: completed
+      message: Think about it.
+    choices:
+      done: { next: completed }
   completed:
     description: Done.
-terminal_states: [completed]
+terminal_states: { completed: completed }
 "#;
 
 /// A runner whose agent hangs in its first call, with the call under way.
@@ -2279,7 +2280,7 @@ states:
   think:
     action:
       type: agent
-      prompt: Think about it.
+      message: Think about it.
     exit: { next: completed }
   completed: {}
 terminal_states: { completed: completed }
@@ -2410,28 +2411,9 @@ async fn a_forced_transition_without_a_reason_is_refused_in_every_shape() {
     }
 }
 
-#[tokio::test]
-async fn a_legacy_workflow_without_the_field_or_with_it_off_refuses_a_forced_transition() {
-    let switched_off = OVERRIDABLE.replace(
-        "allow_manual_override: true",
-        "allow_manual_override: false",
-    );
-    for yaml in [AGENT_THEN_AGENT, switched_off.as_str()] {
-        let root = TempRoot::new();
-        let mut fixture = hanging(&root, yaml).await;
-        fixture
-            .applied("interrupt-1", OperatorCommand::Interrupt)
-            .await;
-
-        fixture
-            .rejected("transition-1", forced_into_completed(Some("a reason")))
-            .await;
-
-        assert_eq!(fixture.status(), ExecutionStatus::Unknown);
-    }
-}
-
-const AGENT_THEN_AGENT: &str = r#"
+/// Legacy-shape workflows for the rule of the old shape: a forced
+/// transition needs `allow_manual_override: true`.
+const LEGACY_AGENT_THEN_AGENT: &str = r#"
 name: agent-then-agent
 version: 1
 states:
@@ -2452,6 +2434,66 @@ states:
   completed:
     description: Done.
 terminal_states: [completed]
+"#;
+
+const LEGACY_OVERRIDABLE: &str = r#"
+name: agent-task
+version: 1
+states:
+  think:
+    allow_manual_override: true
+    action:
+      type: agent
+      prompt: Think about it.
+    choices: [done]
+    transitions:
+      done: completed
+  completed:
+    description: Done.
+terminal_states: [completed]
+"#;
+
+#[tokio::test]
+async fn a_legacy_workflow_without_the_field_or_with_it_off_refuses_a_forced_transition() {
+    let switched_off = LEGACY_OVERRIDABLE.replace(
+        "allow_manual_override: true",
+        "allow_manual_override: false",
+    );
+    for yaml in [LEGACY_AGENT_THEN_AGENT, switched_off.as_str()] {
+        let root = TempRoot::new();
+        let mut fixture = hanging(&root, yaml).await;
+        fixture
+            .applied("interrupt-1", OperatorCommand::Interrupt)
+            .await;
+
+        fixture
+            .rejected("transition-1", forced_into_completed(Some("a reason")))
+            .await;
+
+        assert_eq!(fixture.status(), ExecutionStatus::Unknown);
+    }
+}
+
+const AGENT_THEN_AGENT: &str = r#"
+schema: v2
+name: agent-then-agent
+version: 1
+states:
+  think:
+    action:
+      type: agent
+      message: Think about it.
+    choices:
+      done: { next: next }
+  next:
+    action:
+      type: agent
+      message: Next.
+    choices:
+      done: { next: completed }
+  completed:
+    description: Done.
+terminal_states: { completed: completed }
 "#;
 
 #[tokio::test]
@@ -3010,19 +3052,19 @@ async fn the_main_chat_works_when_the_thread_list_cannot_be_read() {
 }
 
 const LABELLESS: &str = r#"
+schema: v2
 name: labelless-task
 version: 1
 states:
   work:
     action:
       type: agent
-      prompt: Do the work.
-    choices: [implemented]
-    transitions:
-      implemented: completed
+      message: Do the work.
+    choices:
+      implemented: { next: completed }
   completed:
     description: Done.
-terminal_states: [completed]
+terminal_states: { completed: completed }
 "#;
 
 /// The conductor completed a step with its own choice of an output; the
@@ -3228,52 +3270,58 @@ fn the_next_incarnation_starts_on_the_harness_switched_to() {
 }
 
 const THREE_STEPS: &str = r#"
+schema: v2
 name: three-steps
 version: 1
 states:
   a:
     action:
       type: agent
-      prompt: First.
-    choices: [done]
-    transitions:
-      done: g1
+      message: First.
+    choices:
+      done: { next: g1 }
   g1:
     action:
       type: agent
-      prompt: Gate one.
-    choices: [ok, rejected]
-    transitions:
-      ok: b
-      rejected: failed
-    decision:
-      type: human
+      message: Gate one.
+    choices:
+      ok: { next: g1_decision }
+      rejected: { next: g1_decision }
+  g1_decision:
+    action:
+      type: decision
+      by: human
       message: Go on?
+    choices:
+      ok: { next: b }
+      rejected: { next: failed }
   b:
     action:
       type: agent
-      prompt: Second.
-    choices: [done]
-    transitions:
-      done: g2
+      message: Second.
+    choices:
+      done: { next: g2 }
   g2:
     action:
       type: agent
-      prompt: Gate two.
-    choices: [ok, rejected]
-    transitions:
-      ok: c
-      rejected: failed
-    decision:
-      type: human
+      message: Gate two.
+    choices:
+      ok: { next: g2_decision }
+      rejected: { next: g2_decision }
+  g2_decision:
+    action:
+      type: decision
+      by: human
       message: Go on?
+    choices:
+      ok: { next: c }
+      rejected: { next: failed }
   c:
     action:
       type: agent
-      prompt: Third.
-    choices: [done]
-    transitions:
-      done: completed
+      message: Third.
+    choices:
+      done: { next: completed }
   completed:
     description: Done.
   failed:
@@ -3423,6 +3471,7 @@ async fn the_conductor_comes_up_once_the_default_is_a_harness_the_task_can_run()
 // ---------------------------------------------------------------------------
 
 const TITLED: &str = r#"
+schema: v2
 name: titled-task
 version: 1
 inputs:
@@ -3434,13 +3483,12 @@ states:
   work:
     action:
       type: agent
-      prompt: Do the work.
-    choices: [done]
-    transitions:
-      done: completed
+      message: Do the work.
+    choices:
+      done: { next: completed }
   completed:
     description: Done.
-terminal_states: [completed]
+terminal_states: { completed: completed }
 "#;
 
 fn title_calls(fixture: &Fixture) -> usize {
@@ -4336,7 +4384,7 @@ states:
   work:
     action:
       type: agent
-      prompt: Open the merge request.
+      message: Open the merge request.
     variables:
       - { name: mr_url, description: The merge request. }
     exit:
@@ -4858,7 +4906,7 @@ states:
   plan:
     action:
       type: agent
-      prompt: Plan.
+      message: Plan.
     variables:
       - name: mode
         type: select
@@ -4869,7 +4917,7 @@ states:
   implement:
     action:
       type: agent
-      prompt: Implement.
+      message: Implement.
     choices:
       done:
         next: completed

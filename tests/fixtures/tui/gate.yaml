@@ -1,12 +1,12 @@
+schema: v2
 name: tui-gate
 version: 1
 description: >
-  Workflow fixture for the TUI's input form: a gate shaped like the bundled
-  `resolve_ambiguity` — a required `select` whose options are exactly the
-  state's choices, and a required answer — then a script standing in for the
-  agent that applies the answer, and a second gate that declares no fields at
-  all. The script is reached through an absolute path handed in as an input,
-  so the test never writes into the repository.
+  Workflow fixture for the TUI's input form: a gate shaped like the bundled `resolve_ambiguity`
+  — a `select` variable whose options are exactly the state's choices, and a text
+  answer — then a script standing in for the agent that applies the answer, and a
+  second gate that declares no variables at all. The script is reached through an absolute
+  path handed in as an input, so the test never writes into the repository.
 
 inputs:
   - name: apply_path
@@ -17,53 +17,53 @@ inputs:
 states:
   resolve_ambiguity:
     description: A person answers the question the agent stopped on.
-    allow_manual_override: true
     action:
-      type: human
+      type: decision
+      by: human
       message: The agent stopped on an ambiguity rather than guessing.
-      inputs:
-        - name: ambiguity_decision
-          type: select
-          required: true
-          options:
-            - answered
-            - replan
-        - name: ambiguity_answer
-          type: text
-          required: true
-          description: The answer to the agent's question.
+    variables:
+      - name: ambiguity_decision
+        type: select
+        options:
+          - answered
+          - replan
+      - name: ambiguity_answer
+        description: The answer to the agent's question.
+        type: text
     choices:
-      - label: answered
+      answered:
         description: the agent's question is answered; carry on with the work.
-      - label: replan
+        requires_variables:
+          - ambiguity_answer
+        next: apply_clarification
+      replan:
         description: the plan is what is wrong; send the work back to planning.
-    transitions:
-      answered: apply_clarification
-      replan: replanned
+        requires_variables:
+          - ambiguity_answer
+        next: replanned
 
   apply_clarification:
     description: Applies the answer the gate collected.
     action:
       type: script
-      command: "{{ inputs.apply_path }}"
+      command: '{{ inputs.apply_path }}'
       args:
-        - "{{ context.ambiguity_answer }}"
+        - '{{ context.ambiguity_answer }}'
     choices:
-      - applied
-    transitions:
-      applied: confirm
+      applied:
+        next: confirm
 
   confirm:
     description: A gate without fields, decided with t.
     action:
-      type: human
+      type: decision
+      by: human
       message: Ship it?
     choices:
-      - ship
-      - hold
-    transitions:
-      ship: done
-      hold: replanned
+      ship:
+        next: done
+      hold:
+        next: replanned
 
   done:
     description: Shipped.

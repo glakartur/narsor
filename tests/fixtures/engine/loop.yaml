@@ -1,9 +1,10 @@
+schema: v2
 name: test-fix-loop
 version: 1
 description: >
-  The `test -> fix_code -> test` cycle of docs/dev/workflow-schema.md §4, with the agent
-  replaced by a script. The test state fails the first time and passes the
-  second, so the loop runs twice and leaves through `success`.
+  The `test -> fix_code -> test` cycle of docs/dev/workflow-schema.md §4, with the
+  agent replaced by a script. The test state fails the first time and passes the second,
+  so the loop runs twice and leaves through `success`.
 
 states:
   test:
@@ -15,13 +16,13 @@ states:
         - failure
         - success
     variables:
-      - { name: passes, description: What the step reports as passes. }
+      - name: passes
+        description: What the step reports as passes.
     choices:
-      - success
-      - failure
-    transitions:
-      success: completed
-      failure: fix_code
+      success:
+        next: completed
+      failure:
+        next: fix_code
 
   fix_code:
     action:
@@ -30,14 +31,14 @@ states:
       args:
         - '{"choice": "fixed", "variables": {"fixed": true}}'
     variables:
-      - { name: fixed, description: What the step reports as fixed. }
+      - name: fixed
+        description: What the step reports as fixed.
     choices:
-      - fixed
-    transitions:
-      fixed: test
+      fixed:
+        next: test
 
   completed:
     description: The tests pass.
 
 terminal_states:
-  - completed
+  completed: completed

@@ -1,15 +1,26 @@
+schema: v2
 name: step-reply
 version: 1
+
 states:
   review:
-    action: { type: agent, prompt: review the changes }
-    choices: [findings]
-    transitions: { findings: fix }
+    action:
+      type: agent
+      message: review the changes
+    choices:
+      findings:
+        next: fix
+
   fix:
     action:
       type: agent
-      prompt: "Fix these findings: {{ steps.review.reply }}"
-    choices: [done]
-    transitions: { done: completed }
-  completed: { description: done }
-terminal_states: [completed]
+      message: 'Fix these findings: {{ steps.review.reply }}'
+    choices:
+      done:
+        next: completed
+
+  completed:
+    description: done
+
+terminal_states:
+  completed: completed

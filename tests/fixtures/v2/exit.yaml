@@ -8,7 +8,7 @@ states:
   implement:
     action:
       type: agent
-      prompt: Implement the change.
+      message: Implement the change.
     variables:
       - name: summary
         description: What was done.

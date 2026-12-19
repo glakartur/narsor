@@ -1,25 +1,26 @@
 # The workspace is prepared before any step runs: `steps.*` is not allowed.
+schema: v2
 name: step-reply-in-workspace
 version: 1
 
 globals:
-  workspace:
-    type: local
-    path: "{{ steps.work.reply }}"
+  workspaces:
+    code:
+      primary: true
+      path: '{{ steps.work.reply }}'
 
 states:
   work:
     action:
       type: agent
       harness: claude-code
-      prompt: Zaimplementuj.
+      message: Zaimplementuj.
     choices:
-      - done
-    transitions:
-      done: finished
+      done:
+        next: finished
 
   finished:
     description: Koniec.
 
 terminal_states:
-  - finished
+  finished: completed

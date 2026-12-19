@@ -16,7 +16,7 @@ states:
       type: profile
       model: small
       effort: low
-      prompt: Judge how hard each step is.
+      message: Judge how hard each step is.
     exit:
       next: work
 
@@ -26,7 +26,7 @@ states:
       model: medium
       effort: low
       ceiling: { model: large, effort: high }
-      prompt: Do it.
+      message: Do it.
     retry_policy:
       max_attempts: 5
       backoff: 0s
@@ -41,7 +41,7 @@ states:
   review:
     action:
       type: agent
-      prompt: Review it.
+      message: Review it.
     exit:
       next: done
 

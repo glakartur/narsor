@@ -42,9 +42,9 @@ pub fn workflow_yaml(name: &str, image: Option<&str>) -> String {
         .map(|image| format!("globals:\n  image: \"{image}\"\n"))
         .unwrap_or_default();
     format!(
-        "name: {name}\nversion: 1\n{globals}states:\n  work:\n    action:\n      type: script\n      \
-         command: \"true\"\n    choices: [success]\n    transitions:\n      success: done\n  \
-         done:\n    description: finished\nterminal_states: [done]\n"
+        "schema: v2\nname: {name}\nversion: 1\n{globals}states:\n  work:\n    action:\n      \
+         type: script\n      command: \"true\"\n    choices:\n      success: {{ next: done }}\n  \
+         done:\n    description: finished\nterminal_states:\n  done: completed\n"
     )
 }
 

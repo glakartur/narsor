@@ -21,8 +21,7 @@ use narsor_controller_runtime::environment::{assemble, task_resources, Environme
 use narsor_engine::domain::{
     ComponentSecret, ImageDigest, ImageSource, ImageSpec, LaunchDefinitionError, RefOrigin,
     ResolvedEnvironment, ResourceProfile, SecretDelivery, TaskLaunchSpec, TaskRepository,
-    TaskRepositorySource, TaskWorkspace, LEGACY_SHAPE_LAUNCH_SPEC_VERSION,
-    TASK_LAUNCH_SPEC_VERSION,
+    TaskRepositorySource, TaskWorkspace, TASK_LAUNCH_SPEC_VERSION,
 };
 use narsor_engine::environment::{
     LaunchError, LaunchIntent, LaunchResolver, ProfileRecord, ProfileSecret, RuntimeCatalog,
@@ -147,10 +146,10 @@ fn intent(workflow: &str) -> LaunchIntent {
 /// A workflow that works on repository `app` and pins no image itself.
 fn repository_workflow(image_line: &str) -> String {
     format!(
-        "name: on-app\nversion: 1\nglobals:\n  workspace:\n    type: git\n    repository: app\n\
-         {image_line}states:\n  work:\n    action:\n      type: script\n      \
-         command: \"true\"\n    choices: [success]\n    transitions:\n      success: done\n  \
-         done:\n    description: finished\nterminal_states: [done]\n"
+        "schema: v2\nname: on-app\nversion: 1\nglobals:\n  workspaces:\n    app:\n      \
+         primary: true\n      repository: app\n{image_line}states:\n  work:\n    action:\n      \
+         type: script\n      command: \"true\"\n    choices:\n      success: {{ next: done }}\n  \
+         done:\n    description: finished\nterminal_states:\n  done: completed\n"
     )
 }
 
@@ -414,7 +413,7 @@ fn a_local_task_seals_the_global_task_image_with_its_script_text() {
 /// A `v2` workflow over two registered repositories that pins no image.
 const TWO_REPOSITORIES: &str = "schema: v2\nname: two\nversion: 1\nglobals:\n  workspaces:\n    \
 code: { primary: true, repository: app }\n    docs: { repository: handbook }\n\
-states:\n  done:\n    description: done\nterminal_states: [done]\n";
+states:\n  done:\n    description: done\nterminal_states:\n  done: completed\n";
 
 fn two_repository_root(app: RepositoryEntry) -> TempRoot {
     let root = TempRoot::new();
@@ -610,8 +609,9 @@ fn a_local_workspace_is_sealed_only_for_the_local_backend() {
     root.write_workflow(
         "local-folder",
         &format!(
-            "name: local-folder\nversion: 1\nglobals:\n  workspace:\n    type: local\n    \
-             path: {}\nstates:\n  done:\n    description: done\nterminal_states: [done]\n",
+            "schema: v2\nname: local-folder\nversion: 1\nglobals:\n  workspaces:\n    source:\n      \
+             primary: true\n      path: {}\nstates:\n  done:\n    description: done\n\
+             terminal_states:\n  done: completed\n",
             source.display()
         ),
     );
@@ -641,8 +641,9 @@ fn local_folder_task(root: &TempRoot, path: &str) {
     root.write_workflow(
         "local-folder",
         &format!(
-            "name: local-folder\nversion: 1\nglobals:\n  workspace:\n    type: local\n    \
-             path: {path}\nstates:\n  done:\n    description: done\nterminal_states: [done]\n"
+            "schema: v2\nname: local-folder\nversion: 1\nglobals:\n  workspaces:\n    project:\n      \
+             primary: true\n      path: {path}\nstates:\n  done:\n    description: done\n\
+             terminal_states:\n  done: completed\n"
         ),
     );
 }
@@ -991,7 +992,7 @@ fn an_explicit_workflow_ref_wins_over_the_repository_branch() {
     let git = resolve_git_on_local(
         &root,
         app_entry().with_default_branch("develop"),
-        "    ref: release/1.0\n",
+        "      base_branch: release/1.0\n",
         None,
     );
     assert_eq!(git.git_ref.as_deref(), Some("release/1.0"));
@@ -1044,7 +1045,7 @@ fn a_workflow_ref_that_is_a_commit_pins_it() {
     let git = resolve_git_on_local(
         &root,
         app_entry().with_default_branch("develop"),
-        &format!("    ref: {COMMIT}\n"),
+        &format!("      base_branch: {COMMIT}\n"),
         None,
     );
     assert_eq!(git.commit, COMMIT);
@@ -1104,7 +1105,9 @@ fn a_chosen_commit_must_be_a_full_commit_id() {
 
     root.write_workflow(
         "on-nowhere",
-        &repository_workflow("").replace("repository: app", "repository: nowhere"),
+        &repository_workflow("")
+            .replace("    app:\n", "    nowhere:\n")
+            .replace("repository: app", "repository: nowhere"),
     );
     let unknown = root
         .resolve(&LaunchIntent {
@@ -1232,7 +1235,7 @@ fn two_tasks_for_one_repository_share_one_environment_identity() {
 
 const MULTI_REPOSITORY: &str = "schema: v2\nname: multi\nversion: 1\nglobals:\n  workspaces:\n    \
 code: { primary: true, base_branch: main, repository: app }\n    docs: { base_branch: trunk }\n\
-states:\n  done:\n    description: done\nterminal_states: [done]\n";
+states:\n  done:\n    description: done\nterminal_states:\n  done: completed\n";
 
 fn multi_repository_root() -> TempRoot {
     let root = TempRoot::new();
@@ -1324,7 +1327,7 @@ const CHOOSY: &str = "schema: v2\nname: choosy\nversion: 1\nglobals:\n  workspac
 code: { primary: true, base_branch: main }\n    \
 docs: { base_branch: main, repository: handbook }\n    \
 extra: { base_branch: lts }\n\
-states:\n  done:\n    description: done\nterminal_states: [done]\n";
+states:\n  done:\n    description: done\nterminal_states:\n  done: completed\n";
 
 fn choosy_root() -> TempRoot {
     let root = TempRoot::new();
@@ -1459,7 +1462,7 @@ fn a_chosen_branch_wins_over_the_repository_default_and_the_remote_head() {
     root.write_workflow(
         "pick",
         "schema: v2\nname: pick\nversion: 1\nglobals:\n  workspaces:\n    repo: { primary: true }\n\
-         states:\n  done:\n    description: done\nterminal_states: [done]\n",
+         states:\n  done:\n    description: done\nterminal_states:\n  done: completed\n",
     );
     let launch = |repo: &str, branch: &str| {
         let choice = WorkspaceRequest {
@@ -1638,7 +1641,7 @@ fn a_launch_spec_of_an_older_version_is_refused_naming_both_versions() {
 fn a_launch_spec_round_trips_and_detects_a_tampered_environment() {
     let root = TempRoot::new();
     let spec = root.resolve(&intent("wf")).unwrap();
-    assert_eq!(spec.version, LEGACY_SHAPE_LAUNCH_SPEC_VERSION);
+    assert_eq!(spec.version, TASK_LAUNCH_SPEC_VERSION);
     let text = serde_json::to_string(&spec).unwrap();
     let back: TaskLaunchSpec = serde_json::from_str(&text).unwrap();
     assert_eq!(back, spec);
@@ -1950,7 +1953,9 @@ fn a_set_repository_checks_out_under_its_plain_name_and_keeps_its_qualified_iden
     );
     root.write_workflow(
         "on-api",
-        &repository_workflow("").replace("repository: app", "repository: team/api"),
+        &repository_workflow("")
+            .replace("    app:\n", "    api:\n")
+            .replace("repository: app", "repository: team/api"),
     );
 
     let launch = root

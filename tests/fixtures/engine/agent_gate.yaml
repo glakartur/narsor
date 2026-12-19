@@ -1,43 +1,42 @@
+schema: v2
 name: agent-gate
 version: 1
 description: >
-  An agent that may stop on an open question, a human gate that shows it, and
-  a clarification agent the gate loops through. A script in front of a second
-  gate shows that only an agent's question travels to the gate after it.
+  An agent that may stop on an open question, a human gate that shows it, and a clarification
+  agent the gate loops through. A script in front of a second gate shows that only
+  an agent's question travels to the gate after it.
 
 states:
   work:
     action:
       type: agent
-      prompt: Do the work.
+      message: Do the work.
     choices:
-      - needs_human_decision
-      - done
-    transitions:
-      needs_human_decision: resolve_ambiguity
-      done: check
+      needs_human_decision:
+        next: resolve_ambiguity
+      done:
+        next: check
 
   resolve_ambiguity:
     action:
-      type: human
+      type: decision
+      by: human
       message: The agent needs a decision.
     choices:
-      - clarified
-      - accept
-    transitions:
-      clarified: apply_clarification
-      accept: check
+      clarified:
+        next: apply_clarification
+      accept:
+        next: check
 
   apply_clarification:
     action:
       type: agent
-      prompt: Apply the clarification.
+      message: Apply the clarification.
     choices:
-      - needs_human_decision
-      - done
-    transitions:
-      needs_human_decision: resolve_ambiguity
-      done: check
+      needs_human_decision:
+        next: resolve_ambiguity
+      done:
+        next: check
 
   check:
     action:
@@ -46,18 +45,17 @@ states:
       args:
         - '{"choice": "ok"}'
     choices:
-      - ok
-    transitions:
-      ok: review
+      ok:
+        next: review
 
   review:
     action:
-      type: human
+      type: decision
+      by: human
       message: Ship it?
     choices:
-      - ship
-    transitions:
-      ship: finished
+      ship:
+        next: finished
 
   finished:
     description: Shipped.

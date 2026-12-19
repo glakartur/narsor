@@ -1,8 +1,9 @@
+schema: v2
 name: two-steps
 version: 1
 description: >
-  Two script states in a row. Used for anything that needs a step boundary in
-  the middle of an execution: pausing, and crashing between two states.
+  Two script states in a row. Used for anything that needs a step boundary in the
+  middle of an execution: pausing, and crashing between two states.
 
 states:
   first:
@@ -12,11 +13,11 @@ states:
       args:
         - '{"choice": "done", "variables": {"first": "yes"}}'
     variables:
-      - { name: first, description: What the step reports as first. }
+      - name: first
+        description: What the step reports as first.
     choices:
-      - done
-    transitions:
-      done: second
+      done:
+        next: second
 
   second:
     action:
@@ -25,14 +26,14 @@ states:
       args:
         - '{"choice": "done", "variables": {"second": "yes"}}'
     variables:
-      - { name: second, description: What the step reports as second. }
+      - name: second
+        description: What the step reports as second.
     choices:
-      - done
-    transitions:
-      done: completed
+      done:
+        next: completed
 
   completed:
     description: Done.
 
 terminal_states:
-  - completed
+  completed: completed

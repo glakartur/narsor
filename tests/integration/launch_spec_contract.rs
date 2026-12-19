@@ -181,7 +181,7 @@ fn sealed_with(definition_yaml: &str) -> TaskLaunchSpec {
 #[test]
 fn only_a_unified_definition_raises_the_spec_version() {
     let unified = sealed_with(include_str!("../fixtures/v2/exit.yaml"));
-    let legacy = sealed_with(include_str!("../fixtures/implement_feature.yaml"));
+    let legacy = sealed_with(include_str!("../fixtures/legacy/implement_feature.yaml"));
 
     assert_eq!(unified.version, TASK_LAUNCH_SPEC_VERSION);
     assert_eq!(legacy.version, LEGACY_SHAPE_LAUNCH_SPEC_VERSION);

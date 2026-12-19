@@ -1,20 +1,35 @@
+schema: v2
 name: script-gate
 version: 1
 description: >
-  A finalize script that chooses `blocked` with a reason, and a gate after it
-  that shows that reason.
+  A finalize script that chooses `blocked` with a reason, and a gate after it that
+  shows that reason.
+
 states:
   finalize:
     action:
       type: script
       command: ./print_json.sh
       args:
-        - '{"choice": "blocked", "reason": "the pull request has merge conflicts"}'
-    choices: [blocked, merged]
-    transitions: { blocked: finalize_blocked, merged: completed }
+        - >-
+          {"choice": "blocked", "reason": "the pull request has merge conflicts"}
+    choices:
+      blocked:
+        next: finalize_blocked
+      merged:
+        next: completed
+
   finalize_blocked:
-    action: { type: human, message: Finalize is blocked. }
-    choices: [accept]
-    transitions: { accept: completed }
-  completed: { description: done }
-terminal_states: [completed]
+    action:
+      type: decision
+      by: human
+      message: Finalize is blocked.
+    choices:
+      accept:
+        next: completed
+
+  completed:
+    description: done
+
+terminal_states:
+  completed: completed

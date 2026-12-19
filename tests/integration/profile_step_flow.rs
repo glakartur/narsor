@@ -206,7 +206,7 @@ states:
     action:
       type: profile
       harness: claude-code
-      prompt: Judge the work of the ticket.
+      message: Judge the work of the ticket.
 {extra}    retry_policy:
       max_attempts: 2
       backoff: 0s
@@ -219,7 +219,7 @@ states:
       model: medium
       effort: low
       ceiling: {{ model: large, effort: high }}
-      prompt: Do it.
+      message: Do it.
     exit:
       next: done
   done:
@@ -254,8 +254,8 @@ fn a_step_with_a_ceiling_is_on_the_list_despite_its_own_values() {
     let yaml = fs::read_to_string(engine_support::fixtures().join("v2/engine_profile_step.yaml"))
         .expect("read the fixture")
         .replace(
-            "      effort: low\n      prompt: Build it.",
-            "      effort: low\n      ceiling: { model: large, effort: high }\n      prompt: Build it.",
+            "      effort: low\n      message: Build it.",
+            "      effort: low\n      ceiling: { model: large, effort: high }\n      message: Build it.",
         );
     let path = fixture.harness.root().join("ceiling.yaml");
     fs::write(&path, yaml).expect("write the workflow");
@@ -1352,7 +1352,7 @@ states:
       model: medium
       effort: low
       ceiling: { model: large, effort: high }
-      prompt: Do it.
+      message: Do it.
     retry_policy:
       max_attempts: 5
       backoff: 0s
@@ -1361,7 +1361,7 @@ states:
   review:
     action:
       type: agent
-      prompt: Review it.
+      message: Review it.
     retry_policy:
       max_attempts: 5
       backoff: 0s

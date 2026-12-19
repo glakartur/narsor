@@ -13,7 +13,7 @@ states:
   plan:
     action:
       type: agent
-      prompt: Plan it.
+      message: Plan it.
     variables:
       - name: mode
         type: select
@@ -38,7 +38,7 @@ states:
   review:
     action:
       type: agent
-      prompt: "Review it. Mode: {{ context.variables.mode }}."
+      message: "Review it. Mode: {{ context.variables.mode }}."
     exit:
       next: done
 

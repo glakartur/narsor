@@ -1,9 +1,9 @@
+schema: v2
 name: missing-script
 version: 1
 description: >
-  A script state whose command does not exist, under a policy of two
-  attempts: its process never starts, so no attempt can have had a side
-  effect.
+  A script state whose command does not exist, under a policy of two attempts: its
+  process never starts, so no attempt can have had a side effect.
 
 globals:
   retry_policy:
@@ -16,12 +16,11 @@ states:
       type: script
       command: ./no_such_script.sh
     choices:
-      - success
-    transitions:
-      success: completed
+      success:
+        next: completed
 
   completed:
     description: Unreachable in practice.
 
 terminal_states:
-  - completed
+  completed: completed

@@ -1,23 +1,36 @@
+schema: v2
 name: revise-gate
 version: 1
 description: >
-  An agent step reviewed at a gate with an optional comment: `revise` resumes
-  the agent's session with the comment and needs one, `approve` does not.
+  An agent step reviewed at a gate with an optional comment: `revise` resumes the
+  agent's session with the comment and needs one, `approve` does not.
+
 states:
   work:
-    action: { type: agent, prompt: Do the work. }
-    choices: [done]
-    transitions: { done: review }
+    action:
+      type: agent
+      message: Do the work.
+    choices:
+      done:
+        next: review
+
   review:
     action:
-      type: human
+      type: decision
+      by: human
       message: Review the work.
-      inputs:
-        - { name: comment, type: text, required: false }
+    variables:
+      - name: comment
+        type: text
     choices:
-      - label: approve
-      - label: revise
+      approve:
+        next: completed
+      revise:
         resume_comment_field: comment
-    transitions: { approve: completed, revise: work }
-  completed: { description: done }
-terminal_states: [completed]
+        next: work
+
+  completed:
+    description: done
+
+terminal_states:
+  completed: completed

@@ -1,11 +1,11 @@
+schema: v2
 name: cli-greet
 version: 1
 description: >
-  A CLI smoke-test workflow: one script and one question for a human. It
-  deliberately declares no `globals.workspace`, so the CLI creates an empty
-  working directory, and the script is pointed at by an absolute path handed in
-  through the `script_path` input. That is what keeps the test from ever
-  writing into the repository.
+  A CLI smoke-test workflow: one script and one question for a human. It deliberately
+  declares no `globals.workspaces`, so the CLI creates an empty working directory,
+  and the script is pointed at by an absolute path handed in through the `script_path`
+  input. That is what keeps the test from ever writing into the repository.
 
 inputs:
   - name: greeting
@@ -27,37 +27,29 @@ states:
     description: Announces the greeting and records it in the context.
     action:
       type: script
-      command: "{{ inputs.script_path }}"
+      command: '{{ inputs.script_path }}'
       args:
-        - "{{ inputs.greeting }}"
+        - '{{ inputs.greeting }}'
       exit_codes:
         0: success
         1: failure
     choices:
-      - success
-      - failure
-    transitions:
-      success: approve
-      failure: failed
+      success:
+        next: approve
+      failure:
+        next: failed
 
   approve:
     description: A human approves the announcement.
     action:
-      type: human
-      message: "Is the announcement all right?"
-      inputs:
-        - name: approval_status
-          type: select
-          required: true
-          options:
-            - approved
-            - rejected
+      type: decision
+      by: human
+      message: Is the announcement all right?
     choices:
-      - approved
-      - rejected
-    transitions:
-      approved: completed
-      rejected: failed
+      approved:
+        next: completed
+      rejected:
+        next: failed
 
   completed:
     description: Done.
@@ -66,5 +58,5 @@ states:
     description: Failed.
 
 terminal_states:
-  - completed
-  - failed
+  completed: completed
+  failed: completed

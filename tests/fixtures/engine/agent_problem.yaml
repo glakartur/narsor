@@ -1,26 +1,28 @@
+schema: v2
 name: agent-problem
 version: 1
 description: >
-  An agent whose answer may carry no output label, so its step becomes a
-  problem. `implemented` requires the `summary` a script after it reads;
-  `needs_human_decision` leads to a human gate and requires nothing.
+  An agent whose answer may carry no output label, so its step becomes a problem.
+  `implemented` requires the `summary` a script after it reads; `needs_human_decision`
+  leads to a human gate and requires nothing.
 
 states:
   work:
     action:
       type: agent
-      prompt: Implement the feature.
+      message: Implement the feature.
     variables:
-      - { name: summary, description: What the step reports as summary. }
+      - name: summary
+        description: What the step reports as summary.
     choices:
-      - label: implemented
+      implemented:
         description: The feature is implemented.
-        requires_variables: [summary]
-      - label: needs_human_decision
+        requires_variables:
+          - summary
+        next: report
+      needs_human_decision:
         description: A person has to decide first.
-    transitions:
-      implemented: report
-      needs_human_decision: resolve_ambiguity
+        next: resolve_ambiguity
 
   report:
     action:
@@ -29,20 +31,19 @@ states:
       args:
         - '{"choice": "ok"}'
       env:
-        SUMMARY: "{{ context.summary }}"
+        SUMMARY: '{{ context.summary }}'
     choices:
-      - ok
-    transitions:
-      ok: finished
+      ok:
+        next: finished
 
   resolve_ambiguity:
     action:
-      type: human
+      type: decision
+      by: human
       message: The agent needs a decision.
     choices:
-      - accept
-    transitions:
-      accept: finished
+      accept:
+        next: finished
 
   finished:
     description: Done.

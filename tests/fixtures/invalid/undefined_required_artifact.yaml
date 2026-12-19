@@ -1,4 +1,5 @@
 # A choice may require only an artifact its step defines.
+schema: v2
 name: undefined-required-artifact
 version: 1
 
@@ -6,15 +7,15 @@ states:
   plan:
     action:
       type: agent
-      prompt: Zaplanuj.
+      message: Zaplanuj.
     choices:
-      - label: ready
-        requires_artifacts: [plan_doc]
-    transitions:
-      ready: finished
+      ready:
+        requires_artifacts:
+          - plan_doc
+        next: finished
 
   finished:
     description: Koniec.
 
 terminal_states:
-  - finished
+  finished: completed

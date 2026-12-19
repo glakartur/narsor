@@ -1,21 +1,37 @@
+schema: v2
 name: entry-limit
 version: 1
+
 states:
   review:
-    action: { type: agent, prompt: review }
-    max_entries: 2
+    action:
+      type: agent
+      message: review
     variables:
-      - { name: summary, description: What the operator completed by hand. }
+      - name: summary
+        description: What the operator completed by hand.
     choices:
-      - label: findings
-      - clean
-      - label: manual_complete
-        requires_variables: [summary]
-    transitions: { findings: fix, clean: completed, manual_complete: completed }
-  fix:
-    action: { type: agent, prompt: "fix {{ steps.review.reply }}" }
+      findings:
+        next: fix
+      clean:
+        next: completed
+      manual_complete:
+        requires_variables:
+          - summary
+        next: completed
     max_entries: 2
-    choices: [fixed]
-    transitions: { fixed: review }
-  completed: { description: done }
-terminal_states: [completed]
+
+  fix:
+    action:
+      type: agent
+      message: fix {{ steps.review.reply }}
+    choices:
+      fixed:
+        next: review
+    max_entries: 2
+
+  completed:
+    description: done
+
+terminal_states:
+  completed: completed

@@ -1,10 +1,11 @@
+schema: v2
 name: tui-broken
 version: 1
 description: >
-  Deliberately invalid: the only state transitions into a state that does not
-  exist and its command reads an input the workflow never declares. Two
-  independent violations, which is the point — the new-task modal has to report
-  every one of them, the way `narsor validate` does, not just the first.
+  Deliberately invalid: the only state transitions into a state that does not exist
+  and its command reads an input the workflow never declares. Two independent violations,
+  which is the point — the new-task modal has to report every one of them, the way
+  `narsor validate` does, not just the first.
 
 inputs:
   - name: ticket
@@ -16,15 +17,14 @@ states:
     description: Reads an input that is not declared.
     action:
       type: script
-      command: "/bin/echo"
+      command: /bin/echo
       args:
-        - "{{ inputs.undeclared_input }}"
+        - '{{ inputs.undeclared_input }}'
       exit_codes:
         0: done
     choices:
-      - done
-    transitions:
-      done: nowhere
+      done:
+        next: nowhere
 
   finished:
     description: Never reached.

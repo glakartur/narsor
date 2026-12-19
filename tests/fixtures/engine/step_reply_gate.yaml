@@ -1,23 +1,38 @@
+schema: v2
 name: step-reply-gate
 version: 1
-description: >
-  A human gate showing the review's reply, then a fix step reading it.
+description: 'A human gate showing the review''s reply, then a fix step reading it.
+
+  '
+
 states:
   review:
-    action: { type: agent, prompt: review the changes }
-    choices: [findings]
-    transitions: { findings: gate }
+    action:
+      type: agent
+      message: review the changes
+    choices:
+      findings:
+        next: gate
+
   gate:
     action:
-      type: human
-      message: "The review says: {{ steps.review.reply }}"
-    choices: [fix]
-    transitions: { fix: fix }
+      type: decision
+      by: human
+      message: 'The review says: {{ steps.review.reply }}'
+    choices:
+      fix:
+        next: fix
+
   fix:
     action:
       type: agent
-      prompt: "Fix these findings: {{ steps.review.reply }}"
-    choices: [done]
-    transitions: { done: completed }
-  completed: { description: done }
-terminal_states: [completed]
+      message: 'Fix these findings: {{ steps.review.reply }}'
+    choices:
+      done:
+        next: completed
+
+  completed:
+    description: done
+
+terminal_states:
+  completed: completed

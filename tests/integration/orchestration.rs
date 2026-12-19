@@ -938,6 +938,7 @@ terminal_states: { completed: completed, cancelled: cancelled }
 
 /// A workflow whose terminal state is given in the list form: no status.
 const LIST_END: &str = r#"
+schema: v2
 name: list-end
 version: 1
 states:
@@ -945,12 +946,11 @@ states:
     action:
       type: script
       command: "true"
-    choices: [success]
-    transitions:
-      success: done
+    choices:
+      success: { next: done }
   done:
     description: finished
-terminal_states: [done]
+terminal_states: { done: completed }
 "#;
 
 /// Creates task `id` sealed with the workflow `yaml` and drives it to

@@ -1,8 +1,9 @@
+schema: v2
 name: undeclared-label
 version: 1
 description: >
-  A script that reports a label the state does not declare. Executors report
-  whatever they observe; judging it against `choices` is the engine's job.
+  A script that reports a label the state does not declare. Executors report whatever
+  they observe; judging it against `choices` is the engine's job.
 
 states:
   check:
@@ -12,14 +13,13 @@ states:
       args:
         - '{"choice": "weird"}'
     choices:
-      - ok
-      - broken
-    transitions:
-      ok: completed
-      broken: completed
+      ok:
+        next: completed
+      broken:
+        next: completed
 
   completed:
     description: Done.
 
 terminal_states:
-  - completed
+  completed: completed

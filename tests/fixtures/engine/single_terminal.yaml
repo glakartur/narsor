@@ -1,3 +1,4 @@
+schema: v2
 name: nothing-to-do
 version: 1
 description: A workflow whose only state is terminal; it finishes on the spot.
@@ -8,4 +9,4 @@ states:
     initial: true
 
 terminal_states:
-  - completed
+  completed: completed

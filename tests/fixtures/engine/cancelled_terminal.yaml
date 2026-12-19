@@ -1,8 +1,9 @@
+schema: v2
 name: ends-in-cancellation
 version: 1
 description: >
-  A script that reports the label leading to a terminal declared `cancelled`.
-  Its name says nothing about the outcome — only the declaration does.
+  A script that reports the label leading to a terminal declared `cancelled`. Its
+  name says nothing about the outcome — only the declaration does.
 
 states:
   check:
@@ -12,13 +13,13 @@ states:
       args:
         - '{"choice": "rejected", "variables": {"reason": "reviewer said no"}}'
     variables:
-      - { name: reason, description: What the step reports as reason. }
+      - name: reason
+        description: What the step reports as reason.
     choices:
-      - ok
-      - rejected
-    transitions:
-      ok: completed
-      rejected: rejected_by_reviewer
+      ok:
+        next: completed
+      rejected:
+        next: rejected_by_reviewer
 
   completed:
     description: All good.

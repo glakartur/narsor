@@ -138,6 +138,7 @@ fn an_output_declared_twice_in_mixed_forms_is_rejected() {
 fn described_outputs_pass_validation() {
     let definition = load_from_str(
         r#"
+schema: v2
 name: described
 version: 1
 states:
@@ -146,15 +147,11 @@ states:
       type: script
       command: ./run.sh
     choices:
-      - success
-      - label: failure
-        description: The run did not finish.
-    transitions:
-      success: done
-      failure: done
+      success: { next: done }
+      failure: { description: The run did not finish., next: done }
   done:
     description: end
-terminal_states: [done]
+terminal_states: { done: completed }
 "#,
     )
     .expect("the described form loads");
@@ -243,6 +240,7 @@ fn the_mapping_form_of_terminal_states_is_checked_for_unknown_states_too() {
     // The YAML entry points exist precisely to keep this rule alive — and they
     // must see the mapping form as well as the list form.
     let yaml = r#"
+schema: v2
 name: unknown-mapped-terminal
 version: 1
 
@@ -252,9 +250,7 @@ states:
       type: script
       command: ./run.sh
     choices:
-      - success
-    transitions:
-      success: done
+      success: { next: done }
 
   done:
     description: Koniec.
@@ -330,22 +326,23 @@ fn initial_state_that_does_not_exist_is_rejected() {
 #[test]
 fn validates_step_reply_sources_and_agent_entry_limits() {
     let valid = r#"
+schema: v2
 name: replies
 version: 1
 states:
   review:
-    action: { type: agent, prompt: review }
-    choices: [done]
-    transitions: { done: fix }
+    action: { type: agent, message: review }
+    choices:
+      done: { next: fix }
   fix:
     max_entries: 3
     action:
       type: agent
-      prompt: "Fix: {{ steps.review.reply }}"
-    choices: [done]
-    transitions: { done: finished }
+      message: "Fix: {{ steps.review.reply }}"
+    choices:
+      done: { next: finished }
   finished: { description: done }
-terminal_states: [finished]
+terminal_states: { finished: completed }
 "#;
     assert!(load_from_str(valid).unwrap().validate().is_ok());
 
@@ -410,7 +407,7 @@ fn a_step_reply_in_the_workspace_is_rejected() {
         errors.iter().any(|err| matches!(
             err,
             ValidationError::InvalidGlobalsField { field, reason }
-                if field == "globals.workspace.path" && reason.contains("step values")
+                if field == "globals.workspaces.code.path" && reason.contains("step values")
         )),
         "got: {}",
         describe(&errors)
@@ -549,26 +546,23 @@ fn variables_on_a_human_gate_are_rejected() {
 #[test]
 fn a_resume_comment_field_may_point_to_an_optional_text_input() {
     let yaml = r#"
+schema: v2
 name: optional-comment
 version: 1
 states:
   work:
-    action: { type: agent, prompt: do it }
-    choices: [done]
-    transitions: { done: gate }
-  gate:
-    action:
-      type: human
-      message: review
-      inputs:
-        - { name: comment, type: text }
+    action: { type: agent, message: do it }
     choices:
-      - approve
-      - label: revise
-        resume_comment_field: comment
-    transitions: { approve: finished, revise: work }
+      done: { next: gate }
+  gate:
+    action: { type: decision, by: human, message: review }
+    variables:
+      - { name: comment, type: text }
+    choices:
+      approve: { next: finished }
+      revise: { resume_comment_field: comment, next: work }
   finished: { description: done }
-terminal_states: [finished]
+terminal_states: { finished: completed }
 "#;
     let errors = narsor_engine::workflow::validate_source(yaml).expect("the file must compile");
     assert!(errors.is_empty(), "got: {}", describe(&errors));
@@ -577,17 +571,19 @@ terminal_states: [finished]
 #[test]
 fn a_step_reading_its_own_reply_passes() {
     let yaml = r#"
+schema: v2
 name: self-reply
 version: 1
 states:
   review:
     action:
       type: agent
-      prompt: "Review again. Last time: {{ steps.review.reply }}"
-    choices: [again, done]
-    transitions: { again: review, done: finished }
+      message: "Review again. Last time: {{ steps.review.reply }}"
+    choices:
+      again: { next: review }
+      done: { next: finished }
   finished: { description: done }
-terminal_states: [finished]
+terminal_states: { finished: completed }
 "#;
     let definition = load_from_str(yaml).unwrap();
     if let Err(errors) = definition.validate() {
@@ -621,18 +617,18 @@ fn script_action_with_the_command_key_omitted_is_rejected_by_the_yaml_layer() {
     // serde pre-empts the validator here: `command` is a required key, so a
     // file without it never compiles into a definition at all.
     let yaml = r#"
+schema: v2
 name: no-command-key
 version: 1
 states:
   start:
     action:
       type: script
-    choices: [success]
-    transitions:
-      success: done
+    choices:
+      success: { next: done }
   done:
     description: Koniec.
-terminal_states: [done]
+terminal_states: { done: completed }
 "#;
     let err = load_from_str(yaml).expect_err("a script without `command` must not load");
     assert!(
@@ -758,6 +754,7 @@ fn a_condition_on_the_reply_of_a_script_step_is_rejected() {
 #[test]
 fn context_references_and_filter_expressions_are_left_to_the_runtime() {
     let yaml = r#"
+schema: v2
 name: runtime-references
 version: 1
 inputs:
@@ -768,13 +765,12 @@ states:
     action:
       type: agent
       harness: claude-code
-      prompt: "{{ context.clarification_text | default(inputs.description) }} {{ context.anything }}"
-    choices: [done]
-    transitions:
-      done: finished
+      message: "{{ context.clarification_text | default(inputs.description) }} {{ context.anything }}"
+    choices:
+      done: { next: finished }
   finished:
     description: Koniec.
-terminal_states: [finished]
+terminal_states: { finished: completed }
 "#;
     let definition = load_from_str(yaml).unwrap();
     if let Err(errors) = definition.validate() {
@@ -792,12 +788,13 @@ terminal_states: [finished]
 #[test]
 fn a_single_state_that_is_both_initial_and_terminal_passes() {
     let yaml = r#"
+schema: v2
 name: single-state
 version: 1
 states:
   only:
     description: Początek i koniec w jednym.
-terminal_states: [only]
+terminal_states: { only: completed }
 "#;
     let definition = load_from_str(yaml).unwrap();
     assert_eq!(definition.initial_state, "only");
@@ -857,21 +854,19 @@ fn five_violations_are_reported_as_five_errors() {
 #[test]
 fn an_agent_state_without_a_harness_is_valid() {
     let yaml = r#"
+schema: v2
 name: portable
 version: 1
 states:
   think:
     action:
       type: agent
-      prompt: Do the thing.
+      message: Do the thing.
     choices:
-      - done
-    transitions:
-      done: completed
+      done: { next: completed }
   completed:
     description: Done.
-terminal_states:
-  - completed
+terminal_states: { completed: completed }
 "#;
 
     let errors = narsor_engine::workflow::validate_source(yaml).expect("the file must compile");
@@ -890,6 +885,7 @@ terminal_states:
 #[test]
 fn a_misspelled_harness_field_is_still_refused() {
     let yaml = r#"
+schema: v2
 name: typo
 version: 1
 states:
@@ -897,15 +893,12 @@ states:
     action:
       type: agent
       harnes: claude-code
-      prompt: Do the thing.
+      message: Do the thing.
     choices:
-      - done
-    transitions:
-      done: completed
+      done: { next: completed }
   completed:
     description: Done.
-terminal_states:
-  - completed
+terminal_states: { completed: completed }
 "#;
 
     assert!(
@@ -925,6 +918,7 @@ fn a_blank_harness_is_still_a_violation() {
     for written in ["\"\"", "\"   \""] {
         let yaml = format!(
             r#"
+schema: v2
 name: blank
 version: 1
 states:
@@ -932,15 +926,12 @@ states:
     action:
       type: agent
       harness: {written}
-      prompt: Do the thing.
+      message: Do the thing.
     choices:
-      - done
-    transitions:
-      done: completed
+      done: {{ next: completed }}
   completed:
     description: Done.
-terminal_states:
-  - completed
+terminal_states: {{ completed: completed }}
 "#
         );
 
@@ -1016,7 +1007,7 @@ fn image_problems_and_step_images_are_reported_at_once() {
 fn workspace_set_errors(set: &str) -> Vec<ValidationError> {
     let yaml = format!(
         "schema: v2\nname: shown\nversion: 1\nglobals:\n  workspaces:\n    code:\n      \
-         primary: true\n    docs: {{}}\nstates:\n  work:\n    action: {{ type: agent, prompt: p }}\n    \
+         primary: true\n    docs: {{}}\nstates:\n  work:\n    action: {{ type: agent, message: p }}\n    \
          variables:\n      - {{ name: pr_url }}\n    exit: {{ set: {set}, next: done }}\n  done:\n    \
          description: end\nterminal_states:\n  done: completed\n"
     );
@@ -1086,7 +1077,7 @@ fn a_set_of_a_value_no_workspace_has_lists_the_workspace_fields() {
 fn a_set_of_the_pull_request_of_a_local_folder_workspace_is_a_violation() {
     let yaml = "schema: v2\nname: shown\nversion: 1\nglobals:\n  workspaces:\n    code:\n      \
          primary: true\n    notes:\n      path: notes\nstates:\n  work:\n    \
-         action: { type: agent, prompt: p }\n    variables:\n      - { name: pr_url }\n    \
+         action: { type: agent, message: p }\n    variables:\n      - { name: pr_url }\n    \
          exit: { set: { workspace: { notes: { pr: \"7\" } } }, next: done }\n  done:\n    \
          description: end\nterminal_states:\n  done: completed\n";
 
@@ -1145,13 +1136,6 @@ fn exit_codes_beside_an_exit_are_rejected() {
 }
 
 #[test]
-fn an_old_shape_choice_labelled_exit_is_an_ordinary_choice() {
-    let errors = validate_path(fixture_path("legacy_exit_label.yaml")).expect("must load");
-
-    assert!(errors.is_empty(), "got: {}", describe(&errors));
-}
-
-#[test]
 fn set_of_a_variable_the_step_does_not_declare_is_rejected() {
     let errors = errors_of("set_unknown_variable.yaml");
     assert!(
@@ -1182,7 +1166,7 @@ fn set_local_of_a_global_variable_is_rejected() {
 #[test]
 fn a_local_variable_set_without_local_is_rejected() {
     let errors = unified_errors(
-        "  work:\n    action: { type: agent, prompt: p }\n    variables:\n      \
+        "  work:\n    action: { type: agent, message: p }\n    variables:\n      \
          - { name: notes, scope: local }\n    exit: { set: { notes: x }, next: done }",
     );
     assert!(
@@ -1211,7 +1195,7 @@ fn set_of_a_value_outside_the_options_is_rejected() {
 fn set_of_a_value_of_the_wrong_type_is_rejected_but_a_template_is_not() {
     let work = |value: &str| {
         unified_errors(&format!(
-            "  work:\n    action: {{ type: agent, prompt: p }}\n    variables:\n      \
+            "  work:\n    action: {{ type: agent, message: p }}\n    variables:\n      \
              - {{ name: attempts, type: integer }}\n    exit: {{ set: {{ attempts: {value} }}, next: done }}"
         ))
     };
@@ -1221,7 +1205,7 @@ fn set_of_a_value_of_the_wrong_type_is_rejected_but_a_template_is_not() {
     assert!(work("3").is_empty());
     // Whether a rendered template fits is known only when it is rendered.
     let templated = unified_errors(
-        "  work:\n    action: { type: agent, prompt: p }\n    variables:\n      \
+        "  work:\n    action: { type: agent, message: p }\n    variables:\n      \
          - { name: mode, options: [a, b] }\n    exit: { set: { mode: \"{{ inputs.x }}\" }, next: done }",
     );
     assert!(
@@ -1250,9 +1234,9 @@ fn one_variable_with_different_options_in_two_steps_is_rejected() {
 #[test]
 fn a_local_variable_may_differ_between_steps() {
     let errors = unified_errors(
-        "  first:\n    action: { type: agent, prompt: p }\n    variables:\n      \
+        "  first:\n    action: { type: agent, message: p }\n    variables:\n      \
          - { name: notes, scope: local, type: text }\n    exit: { next: second }\n  \
-         second:\n    action: { type: agent, prompt: p }\n    variables:\n      \
+         second:\n    action: { type: agent, message: p }\n    variables:\n      \
          - { name: notes, scope: local, type: integer }\n    exit: { next: done }",
     );
     assert!(errors.is_empty(), "got: {}", describe(&errors));
@@ -1281,7 +1265,7 @@ fn type_and_options_of_a_declaration_have_to_agree() {
         "{ name: v, scope: local, source: workflow }",
     ] {
         let errors = unified_errors(&format!(
-            "  work:\n    action: {{ type: agent, prompt: p }}\n    variables:\n      - {variable}\n    \
+            "  work:\n    action: {{ type: agent, message: p }}\n    variables:\n      - {variable}\n    \
              exit: {{ next: done }}"
         ));
         assert!(
@@ -1481,7 +1465,7 @@ fn workspace_reference_errors(action: &str, exit: &str) -> Vec<ValidationError> 
 }
 
 fn prompt_action(prompt: &str) -> String {
-    format!("{{ type: agent, prompt: \"{prompt}\" }}")
+    format!("{{ type: agent, message: \"{prompt}\" }}")
 }
 
 const PLAIN_EXIT: &str = "{ next: done }";
@@ -1557,7 +1541,7 @@ fn a_workspace_reference_without_a_field_is_a_violation() {
 #[test]
 fn a_condition_of_a_prompt_part_reads_workspace_fields_like_a_placeholder() {
     let action = |reference: &str| {
-        format!("{{ type: agent, prompt: [\"Do it.\", {{ when: {reference}, text: More. }}] }}")
+        format!("{{ type: agent, message: [\"Do it.\", {{ when: {reference}, text: More. }}] }}")
     };
 
     let good = workspace_reference_errors(&action("context.workspace.code.pr_url"), PLAIN_EXIT);
@@ -1647,7 +1631,7 @@ fn gate_watch_reasons(errors: &[ValidationError]) -> Vec<String> {
 #[test]
 fn a_human_gate_with_a_queue_and_templated_params_passes() {
     let errors = unified_errors(
-        "  work:\n    action: { type: agent, prompt: p }\n    variables:\n      - { name: mr_url }\n    \
+        "  work:\n    action: { type: agent, message: p }\n    variables:\n      - { name: mr_url }\n    \
          exit: { next: ask }\n  ask:\n    action:\n      type: decision\n      by: human\n      \
          message: m\n      watch:\n        queue: mr-review\n        params:\n          \
          mr_url: \"{{ context.mr_url }}\"\n          label: \"w CR\"\n    choices:\n      \
@@ -1792,7 +1776,7 @@ fn a_reference_to_context_event_is_refused_with_the_removed_feature() {
 #[test]
 fn a_workflow_that_declares_its_own_event_variable_may_read_it() {
     let errors = unified_errors(
-        "  work:\n    action: { type: agent, prompt: p }\n    variables:\n      - { name: event }\n    \
+        "  work:\n    action: { type: agent, message: p }\n    variables:\n      - { name: event }\n    \
          exit: { next: merge }\n  merge:\n    action: { type: script, command: merge, \
          args: [\"{{ context.event }}\"] }\n    exit: { next: done }",
     );

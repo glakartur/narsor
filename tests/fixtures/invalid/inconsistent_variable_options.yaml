@@ -7,7 +7,7 @@ states:
   first:
     action:
       type: agent
-      prompt: Zaimplementuj.
+      message: Zaimplementuj.
     variables:
       - name: autopilot
         source: workflow
@@ -18,7 +18,7 @@ states:
   second:
     action:
       type: agent
-      prompt: Sprawdź.
+      message: Sprawdź.
     variables:
       - name: autopilot
         source: workflow

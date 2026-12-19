@@ -1,4 +1,5 @@
 # §5.1: `terminal_states` may only name states that exist.
+schema: v2
 name: unknown-terminal-state
 version: 1
 
@@ -8,13 +9,12 @@ states:
       type: script
       command: ./run.sh
     choices:
-      - success
-    transitions:
-      success: done
+      success:
+        next: done
 
   done:
     description: Koniec.
 
 terminal_states:
-  - done
-  - cancelled
+  done: completed
+  cancelled: completed

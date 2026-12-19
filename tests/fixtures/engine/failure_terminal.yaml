@@ -1,8 +1,9 @@
+schema: v2
 name: ends-in-failure
 version: 1
 description: >
-  A script that reports the label leading to the `failed` terminal state. The
-  action itself succeeded — the workflow is what failed.
+  A script that reports the label leading to the `failed` terminal state. The action
+  itself succeeded — the workflow is what failed.
 
 states:
   check:
@@ -12,13 +13,13 @@ states:
       args:
         - '{"choice": "broken", "variables": {"reason": "nothing compiles"}}'
     variables:
-      - { name: reason, description: What the step reports as reason. }
+      - name: reason
+        description: What the step reports as reason.
     choices:
-      - ok
-      - broken
-    transitions:
-      ok: completed
-      broken: failed
+      ok:
+        next: completed
+      broken:
+        next: failed
 
   completed:
     description: All good.

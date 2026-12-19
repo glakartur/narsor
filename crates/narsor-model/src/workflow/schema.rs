@@ -1741,6 +1741,7 @@ mod tests {
     #[test]
     fn preserves_state_order() {
         let yaml = r#"
+schema: v2
 name: ordered
 version: 1
 states:

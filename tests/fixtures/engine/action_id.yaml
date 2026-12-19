@@ -1,9 +1,10 @@
+schema: v2
 name: idempotency-key
 version: 1
 description: >
-  A state whose script records the ORCHESTRATOR_ACTION_ID it was given, twice
-  per invocation, and fails once. The recording shows that the key is stable
-  within an attempt and different in the retry (D24).
+  A state whose script records the ORCHESTRATOR_ACTION_ID it was given, twice per
+  invocation, and fails once. The recording shows that the key is stable within an
+  attempt and different in the retry (D24).
 
 states:
   build:
@@ -13,17 +14,16 @@ states:
       args:
         - action_ids.txt
         - attempts.txt
-        - "1"
+        - '1'
+    choices:
+      success:
+        next: completed
     retry_policy:
       max_attempts: 2
       backoff: 0s
-    choices:
-      - success
-    transitions:
-      success: completed
 
   completed:
     description: Done.
 
 terminal_states:
-  - completed
+  completed: completed

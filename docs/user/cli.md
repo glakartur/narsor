@@ -77,7 +77,7 @@ $ narsor-cli run greet \
 Queued task: task-…
 Created execution: 4f1c8f0e-...-9b21
 Human input expected: Is the announcement all right?
-  --field approval_status=…  (Select, required, allowed values: approved, rejected)
+  Output labels: approved, rejected
 Status: input_needed
 ```
 

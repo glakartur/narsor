@@ -58,10 +58,10 @@ fn owner() -> OwnerRef {
 /// The `triage` workflow as the catalogue serves it.
 fn triage_yaml() -> String {
     format!(
-        "name: triage\nversion: 1\ninputs:\n  - name: ticket\n    type: string\n    \
+        "schema: v2\nname: triage\nversion: 1\ninputs:\n  - name: ticket\n    type: string\n    \
          required: true\nglobals:\n  image: \"{}\"\nstates:\n  work:\n    action:\n      \
-         type: script\n      command: \"true\"\n    choices: [success]\n    transitions:\n      \
-         success: done\n  done:\n    description: finished\nterminal_states: [done]\n",
+         type: script\n      command: \"true\"\n    choices:\n      success: {{ next: done }}\n  \
+         done:\n    description: finished\nterminal_states:\n  done: completed\n",
         crate::environment_support::workflow_image()
     )
 }

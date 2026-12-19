@@ -1,4 +1,5 @@
 # Only `reply` can be read from a step: `steps.X.data` is not a field.
+schema: v2
 name: step-field-other-than-reply
 version: 1
 
@@ -7,24 +8,22 @@ states:
     action:
       type: agent
       harness: claude-code
-      prompt: Przejrzyj zmiany.
+      message: Przejrzyj zmiany.
     choices:
-      - findings
-    transitions:
-      findings: work
+      findings:
+        next: work
 
   work:
     action:
       type: agent
       harness: claude-code
-      prompt: "Popraw: {{ steps.review.data }}"
+      message: 'Popraw: {{ steps.review.data }}'
     choices:
-      - done
-    transitions:
-      done: finished
+      done:
+        next: finished
 
   finished:
     description: Koniec.
 
 terminal_states:
-  - finished
+  finished: completed

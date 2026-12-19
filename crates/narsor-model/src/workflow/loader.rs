@@ -617,6 +617,21 @@ terminal_states: [done]
         load_from_str(&format!("{header}{STATES}"))
     }
 
+    const UNIFIED_STATES: &str = r#"
+states:
+  work:
+    action: { type: script, command: ./a.sh }
+    choices:
+      success: { next: done }
+  done:
+    description: end
+terminal_states: { done: completed }
+"#;
+
+    fn load_unified(header: &str) -> Result<WorkflowDefinition, LoadError> {
+        load_from_str(&format!("{header}{UNIFIED_STATES}"))
+    }
+
     const V2_REPOSITORIES: &str = r#"
 schema: v2
 name: multi
@@ -679,8 +694,10 @@ globals:
 
     #[test]
     fn an_input_of_type_repository_is_an_error() {
-        let error = load("name: x\nversion: 1\ninputs:\n  - { name: repo, type: repository }\n")
-            .unwrap_err();
+        let error = load_unified(
+            "schema: v2\nname: x\nversion: 1\ninputs:\n  - { name: repo, type: repository }\n",
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("repository"), "{error}");
     }
 
@@ -755,12 +772,12 @@ terminal_states: [done]
 states:
   work:
     workspaces: { root: ".", write: [docs], read: [code] }
-    action: { type: agent, prompt: write the docs }
-    choices: [success]
-    transitions: { success: done }
+    action: { type: agent, message: write the docs }
+    choices:
+      success: { next: done }
   done:
     description: end
-terminal_states: [done]
+terminal_states: { done: completed }
 "#
         );
         let definition = load_from_str(&yaml).unwrap();
@@ -838,9 +855,9 @@ terminal_states: [done]
 
     #[test]
     fn an_unknown_schema_or_field_is_an_error() {
-        assert!(load("schema: v3\nname: x\nversion: 1\n").is_err());
-        assert!(load("schema: v2\nname: x\nversion: 1\nsurprise: true\n").is_err());
-        let error = load(
+        assert!(load_unified("schema: v3\nname: x\nversion: 1\n").is_err());
+        assert!(load_unified("schema: v2\nname: x\nversion: 1\nsurprise: true\n").is_err());
+        let error = load_unified(
             "schema: v2\nname: x\nversion: 1\nglobals:\n  workspaces:\n    a: { primary: true, repository: r, extra: 1 }\n",
         )
         .unwrap_err();
@@ -849,7 +866,7 @@ terminal_states: [done]
 
     #[test]
     fn a_workspace_name_used_twice_is_an_error() {
-        let error = load(
+        let error = load_unified(
             "schema: v2\nname: x\nversion: 1\nglobals:\n  workspaces:\n    a: { primary: true, path: p }\n    a: { path: q }\n",
         )
         .unwrap_err();
@@ -858,7 +875,7 @@ terminal_states: [done]
 
     #[test]
     fn a_repository_names_at_most_one_source() {
-        let error = load(
+        let error = load_unified(
             "schema: v2\nname: x\nversion: 1\nglobals:\n  workspaces:\n    a: { primary: true, repository: r, path: p }\n",
         )
         .unwrap_err();
@@ -867,7 +884,7 @@ terminal_states: [done]
 
     #[test]
     fn a_workspace_without_a_source_is_chosen_when_the_task_is_created() {
-        let definition = load(
+        let definition = load_unified(
             "schema: v2\nname: x\nversion: 1\nglobals:\n  workspaces:\n    a: { primary: true, base_branch: jojo }\n",
         )
         .unwrap();
@@ -889,7 +906,7 @@ name: planned
 version: 1
 states:
   plan:
-    action: { type: agent, prompt: x, plan: true }
+    action: { type: agent, message: x, plan: true }
     exit: { next: done }
   done:
     description: end
@@ -912,16 +929,16 @@ name: profiled
 version: 1
 states:
   plan:
-    action: { type: agent, prompt: x, model: medium, effort: low, ceiling: { model: large, effort: high } }
-    choices: [success]
-    transitions: { success: work }
+    action: { type: agent, message: x, model: medium, effort: low, ceiling: { model: large, effort: high } }
+    choices:
+      success: { next: work }
   work:
-    action: { type: agent, prompt: y }
-    choices: [success]
-    transitions: { success: done }
+    action: { type: agent, message: y }
+    choices:
+      success: { next: done }
   done:
     description: end
-terminal_states: [done]
+terminal_states: { done: completed }
 "#,
         )
         .expect("the workflow loads");
@@ -954,16 +971,16 @@ globals:
   ceiling: { model: large, effort: high }
 states:
   plain:
-    action: { type: agent, prompt: x }
-    choices: [success]
-    transitions: { success: own }
+    action: { type: agent, message: x }
+    choices:
+      success: { next: own }
   own:
-    action: { type: agent, prompt: y, model: small, ceiling: { effort: max } }
-    choices: [success]
-    transitions: { success: done }
+    action: { type: agent, message: y, model: small, ceiling: { effort: max } }
+    choices:
+      success: { next: done }
   done:
     description: end
-terminal_states: [done]
+terminal_states: { done: completed }
 "#,
         )
         .expect("the workflow loads");

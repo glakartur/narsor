@@ -75,7 +75,7 @@ name: planned
 version: 1
 states:
   plan:
-    action: { type: agent, prompt: x, plan: true }
+    action: { type: agent, message: x, plan: true }
     exit: { next: done }
   done:
     description: end
@@ -114,8 +114,8 @@ terminal_states:
     #[test]
     fn plan_is_kept_on_an_action_that_is_not_an_agent() {
         let yaml = PINNED_WITH_PLAN.replace(
-            "{ type: agent, prompt: x, plan: true }",
-            "{ type: profile, prompt: x, plan: true }",
+            "{ type: agent, message: x, plan: true }",
+            "{ type: profile, message: x, plan: true }",
         );
 
         assert!(matches!(without_retired_fields(&yaml), Cow::Borrowed(_)));

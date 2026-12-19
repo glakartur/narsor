@@ -878,7 +878,7 @@ name: planned
 version: 1
 states:
   plan:
-    action: { type: agent, prompt: x, plan: true }
+    action: { type: agent, message: x, plan: true }
     exit: { next: done }
   done:
     description: end

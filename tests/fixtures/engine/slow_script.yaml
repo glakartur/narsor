@@ -1,12 +1,12 @@
+schema: v2
 name: slow-script
 version: 1
 description: >
-  One script state that takes a moment and declares no time limit of its own,
-  and no `globals.timeout` either. It exists to pin down what a state like this
-  gets: no limit at all. A configured default agent timeout must not reach it
-  (D-C) — every script state written before that setting existed relies on
-  this, and a limit arriving from the environment would turn them into retried
-  action failures.
+  One script state that takes a moment and declares no time limit of its own, and
+  no `globals.timeout` either. It exists to pin down what a state like this gets:
+  no limit at all. A configured default agent timeout must not reach it (D-C) — every
+  script state written before that setting existed relies on this, and a limit arriving
+  from the environment would turn them into retried action failures.
 
 states:
   slow:
@@ -17,12 +17,11 @@ states:
         - '2'
         - '{"choice": "done"}'
     choices:
-      - done
-    transitions:
-      done: completed
+      done:
+        next: completed
 
   completed:
     description: The script finished on its own time.
 
 terminal_states:
-  - completed
+  completed: completed
