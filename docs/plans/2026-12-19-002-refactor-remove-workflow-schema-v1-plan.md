@@ -1,7 +1,7 @@
 ---
 title: "refactor: Remove workflow schema v1 and the other compatibility paths"
 type: refactor
-status: active
+status: completed
 date: 2026-12-19
 origin: docs/brainstorms/2026-12-19-remove-workflow-schema-v1-requirements.md
 ---
