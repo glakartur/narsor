@@ -236,3 +236,55 @@ fn a_spec_stored_with_a_step_image_before_the_removal_still_verifies() {
     assert_eq!(spec.check_pinned_digest(&pinned), Ok(()));
     accepted(&spec);
 }
+
+/// Specs written by the code from before workflow schema v1 and the
+/// server-side image resolution were removed: one per stored image source
+/// (`repository` from a registry entry's `base_image`, `workflow` from
+/// `globals.image`) and spec version. Stored tasks keep verifying and are
+/// written back byte for byte, so their pinned digest never changes.
+#[test]
+fn a_spec_stored_with_a_repository_or_workflow_image_verifies_and_round_trips() {
+    let cases = [
+        (
+            include_str!("../fixtures/persisted/launch_spec_v4_with_repository_image.json"),
+            LEGACY_SHAPE_LAUNCH_SPEC_VERSION,
+            ImageSource::Repository {
+                repository: "app".into(),
+            },
+        ),
+        (
+            include_str!("../fixtures/persisted/launch_spec_v5_with_repository_image.json"),
+            TASK_LAUNCH_SPEC_VERSION,
+            ImageSource::Repository {
+                repository: "app".into(),
+            },
+        ),
+        (
+            include_str!("../fixtures/persisted/launch_spec_v5_with_workflow_image.json"),
+            TASK_LAUNCH_SPEC_VERSION,
+            ImageSource::Workflow {
+                workflow: "on-app".into(),
+            },
+        ),
+    ];
+    for (stored, version, source) in cases {
+        let pinned = serde_json::from_str::<serde_json::Value>(stored).unwrap()["digest"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let spec: TaskLaunchSpec = serde_json::from_str(stored).expect("the stored spec loads");
+
+        assert_eq!(spec.version, version);
+        assert!(spec.digest_is_valid(), "{source:?}");
+        assert_eq!(spec.check_pinned_digest(&pinned), Ok(()));
+        let image = spec.pinned_environment().unwrap().base_image.as_ref();
+        assert_eq!(image.map(|image| &image.source), Some(&source));
+        assert_eq!(
+            serde_json::to_string_pretty(&spec).unwrap() + "\n",
+            stored,
+            "written back byte for byte"
+        );
+        accepted(&spec);
+    }
+}
