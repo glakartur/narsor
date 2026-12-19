@@ -233,8 +233,8 @@ pub fn plan(
     }
     let base_image = environment.base_image.as_ref().ok_or_else(|| {
         rejected(
-            "the task has no base image; a Kubernetes task runs in its workflow's image, its \
-             repository's image or the global task image of runtime.yaml (task_image)",
+            "the task has no base image; a Kubernetes task runs in the task image of \
+             runtime.yaml (task_image)",
         )
     })?;
     let base_image = check_image("base image", base_image)?;

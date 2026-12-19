@@ -13,10 +13,8 @@
 //!
 //! # What the definition carries
 //!
-//! * **Base image** — the repository's `base_image` (R15, deprecated: it logs
-//!   a warning), resolved here and recorded with its [`ImageSource`]. Without
-//!   it the controller decides (the global task image of its
-//!   `runtime.yaml`).
+//! * **Base image** — none. The controller takes it from `task_image` in its
+//!   `runtime.yaml`; a new spec's `base_image` is always `None`.
 //! * **Harness** — the owner's request and the server's default harness;
 //!   the controller picks the request, else the profile's, else the
 //!   default. Since U7 this is only the task's *fallback* (R42 reversed): a
@@ -52,19 +50,18 @@ use crate::automations::{
 use crate::catalog_sets::{has_file_item, set_prefixes};
 use crate::domain::catalog_set::{resolve_reference, Lookup, SetItemKind};
 use crate::domain::{
-    ActionConfig, Context, EnvironmentRequest, GitIdentity, ImageSource, ProfileRequest, RefOrigin,
-    RepositoryDefinition, RepositorySource, ResolvedImage, SecretDelivery, SecretReference,
-    TaskLaunchSpec, TaskRepository, TaskRepositorySource, TaskWorkspace, WorkflowDefinition,
+    ActionConfig, Context, EnvironmentRequest, GitIdentity, ProfileRequest, RefOrigin,
+    RepositoryDefinition, RepositorySource, SecretDelivery, SecretReference, TaskLaunchSpec,
+    TaskRepository, TaskRepositorySource, TaskWorkspace, WorkflowDefinition,
 };
 use crate::persistence::{CatalogPaths, DefaultHarnessSelector, HarnessSelectionSnapshot};
-use crate::registry::{RepositoryEntry, RepositoryRegistry};
+use crate::registry::RepositoryRegistry;
 use crate::workflow::TemplateScope;
 use crate::workflows::WorkflowResolver;
 use crate::workspace::provisioner::check_ref;
 use narsor_protocol::display::without_unsafe_chars;
 
 use crate::environment::resolver::{LaunchError, LaunchIntent, LaunchResolver};
-use narsor_controller_runtime::environment as controller_environment;
 
 /// The harness registry and the live default harness.
 pub trait HarnessDefaults: Send + Sync {
@@ -252,7 +249,7 @@ impl CatalogLaunchResolver {
         &self,
         intent: &LaunchIntent,
         definition: &WorkflowDefinition,
-    ) -> Result<(Option<RepositoryEntry>, TaskWorkspace), LaunchError> {
+    ) -> Result<TaskWorkspace, LaunchError> {
         let inputs = match &intent.inputs {
             Value::Null => Value::Object(Default::default()),
             other => other.clone(),
@@ -280,7 +277,6 @@ impl CatalogLaunchResolver {
                 .filter(|repository| !repository.primary),
         );
 
-        let mut primary_entry = None;
         let mut repositories = Vec::new();
         for definition_repository in ordered {
             let name = definition_repository.name.as_str();
@@ -310,7 +306,7 @@ impl CatalogLaunchResolver {
                     definition_repository.base_branch.clone(),
                 ),
             };
-            let (entry, task_repository) = self.git_repository(
+            let task_repository = self.git_repository(
                 Some(name),
                 &repository,
                 GitRefs {
@@ -319,12 +315,9 @@ impl CatalogLaunchResolver {
                     commit: choice.commit.as_deref(),
                 },
             )?;
-            if definition_repository.primary {
-                primary_entry = entry.clone();
-            }
             repositories.push(task_repository);
         }
-        Ok((primary_entry, TaskWorkspace { repositories }))
+        Ok(TaskWorkspace { repositories })
     }
 
     /// Resolves one Git repository: a registry entry, or a local Git
@@ -339,7 +332,7 @@ impl CatalogLaunchResolver {
         name: Option<&str>,
         repository: &str,
         refs: GitRefs<'_>,
-    ) -> Result<(Option<RepositoryEntry>, TaskRepository), LaunchError> {
+    ) -> Result<TaskRepository, LaunchError> {
         let entry = match self.registry.get(repository)? {
             Some(entry) => entry,
             None if std::path::Path::new(repository).is_absolute() => {
@@ -350,19 +343,16 @@ impl CatalogLaunchResolver {
                 let name = name
                     .map(str::to_string)
                     .unwrap_or_else(|| crate::domain::repository_name(repository));
-                return Ok((
-                    None,
-                    TaskRepository::new(
-                        name,
-                        TaskRepositorySource::Git(Box::new(GitIdentity {
-                            repository: None,
-                            remote_url: repository.to_string(),
-                            commit,
-                            git_ref: None,
-                            ref_origin: None,
-                            credential: None,
-                        })),
-                    ),
+                return Ok(TaskRepository::new(
+                    name,
+                    TaskRepositorySource::Git(Box::new(GitIdentity {
+                        repository: None,
+                        remote_url: repository.to_string(),
+                        commit,
+                        git_ref: None,
+                        ref_origin: None,
+                        credential: None,
+                    })),
                 ));
             }
             None => return Err(LaunchError::UnknownRepository(repository.to_string())),
@@ -403,7 +393,7 @@ impl CatalogLaunchResolver {
         let mut task_repository =
             TaskRepository::new(name, TaskRepositorySource::Git(Box::new(identity)));
         task_repository.branch = branch;
-        Ok((Some(entry), task_repository))
+        Ok(task_repository)
     }
 
     /// Refuses a task that needs a harness this build cannot run: the
@@ -436,40 +426,6 @@ impl CatalogLaunchResolver {
         }
     }
 
-    /// The base image the primary repository chooses with its deprecated
-    /// `base_image`. `None` leaves it to the controller.
-    fn base_image(
-        &self,
-        definition: &WorkflowDefinition,
-        repository: Option<&RepositoryEntry>,
-    ) -> Result<Option<ResolvedImage>, LaunchError> {
-        let Some(RepositoryEntry {
-            id,
-            base_image: Some(image),
-            ..
-        }) = repository
-        else {
-            return Ok(None);
-        };
-        tracing::warn!(
-            repository = %id,
-            workflow = %definition.id,
-            "repository base_image is deprecated; set the global task image in runtime.yaml"
-        );
-        controller_environment::resolve_image(
-            &format!("repository '{id}' base_image"),
-            image,
-            ImageSource::Repository {
-                repository: id.clone(),
-            },
-        )
-        .map(Some)
-        .map_err(|problem| LaunchError::InvalidImage {
-            field: problem.field,
-            error: problem.error,
-        })
-    }
-
     /// Resolves an already-loaded workflow definition into a sealed task
     /// definition, whose environment the controller assembles.
     ///
@@ -483,8 +439,7 @@ impl CatalogLaunchResolver {
         intent: &LaunchIntent,
         definition: WorkflowDefinition,
     ) -> Result<TaskLaunchSpec, LaunchError> {
-        let (repository, workspace) = self.workspace(intent, &definition)?;
-        let base_image = self.base_image(&definition, repository.as_ref())?;
+        let workspace = self.workspace(intent, &definition)?;
 
         let profile = match &intent.profile {
             Some(profile) => ProfileRequest::new(profile.clone(), true),
@@ -511,7 +466,6 @@ impl CatalogLaunchResolver {
                 profile: Some(profile),
                 harness: intent.harness.clone(),
                 default_harness: Some(default_harness),
-                base_image,
                 resources: intent.resources,
             },
         )

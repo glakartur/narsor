@@ -45,7 +45,7 @@ use crate::domain::catalog_set::{
     plain_part, qualify, set_prefix_problem, split_qualified, Registrations,
 };
 use crate::domain::is_usable_directory_name;
-use crate::domain::{ImageError, ImageSpec, RefOrigin, RepositoryInfo, RepositoryReference};
+use crate::domain::{RefOrigin, RepositoryInfo, RepositoryReference};
 use crate::persistence::{write_atomic, write_atomic_exclusive, PersistenceError};
 use crate::workspace::provisioner::check_remote;
 
@@ -145,16 +145,6 @@ pub enum RegistryError {
         source: crate::workspace::WorkspaceError,
     },
 
-    /// The base image is malformed or breaks its digest policy.
-    #[error("repository '{id}' has an unusable base image: {source}")]
-    InvalidBaseImage {
-        /// The entry that was rejected.
-        id: String,
-        /// What is wrong with the image.
-        #[source]
-        source: ImageError,
-    },
-
     /// A write to an entry of a shared catalog set, which is read-only.
     #[error(
         "repository '{id}' belongs to the catalog set '{prefix}'; change it in the set's repository"
@@ -185,7 +175,12 @@ pub enum RegistryError {
 /// wrong: a copied file would claim to be the repository it was copied from,
 /// and every read would have to decide which of the two to believe. Reading
 /// fills the field in from the file name.
+///
+/// An unknown key is refused like a misspelled one: a file with a removed
+/// field (such as the old `base_image`; a task's base image comes only from
+/// `task_image` in `runtime.yaml`) does not load.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RepositoryEntry {
     /// Stable identifier, unique within the registry. Carried by the file name.
     #[serde(skip)]
@@ -207,14 +202,6 @@ pub struct RepositoryEntry {
     /// Free-form note about what the repository is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-
-    /// The image a remote task's main container runs (R15), with its digest
-    /// policy: a pinned `name@sha256:…`, or a tag resolved to a digest at
-    /// task creation. Optional in the registry because a local task needs
-    /// none; a backend that runs images refuses a task without one before
-    /// anything is created (AE11).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base_image: Option<ImageSpec>,
 
     /// Name of the backend secret reference a remote task clones with
     /// (R39) — a reference, never a credential.
@@ -255,7 +242,6 @@ impl RepositoryEntry {
             remote,
             default_branch: None,
             description: None,
-            base_image: None,
             git_credential: None,
         }
     }
@@ -328,12 +314,6 @@ impl RepositoryEntry {
         self
     }
 
-    /// Sets the base image of remote tasks.
-    pub fn with_base_image(mut self, image: ImageSpec) -> Self {
-        self.base_image = Some(image);
-        self
-    }
-
     /// Sets the secret reference remote tasks clone with.
     pub fn with_git_credential(mut self, reference: impl Into<String>) -> Self {
         self.git_credential = Some(reference.into());
@@ -351,17 +331,6 @@ impl RepositoryEntry {
             id: self.id.clone(),
             source,
         })?;
-        // The image is checked when it is registered, like the remote: a
-        // malformed reference, or a tag under the `pinned` policy, would
-        // otherwise surface only when someone tries to start a task.
-        if let Some(image) = &self.base_image {
-            image
-                .check()
-                .map_err(|source| RegistryError::InvalidBaseImage {
-                    id: self.id.clone(),
-                    source,
-                })?;
-        }
         if let Some(reference) = &self.git_credential {
             if reference.trim().is_empty() {
                 return Err(RegistryError::InvalidGitCredential {

@@ -523,7 +523,6 @@ fn registry_refusal(error: RegistryError) -> ProtocolError {
         ),
         RegistryError::InvalidId { .. }
         | RegistryError::InvalidRemote { .. }
-        | RegistryError::InvalidBaseImage { .. }
         | RegistryError::InvalidGitCredential { .. } => ProtocolError::bad_request(
             "invalid_repository",
             without_unsafe_chars_multiline(&error.to_string()),

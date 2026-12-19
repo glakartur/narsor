@@ -55,7 +55,8 @@ fn a_spec_with_a_definition_snapshot_passes_controller_validation() {
 }
 
 /// A controller spec with every optional field set, its environment not yet
-/// assembled.
+/// assembled. The historic `base_image`, which only a stored spec carries, is
+/// set by hand.
 fn controller_spec() -> TaskLaunchSpec {
     let digest = ImageDigest::parse(format!("sha256:{}", "a".repeat(64))).unwrap();
     let base_image = ResolvedImage {
@@ -66,7 +67,7 @@ fn controller_spec() -> TaskLaunchSpec {
             workflow: "wf".into(),
         },
     };
-    TaskLaunchSpec::for_controller(
+    let mut spec = TaskLaunchSpec::for_controller(
         "wf",
         1,
         serde_json::json!({}),
@@ -78,11 +79,11 @@ fn controller_spec() -> TaskLaunchSpec {
             }),
             harness: Some("codex".into()),
             default_harness: Some("claude-code".into()),
-            base_image: Some(base_image),
             resources: Some(ResourceProfile::new(1000, 2048)),
         },
-    )
-    .with_labels(Some("NAR-12".into()), Some("Zmiana API".into()))
+    );
+    spec.base_image = Some(base_image);
+    spec.with_labels(Some("NAR-12".into()), Some("Zmiana API".into()))
 }
 
 /// Fails when a field is added to `TaskLaunchSpec` only. The new field must
@@ -232,11 +233,11 @@ fn a_spec_stored_with_a_step_image_before_the_removal_still_verifies() {
     accepted(&spec);
 }
 
-/// Specs written by the code from before workflow schema v1 and the
-/// server-side image resolution were removed: one per stored image source
-/// (`repository` from a registry entry's `base_image`, `workflow` from
-/// `globals.image`) and spec version. Stored tasks keep verifying and are
-/// written back byte for byte, so their pinned digest never changes.
+/// Specs written by older versions, which resolved a base image on the
+/// server: one per historic image source (`repository`, `workflow`) and spec
+/// version. Both sources are only read now, never written. Stored tasks keep
+/// verifying and are written back byte for byte, so their pinned digest
+/// never changes.
 #[test]
 fn a_spec_stored_with_a_repository_or_workflow_image_verifies_and_round_trips() {
     let cases = [

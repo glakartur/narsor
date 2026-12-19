@@ -154,10 +154,6 @@ fn repository_workflow(extra: &str) -> String {
     )
 }
 
-fn pinned(ch: char) -> String {
-    format!("ghcr.io/acme/app@{}", digest(ch))
-}
-
 /// The choice of `commit` for the workspace `workspace`, and nothing else.
 fn commit_for(workspace: &str, commit: &str) -> BTreeMap<String, WorkspaceRequest> {
     choices(&[(
@@ -184,43 +180,45 @@ fn on_app() -> LaunchIntent {
 }
 
 // ---------------------------------------------------------------------------
-// Base image precedence (R15, R18, AE11)
+// Base image: only `task_image` in runtime.yaml (R8, AE3)
 // ---------------------------------------------------------------------------
 
+/// Asserts that `error` is the controller's refusal of a task without a base
+/// image, and that it names `task_image` in `runtime.yaml` and nothing else.
+fn assert_refused_for_no_task_image(error: &Refusal) {
+    assert_eq!(error.code(), "environment_problem", "{error}");
+    let message = error.to_string();
+    assert!(
+        message.contains("'task_image'") && message.contains("runtime.yaml"),
+        "{message}"
+    );
+    for other in ["globals.image", "base_image", "repository", "workflow"] {
+        assert!(!message.contains(other), "names {other}: {message}");
+    }
+}
+
 #[test]
-fn a_repository_without_a_base_image_is_refused_before_anything_exists() {
+fn an_image_backend_runs_a_repository_task_in_the_runtime_task_image() {
     let root = TempRoot::new();
     root.registry()
         .add(RepositoryEntry::new("app", "https://example.com/app.git"))
         .unwrap();
     root.write_workflow("on-app", &repository_workflow(""));
 
-    let error = root.resolve(&on_app()).expect_err("no image anywhere");
-    assert_eq!(error.code(), "environment_problem");
-    assert!(error.to_string().contains("no base image"), "{error}");
+    let error = root.resolve(&on_app()).expect_err("no task_image");
+    assert_refused_for_no_task_image(&error);
 
-    root.registry()
-        .update(
-            RepositoryEntry::new("app", "https://example.com/app.git")
-                .with_base_image(ImageSpec::pinned(pinned('d'))),
-        )
-        .unwrap();
+    seed_task_image(root.path());
     let launch = root.resolve(&on_app()).expect("resolves now");
+    assert_eq!(launch.base_image, None, "a new spec names no base image");
     let base = launch
         .pinned_environment()
         .unwrap()
         .base_image
         .clone()
         .expect("base image");
-    assert_eq!(base.digest.as_str(), digest('d'));
-    assert_eq!(
-        base.source,
-        ImageSource::Repository {
-            repository: "app".to_string()
-        }
-    );
-    // A converted `v1` workflow is one primary repository named after the
-    // registry id.
+    assert_eq!(base.pinned, task_image_base());
+    assert_eq!(base.source, ImageSource::GlobalTaskImage);
     let [repository] = launch.workspace.repositories.as_slice() else {
         panic!("expected one repository, got {:?}", launch.workspace);
     };
@@ -231,6 +229,31 @@ fn a_repository_without_a_base_image_is_refused_before_anything_exists() {
     assert_eq!(git.remote_url, "https://example.com/app.git");
     assert_eq!(git.commit, COMMIT);
     assert_eq!(git.repository.as_deref(), Some("app"));
+}
+
+#[test]
+fn a_stored_spec_with_a_repository_image_assembles_with_the_runtime_task_image() {
+    let stored = include_str!("../fixtures/persisted/launch_spec_v5_with_repository_image.json");
+    let pinned_digest = serde_json::from_str::<serde_json::Value>(stored).unwrap()["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let spec: TaskLaunchSpec = serde_json::from_str(stored).expect("the stored spec loads");
+    assert!(
+        spec.base_image.is_some(),
+        "the fixture names a historic image"
+    );
+    let root = TempRoot::new();
+    seed_task_image(root.path());
+
+    let environment = assemble(&spec, &kubernetes_environment(root.path())).expect("assembles");
+
+    let base = environment.base_image.clone().expect("base image");
+    assert_eq!(base.pinned, task_image_base());
+    assert_eq!(base.source, ImageSource::GlobalTaskImage);
+    let refreshed = spec.with_environment(environment);
+    assert!(refreshed.digest_is_valid());
+    assert_eq!(refreshed.check_pinned_digest(&pinned_digest), Ok(()));
 }
 
 #[test]
@@ -249,8 +272,7 @@ fn a_local_backend_needs_no_image_and_no_runtime_bundle() {
         .is_none());
 
     let error = root.resolve(&intent("bare")).expect_err("k8s needs one");
-    assert_eq!(error.code(), "environment_problem");
-    assert!(error.to_string().contains("no base image"), "{error}");
+    assert_refused_for_no_task_image(&error);
 }
 
 // ---------------------------------------------------------------------------
@@ -413,29 +435,6 @@ fn an_image_backend_falls_back_to_a_global_task_image_without_components() {
     );
 }
 
-#[test]
-fn a_repository_image_wins_over_the_global_task_image() {
-    let root = two_repository_root(
-        RepositoryEntry::new("app", "https://example.com/app.git")
-            .with_base_image(ImageSpec::pinned(pinned('d'))),
-    );
-    global_task_image(&root, "");
-
-    let base = root
-        .resolve(&intent("two"))
-        .unwrap()
-        .environment
-        .unwrap()
-        .base_image
-        .expect("base image");
-    assert_eq!(
-        base.source,
-        ImageSource::Repository {
-            repository: "app".to_string()
-        }
-    );
-}
-
 /// The `task_image` fingerprint of the `runtime.yaml` the root holds.
 fn current_fingerprint(root: &TempRoot) -> String {
     let text = fs::read_to_string(root.path().join("runtime/runtime.yaml")).unwrap();
@@ -466,7 +465,7 @@ fn a_global_task_image_on_an_image_backend_needs_a_current_build() {
             GLAB,
             None,
             true,
-            &["narsor-cli image build", "globals.image"],
+            &["narsor-cli image build", "'task_image' in runtime.yaml"],
         ),
         (GLAB, Some(false), true, &[&built_image, "again"]),
         (GLAB, Some(true), false, &[]),
@@ -487,6 +486,7 @@ fn a_global_task_image_on_an_image_backend_needs_a_current_build() {
             true => {
                 let error = result.expect_err(texts[0]);
                 assert_eq!(error.code(), "environment_problem", "{error}");
+                assert!(!error.to_string().contains("globals.image"), "{error}");
                 for text in texts {
                     assert!(error.to_string().contains(text), "{text}: {error}");
                 }
@@ -754,10 +754,10 @@ fn a_profile_adds_tools_and_secret_references_keyed_in_the_task_secret() {
 #[test]
 fn a_repository_git_credential_is_a_name_delivered_for_git_only() {
     let root = TempRoot::new();
+    seed_task_image(root.path());
     root.registry()
         .add(
             RepositoryEntry::new("app", "https://example.com/app.git")
-                .with_base_image(ImageSpec::pinned(pinned('d')))
                 .with_git_credential("gitlab-token"),
         )
         .unwrap();
@@ -1010,10 +1010,10 @@ fn a_git_identity_saved_before_the_ref_origin_existed_still_reads() {
 #[test]
 fn a_chosen_commit_must_be_a_full_commit_id() {
     let root = TempRoot::new();
+    seed_task_image(root.path());
     root.registry()
         .add(
             RepositoryEntry::new("app", "https://example.com/app.git")
-                .with_base_image(ImageSpec::pinned(pinned('d')))
                 .with_git_credential("github-token"),
         )
         .unwrap();
@@ -1180,12 +1180,9 @@ states:\n  done:\n    description: done\nterminal_states:\n  done: completed\n";
 
 fn multi_repository_root() -> TempRoot {
     let root = TempRoot::new();
+    seed_task_image(root.path());
     root.registry()
-        .add(
-            RepositoryEntry::new("app", "https://example.com/app.git")
-                .with_default_branch("main")
-                .with_base_image(ImageSpec::pinned(pinned('d'))),
-        )
+        .add(RepositoryEntry::new("app", "https://example.com/app.git").with_default_branch("main"))
         .unwrap();
     root.registry()
         .add(
@@ -1272,10 +1269,9 @@ states:\n  done:\n    description: done\nterminal_states:\n  done: completed\n";
 
 fn choosy_root() -> TempRoot {
     let root = TempRoot::new();
+    seed_task_image(root.path());
     for entry in [
-        RepositoryEntry::new("app", "https://example.com/app.git")
-            .with_default_branch("main")
-            .with_base_image(ImageSpec::pinned(pinned('d'))),
+        RepositoryEntry::new("app", "https://example.com/app.git").with_default_branch("main"),
         RepositoryEntry::new("handbook", "https://example.com/handbook.git")
             .with_default_branch("trunk"),
         RepositoryEntry::new("lib", "https://example.com/lib.git"),
@@ -1509,12 +1505,9 @@ fn an_unusable_chosen_branch_is_refused_when_the_task_is_created() {
 #[test]
 fn an_image_backend_leaves_an_unpinned_primary_to_the_runner_like_a_local_one() {
     let root = TempRoot::new();
+    seed_task_image(root.path());
     root.registry()
-        .add(
-            RepositoryEntry::new("app", "https://example.com/app.git")
-                .with_default_branch("main")
-                .with_base_image(ImageSpec::pinned(pinned('d'))),
-        )
+        .add(RepositoryEntry::new("app", "https://example.com/app.git").with_default_branch("main"))
         .unwrap();
     root.write_workflow("on-app", &repository_workflow(""));
 
@@ -1704,12 +1697,10 @@ fn an_unchanged_catalogue_refreshes_to_the_identity_sealed_at_creation() {
             seed_task_image(root.path());
             (intent("wf"), false)
         }),
-        ("repository base_image on an image backend", |root| {
+        ("repository task on an image backend", |root| {
+            seed_task_image(root.path());
             root.registry()
-                .add(
-                    RepositoryEntry::new("app", "https://example.com/app.git")
-                        .with_base_image(ImageSpec::pinned(pinned('d'))),
-                )
+                .add(RepositoryEntry::new("app", "https://example.com/app.git"))
                 .unwrap();
             root.write_workflow("on-app", &repository_workflow(""));
             (on_app(), false)
@@ -1884,14 +1875,12 @@ fn write_catalog_file(root: &TempRoot, relative: &str, contents: &str) {
 #[test]
 fn a_set_repository_checks_out_under_its_plain_name_and_keeps_its_qualified_identity() {
     let root = TempRoot::new();
+    seed_task_image(root.path());
     write_catalog_file(
         &root,
         "sets/team/repositories/api.yaml",
-        &format!(
-            "name: API\nprovider: git\nremote: https://example.com/team/api.git\n\
-             base_image: \"{}\"\ngit_credential: missing-token\n",
-            pinned('d')
-        ),
+        "name: API\nprovider: git\nremote: https://example.com/team/api.git\n\
+         git_credential: missing-token\n",
     );
     write_catalog_file(
         &root,

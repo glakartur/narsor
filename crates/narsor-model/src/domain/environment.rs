@@ -327,7 +327,7 @@ fn validate_tag(tag: &str) -> Result<(), String> {
 /// An image as configuration writes it: a reference pinned to a digest.
 ///
 /// ```yaml
-/// base_image: ghcr.io/acme/api-dev@sha256:…
+/// base: ghcr.io/acme/api-dev@sha256:…   # task_image.base in runtime.yaml
 /// ```
 ///
 /// The reference stays text here; [`ImageSpec::check`] parses it, so a
@@ -362,17 +362,21 @@ impl ImageSpec {
 
 /// Where a resolved image was chosen from (R18).
 ///
-/// For the base image this is the precedence outcome: a workflow override
-/// wins over the repository.
+/// A new base image always comes from `task_image` in `runtime.yaml`
+/// ([`ImageSource::GlobalTaskImage`]). [`ImageSource::Repository`] and
+/// [`ImageSource::Workflow`] are historic: read from stored records (events,
+/// resolved environments, launch specs), never written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ImageSource {
-    /// The registered repository's `base_image`.
+    /// Historic, read from stored records, never written: the base image
+    /// a repository entry chose in an older version.
     Repository {
         /// Repository id.
         repository: String,
     },
-    /// The workflow's `globals.image`.
+    /// Historic, read from stored records, never written: the base image
+    /// a workflow chose in an older version.
     Workflow {
         /// Workflow id.
         workflow: String,
@@ -385,8 +389,8 @@ pub enum ImageSource {
         tool: String,
     },
     /// The base of the global task image in `runtime.yaml` (`task_image`),
-    /// the last fallback on a backend that runs images. Only a task image
-    /// without components is used this way (KTD9).
+    /// the only source of a base image on a backend that runs images. Only a
+    /// task image without components is used this way (KTD9).
     GlobalTaskImage,
 }
 

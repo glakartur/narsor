@@ -21,9 +21,7 @@ use crate::automations::{
     AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
 };
 use crate::domain::catalog_set::{resolve_reference, Lookup, SetItemKind};
-use crate::domain::{
-    GitIdentityError, ImageError, ResourceProfile, TaskLaunchSpec, WorkflowDefinition,
-};
+use crate::domain::{GitIdentityError, ResourceProfile, TaskLaunchSpec, WorkflowDefinition};
 use crate::registry::RegistryError;
 
 /// What the owner asked for, before anything is resolved.
@@ -96,14 +94,6 @@ pub enum LaunchError {
     /// A commit that is not a full object id.
     #[error(transparent)]
     InvalidCommit(#[from] GitIdentityError),
-    /// An image reference is malformed or not pinned to a digest.
-    #[error("{field}: {error}")]
-    InvalidImage {
-        /// Where it is configured.
-        field: String,
-        /// What is wrong.
-        error: ImageError,
-    },
     /// The harness is unknown to this build.
     #[error("unsupported harness '{harness}': {reason}")]
     UnsupportedHarness {
@@ -137,7 +127,6 @@ impl LaunchError {
             LaunchError::UnsupportedWorkspace(_) => "unsupported_workspace",
             LaunchError::InvalidWorkspaceChoice(_) => "invalid_workspace_choice",
             LaunchError::InvalidCommit(_) => "invalid_commit",
-            LaunchError::InvalidImage { .. } => "invalid_image",
             LaunchError::UnsupportedHarness { .. } => "unsupported_harness",
             LaunchError::InvalidResources(_) => "invalid_resources",
             LaunchError::Registry(_) => "invalid_configuration",

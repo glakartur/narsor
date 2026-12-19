@@ -153,8 +153,10 @@ pub struct LaunchSpecEnvelope {
     /// The server's default harness at creation (controller specs only).
     #[serde(default)]
     pub default_harness: Option<String>,
-    /// The base image the server resolved from the workflow or repository
-    /// (controller specs only).
+    /// Historic, read from stored specs, never written: the base image an
+    /// older server resolved from the workflow or the repository (controller
+    /// specs only). Kept so a stored spec's digest still verifies; a
+    /// controller ignores it.
     #[serde(default)]
     pub base_image: Option<Value>,
     /// `sha256:` digest of every other field; of a controller spec, of every
