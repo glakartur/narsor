@@ -15,6 +15,7 @@
 
 use std::sync::Arc;
 
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
@@ -557,21 +558,18 @@ async fn get_catalog_sets(
 
 /// `POST /control/v1/catalog-sets/update` — records the owner's request,
 /// wakes the server loop and answers `202` with the list at once: the
-/// update itself can take minutes (KTD10). The body is read here, so that
-/// an unknown field is a `400` with its reason.
+/// update itself can take minutes (KTD10). The body is a JSON object (`{}`
+/// for every set); a body that is not one, or that has an unknown field, is
+/// a `400` with its reason.
 async fn post_catalog_sets_update(
     State(state): State<AppState>,
-    body: axum::body::Bytes,
+    payload: Result<Json<CatalogSetUpdateRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CatalogSetListResponse>), ApiError> {
     let sets = catalog_sets(&state)?;
-    let request: CatalogSetUpdateRequest = if body.iter().all(u8::is_ascii_whitespace) {
-        CatalogSetUpdateRequest::default()
-    } else {
-        serde_json::from_slice(&body).map_err(|error| ApiError::Request {
-            code: "invalid_request",
-            message: without_unsafe_chars(&error.to_string()),
-        })?
-    };
+    let Json(request) = payload.map_err(|rejection| ApiError::Request {
+        code: "invalid_request",
+        message: without_unsafe_chars(&rejection.body_text()),
+    })?;
     let list = blocking(move || {
         sets.request(request.prefix.as_deref())?;
         Ok::<_, UpdateRefusal>(sets.list())
