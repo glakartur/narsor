@@ -38,6 +38,10 @@ pub struct BaseImageContract {
     pub require_non_root: bool,
     /// The `PATH` the tools are looked for on; `None` is this process's.
     pub path: Option<std::ffi::OsString>,
+    /// The passwd file that must name the task user's uid.
+    pub passwd_file: PathBuf,
+    /// The group file that must name the task user's gid.
+    pub group_file: PathBuf,
 }
 
 impl Default for BaseImageContract {
@@ -61,6 +65,8 @@ impl Default for BaseImageContract {
             .collect(),
             require_non_root: true,
             path: None,
+            passwd_file: PathBuf::from("/etc/passwd"),
+            group_file: PathBuf::from("/etc/group"),
         }
     }
 }
@@ -179,8 +185,77 @@ impl BaseImageContract {
             violation("writable HOME", detail);
         }
 
+        // SAFETY: `geteuid` and `getegid` have no preconditions and cannot fail.
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        violations.extend(account_violations(
+            &AccountFile::read(&self.passwd_file),
+            &AccountFile::read(&self.group_file),
+            uid,
+            gid,
+        ));
+
         violations
     }
+}
+
+/// A passwd or group file as read: its path and its text, or why it could
+/// not be read.
+struct AccountFile<'a> {
+    path: &'a Path,
+    text: Result<String, String>,
+}
+
+impl<'a> AccountFile<'a> {
+    fn read(path: &'a Path) -> Self {
+        Self {
+            path,
+            text: fs::read_to_string(path).map_err(|error| error.to_string()),
+        }
+    }
+}
+
+/// Violations when `passwd` has no entry for `uid` or `group` none for
+/// `gid`. Tools such as `git` and `ssh` look the user up and fail without
+/// one, so an image must name the task user (R21).
+fn account_violations(
+    passwd: &AccountFile<'_>,
+    group: &AccountFile<'_>,
+    uid: u32,
+    gid: u32,
+) -> Vec<ContractViolation> {
+    [
+        ("passwd entry", "uid", "passwd", passwd, uid),
+        ("group entry", "gid", "group", group, gid),
+    ]
+    .into_iter()
+    .filter_map(|(requirement, id_name, kind, file, id)| {
+        let detail = match &file.text {
+            Ok(text) if has_entry(text, id) => return None,
+            Ok(_) => format!(
+                "{id_name} {id} has no entry in {}; the image needs a {kind} entry for the task user",
+                file.path.display()
+            ),
+            Err(error) => format!(
+                "{} cannot be read ({error}); the image needs a {kind} entry for the task user ({id_name} {id})",
+                file.path.display()
+            ),
+        };
+        Some(ContractViolation {
+            requirement,
+            detail,
+        })
+    })
+    .collect()
+}
+
+/// Whether a colon-separated passwd or group file has a line whose third
+/// field is `id`. Blank lines and `#` comments are skipped.
+fn has_entry(text: &str, id: u32) -> bool {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| line.split(':').nth(2))
+        .any(|field| field.trim().parse::<u32>() == Ok(id))
 }
 
 pub(crate) fn is_executable(path: &Path) -> bool {
@@ -200,4 +275,66 @@ fn probe_writable(home: &Path) -> Result<(), String> {
         .map_err(|error| format!("{} is not writable: {error}", home.display()))?;
     fs::remove_file(&probe)
         .map_err(|error| format!("{} cannot be cleaned: {error}", home.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file<'a>(path: &'a str, text: &str) -> AccountFile<'a> {
+        AccountFile {
+            path: Path::new(path),
+            text: Ok(text.to_string()),
+        }
+    }
+
+    /// An image must name the task user in passwd and its group in group
+    /// (AE8); a violation names the missing uid or gid.
+    #[test]
+    fn the_task_user_needs_a_passwd_and_a_group_entry() {
+        let passwd_with_user =
+            "# users\nroot:x:0:0:root:/root:/bin/sh\n\nnarsor:x:1000:1000::/nonexistent:/bin/sh\n";
+        let passwd_without_user = "root:x:0:0:root:/root:/bin/sh\nother:x:10000:1000::/:/bin/sh\n";
+        let group_with_gid = "root:x:0:\nnarsor:x:1000:\n";
+        let group_without_gid = "root:x:0:\nusers:x:100:narsor\n";
+        let cases = [
+            (
+                "both entries present",
+                passwd_with_user,
+                group_with_gid,
+                vec![],
+            ),
+            (
+                "no passwd entry",
+                passwd_without_user,
+                group_with_gid,
+                vec![("passwd entry", "uid 1000")],
+            ),
+            (
+                "user present, group missing",
+                passwd_with_user,
+                group_without_gid,
+                vec![("group entry", "gid 1000")],
+            ),
+        ];
+
+        for (name, passwd, group, expected) in cases {
+            let violations = account_violations(
+                &file("/etc/passwd", passwd),
+                &file("/etc/group", group),
+                1000,
+                1000,
+            );
+
+            assert_eq!(violations.len(), expected.len(), "{name}: {violations:?}");
+            for (violation, (requirement, id)) in violations.iter().zip(expected) {
+                assert_eq!(violation.requirement, requirement, "{name}");
+                assert!(violation.detail.contains(id), "{name}: {violation}");
+                assert!(
+                    violation.detail.contains("task user"),
+                    "{name}: {violation}"
+                );
+            }
+        }
+    }
 }

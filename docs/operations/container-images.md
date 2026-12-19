@@ -110,6 +110,8 @@ work and reports a readable `base_image_contract` problem otherwise:
 * `git` and a CA bundle (`/etc/ssl/certs/ca-certificates.crt` or equivalent);
 * runs as **non-root** — by default uid/gid 1000 (`run_as_user`,
   `run_as_group`, `fs_group`);
+* `/etc/passwd` has an entry for the task uid and `/etc/group` one for its
+  gid (task images that Narsor builds add them);
 * a writable mounted `$HOME` (the runner always sets a private HOME on task
   storage);
 * the start command can be overridden.
