@@ -105,6 +105,7 @@ use narsor_protocol::controller::{
     RunnerCredentialResponse, RunnerState,
 };
 use narsor_protocol::identifier::TaskId;
+use narsor_protocol::launch::unrunnable_launch_spec_version;
 use narsor_shared::api_error::ClientError;
 use serde_json::Value;
 
@@ -341,6 +342,9 @@ enum SpecMissing {
     /// The controller cannot assemble the task's environment: what is
     /// missing or wrong, for the owner.
     Environment(String),
+    /// The spec reads, but this build does not run its version (a
+    /// stored-only version): why, for the owner. Only [`Pin::Pin`] asks.
+    Unrunnable(String),
 }
 
 /// How one task's reconciliation ended.
@@ -901,6 +905,9 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 let detail = format!("environment problem: {problem}");
                 return self.lost(context, observed, true, detail).await;
             }
+            Err(SpecMissing::Unrunnable(problem)) => {
+                return self.lost(context, observed, true, problem).await;
+            }
         };
 
         let incarnation = new_incarnation(&context.task.workload, command.generation);
@@ -1225,7 +1232,8 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 self.hold_reader_back(task_id);
                 return Ok(Progress::Settling);
             }
-            Err(SpecMissing::Invalid) => {
+            // A reader never asks whether the spec runs.
+            Err(SpecMissing::Invalid | SpecMissing::Unrunnable(_)) => {
                 self.hold_reader_back(task_id);
                 return Ok(Progress::Settling);
             }
@@ -1447,6 +1455,10 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
     ///
     /// With [`Pin::ReaderOnly`] an environment assembled here is neither
     /// reported nor kept: it serves that one reader only.
+    ///
+    /// With [`Pin::Pin`] the spec is for a workload that runs the task, so a
+    /// spec of a version this build reads but does not run (a stored-only
+    /// version) is refused, kept or not. A reader takes it.
     async fn launch_spec(
         &self,
         context: &TaskContext<'_>,
@@ -1454,8 +1466,21 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
     ) -> Result<Result<Value, SpecMissing>, Interrupt> {
         let command = context.command;
         let task_id = &command.task_id;
+        let unrunnable = |version: Option<u64>| {
+            let problem = unrunnable_launch_spec_version(version?)?;
+            (pin == Pin::Pin).then(|| {
+                tracing::error!(
+                    task = %task_id,
+                    generation = command.generation,
+                    %problem,
+                    "controller: refusing to run the task's launch spec; nothing is created"
+                );
+                SpecMissing::Unrunnable(problem)
+            })
+        };
         if let Some(spec) = self.launch_specs.get(task_id, command.generation) {
-            return Ok(Ok(spec));
+            let version = spec.get("version").and_then(Value::as_u64);
+            return Ok(unrunnable(version).map_or(Ok(spec), Err));
         }
         let fetched = self
             .call(
@@ -1482,6 +1507,9 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 return Ok(Err(SpecMissing::Invalid));
             }
         };
+        if let Some(missing) = unrunnable(Some(u64::from(spec.version))) {
+            return Ok(Err(missing));
+        }
         let (spec, pinned) = match self.assemble_if_missing(context, spec, pin).await? {
             Ok(assembled) => assembled,
             Err(missing) => return Ok(Err(missing)),
@@ -2688,6 +2716,49 @@ mod tests {
         assert!(said(&rig.log).contains(&"report WorkloadLost { state_known: true }".to_string()));
         assert!(said(&rig.log)
             .contains(&"detail environment problem: profile 'ops' is not defined".to_string()));
+    }
+
+    /// Covers R13 and R14: a task whose spec is of the stored-only version
+    /// still gets a reader, but a start or resume of it creates nothing and
+    /// stops the task with the reason, even with the spec the reader kept.
+    #[tokio::test]
+    async fn a_stored_only_spec_gets_a_reader_but_is_never_run() {
+        let mut spec = launch_spec();
+        spec.version = narsor_protocol::launch::STORED_ONLY_LAUNCH_SPEC_VERSION;
+        spec.digest = spec.compute_digest();
+        let command = |runner_state, action, reader_needed| DesiredCommand {
+            launch_digest: spec.digest.clone(),
+            ..desired(runner_state, action, reader_needed)
+        };
+        let mut rig = Rig::new(command(
+            RunnerState::Stopped,
+            DesiredAction::KeepPaused,
+            true,
+        ));
+        *rig.link.spec.lock().unwrap() = serde_json::to_value(&spec).unwrap();
+
+        rig.controller.step().await;
+
+        assert_eq!(count(&rig.log, "start_reader"), 1, "{:?}", said(&rig.log));
+
+        rig.link.set(command(
+            RunnerState::Provisioning,
+            DesiredAction::Provision,
+            false,
+        ));
+        rig.controller.step().await;
+        rig.controller.step().await;
+
+        let said = said(&rig.log);
+        assert_eq!(count(&rig.log, "issue_runner_credential"), 0, "{said:?}");
+        assert_eq!(count(&rig.log, "provision"), 0, "{said:?}");
+        assert_eq!(count(&rig.log, "resume"), 0, "{said:?}");
+        assert!(said.contains(&"report WorkloadLost { state_known: true }".to_string()));
+        assert!(
+            said.iter().any(|line| line.starts_with("detail ")
+                && line.contains("archive the task and create it again")),
+            "{said:?}"
+        );
     }
 
     #[tokio::test]

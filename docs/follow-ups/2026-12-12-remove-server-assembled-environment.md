@@ -28,6 +28,18 @@ daemon: unarchived tasks whose environment the server assembled (refresh or arch
 
 When `count` is 0 on every installation, the paths can go.
 
+### Launch spec version 4 no longer runs
+
+Since the removal of workflow schema v1
+(docs/plans/2026-12-19-002-refactor-remove-workflow-schema-v1-plan.md, U4),
+a launch spec of version 4 is stored only. This build reads it (store,
+archive, history, reader workloads), but the controller refuses to start or
+resume it and the runner refuses to run it (`unrunnable_launch_spec_version`).
+A server-assembled spec of version 4 therefore reaches the run paths below
+only through a reader workload; for a runner, they end in that refusal. A
+server-assembled spec of version 5 still runs through them. Keep the paths
+until the removal condition above is met.
+
 ## The paths
 
 | File | Function / item | What it does for old specs |

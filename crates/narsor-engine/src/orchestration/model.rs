@@ -1138,7 +1138,9 @@ impl TaskOutcome {
             return None;
         }
         let state = snapshot.execution_cursor.current_state.as_deref()?;
-        let definition = record.launch_spec.definition().ok()?;
+        // Read without validation: a finished task of a stored-only spec
+        // version keeps its outcome when it is archived after an update.
+        let definition = record.launch_spec.stored_definition().ok()?;
         let declared = definition.states.get(state).filter(|s| s.terminal)?;
         Some(Self::Terminal {
             state: state.to_string(),

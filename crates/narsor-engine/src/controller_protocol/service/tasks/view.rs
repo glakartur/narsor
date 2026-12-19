@@ -134,7 +134,8 @@ pub(super) fn current_position(timeline: &Timeline) -> Option<String> {
 
 /// The sealed workflow of the task and the state of it the runner last
 /// reported; `None` while there is no such report or the workflow cannot be
-/// read.
+/// read. Read without validation, so a task of a stored-only spec version
+/// still shows where it stopped.
 fn reported_state(record: &TaskRecord) -> Option<(WorkflowDefinition, &str)> {
     let current = record
         .runner
@@ -143,7 +144,7 @@ fn reported_state(record: &TaskRecord) -> Option<(WorkflowDefinition, &str)> {
         .execution_cursor
         .current_state
         .as_deref()?;
-    let definition = record.launch_spec.definition().ok()?;
+    let definition = record.launch_spec.stored_definition().ok()?;
     Some((definition, current))
 }
 
@@ -195,7 +196,7 @@ pub(crate) fn workflow_steps(record: &TaskRecord) -> Option<Vec<StepView>> {
     if record.runner_state != RunnerState::Stopped {
         return None;
     }
-    let definition = record.launch_spec.definition().ok()?;
+    let definition = record.launch_spec.stored_definition().ok()?;
     let initial = definition.initial_state.to_string();
     let mut ids: Vec<String> = definition.states.keys().map(ToString::to_string).collect();
     ids.sort();

@@ -11,8 +11,7 @@ use thiserror::Error;
 pub use narsor_protocol::display::GENERATED_TITLE_MAX_CHARS;
 pub use narsor_protocol::identifier::{BackendId, InvalidIdentifier, TaskId, MAX_IDENTIFIER_LEN};
 pub use narsor_protocol::launch::{
-    unsupported_launch_spec_version, EnvironmentSource, LEGACY_SHAPE_LAUNCH_SPEC_VERSION,
-    TASK_LAUNCH_SPEC_VERSION,
+    unsupported_launch_spec_version, EnvironmentSource, TASK_LAUNCH_SPEC_VERSION,
 };
 
 use narsor_protocol::launch::LaunchSpecEnvelope;
@@ -114,8 +113,11 @@ pub fn effective_title(operator: Option<&str>, generated: Option<&str>) -> Optio
 ///
 /// # Older versions fail clearly
 ///
-/// Deserialization reads `version` first and refuses anything but
-/// [`TASK_LAUNCH_SPEC_VERSION`] with a message naming both versions. A
+/// Deserialization reads `version` first and refuses any version this build
+/// cannot read with a message naming the versions it reads. A stored-only
+/// version ([`narsor_protocol::launch::STORED_ONLY_LAUNCH_SPEC_VERSION`])
+/// reads, but only [`TASK_LAUNCH_SPEC_VERSION`] runs; run paths check that
+/// with [`narsor_protocol::launch::unrunnable_launch_spec_version`]. A
 /// version-1 record has no environment to run in, so there is nothing
 /// faithful to upgrade it to: guessing one from today's configuration would
 /// be exactly the silent re-resolution R18 forbids.
@@ -418,7 +420,7 @@ impl TaskLaunchSpec {
         workspace: TaskWorkspace,
     ) -> Self {
         Self {
-            version: LEGACY_SHAPE_LAUNCH_SPEC_VERSION,
+            version: TASK_LAUNCH_SPEC_VERSION,
             workflow_id,
             workflow_version,
             inputs,
@@ -478,7 +480,6 @@ impl TaskLaunchSpec {
         definition: &WorkflowDefinition,
     ) -> Result<Self, serde_json::Error> {
         self.definition = Some(serde_json::to_value(definition)?);
-        self.version = TASK_LAUNCH_SPEC_VERSION;
         self.digest = self.compute_digest();
         Ok(self)
     }

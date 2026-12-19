@@ -1769,6 +1769,56 @@ async fn a_spec_with_another_digest_is_reported_and_initializes_nothing() {
         .is_none());
 }
 
+/// Covers R14: a spec of the stored-only version (a task created before the
+/// legacy workflow form was removed) is refused whether it is served for a
+/// first start or read from the storage on a resume: the runner reports a
+/// launch spec problem that asks to archive the task and create it again,
+/// and starts nothing.
+#[tokio::test]
+async fn a_stored_only_spec_version_is_reported_and_never_started() {
+    let mut stored_only = spec(ONE_STEP, "claude-code");
+    stored_only.version = narsor_protocol::launch::STORED_ONLY_LAUNCH_SPEC_VERSION;
+    stored_only.digest = stored_only.compute_digest();
+    for resumed in [false, true] {
+        let root = TempRoot::new();
+        let storage = if resumed {
+            initialized(&root, &stored_only)
+        } else {
+            TaskStorage::new(root.dir("storage"))
+        };
+        let plane = SpecPlane::serving(Some(serde_json::to_value(&stored_only).unwrap()));
+
+        let exit = run_on(
+            &plane,
+            pinned_config(&root, storage.root(), &stored_only.digest),
+        )
+        .await;
+
+        let RunnerExit::Problem(problem) = exit else {
+            panic!("resumed {resumed}: a problem: {exit:?}");
+        };
+        assert_eq!(problem.code, PROBLEM_LAUNCH_SPEC);
+        assert!(
+            problem
+                .message
+                .contains("archive the task and create it again"),
+            "{}",
+            problem.message
+        );
+        let marker = storage.marker().unwrap();
+        if resumed {
+            assert_eq!(marker.unwrap().launch_digest, stored_only.digest);
+            assert_eq!(stored_copy(&storage), stored_only);
+            assert!(
+                storage.store().list_execution_ids().unwrap().is_empty(),
+                "no execution started"
+            );
+        } else {
+            assert!(marker.is_none(), "nothing initialized");
+        }
+    }
+}
+
 /// A restarted runner works from the storage's copy: the control plane is
 /// not asked again.
 #[tokio::test]

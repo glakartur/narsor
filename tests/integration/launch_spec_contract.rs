@@ -9,7 +9,7 @@ use narsor_engine::domain::{
 use narsor_engine::workflow::load_from_str;
 use narsor_protocol::controller::LaunchRequest;
 use narsor_protocol::launch::{
-    LaunchSpecEnvelope, LEGACY_SHAPE_LAUNCH_SPEC_VERSION, TASK_LAUNCH_SPEC_VERSION,
+    LaunchSpecEnvelope, STORED_ONLY_LAUNCH_SPEC_VERSION, TASK_LAUNCH_SPEC_VERSION,
 };
 
 fn plain() -> TaskLaunchSpec {
@@ -242,7 +242,7 @@ fn a_spec_stored_with_a_repository_or_workflow_image_verifies_and_round_trips() 
     let cases = [
         (
             include_str!("../fixtures/persisted/launch_spec_v4_with_repository_image.json"),
-            LEGACY_SHAPE_LAUNCH_SPEC_VERSION,
+            STORED_ONLY_LAUNCH_SPEC_VERSION,
             ImageSource::Repository {
                 repository: "app".into(),
             },

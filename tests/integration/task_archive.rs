@@ -40,13 +40,26 @@ impl Store {
     }
 
     fn resources_deleted(&self, id: &str) -> Result<(), OrchestrationError> {
+        self.report_observation(id, Observation::ResourcesDeleted)
+    }
+
+    /// The controller reports `observation` on `id`.
+    fn observe(&self, id: &str, observation: Observation) {
+        self.report_observation(id, observation).unwrap();
+    }
+
+    fn report_observation(
+        &self,
+        id: &str,
+        observation: Observation,
+    ) -> Result<(), OrchestrationError> {
         let generation = self.control.task(&task(id)).unwrap().generation;
         self.control
             .report(ControllerReport {
                 task_id: task(id),
                 lease: self.lease.token(),
                 desired_generation: generation,
-                observation: Observation::ResourcesDeleted,
+                observation,
                 resource: None,
                 summary: ObservedSummary {
                     workload_present: false,
@@ -895,4 +908,118 @@ fn the_executions_view_lists_the_executions_of_archived_tasks() {
 
     assert_eq!(executions.len(), 1);
     assert_eq!(executions[0].id, "exec-1");
+}
+
+/// The launch spec of a task created before the legacy workflow form was
+/// removed: the stored-only version, its snapshot in the legacy shape. Its
+/// review step is a decision block without an action, which this build's
+/// validation rejects, so only the reads that do not validate can use it.
+fn stored_only_launch_spec() -> narsor_engine::domain::TaskLaunchSpec {
+    let mut spec = launch_spec();
+    spec.version = narsor_protocol::launch::STORED_ONLY_LAUNCH_SPEC_VERSION;
+    spec.definition = Some(serde_json::json!({
+        "id": "implement-feature",
+        "name": "implement-feature",
+        "version": 3,
+        "description": null,
+        "inputs": [],
+        "globals": { "timeout_secs": null, "retry_policy": null },
+        "source_schema": "v1",
+        "states": {
+            "review": {
+                "id": "review",
+                "description": null,
+                "action": null,
+                "choices": [{ "label": "approve", "requires_human_approval": false }],
+                "transitions": { "approve": "done" },
+                "decision": { "type": "human", "message": "Approve?" },
+                "timeout_secs": null,
+                "retry_policy": null,
+                "terminal": false,
+                "terminal_status": null,
+                "allow_manual_override": true
+            },
+            "done": {
+                "id": "done",
+                "description": "finished",
+                "action": null,
+                "choices": [],
+                "transitions": {},
+                "decision": null,
+                "timeout_secs": null,
+                "retry_policy": null,
+                "terminal": true,
+                "terminal_status": "completed",
+                "allow_manual_override": false
+            }
+        },
+        "initial_state": "review"
+    }));
+    spec.digest = spec.compute_digest();
+    assert!(spec.definition().is_err(), "this build does not run it");
+    spec
+}
+
+/// Covers R13: a task of the stored-only launch spec version is listed and
+/// its history reads; stopped, its view shows its steps; finished before
+/// the update and archived after it, it keeps its terminal outcome and its
+/// step headers.
+#[test]
+fn a_finished_task_of_the_stored_only_spec_version_reads_and_archives_with_its_outcome() {
+    let store = Store::new();
+    store.running_with("task-1", stored_only_launch_spec());
+    let finished = |sequence: u64, safe_point: bool| {
+        let mut snapshot: narsor_engine::orchestration::RunnerSnapshot =
+            serde_json::from_value(serde_json::json!({
+                "snapshot_sequence": sequence,
+                "execution_status": "completed",
+                "event_cursor": 3,
+                "observed_at": Utc::now(),
+            }))
+            .unwrap();
+        snapshot.execution_cursor.execution_id = Some("exec-1".to_string());
+        snapshot.execution_cursor.current_state = Some("done".to_string());
+        snapshot.timeline = Some(timeline(3));
+        snapshot.safe_point = safe_point;
+        store
+            .control
+            .record_runner_snapshot(&task("task-1"), "pod-g1", 1, snapshot)
+            .unwrap();
+    };
+    finished(1, false);
+    let before = store.stored_timeline("task-1").unwrap();
+    let owner = OwnerRef::new(OWNER);
+
+    assert_eq!(ids(&store.rows(Some(false))), ["task-1"]);
+    let served = store.service().timeline(&owner, "task-1").unwrap();
+    assert_eq!(served.timeline, Some(before.clone()));
+
+    store
+        .control
+        .command(
+            &task("task-1"),
+            CommandRequest::new(OwnerCommand::Pause, "pause-1"),
+        )
+        .unwrap();
+    finished(2, true);
+    store.observe("task-1", Observation::PausedAtSafePoint);
+    let view = serde_json::to_value(store.service().task(&owner, "task-1").unwrap()).unwrap();
+    let steps: Vec<&str> = view["steps"]
+        .as_array()
+        .unwrap_or_else(|| panic!("a stopped task shows its steps: {view}"))
+        .iter()
+        .map(|step| step["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(steps, ["review", "done"]);
+
+    store.archive("task-1");
+
+    let record = store.control.task(&task("task-1")).unwrap();
+    assert_eq!(record.runner_state, RunnerState::Archived);
+    assert_eq!(
+        serde_json::to_value(record.outcome).unwrap(),
+        serde_json::json!({ "kind": "terminal", "state": "done", "status": "completed" })
+    );
+    let served = store.service().timeline(&owner, "task-1").unwrap();
+    assert_eq!(served.timeline, Some(archived_timeline(&before)));
 }

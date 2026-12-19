@@ -143,6 +143,7 @@ use home::CLAUDE_CONFIG_DIR_ENV;
 use narsor_protocol::controller::{
     CommandActor, HarnessUnavailable, OwnerCommand, ResumeMessage, RunnerProblem,
 };
+use narsor_protocol::launch::unrunnable_launch_spec_version;
 use runner_state::{AttemptModel, RunnerState};
 
 pub use home::{HarnessHome, HomeMode};
@@ -393,6 +394,18 @@ async fn work(
             .await)
         }
     };
+    // This build reads a stored-only spec version (its history and reader
+    // workloads still work) but never runs it.
+    if let Some(problem) = unrunnable_launch_spec_version(u64::from(spec.version)) {
+        return Ok(report_problem(
+            &storage,
+            &mut link,
+            &config.timing,
+            PROBLEM_LAUNCH_SPEC,
+            problem,
+        )
+        .await);
+    }
     // A controller spec reaches a runner only with the environment its
     // controller assembled and the server pinned.
     let Some(pinned_environment) = spec.pinned_environment().cloned() else {
