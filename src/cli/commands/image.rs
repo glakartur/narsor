@@ -287,7 +287,7 @@ fn target_text(target: &PublicationTarget) -> String {
     }
 }
 
-fn short_digest(digest: &str) -> String {
+pub fn short_digest(digest: &str) -> String {
     let digest = without_unsafe_chars(digest);
     match digest.strip_prefix("sha256:") {
         Some(hex) if hex.len() > 12 => format!("sha256:{}…", &hex[..12]),
@@ -296,7 +296,7 @@ fn short_digest(digest: &str) -> String {
 }
 
 /// One line of the "Changes" list; `None` for a warning-only finding.
-fn change_line(finding: &Finding) -> Option<String> {
+pub fn change_line(finding: &Finding) -> Option<String> {
     let text = without_unsafe_chars;
     Some(match finding {
         Finding::ComponentChanged {

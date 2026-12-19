@@ -183,6 +183,12 @@ pub(super) enum JobKey {
     Usage,
     /// Writing the problem log to a file (`D`).
     Dump,
+    /// The check of the task image: at start, and "Check now".
+    ImageCheck,
+    /// The build of the task image and its publication.
+    ImageBuild,
+    /// "Skip these versions" of the task image.
+    ImageSkip,
 }
 
 impl JobKey {
@@ -209,6 +215,9 @@ impl JobKey {
             Self::Queue(queue) => format!("Automations — queue {queue}"),
             Self::Usage => "harness usage".to_string(),
             Self::Dump => "problem log dump".to_string(),
+            Self::ImageCheck => "Task image — check".to_string(),
+            Self::ImageBuild => "Task image — build and publish".to_string(),
+            Self::ImageSkip => "Task image — skip".to_string(),
         }
     }
 
@@ -282,12 +291,15 @@ impl TaskApp {
     }
 
     /// Whether a read is under way whose answer the screen waits for: what
-    /// animates the marker.
+    /// animates the marker. The usage limits run unseen; the task image
+    /// jobs animate it only while their dialog is open.
     pub fn is_loading(&self) -> bool {
-        self.background
-            .running
-            .keys()
-            .any(|key| *key != JobKey::Usage)
+        let dialog = self.task_image_dialog().is_some();
+        self.background.running.keys().any(|key| match key {
+            JobKey::Usage => false,
+            JobKey::ImageCheck | JobKey::ImageBuild | JobKey::ImageSkip => dialog,
+            _ => true,
+        })
     }
 
     /// Whether the list of tasks is being read.

@@ -10,6 +10,7 @@
 //!                       │ ────────────────── │
 //!                       │   Harness          │
 //!                       │   Limit            │
+//!                       │   Task image       │
 //!                       │   Help             │
 //!                       │   Quit             │
 //!                       ╰────────────────────╯
@@ -25,8 +26,9 @@
 //!
 //! The items reuse the entry points the keys had: a view goes through
 //! [`super::TaskApp::switch_view`] (by [`Request::SwitchView`]), Harness and
-//! Limit through [`Request::OpenHarness`] and [`Request::OpenLimit`], Help
-//! opens the help.
+//! Limit through [`Request::OpenHarness`] and [`Request::OpenLimit`], Task
+//! image opens its dialog ([`super::task_image`]) and is listed only while the
+//! TUI checks the task image, Help opens the help.
 //!
 //! The geometry of the last frame is kept for the mouse: where the header
 //! drew the view name ([`ViewMenu::name_area`]) and where each item was drawn
@@ -51,6 +53,9 @@ pub enum MenuItem {
     Harness,
     /// Change the limit of tasks processed at once.
     Limit,
+    /// The task image of this computer: the proposal, the build. Only
+    /// while the TUI checks it ([`super::task_image`]).
+    TaskImage,
     /// The help of the view below.
     Help,
     /// Leave the interface.
@@ -60,13 +65,14 @@ pub enum MenuItem {
 impl MenuItem {
     /// Every item, top to bottom (R6): the views, then — below a separator —
     /// the installation items.
-    pub const ALL: [MenuItem; 8] = [
+    pub const ALL: [MenuItem; 9] = [
         MenuItem::View(MainView::Tasks),
         MenuItem::View(MainView::History),
         MenuItem::View(MainView::Queues),
         MenuItem::View(MainView::Repositories),
         MenuItem::Harness,
         MenuItem::Limit,
+        MenuItem::TaskImage,
         MenuItem::Help,
         MenuItem::Quit,
     ];
@@ -77,13 +83,10 @@ impl MenuItem {
             Self::View(view) => view.title(),
             Self::Harness => "Harness",
             Self::Limit => "Limit",
+            Self::TaskImage => "Task image",
             Self::Help => "Help",
             Self::Quit => "Quit",
         }
-    }
-
-    fn index(self) -> usize {
-        Self::ALL.iter().position(|item| *item == self).unwrap_or(0)
     }
 }
 
@@ -99,6 +102,11 @@ pub const DRAFT_WARNING: &str = "The unsent draft will be lost.";
 pub struct ViewMenu {
     open: bool,
     cursor: usize,
+    /// The items of the open menu: [`MenuItem::ALL`] without the ones that
+    /// do not apply now.
+    items: Vec<MenuItem>,
+    /// The task image needs the user: its item carries a marker.
+    attention: bool,
     name_area: Option<Rect>,
     area: Option<Rect>,
     item_areas: Vec<(Rect, MenuItem)>,
@@ -112,7 +120,14 @@ impl ViewMenu {
 
     /// The item with the cursor, while the menu is open.
     pub fn selected(&self) -> Option<MenuItem> {
-        self.open.then(|| MenuItem::ALL[self.cursor])
+        self.open
+            .then(|| self.items.get(self.cursor).copied())
+            .flatten()
+    }
+
+    /// The items of the open menu, top to bottom.
+    pub fn items(&self) -> &[MenuItem] {
+        &self.items
     }
 
     /// Where the header drew the view name in the last frame (`▾ Tasks`);
@@ -144,7 +159,7 @@ impl ViewMenu {
 
     fn open_on(&mut self, item: MenuItem) {
         self.open = true;
-        self.cursor = item.index();
+        self.cursor = self.items.iter().position(|it| *it == item).unwrap_or(0);
     }
 
     pub(super) fn close(&mut self) {
@@ -154,7 +169,7 @@ impl ViewMenu {
     /// `by` items along, stopping at the ends; the separator is not an item,
     /// so it is never under the cursor.
     fn step(&mut self, by: isize) {
-        let last = MenuItem::ALL.len() - 1;
+        let last = self.items.len().saturating_sub(1);
         self.cursor = self.cursor.saturating_add_signed(by).min(last);
     }
 
@@ -171,6 +186,12 @@ impl TaskApp {
 
     /// Opens the view menu with the cursor on `item`.
     pub fn open_view_menu(&mut self, item: MenuItem) {
+        let image = self.task_image().is_available();
+        self.view_menu.items = MenuItem::ALL
+            .into_iter()
+            .filter(|item| *item != MenuItem::TaskImage || image)
+            .collect();
+        self.view_menu.attention = self.task_image().needs_attention();
         self.view_menu.open_on(item);
     }
 
@@ -246,6 +267,10 @@ impl TaskApp {
             MenuItem::View(view) => Request::SwitchView(view),
             MenuItem::Harness => Request::OpenHarness,
             MenuItem::Limit => Request::OpenLimit,
+            MenuItem::TaskImage => {
+                self.open_task_image();
+                Request::None
+            }
             MenuItem::Help => {
                 self.help_open = true;
                 Request::None
@@ -272,7 +297,14 @@ pub(super) fn render(frame: &mut Frame, screen: Rect, app: &mut TaskApp, styles:
     };
     let current = app.main_view();
     let warn = app.detail().has_drafts();
-    let rows = menu_rows(cursor, current, warn, styles);
+    let rows = menu_rows(
+        &app.view_menu.items,
+        app.view_menu.attention,
+        cursor,
+        current,
+        warn,
+        styles,
+    );
     let content = rows.iter().map(|(line, _)| line.width()).max().unwrap_or(0);
     // The frame and one blank column inside it on either side.
     let width = u16::try_from(content + 4)
@@ -318,12 +350,14 @@ pub(super) fn render(frame: &mut Frame, screen: Rect, app: &mut TaskApp, styles:
 /// The lines of the menu, each with the item it shows (none for the
 /// separator and the warning).
 fn menu_rows(
+    items: &[MenuItem],
+    attention: bool,
     cursor: MenuItem,
     current: MainView,
     warn: bool,
     styles: &Styles,
 ) -> Vec<(Line<'static>, Option<MenuItem>)> {
-    let keys: Vec<String> = MenuItem::ALL
+    let keys: Vec<String> = items
         .iter()
         .map(|item| match item {
             MenuItem::View(view) => {
@@ -333,7 +367,7 @@ fn menu_rows(
             _ => String::new(),
         })
         .collect();
-    let label_width = MenuItem::ALL
+    let label_width = items
         .iter()
         .map(|item| item.label().chars().count())
         .max()
@@ -347,7 +381,7 @@ fn menu_rows(
             .max()
             .unwrap_or(0);
     let mut rows = Vec::new();
-    for (index, item) in MenuItem::ALL.into_iter().enumerate() {
+    for (index, &item) in items.iter().enumerate() {
         if index == FIRST_AFTER_SEPARATOR {
             rows.push((
                 Line::styled("─".repeat(item_width), styles.of(Role::Done)),
@@ -361,11 +395,15 @@ fn menu_rows(
         } else {
             styles.of(Role::Calm)
         };
-        let mut line = Line::from(vec![
+        let mut spans = vec![
             Span::styled(marker, styles.of(Role::Focus)),
             Span::styled(format!("{:<label_width$}", item.label()), label_role),
             Span::styled(format!(" {}", keys[index]), styles.of(Role::Done)),
-        ]);
+        ];
+        if item == MenuItem::TaskImage && attention {
+            spans.push(Span::styled("!", styles.of(Role::Attention)));
+        }
+        let mut line = Line::from(spans);
         if selected {
             line = line.style(styles.selection_fill());
         }
