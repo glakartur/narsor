@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// The most of each output stream that is read.
-const MAX_OUTPUT_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_OUTPUT_BYTES: u64 = 8 * 1024 * 1024;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
