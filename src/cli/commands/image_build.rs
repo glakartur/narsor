@@ -19,6 +19,7 @@ use narsor_docker::docker::{DockerCli, DockerTransport, UserIds};
 use narsor_docker::task_image::{self, BUILT_AT_LABEL, MANAGED_LABEL};
 use narsor_model::domain::runtime_catalog::{BuiltTaskImage, RuntimeCatalog};
 use narsor_model::domain::ImageReference;
+use narsor_shared::catalog_paths::CatalogPaths;
 use sha2::{Digest as _, Sha256};
 
 use super::{CliError, Result};
@@ -118,13 +119,16 @@ pub fn image_build_reporting(
     check_prefix(prefix)?;
 
     let script_dir = file.parent().unwrap_or(Path::new("."));
-    let sealed = definition.seal(script_dir).map_err(|problems| {
-        CliError::usage(format!(
-            "{} is not usable:\n  {}",
-            file.display(),
-            problems.join("\n  ")
-        ))
-    })?;
+    let sets_dir = CatalogPaths::new(catalog).sets_dir();
+    let sealed = definition
+        .seal(script_dir, Some(&sets_dir))
+        .map_err(|problems| {
+            CliError::usage(format!(
+                "{} is not usable:\n  {}",
+                file.display(),
+                problems.join("\n  ")
+            ))
+        })?;
     let fingerprint = definition.fingerprint();
     let versions = task_image::check_versions_reporting(
         &sealed,
