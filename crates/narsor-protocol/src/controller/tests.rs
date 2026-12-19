@@ -466,6 +466,7 @@ fn workflow_and_repository_views_keep_their_wire_names() {
             origin_label: "built-in".into(),
             shadow_labels: vec![],
             has_builtin: Some(true),
+            set: None,
         }],
     };
     let repository = RepositoryListResponse {

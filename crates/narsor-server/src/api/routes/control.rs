@@ -168,6 +168,7 @@ fn workflow_view(resolver: &WorkflowResolver, entry: WorkflowEntry) -> WorkflowV
     };
     let overrides = entry.is_override();
     let origin_label = entry.origin.label().to_string();
+    let set = entry.origin.set_prefix().map(str::to_string);
     let shadow_labels = entry
         .shadows
         .iter()
@@ -178,7 +179,9 @@ fn workflow_view(resolver: &WorkflowResolver, entry: WorkflowEntry) -> WorkflowV
         source: match entry.origin {
             WorkflowOrigin::BuiltIn => WorkflowSource::BuiltIn,
             WorkflowOrigin::User(_) => WorkflowSource::User,
-            WorkflowOrigin::Root(_) | WorkflowOrigin::File(_) => WorkflowSource::Catalog,
+            WorkflowOrigin::Root(_) | WorkflowOrigin::File(_) | WorkflowOrigin::Set { .. } => {
+                WorkflowSource::Catalog
+            }
         },
         description: entry
             .description
@@ -194,6 +197,7 @@ fn workflow_view(resolver: &WorkflowResolver, entry: WorkflowEntry) -> WorkflowV
         origin_label,
         shadow_labels,
         has_builtin: Some(narsor_engine::workflows::builtin(&entry.name).is_some()),
+        set,
     }
 }
 
@@ -505,6 +509,10 @@ fn registry_refusal(error: RegistryError) -> ProtocolError {
             format!("repository '{id}' is already registered"),
         ),
         RegistryError::NotFound { .. } => ProtocolError::NotFound,
+        RegistryError::SetEntry { .. } => ProtocolError::conflict(
+            "repository_in_set",
+            without_unsafe_chars(&error.to_string()),
+        ),
         RegistryError::InvalidId { .. }
         | RegistryError::InvalidRemote { .. }
         | RegistryError::InvalidBaseImage { .. }

@@ -1918,3 +1918,79 @@ fn two_secrets_delivered_to_one_target_are_refused() {
         assert!(message.contains(text), "{text}: {message}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Workflows and repositories of a shared catalog set (U4: R6, R17; KTD12, KTD15)
+// ---------------------------------------------------------------------------
+
+/// Writes `contents` to `relative` under the catalogue root of `root`.
+fn write_catalog_file(root: &TempRoot, relative: &str, contents: &str) {
+    let path = root.path().join(relative);
+    fs::create_dir_all(path.parent().expect("a parent")).expect("create directory");
+    fs::write(path, contents).expect("write file");
+}
+
+#[test]
+fn a_set_repository_checks_out_under_its_plain_name_and_keeps_its_qualified_identity() {
+    let root = TempRoot::new();
+    write_catalog_file(
+        &root,
+        "sets/team/repositories/api.yaml",
+        &format!(
+            "name: API\nprovider: git\nremote: https://example.com/team/api.git\n\
+             base_image: \"{}\"\ngit_credential: missing-token\n",
+            pinned('d')
+        ),
+    );
+    root.write_workflow(
+        "on-api",
+        &repository_workflow("").replace("repository: app", "repository: team/api"),
+    );
+
+    let launch = root
+        .resolve(&LaunchIntent {
+            workspaces: commit_for("api", COMMIT),
+            ..intent("on-api")
+        })
+        .expect("a set repository launches like a local one");
+
+    let primary = launch.workspace.primary().expect("a primary repository");
+    let TaskRepositorySource::Git(git) = &primary.source else {
+        panic!("git workspace expected");
+    };
+    assert_eq!(primary.name, "api");
+    assert_eq!(git.repository.as_deref(), Some("team/api"));
+    assert_eq!(
+        git.credential
+            .as_ref()
+            .map(|credential| credential.name.as_str()),
+        Some("missing-token")
+    );
+}
+
+#[test]
+fn a_set_workflow_is_sealed_with_the_set_queue_its_gate_watches() {
+    let root = TempRoot::new();
+    write_catalog_file(&root, "sets/team/queues/review.yaml", "automations: []\n");
+    write_catalog_file(
+        &root,
+        "sets/team/workflows/review.yaml",
+        &format!(
+            "schema: v2\nname: review\nversion: 1\nglobals:\n  image: \"{}\"\nstates:\n  \
+             ask:\n    action:\n      type: decision\n      by: human\n      message: m\n      \
+             watch:\n        queue: review\n    choices:\n      go: {{ next: done }}\n  \
+             done:\n    description: end\nterminal_states:\n  done: completed\n",
+            workflow_image()
+        ),
+    );
+
+    let spec = root
+        .resolve(&intent("team/review"))
+        .expect("a set workflow");
+
+    let definition = spec.definition().expect("the snapshot reads back");
+    let watched = definition.states["ask"]
+        .watched_gate()
+        .expect("a watched gate");
+    assert_eq!(watched.queue, "team/review");
+}

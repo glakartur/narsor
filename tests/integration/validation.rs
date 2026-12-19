@@ -1700,6 +1700,24 @@ fn a_blank_or_invalid_queue_is_refused() {
 }
 
 #[test]
+fn a_qualified_queue_needs_a_valid_prefix_and_name() {
+    for (queue, valid) in [
+        ("team/mr-review", true),
+        ("Team/mr-review", false),
+        ("team/mr review", false),
+        ("team/a/b", false),
+        ("/mr-review", false),
+    ] {
+        let errors = watch_errors("human", &format!("        queue: \"{queue}\""));
+
+        let refused = gate_watch_reasons(&errors)
+            .iter()
+            .any(|reason| reason.contains("invalid 'queue'"));
+        assert_eq!(refused, !valid, "queue '{queue}': {}", describe(&errors));
+    }
+}
+
+#[test]
 fn a_watch_on_a_conductor_decision_is_refused_with_the_reason() {
     let errors = watch_errors("conductor", "        queue: mr-review");
 

@@ -640,6 +640,7 @@ pub fn catalogue_workflow(
         origin_label: "built-in".to_string(),
         shadow_labels: Vec::new(),
         has_builtin: Some(true),
+        set: None,
     }
 }
 

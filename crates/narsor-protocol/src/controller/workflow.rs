@@ -79,6 +79,11 @@ pub struct WorkflowView {
     /// the server predates this field, so clients must not infer absence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_builtin: Option<bool>,
+    /// The prefix of the shared catalog set the workflow comes from; `None`
+    /// for a local or built-in workflow. A set workflow keeps
+    /// [`WorkflowSource::Catalog`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set: Option<String>,
 }
 
 /// Request to retrieve exactly one selected or built-in workflow definition.

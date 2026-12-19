@@ -25,6 +25,16 @@
 //! built-in, edit it, and every later `run` picks up the edited one. The name
 //! may be written with or without a `.yaml`/`.yml` suffix.
 //!
+//! # Workflows of a shared catalog set
+//!
+//! A qualified name `<prefix>/<name>` is looked up only in the local copy of
+//! the set, `{root}/sets/<prefix>/workflows/<name>.yaml` (then `.yml`), and
+//! never in the user directory or the built-ins. A local name cannot hold
+//! `/`, so a set workflow never shadows a local one, and a local one never
+//! shadows a set workflow. When a set definition is loaded, a plain
+//! `watch.queue` that the set has as `queues/<name>.yaml` is qualified with
+//! the prefix ([`ResolvedWorkflow::load`]).
+//!
 //! # Nothing here reads the environment twice
 //!
 //! The user directory is resolved from the environment **once**, when the
@@ -39,7 +49,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::domain::{ValidationError, WorkflowDefinition};
+use crate::domain::catalog_set::{set_prefix_problem, split_qualified, QUALIFIED_SEPARATOR};
+use crate::domain::{ActionConfig, ValidationError, WorkflowDefinition};
+use crate::persistence::paths::{QUEUES_DIR, SETS_DIR};
 use crate::workflow::{load_from_str, validate_source, LoadError};
 
 pub use crate::persistence::paths::WORKFLOWS_DIR;
@@ -105,6 +117,14 @@ pub enum WorkflowOrigin {
     User(PathBuf),
     /// Compiled into the binary.
     BuiltIn,
+    /// `{root}/sets/<prefix>/workflows/<name>.yaml`: the local copy of a
+    /// shared catalog set.
+    Set {
+        /// The prefix the set is registered under.
+        prefix: String,
+        /// The file in the set's current copy.
+        path: PathBuf,
+    },
 }
 
 impl WorkflowOrigin {
@@ -115,6 +135,15 @@ impl WorkflowOrigin {
             WorkflowOrigin::Root(_) => "root",
             WorkflowOrigin::User(_) => "user",
             WorkflowOrigin::BuiltIn => "built-in",
+            WorkflowOrigin::Set { .. } => "set",
+        }
+    }
+
+    /// The prefix of the set it comes from, for a set workflow.
+    pub fn set_prefix(&self) -> Option<&str> {
+        match self {
+            WorkflowOrigin::Set { prefix, .. } => Some(prefix),
+            _ => None,
         }
     }
 
@@ -123,7 +152,8 @@ impl WorkflowOrigin {
         match self {
             WorkflowOrigin::File(path)
             | WorkflowOrigin::Root(path)
-            | WorkflowOrigin::User(path) => Some(path),
+            | WorkflowOrigin::User(path)
+            | WorkflowOrigin::Set { path, .. } => Some(path),
             WorkflowOrigin::BuiltIn => None,
         }
     }
@@ -156,8 +186,20 @@ impl ResolvedWorkflow {
     }
 
     /// Compiles it into the domain model.
+    ///
+    /// For a set workflow, a plain `watch.queue` that names a queue of the
+    /// same set is qualified with the set's prefix here, the one place a set
+    /// definition is loaded: task creation, validation and views see the
+    /// same queue, and the sealed definition names `<prefix>/<queue>`. A
+    /// plain name the set does not have stays a local queue.
     pub fn load(&self) -> Result<WorkflowDefinition, LoadError> {
-        load_from_str(&self.source)
+        let mut definition = load_from_str(&self.source)?;
+        if let WorkflowOrigin::Set { prefix, path } = &self.origin {
+            if let Some(set_dir) = path.parent().and_then(Path::parent) {
+                qualify_set_queues(&mut definition, prefix, set_dir);
+            }
+        }
+        Ok(definition)
     }
 
     /// Every static violation it has, all at once.
@@ -278,6 +320,10 @@ impl WorkflowResolver {
         let name = workflow_name(reference).to_string();
         let mut searched = Vec::new();
 
+        if name.contains(QUALIFIED_SEPARATOR) {
+            return self.resolve_set_name(reference, &name);
+        }
+
         // A name is a name, not a path: `../../etc/passwd` never becomes a
         // directory lookup.
         if !is_plain_name(&name) {
@@ -317,7 +363,9 @@ impl WorkflowResolver {
 
     /// Every workflow reachable right now, by name, overrides marked.
     ///
-    /// Sorted by name, so two runs of `workflow list` never disagree.
+    /// Sorted by name, so two runs of `workflow list` never disagree. The
+    /// workflows of the shared catalog sets follow the local ones, by
+    /// qualified name.
     pub fn list(&self) -> Vec<WorkflowEntry> {
         let mut names: Vec<String> = builtin_names()
             .into_iter()
@@ -347,7 +395,83 @@ impl WorkflowResolver {
                 shadows: origins,
             });
         }
+        entries.extend(self.set_entries());
         entries
+    }
+
+    /// A qualified name: only the set's own copy, never the user directory
+    /// or the built-ins.
+    fn resolve_set_name(
+        &self,
+        reference: &str,
+        name: &str,
+    ) -> Result<ResolvedWorkflow, ResolveError> {
+        let mut searched = Vec::new();
+        let Some((prefix, plain)) = split_qualified(name)
+            .filter(|(prefix, plain)| set_prefix_problem(prefix).is_none() && is_plain_name(plain))
+        else {
+            return Err(self.not_found(reference, searched));
+        };
+        let directory = self.set_dir(prefix).join(WORKFLOWS_DIR);
+        for extension in EXTENSIONS {
+            let file_name = format!("{plain}.{extension}");
+            searched.push(format!("'{}'", directory.join(&file_name).display()));
+            if let Some(path) = definition_file_in(&directory, &file_name) {
+                let source =
+                    std::fs::read_to_string(&path).map_err(|source| ResolveError::Read {
+                        path: path.clone(),
+                        source,
+                    })?;
+                return Ok(ResolvedWorkflow {
+                    name: name.to_string(),
+                    origin: WorkflowOrigin::Set {
+                        prefix: prefix.to_string(),
+                        path,
+                    },
+                    source,
+                });
+            }
+        }
+        Err(self.not_found(reference, searched))
+    }
+
+    /// `{root}/sets/<prefix>`: a link to the set's current copy.
+    fn set_dir(&self, prefix: &str) -> PathBuf {
+        self.root.join(SETS_DIR).join(prefix)
+    }
+
+    /// The workflows of every set copy, by qualified name, sorted.
+    fn set_entries(&self) -> Vec<WorkflowEntry> {
+        let Ok(entries) = std::fs::read_dir(self.root.join(SETS_DIR)) else {
+            return Vec::new();
+        };
+        let mut prefixes: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+            .filter(|prefix| set_prefix_problem(prefix).is_none())
+            .collect();
+        prefixes.sort();
+
+        let mut listed = Vec::new();
+        for prefix in prefixes {
+            let mut names = definition_names_in(&self.set_dir(&prefix).join(WORKFLOWS_DIR));
+            names.retain(|name| is_plain_name(name));
+            names.sort();
+            names.dedup();
+            for name in names {
+                let qualified = format!("{prefix}{QUALIFIED_SEPARATOR}{name}");
+                let Ok(resolved) = self.resolve_name(&qualified) else {
+                    continue;
+                };
+                listed.push(WorkflowEntry {
+                    name: qualified,
+                    description: description_of(&resolved.source),
+                    origin: resolved.origin,
+                    shadows: Vec::new(),
+                });
+            }
+        }
+        listed
     }
 
     /// Every copy of one name, in precedence order.
@@ -427,6 +551,28 @@ fn definition_file_in(directory: &Path, file_name: &str) -> Option<PathBuf> {
         .find(|entry| entry.file_name().to_str() == Some(file_name))
         .map(|entry| entry.path())
         .filter(|path| path.is_file())
+}
+
+/// Qualifies each plain `watch.queue` of `definition` that the set at
+/// `set_dir` has as `queues/<name>.yaml` (or `.yml`) with `prefix`.
+fn qualify_set_queues(definition: &mut WorkflowDefinition, prefix: &str, set_dir: &Path) {
+    let queues = set_dir.join(QUEUES_DIR);
+    for state in definition.states.values_mut() {
+        let Some(ActionConfig::Decision(decision)) = &mut state.action else {
+            continue;
+        };
+        let Some(watch) = &mut decision.watch else {
+            continue;
+        };
+        let queue = watch.queue.trim();
+        let in_set = is_plain_name(queue)
+            && EXTENSIONS.iter().any(|extension| {
+                definition_file_in(&queues, &format!("{queue}.{extension}")).is_some()
+            });
+        if in_set {
+            watch.queue = format!("{prefix}{QUALIFIED_SEPARATOR}{queue}");
+        }
+    }
 }
 
 /// The definition names a directory holds.

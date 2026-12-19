@@ -31,6 +31,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::domain::catalog_set::{set_prefix_problem, split_qualified};
 use crate::domain::is_usable_directory_name;
 
 use crate::domain::{
@@ -299,13 +300,15 @@ fn compile_repository(repository: &RepositorySchema) -> RepositoryDefinition {
 }
 
 /// Converts a `v1` `globals.workspace` into the primary repository. The
-/// folder name comes from the registry id or the last path segment; a
+/// folder name comes from the registry id (the plain part of a qualified id
+/// of a catalog set: `api` for `team/api`) or the last path segment; a
 /// templated or otherwise unusable value falls back to a fixed name, since the
 /// real repository is only known once the task starts.
 fn convert_v1_workspace(workspace: &WorkspaceSchema) -> RepositoryDefinition {
     match workspace {
         WorkspaceSchema::Git(git) => RepositoryDefinition {
             name: folder_name(&git.repository)
+                .or_else(|| set_item_folder_name(&git.repository))
                 .unwrap_or("repository")
                 .to_string(),
             primary: true,
@@ -334,6 +337,14 @@ fn convert_v1_workspace(workspace: &WorkspaceSchema) -> RepositoryDefinition {
             preserve_paths: local.preserve_paths.clone(),
         },
     }
+}
+
+/// The plain part of a qualified repository id `<prefix>/<name>` of a
+/// catalog set, when both parts are valid.
+fn set_item_folder_name(repository: &str) -> Option<&str> {
+    split_qualified(repository)
+        .filter(|(prefix, _)| set_prefix_problem(prefix).is_none())
+        .and_then(|(_, plain)| folder_name(plain))
 }
 
 fn folder_name(candidate: &str) -> Option<&str> {

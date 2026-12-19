@@ -399,7 +399,9 @@ impl CatalogLaunchResolver {
             ref_origin,
             credential,
         };
-        let name = name.map(str::to_string).unwrap_or_else(|| entry.id.clone());
+        let name = name
+            .map(str::to_string)
+            .unwrap_or_else(|| entry.checkout_name().to_string());
         let mut task_repository =
             TaskRepository::new(name, TaskRepositorySource::Git(Box::new(identity)));
         task_repository.branch = branch;

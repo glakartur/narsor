@@ -83,3 +83,157 @@ async fn template_runs_a_no_op_script_then_waits_for_a_human_choice() {
     );
     assert!(!workspace.join("template-example.txt").exists());
 }
+
+// ---------------------------------------------------------------------------
+// Workflows of a shared catalog set (U4: R4, R6, AE1; KTD1, KTD12)
+// ---------------------------------------------------------------------------
+
+mod catalog_sets {
+    use super::TempRoot;
+
+    use std::fs;
+    use std::path::Path;
+
+    use narsor_engine::domain::ActionConfig;
+    use narsor_engine::workflows::{ResolveError, WorkflowOrigin, WorkflowResolver};
+
+    /// A workflow titled by its description, with one gate on `queue`.
+    fn workflow(description: &str, queue: &str) -> String {
+        format!(
+            "schema: v2\nname: review\nversion: 1\ndescription: {description}\nstates:\n  \
+             ask:\n    action:\n      type: decision\n      by: human\n      message: m\n      \
+             watch:\n        queue: {queue}\n    choices:\n      go: {{ next: done }}\n  \
+             done:\n    description: end\nterminal_states:\n  done: completed\n"
+        )
+    }
+
+    fn write(root: &Path, relative: &str, contents: &str) {
+        let path = root.join(relative);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("create directory");
+        fs::write(path, contents).expect("write file");
+    }
+
+    fn resolver(root: &Path) -> WorkflowResolver {
+        WorkflowResolver::with_user_dir(root, None)
+    }
+
+    /// The queue the `ask` gate of the loaded workflow `name` watches.
+    fn sealed_queue(root: &Path, name: &str) -> String {
+        let definition = resolver(root)
+            .resolve_name(name)
+            .expect("resolves")
+            .load()
+            .expect("loads");
+        match &definition.states["ask"].action {
+            Some(ActionConfig::Decision(decision)) => {
+                decision.watch.as_ref().expect("a watch").queue.clone()
+            }
+            other => panic!("a decision expected, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_qualified_name_reaches_the_set_and_a_plain_name_the_local_copy() {
+        let root = TempRoot::new();
+        write(
+            root.path(),
+            "workflows/review.yaml",
+            &workflow("Local", "q"),
+        );
+        write(
+            root.path(),
+            "sets/team/workflows/review.yaml",
+            &workflow("Team", "q"),
+        );
+        let resolver = resolver(root.path());
+
+        let set = resolver.resolve_name("team/review").expect("set workflow");
+        let local = resolver.resolve_name("review").expect("local workflow");
+
+        assert!(set.source.contains("description: Team"), "{}", set.source);
+        assert_eq!(set.origin.set_prefix(), Some("team"));
+        assert!(
+            local.source.contains("description: Local"),
+            "{}",
+            local.source
+        );
+        assert!(matches!(local.origin, WorkflowOrigin::Root(_)));
+
+        let listed: Vec<(String, Option<String>)> = resolver
+            .list()
+            .into_iter()
+            .map(|entry| (entry.name, entry.origin.set_prefix().map(str::to_string)))
+            .collect();
+        assert!(listed.contains(&("review".to_string(), None)), "{listed:?}");
+        assert!(
+            listed.contains(&("team/review".to_string(), Some("team".to_string()))),
+            "{listed:?}"
+        );
+    }
+
+    #[test]
+    fn a_qualified_name_never_falls_back_or_leaves_the_set() {
+        let root = TempRoot::new();
+        write(
+            root.path(),
+            "workflows/review.yaml",
+            &workflow("Local", "q"),
+        );
+        write(root.path(), "workflows/x.yaml", &workflow("Escape", "q"));
+        write(
+            root.path(),
+            "sets/team/workflows/review.yaml",
+            &workflow("Team", "q"),
+        );
+        let resolver = resolver(root.path());
+
+        for reference in [
+            "team/missing",
+            "nope/review",
+            "team/../x",
+            "team/..",
+            "../workflows/x",
+        ] {
+            let error = resolver
+                .resolve_name(reference)
+                .expect_err("not a set workflow");
+            assert!(
+                matches!(error, ResolveError::NotFound { .. }),
+                "{reference}: {error}"
+            );
+        }
+        assert!(
+            resolver.resolve_name("team/template").is_err(),
+            "a qualified name never reaches the built-ins"
+        );
+    }
+
+    #[test]
+    fn a_set_gate_watches_the_set_queue_only_when_the_set_has_it() {
+        let root = TempRoot::new();
+        write(
+            root.path(),
+            "sets/team/workflows/own.yaml",
+            &workflow("Own", "review"),
+        );
+        write(
+            root.path(),
+            "sets/team/workflows/other.yaml",
+            &workflow("Other", "triage"),
+        );
+        write(
+            root.path(),
+            "sets/team/queues/review.yaml",
+            "automations: []\n",
+        );
+        write(
+            root.path(),
+            "workflows/local.yaml",
+            &workflow("Local", "review"),
+        );
+
+        assert_eq!(sealed_queue(root.path(), "team/own"), "team/review");
+        assert_eq!(sealed_queue(root.path(), "team/other"), "triage");
+        assert_eq!(sealed_queue(root.path(), "local"), "review");
+    }
+}
