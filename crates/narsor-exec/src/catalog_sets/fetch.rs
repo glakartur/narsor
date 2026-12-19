@@ -21,7 +21,7 @@ use std::time::Duration;
 use narsor_shared::git::{check_https_remote, without_credentials, RemoteWording};
 use thiserror::Error;
 
-use crate::workspace::bounded_run::{run_bounded, Stopped, Watch, MAX_OUTPUT_BYTES};
+use crate::workspace::bounded_run::{run_bounded, Stopped, Watch};
 use crate::workspace::provisioner::{
     check_ref, check_remote, git_command, pinned_credential_args, pinned_credential_helper,
     redact_credentials, GitAccess, WorkspaceError,
@@ -203,6 +203,11 @@ impl GitSetFetcher {
             };
             return Err(FetchError::Failed(clean(&reason, url)));
         }
+        // Only a listing has long output: one that reached the cap of the
+        // runner may be cut, so it is refused rather than counted short.
+        if finished.stdout_cut {
+            return Err(FetchError::TooLarge { limit });
+        }
         Ok(finished.stdout.trim().to_string())
     }
 }
@@ -256,12 +261,8 @@ impl SetFetcher for GitSetFetcher {
             &["ls-tree", "-r", "-l", "FETCH_HEAD"],
             url,
         )?;
-        // The runner reads at most `MAX_OUTPUT_BYTES` of a stream: a listing
-        // that long may be cut and is refused rather than counted short.
         let (entries, bytes) = tree_size(&tree);
-        if tree.len() as u64 >= MAX_OUTPUT_BYTES - LISTING_MARGIN
-            || entries > MAX_TREE_ENTRIES
-            || folder_size(target).saturating_add(bytes) > self.size_limit
+        if entries > MAX_TREE_ENTRIES || folder_size(target).saturating_add(bytes) > self.size_limit
         {
             return Err(FetchError::TooLarge {
                 limit: self.size_limit,
@@ -281,10 +282,6 @@ impl SetFetcher for GitSetFetcher {
 /// The most entries a fetched tree may have; more is refused before
 /// checkout, as a tree too large.
 const MAX_TREE_ENTRIES: usize = 20_000;
-
-/// How close to the output cap a tree listing may come before it counts
-/// as cut: more than one listing line.
-const LISTING_MARGIN: u64 = 8 * 1024;
 
 /// The number of entries and the sum of the blob sizes in the output of
 /// `git ls-tree -r -l` (`<mode> <type> <object> <size>\t<path>`). Entries

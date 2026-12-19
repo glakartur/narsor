@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// The most of each output stream that is read.
-pub(crate) const MAX_OUTPUT_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_OUTPUT_BYTES: u64 = 8 * 1024 * 1024;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -19,6 +19,8 @@ pub(crate) struct Finished {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
+    /// Whether stdout reached `MAX_OUTPUT_BYTES` and may be cut.
+    pub stdout_cut: bool,
 }
 
 /// Why a process did not end by itself.
@@ -86,14 +88,14 @@ pub(crate) fn run_bounded(
         }
         thread::sleep(POLL_INTERVAL);
     };
-    let text = |reader: thread::JoinHandle<Vec<u8>>| {
-        String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned()
-    };
+    let bytes = |reader: thread::JoinHandle<Vec<u8>>| reader.join().unwrap_or_default();
+    let stdout = bytes(stdout);
     Ok(Finished {
         success: status.success(),
         code: status.code(),
-        stdout: text(stdout),
-        stderr: text(stderr),
+        stdout_cut: stdout.len() as u64 >= MAX_OUTPUT_BYTES,
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&bytes(stderr)).into_owned(),
     })
 }
 
