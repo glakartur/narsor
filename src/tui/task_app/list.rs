@@ -266,7 +266,11 @@ pub fn state_icon(task: &TaskSummary) -> StateIcon {
     let queue_blocked = task.state == TaskState::Queued
         && matches!(
             task.queue.as_ref().map(|queue| &queue.reason),
-            Some(QueueReason::ControllerOffline | QueueReason::BackendUnknown { .. })
+            Some(
+                QueueReason::ControllerOffline
+                    | QueueReason::TaskImageMissing
+                    | QueueReason::BackendUnknown { .. }
+            )
         );
     let run_blocked = (task.state == TaskState::Running || resumes) && controller_offline(task);
     if queue_blocked || run_blocked {

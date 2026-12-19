@@ -135,9 +135,11 @@ pub fn queue_badge(queue: &QueueView) -> ToneLine {
             Tone::Normal,
         ),
         QueueReason::ControllerOffline => ToneLine::new("controller offline", Tone::Warning),
+        QueueReason::TaskImageMissing => ToneLine::new("no task image", Tone::Warning),
         QueueReason::BackendUnknown { detail } => {
             ToneLine::new(format!("backend unknown: {detail}"), Tone::Error)
         }
+        QueueReason::Unrecognized => ToneLine::new("waiting", Tone::Normal),
     }
 }
 

@@ -2244,7 +2244,9 @@ pub fn queue_text(task: &TaskSummary) -> String {
                 short_age((task.as_of - queue.since).num_seconds())
             ),
             QueueReason::Admitted => "admitted, waits to start".to_string(),
+            QueueReason::TaskImageMissing => "waits for a published task image".to_string(),
             QueueReason::BackendUnknown { .. } => "backend unknown".to_string(),
+            QueueReason::Unrecognized => "queued".to_string(),
         },
         None => "queued".to_string(),
     }

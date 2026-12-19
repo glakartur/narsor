@@ -24,6 +24,7 @@ mod runner_channel;
 mod scheduling;
 mod sleep;
 pub use sleep::{BusyReason, SleepVerdict};
+mod task_image;
 mod tasks;
 #[cfg(test)]
 mod test_launches;
@@ -221,6 +222,9 @@ pub struct ProtocolService {
     deliveries: runner_channel::Deliveries,
     /// The runner requests in flight, for the admission limits.
     runner_admission: runner_channel::RunnerAdmission,
+    /// Held while a task image publication checks the stored generation
+    /// and writes the new record.
+    task_image_publication: Mutex<()>,
 }
 
 impl std::fmt::Debug for ProtocolService {
@@ -280,6 +284,7 @@ impl ProtocolService {
             state_reads: Mutex::new(StateRelay::default()),
             harness_usages: Mutex::default(),
             max_concurrent_tasks: Mutex::new(Some(DEFAULT_MAX_CONCURRENT_TASKS)),
+            task_image_publication: Mutex::new(()),
             deliveries: runner_channel::Deliveries::default(),
             runner_admission: runner_channel::RunnerAdmission::new(
                 config.runner_max_in_flight,

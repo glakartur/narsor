@@ -92,6 +92,7 @@ use narsor_protocol::controller::{
 };
 use narsor_protocol::controller::{
     CatalogSetListResponse, CatalogSetUpdateRequest, ObserverQueueListResponse, ObserverQueueView,
+    PublishTaskImageRequest, PublishedTaskImage, TaskImageStatus,
 };
 
 use super::token::{TokenCell, TokenSource};
@@ -1114,6 +1115,31 @@ impl ApiClient {
     pub async fn check_catalog_sets(&self) -> Result<CatalogSetListResponse, ClientError> {
         let url = format!("{}/control/v1/catalog-sets/check", self.base_url);
         self.post_empty(&url).await
+    }
+
+    // -----------------------------------------------------------------
+    // The published task image
+    // -----------------------------------------------------------------
+
+    /// The published task image record (none before the first
+    /// publication) and the capability of the instance's controller, which
+    /// says where a new build must go — `GET /control/v1/task-image`.
+    pub async fn task_image(&self) -> Result<TaskImageStatus, ClientError> {
+        let url = format!("{}/control/v1/task-image", self.base_url);
+        self.get_json(&url).await
+    }
+
+    /// Publishes a task image record — `PUT /control/v1/task-image`. The
+    /// server refuses a record whose `expected_generation` is not the
+    /// stored one with the code `task_image_generation_conflict`, and an
+    /// invalid record with `task_image_invalid`. The answer is the stored
+    /// record with its new generation.
+    pub async fn publish_task_image(
+        &self,
+        request: &PublishTaskImageRequest,
+    ) -> Result<PublishedTaskImage, ClientError> {
+        let url = format!("{}/control/v1/task-image", self.base_url);
+        self.put_json(&url, request).await
     }
 
     // -----------------------------------------------------------------

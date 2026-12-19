@@ -190,6 +190,11 @@ fn stored_summary(
         workflow_version: record.launch_spec.workflow_version,
         launch_digest: record.launch_spec.digest.clone(),
         environment_identity: record.launch_spec.environment_identity().map(str::to_owned),
+        task_image: record
+            .launch_spec
+            .pinned_environment()
+            .and_then(|environment| environment.base_image.as_ref())
+            .map(|image| image.pinned.clone()),
         archive: record.archive.clone(),
         observation: record.observed.as_ref().map(|observed| ObservationView {
             observation: observed.observation,

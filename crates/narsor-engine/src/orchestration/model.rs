@@ -816,6 +816,17 @@ impl TaskRecord {
             .map(|pending| pending.id.as_str())
     }
 
+    /// Whether the task's controller assembles its environment at the next
+    /// start, from the published task image: a controller spec without a
+    /// pinned environment (a new task, or one whose environment the owner
+    /// asked to refresh). A task with a pinned environment keeps its image
+    /// and never waits for a publication.
+    pub fn needs_task_image(&self) -> bool {
+        self.launch_spec.environment_source
+            == narsor_protocol::launch::EnvironmentSource::Controller
+            && self.launch_spec.pinned_environment().is_none()
+    }
+
     /// Why the owner cannot refresh the task's environment now; see
     /// [`environment_refresh_refusal`].
     pub fn environment_refresh_refusal(&self) -> Option<String> {
@@ -1051,11 +1062,15 @@ pub struct QueueStatus {
 }
 
 /// Scheduler inputs, read fresh for each admission decision.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SchedulingPolicy {
     /// Maximum tasks holding capacity (`server.max_concurrent_tasks`);
     /// `None` is unlimited.
     pub max_concurrent_tasks: Option<u32>,
+    /// The controller runs task images and none is published: a task that
+    /// needs one ([`TaskRecord::needs_task_image`]) is not admitted and
+    /// waits with [`QueueReason::TaskImageMissing`] (KTD3).
+    pub task_image_missing: bool,
 }
 
 /// The last accepted runner snapshot with its provenance.

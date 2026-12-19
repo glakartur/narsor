@@ -79,6 +79,11 @@ pub use narsor_protocol::controller::{
     ObserverWorkerRun, QueueAutomationView, QueueEntryAutomationView, QueueEntryErrorView,
     QueueEntryView, OBSERVER_WORKER_KEY_ENV,
 };
+pub use narsor_protocol::controller::{
+    HeartbeatRequest, ImageCapability, ImageUser, PublishTaskImageRequest, PublishedTaskImage,
+    TaskImageRecord, TaskImageReference, TaskImageStatus, TASK_IMAGE_GENERATION_CONFLICT_CODE,
+    TASK_IMAGE_INVALID_CODE,
+};
 
 /// Version of this protocol; part of every path (`…/v1/…`).
 pub const PROTOCOL_VERSION: u32 = 1;

@@ -88,7 +88,10 @@ export function stateIcon(task) {
   if (attention === 'problem' || state === 'error') return StateIcon.problem;
   if (attention === 'question' || state === 'human_needed') return StateIcon.needsReply;
   const queueBlocked =
-    state === 'queued' && (queueReason === 'controller_offline' || queueReason === 'backend_unknown');
+    state === 'queued' &&
+    (queueReason === 'controller_offline' ||
+      queueReason === 'task_image_missing' ||
+      queueReason === 'backend_unknown');
   if (queueBlocked || ((state === 'running' || autoResume) && controllerOffline(task))) {
     return StateIcon.blocked;
   }
@@ -267,6 +270,8 @@ export function queueText(task) {
       return `controller offline ${shortAge(secondsBetween(task.queue.since, task.as_of))}`;
     case 'admitted':
       return 'accepted, waiting to start';
+    case 'task_image_missing':
+      return 'waiting for a published task image';
     case 'backend_unknown':
       return 'backend unknown';
     default:

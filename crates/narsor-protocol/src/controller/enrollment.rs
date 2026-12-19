@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::controller::LeaseView;
+use crate::controller::{ImageCapability, LeaseView};
 use crate::identifier::TaskId;
 
 /// A controller's protocol-visible identity after enrollment.
@@ -35,6 +35,20 @@ pub struct RotateKeyRequest {
 pub struct RotateKeyResponse {
     pub controller_id: String,
     pub rotated_at: DateTime<Utc>,
+}
+
+/// `POST /controller/v1/heartbeat` body. Every field is optional and unknown
+/// fields are ignored, so controllers of any version can send it; a
+/// controller older than a field sends an empty object.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HeartbeatRequest {
+    /// What task image the controller can run. The server keeps the last
+    /// report of each controller: it is the publication target of
+    /// `GET /control/v1/task-image` and decides whether new tasks wait for a
+    /// published image. `None` from a controller that does not report it;
+    /// such a controller never makes a task wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_capability: Option<ImageCapability>,
 }
 
 /// Controller heartbeat response.

@@ -58,10 +58,26 @@ impl ProtocolService {
     }
 
     /// Records a heartbeat and answers with the server's view.
-    pub fn heartbeat(&self, identity: &ControllerIdentity) -> ProtocolResult<HeartbeatResponse> {
-        self.credentials
-            .record_heartbeat(&identity.controller_id)?
+    ///
+    /// The image capability it reports is kept with the controller. A
+    /// change of it re-runs admission: tasks may now wait for, or no longer
+    /// wait for, a published task image.
+    pub fn heartbeat(
+        &self,
+        identity: &ControllerIdentity,
+        request: HeartbeatRequest,
+    ) -> ProtocolResult<HeartbeatResponse> {
+        let before = self
+            .credentials
+            .controller(&identity.controller_id)?
+            .and_then(|record| record.image_capability);
+        let record = self
+            .credentials
+            .record_heartbeat_reporting(&identity.controller_id, request.image_capability)?
             .ok_or(ProtocolError::Unauthorized)?;
+        if record.image_capability != before {
+            self.reschedule();
+        }
         let lease = self.control.held_lease(&identity.controller_id)?;
         Ok(HeartbeatResponse {
             controller_id: identity.controller_id.clone(),

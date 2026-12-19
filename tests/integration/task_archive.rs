@@ -818,6 +818,7 @@ fn reads_with(archived: usize) -> (Vec<narsor_engine::persistence::read_stats::I
     let owner = OwnerRef::new(OWNER);
     let policy = SchedulingPolicy {
         max_concurrent_tasks: Some(16),
+        ..SchedulingPolicy::default()
     };
     let reads = vec![
         measure(|| service.list_tasks_where(&owner, Some(false)).unwrap()).1,

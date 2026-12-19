@@ -1743,6 +1743,7 @@ fn reading_the_event_log_while_the_task_is_archived_never_fails() {
 fn limit(slots: u32) -> SchedulingPolicy {
     SchedulingPolicy {
         max_concurrent_tasks: Some(slots),
+        ..SchedulingPolicy::default()
     }
 }
 
@@ -6015,6 +6016,7 @@ fn an_unknown_limit_withdraws_the_safe_point_instead_of_stopping_the_task() {
 
     let unknown = SchedulingPolicy {
         max_concurrent_tasks: None,
+        ..SchedulingPolicy::default()
     };
     assert_eq!(decide(&fx, "a", unknown), LimitStopDecision::Withdrawn);
     assert_eq!(

@@ -1,6 +1,7 @@
 //! The owner routes of `/control/v1` that read the daemon's own disk (U6):
 //! the workflow catalogue, workflow validation, the repository registry,
-//! and the capabilities a client checks before it offers any of it.
+//! the shared catalog sets, the published task image, and the capabilities
+//! a client checks before it offers any of it.
 //!
 //! They sit beside [`crate::controller_protocol::http::owner_routes`], behind
 //! the same owner gate, and exist only where the control plane does. What
@@ -74,6 +75,10 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/control/v1/catalog-sets/check",
             post(post_catalog_sets_check),
+        )
+        .route(
+            "/control/v1/task-image",
+            get(task_image::get_task_image).put(task_image::put_task_image),
         )
 }
 
@@ -610,8 +615,13 @@ async fn post_catalog_sets_check(
     Ok((StatusCode::ACCEPTED, Json(list)))
 }
 
+mod task_image;
+
 #[cfg(test)]
 mod catalog_set_tests;
+
+#[cfg(test)]
+mod task_image_tests;
 
 #[cfg(test)]
 mod tests {

@@ -69,6 +69,7 @@ impl Store {
             .unwrap();
         let policy = SchedulingPolicy {
             max_concurrent_tasks: Some(16),
+            ..SchedulingPolicy::default()
         };
         self.control.schedule(&policy).unwrap();
         for observation in [Observation::StartAccepted, Observation::RunnerReady] {

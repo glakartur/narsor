@@ -24,6 +24,7 @@
 //!     daemon.instance.lock            -- held by the running daemon
 //!     auth/…                          -- network-mode installation owner
 //!     agent-harness.json              -- operator-selected default harness
+//!     task-image.json                 -- the published task image record
 //!     orchestration/…                 -- control-plane task records, leases,
 //!                                        controller identities, runner sessions
 //!     materials/…                     -- bounded task materials (U9): manifests
@@ -93,6 +94,10 @@ pub const CLAIM_CODE_FILE: &str = "claim-code";
 /// may mount the configuration catalogue read-only while still allowing an
 /// operator to change the live default through the API.
 pub const AGENT_HARNESS_SELECTION_FILE: &str = "agent-harness.json";
+
+/// The published task image record with its generation
+/// (`PUT /control/v1/task-image`), written atomically.
+pub const TASK_IMAGE_FILE: &str = "task-image.json";
 
 /// Directory holding every execution, directly under the root.
 pub const EXECUTIONS_DIR: &str = "executions";
@@ -620,6 +625,11 @@ impl ServerStatePaths {
     /// `{state}/narsor-server/agent-harness.json`
     pub fn agent_harness_selection_file(&self) -> PathBuf {
         self.dir.join(AGENT_HARNESS_SELECTION_FILE)
+    }
+
+    /// `{state}/narsor-server/task-image.json`
+    pub fn task_image_file(&self) -> PathBuf {
+        self.dir.join(TASK_IMAGE_FILE)
     }
 
     /// `{state}/narsor-server/orchestration`
