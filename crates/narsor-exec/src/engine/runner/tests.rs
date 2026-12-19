@@ -12,12 +12,10 @@ fn terminal(id: &str, declared: Option<TerminalStatus>) -> State {
         artifacts: Vec::new(),
         choices: Vec::new(),
         transitions: HashMap::new(),
-        decision: None,
         timeout_secs: None,
         retry_policy: None,
         terminal: true,
         terminal_status: declared,
-        allow_manual_override: false,
         workspace: None,
         declares_image: false,
     }

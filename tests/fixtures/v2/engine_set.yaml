@@ -7,7 +7,7 @@ states:
   work:
     action:
       type: agent
-      prompt: Work.
+      message: Work.
     variables:
       - name: mode
         type: select
@@ -45,7 +45,7 @@ states:
   report:
     action:
       type: agent
-      prompt: "Report. Last: {{ steps.work.label }}. Stage: [{{ context.variables.stage }}]."
+      message: "Report. Last: {{ steps.work.label }}. Stage: [{{ context.variables.stage }}]."
     exit:
       next: done
 

@@ -9,7 +9,7 @@ states:
   draft:
     action:
       type: agent
-      prompt:
+      message:
         - Draft the change.
         - when: local.memory
           text: "MEMORY[{{ local.memory }}]"
@@ -29,7 +29,7 @@ states:
   review:
     action:
       type: agent
-      prompt: Review the draft.
+      message: Review the draft.
     variables:
       - name: remarks
     exit:

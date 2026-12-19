@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
-use crate::domain::{ExecutionStatus, ImageSpec, PromptText};
+use crate::domain::{ExecutionStatus, PromptText};
 
 /// Unique identifier for a workflow definition
 pub type WorkflowDefinitionId = String;
@@ -47,20 +47,9 @@ pub struct WorkflowDefinition {
     #[serde(default)]
     pub globals: GlobalsConfig,
 
-    /// The schema the definition was written in. Everything past the loader
-    /// sees `v2`; this only lets diagnostics name the fields the author
-    /// actually wrote (a converted `v1` definition reports
-    /// `globals.workspace`, not `globals.repositories[0]`).
-    #[serde(default, skip_serializing_if = "SchemaVersion::is_v2")]
-    pub source_schema: SchemaVersion,
-
-    /// The state shape the definition was written in.
-    #[serde(default, skip_serializing_if = "DefinitionShape::is_legacy")]
-    pub shape: DefinitionShape,
-
-    /// Repositories the workflow works on (`globals.repositories` in YAML,
-    /// or the converted `globals.workspace` of a `v1` file). Repositories are
-    /// per execution, never per state. Empty for a workflow without any.
+    /// Repositories the workflow works on (`globals.workspaces` in YAML).
+    /// Repositories are per execution, never per state. Empty for a workflow
+    /// without any.
     #[serde(default)]
     pub repositories: Vec<RepositoryDefinition>,
 
@@ -121,40 +110,6 @@ impl WorkflowDefinition {
         self.repositories
             .iter()
             .filter(|repository| repository.source == RepositorySource::Chosen)
-    }
-}
-
-/// Version of the YAML schema a definition was written in (`schema` in YAML).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum SchemaVersion {
-    /// The original single-workspace schema; also what a missing `schema`
-    /// means.
-    #[default]
-    V1,
-    V2,
-}
-
-impl SchemaVersion {
-    fn is_v2(&self) -> bool {
-        *self == SchemaVersion::V2
-    }
-}
-
-/// The state shape a definition was written in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum DefinitionShape {
-    /// `v1`, or `v2` with `transitions`, a `decision` block and the like.
-    #[default]
-    Legacy,
-    /// `v2` with `choices` as a mapping and `exit`.
-    Unified,
-}
-
-impl DefinitionShape {
-    fn is_legacy(&self) -> bool {
-        *self == DefinitionShape::Legacy
     }
 }
 
@@ -272,10 +227,6 @@ pub struct GlobalsConfig {
     #[serde(default)]
     pub retry_policy: Option<RetryPolicy>,
 
-    /// Base-image override for the whole workflow (`globals.image`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image: Option<ImageSpec>,
-
     /// The model tier of an agent step that names none (D9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
@@ -289,9 +240,8 @@ pub struct GlobalsConfig {
     pub ceiling: Option<StepCeiling>,
 }
 
-/// Single-repository workspace declaration: the shape of a `v1`
-/// `globals.workspace`, kept as the view the single-repository runtime has of
-/// the primary repository (see [`WorkflowDefinition::primary_workspace_spec`]).
+/// Single-repository workspace declaration: the view the single-repository
+/// runtime has of the primary repository (see [`WorkflowDefinition::primary_workspace_spec`]).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WorkspaceSpec {
@@ -427,10 +377,6 @@ pub struct State {
     #[serde(default)]
     pub transitions: HashMap<OutputLabel, StateId>,
 
-    /// Decision provider configuration (optional, defaults to rules)
-    #[serde(default)]
-    pub decision: Option<DecisionConfig>,
-
     /// Timeout in seconds (optional)
     #[serde(default)]
     pub timeout_secs: Option<u64>,
@@ -445,17 +391,11 @@ pub struct State {
 
     /// How the execution ends when this terminal state is entered.
     ///
-    /// Declared explicitly in the YAML contract (`docs/dev/workflow-schema.md` §3.5,
-    /// the mapping form of `terminal_states`). `None` means the workflow did
-    /// not declare one — the list form of `terminal_states`, or a `state.json`
-    /// written before this field existed — and the engine then treats the
-    /// terminal as a success.
+    /// Declared in the YAML contract (`docs/dev/workflow-schema.md` §3.5).
+    /// `None` only in a stored definition written before this field existed;
+    /// the engine then treats the terminal as a success.
     #[serde(default)]
     pub terminal_status: Option<TerminalStatus>,
-
-    /// Whether manual transition override is allowed
-    #[serde(default)]
-    pub allow_manual_override: bool,
 
     /// Repositories this step may touch (`workspace` in YAML). `None` means
     /// all of them, the primary one writable.
@@ -483,14 +423,12 @@ impl State {
 
     /// Whether `name` is the step's own memory rather than a shared
     /// variable: the declaration decides, and a name this step does not
-    /// declare is local only by the `local.` prefix of the older shape.
+    /// declare is shared.
     ///
     /// The one place that tells the two scopes apart.
     pub fn is_local_variable(&self, name: &str) -> bool {
-        match self.variable(name) {
-            Some(variable) => variable.is_local(),
-            None => name.starts_with(LOCAL_VARIABLE_PREFIX),
-        }
+        self.variable(name)
+            .is_some_and(VariableDefinition::is_local)
     }
 
     /// Whether the step has a single `exit` instead of a choice to make.
@@ -686,8 +624,8 @@ pub struct HarnessStepConfig {
     /// Normally derived from the step's `workspace` section
     /// ([`State::workspace_access`]) when the action runs, or set by the
     /// engine for its own read-only runs (reprompts, the conductor). It is
-    /// stored only for definitions persisted before step sections existed and
-    /// for a `v1` agent on a workflow without a repository. This is
+    /// stored only for definitions persisted before step sections existed,
+    /// and set by the loader for a `profile` step without a section. This is
     /// intentionally independent of a particular harness: each adapter
     /// translates it to its native permission mechanism.
     #[serde(default)]
@@ -911,9 +849,8 @@ pub enum WorkspaceRef {
 /// A variable a step defines: its name, what its value means and how the
 /// engine treats it.
 ///
-/// A name with the [`LOCAL_VARIABLE_PREFIX`] is the step's own memory and
-/// never reaches the shared context; a variable declared with
-/// `scope: local` is the same, under its plain name.
+/// A variable declared with `scope: local` is the step's own memory and
+/// never reaches the shared context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VariableDefinition {
     pub name: String,
@@ -955,13 +892,13 @@ impl VariableDefinition {
     }
 
     /// Whether this variable is the step's own memory: declared with
-    /// `scope: local`, or named `local.*`.
+    /// `scope: local`.
     pub fn is_local(&self) -> bool {
-        self.scope == VariableScope::Local || self.name.starts_with(LOCAL_VARIABLE_PREFIX)
+        self.scope == VariableScope::Local
     }
 }
 
-/// The prefix of a variable that stays with its step (`local.memory`).
+/// The template namespace of a step's own variables (`local.memory`).
 pub const LOCAL_VARIABLE_PREFIX: &str = "local.";
 
 /// Where a variable's value lives (`scope` in YAML).
@@ -1047,9 +984,7 @@ pub struct ChoiceDefinition {
     /// prior session after this human choice is made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_comment_field: Option<String>,
-    /// Whether this is the `exit` of a unified linear step. Set by the
-    /// loader only: a label called `exit` in an old-shape workflow is an
-    /// ordinary choice.
+    /// Whether this is the `exit` of a linear step. Set by the loader only.
     #[serde(default, skip_serializing_if = "is_false")]
     pub exit: bool,
     /// Variables the workflow sets when this choice is taken (`set` in YAML).
@@ -1207,32 +1142,6 @@ impl ChoiceDefinition {
 /// Label identifying an output/transition
 pub type OutputLabel = String;
 
-/// Decision provider configuration
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum DecisionConfig {
-    Rules,
-    Agent(AgentDecisionConfig),
-    Human(HumanDecisionConfig),
-}
-
-/// Agent-based decision configuration
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AgentDecisionConfig {
-    #[serde(default)]
-    pub harness: Option<String>,
-    #[serde(default)]
-    pub prompt: Option<String>,
-}
-
-/// Human-based decision configuration
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct HumanDecisionConfig {
-    /// Message shown to the operator when picking the transition
-    #[serde(default)]
-    pub message: Option<String>,
-}
-
 /// Retry policy configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RetryPolicy {
@@ -1346,9 +1255,6 @@ pub enum ValidationError {
         label: OutputLabel,
         name: String,
     },
-
-    #[error("State '{state}' defines local variable '{name}', but only an agent step keeps local variables")]
-    LocalVariableOutsideAgent { state: StateId, name: String },
 
     #[error("State '{state}' is a {action_type} step and cannot define variables or artifacts; only agent and script steps can, and decision steps may define variables")]
     DefinitionsNotAllowed {
@@ -1503,10 +1409,6 @@ pub enum ValidationError {
         reason: String,
     },
 
-    // --- Decision correctness (§5.3) ---
-    #[error("State '{state}' uses an agent decision without the required field '{field}'")]
-    AgentDecisionMissingField { state: StateId, field: &'static str },
-
     // --- Variables and context (§5.4) ---
     #[error("State '{state}' references unknown input '{variable}' in field '{field}'")]
     UnknownInputReference {
@@ -1565,12 +1467,9 @@ pub enum ValidationError {
     InvalidGlobalsField { field: String, reason: String },
 
     // --- Environment (R15) ---
-    #[error("Field '{field}' has an unusable image: {reason}")]
-    InvalidImage { field: String, reason: String },
-
     #[error(
-        "State '{0}' sets its own image: per-step images are not supported, set \
-         'globals.image' instead"
+        "State '{0}' sets its own image: per-step images are not supported; every task \
+         runs in the 'task_image' of runtime.yaml"
     )]
     StepImage(StateId),
 }

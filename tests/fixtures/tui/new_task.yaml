@@ -1,13 +1,13 @@
+schema: v2
 name: tui-new-task
 version: 1
 description: >
-  Workflow fixture for starting a task from the interface. It declares one
-  input of each shape the new-task form has to respect — a required string, a
-  boolean with a default and a repository the operator picks from the registry
-  — and stops on a human state, so the test drives the whole creation path
-  without running a single external process. It deliberately declares no
-  `globals.workspace`, so nothing is ever cloned and nothing is written outside
-  the test's temporary root.
+  Workflow fixture for starting a task from the interface. It declares one input of
+  each shape the new-task form has to respect — a required string, a boolean with
+  a default and a repository the operator picks from the registry — and stops on a
+  human decision, so the test drives the whole creation path without running a single
+  external process. It deliberately declares no `globals.workspaces`, so nothing is
+  ever cloned and nothing is written outside the test's temporary root.
 
 inputs:
   - name: ticket
@@ -28,21 +28,20 @@ states:
   review:
     description: A person confirms the task that was just created.
     action:
-      type: human
-      message: "Confirm the new task?"
-      inputs:
-        - name: approval_status
-          type: select
-          required: true
-          options:
-            - approved
-            - rejected
+      type: decision
+      by: human
+      message: Confirm the new task?
+    variables:
+      - name: approval_status
+        type: select
+        options:
+          - approved
+          - rejected
     choices:
-      - approved
-      - rejected
-    transitions:
-      approved: done
-      rejected: aborted
+      approved:
+        next: done
+      rejected:
+        next: aborted
 
   done:
     description: The task was confirmed.

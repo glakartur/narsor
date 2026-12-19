@@ -12,7 +12,7 @@ states:
       type: agent
       model: medium
       effort: medium
-      prompt: Plan it.
+      message: Plan it.
     exit:
       next: check
 
@@ -29,7 +29,7 @@ states:
       model: medium
       effort: low
       ceiling: { model: large, effort: high }
-      prompt: Do it.
+      message: Do it.
     retry_policy:
       max_attempts: 5
       backoff: 0s
@@ -41,7 +41,7 @@ states:
       type: agent
       model: medium
       effort: medium
-      prompt: Review it.
+      message: Review it.
     retry_policy:
       max_attempts: 5
       backoff: 0s

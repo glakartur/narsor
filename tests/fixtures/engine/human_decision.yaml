@@ -1,28 +1,34 @@
+schema: v2
 name: human-decision
 version: 1
 description: >
-  The script runs to completion and a person then chooses which of the two
-  transitions to take. The choice arrives after the action finished, so the
-  engine must resume the step at its decision rather than run the action again.
+  A script runs to completion and a person then chooses which of the two
+  ways on to take, at the `check` gate after it.
 
 states:
-  check:
+  run_check:
     action:
       type: script
       command: ./print_json.sh
       args:
         - '{"choice": "ok", "reason": "every check passed", "variables": {"checked": true}}'
     variables:
-      - { name: checked, description: What the step reports as checked. }
+      - name: checked
+        description: What the step reports as checked.
     choices:
-      - ok
-      - rejected
-    transitions:
-      ok: completed
-      rejected: failed
-    decision:
-      type: human
+      ok:
+        next: check
+
+  check:
+    action:
+      type: decision
+      by: human
       message: Is this good enough to ship?
+    choices:
+      ok:
+        next: completed
+      rejected:
+        next: failed
 
   completed:
     description: Shipped.

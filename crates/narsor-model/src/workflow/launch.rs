@@ -17,6 +17,26 @@ impl TaskLaunchSpec {
     /// too, so a server and a runner of different builds meet as a reported
     /// problem rather than as a runner that dies before it is ready.
     pub fn definition(&self) -> Result<WorkflowDefinition, LaunchDefinitionError> {
+        let definition = self.stored_definition()?;
+        definition
+            .validate()
+            .map_err(|violations| LaunchDefinitionError::Invalid {
+                workflow: self.workflow_id.clone(),
+                violations: violations.iter().map(ToString::to_string).collect(),
+            })?;
+        Ok(definition)
+    }
+
+    /// The workflow definition snapshot as stored, without validation: only
+    /// for paths that read a task's history (its outcome, its steps), never
+    /// to run it.
+    ///
+    /// A spec of a stored-only version
+    /// ([`narsor_protocol::launch::STORED_ONLY_LAUNCH_SPEC_VERSION`]) may
+    /// hold a snapshot in the legacy state shape that this build's
+    /// validation rejects (a decision block leaves a state without an
+    /// action); its states, terminal flags and statuses still read.
+    pub fn stored_definition(&self) -> Result<WorkflowDefinition, LaunchDefinitionError> {
         let value = self
             .definition
             .as_ref()
@@ -35,12 +55,6 @@ impl TaskLaunchSpec {
                 found_version: definition.version,
             });
         }
-        definition
-            .validate()
-            .map_err(|violations| LaunchDefinitionError::Invalid {
-                workflow: self.workflow_id.clone(),
-                violations: violations.iter().map(ToString::to_string).collect(),
-            })?;
         Ok(definition)
     }
 }

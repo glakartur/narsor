@@ -7,7 +7,7 @@ states:
   work:
     action:
       type: agent
-      prompt: Zaimplementuj.
+      message: Zaimplementuj.
     exit:
       next: approval
 

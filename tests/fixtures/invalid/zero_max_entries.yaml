@@ -1,21 +1,21 @@
 # `max_entries` must be at least 1.
+schema: v2
 name: zero-max-entries
 version: 1
 
 states:
   work:
-    max_entries: 0
     action:
       type: agent
       harness: claude-code
-      prompt: Zaimplementuj.
+      message: Zaimplementuj.
     choices:
-      - done
-    transitions:
-      done: finished
+      done:
+        next: finished
+    max_entries: 0
 
   finished:
     description: Koniec.
 
 terminal_states:
-  - finished
+  finished: completed

@@ -453,19 +453,19 @@ mod tests {
     }
 
     const WORKFLOW: &str = r#"
+schema: v2
 name: one-step
 version: 1
 states:
   work:
     action:
       type: agent
-      prompt: Do the work.
-    choices: [done]
-    transitions:
-      done: completed
+      message: Do the work.
+    choices:
+      done: { next: completed }
   completed:
     description: Done.
-terminal_states: [completed]
+terminal_states: { completed: completed }
 "#;
 
     fn spec(workspace: TaskWorkspace) -> TaskLaunchSpec {

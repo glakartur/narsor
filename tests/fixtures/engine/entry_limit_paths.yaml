@@ -1,29 +1,47 @@
+schema: v2
 name: entry-limit-paths
 version: 1
 description: >
-  A limited agent step reached again in ways that are not entries: answers,
-  permission decisions, retries, approval rejections and a gate's comment
-  sent back to it.
+  A limited agent step reached again in ways that are not entries: answers, permission
+  decisions, retries, approval rejections and a gate's comment sent back to it.
+
 states:
   work:
-    action: { type: agent, prompt: work }
-    max_entries: 2
-    retry_policy: { max_attempts: 2, backoff: 0s }
+    action:
+      type: agent
+      message: work
     choices:
-      - label: done
+      done:
         requires_human_approval: true
-      - checked
-    transitions: { done: gate, checked: gate }
+        next: gate
+      checked:
+        next: gate
+    max_entries: 2
+    retry_policy:
+      max_attempts: 2
+      backoff: 0s
+
   gate:
     action:
-      type: human
+      type: decision
+      by: human
       message: review the work
-      inputs:
-        - { name: note, type: text, required: true }
+    variables:
+      - name: note
+        type: text
     choices:
-      - label: revise
+      revise:
         resume_comment_field: note
-      - finish
-    transitions: { revise: work, finish: completed }
-  completed: { description: done }
-terminal_states: [completed]
+        requires_variables:
+          - note
+        next: work
+      finish:
+        requires_variables:
+          - note
+        next: completed
+
+  completed:
+    description: done
+
+terminal_states:
+  completed: completed

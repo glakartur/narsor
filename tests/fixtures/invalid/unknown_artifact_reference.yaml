@@ -1,4 +1,5 @@
 # A template may name only an artifact some step defines (KTD7).
+schema: v2
 name: unknown-artifact-reference
 version: 1
 
@@ -6,23 +7,24 @@ states:
   plan:
     action:
       type: agent
-      prompt: Zaplanuj.
+      message: Zaplanuj.
     artifacts:
-      - { name: plan_doc, description: Dokument planu. }
-    choices: [ready]
-    transitions:
-      ready: work
+      - name: plan_doc
+        description: Dokument planu.
+    choices:
+      ready:
+        next: work
 
   work:
     action:
       type: agent
-      prompt: "Pracuj według {{ artifacts.plan_doc }} i {{ artifacts.unknown }}."
-    choices: [done]
-    transitions:
-      done: finished
+      message: Pracuj według {{ artifacts.plan_doc }} i {{ artifacts.unknown }}.
+    choices:
+      done:
+        next: finished
 
   finished:
     description: Koniec.
 
 terminal_states:
-  - finished
+  finished: completed

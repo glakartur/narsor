@@ -1,9 +1,10 @@
+schema: v2
 name: missing-context-variable
 version: 1
 description: >
-  A state whose argument refers to a context variable nobody ever set. Static
-  validation cannot catch it — the context only exists at runtime — so entering
-  the state must fail the action with a message naming the variable.
+  A state whose argument refers to a context variable nobody ever set. Static validation
+  cannot catch it — the context only exists at runtime — so entering the state must
+  fail the action with a message naming the variable.
 
 states:
   greet:
@@ -13,12 +14,11 @@ states:
       args:
         - '{"choice": "ok", "variables": {"greeting": "{{ context.variables.nobody_set_this }}"}}'
     choices:
-      - ok
-    transitions:
-      ok: completed
+      ok:
+        next: completed
 
   completed:
     description: Done.
 
 terminal_states:
-  - completed
+  completed: completed

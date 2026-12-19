@@ -1209,7 +1209,7 @@ async fn undoing_a_chosen_output_takes_back_its_attempt_and_notes() {
         AgentTurn::Label {
             label: "needs_requirements_revision",
             reason: "no API named",
-            variables: json!({ "local.memory": "A" }),
+            variables: json!({ "memory": "A" }),
             artifacts: json!({}),
             reply: None,
             session: true,
@@ -1232,7 +1232,7 @@ async fn undoing_a_chosen_output_takes_back_its_attempt_and_notes() {
             Script::Answer(json!({
                 "decision": "choose_output",
                 "label": "plan_ready",
-                "variables": { "local.memory": "B" },
+                "variables": { "memory": "B" },
                 "confidence": "high",
             })),
         )],
@@ -1243,7 +1243,7 @@ async fn undoing_a_chosen_output_takes_back_its_attempt_and_notes() {
         execution.metadata["engine"]["step_attempts"]["plan"]["attempts"].clone()
     };
     let memory = |execution: &WorkflowExecution| {
-        execution.metadata["engine"]["step_locals"]["plan"]["local.memory"].clone()
+        execution.metadata["engine"]["step_locals"]["plan"]["memory"].clone()
     };
     assert_eq!(attempts(&execution).as_array().map(Vec::len), Some(2));
     assert_eq!(memory(&execution), json!("B"));
@@ -1409,17 +1409,16 @@ async fn a_decision_of_a_cancelled_execution_cannot_be_undone() {
 /// the conductor's choice leads into it, and it is still running when the
 /// choice is undone.
 const SLOW_AFTER_AGENT: &str = r#"
+schema: v2
 name: slow-after-agent
 version: 1
 states:
   work:
     action:
       type: agent
-      prompt: Implement the feature.
+      message: Implement the feature.
     choices:
-      - implemented
-    transitions:
-      implemented: slow
+      implemented: { next: slow }
   slow:
     action:
       type: script
@@ -1427,9 +1426,7 @@ states:
       args:
         - "30"
     choices:
-      - ok
-    transitions:
-      ok: finished
+      ok: { next: finished }
   finished:
     description: Done.
 terminal_states:

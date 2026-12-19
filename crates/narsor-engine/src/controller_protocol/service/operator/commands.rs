@@ -12,6 +12,7 @@ use crate::orchestration::{
     TaskRecord, RETIRED_CONDUCTOR_HARNESS,
 };
 use narsor_protocol::controller::MAIN_THREAD_ID;
+use narsor_protocol::launch::unrunnable_launch_spec_version;
 
 impl ProtocolService {
     /// Queues an operator command (interrupt, transition, restart) for the
@@ -134,6 +135,14 @@ impl ProtocolService {
                 RETIRED_CONDUCTOR_HARNESS,
             ));
         }
+        // A transition or a step choice runs the workflow on: a task this
+        // build does not run is refused before its snapshot is checked.
+        if matches!(
+            command,
+            OperatorCommand::Transition { .. } | OperatorCommand::SelectStep { .. }
+        ) {
+            refuse_unrunnable(record)?;
+        }
         if let Some(reason) = record.operator_command_refusal(command) {
             return Err(ProtocolError::conflict("operator_command_refused", reason));
         }
@@ -222,6 +231,16 @@ impl ProtocolService {
                 }
                 other => ProtocolError::Internal(other.to_string()),
             })
+    }
+}
+
+/// Refuses a command that would run `record` when this build does not run
+/// its launch spec version: the task's history still reads, but it is
+/// archived and created again.
+pub(crate) fn refuse_unrunnable(record: &TaskRecord) -> ProtocolResult<()> {
+    match unrunnable_launch_spec_version(u64::from(record.launch_spec.version)) {
+        Some(problem) => Err(ProtocolError::bad_request("task_unrunnable", problem)),
+        None => Ok(()),
     }
 }
 

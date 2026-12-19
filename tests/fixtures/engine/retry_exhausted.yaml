@@ -1,9 +1,10 @@
+schema: v2
 name: retry-exhausted
 version: 1
 description: >
-  A state whose script always dies by signal, under a global policy of two
-  attempts. The retries run out and the action fails, which fails the execution
-  without taking any transition.
+  A state whose script always dies by signal, under a global policy of two attempts.
+  The retries run out and the action fails, which fails the execution without taking
+  any transition.
 
 globals:
   retry_policy:
@@ -17,14 +18,13 @@ states:
       command: ./flaky_crash.sh
       args:
         - attempts.txt
-        - "99"
+        - '99'
     choices:
-      - success
-    transitions:
-      success: completed
+      success:
+        next: completed
 
   completed:
     description: Unreachable in practice.
 
 terminal_states:
-  - completed
+  completed: completed

@@ -403,31 +403,30 @@ fn check_syntax_ignores_unset_variables_but_reports_broken_syntax() {
 fn declaring_workflow() -> narsor_engine::domain::WorkflowDefinition {
     narsor_engine::workflow::load_from_str(
         r#"
+schema: v2
 name: declared-names
 version: 1
 states:
   plan:
-    action: { type: agent, prompt: plan }
+    action: { type: agent, message: plan }
     artifacts:
       - { name: plan_doc, description: The plan document. }
-    choices: [ready]
-    transitions: { ready: work }
+    choices:
+      ready: { next: work }
   work:
-    action: { type: agent, prompt: work }
+    action: { type: agent, message: work }
     variables:
       - { name: requirements_blocker, description: What blocks the requirements. }
-    choices: [done]
-    transitions: { done: gate }
+    choices:
+      done: { next: gate }
   gate:
-    action:
-      type: human
-      message: Review.
-      inputs:
-        - { name: comment, type: text, required: false }
-    choices: [approve]
-    transitions: { approve: finished }
+    action: { type: decision, by: human, message: Review. }
+    variables:
+      - { name: comment, type: text }
+    choices:
+      approve: { next: finished }
   finished: { description: done }
-terminal_states: [finished]
+terminal_states: { finished: completed }
 "#,
     )
     .expect("the workflow loads")
@@ -575,20 +574,19 @@ fn an_unknown_task_field_is_an_error_and_filters_stay_unsupported() {
 #[test]
 fn a_workflow_may_use_task_fields_in_prompts_and_workspace() {
     let yaml = r#"
+schema: v2
 name: labelled
 version: 1
 globals:
-  workspace:
-    type: git
-    repository: "{{ task.ticket }}"
+  workspaces:
+    repository: { primary: true, repository: '{{ task.ticket }}' }
 states:
   plan:
     action:
       type: agent
-      prompt: "Ticket {{ task.ticket }}: {{ task.title }}"
-    choices: [done]
-    transitions:
-      done: completed
+      message: "Ticket {{ task.ticket }}: {{ task.title }}"
+    choices:
+      done: { next: completed }
 "#;
     narsor_engine::workflow::load_from_str(yaml).expect("task.* passes validation");
 }
@@ -632,7 +630,7 @@ states:
   work:
     action:
       type: agent
-      prompt: x
+      message: x
     variables:
       - name: notes
       - name: flag
@@ -832,8 +830,8 @@ fn a_stored_definition_with_a_string_prompt_still_loads() {
 #[test]
 fn a_list_of_parts_survives_storing_and_loading() {
     let yaml = PARTS_WORKFLOW.replace(
-        "prompt: x",
-        "prompt:\n        - first\n        - when: [context.notes, context.flag]\n          text: second",
+        "message: x",
+        "message:\n        - first\n        - when: [context.notes, context.flag]\n          text: second",
     );
     let definition = narsor_engine::workflow::load_from_str(&yaml).unwrap();
 
@@ -855,8 +853,8 @@ fn a_list_of_parts_survives_storing_and_loading() {
 #[test]
 fn a_condition_without_references_does_not_load() {
     let yaml = PARTS_WORKFLOW.replace(
-        "prompt: x",
-        "prompt:\n        - when: []\n          text: second",
+        "message: x",
+        "message:\n        - when: []\n          text: second",
     );
 
     assert!(narsor_engine::workflow::load_from_str(&yaml).is_err());
@@ -898,7 +896,7 @@ impl WorkspaceValues for EveryWorkspaceHasEverything {
 fn workspace_definition() -> narsor_engine::domain::WorkflowDefinition {
     narsor_engine::workflow::load_from_str(
         "schema: v2\nname: ws\nversion: 1\nglobals:\n  workspaces:\n    code:\n      \
-         primary: true\nstates:\n  work:\n    action: { type: agent, prompt: p }\n    \
+         primary: true\nstates:\n  work:\n    action: { type: agent, message: p }\n    \
          variables:\n      - { name: cfg }\n    exit: { next: done }\n  done:\n    \
          description: end\nterminal_states:\n  done: completed\n",
     )
@@ -1164,9 +1162,10 @@ fn only_the_variable_of_a_reference_counts_as_a_context_reference() {
 #[test]
 fn a_workspace_reference_in_the_workspace_setting_of_a_new_task_is_an_unknown_name() {
     let definition = narsor_engine::workflow::load_from_str(
-        "name: early\nversion: 1\nglobals:\n  workspace:\n    type: local\n    path: \"{{ context.workspace.code.pr_url }}\"\n\
-         states:\n  work:\n    action: { type: agent, prompt: p }\n    choices: [done]\n    \
-         transitions: { done: finished }\n  finished: { description: end }\nterminal_states: [finished]\n",
+        "schema: v2\nname: early\nversion: 1\nglobals:\n  workspaces:\n    code:\n      primary: true\n      \
+         path: \"{{ context.workspace.code.pr_url }}\"\nstates:\n  work:\n    \
+         action: { type: agent, message: p }\n    choices:\n      done: { next: finished }\n  \
+         finished: { description: end }\nterminal_states: { finished: completed }\n",
     )
     .expect("the workflow loads");
 

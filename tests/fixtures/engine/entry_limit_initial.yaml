@@ -1,11 +1,22 @@
+schema: v2
 name: entry-limit-initial
 version: 1
 description: An initial state that may be entered once.
+
 states:
   review:
-    action: { type: agent, prompt: review }
+    action:
+      type: agent
+      message: review
+    choices:
+      again:
+        next: review
+      done:
+        next: completed
     max_entries: 1
-    choices: [again, done]
-    transitions: { again: review, done: completed }
-  completed: { description: done }
-terminal_states: [completed]
+
+  completed:
+    description: done
+
+terminal_states:
+  completed: completed

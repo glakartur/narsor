@@ -1,8 +1,8 @@
+schema: v2
 name: reasoned-choice
 version: 1
 description: >
-  One script state that gives its choice with a reason, and one that gives
-  none.
+  One script state that gives its choice with a reason, and one that gives none.
 
 states:
   check:
@@ -12,9 +12,8 @@ states:
       args:
         - '{"choice": "done", "reason": "all checks are green"}'
     choices:
-      - done
-    transitions:
-      done: quiet
+      done:
+        next: quiet
 
   quiet:
     action:
@@ -23,12 +22,11 @@ states:
       args:
         - '{"choice": "done"}'
     choices:
-      - done
-    transitions:
-      done: completed
+      done:
+        next: completed
 
   completed:
     description: Done.
 
 terminal_states:
-  - completed
+  completed: completed

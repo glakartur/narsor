@@ -11,16 +11,20 @@
 //!
 //! Three cases, in this order:
 //!
-//! * the definition declares `globals.workspace: { type: git, ... }` — the
+//! The primary repository of `globals.workspaces` is checked out in a folder
+//! named after its workspace name (`code:` lands in `code/`), whatever the
+//! registry id, remote or path it comes from.
+//!
+//! * the primary repository is `{ type: git, repository: ... }` — the
 //!   `repository` field may still hold a `{{ inputs.* }}` template, so it is
 //!   expanded against the inputs first and the result is then resolved
 //!   **registry first** (see [`resolve_repository`]): a value that names an
 //!   entry of `{catalog}/repositories/` provisions from that entry's `remote`,
 //!   and anything else is handed to [`WorkspaceProvisioner`] as a raw git
 //!   remote (whatever `git clone` accepts, including a local path);
-//! * the definition declares `{ type: local, path: ... }` — the path is
+//! * the primary repository is `{ type: local, path: ... }` — the path is
 //!   expanded the same way and its contents are copied into the workspace;
-//! * the definition declares no workspace at all — an empty directory
+//! * the definition declares no repository at all — an empty directory
 //!   `{work}/tasks/{execution_id}/code/workspace` is created and used. A
 //!   workflow whose scripts live outside the repository (the usual shape of a
 //!   smoke test) needs nothing more, and an empty directory is a better default
@@ -133,7 +137,8 @@ pub enum TaskError {
     #[error("workspace '{0}' needs a repository chosen when the task is created")]
     ChosenRepository(String),
 
-    /// A `{{ ... }}` inside `globals.workspace` could not be expanded.
+    /// A `{{ ... }}` inside a repository of `globals.workspaces` could not be
+    /// expanded.
     #[error("Could not expand the workspace template: {0}")]
     Template(#[from] TemplateError),
 
@@ -330,7 +335,10 @@ pub fn workspace_request(
     if let Some(chosen) = definition.chosen_repositories().next() {
         return Err(TaskError::ChosenRepository(chosen.name.clone()));
     }
-    let Some(spec) = definition.primary_workspace_spec() else {
+    let Some((name, spec)) = definition
+        .primary_repository()
+        .and_then(|primary| Some((primary.name.as_str(), primary.workspace_spec()?)))
+    else {
         return Ok(None);
     };
     let spec = &spec;
@@ -338,7 +346,7 @@ pub fn workspace_request(
     let context = Context::new();
     let scope = TemplateScope::new(inputs, &context);
     let render = |template: &str, field: &str| -> Result<String> {
-        Ok(scope.render(template, &format!("globals.workspace.{field}"))?)
+        Ok(scope.render(template, &format!("globals.workspaces.{name}.{field}"))?)
     };
 
     let spec = match spec {
@@ -349,14 +357,14 @@ pub fn workspace_request(
         } => {
             let repository = render(repository, "repository")?;
             let git_ref = match git_ref {
-                Some(git_ref) => Some(render(git_ref, "ref")?),
+                Some(git_ref) => Some(render(git_ref, "base_branch")?),
                 None => None,
             };
-            resolve_repository(catalog, &repository, git_ref.as_deref())?
+            resolve_repository(catalog, name, &repository, git_ref.as_deref())?
         }
         WorkspaceSpec::Local { path, .. } => {
             let path = render(path, "path")?;
-            RepositorySpec::local(repository_name(&path), PathBuf::from(path))
+            RepositorySpec::local(name, PathBuf::from(path))
         }
     };
 
@@ -369,20 +377,22 @@ pub fn workspace_request(
 ///
 /// `docs/dev/workflow-schema.md` §3.2 defines `repository` as the id of a registered
 /// repository, so the value is looked up in `{catalog}/repositories/` first.
-/// A hit provisions from the entry's `remote`, checks out its `default_branch`
-/// when the workflow declares no `ref` of its own, and names the checkout
-/// directory after the entry's id — an id the registry already validated as a
-/// usable directory name.
+/// A hit provisions from the entry's `remote` and checks out its
+/// `default_branch` when the workflow declares no `base_branch` of its own.
 ///
 /// A miss keeps the behaviour the CLI had before a registry existed: the value
 /// is handed to `git clone` as a raw remote, which is what makes a workflow
 /// carrying a URL or a local path — `tests/fixtures/implement_feature.yaml`
 /// among them — keep working unchanged.
 ///
+/// Either way the checkout lands in the folder `name`: the workspace name
+/// the workflow gives the repository in `globals.workspaces`.
+///
 /// Which branch was taken is logged at `debug`, because "it cloned something
 /// other than what I expected" is otherwise a silent difference.
 pub fn resolve_repository(
     catalog: &Path,
+    name: &str,
     repository: &str,
     git_ref: Option<&str>,
 ) -> Result<RepositorySpec> {
@@ -401,7 +411,7 @@ pub fn resolve_repository(
                 "resolved the workspace repository from the registry"
             );
             Ok(
-                RepositorySpec::git(entry.checkout_name(), entry.remote.clone(), git_ref)
+                RepositorySpec::git(name, entry.remote.clone(), git_ref)
                     .with_ref_origin(ref_origin),
             )
         }
@@ -410,12 +420,10 @@ pub fn resolve_repository(
                 repository = %repository,
                 "no registry entry for the workspace repository — using it as a raw git remote"
             );
-            Ok(RepositorySpec::git(
-                repository_name(repository),
-                repository,
-                git_ref.map(ToString::to_string),
+            Ok(
+                RepositorySpec::git(name, repository, git_ref.map(ToString::to_string))
+                    .with_ref_origin(git_ref.map(|_| RefOrigin::Workflow)),
             )
-            .with_ref_origin(git_ref.map(|_| RefOrigin::Workflow)))
         }
     }
 }
@@ -878,7 +886,7 @@ name: planned
 version: 1
 states:
   plan:
-    action: { type: agent, prompt: x, plan: true }
+    action: { type: agent, message: x, plan: true }
     exit: { next: done }
   done:
     description: end
@@ -915,5 +923,78 @@ terminal_states:
 
         let definition = definition.expect("a definition pinned by an older version loads");
         assert!(definition.states.contains_key("plan"));
+    }
+
+    /// A workflow whose primary workspace `code` takes `source` (the
+    /// `repository: ...` or `path: ...` line).
+    fn on_code(source: &str) -> WorkflowDefinition {
+        load_from_str(&format!(
+            "schema: v2\nname: on-code\nversion: 1\nglobals:\n  workspaces:\n    code:\n      \
+             primary: true\n      {source}\nstates:\n  work:\n    \
+             action: {{ type: agent, message: m }}\n    choices:\n      done: {{ next: end }}\n  \
+             end: {{ description: end }}\nterminal_states: {{ end: completed }}\n"
+        ))
+        .expect("the workflow loads")
+    }
+
+    /// A catalogue with the repository `team/api` of a registered set.
+    fn catalog_with_set_repository() -> PathBuf {
+        let catalog = std::env::temp_dir().join(format!("narsor-tasks-{}", uuid::Uuid::new_v4()));
+        let set = catalog.join("sets/team/repositories");
+        fs::create_dir_all(&set).expect("create the set's repositories");
+        fs::write(
+            set.join("api.yaml"),
+            "name: API\nprovider: git\nremote: https://example.com/team/api.git\n",
+        )
+        .expect("write the set entry");
+        fs::write(
+            catalog.join("catalog-sets.yaml"),
+            "sets:\n  - prefix: team\n    url: https://example.com/team/catalog.git\n    \
+             file: narsor-set.yaml\n",
+        )
+        .expect("register the set");
+        catalog
+    }
+
+    #[test]
+    fn the_primary_repository_checks_out_under_its_workspace_name() {
+        let catalog = catalog_with_set_repository();
+        let cases = [
+            ("repository: team/api", "https://example.com/team/api.git"),
+            (
+                "repository: https://example.com/other/api.git",
+                "https://example.com/other/api.git",
+            ),
+            ("path: /srv/sources/api", "/srv/sources/api"),
+        ];
+
+        for (source, expected) in cases {
+            let request = workspace_request(&catalog, &on_code(source), &Map::new())
+                .expect("the request is built")
+                .expect("the workflow declares a repository");
+
+            assert_eq!(request.primary.name, "code", "{source}");
+            let origin = match &request.primary.source {
+                crate::workspace::RepositorySource::Git { remote, .. } => remote.clone(),
+                crate::workspace::RepositorySource::Local { path } => path.display().to_string(),
+            };
+            assert_eq!(origin, expected, "{source}");
+        }
+        let _ = fs::remove_dir_all(&catalog);
+    }
+
+    #[test]
+    fn a_template_error_in_a_repository_names_its_workspaces_path() {
+        let definition = on_code("repository: \"{{ inputs.missing }}\"");
+
+        let error = workspace_request(Path::new("."), &definition, &Map::new())
+            .expect_err("the input is not declared");
+
+        assert!(
+            error
+                .to_string()
+                .contains("globals.workspaces.code.repository"),
+            "{error}"
+        );
     }
 }

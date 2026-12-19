@@ -18,26 +18,30 @@ use serde_json::Value;
 /// even see) since the task was created.
 /// Version 4 replaced the single `workspace` source with a list of named
 /// repositories, each with its branch, for workflows of several repositories.
-/// Version 5 is a version 4 spec whose definition snapshot is in the unified
-/// state shape (`schema: v2` without legacy markers). Only such a spec is
-/// written as version 5, so a runner older than the shape refuses it by its
-/// version instead of failing on the snapshot, and still runs the rest.
+/// Version 5 is a version 4 spec whose definition snapshot is in the current
+/// workflow form (`schema: v2`, unified state shape). It is the only version
+/// this build writes and the only version it runs.
 pub const TASK_LAUNCH_SPEC_VERSION: u32 = 5;
 
-/// The version of a spec whose definition is in the legacy state shape, or
-/// that has none. Still written, and read, beside [`TASK_LAUNCH_SPEC_VERSION`].
-pub const LEGACY_SHAPE_LAUNCH_SPEC_VERSION: u32 = 4;
+/// The version of a spec stored before [`TASK_LAUNCH_SPEC_VERSION`]: its
+/// definition snapshot is in the legacy state shape, or it has none.
+///
+/// This build still reads it, so the store, the task list, the archive, the
+/// history and reader workloads work for such a task. It never writes it and
+/// never runs it: see [`unrunnable_launch_spec_version`].
+pub const STORED_ONLY_LAUNCH_SPEC_VERSION: u32 = 4;
 
 /// Why this build cannot read a spec of `version`, or `None` when it can.
+///
+/// Reading is wider than running: a spec this function accepts can still be
+/// refused by [`unrunnable_launch_spec_version`].
 pub fn unsupported_launch_spec_version(version: u64) -> Option<String> {
-    let readable =
-        u64::from(LEGACY_SHAPE_LAUNCH_SPEC_VERSION)..=u64::from(TASK_LAUNCH_SPEC_VERSION);
+    let readable = u64::from(STORED_ONLY_LAUNCH_SPEC_VERSION)..=u64::from(TASK_LAUNCH_SPEC_VERSION);
     if readable.contains(&version) {
         return None;
     }
-    let reads = format!(
-        "this build reads {LEGACY_SHAPE_LAUNCH_SPEC_VERSION} to {TASK_LAUNCH_SPEC_VERSION}"
-    );
+    let reads =
+        format!("this build reads {STORED_ONLY_LAUNCH_SPEC_VERSION} to {TASK_LAUNCH_SPEC_VERSION}");
     Some(if version > u64::from(TASK_LAUNCH_SPEC_VERSION) {
         format!(
             "task launch spec version {version} was written by a newer Narsor build ({reads}); \
@@ -50,6 +54,27 @@ pub fn unsupported_launch_spec_version(version: u64) -> Option<String> {
              list and cannot be upgraded faithfully — archive the task and create it again"
         )
     })
+}
+
+/// Why this build cannot run (launch or resume) a spec of `version`, or
+/// `None` when it can.
+///
+/// Call it only on run paths. Paths that only read a stored task (the store,
+/// the archive, the history, reader workloads) use
+/// [`unsupported_launch_spec_version`], which also accepts
+/// [`STORED_ONLY_LAUNCH_SPEC_VERSION`].
+pub fn unrunnable_launch_spec_version(version: u64) -> Option<String> {
+    if let Some(problem) = unsupported_launch_spec_version(version) {
+        return Some(problem);
+    }
+    if version == u64::from(TASK_LAUNCH_SPEC_VERSION) {
+        return None;
+    }
+    Some(format!(
+        "task launch spec version {version} was written for a workflow form this build \
+         does not run (this build runs version {TASK_LAUNCH_SPEC_VERSION}); its history \
+         still reads, but the task cannot start or resume — archive the task and create it again"
+    ))
 }
 
 /// Who assembles the environment of a task (Phase B of the one-backend
@@ -128,8 +153,10 @@ pub struct LaunchSpecEnvelope {
     /// The server's default harness at creation (controller specs only).
     #[serde(default)]
     pub default_harness: Option<String>,
-    /// The base image the server resolved from the workflow or repository
-    /// (controller specs only).
+    /// Historic, read from stored specs, never written: the base image an
+    /// older server resolved from the workflow or the repository (controller
+    /// specs only). Kept so a stored spec's digest still verifies; a
+    /// controller ignores it.
     #[serde(default)]
     pub base_image: Option<Value>,
     /// `sha256:` digest of every other field; of a controller spec, of every
@@ -156,9 +183,16 @@ mod tests {
     }
 
     #[test]
-    fn both_written_versions_are_readable() {
+    fn a_stored_only_version_reads_but_does_not_run() {
         assert_eq!(unsupported_launch_spec_version(4), None);
         assert_eq!(unsupported_launch_spec_version(5), None);
+        assert_eq!(unrunnable_launch_spec_version(5), None);
+
+        let message = unrunnable_launch_spec_version(4).expect("refused");
+        assert!(
+            message.contains("archive the task and create it again"),
+            "{message}"
+        );
     }
 
     #[test]
@@ -183,7 +217,7 @@ mod tests {
 
         let envelope: LaunchSpecEnvelope = serde_json::from_value(value).unwrap();
 
-        assert_eq!(envelope.version, LEGACY_SHAPE_LAUNCH_SPEC_VERSION);
+        assert_eq!(envelope.version, STORED_ONLY_LAUNCH_SPEC_VERSION);
         assert_eq!(envelope.ticket.as_deref(), Some("NAR-001"));
         assert_eq!(envelope.title.as_deref(), Some("Poprawa formularza"));
         assert_eq!(envelope.definition, Some(json!({"id": "wf"})));

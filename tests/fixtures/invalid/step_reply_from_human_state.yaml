@@ -1,29 +1,29 @@
 # `{{ steps.X.reply }}` must name an agent state: a human gate has no reply.
+schema: v2
 name: step-reply-from-human-state
 version: 1
 
 states:
   gate:
     action:
-      type: human
+      type: decision
+      by: human
       message: Zatwierdź.
     choices:
-      - approved
-    transitions:
-      approved: work
+      approved:
+        next: work
 
   work:
     action:
       type: agent
       harness: claude-code
-      prompt: "Popraw: {{ steps.gate.reply }}"
+      message: 'Popraw: {{ steps.gate.reply }}'
     choices:
-      - done
-    transitions:
-      done: finished
+      done:
+        next: finished
 
   finished:
     description: Koniec.
 
 terminal_states:
-  - finished
+  finished: completed

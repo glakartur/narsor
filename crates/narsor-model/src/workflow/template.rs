@@ -148,8 +148,7 @@ pub struct TemplateScope<'a> {
 /// local variables it defines, and the history of its earlier attempts.
 #[derive(Debug, Clone, Copy)]
 pub struct StepMemory<'a> {
-    /// The values kept from earlier attempts, keyed by the declared name
-    /// (`memory`, or `local.memory` in the older shape).
+    /// The values kept from earlier attempts, keyed by the declared name.
     pub locals: &'a Map<String, Value>,
     /// The step's variable definitions: a local one without a value renders
     /// as empty text (R14).
@@ -160,16 +159,11 @@ pub struct StepMemory<'a> {
 
 impl StepMemory<'_> {
     /// The local variable `{{ local.NAME }}` reads: declared with
-    /// `scope: local` as `NAME`, or as `local.NAME` in the older shape.
+    /// `scope: local` as `NAME`.
     fn declared_local(&self, name: &str) -> Option<&VariableDefinition> {
-        self.definitions.iter().find(|variable| {
-            variable.is_local()
-                && variable
-                    .name
-                    .strip_prefix(LOCAL_VARIABLE_PREFIX)
-                    .unwrap_or(&variable.name)
-                    == name
-        })
+        self.definitions
+            .iter()
+            .find(|variable| variable.is_local() && variable.name == name)
     }
 
     fn local(&self, name: &str) -> Option<&Value> {

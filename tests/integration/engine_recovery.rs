@@ -1099,7 +1099,7 @@ async fn a_recovered_step_keeps_its_history_and_notes() {
         AgentTurn::Label {
             label: "needs_requirements_revision",
             reason: "no API named",
-            variables: json!({ "local.memory": "A" }),
+            variables: json!({ "memory": "A" }),
             artifacts: json!({}),
             reply: None,
             session: true,

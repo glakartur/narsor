@@ -46,6 +46,13 @@ impl ProtocolService {
             .iter()
             .any(|receipt| receipt.idempotency_key == request.idempotency_key);
         if !is_retry {
+            if matches!(
+                command,
+                crate::orchestration::OwnerCommand::Resume
+                    | crate::orchestration::OwnerCommand::Start
+            ) {
+                crate::controller_protocol::service::operator::refuse_unrunnable(&record)?;
+            }
             self.require_owner_command_available(&record, command, request.expected_generation)?;
         }
         let outcome = self.apply_command_on(

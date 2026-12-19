@@ -117,6 +117,7 @@ pub trait ContractTarget: Send + Sync + Sized + 'static {
 /// the terminal one. The simulated runner stands in `work` until the owner
 /// moves it on ([`Harness::finish`]).
 pub const WORKFLOW: &str = r#"
+schema: v2
 name: contract-task
 version: 1
 states:
@@ -125,12 +126,11 @@ states:
       type: script
       command: sh
       args: [-c, "printf '{\"choice\": \"done\"}'"]
-    choices: [done]
-    transitions:
-      done: completed
+    choices:
+      done: { next: completed }
   completed:
     description: Done.
-terminal_states: [completed]
+terminal_states: { completed: completed }
 "#;
 
 /// [`WORKFLOW`], parsed.

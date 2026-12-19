@@ -20,8 +20,8 @@ pub type WorkspaceId = String;
 /// ```
 ///
 /// `path` stays the directory a single-repository task has always worked in:
-/// the primary repository itself, so a converted `v1` workflow sees exactly
-/// what it saw before. Code that needs the other repositories or the parent
+/// the primary repository itself, so a single-repository workflow sees
+/// exactly what it always saw. Code that needs the other repositories or the parent
 /// uses [`Workspace::root_dir`] and [`Workspace::repository_paths`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Workspace {
@@ -201,7 +201,9 @@ impl Workspace {
 /// none.
 pub const FALLBACK_WORKSPACE_NAME: &str = "workspace";
 
-/// The directory name a remote or path is checked out into.
+/// A short label for a remote or path outside the registry: its last segment
+/// without `.git`. A label only (in headers and errors); a checkout always
+/// lands in the folder of its workspace name.
 pub fn repository_name(remote: &str) -> String {
     let trimmed = remote.trim_end_matches('/');
     let last = trimmed

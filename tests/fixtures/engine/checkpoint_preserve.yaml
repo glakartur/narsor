@@ -1,17 +1,18 @@
+schema: v2
 name: checkpoint-preserve
 version: 1
 description: >
-  One script state, run over a workspace whose workflow declares
-  preserve_paths. Used to prove that preserve_paths reaches a real checkpoint
-  capture through the engine's own write_checkpoint hook, not just capture()
-  called directly.
+  One script state, run over a workspace whose workflow declares preserve_paths. Used
+  to prove that preserve_paths reaches a real checkpoint capture through the engine's
+  own write_checkpoint hook, not just capture() called directly.
 
 globals:
-  workspace:
-    type: local
-    path: .
-    preserve_paths:
-      - secret.local
+  workspaces:
+    workspace:
+      primary: true
+      path: .
+      preserve_paths:
+        - secret.local
 
 states:
   first:
@@ -21,12 +22,11 @@ states:
       args:
         - '{"choice": "done"}'
     choices:
-      - done
-    transitions:
-      done: completed
+      done:
+        next: completed
 
   completed:
     description: Done.
 
 terminal_states:
-  - completed
+  completed: completed

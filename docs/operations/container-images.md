@@ -42,8 +42,8 @@ avoids that).
 
 **No image contains a harness.** Narsor does not depend on Claude Code,
 Codex or any other harness. Put the harness your tasks use in your own task
-base image (the workflow's `globals.image`) or deliver it as a tool image of
-your own.
+base image (`task_image` in `runtime/runtime.yaml`) or deliver it as a tool
+image of your own.
 
 ## Check, mirror or build
 
@@ -102,7 +102,7 @@ a tool image of your own.
 
 ## The task base image
 
-The main container runs the task's image (see [Task image precedence](../user/catalogue.md#task-image-precedence-and-digests)) with its command replaced
+The main container runs the task's image (see [Task image and digests](../user/catalogue.md#task-image-and-digests)) with its command replaced
 by `/opt/narsor/bin/narsor-runner`. The runner checks the contract before any
 work and reports a readable `base_image_contract` problem otherwise:
 

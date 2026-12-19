@@ -1,7 +1,7 @@
 //! Registry of the repositories a workflow may name by id.
 //!
-//! `docs/dev/workflow-schema.md` §3.2 describes `globals.workspace.repository` as "the
-//! id of a repository registered in the system". This module is that system: a
+//! `docs/dev/workflow-schema.md` describes `globals.workspaces.<name>.repository`
+//! as the id of a repository registered in the system. This module is that system: a
 //! small, file-backed catalogue mapping a stable id to a git remote, so a
 //! definition can say `repository: acme-api` instead of embedding a URL that
 //! changes when the hosting does.
@@ -21,8 +21,8 @@
 //!
 //! When a workflow runs, the expanded `repository` value is looked up here
 //! **first**. A hit provisions from the entry's `remote` (and its
-//! `default_branch` when the workflow declares no `ref`; an explicit `ref`
-//! always wins, and with neither the remote's `HEAD` is used); a miss falls back to
+//! `default_branch` when the workflow declares no `base_branch`; an explicit
+//! `base_branch` always wins, and with neither the remote's `HEAD` is used); a miss falls back to
 //! treating the value as a raw git remote — a URL or a local path — which is
 //! what the CLI did before a registry existed. Nothing that worked before stops
 //! working, and a registered id simply wins over that fallback.

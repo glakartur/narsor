@@ -256,7 +256,7 @@ mod catalog_sets {
             format!(
                 "schema: v2\nname: on\nversion: 1\nglobals:\n  workspaces:\n    \
                  code: {{ primary: true, repository: {repository} }}\n\
-                 states:\n  done:\n    description: done\nterminal_states: [done]\n"
+                 states:\n  done:\n    description: done\nterminal_states:\n  done: completed\n"
             )
         };
         let entry = "url: https://git.example.com/api.git\n";

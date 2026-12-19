@@ -679,7 +679,7 @@ async fn artifacts_and_declared_variables_reach_the_prompt() {
     assert_eq!(prompts[1], "Work from docs/plan.md.");
 }
 
-/// A step's `local.*` variable is its own: it never reaches the context.
+/// A step's `scope: local` variable is its own: it never reaches the context.
 #[tokio::test]
 async fn a_local_variable_stays_out_of_the_context() {
     let harness = Harness::new();
@@ -689,7 +689,7 @@ async fn a_local_variable_stays_out_of_the_context() {
             AgentTurn::Label {
                 label: "ready",
                 reason: "",
-                variables: json!({ "local.notes": "tried the short plan" }),
+                variables: json!({ "notes": "tried the short plan" }),
                 artifacts: json!({ "plan_doc": "docs/plan.md" }),
                 reply: None,
                 session: true,
@@ -701,7 +701,7 @@ async fn a_local_variable_stays_out_of_the_context() {
 
     assert_eq!(execution.status, ExecutionStatus::Completed);
     assert!(
-        !execution.context.variables.contains_key("local.notes"),
+        !execution.context.variables.contains_key("notes"),
         "{:?}",
         execution.context.variables
     );
@@ -1188,7 +1188,7 @@ async fn a_manual_transition_runs_a_step_on_its_limit() {
 }
 
 // ---------------------------------------------------------------------------
-// U5: the step's memory (`local.*`) and the history of its entries
+// U5: the step's memory (`scope: local`) and the history of its entries
 // ---------------------------------------------------------------------------
 
 /// The first line of the history block the engine adds to a prompt.
@@ -1306,9 +1306,9 @@ async fn the_fourth_entry_lists_the_three_earlier_choices() {
 async fn a_local_note_survives_until_it_is_replaced() {
     let harness = Harness::new();
     let mut turns = Vec::new();
-    turns.extend(revision("first", json!({ "local.memory": "A" })));
+    turns.extend(revision("first", json!({ "memory": "A" })));
     turns.extend(revision("second", json!({})));
-    turns.extend(revision("third", json!({ "local.memory": "B" })));
+    turns.extend(revision("third", json!({ "memory": "B" })));
     turns.push(choice("plan_ready", "planned", json!({})));
     let (agent, execution) = run_history(&harness, |_| {}, turns).await;
 
@@ -1331,7 +1331,7 @@ async fn a_local_note_survives_until_it_is_replaced() {
     );
     assert_eq!(
         execution.metadata["engine"]["step_locals"]["plan"],
-        json!({ "local.memory": "B" })
+        json!({ "memory": "B" })
     );
 }
 
@@ -1484,7 +1484,7 @@ async fn a_reprompt_adds_no_attempt() {
         |_| {},
         vec![
             choice("noted", "kept a note", json!({})),
-            choice("noted", "kept a note", json!({ "local.note": "n" })),
+            choice("noted", "kept a note", json!({ "note": "n" })),
             AgentTurn::label("drafted", "drafted"),
             choice("plan_ready", "planned", json!({})),
         ],
@@ -1513,7 +1513,7 @@ async fn a_reprompt_adds_no_attempt() {
 async fn a_required_note_kept_from_an_earlier_attempt_satisfies_the_choice() {
     let harness = Harness::new();
     let mut turns = Vec::new();
-    turns.extend(revision("no API named", json!({ "local.note": "kept" })));
+    turns.extend(revision("no API named", json!({ "note": "kept" })));
     turns.push(choice("noted", "the note still holds", json!({})));
     turns.push(AgentTurn::label("drafted", "drafted"));
     turns.push(choice("plan_ready", "planned", json!({})));
@@ -1529,17 +1529,17 @@ async fn a_required_note_kept_from_an_earlier_attempt_satisfies_the_choice() {
 async fn a_local_note_is_not_a_context_variable() {
     let harness = Harness::new();
     let mut turns = Vec::new();
-    turns.extend(revision("no API named", json!({ "local.memory": "A" })));
+    turns.extend(revision("no API named", json!({ "memory": "A" })));
     turns.push(choice("plan_ready", "planned", json!({})));
     let (_agent, execution) = run_history(&harness, |_| {}, turns).await;
 
     assert!(
-        !execution.context.variables.contains_key("local.memory"),
+        !execution.context.variables.contains_key("memory"),
         "{:?}",
         execution.context.variables
     );
     assert_eq!(
-        execution.metadata["engine"]["step_locals"]["plan"]["local.memory"],
+        execution.metadata["engine"]["step_locals"]["plan"]["memory"],
         json!("A")
     );
 }

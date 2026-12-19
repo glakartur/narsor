@@ -12,9 +12,7 @@
 //! | --- | --- |
 //! | owner default profile (R16) | setting `server.defaults.profile` |
 //! | profiles (R16) | `{catalog}/profiles/{id}.yaml` — [`ProfileRecord`] |
-//! | runtime bundle, tools, task image (R20) | `{catalog}/runtime/runtime.yaml` — [`RuntimeCatalog`]; its scripts beside it in `{catalog}/runtime/components/` |
-//! | repository base image (R15) | `{catalog}/repositories/{id}.yaml` `base_image` |
-//! | workflow image (R15) | workflow `globals.image` |
+//! | runtime bundle, tools, task image (R20) — the only source of a task's base image | `{catalog}/runtime/runtime.yaml` — [`RuntimeCatalog`]; its scripts beside it in `{catalog}/runtime/components/` |
 //!
 //! Profiles and repositories name secrets; the controller finds each by its
 //! name, and the control plane never sees a value.

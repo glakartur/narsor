@@ -14,7 +14,6 @@ analyze:
     type: agent
     harness: claude-code          # optional; or: codex, github-copilot, opencode
     model: large                  # optional tier: small, medium, large or max; the harness maps it to a model
-    workspace_access: read-only   # optional; default: read-write
     message: |
       Analyse the repository for: {{ inputs.description }}.
       Write the plan to plan.md.
@@ -22,22 +21,9 @@ analyze:
       max_turns: 20
     read_only_paths:              # optional, relative to the workspace
       - ../other-repo/src
-  choices: [ready, ambiguous]
-  transitions:
-    ready: implement
-    ambiguous: human_clarification
-```
-
-This is the legacy shape, as a `v1` file writes it. In a `schema: v2` file the
-labels and their targets sit together:
-
-```yaml
-analyze:
-  action:
-    type: agent
-    message: |
-      Analyse the repository for: {{ inputs.description }}.
-      Write the plan to plan.md.
+  workspaces:                     # optional: this step only reads the repository `code`
+    root: code
+    read: [code]
   choices:
     ready:
       next: implement
@@ -77,7 +63,7 @@ step.
 
 `timeout` on an agent state is that state's limit. There is no configured
 fallback: an agent state that declares none, in a workflow that sets no
-default of its own, has no limit — the same as a script or human state.
+default of its own, has no limit — the same as a script or decision state.
 
 An agent that needs a person's answer without changing workflow stage returns
 `{"status":"awaiting_input","question":"...","options":["..."]}` rather than an output label.
@@ -108,10 +94,9 @@ of the conductor is an event with its rationale, and the conversation shows it
 as *CONDUCTOR ANSWER* with the reason. The answer resumes the same agent
 session with the state's normal permissions. `autopilot` does not change the
 rescue of a missing JSON answer. A workflow sets `autopilot` like any variable,
-for example with `set` on a choice. The value `true` no longer turns it on: use
-`on`.
+for example with `set` on a choice.
 
-An agent step of the unified shape may have `exit` instead of `choices`. The
+An agent step may have `exit` instead of `choices`. The
 agent then gives no `choice`. It answers with `reason`, `variables` and
 `artifacts`, and the step goes on to the `next` of the `exit`.
 
@@ -121,7 +106,7 @@ engine adds that part only when every value named in `when` is not empty.
 ```yaml
 message:
   - Draft the change.
-  - when: local.memory
+  - when: local.memory          # `memory` is a step variable with `scope: local`
     text: "Your notes from the last attempt: {{ local.memory }}"
 ```
 
@@ -204,20 +189,23 @@ prompt would hang a workflow until its timeout. Every harness is therefore run
 non-interactively: Claude Code, Codex and OpenCode in their batch modes, and
 GitHub Copilot through its SDK. Nothing can be prompted for.
 
-The portable default is **`read-write`**. The adapter maps it to Claude's
-`acceptEdits`, OpenCode's `--auto`, and Codex's `workspace-write`. An action
-that must inspect only sets `workspace_access: read-only`; it maps to Claude's
-`plan` mode, omits OpenCode's auto-approval flag, and uses Codex's `read-only`
-sandbox. Codex always passes `approval_policy=never` and never allows
+A step states its access per repository in its `workspaces` section (see
+[the workflow schema](../dev/workflow-schema.md), §3.2.1). The step prompt lists
+each repository with its path and mode, and `claude-code` and `codex` are given
+the extra directories; other harnesses rely on that prompt. The harness mode
+follows the section:
+
+| Step | Access | Claude Code | OpenCode | Codex |
+| --- | --- | --- | --- | --- |
+| No `workspaces` section | the harness's own permission configuration | no mode flag | no auto-approval flag | no sandbox flag |
+| A section with a repository to write | read-write | `acceptEdits` | `--auto` | `workspace-write` |
+| A section with nothing to write (the `root` is in `read` or is `.`, and `write` is empty) | read-only | `plan` | no auto-approval flag | `read-only` sandbox |
+
+Codex always passes `approval_policy=never` and never allows
 `danger-full-access`; its operator-provided environment and profile are
 otherwise preserved for authentication and skills. GitHub Copilot does not
-enforce `workspace_access`: its SDK session approves every permission
-request, so a read-only step can write.
-
-A workflow in `schema: v2` states the access per repository instead, in the step's `workspaces`
-section (see [the workflow schema](../dev/workflow-schema.md), §3.2.1): the step prompt lists each
-repository with its path and mode, and `claude-code` and `codex` are given the extra directories;
-other harnesses rely on that prompt.
+enforce read-only access: its SDK session approves every permission request,
+so a read-only step can write.
 
 #### A denied tool call that did not stop the agent
 

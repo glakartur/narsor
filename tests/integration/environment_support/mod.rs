@@ -3,7 +3,7 @@
 //!
 //! Since U6 every create request is resolved against configuration before
 //! anything is stored, so a test that only cares about orchestration still
-//! needs a runtime bundle and a workflow with an image. This module writes
+//! needs a runtime bundle and a workflow. This module writes
 //! exactly that under a catalogue root and builds the resolver the control
 //! plane uses.
 
@@ -31,20 +31,29 @@ pub fn digest(ch: char) -> String {
     format!("sha256:{}", ch.to_string().repeat(64))
 }
 
-/// The base image every seeded workflow pins in `globals.image`.
-pub fn workflow_image() -> String {
+/// The base image of the `task_image` that [`seed_task_image`] adds.
+pub fn task_image_base() -> String {
     format!("ghcr.io/acme/dev@{}", digest('a'))
 }
 
-/// A workflow with one script step and a pinned image.
-pub fn workflow_yaml(name: &str, image: Option<&str>) -> String {
-    let globals = image
-        .map(|image| format!("globals:\n  image: \"{image}\"\n"))
-        .unwrap_or_default();
+/// Adds a `task_image` with only a pinned base, [`task_image_base`], to the
+/// runtime catalogue under `root`, keeping the rest: a controller that runs
+/// images then runs every task in that base.
+pub fn seed_task_image(root: &Path) {
+    let path = root.join("runtime/runtime.yaml");
+    let mut runtime: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(&path).expect("runtime.yaml")).unwrap();
+    runtime["task_image"] =
+        serde_yaml::from_str(&format!("base: \"{}\"", task_image_base())).expect("a task image");
+    std::fs::write(&path, serde_yaml::to_string(&runtime).unwrap()).expect("write runtime.yaml");
+}
+
+/// A workflow with one script step.
+pub fn workflow_yaml(name: &str) -> String {
     format!(
-        "name: {name}\nversion: 1\n{globals}states:\n  work:\n    action:\n      type: script\n      \
-         command: \"true\"\n    choices: [success]\n    transitions:\n      success: done\n  \
-         done:\n    description: finished\nterminal_states: [done]\n"
+        "schema: v2\nname: {name}\nversion: 1\nstates:\n  work:\n    action:\n      \
+         type: script\n      command: \"true\"\n    choices:\n      success: {{ next: done }}\n  \
+         done:\n    description: finished\nterminal_states:\n  done: completed\n"
     )
 }
 
@@ -86,11 +95,8 @@ pub fn seed_catalog(root: &Path) {
     let workflows = root.join("workflows");
     std::fs::create_dir_all(&workflows).expect("workflows dir");
     for name in WORKFLOWS {
-        std::fs::write(
-            workflows.join(format!("{name}.yaml")),
-            workflow_yaml(name, Some(&workflow_image())),
-        )
-        .expect("write workflow");
+        std::fs::write(workflows.join(format!("{name}.yaml")), workflow_yaml(name))
+            .expect("write workflow");
     }
 }
 

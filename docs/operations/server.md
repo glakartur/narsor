@@ -286,6 +286,12 @@ A problem with the environment (a missing image digest, a missing secret,
 an unknown profile) stops the task at its start with an "environment
 problem" event that names what is missing.
 
+The server writes launch spec version 5. A stored task with version 4 (a task
+of a workflow in an older form) is listed, archived and shows its history,
+but the runner and the controller refuse to start or resume it: archive the
+task and create it again (see
+[Updates](updates.md#update-that-removes-workflow-schema-v1)).
+
 Neither a controller nor a runner can change the definition, and no runner
 can change the environment. No launch spec is mounted into a workload: the
 launch Secret on Kubernetes and the local workload directory hold only the

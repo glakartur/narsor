@@ -15,7 +15,7 @@ states:
   open_pr:
     action:
       type: agent
-      prompt: Open the pull request.
+      message: Open the pull request.
     variables:
       - name: pr_url
       - name: pr_number

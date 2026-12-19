@@ -1,4 +1,5 @@
 # A step variable name must be a plain name: letters, digits and `_`.
+schema: v2
 name: invalid-required-variable-name
 version: 1
 
@@ -7,19 +8,18 @@ states:
     action:
       type: agent
       harness: claude-code
-      prompt: Zaimplementuj.
+      message: Zaimplementuj.
     variables:
       - name: pr-url
         description: Adres PR.
     choices:
-      - label: done
+      done:
         requires_variables:
           - pr-url
-    transitions:
-      done: finished
+        next: finished
 
   finished:
     description: Koniec.
 
 terminal_states:
-  - finished
+  finished: completed

@@ -76,11 +76,10 @@ flowchart LR
 | What | File | Read by |
 | --- | --- | --- |
 | Workflows | `{catalog}/workflows/{name}.yaml` | the server, at creation |
-| Repositories and their base image (deprecated) | `{catalog}/repositories/{id}.yaml`, key `base_image` | the server, at creation |
-| Workflow image | workflow `globals.image` | the server, at creation |
+| Repositories | `{catalog}/repositories/{id}.yaml` | the server, at creation |
 | Profiles | `{catalog}/profiles/{id}.yaml` | the controller, at the first start |
 | Runtime bundle and tool images | `{catalog}/runtime/runtime.yaml` | the controller, at the first start |
-| Global task image (fallback) | `{catalog}/runtime/runtime.yaml`, key `task_image`; its scripts in `{catalog}/runtime/components/` | the controller, at the first start |
+| Task image | `{catalog}/runtime/runtime.yaml`, key `task_image`; its scripts in `{catalog}/runtime/components/` | the controller, at the first start |
 | Default profile | setting `server.defaults.profile` (default `default`) | the server, at creation |
 | Automations and queues | `{catalog}/automations/{name}/` (`automation.yaml`, `check.sh`, optional `in.sh`, `out.sh`), `{catalog}/queues/{name}.yaml` | the server, at every run; not sealed into a task (see [Automations and queues](automations.md#2-the-catalogue-files)) |
 | Catalog sets | registration `{catalog}/catalog-sets.yaml`; copies in `{catalog}/sets/{prefix}/` | the server, every 60 s; the copies as the local items (see [Catalog sets](#catalog-sets)) |
@@ -123,63 +122,50 @@ Every release publishes the bundle and the other Narsor images and lists
 them by digest in `images.json` (see
 [Container images](../operations/container-images.md)).
 
-## Task image precedence and digests
+## Task image and digests
 
-A task that runs in an image (Kubernetes) needs a base image; without one
-the task stops at its first start with a problem that names the workflow.
-One task runs in one image: a workflow state cannot set its own `image`.
-The image of a task is the first of:
+Every task that runs in an image (Kubernetes, local Docker mode) runs in the
+`task_image` of `runtime/runtime.yaml`. A workflow and a repository do not
+choose an image, and a workflow state cannot set its own `image`. The
+controller checks the image at the first start of the task:
 
-1. the workflow's `globals.image`;
-2. the repository's `base_image` — **deprecated**: it still works and logs a
-   warning at task creation; move the image to `globals.image` or to the
-   global task image;
-3. the global `task_image` of `runtime.yaml`: the **built task image** when
-   it has `components`, its `base` otherwise. The Kubernetes controller
-   builds nothing: build the image on your own computer or in CI with
-   `narsor-cli image build --push <registry-prefix>`, which pushes it and
-   records it in `runtime.yaml` as `task_image.built` (see
-   [The same image on Kubernetes](local-docker.md#the-same-image-on-kubernetes)).
-   The task stops at its first start with a problem when:
-   * the image has components, but no `built` record;
-   * the `built` record was made from another `base` or other components
-     (its `fingerprint` does not match): build again and update the
-     catalogue;
-   * a component has `home`: there is no host to copy files from. Install
-     the files in the image or deliver them as a secret file.
+* without `components`: the task runs in `task_image.base`;
+* with `components`: the task runs in the **built task image**. The
+  Kubernetes controller builds nothing: build the image on your own computer
+  or in CI with `narsor-cli image build --push <registry-prefix>`, which
+  pushes it and records it in `runtime.yaml` as `task_image.built` (see
+  [The same image on Kubernetes](local-docker.md#the-same-image-on-kubernetes)).
 
-   Every secret of the task image (`task_image.secrets` and each
-   component's `secrets`) is a task secret, see [Secrets](#secrets).
-
-The `globals.image` and the repository `base_image` are checked by the
-server when the task is created; the rest is checked by the controller at
-the first start. On Kubernetes:
+Every secret of the task image (`task_image.secrets` and each component's
+`secrets`) is a task secret, see [Secrets](#secrets). On Kubernetes:
 
 ```mermaid
 flowchart TD
-    q1{"workflow sets<br/>globals.image?"} -- yes --> i1["globals.image"]
-    q1 -- no --> q2{"repository has<br/>base_image? (deprecated)"}
-    q2 -- yes --> i2["repository base_image"]
-    q2 -- no --> q3{"runtime.yaml<br/>task_image has components?"}
+    q0{"runtime.yaml<br/>has task_image?"} -- no --> e0["stops at start:<br/>no task image"]
+    q0 -- yes --> q3{"task_image<br/>has components?"}
     q3 -- no --> i3["task_image.base"]
     q3 -- yes --> q4{"task_image.built<br/>matches the definition?"}
     q4 -- yes --> i4["task_image.built"]
     q4 -- "no record" --> e1["stops at start:<br/>never built"]
     q4 -- "other fingerprint" --> e2["stops at start:<br/>built from another definition"]
-    class i1,i2,i3,i4 narsor
-    class e1,e2 ext
+    class i3,i4 narsor
+    class e0,e1,e2 ext
     classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
     classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
     classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
 ```
 
-```yaml
-# {catalog}/repositories/api.yaml (narsor-cli repo add …, then edit)
-remote: https://github.com/acme/api.git
-base_image: ghcr.io/acme/api-dev@sha256:<64 hex>      # deprecated, still read
-git_credential: github-token     # optional: the name of the secret used for the clone
+The task stops at its first start with a problem when:
 
-# {catalog}/runtime/runtime.yaml — the last fallback
+| Problem | What to do |
+| --- | --- |
+| `runtime.yaml` has no `task_image` | Add `task_image` to `runtime/runtime.yaml`. |
+| The image has components, but no `built` record | Build the image and update the catalogue. |
+| The `built` record was made from another `base` or other components (its `fingerprint` does not match) | Build again and update the catalogue. |
+| A component has `home` | Install the files in the image or deliver them as a secret file: there is no host to copy files from. |
+
+```yaml
+# {catalog}/runtime/runtime.yaml
 task_image:
   base: ghcr.io/acme/dev@sha256:<64 hex>
   components:
@@ -188,22 +174,29 @@ task_image:
   built: { image: "registry.example/team/narsor-task-image@sha256:<64 hex>", fingerprint: "<64 hex>" }
 ```
 
-**A tag needs a digest.** `globals.image` and a repository `base_image`
-must be pinned on every controller: a reference without `@sha256:…` refuses
-`task create` with "pin it as 'name@sha256:…'". On Kubernetes the images of
-`runtime.yaml` (the bundle, the tools and `task_image.built`, or
-`task_image.base` without components) must be pinned too; a tag stops the
-task at its first start with the same message. Write images by digest. The
-local Docker mode is different: it lets `docker` pull a tag of
+```yaml
+# {catalog}/repositories/api.yaml (narsor-cli repo add …, then edit)
+remote: https://github.com/acme/api.git
+git_credential: github-token     # optional: the name of the secret used for the clone
+```
+
+A repository file refuses a key that it does not know, for example
+`base_image`.
+
+**A tag needs a digest.** On Kubernetes the images of `runtime.yaml` (the
+bundle, the tools and `task_image.built`, or `task_image.base` without
+components) must be pinned: a reference without `@sha256:…` stops the task
+at its first start with "pin it as 'name@sha256:…'". Write images by
+digest. The local Docker mode is different: it lets `docker` pull a tag of
 `task_image.base` itself.
 
-A workflow's `globals.image` overrides the repository image. Digests are
-recorded in the task's pinned environment (`ResolvedEnvironment`); a later
-change of any component affects only tasks that start for the first time
-afterwards and tasks whose environment the owner refreshes. Two tasks with the same
-images, bundle, tools, profile and harness have the same
-`environment_identity`. The harness recorded there is the task's fallback, not
-a pin: a running task follows the installation's default harness (see
+Digests are recorded in the task's pinned environment
+(`ResolvedEnvironment`); a later change of any component affects only tasks
+that start for the first time afterwards and tasks whose environment the
+owner refreshes. Two tasks with the same images, bundle, tools, profile and
+harness have the same `environment_identity`. The harness recorded there is
+the task's fallback, not a pin: a running task follows the installation's
+default harness (see
 [The agent harness](tasks.md#the-agent-harness-and-the-conductor)).
 
 ## The catalogue in a ConfigMap
@@ -433,8 +426,7 @@ qualified (`team/api`) or plain (`api`). The server looks it up by where it
 is written:
 
 * **In a set** `team`: a set queue that names an automation, a set
-  workflow's `watch.queue` and its repositories in `globals.workspaces` (or
-  `globals.workspace` of a `v1` file), and a task that a run of a set
+  workflow's `watch.queue` and its repositories in `globals.workspaces`, and a task that a run of a set
   automation creates (the workflow and the repositories). The instance
   owner chooses the prefix when they register the set, so the set author
   cannot know it: a set uses plain names only.
@@ -454,8 +446,8 @@ When a plain name matches nothing, you get the usual "not found" error.
 A task keeps the workflow and the repositories that the server found when
 it created the task.
 
-A set repository checks out under its plain name: `team/api` is in the
-folder `api` of the workspace. Set repositories are read-only. A write of a
+A set repository checks out in the folder of its workspace name, as every
+repository: `--repository code=team/api` is in `workspace/code/`. Set repositories are read-only. A write of a
 set repository (for example `narsor-cli repo add team/api` or
 `repo remove team/api`) is refused with HTTP 409 `repository_in_set`. Change
 the repository entry in the set repository.

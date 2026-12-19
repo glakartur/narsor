@@ -44,7 +44,7 @@
 //! * The context directory of a run, when it has one, is one more
 //!   `--add-dir`, so the agent can read its context files.
 //! * The flag right before the prompt always takes exactly one value —
-//!   `--permission-mode` when the workflow sets `workspace_access`, else
+//!   `--permission-mode` when the step has a workspace access, else
 //!   `--output-format` — so the prompt can never be read as a flag argument.
 //!   `--add-dir` and `--allowedTools` are variadic and come first: right
 //!   before the prompt either would swallow it, and `--resume` without a
@@ -63,7 +63,7 @@
 //!
 //! Under `--print` nothing can be prompted for, so the mode decides what the
 //! agent may do on its own and what is simply refused — it never decides
-//! whether the run hangs. Workflow-level `workspace_access` is translated to
+//! whether the run hangs. The step's workspace access (its `workspaces` section) is translated to
 //! `acceptEdits` for read-write work and `plan` for read-only work. This keeps
 //! the workflow contract portable instead of exposing Claude-specific modes.
 
@@ -632,7 +632,7 @@ fn permission_mode(request: &AgentRequest) -> Result<Option<&'static str>, Actio
         return Err(ActionError {
             message: format!(
                 "harness permission parameters are not supported for '{CLAUDE_CODE}'; \
-                 use workflow-level 'workspace_access'"
+                 use the step's 'workspaces' section"
             ),
             error_type: Some("invalid_parameter".to_string()),
             details: Some(serde_json::json!({

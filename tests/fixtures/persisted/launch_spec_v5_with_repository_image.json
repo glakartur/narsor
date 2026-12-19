@@ -1,0 +1,144 @@
+{
+  "version": 5,
+  "workflow_id": "on-app",
+  "workflow_version": 1,
+  "inputs": {
+    "ticket": "A-1"
+  },
+  "workspace": {
+    "repositories": [
+      {
+        "name": "code",
+        "source": {
+          "type": "git",
+          "repository": "app",
+          "remote_url": "https://git.example/team/app.git",
+          "commit": "0123456789abcdef0123456789abcdef01234567",
+          "credential": null
+        }
+      }
+    ]
+  },
+  "environment": {
+    "base_image": {
+      "reference": "registry.example/app@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "pinned": "registry.example/app@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "tag_resolved": false,
+      "source": {
+        "kind": "repository",
+        "repository": "app"
+      }
+    },
+    "step_images": {},
+    "runtime_bundle": {
+      "reference": "ghcr.io/narsor/runtime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "pinned": "ghcr.io/narsor/runtime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "tag_resolved": false,
+      "source": {
+        "kind": "runtime_bundle"
+      }
+    },
+    "tools": {},
+    "profile": {
+      "id": "default",
+      "version": 0,
+      "digest": "sha256:8a4d9669945dc4f8b42e982d9fd1f7e6bbf70c632969f7986aaad09d9b334a57",
+      "settings": {},
+      "skills": [],
+      "tools": []
+    },
+    "harness": "claude-code",
+    "secrets": [],
+    "identity": "sha256:0ccdd3c6a54ab59b3e6e58df1c24f516972e17b1ee61745a1414dd006cd9bbe5"
+  },
+  "definition": {
+    "id": "on-app",
+    "name": "on-app",
+    "version": 1,
+    "description": null,
+    "inputs": [],
+    "globals": {
+      "timeout_secs": null,
+      "retry_policy": null
+    },
+    "shape": "unified",
+    "repositories": [
+      {
+        "name": "code",
+        "primary": true,
+        "base_branch": null,
+        "source": {
+          "type": "git",
+          "repository": "app"
+        },
+        "preserve_paths": []
+      }
+    ],
+    "states": {
+      "work": {
+        "id": "work",
+        "description": null,
+        "action": {
+          "type": "script",
+          "command": "true",
+          "args": [],
+          "working_dir": null,
+          "env": {},
+          "exit_codes": {},
+          "timeout_secs": null
+        },
+        "choices": [
+          {
+            "label": "exit",
+            "requires_human_approval": false,
+            "exit": true
+          }
+        ],
+        "transitions": {
+          "exit": "done"
+        },
+        "decision": null,
+        "timeout_secs": null,
+        "retry_policy": null,
+        "terminal": false,
+        "terminal_status": null,
+        "allow_manual_override": false
+      },
+      "done": {
+        "id": "done",
+        "description": "finished",
+        "action": null,
+        "choices": [],
+        "transitions": {},
+        "decision": null,
+        "timeout_secs": null,
+        "retry_policy": null,
+        "terminal": true,
+        "terminal_status": "completed",
+        "allow_manual_override": false
+      }
+    },
+    "initial_state": "work"
+  },
+  "ticket": "A-1",
+  "title": "Fixture",
+  "environment_source": "controller",
+  "profile": {
+    "id": "default",
+    "required": false
+  },
+  "default_harness": "claude-code",
+  "base_image": {
+    "reference": "registry.example/app@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "pinned": "registry.example/app@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "tag_resolved": false,
+    "source": {
+      "kind": "repository",
+      "repository": "app"
+    }
+  },
+  "digest": "sha256:0e3a3024a72253a68fff795adaafa2a658f974b090838365bb57decbc3a5fdf8"
+}

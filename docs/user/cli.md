@@ -62,8 +62,7 @@ point or fails. The task id is acknowledged first; an execution id is printed
 only after the admitted runner has created a real execution.
 
 `--input` values are parsed **according to the type declared in the
-definition**: `string` and `text` as text (the legacy type `repository` reads
-as `string`), `integer` as a whole number,
+definition**: `string` and `text` as text, `integer` as a whole number,
 `boolean` as `true`/`false`. That is why `--input is_experimental=true` reaches
 the context as a boolean and not as a string. Missing required inputs are
 reported **before** anything is written to disk.
@@ -77,30 +76,32 @@ $ narsor-cli run greet \
 Queued task: task-…
 Created execution: 4f1c8f0e-...-9b21
 Human input expected: Is the announcement all right?
-  --field approval_status=…  (Select, required, allowed values: approved, rejected)
+  Output labels: approved, rejected
 Status: input_needed
 ```
 
-**Where the workspace comes from.** In this order:
+**Where the workspace comes from.** Each workspace of `globals.workspaces`
+is checked out in its own folder, `workspace/<name>/`. Its source is one of:
 
-1. `globals.workspace: { type: git, repository: …, ref: … }` — the `repository`
-   field may hold a `{{ inputs.* }}` template, which is expanded before use; the
-   result is then resolved **registry first** (see [`repo`](#repo)): a value
-   that names a registered repository is cloned from that entry's remote, and
-   anything else is handed to `git clone` as a raw remote (a URL or a local
-   path).
-2. `globals.workspace: { type: local, path: … }` — the contents of that
-   directory are copied into the workspace. The path must be absolute and, once
-   symlinks and `..` are resolved, lie inside a directory listed in the
-   `server.local_workspace_roots` setting (a list;
-   `NARSOR_SERVER__LOCAL_WORKSPACE_ROOTS`, comma-separated). **It is empty by
-   default, which refuses every local directory** — and the same applies to a
-   `type: git` repository that is a
-   plain local path. Symlinks are copied as links; one that leads outside the
+1. `repository: <id>` — resolved **registry first** (see [`repo`](#repo)): a
+   value that names a registered repository is cloned from that entry's
+   remote, and anything else is handed to `git clone` as a raw remote (a URL
+   or a local path).
+2. `path: …` — the contents of that directory are copied into the workspace.
+   The path may hold a `{{ inputs.* }}` template, which is expanded before
+   use. The path must be absolute and, once symlinks and `..` are resolved,
+   lie inside a directory listed in the `server.local_workspace_roots`
+   setting (a list; `NARSOR_SERVER__LOCAL_WORKSPACE_ROOTS`,
+   comma-separated). **It is empty by default, which refuses every local
+   directory** — and the same applies to a `repository` that is a plain
+   local path. Symlinks are copied as links; one that leads outside the
    directory fails the task's provisioning instead of copying its target.
-3. No `workspace` section — an empty runner workspace is created after
-   admission. That is enough for
-   workflows whose scripts live outside the repository.
+3. Neither — you choose the repository when you create the task:
+   `--repository <name>=<id>` and `--branch <name>=<branch>`.
+
+A workflow without `globals.workspaces` gets an empty runner workspace after
+admission. That is enough for workflows whose scripts live outside the
+repository.
 
 Everything checkable without touching the disk (a well-formed remote, the
 existence of a local path) is checked before the task is queued. The clone or
@@ -231,8 +232,8 @@ $ narsor-cli conversation 4f1c8f0e-...-9b21 3f9c2e10-...-77aa
 ### `input <EXECUTION_ID> [--field NAME=VALUE]… [--label LABEL] [--artifact NAME=PATH]… [--variable NAME=VALUE]… [--comment TEXT]`
 
 Delivers a human answer to an `input_needed` execution and resumes it. `--field` fills in
-the form fields declared by the `human` action; `--label` names the output label
-explicitly — needed when the action has no fields, or when it has several and
+the form fields (the `variables` of the `decision` step); `--label` names the output label
+explicitly — needed when the step has no fields, or when it has several and
 the label cannot be derived from a single `select` field. `--file` is refused:
 the runner always uses the workflow sealed with the task. For a Claude Code
 permission request, give `--permission deny|allow-exact|allow-group|allow-pattern`
@@ -457,7 +458,7 @@ up. It exits 1 when any program reports a problem or cannot be checked.
 ### `repo`
 
 The registry of repositories a workflow may name by id. [`workflow-schema.md`](../dev/workflow-schema.md)
-§3.2 defines `globals.workspace.repository` as *the id of a repository
+§3.2.1 defines `globals.workspaces.<name>.repository` as *the id of a repository
 registered in the system* — this is that system. Registering a repository lets
 a definition say `repository: acme-api` instead of embedding a URL that changes
 whenever the hosting does.

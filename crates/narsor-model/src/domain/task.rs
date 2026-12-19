@@ -11,17 +11,15 @@ use thiserror::Error;
 pub use narsor_protocol::display::GENERATED_TITLE_MAX_CHARS;
 pub use narsor_protocol::identifier::{BackendId, InvalidIdentifier, TaskId, MAX_IDENTIFIER_LEN};
 pub use narsor_protocol::launch::{
-    unsupported_launch_spec_version, EnvironmentSource, LEGACY_SHAPE_LAUNCH_SPEC_VERSION,
-    TASK_LAUNCH_SPEC_VERSION,
+    unsupported_launch_spec_version, EnvironmentSource, TASK_LAUNCH_SPEC_VERSION,
 };
 
 use narsor_protocol::launch::LaunchSpecEnvelope;
 
 use super::environment::{
-    canonical_sha256, ImageSource, ResolvedEnvironment, ResolvedImage, ResourceProfile,
-    TaskWorkspace,
+    canonical_sha256, ResolvedEnvironment, ResolvedImage, ResourceProfile, TaskWorkspace,
 };
-use super::{DefinitionShape, WorkflowDefinition};
+use super::WorkflowDefinition;
 
 /// Longest ticket, in characters.
 pub const TICKET_MAX_CHARS: usize = 64;
@@ -114,8 +112,11 @@ pub fn effective_title(operator: Option<&str>, generated: Option<&str>) -> Optio
 ///
 /// # Older versions fail clearly
 ///
-/// Deserialization reads `version` first and refuses anything but
-/// [`TASK_LAUNCH_SPEC_VERSION`] with a message naming both versions. A
+/// Deserialization reads `version` first and refuses any version this build
+/// cannot read with a message naming the versions it reads. A stored-only
+/// version ([`narsor_protocol::launch::STORED_ONLY_LAUNCH_SPEC_VERSION`])
+/// reads, but only [`TASK_LAUNCH_SPEC_VERSION`] runs; run paths check that
+/// with [`narsor_protocol::launch::unrunnable_launch_spec_version`]. A
 /// version-1 record has no environment to run in, so there is nothing
 /// faithful to upgrade it to: guessing one from today's configuration would
 /// be exactly the silent re-resolution R18 forbids.
@@ -176,9 +177,11 @@ pub struct TaskLaunchSpec {
     /// (controller specs only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_harness: Option<String>,
-    /// The workflow's `globals.image`, else the deprecated repository
-    /// `base_image`, resolved by the server (controller specs only). `None`
-    /// leaves the base image to the controller.
+    /// Historic: the base image the server resolved for a task created by an
+    /// older version (from a workflow or a repository entry). Read from
+    /// stored specs and kept so their digest still verifies; never written —
+    /// a new spec carries `None`, and the controller ignores it and takes
+    /// `task_image` from its `runtime.yaml`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_image: Option<ResolvedImage>,
     /// `sha256:` digest of every other field, see
@@ -223,8 +226,6 @@ pub struct EnvironmentRequest {
     pub harness: Option<String>,
     /// See [`TaskLaunchSpec::default_harness`].
     pub default_harness: Option<String>,
-    /// See [`TaskLaunchSpec::base_image`].
-    pub base_image: Option<ResolvedImage>,
     /// See [`TaskLaunchSpec::resources`].
     pub resources: Option<ResourceProfile>,
 }
@@ -397,7 +398,6 @@ impl TaskLaunchSpec {
             profile,
             harness,
             default_harness,
-            base_image,
             resources,
         } = request;
         let mut spec = Self::unsealed(workflow_id.into(), workflow_version, inputs, workspace);
@@ -405,7 +405,6 @@ impl TaskLaunchSpec {
         spec.profile = profile;
         spec.harness = harness;
         spec.default_harness = default_harness;
-        spec.base_image = base_image;
         spec.resources = resources;
         spec.digest = spec.compute_digest();
         spec
@@ -418,7 +417,7 @@ impl TaskLaunchSpec {
         workspace: TaskWorkspace,
     ) -> Self {
         Self {
-            version: LEGACY_SHAPE_LAUNCH_SPEC_VERSION,
+            version: TASK_LAUNCH_SPEC_VERSION,
             workflow_id,
             workflow_version,
             inputs,
@@ -478,10 +477,6 @@ impl TaskLaunchSpec {
         definition: &WorkflowDefinition,
     ) -> Result<Self, serde_json::Error> {
         self.definition = Some(serde_json::to_value(definition)?);
-        self.version = match definition.shape {
-            DefinitionShape::Unified => TASK_LAUNCH_SPEC_VERSION,
-            DefinitionShape::Legacy => LEGACY_SHAPE_LAUNCH_SPEC_VERSION,
-        };
         self.digest = self.compute_digest();
         Ok(self)
     }
@@ -507,8 +502,9 @@ impl TaskLaunchSpec {
     /// The spec a refresh makes of a spec the server assembled: a controller
     /// spec with the same definition that asks the controller for what the
     /// stored environment holds — its profile (required unless it is the
-    /// implicit default), its harness, and a base image the workflow or the
-    /// repository chose — and keeps the resources as the request. The
+    /// implicit default) and its harness — and keeps the resources as the
+    /// request. The base image is not carried over: the controller takes
+    /// `task_image` from its `runtime.yaml`. The
     /// environment stays as it is; the definition digest, which does not
     /// cover it, is resealed. A controller spec is returned as it is.
     // R25: old-spec compatibility — remove when every task created before
@@ -521,12 +517,6 @@ impl TaskLaunchSpec {
         if let Some(environment) = &self.environment {
             self.profile = Some(ProfileRequest::new(environment.profile.id.clone(), false));
             self.harness = Some(environment.harness.clone());
-            self.base_image = environment.base_image.clone().filter(|image| {
-                matches!(
-                    image.source,
-                    ImageSource::Workflow { .. } | ImageSource::Repository { .. }
-                )
-            });
         }
         self.environment_source = EnvironmentSource::Controller;
         self.digest = self.compute_digest();

@@ -14,7 +14,7 @@ states:
   plan:
     action:
       type: agent
-      prompt: Plan it.
+      message: Plan it.
     exit:
       next: profile
 
@@ -24,7 +24,7 @@ states:
       type: profile
       model: small
       effort: low
-      prompt: |
+      message: |
         Judge how hard each step is from the plan:
 
         {{ steps.plan.reply }}
@@ -36,7 +36,7 @@ states:
       type: agent
       model: small
       effort: low
-      prompt: Build it.
+      message: Build it.
     exit:
       next: check
 
@@ -53,7 +53,7 @@ states:
       model: medium
       effort: low
       ceiling: { model: large, effort: high }
-      prompt: Do it.
+      message: Do it.
     retry_policy:
       max_attempts: 5
       backoff: 0s
@@ -63,7 +63,7 @@ states:
   review:
     action:
       type: agent
-      prompt: Review it.
+      message: Review it.
     exit:
       next: done
 

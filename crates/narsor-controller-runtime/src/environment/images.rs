@@ -40,9 +40,8 @@ pub struct ImageProblem {
 pub enum TaskImageProblem {
     /// The image has components and no built image is recorded.
     #[error(
-        "the global task image has components and was never built: run `narsor-cli image \
-         build --push <registry-prefix>` and update the catalogue, or name an image in \
-         'globals.image' of the workflow"
+        "'task_image' in runtime.yaml has components and was never built: run `narsor-cli \
+         image build --push <registry-prefix>` and update the catalogue"
     )]
     NeedsBuild,
     /// A component copies host configuration, which an image cannot carry.

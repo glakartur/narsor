@@ -9,7 +9,7 @@ use narsor_engine::domain::{
 use narsor_engine::workflow::load_from_str;
 use narsor_protocol::controller::LaunchRequest;
 use narsor_protocol::launch::{
-    LaunchSpecEnvelope, LEGACY_SHAPE_LAUNCH_SPEC_VERSION, TASK_LAUNCH_SPEC_VERSION,
+    LaunchSpecEnvelope, STORED_ONLY_LAUNCH_SPEC_VERSION, TASK_LAUNCH_SPEC_VERSION,
 };
 
 fn plain() -> TaskLaunchSpec {
@@ -55,7 +55,8 @@ fn a_spec_with_a_definition_snapshot_passes_controller_validation() {
 }
 
 /// A controller spec with every optional field set, its environment not yet
-/// assembled.
+/// assembled. The historic `base_image`, which only a stored spec carries, is
+/// set by hand.
 fn controller_spec() -> TaskLaunchSpec {
     let digest = ImageDigest::parse(format!("sha256:{}", "a".repeat(64))).unwrap();
     let base_image = ResolvedImage {
@@ -66,7 +67,7 @@ fn controller_spec() -> TaskLaunchSpec {
             workflow: "wf".into(),
         },
     };
-    TaskLaunchSpec::for_controller(
+    let mut spec = TaskLaunchSpec::for_controller(
         "wf",
         1,
         serde_json::json!({}),
@@ -78,11 +79,11 @@ fn controller_spec() -> TaskLaunchSpec {
             }),
             harness: Some("codex".into()),
             default_harness: Some("claude-code".into()),
-            base_image: Some(base_image),
             resources: Some(ResourceProfile::new(1000, 2048)),
         },
-    )
-    .with_labels(Some("NAR-12".into()), Some("Zmiana API".into()))
+    );
+    spec.base_image = Some(base_image);
+    spec.with_labels(Some("NAR-12".into()), Some("Zmiana API".into()))
 }
 
 /// Fails when a field is added to `TaskLaunchSpec` only. The new field must
@@ -176,26 +177,21 @@ fn sealed_with(definition_yaml: &str) -> TaskLaunchSpec {
     .expect("the definition serializes")
 }
 
-/// A runner from before the unified shape reads only version 4, so it
-/// refuses a unified snapshot by its version, and still runs a legacy one.
+/// A sealed definition writes the current spec version, sealed in the
+/// digest, and this build reads the spec back unchanged.
 #[test]
-fn only_a_unified_definition_raises_the_spec_version() {
-    let unified = sealed_with(include_str!("../fixtures/v2/exit.yaml"));
-    let legacy = sealed_with(include_str!("../fixtures/implement_feature.yaml"));
+fn a_sealed_definition_writes_the_current_spec_version() {
+    let spec = sealed_with(include_str!("../fixtures/v2/exit.yaml"));
 
-    assert_eq!(unified.version, TASK_LAUNCH_SPEC_VERSION);
-    assert_eq!(legacy.version, LEGACY_SHAPE_LAUNCH_SPEC_VERSION);
-    accepted(&unified);
-    accepted(&legacy);
-    for spec in [unified, legacy] {
-        let value = serde_json::to_value(&spec).unwrap();
-        let read: TaskLaunchSpec = serde_json::from_value(value).expect("this build reads it");
-        assert_eq!(read, spec);
-        assert!(
-            read.digest_is_valid(),
-            "the version is sealed in the digest"
-        );
-    }
+    assert_eq!(spec.version, TASK_LAUNCH_SPEC_VERSION);
+    accepted(&spec);
+    let read: TaskLaunchSpec =
+        serde_json::from_value(serde_json::to_value(&spec).unwrap()).expect("this build reads it");
+    assert_eq!(read, spec);
+    assert!(
+        read.digest_is_valid(),
+        "the version is sealed in the digest"
+    );
 }
 
 /// A spec written by the code from before per-step images were removed,
@@ -235,4 +231,56 @@ fn a_spec_stored_with_a_step_image_before_the_removal_still_verifies() {
     assert!(spec.digest_is_valid());
     assert_eq!(spec.check_pinned_digest(&pinned), Ok(()));
     accepted(&spec);
+}
+
+/// Specs written by older versions, which resolved a base image on the
+/// server: one per historic image source (`repository`, `workflow`) and spec
+/// version. Both sources are only read now, never written. Stored tasks keep
+/// verifying and are written back byte for byte, so their pinned digest
+/// never changes.
+#[test]
+fn a_spec_stored_with_a_repository_or_workflow_image_verifies_and_round_trips() {
+    let cases = [
+        (
+            include_str!("../fixtures/persisted/launch_spec_v4_with_repository_image.json"),
+            STORED_ONLY_LAUNCH_SPEC_VERSION,
+            ImageSource::Repository {
+                repository: "app".into(),
+            },
+        ),
+        (
+            include_str!("../fixtures/persisted/launch_spec_v5_with_repository_image.json"),
+            TASK_LAUNCH_SPEC_VERSION,
+            ImageSource::Repository {
+                repository: "app".into(),
+            },
+        ),
+        (
+            include_str!("../fixtures/persisted/launch_spec_v5_with_workflow_image.json"),
+            TASK_LAUNCH_SPEC_VERSION,
+            ImageSource::Workflow {
+                workflow: "on-app".into(),
+            },
+        ),
+    ];
+    for (stored, version, source) in cases {
+        let pinned = serde_json::from_str::<serde_json::Value>(stored).unwrap()["digest"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let spec: TaskLaunchSpec = serde_json::from_str(stored).expect("the stored spec loads");
+
+        assert_eq!(spec.version, version);
+        assert!(spec.digest_is_valid(), "{source:?}");
+        assert_eq!(spec.check_pinned_digest(&pinned), Ok(()));
+        let image = spec.pinned_environment().unwrap().base_image.as_ref();
+        assert_eq!(image.map(|image| &image.source), Some(&source));
+        assert_eq!(
+            serde_json::to_string_pretty(&spec).unwrap() + "\n",
+            stored,
+            "written back byte for byte"
+        );
+        accepted(&spec);
+    }
 }

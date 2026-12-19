@@ -256,7 +256,7 @@ fn validate_parameters(request: &AgentRequest) -> Result<(), ActionError> {
 fn sandbox(request: &AgentRequest) -> Result<Option<String>, ActionError> {
     if request.parameters.contains_key("sandbox") {
         return Err(ActionError {
-            message: "parameter 'sandbox' is no longer supported for harness 'codex'; use workflow-level 'workspace_access'".to_string(),
+            message: "parameter 'sandbox' is no longer supported for harness 'codex'; use the step's 'workspaces' section".to_string(),
             error_type: Some("invalid_parameter".to_string()),
             details: Some(serde_json::json!({ "harness": CODEX, "parameter": "sandbox" })),
         });

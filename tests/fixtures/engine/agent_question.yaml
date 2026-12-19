@@ -1,15 +1,18 @@
+schema: v2
 name: agent-question
 version: 1
+
 states:
   implement:
     action:
       type: agent
-      prompt: Implement the requested change.
+      message: Implement the requested change.
     choices:
-      - done
-    transitions:
-      done: finished
+      done:
+        next: finished
+
   finished:
     description: Done.
+
 terminal_states:
   finished: completed

@@ -18,34 +18,34 @@ states:
     description: Works in code; docs is read-only (no workspaces section).
     action:
       type: agent
-      prompt: Implement the change.
-    choices: [done]
-    transitions:
-      done: document
+      message: Implement the change.
+    choices:
+      done:
+        next: document
 
   document:
     description: Starts in docs and reads the code changes of earlier steps.
     action:
       type: agent
-      prompt: Document the change.
+      message: Document the change.
     workspaces:
       root: docs
       read: [code]
-    choices: [done]
-    transitions:
-      done: review
+    choices:
+      done:
+        next: review
 
   review:
     description: Reads both repositories from their common parent directory.
     action:
       type: agent
-      prompt: Review both repositories.
+      message: Review both repositories.
     workspaces:
       root: .
       read: [code, docs]
-    choices: [done]
-    transitions:
-      done: completed
+    choices:
+      done:
+        next: completed
 
   completed:
     description: Finished.

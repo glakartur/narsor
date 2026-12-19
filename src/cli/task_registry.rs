@@ -35,7 +35,7 @@ pub enum RepoCommand {
     },
     /// Registers a repository under an id workflows can name.
     Add {
-        /// The identifier a workflow writes in `globals.workspace.repository`.
+        /// The identifier a workflow writes in `globals.workspaces.<name>.repository`.
         #[arg(value_name = "ID")]
         id: String,
         /// Anything `git clone` accepts: a URL, or — on a local daemon only —

@@ -1298,7 +1298,7 @@ async fn claude_rejects_harness_specific_workspace_permissions() {
     let error = fail(&executor(&fake), config, &root.workspace()).await;
     assert_eq!(error.error_type.as_deref(), Some("invalid_parameter"));
     assert!(
-        error.message.contains("workspace_access"),
+        error.message.contains("'workspaces' section"),
         "{}",
         error.message
     );
@@ -2380,6 +2380,7 @@ async fn an_agent_state_transitions_on_the_label_the_agent_returned() {
 
     let definition = fixture.workflow(
         r#"
+schema: v2
 name: agent-two-states
 version: 1
 states:
@@ -2387,13 +2388,12 @@ states:
     action:
       type: agent
       harness: claude-code
-      prompt: "Analyse {{ inputs.subject }}"
+      message: "Analyse {{ inputs.subject }}"
     variables:
       - { name: plan, description: What the step reports as plan. }
-    choices: [ready, ambiguous]
-    transitions:
-      ready: done
-      ambiguous: stopped
+    choices:
+      ready: { next: done }
+      ambiguous: { next: stopped }
   done:
     description: Success.
   stopped:
@@ -2451,6 +2451,7 @@ async fn the_engine_appends_the_states_labels_and_descriptions_to_the_prompt() {
 
     let definition = fixture.workflow(
         r#"
+schema: v2
 name: agent-described-outputs
 version: 1
 states:
@@ -2458,17 +2459,13 @@ states:
     action:
       type: agent
       harness: claude-code
-      prompt: "Analyse the module."
+      message: "Analyse the module."
     choices:
-      - label: ready
-        description: The analysis is complete.
-      - ambiguous
-      - label: needs_human_decision
+      ready: { description: The analysis is complete., next: done }
+      ambiguous: { next: stopped }
+      needs_human_decision:
         description: A person has to choose between the options first.
-    transitions:
-      ready: done
-      ambiguous: stopped
-      needs_human_decision: stopped
+        next: stopped
   done:
     description: Success.
   stopped:
@@ -2568,6 +2565,7 @@ async fn a_retried_agent_state_gets_one_compressed_conversation_file_per_attempt
 
     let definition = fixture.workflow(
         r#"
+schema: v2
 name: agent-retry
 version: 1
 states:
@@ -2575,13 +2573,12 @@ states:
     action:
       type: agent
       harness: claude-code
-      prompt: "Analyse {{ inputs.subject }}"
-    choices: [ready]
+      message: "Analyse {{ inputs.subject }}"
+    choices:
+      ready: { next: done }
     retry_policy:
       max_attempts: 2
       backoff: 0
-    transitions:
-      ready: done
   done:
     description: Success.
 terminal_states:
@@ -2641,6 +2638,7 @@ inputs:
 /// A two-state agent workflow whose first state allows two attempts, so a
 /// test can tell a reprompt from a `retry_policy` retry.
 const REPROMPT_WORKFLOW: &str = r#"
+schema: v2
 name: agent-reprompt
 version: 1
 states:
@@ -2648,18 +2646,15 @@ states:
     action:
       type: agent
       harness: claude-code
-      prompt: "Implement the feature."
+      message: "Implement the feature."
     choices:
-      - label: implemented
-        description: The feature is implemented.
-      - label: needs_human_decision
+      implemented: { description: The feature is implemented., next: done }
+      needs_human_decision:
         description: A person has to decide first.
+        next: stopped
     retry_policy:
       max_attempts: 2
       backoff: 0
-    transitions:
-      implemented: done
-      needs_human_decision: stopped
   done:
     description: Success.
   stopped:
@@ -2816,19 +2811,19 @@ async fn a_missing_label_is_asked_for_again_in_the_same_read_only_session() {
 /// `work`, so the engine keeps that reply.
 fn reply_reading_reprompt_workflow() -> String {
     REPROMPT_WORKFLOW
-        .replace("      implemented: done\n", "      implemented: check\n")
+        .replace(
+            "description: The feature is implemented., next: done }",
+            "description: The feature is implemented., next: check }",
+        )
         .replace(
             "  done:\n    description: Success.\n",
             r#"  check:
     action:
       type: agent
       harness: claude-code
-      prompt: "Check: {{ steps.work.reply }}"
+      message: "Check: {{ steps.work.reply }}"
     choices:
-      - label: checked
-        description: Checked.
-    transitions:
-      checked: done
+      checked: { description: Checked., next: done }
   done:
     description: Success.
 "#,
@@ -3257,34 +3252,32 @@ async fn the_reprompt_runs_on_the_harness_of_the_rejected_attempt() {
 fn pinned_harness_workflow(implement_attempts: u32) -> String {
     format!(
         r#"
+schema: v2
 name: agent-pinned-harness
 version: 1
 states:
   implement:
     action:
       type: agent
-      prompt: "Implement the feature."
-    choices: [implemented]
+      message: "Implement the feature."
+    choices:
+      implemented: {{ next: review }}
     retry_policy:
       max_attempts: {implement_attempts}
       backoff: 0
-    transitions:
-      implemented: review
   review:
     action:
       type: agent
-      prompt: "Review the change."
-    choices: [reviewed]
-    transitions:
-      reviewed: analyze
+      message: "Review the change."
+    choices:
+      reviewed: {{ next: analyze }}
   analyze:
     action:
       type: agent
       harness: claude-code
-      prompt: "Analyse the result."
-    choices: [analysed]
-    transitions:
-      analysed: done
+      message: "Analyse the result."
+    choices:
+      analysed: {{ next: done }}
   done:
     description: Success.
 terminal_states:
@@ -4712,16 +4705,16 @@ fn single_agent_workflow(harness: Option<&str>) -> String {
     let harness = harness.map_or(String::new(), |name| format!("      harness: {name}\n"));
     format!(
         r#"
+schema: v2
 name: agent-default-harness
 version: 1
 states:
   work:
     action:
       type: agent
-{harness}      prompt: "Do the thing."
-    choices: [done]
-    transitions:
-      done: finished
+{harness}      message: "Do the thing."
+    choices:
+      done: {{ next: finished }}
   finished:
     description: Success.
 terminal_states:
@@ -4780,8 +4773,8 @@ async fn a_resumed_session_without_a_harness_is_not_given_the_default() {
     let fixture = EngineFixture::new();
     fixture.fake.answers(&envelope(r#"{"choice":"done"}"#));
     let workflow = single_agent_workflow(None).replace(
-        "      prompt: \"Do the thing.\"\n",
-        "      prompt: \"Do the thing.\"\n      parameters:\n        resume_session: session-42\n",
+        "      message: \"Do the thing.\"\n",
+        "      message: \"Do the thing.\"\n      parameters:\n        resume_session: session-42\n",
     );
     assert!(workflow.contains("resume_session"), "{workflow}");
 
@@ -5340,6 +5333,7 @@ async fn adapters_map_scope_dirs_to_what_they_can_enforce() {
 }
 
 const USAGE_LIMIT_WORKFLOW: &str = r#"
+schema: v2
 name: usage-limit
 version: 1
 states:
@@ -5347,15 +5341,12 @@ states:
     action:
       type: agent
       harness: claude-code
-      prompt: "Implement the feature."
+      message: "Implement the feature."
     choices:
-      - label: implemented
-        description: The feature is implemented.
+      implemented: { description: The feature is implemented., next: done }
     retry_policy:
       max_attempts: 3
       backoff: 0
-    transitions:
-      implemented: done
   done:
     description: Done.
 terminal_states:

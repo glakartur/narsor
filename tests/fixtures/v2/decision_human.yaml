@@ -8,7 +8,7 @@ states:
   review:
     action:
       type: agent
-      prompt: Review the change.
+      message: Review the change.
     variables:
       - name: findings
         description: Review remarks.

@@ -1,9 +1,10 @@
+schema: v2
 name: growing-backoff
 version: 1
 description: >
-  Three attempts with a one-second backoff. The multiplier is not part of the
-  YAML contract and defaults to 2, so the waits before the two retries are one
-  and two seconds — visible in the timestamps of the ActionRetrying events.
+  Three attempts with a one-second backoff. The multiplier is not part of the YAML
+  contract and defaults to 2, so the waits before the two retries are one and two
+  seconds — visible in the timestamps of the ActionRetrying events.
 
 states:
   build:
@@ -12,17 +13,16 @@ states:
       command: ./flaky_crash.sh
       args:
         - attempts.txt
-        - "2"
+        - '2'
+    choices:
+      success:
+        next: completed
     retry_policy:
       max_attempts: 3
       backoff: 1s
-    choices:
-      - success
-    transitions:
-      success: completed
 
   completed:
     description: Done.
 
 terminal_states:
-  - completed
+  completed: completed

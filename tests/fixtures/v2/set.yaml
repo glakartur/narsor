@@ -8,7 +8,7 @@ states:
   implement:
     action:
       type: agent
-      prompt: Implement the change.
+      message: Implement the change.
     variables:
       - name: summary
         description: What was done.
@@ -29,7 +29,7 @@ states:
   review:
     action:
       type: agent
-      prompt: Review the change.
+      message: Review the change.
     variables:
       - name: autopilot
         source: workflow

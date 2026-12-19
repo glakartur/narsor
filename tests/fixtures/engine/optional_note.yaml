@@ -1,28 +1,27 @@
+schema: v2
 name: optional-note
 version: 1
 description: >
-  A gate with an optional text note that the next state's arguments name. A
-  person who leaves the note blank has still answered it: the next state must
-  render the note as an empty string, not fail on a missing variable.
+  A gate with an optional text note that the next state's arguments name. A person
+  who leaves the note blank has still answered it: the next state must render the
+  note as an empty string, not fail on a missing variable.
 
 states:
   approve:
     action:
-      type: human
+      type: decision
+      by: human
       message: Approve, with a note if you have one.
-      inputs:
-        - name: decision
-          type: select
-          required: true
-          options:
-            - approved
-        - name: note
-          type: text
-          required: false
+    variables:
+      - name: decision
+        type: select
+        options:
+          - approved
+      - name: note
+        type: text
     choices:
-      - approved
-    transitions:
-      approved: echo
+      approved:
+        next: echo
 
   echo:
     action:
@@ -31,14 +30,14 @@ states:
       args:
         - '{"choice": "ok", "variables": {"echoed": "[{{ context.note }}]"}}'
     variables:
-      - { name: echoed, description: What the step reports as echoed. }
+      - name: echoed
+        description: What the step reports as echoed.
     choices:
-      - ok
-    transitions:
-      ok: completed
+      ok:
+        next: completed
 
   completed:
     description: Done.
 
 terminal_states:
-  - completed
+  completed: completed

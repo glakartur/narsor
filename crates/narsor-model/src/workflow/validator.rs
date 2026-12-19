@@ -1,9 +1,8 @@
 //! Static validation of a workflow definition (`docs/dev/workflow-schema.md` §5).
 //!
-//! The validator implements the four rule groups of the contract — graph
-//! consistency, action correctness, decision correctness and variable
-//! references — and it never stops at the first problem: the author of a
-//! workflow should see the whole list at once, so every entry point returns
+//! The validator implements the rule groups of the contract — graph
+//! consistency, action correctness and variable references — and it never
+//! stops at the first problem: the author of a workflow should see the whole list at once, so every entry point returns
 //! all violations that were found.
 //!
 //! Reachability is checked in both directions. A forward BFS from
@@ -28,11 +27,10 @@ use crate::config::{effort_rank, tier_rank, EFFORT_SCALE, MODEL_TIERS};
 use crate::domain::is_usable_directory_name;
 use crate::domain::observer_name::{param_name_problem, qualified_queue_name_problem};
 use crate::domain::{
-    ActionConfig, AgentActionConfig, DecisionConfig, DecisionMaker, DefinitionShape,
-    GateWatchConfig, ImageSpec, OutputLabel, ProfileActionConfig, PromptPart, PromptText,
-    RepositoryDefinition, RepositorySource, SchemaVersion, State, StateId, ValidationError,
-    VariableDefinition, VariableScope, VariableSource, VariableType, WorkflowDefinition,
-    WorkspaceField, LOCAL_VARIABLE_PREFIX, TIMEOUT_LABEL, WORKSPACE_ROOT,
+    ActionConfig, AgentActionConfig, DecisionMaker, GateWatchConfig, OutputLabel,
+    ProfileActionConfig, PromptPart, PromptText, RepositoryDefinition, RepositorySource, State,
+    StateId, ValidationError, VariableDefinition, VariableScope, VariableSource, VariableType,
+    WorkflowDefinition, WorkspaceField, TIMEOUT_LABEL, WORKSPACE_ROOT,
 };
 
 use super::loader::{compile, LoadError};
@@ -75,8 +73,7 @@ pub fn validate(definition: &WorkflowDefinition) -> Result<(), Vec<ValidationErr
         validate_set_assignments(state, &mut errors);
         validate_set_workspace(definition, state, &mut errors);
         validate_set_references(&declared, state, &mut errors);
-        validate_exit_and_timeout(definition, state, &mut errors);
-        validate_decision(state, &mut errors);
+        validate_exit_and_timeout(state, &mut errors);
         validate_state_templates(definition, &declared, state, &mut errors);
         validate_state_image(state, &mut errors);
         validate_step_profile(state, &mut errors);
@@ -84,9 +81,6 @@ pub fn validate(definition: &WorkflowDefinition) -> Result<(), Vec<ValidationErr
     }
     validate_variable_consistency(definition, &mut errors);
     validate_repositories(definition, &mut errors);
-    if let Some(image) = &definition.globals.image {
-        validate_image("globals.image", image, &mut errors);
-    }
 
     if errors.is_empty() {
         Ok(())
@@ -154,23 +148,9 @@ fn validate_step_contract(state: &State, errors: &mut Vec<ValidationError>) {
         }),
     }
 
-    let is_agent = matches!(state.action, Some(ActionConfig::Agent(_)));
     for variable in &state.variables {
-        let bare_name = variable
-            .name
-            .strip_prefix(LOCAL_VARIABLE_PREFIX)
-            .unwrap_or(&variable.name);
-        if !is_plain_name(bare_name) {
+        if !is_plain_name(&variable.name) {
             errors.push(invalid_name(state, "variable", &variable.name));
-        }
-        // A variable declared with `scope: local` is kept by any step that
-        // may define variables; only the `local.*` naming of the legacy shape
-        // stays an agent-only feature.
-        if variable.name.starts_with(LOCAL_VARIABLE_PREFIX) && !is_agent {
-            errors.push(ValidationError::LocalVariableOutsideAgent {
-                state: state.id.clone(),
-                name: variable.name.clone(),
-            });
         }
     }
     for artifact in &state.artifacts {
@@ -826,11 +806,7 @@ pub fn rejected_value(variable: &VariableDefinition, value: &serde_json::Value) 
 /// `exit_codes` and `exit` both say where a script's result goes, so a linear
 /// script step cannot have the first; and only an agent or script step can
 /// finish with the engine's own `timeout`.
-fn validate_exit_and_timeout(
-    definition: &WorkflowDefinition,
-    state: &State,
-    errors: &mut Vec<ValidationError>,
-) {
+fn validate_exit_and_timeout(state: &State, errors: &mut Vec<ValidationError>) {
     if let Some(ActionConfig::Script(script)) = &state.action {
         if state.has_exit() && !script.exit_codes.is_empty() {
             errors.push(ValidationError::ExitCodesWithExit {
@@ -847,10 +823,7 @@ fn validate_exit_and_timeout(
         .choices
         .iter()
         .any(|choice| choice.label == TIMEOUT_LABEL);
-    // Old-shape workflows may use `timeout` as an ordinary label of a human
-    // gate, so the rule applies to the unified shape only.
-    let unified = definition.shape == DefinitionShape::Unified;
-    if unified && declares_timeout && !can_time_out && state.action.is_some() {
+    if declares_timeout && !can_time_out && state.action.is_some() {
         errors.push(ValidationError::TimeoutChoiceNotAllowed {
             state: state.id.clone(),
         });
@@ -858,34 +831,7 @@ fn validate_exit_and_timeout(
 }
 
 // ---------------------------------------------------------------------------
-// Group 3: decision correctness
-// ---------------------------------------------------------------------------
-
-fn validate_decision(state: &State, errors: &mut Vec<ValidationError>) {
-    // `rules` and `human` need no parameters; an agent decision is a second
-    // agent call and needs the same two fields an agent action does.
-    if let Some(DecisionConfig::Agent(agent)) = &state.decision {
-        if is_blank(agent.harness.as_deref()) {
-            errors.push(ValidationError::AgentDecisionMissingField {
-                state: state.id.clone(),
-                field: "harness",
-            });
-        }
-        if is_blank(agent.prompt.as_deref()) {
-            errors.push(ValidationError::AgentDecisionMissingField {
-                state: state.id.clone(),
-                field: "message",
-            });
-        }
-    }
-}
-
-fn is_blank(value: Option<&str>) -> bool {
-    value.map(str::trim).unwrap_or("").is_empty()
-}
-
-// ---------------------------------------------------------------------------
-// Environment: image overrides (R15)
+// Environment: one image per task (R15)
 // ---------------------------------------------------------------------------
 
 /// A task runs in one image, so a step cannot set its own. Refused here
@@ -894,15 +840,6 @@ fn is_blank(value: Option<&str>) -> bool {
 fn validate_state_image(state: &State, errors: &mut Vec<ValidationError>) {
     if state.declares_image {
         errors.push(ValidationError::StepImage(state.id.clone()));
-    }
-}
-
-fn validate_image(field: &str, image: &ImageSpec, errors: &mut Vec<ValidationError>) {
-    if let Err(error) = image.check() {
-        errors.push(ValidationError::InvalidImage {
-            field: field.to_string(),
-            reason: error.to_string(),
-        });
     }
 }
 
@@ -1030,7 +967,6 @@ fn validate_state_templates(
             harness_step,
             prompt,
         })) => {
-            // The same shape the decision branch below already has.
             if let Some(harness) = &harness_step.harness {
                 templated.push(("action.harness".to_string(), harness.clone()));
             }
@@ -1066,23 +1002,6 @@ fn validate_state_templates(
             }
         }
         None => {}
-    }
-
-    match &state.decision {
-        Some(DecisionConfig::Agent(agent)) => {
-            if let Some(harness) = &agent.harness {
-                templated.push(("decision.harness".to_string(), harness.clone()));
-            }
-            if let Some(prompt) = &agent.prompt {
-                templated.push(("decision.message".to_string(), prompt.clone()));
-            }
-        }
-        Some(DecisionConfig::Human(human)) => {
-            if let Some(message) = &human.message {
-                templated.push(("decision.message".to_string(), message.clone()));
-            }
-        }
-        Some(DecisionConfig::Rules) | None => {}
     }
 
     // The env map has no defined order, so the report is sorted by field.
@@ -1310,14 +1229,10 @@ fn when_problem(reference: &str) -> Option<String> {
     None
 }
 
-/// The name of a repository field as the author wrote it: a converted `v1`
-/// definition reports `globals.workspace.*`, a `v2` one
-/// `globals.workspaces.<name>.*` (R4).
-fn repository_field(definition: &WorkflowDefinition, name: &str, field: &str) -> String {
-    match definition.source_schema {
-        SchemaVersion::V1 => format!("globals.workspace.{field}"),
-        SchemaVersion::V2 => format!("globals.workspaces.{name}.{field}"),
-    }
+/// The name of a repository field as the author wrote it:
+/// `globals.workspaces.<name>.<field>`.
+fn repository_field(name: &str, field: &str) -> String {
+    format!("globals.workspaces.{name}.{field}")
 }
 
 /// The rules of `globals.workspaces`: usable and distinct names, exactly one
@@ -1331,26 +1246,23 @@ fn validate_repositories(definition: &WorkflowDefinition, errors: &mut Vec<Valid
 
     let mut names = HashSet::new();
     for repository in &definition.repositories {
-        // A converted `v1` name is generated, never the author's.
-        if definition.source_schema == SchemaVersion::V2 {
-            let field = format!("globals.workspaces.{}", repository.name);
-            if !is_usable_directory_name(&repository.name) || repository.name.contains("{{") {
-                errors.push(invalid(
-                    field,
-                    format!("'{}' is not a usable folder name", repository.name),
-                ));
-            } else if !names.insert(repository.name.as_str()) {
-                errors.push(invalid(
-                    field,
-                    format!("the name '{}' is used more than once", repository.name),
-                ));
-            }
+        let field = format!("globals.workspaces.{}", repository.name);
+        if !is_usable_directory_name(&repository.name) || repository.name.contains("{{") {
+            errors.push(invalid(
+                field,
+                format!("'{}' is not a usable folder name", repository.name),
+            ));
+        } else if !names.insert(repository.name.as_str()) {
+            errors.push(invalid(
+                field,
+                format!("the name '{}' is used more than once", repository.name),
+            ));
         }
 
         validate_repository_source(definition, repository, errors);
     }
 
-    if definition.source_schema == SchemaVersion::V2 && !definition.repositories.is_empty() {
+    if !definition.repositories.is_empty() {
         let primaries = definition
             .repositories
             .iter()
@@ -1374,7 +1286,7 @@ fn validate_repository_source(
     repository: &RepositoryDefinition,
     errors: &mut Vec<ValidationError>,
 ) {
-    let field = |name: &str| repository_field(definition, &repository.name, name);
+    let field = |name: &str| repository_field(&repository.name, name);
     match &repository.source {
         RepositorySource::Git { repository: id } if id.contains("{{") => {
             errors.push(ValidationError::InvalidRepository {
@@ -1556,19 +1468,19 @@ mod tests {
         assert!(extract_input_references("{{ inputs.feature").is_empty());
     }
 
-    const TAIL: &str = r#"
+    const UNIFIED_TAIL: &str = r#"
 states:
   work:
     action: { type: script, command: ./a.sh }
-    choices: [success]
-    transitions: { success: done }
+    choices:
+      success: { next: done }
   done:
     description: end
-terminal_states: [done]
+terminal_states: { done: completed }
 "#;
 
     fn errors_of(header: &str, step_workspace: &str) -> Vec<ValidationError> {
-        let tail = TAIL.replace("  work:\n", &format!("  work:\n{step_workspace}"));
+        let tail = UNIFIED_TAIL.replace("  work:\n", &format!("  work:\n{step_workspace}"));
         validate_source(&format!("{header}{tail}")).expect("the file must parse")
     }
 
@@ -1586,7 +1498,7 @@ globals:
 
     fn profile_errors(action: &str) -> Vec<ValidationError> {
         let source = format!(
-            "{PROFILE_HEADER}states:\n  work:\n    action: {action}\n    choices: [success]\n    transitions: {{ success: done }}\n  done:\n    description: end\nterminal_states: [done]\n"
+            "{PROFILE_HEADER}states:\n  work:\n    action: {action}\n    choices:\n      success: {{ next: done }}\n  done:\n    description: end\nterminal_states:\n  done: completed\n"
         );
         validate_source(&source).expect("the file must parse")
     }
@@ -1600,7 +1512,7 @@ globals:
     #[test]
     fn a_valid_profile_passes() {
         let errors = profile_errors(
-            "{ type: agent, prompt: x, model: medium, effort: medium, ceiling: { model: large, effort: high } }",
+            "{ type: agent, message: x, model: medium, effort: medium, ceiling: { model: large, effort: high } }",
         );
         assert!(
             !errors
@@ -1612,33 +1524,33 @@ globals:
 
     #[test]
     fn an_effort_outside_the_scale_is_rejected() {
-        let errors = profile_errors("{ type: agent, prompt: x, effort: ultra }");
+        let errors = profile_errors("{ type: agent, message: x, effort: ultra }");
         assert!(profile_field_rejected(&errors, "action.effort"));
     }
 
     #[test]
     fn a_ceiling_below_the_default_is_rejected() {
         let errors =
-            profile_errors("{ type: agent, prompt: x, effort: high, ceiling: { effort: low } }");
+            profile_errors("{ type: agent, message: x, effort: high, ceiling: { effort: low } }");
         assert!(profile_field_rejected(&errors, "ceiling.effort"));
     }
 
     #[test]
     fn a_ceiling_model_outside_the_tiers_is_rejected() {
-        let errors = profile_errors("{ type: agent, prompt: x, ceiling: { model: mystery } }");
+        let errors = profile_errors("{ type: agent, message: x, ceiling: { model: mystery } }");
         assert!(profile_field_rejected(&errors, "ceiling.model"));
     }
 
     #[test]
     fn a_ceiling_model_below_the_step_model_is_rejected() {
         let errors =
-            profile_errors("{ type: agent, prompt: x, model: large, ceiling: { model: medium } }");
+            profile_errors("{ type: agent, message: x, model: large, ceiling: { model: medium } }");
         assert!(profile_field_rejected(&errors, "ceiling.model"));
     }
 
     #[test]
     fn a_templated_effort_is_rejected() {
-        let errors = profile_errors("{ type: agent, prompt: x, effort: \"{{ vars.level }}\" }");
+        let errors = profile_errors("{ type: agent, message: x, effort: \"{{ vars.level }}\" }");
         assert!(errors.iter().any(|error| matches!(
             error,
             ValidationError::InvalidGlobalsField { field, reason, .. }
@@ -1648,13 +1560,13 @@ globals:
 
     #[test]
     fn a_model_that_is_not_a_tier_is_rejected() {
-        let errors = profile_errors("{ type: agent, prompt: x, model: opus }");
+        let errors = profile_errors("{ type: agent, message: x, model: opus }");
         assert!(profile_field_rejected(&errors, "action.model"));
     }
 
     #[test]
     fn a_step_with_a_ceiling_needs_a_model_and_an_effort() {
-        let errors = profile_errors("{ type: agent, prompt: x, ceiling: { model: large } }");
+        let errors = profile_errors("{ type: agent, message: x, ceiling: { model: large } }");
         assert!(profile_field_rejected(&errors, "action.model"));
         assert!(profile_field_rejected(&errors, "action.effort"));
     }
@@ -1662,7 +1574,7 @@ globals:
     #[test]
     fn a_ceiling_must_name_every_field_the_step_sets() {
         let errors = profile_errors(
-            "{ type: agent, prompt: x, model: medium, effort: low, ceiling: { model: large } }",
+            "{ type: agent, message: x, model: medium, effort: low, ceiling: { model: large } }",
         );
         assert!(profile_field_rejected(&errors, "ceiling.effort"));
         assert!(!profile_field_rejected(&errors, "ceiling.model"));
@@ -1670,7 +1582,7 @@ globals:
 
     #[test]
     fn globals_supply_what_a_step_with_a_ceiling_needs() {
-        let source = "schema: v2\nname: p\nversion: 1\nglobals:\n  default_model: medium\n  default_effort: low\n  ceiling: { model: large, effort: high }\nstates:\n  work:\n    action: { type: agent, prompt: x }\n    choices: [success]\n    transitions: { success: done }\n  done:\n    description: end\nterminal_states: [done]\n";
+        let source = "schema: v2\nname: p\nversion: 1\nglobals:\n  default_model: medium\n  default_effort: low\n  ceiling: { model: large, effort: high }\nstates:\n  work:\n    action: { type: agent, message: x }\n    choices:\n      success: { next: done }\n  done:\n    description: end\nterminal_states:\n  done: completed\n";
         let errors = validate_source(source).expect("the file must parse");
         assert!(
             !errors
@@ -1682,7 +1594,7 @@ globals:
 
     #[test]
     fn a_general_ceiling_without_a_default_model_and_effort_is_rejected() {
-        let source = "schema: v2\nname: p\nversion: 1\nglobals:\n  ceiling: { model: large, effort: high }\nstates:\n  work:\n    action: { type: agent, prompt: x }\n    choices: [success]\n    transitions: { success: done }\n  done:\n    description: end\nterminal_states: [done]\n";
+        let source = "schema: v2\nname: p\nversion: 1\nglobals:\n  ceiling: { model: large, effort: high }\nstates:\n  work:\n    action: { type: agent, message: x }\n    choices:\n      success: { next: done }\n  done:\n    description: end\nterminal_states:\n  done: completed\n";
         let errors = validate_source(source).expect("the file must parse");
         assert!(profile_field_rejected(&errors, "action.model"));
         assert!(profile_field_rejected(&errors, "action.effort"));
@@ -1690,7 +1602,7 @@ globals:
 
     #[test]
     fn a_step_without_the_new_fields_is_unchanged() {
-        let errors = profile_errors("{ type: agent, prompt: x, model: medium }");
+        let errors = profile_errors("{ type: agent, message: x, model: medium }");
         assert!(!errors
             .iter()
             .any(|e| matches!(e, ValidationError::InvalidGlobalsField { .. })));
@@ -1744,7 +1656,7 @@ globals:
         assert!(workspace_errors("{ root: \".\", write: [code] }").is_empty());
         assert!(validate_source(&format!(
             "{REPOS}{}",
-            TAIL.replace("  work:\n", "  work:\n    workspaces: { write: [code] }\n")
+            UNIFIED_TAIL.replace("  work:\n", "  work:\n    workspaces: { write: [code] }\n")
         ))
         .is_err());
     }
@@ -1857,33 +1769,11 @@ globals:
         );
     }
 
-    #[test]
-    fn a_v1_error_names_the_original_field() {
-        let yaml = format!(
-            "name: legacy\nversion: 1\nglobals:\n  workspace:\n    type: git\n    repository: \"{{{{ inputs.ghost }}}}\"\n{TAIL}"
-        );
-        let errors: Vec<String> = validate_source(&yaml)
-            .unwrap()
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.contains("globals.workspace.repository") && e.contains("template")),
-            "{errors:?}"
-        );
-        assert!(
-            !errors.iter().any(|e| e.contains("globals.workspaces.")),
-            "{errors:?}"
-        );
-    }
-
     /// A unified file with a `profile` step `body` (indented as a state's
     /// fields) that leads to the agent step `work`.
     fn profile_step_errors(body: &str) -> Vec<String> {
         let source = format!(
-            "schema: v2\nname: p\nversion: 1\nstates:\n  profile:\n{body}\n  work:\n    action: {{ type: agent, prompt: w }}\n    exit: {{ next: done }}\n  done:\n    description: end\nterminal_states:\n  done: completed\n"
+            "schema: v2\nname: p\nversion: 1\nstates:\n  profile:\n{body}\n  work:\n    action: {{ type: agent, message: w }}\n    exit: {{ next: done }}\n  done:\n    description: end\nterminal_states:\n  done: completed\n"
         );
         validate_source(&source)
             .expect("the file must parse")
@@ -1895,7 +1785,7 @@ globals:
     #[test]
     fn a_profile_step_with_an_exit_is_valid() {
         let errors = profile_step_errors(
-            "    action: { type: profile, prompt: judge, model: small, effort: low, ceiling: { model: medium, effort: high } }\n    exit: { next: work }",
+            "    action: { type: profile, message: judge, model: small, effort: low, ceiling: { model: medium, effort: high } }\n    exit: { next: work }",
         );
         assert!(errors.is_empty(), "{errors:?}");
     }
@@ -1903,7 +1793,7 @@ globals:
     #[test]
     fn a_profile_step_with_choices_is_rejected() {
         let errors = profile_step_errors(
-            "    action: { type: profile, prompt: judge }\n    choices:\n      easy: { next: work }\n      hard: { next: work }",
+            "    action: { type: profile, message: judge }\n    choices:\n      easy: { next: work }\n      hard: { next: work }",
         );
         assert!(
             errors
@@ -1916,7 +1806,7 @@ globals:
     #[test]
     fn a_profile_step_defines_no_variables() {
         let errors = profile_step_errors(
-            "    action: { type: profile, prompt: judge }\n    variables:\n      - { name: size, type: text }\n    exit: { next: work }",
+            "    action: { type: profile, message: judge }\n    variables:\n      - { name: size, type: text }\n    exit: { next: work }",
         );
         assert!(
             errors
@@ -1929,7 +1819,7 @@ globals:
     #[test]
     fn a_profile_step_defines_no_artifacts() {
         let errors = profile_step_errors(
-            "    action: { type: profile, prompt: judge }\n    artifacts:\n      - { name: report, description: a report }\n    exit: { next: work }",
+            "    action: { type: profile, message: judge }\n    artifacts:\n      - { name: report, description: a report }\n    exit: { next: work }",
         );
         assert!(
             errors
@@ -1942,7 +1832,7 @@ globals:
     #[test]
     fn a_profile_step_needs_a_message_and_a_usable_harness() {
         let errors = profile_step_errors(
-            "    action: { type: profile, prompt: \"  \", harness: \" \" }\n    exit: { next: work }",
+            "    action: { type: profile, message: \"  \", harness: \" \" }\n    exit: { next: work }",
         );
         assert!(
             errors
@@ -1961,7 +1851,7 @@ globals:
     #[test]
     fn a_profile_step_keeps_the_step_profile_rules() {
         let templated = profile_step_errors(
-            "    action: { type: profile, prompt: judge, effort: \"{{ inputs.e }}\" }\n    exit: { next: work }",
+            "    action: { type: profile, message: judge, effort: \"{{ inputs.e }}\" }\n    exit: { next: work }",
         );
         assert!(
             templated
@@ -1970,7 +1860,7 @@ globals:
             "{templated:?}"
         );
         let low_ceiling = profile_step_errors(
-            "    action: { type: profile, prompt: judge, model: large, effort: low, ceiling: { model: small, effort: low } }\n    exit: { next: work }",
+            "    action: { type: profile, message: judge, model: large, effort: low, ceiling: { model: small, effort: low } }\n    exit: { next: work }",
         );
         assert!(
             low_ceiling
@@ -1983,7 +1873,7 @@ globals:
     #[test]
     fn a_profile_prompt_is_checked_like_an_agent_prompt() {
         let errors = profile_step_errors(
-            "    action: { type: profile, prompt: \"{{ inputs.ghost }} {{ steps.work.reply }}\" }\n    exit: { next: work }",
+            "    action: { type: profile, message: \"{{ inputs.ghost }} {{ steps.work.reply }}\" }\n    exit: { next: work }",
         );
         assert!(
             errors

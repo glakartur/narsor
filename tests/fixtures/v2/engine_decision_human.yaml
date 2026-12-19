@@ -8,7 +8,7 @@ states:
   work:
     action:
       type: agent
-      prompt: Work on it.
+      message: Work on it.
     variables:
       - name: summary
     exit:

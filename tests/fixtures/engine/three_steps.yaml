@@ -1,11 +1,12 @@
+schema: v2
 name: three-steps
 version: 1
 description: >
-  Three script states in a row, then a success terminal. Each state leaves one
-  file in the workspace and reports, as its own variable, every step file the
-  workspace holds — so the context only matches a clean run when the files of
-  the earlier steps were carried across. Used to prove that a run interrupted at
-  any step boundary and taken over ends where an uninterrupted one does.
+  Three script states in a row, then a success terminal. Each state leaves one file
+  in the workspace and reports, as its own variable, every step file the workspace
+  holds — so the context only matches a clean run when the files of the earlier steps
+  were carried across. Used to prove that a run interrupted at any step boundary and
+  taken over ends where an uninterrupted one does.
 
 states:
   first:
@@ -15,11 +16,11 @@ states:
       args:
         - first
     variables:
-      - { name: first, description: What the step reports as first. }
+      - name: first
+        description: What the step reports as first.
     choices:
-      - done
-    transitions:
-      done: second
+      done:
+        next: second
 
   second:
     action:
@@ -28,11 +29,11 @@ states:
       args:
         - second
     variables:
-      - { name: second, description: What the step reports as second. }
+      - name: second
+        description: What the step reports as second.
     choices:
-      - done
-    transitions:
-      done: third
+      done:
+        next: third
 
   third:
     action:
@@ -41,14 +42,14 @@ states:
       args:
         - third
     variables:
-      - { name: third, description: What the step reports as third. }
+      - name: third
+        description: What the step reports as third.
     choices:
-      - done
-    transitions:
-      done: completed
+      done:
+        next: completed
 
   completed:
     description: Every step went through.
 
 terminal_states:
-  - completed
+  completed: completed

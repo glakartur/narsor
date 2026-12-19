@@ -4,6 +4,133 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update that removes workflow schema v1
+
+This update removes `schema: v1` and the older state shape of a workflow
+file, the workflow key `globals.image` and the repository key `base_image`.
+A workflow file or a repository file in an old form does not load. A task
+that the new version cannot run does not resume. Nothing is migrated, and
+there is no conversion tool: convert the files by hand with the table
+below. The full schema is in [the workflow schema](../dev/workflow-schema.md).
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| Workflow file | `schema: v1` or no `schema` loaded and was converted in memory. A `schema: v2` file in the older shape loaded with a warning. | `schema: v2` is required, in one shape. A removed key is a load error, the same as a misspelled key. |
+| Forced jump | In the older shape, only from a state with `allow_manual_override: true`. | From every state that is not terminal. It always needs a reason. |
+| Task image | `globals.image`, else the repository `base_image`, else `task_image` of `runtime/runtime.yaml`. | Always `task_image` of `runtime/runtime.yaml`. |
+| Repository file | An unknown key was ignored. `base_image` was read. | A key that the file does not know is refused, `base_image` among them. |
+| Launch spec | Version 4 for a task of a `v1` or older-shape workflow, version 5 for the others. Both ran. | Only version 5 is written and run. A version 4 task is listed, archived and shows its history, but it does not start or resume. |
+| Pinned definition of a local CLI execution | A `definition.yaml` copy with a removed key (for example `prompt`) loaded. | An execution whose pinned copy has a removed key does not resume. The definition snapshot in the launch spec of a server task is not affected. |
+| Checkout folder | A converted `v1` workspace was named after the registry id or the last segment of the path. | Always the workspace name of `globals.workspaces`: `workspace/<name>/`. |
+
+### Before the update
+
+1. Finish or cancel the tasks that the new version cannot run:
+   * the tasks of a `v1` or older-shape workflow (launch spec version 4);
+   * the local CLI executions of a workflow file in an old form, or whose
+     pinned `definition.yaml` has a removed key of the table below (for
+     example `prompt`, `display` or `globals.image`).
+
+   After the update such a task stops with a message that ends with
+   "archive the task and create it again". Archive it, and create it again
+   from the converted workflow.
+2. Convert each workflow file: in `{catalog}/workflows/`, in
+   `~/.config/narsor/workflows/` and in the catalog sets that you publish.
+   Use this table:
+
+   | Removed | Write instead |
+   |---|---|
+   | no `schema` / `schema: v1` | `schema: v2` |
+   | `globals.workspace` | `globals.workspaces` with one primary repository |
+   | `workspace_access: read-only` | step `workspaces: { root: <primary>, read: [<primary>] }` |
+   | `workspace_access: read-write` | step `workspaces: { root: <primary> }` |
+   | `choices` list + `transitions` | `choices` map: label → `{ next: <state> }`; `exit` for a linear step |
+   | `human` action, `decision` block | step `type: decision` with `by: human` |
+   | `inputs` of a `human` action | `variables` |
+   | `terminal_states` list | `terminal_states` map with a status |
+   | `local.` variable prefix | the name without the prefix, with `scope: local` |
+   | `allow_manual_override` | nothing; a forced jump with a reason is always allowed |
+   | `prompt` | `message` |
+   | `display` | nothing; the fixed task header; `exit.set.workspace.<name>.pr_url` for the PR link |
+   | `globals.image`, repository `base_image` | `task_image` in `runtime/runtime.yaml` |
+
+   For example, this step of the older shape:
+
+   ```yaml
+   review:
+     action:
+       type: human
+       prompt: Review the plan.
+       inputs:
+         - { name: comment, type: text }
+     choices: [approve, revise]
+     transitions:
+       approve: implement
+       revise: plan
+   ```
+
+   becomes:
+
+   ```yaml
+   review:
+     action:
+       type: decision
+       by: human
+       message: Review the plan.
+     variables:
+       - { name: comment, type: text }
+     choices:
+       approve:
+         next: implement
+       revise:
+         next: plan
+   ```
+
+3. Remove `base_image` from each repository file,
+   `{catalog}/repositories/{id}.yaml`, and from the repository files of the
+   catalog sets that you publish. Remove every other key that a repository
+   file does not know too: the new version refuses any stray key, not only
+   `base_image`.
+4. Put the image of your tasks in `task_image` of `runtime/runtime.yaml`
+   (see [Task image and digests](../user/catalogue.md#task-image-and-digests)).
+   Every task uses this image: a workflow or a repository cannot choose
+   another one.
+
+### Update order
+
+1. Convert the catalogue first (steps 2 to 4 above). The new server refuses
+   a workflow file or a repository file in an old form. The previous
+   release loads the converted files.
+2. Update the server, the controller and the runner from one release.
+3. Archive each task that stops with "archive the task and create it
+   again", and create it again.
+
+### Running tasks
+
+| Task | After the update |
+|---|---|
+| A task of a `v1` or older-shape workflow (launch spec version 4) | Listed, archived and shows its history. Does not start or resume: the server does not resume it automatically, and it offers no step or exit to choose. |
+| A server task of a `schema: v2` workflow (launch spec version 5) | Runs on. Its definition snapshot is read as stored, also when the workflow file had a key that this update removes. |
+| A local CLI execution of a workflow file in an old form, or whose pinned `definition.yaml` has a removed key | Does not resume. |
+| A task that was created before the update and has not started | Gets the `task_image` of `runtime/runtime.yaml` at its first start, also when the earlier server chose `globals.image` or `base_image` for it. |
+| A task with a pinned environment | Keeps its pinned image. |
+
+### Rollback
+
+The previous release reads the converted `schema: v2` files and the
+version 5 launch specs. Roll back the server, the controller and the runner
+together. The converted files stay valid: you do not need to convert them
+back.
+
+A task created by the new version does not run correctly in the previous
+release. The new version does not write the `shape` key in the definition
+snapshot of a task. The previous release reads a snapshot without this key
+as the older shape, so it refuses a forced jump in such a task. After a
+rollback, archive each task that was created after the update, and create
+it again.
+
 ## Update to shared catalog sets
 
 An instance can now use [catalog sets](../user/catalogue.md#catalog-sets)

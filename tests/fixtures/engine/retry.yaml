@@ -1,9 +1,10 @@
+schema: v2
 name: retry-until-it-works
 version: 1
 description: >
-  One state whose script dies by signal twice before succeeding, under a policy
-  of three total attempts and no backoff. `max_attempts` counts the first
-  attempt, so exactly two retries are permitted.
+  One state whose script dies by signal twice before succeeding, under a policy of
+  three total attempts and no backoff. `max_attempts` counts the first attempt, so
+  exactly two retries are permitted.
 
 states:
   build:
@@ -12,19 +13,19 @@ states:
       command: ./flaky_crash.sh
       args:
         - attempts.txt
-        - "2"
+        - '2'
+    variables:
+      - name: attempts
+        description: What the step reports as attempts.
+    choices:
+      success:
+        next: completed
     retry_policy:
       max_attempts: 3
       backoff: 0s
-    variables:
-      - { name: attempts, description: What the step reports as attempts. }
-    choices:
-      - success
-    transitions:
-      success: completed
 
   completed:
     description: The build eventually went through.
 
 terminal_states:
-  - completed
+  completed: completed

@@ -1,19 +1,30 @@
+schema: v2
 name: step-reply-problem
 version: 1
 description: >
-  An agent whose answer may carry no output label, followed by a step that
-  reads its reply and counts its entries.
+  An agent whose answer may carry no output label, followed by a step that reads its
+  reply and counts its entries.
+
 states:
   work:
-    action: { type: agent, prompt: implement the feature }
-    choices: [done]
-    transitions: { done: fix }
+    action:
+      type: agent
+      message: implement the feature
+    choices:
+      done:
+        next: fix
+
   fix:
     action:
       type: agent
-      prompt: "Fix after: {{ steps.work.reply }}"
+      message: 'Fix after: {{ steps.work.reply }}'
+    choices:
+      fixed:
+        next: completed
     max_entries: 2
-    choices: [fixed]
-    transitions: { fixed: completed }
-  completed: { description: done }
-terminal_states: [completed]
+
+  completed:
+    description: done
+
+terminal_states:
+  completed: completed

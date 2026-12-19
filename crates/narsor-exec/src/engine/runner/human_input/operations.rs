@@ -19,7 +19,7 @@
 //! the operation says so in its warning.
 
 use super::*;
-use crate::domain::{Context, DefinitionShape};
+use crate::domain::Context;
 
 /// Where an execution stands, as a key (KTD9): what a proposal of the
 /// conductor's names, so that a proposal about a moment that has passed is
@@ -149,15 +149,10 @@ pub struct TransitionPlan {
 /// Whether the operator may force a transition out of `state`.
 ///
 /// The one place that decides it, for the offer a control plane shows and
-/// for the verdict of the runner alike. A definition in the unified shape
-/// has no `allow_manual_override`: every state it can leave allows the
-/// jump, and the operator's reason is what it takes. A definition in the
-/// legacy shape keeps what the state declares.
-pub fn manual_override_allowed(definition: &WorkflowDefinition, state: &State) -> bool {
-    match definition.shape {
-        DefinitionShape::Unified => !state.terminal,
-        DefinitionShape::Legacy => state.allow_manual_override,
-    }
+/// for the verdict of the runner alike: every state that is not terminal
+/// allows the jump, and the operator's reason is what it takes.
+pub fn manual_override_allowed(state: &State) -> bool {
+    !state.terminal
 }
 
 /// Works out how a transition into `target` leaves `from_state`.
@@ -175,9 +170,9 @@ pub fn plan_operator_transition(
 ) -> Result<TransitionPlan, EngineError> {
     let invalid = |message: String| EngineError::InvalidTransition { message };
     if forced {
-        if !manual_override_allowed(definition, from_state) {
+        if !manual_override_allowed(from_state) {
             return Err(invalid(format!(
-                "state '{}' does not allow a forced transition",
+                "state '{}' is terminal and does not allow a forced transition",
                 from_state.id
             )));
         }
@@ -396,8 +391,8 @@ impl Engine {
     /// transition [`Engine::take_manual_transition`] takes, with the rules
     /// of [`plan_operator_transition`] and an override's reason in the log.
     ///
-    /// What is checked — the current state, its declared transitions, its
-    /// `allow_manual_override` — is read under the execution's claim, on
+    /// What is checked — the current state and its declared transitions —
+    /// is read under the execution's claim, on
     /// the very read the transition is then written from: a command that
     /// raced a pass or another transition is refused, never applied to a
     /// moment it was not meant for.

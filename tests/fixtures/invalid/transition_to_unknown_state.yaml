@@ -1,4 +1,5 @@
 # §5.1: every state named in `transitions` must exist in `states`.
+schema: v2
 name: transition-to-unknown-state
 version: 1
 
@@ -8,14 +9,13 @@ states:
       type: script
       command: ./run.sh
     choices:
-      - success
-      - failure
-    transitions:
-      success: nonexistent_state
-      failure: done
+      success:
+        next: nonexistent_state
+      failure:
+        next: done
 
   done:
     description: Koniec.
 
 terminal_states:
-  - done
+  done: completed

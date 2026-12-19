@@ -15,7 +15,7 @@ states:
   work:
     action:
       type: agent
-      prompt:
+      message:
         - Do it.
         - when: steps.build.reply
           text: More.

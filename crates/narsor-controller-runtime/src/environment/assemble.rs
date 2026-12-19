@@ -4,10 +4,10 @@
 //! assembles the environment from its own configuration at the first start
 //! and reports it. The rules are those the server applied before Phase B:
 //!
-//! * **Base image** — the spec's `base_image` (the workflow's
-//!   `globals.image` or the repository's deprecated `base_image`, resolved by
-//!   the server). Else, on a controller that runs tasks in images, the global
-//!   task image of `runtime.yaml` with its secrets (KTD9).
+//! * **Base image** — on a controller that runs tasks in images, the global
+//!   task image of `runtime.yaml` (`task_image`) with its secrets (KTD9),
+//!   and nothing else: the spec's historic `base_image`, which an older
+//!   server wrote, is ignored. None on a local controller.
 //! * **Task image** — a local controller seals the global task image of
 //!   `runtime.yaml`, scripts included, when the catalogue defines one (KTD8).
 //! * **Runtime bundle** — required, by digest, on a controller that runs
@@ -171,35 +171,32 @@ pub fn assemble(
     let images = config.kind.runs_container_images();
     let mut secrets = SecretSet::default();
 
-    let base_image = match (&spec.base_image, global) {
-        (Some(image), _) => Some(image.clone()),
-        (None, Some(global)) if images => {
-            let image = global_task_image(global).map_err(|problem| {
-                EnvironmentProblem::new(format!(
-                    "the global task image of runtime.yaml cannot be the base image: {problem}"
-                ))
-            })?;
-            for declared in task_image_secrets(global) {
-                let reference = config.secret_locator.reference(
-                    &declared.name,
-                    declared.tool,
-                    declared.delivery,
-                );
-                secrets
-                    .insert_unique(reference)
-                    .map_err(EnvironmentProblem::new)?;
+    let base_image =
+        match global {
+            Some(global) if images => {
+                let image = global_task_image(global).map_err(|problem| {
+                    EnvironmentProblem::new(format!(
+                        "the global task image of runtime.yaml cannot be the base image: {problem}"
+                    ))
+                })?;
+                for declared in task_image_secrets(global) {
+                    let reference = config.secret_locator.reference(
+                        &declared.name,
+                        declared.tool,
+                        declared.delivery,
+                    );
+                    secrets
+                        .insert_unique(reference)
+                        .map_err(EnvironmentProblem::new)?;
+                }
+                Some(image)
             }
-            Some(image)
-        }
-        (None, _) => None,
-    };
-    if base_image.is_none() && images {
-        return Err(EnvironmentProblem::new(format!(
-            "workflow '{}' has no base image: set 'globals.image' in the workflow or \
-             'task_image' in runtime.yaml",
-            spec.workflow_id
-        )));
-    }
+            None if images => return Err(EnvironmentProblem::new(
+                "runtime.yaml names no task image ('task_image'), which a task that runs in an \
+                 image needs",
+            )),
+            _ => None,
+        };
     // The local controller builds its Docker-mode image from the sealed
     // definition, so a local task carries it whatever the mode is now.
     let sealed_task_image = match (global, &located) {

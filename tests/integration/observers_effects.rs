@@ -59,12 +59,11 @@ fn installation_owner() -> OwnerRef {
 /// The `triage` workflow as the catalogue serves it.
 fn triage_yaml() -> String {
     format!(
-        "name: triage\nversion: 1\ninputs:\n  - name: ticket\n    type: string\n    \
+        "schema: v2\nname: triage\nversion: 1\ninputs:\n  - name: ticket\n    type: string\n    \
          required: true\n  - name: summary\n    type: string\n    required: false\n\
-         globals:\n  image: \"{}\"\nstates:\n  work:\n    action:\n      type: script\n      \
-         command: \"true\"\n    choices: [success]\n    transitions:\n      success: done\n  \
-         done:\n    description: finished\nterminal_states: [done]\n",
-        crate::environment_support::workflow_image()
+         states:\n  work:\n    action:\n      type: script\n      \
+         command: \"true\"\n    choices:\n      success: {{ next: done }}\n  \
+         done:\n    description: finished\nterminal_states:\n  done: completed\n"
     )
 }
 
@@ -85,10 +84,7 @@ impl Fixture {
     /// set's `ci-green`, with a `review` workflow in the set and locally.
     fn of_a_set() -> Self {
         Self::seeded(Some(installation_owner()), |root| {
-            let review = crate::environment_support::workflow_yaml(
-                "review",
-                Some(&crate::environment_support::workflow_image()),
-            );
+            let review = crate::environment_support::workflow_yaml("review");
             write(root, "workflows/review.yaml", &review);
             // The set's copy is version 2, so a task shows which one it runs.
             write(
@@ -289,7 +285,7 @@ fn a_refused_request_creates_nothing_and_a_later_call_tries_again() {
     assert_eq!(fx.tasks(), 0);
     std::fs::write(
         fx.root.join("workflows/later.yaml"),
-        crate::environment_support::workflow_yaml("later", None),
+        crate::environment_support::workflow_yaml("later"),
     )
     .unwrap();
     let created = fx.create(&run, unknown_workflow).unwrap();
@@ -381,8 +377,7 @@ fn a_plain_name_finds_the_one_set_for_the_owner_but_never_another_set_for_a_set_
     // item of the one set that has it; in a set, no qualified name is
     // used and another set is never reached.
     let fx = Fixture::of_a_set();
-    let image = crate::environment_support::workflow_image();
-    let yaml = |name: &str| crate::environment_support::workflow_yaml(name, Some(&image));
+    let yaml = crate::environment_support::workflow_yaml;
     write(&fx.root, "sets/ops/workflows/deploy.yaml", &yaml("deploy"));
     write(&fx.root, "sets/ops/workflows/lint.yaml", &yaml("lint"));
     write(&fx.root, "sets/team/workflows/lint.yaml", &yaml("lint"));
@@ -432,11 +427,10 @@ fn a_local_automation_run_names_a_set_workflow_by_its_qualified_name() {
     let fx = Fixture::seeded(Some(installation_owner()), |root| {
         automation(root, AUTOMATION, CHECK_SCRIPT, &[]);
         always_queue(root, QUEUE, AUTOMATION, "{interval_secs: 300}");
-        let image = crate::environment_support::workflow_image();
         write(
             root,
             "sets/ops/workflows/deploy.yaml",
-            &crate::environment_support::workflow_yaml("deploy", Some(&image)),
+            &crate::environment_support::workflow_yaml("deploy"),
         );
     });
     let run = fx.claim();

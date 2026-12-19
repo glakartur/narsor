@@ -1,4 +1,5 @@
 # `{{ steps.X.reply }}` must name an agent state: a script has no reply.
+schema: v2
 name: step-reply-from-script-state
 version: 1
 
@@ -8,22 +9,20 @@ states:
       type: script
       command: cargo test
     choices:
-      - success
-    transitions:
-      success: work
+      success:
+        next: work
 
   work:
     action:
       type: agent
       harness: claude-code
-      prompt: "Popraw: {{ steps.check.reply }}"
+      message: 'Popraw: {{ steps.check.reply }}'
     choices:
-      - done
-    transitions:
-      done: finished
+      done:
+        next: finished
 
   finished:
     description: Koniec.
 
 terminal_states:
-  - finished
+  finished: completed

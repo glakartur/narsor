@@ -1,4 +1,5 @@
 # §5.1: `orphan` has no incoming transition, so nothing can ever enter it.
+schema: v2
 name: unreachable-state
 version: 1
 
@@ -8,21 +9,19 @@ states:
       type: script
       command: ./run.sh
     choices:
-      - success
-    transitions:
-      success: done
+      success:
+        next: done
 
   orphan:
     action:
       type: script
       command: ./orphan.sh
     choices:
-      - success
-    transitions:
-      success: done
+      success:
+        next: done
 
   done:
     description: Koniec.
 
 terminal_states:
-  - done
+  done: completed

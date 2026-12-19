@@ -7,7 +7,7 @@ states:
   work:
     action:
       type: agent
-      prompt:
+      message:
         - Do it.
         - when: "local.notes | upper"
           text: More.

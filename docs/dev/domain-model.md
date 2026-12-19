@@ -40,18 +40,15 @@ Represents a business process template. It is immutable after creation (versione
 - `description`: Description of the workflow's purpose.
 - `inputs`: Schema of expected input data.
 - `states`: Map of states (key -> state definition).
-- `shape`: The state shape the definition was written in: `legacy` or `unified`. `unified` is a `schema: v2` file without a legacy marker (`workflow-schema.md` §3.7.1). A definition stored before the field existed reads as `legacy`. The engine uses it for one rule: whether a manual jump is allowed (below).
 - `created_at`: Creation timestamp.
 
 **State structure (in the definition):**
 - `id`: State identifier.
 - `action`: Definition of the action to execute (type, configuration).
-- `variables`: Step variables, each a `Variable` (below). Agent, script and `decision` steps. The older name form still works: a name with the `local.` prefix is a step-local variable, and that form is only for `agent` steps.
+- `variables`: Step variables, each a `Variable` (below). Agent, script and `decision` steps.
 - `artifacts`: Named step artifacts (`name`, `description`). Only `agent` and `script` steps.
 - `choices`: List of possible choices. Each is a `Choice` (below).
-- `transitions`: Map of label -> ID of the next state. The loader fills it from the `next` of each choice in the unified shape.
-- `decision_provider`: Type of decision provider (`rule`, `human`, `agent`).
-- `allow_manual_override`: Whether the user can force a manual transition. Only the legacy shape reads it (below).
+- `transitions`: Map of label -> ID of the next state. The loader fills it from the `next` of each choice.
 
 **Choice:**
 - `label`: The label. A step with an `exit` has one choice with the reserved label `exit` (`EXIT_LABEL`). A script step with `exit` goes on when its exit code is `0`.
@@ -61,16 +58,16 @@ Represents a business process template. It is immutable after creation (versione
 - `set`: What the workflow writes when the choice is taken (`SetDefinition`). It has `global` (variable name -> value) and `local` (name -> value, for the step's own variables). Values are text, numbers or booleans. Text may hold templates, which the engine renders when it applies the choice. Empty by default.
 
 **Variable:**
-- `name`: The declared name. In the unified shape it has no `local.` prefix.
+- `name`: The declared name.
 - `description`: Optional.
 - `scope`: `global` (default, goes into the context) or `local` (stays in the step memory).
 - `source`: `step` (default) or `workflow`. A `workflow` variable is written only by `set`. It is not in the agent contract or the form, and no choice can require it.
 - `type`: Optional: `string`, `text`, `select`, `integer`, `boolean`.
 - `options`: Optional list of the only accepted values.
 
-**Decision action (`DecisionActionConfig`):** `by` (`human` or `conductor`) and `message` (a `PromptText`). The `message` of a decision and the `prompt` of an agent are a `PromptText`: a list of parts, each with a text and a list of `when` references. A string is one part that always applies. The engine renders the parts that apply and joins them with an empty line. A plain string is stored as a plain string.
+**Decision action (`DecisionActionConfig`):** `by` (`human` or `conductor`) and `message` (a `PromptText`). The `message` of a decision, an agent and a profile step is a `PromptText`: a list of parts, each with a text and a list of `when` references. A string is one part that always applies. The engine renders the parts that apply and joins them with an empty line. A plain string is stored as a plain string.
 
-**Manual override rule:** one function (`manual_override_allowed`) answers whether the operator may force a jump out of a state. For a `unified` definition the answer is yes for every state that is not terminal. For a `legacy` definition it is the value of `allow_manual_override`. The offer to a client (`TransitionOffer.override_allowed`) and the check of the runner both call it. A forced jump always needs a reason, and it is audited as a decision of the provider `human_override`.
+**Manual override rule:** one function (`manual_override_allowed`) answers whether the operator may force a jump out of a state. The answer is yes for every state that is not terminal. The offer to a client (`TransitionOffer.override_allowed`) and the check of the runner both call it. A forced jump always needs a reason, and it is audited as a decision of the provider `human_override`.
 
 ### 2.2 WorkflowExecution
 
@@ -108,8 +105,8 @@ An abstraction of an operation to execute. In the domain model, an Action is par
 **Action types (MVP):**
 - `AgentAction`: Launching an AI harness (Claude Code/OpenCode).
 - `ScriptAction`: Executing a shell command/script.
-- `HumanAction`: Waiting for human intervention. Legacy shape only.
-- `DecisionAction`: A fork that someone other than the step decides, `by: human` or `by: conductor` (unified shape only). A `by: human` decision is shown to the operator as a form built from the step's variables. A `by: human` decision with a `watch` block also puts each wait episode on a queue of the catalogue, and an automation of the queue can answer it (§2.12). A `by: conductor` decision is put to the conductor, and the operator decides only when the conductor is not sure.
+- `HumanAction`: Waiting for human intervention. It is the form the engine runs for a decision with `by: human`. A workflow file has no such action type.
+- `DecisionAction`: A fork that someone other than the step decides, `by: human` or `by: conductor`. A `by: human` decision is shown to the operator as a form built from the step's variables. A `by: human` decision with a `watch` block also puts each wait episode on a queue of the catalogue, and an automation of the queue can answer it (§2.12). A `by: conductor` decision is put to the conductor, and the operator decides only when the conductor is not sure.
 
 **Action configuration:**
 - `type`: Action type.
@@ -149,13 +146,13 @@ A data store shared by all workflow steps. Stored as `context.json`.
 **Structure:**
 - `variables`: A flat map of keys and values of simple types (string, int, bool, list).
   - Example: `{ "branch_name": "feature/login", "pr_number": 123 }`.
-  - Does not contain local variables (`scope: local`, or `local.*` in the older form; see below).
+  - Does not contain local variables (`scope: local`; see below).
 - `artifacts_index`: A map of artifact names to their locations/metadata. A named step artifact is available in a template as `{{ artifacts.NAME }}` (the path of the last write).
 - `workspace_info`: Information about the active workspace (paths to repos).
 
 **Rules:**
-- Updated exclusively by the Workflow Engine based on the `variables` field of the Action result, the values of `human` gate and `decision` form fields, and the `set` of the choice taken. The engine writes only the global variables defined on the step. `set` is written after the result of the step, so it wins. Each assignment of `set` is an event, `VariableSetByWorkflow`.
-- Local variables do not go into the context. The engine keeps them in the execution's `metadata.engine.step_locals` (`state.json`), separately for each step (`state_id → { NAME: value }`, under the declared name: `NAME` for `scope: local`, `local.NAME` in the older form). The value lives within a single execution. A new value replaces the old one entirely. When an attempt does not provide a value, the previous one stays. The template `{{ local.NAME }}` reads it only in the same step.
+- Updated exclusively by the Workflow Engine based on the `variables` field of the Action result, the values of the form fields of a `decision` step, and the `set` of the choice taken. The engine writes only the global variables defined on the step. `set` is written after the result of the step, so it wins. Each assignment of `set` is an event, `VariableSetByWorkflow`.
+- Local variables do not go into the context. The engine keeps them in the execution's `metadata.engine.step_locals` (`state.json`), separately for each step (`state_id → { NAME: value }`, under the declared name). The value lives within a single execution. A new value replaces the old one entirely. When an attempt does not provide a value, the previous one stays. The template `{{ local.NAME }}` reads it only in the same step.
 - Does not store large data blobs (only references to Artifact).
 - Does not store agent conversation history.
 
@@ -590,7 +587,7 @@ When the operator does not provide a title, the conductor assigns one once from 
 
 ## Task launch spec and the environment refresh
 
-`TaskLaunchSpec` is sealed when the task is created: the workflow id and version, the validated definition, the inputs, the workspace (repositories, branch, commit, git credentials), the resources, the ticket and the title, and the `ResolvedEnvironment` (task image, base image, runtime bundle, tools, profile, harness fallback and secret references) with its `environment_identity`. The spec digest covers all of it, and every command and runner start pins it (D82).
+`TaskLaunchSpec` is sealed when the task is created: the workflow id and version, the validated definition, the inputs, the workspace (repositories, branch, commit, git credentials), the resources, the ticket and the title, and the `ResolvedEnvironment` (task image, base image, runtime bundle, tools, profile, harness fallback and secret references) with its `environment_identity`. The spec digest covers all of it, and every command and runner start pins it (D82). The server writes version 5. A stored version 4 spec is read by the store, the task list, the archive, the history and reader workloads, but the runner and the controller refuse to start or resume it (D101).
 
 The spec is immutable, with one exception: the **environment refresh** (D83). The owner refreshes a stopped task (runner state `Stopped`, `Interrupted`, or `Queued` without a reserved slot; not a finished or archival task). The control plane resolves the catalogue-derived part of the environment again from the current catalogue, with the rules of task creation (the harness fallback is kept), writes the spec with the new environment and a re-sealed identity and digest, increases the task's `generation` (the runner state does not change) and records an `EnvironmentRefreshed` event with the owner, the old and new identity and the difference. When the identity does not change, nothing is written. All other parts of the spec never change after creation.
 

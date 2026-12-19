@@ -1,20 +1,21 @@
 # `max_entries` is allowed only on an agent action.
+schema: v2
 name: max-entries-on-human-gate
 version: 1
 
 states:
   gate:
-    max_entries: 3
     action:
-      type: human
+      type: decision
+      by: human
       message: Zatwierdź.
     choices:
-      - approved
-    transitions:
-      approved: finished
+      approved:
+        next: finished
+    max_entries: 3
 
   finished:
     description: Koniec.
 
 terminal_states:
-  - finished
+  finished: completed
