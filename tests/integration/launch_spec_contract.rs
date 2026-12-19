@@ -176,26 +176,21 @@ fn sealed_with(definition_yaml: &str) -> TaskLaunchSpec {
     .expect("the definition serializes")
 }
 
-/// A runner from before the unified shape reads only version 4, so it
-/// refuses a unified snapshot by its version, and still runs a legacy one.
+/// A sealed definition writes the current spec version, sealed in the
+/// digest, and this build reads the spec back unchanged.
 #[test]
-fn only_a_unified_definition_raises_the_spec_version() {
-    let unified = sealed_with(include_str!("../fixtures/v2/exit.yaml"));
-    let legacy = sealed_with(include_str!("../fixtures/legacy/implement_feature.yaml"));
+fn a_sealed_definition_writes_the_current_spec_version() {
+    let spec = sealed_with(include_str!("../fixtures/v2/exit.yaml"));
 
-    assert_eq!(unified.version, TASK_LAUNCH_SPEC_VERSION);
-    assert_eq!(legacy.version, LEGACY_SHAPE_LAUNCH_SPEC_VERSION);
-    accepted(&unified);
-    accepted(&legacy);
-    for spec in [unified, legacy] {
-        let value = serde_json::to_value(&spec).unwrap();
-        let read: TaskLaunchSpec = serde_json::from_value(value).expect("this build reads it");
-        assert_eq!(read, spec);
-        assert!(
-            read.digest_is_valid(),
-            "the version is sealed in the digest"
-        );
-    }
+    assert_eq!(spec.version, TASK_LAUNCH_SPEC_VERSION);
+    accepted(&spec);
+    let read: TaskLaunchSpec =
+        serde_json::from_value(serde_json::to_value(&spec).unwrap()).expect("this build reads it");
+    assert_eq!(read, spec);
+    assert!(
+        read.digest_is_valid(),
+        "the version is sealed in the digest"
+    );
 }
 
 /// A spec written by the code from before per-step images were removed,

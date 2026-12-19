@@ -20,8 +20,8 @@ pub type WorkspaceId = String;
 /// ```
 ///
 /// `path` stays the directory a single-repository task has always worked in:
-/// the primary repository itself, so a converted `v1` workflow sees exactly
-/// what it saw before. Code that needs the other repositories or the parent
+/// the primary repository itself, so a single-repository workflow sees
+/// exactly what it always saw. Code that needs the other repositories or the parent
 /// uses [`Workspace::root_dir`] and [`Workspace::repository_paths`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Workspace {

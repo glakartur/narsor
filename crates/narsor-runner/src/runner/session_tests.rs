@@ -2271,7 +2271,7 @@ async fn an_override_transition_is_taken_under_the_claim_and_audited_with_its_re
     )));
 }
 
-/// The same step in the unified shape, which has no `allow_manual_override`.
+/// The same step with a single `exit`.
 const UNIFIED_AGENT: &str = r#"
 schema: v2
 name: unified-agent
@@ -2395,7 +2395,7 @@ async fn a_step_cannot_be_chosen_while_a_pass_is_active() {
 }
 
 #[tokio::test]
-async fn a_forced_transition_without_a_reason_is_refused_in_every_shape() {
+async fn a_forced_transition_without_a_reason_is_refused() {
     for yaml in [UNIFIED_AGENT, OVERRIDABLE] {
         let root = TempRoot::new();
         let mut fixture = hanging(&root, yaml).await;
@@ -2405,69 +2405,6 @@ async fn a_forced_transition_without_a_reason_is_refused_in_every_shape() {
 
         fixture
             .rejected("transition-1", forced_into_completed(None))
-            .await;
-
-        assert_eq!(fixture.status(), ExecutionStatus::Unknown);
-    }
-}
-
-/// Legacy-shape workflows for the rule of the old shape: a forced
-/// transition needs `allow_manual_override: true`.
-const LEGACY_AGENT_THEN_AGENT: &str = r#"
-name: agent-then-agent
-version: 1
-states:
-  think:
-    action:
-      type: agent
-      prompt: Think about it.
-    choices: [done]
-    transitions:
-      done: next
-  next:
-    action:
-      type: agent
-      prompt: Next.
-    choices: [done]
-    transitions:
-      done: completed
-  completed:
-    description: Done.
-terminal_states: [completed]
-"#;
-
-const LEGACY_OVERRIDABLE: &str = r#"
-name: agent-task
-version: 1
-states:
-  think:
-    allow_manual_override: true
-    action:
-      type: agent
-      prompt: Think about it.
-    choices: [done]
-    transitions:
-      done: completed
-  completed:
-    description: Done.
-terminal_states: [completed]
-"#;
-
-#[tokio::test]
-async fn a_legacy_workflow_without_the_field_or_with_it_off_refuses_a_forced_transition() {
-    let switched_off = LEGACY_OVERRIDABLE.replace(
-        "allow_manual_override: true",
-        "allow_manual_override: false",
-    );
-    for yaml in [LEGACY_AGENT_THEN_AGENT, switched_off.as_str()] {
-        let root = TempRoot::new();
-        let mut fixture = hanging(&root, yaml).await;
-        fixture
-            .applied("interrupt-1", OperatorCommand::Interrupt)
-            .await;
-
-        fixture
-            .rejected("transition-1", forced_into_completed(Some("a reason")))
             .await;
 
         assert_eq!(fixture.status(), ExecutionStatus::Unknown);

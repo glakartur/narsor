@@ -6,8 +6,8 @@
 //! (b) or an escalation (c) leaves nothing to take back, and a carried-out
 //! proposal was the operator's own confirmation.
 //!
-//! Undoing is a dedicated operation, not a transition — it needs no
-//! `allow_manual_override`: a pass still driving the execution is
+//! Undoing is a dedicated operation, not a transition: a pass still
+//! driving the execution is
 //! interrupted, the claim it held is waited for, and the engine restores
 //! the context and raises the step's problem again at the same state
 //! ([`crate::engine::Engine::undo_output_decision`]). The agent step is not

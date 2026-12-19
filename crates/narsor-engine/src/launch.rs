@@ -13,10 +13,10 @@
 //!
 //! # What the definition carries
 //!
-//! * **Base image** — the workflow's `globals.image`, else the repository's
-//!   `base_image` (R15, deprecated: it logs a warning), resolved here and
-//!   recorded with its [`ImageSource`]. Without either the controller
-//!   decides (the global task image of its `runtime.yaml`).
+//! * **Base image** — the repository's `base_image` (R15, deprecated: it logs
+//!   a warning), resolved here and recorded with its [`ImageSource`]. Without
+//!   it the controller decides (the global task image of its
+//!   `runtime.yaml`).
 //! * **Harness** — the owner's request and the server's default harness;
 //!   the controller picks the request, else the profile's, else the
 //!   default. Since U7 this is only the task's *fallback* (R42 reversed): a
@@ -52,10 +52,9 @@ use crate::automations::{
 use crate::catalog_sets::{has_file_item, set_prefixes};
 use crate::domain::catalog_set::{resolve_reference, Lookup, SetItemKind};
 use crate::domain::{
-    ActionConfig, Context, DecisionConfig, EnvironmentRequest, GitIdentity, ImageSource, ImageSpec,
-    ProfileRequest, RefOrigin, RepositoryDefinition, RepositorySource, ResolvedImage,
-    SchemaVersion, SecretDelivery, SecretReference, TaskLaunchSpec, TaskRepository,
-    TaskRepositorySource, TaskWorkspace, WorkflowDefinition,
+    ActionConfig, Context, EnvironmentRequest, GitIdentity, ImageSource, ProfileRequest, RefOrigin,
+    RepositoryDefinition, RepositorySource, ResolvedImage, SecretDelivery, SecretReference,
+    TaskLaunchSpec, TaskRepository, TaskRepositorySource, TaskWorkspace, WorkflowDefinition,
 };
 use crate::persistence::{CatalogPaths, DefaultHarnessSelector, HarnessSelectionSnapshot};
 use crate::registry::{RepositoryEntry, RepositoryRegistry};
@@ -262,12 +261,9 @@ impl CatalogLaunchResolver {
         let scope = TemplateScope::from_execution(&inputs, &context)
             .map_err(|error| LaunchError::InvalidInputs(error.to_string()))?
             .with_task_fields(intent.ticket.as_deref(), intent.title.as_deref());
-        // Errors name the field the author wrote: `globals.workspace` in a
-        // `v1` file, the repository's own entry in a `v2` one.
-        let field = |repository: &RepositoryDefinition, field: &str| match definition.source_schema
-        {
-            SchemaVersion::V1 => format!("globals.workspace.{field}"),
-            SchemaVersion::V2 => format!("globals.repositories[{}].{field}", repository.name),
+        // Errors name the repository's own entry.
+        let field = |repository: &RepositoryDefinition, field: &str| {
+            format!("globals.repositories[{}].{field}", repository.name)
         };
         let render = |template: &str, field: &str| {
             scope
@@ -427,9 +423,6 @@ impl CatalogLaunchResolver {
             if let Some(step) = state.action.as_ref().and_then(ActionConfig::harness_step) {
                 needed.extend(step.harness.iter().filter(|h| !h.contains("{{")).cloned());
             }
-            if let Some(DecisionConfig::Agent(agent)) = &state.decision {
-                needed.extend(agent.harness.iter().filter(|h| !h.contains("{{")).cloned());
-            }
         }
         match needed
             .into_iter()
@@ -443,54 +436,38 @@ impl CatalogLaunchResolver {
         }
     }
 
-    /// The base image the workflow or its primary repository chooses:
-    /// `globals.image`, else the repository's deprecated `base_image`.
-    /// `None` leaves it to the controller.
+    /// The base image the primary repository chooses with its deprecated
+    /// `base_image`. `None` leaves it to the controller.
     fn base_image(
         &self,
         definition: &WorkflowDefinition,
         repository: Option<&RepositoryEntry>,
     ) -> Result<Option<ResolvedImage>, LaunchError> {
-        let resolve = |field: &str, spec: &ImageSpec, source: ImageSource| {
-            controller_environment::resolve_image(field, spec, source)
-                .map(Some)
-                .map_err(|problem| LaunchError::InvalidImage {
-                    field: problem.field,
-                    error: problem.error,
-                })
+        let Some(RepositoryEntry {
+            id,
+            base_image: Some(image),
+            ..
+        }) = repository
+        else {
+            return Ok(None);
         };
-        match (&definition.globals.image, repository) {
-            (Some(image), _) => resolve(
-                "globals.image",
-                image,
-                ImageSource::Workflow {
-                    workflow: definition.id.clone(),
-                },
-            ),
-            (
-                None,
-                Some(RepositoryEntry {
-                    id,
-                    base_image: Some(image),
-                    ..
-                }),
-            ) => {
-                tracing::warn!(
-                    repository = %id,
-                    workflow = %definition.id,
-                    "repository base_image is deprecated; set 'globals.image' in the workflow \
-                     or the global task image in runtime.yaml"
-                );
-                resolve(
-                    &format!("repository '{id}' base_image"),
-                    image,
-                    ImageSource::Repository {
-                        repository: id.clone(),
-                    },
-                )
-            }
-            _ => Ok(None),
-        }
+        tracing::warn!(
+            repository = %id,
+            workflow = %definition.id,
+            "repository base_image is deprecated; set the global task image in runtime.yaml"
+        );
+        controller_environment::resolve_image(
+            &format!("repository '{id}' base_image"),
+            image,
+            ImageSource::Repository {
+                repository: id.clone(),
+            },
+        )
+        .map(Some)
+        .map_err(|problem| LaunchError::InvalidImage {
+            field: problem.field,
+            error: problem.error,
+        })
     }
 
     /// Resolves an already-loaded workflow definition into a sealed task

@@ -109,7 +109,7 @@ pub enum OperatorCommand {
         reason: Option<String>,
     },
     /// Go on from any step of the workflow, a finished workflow included:
-    /// no declared transition and no `allow_manual_override` is needed.
+    /// no declared transition is needed.
     SelectStep {
         /// The step to go on from.
         target: String,

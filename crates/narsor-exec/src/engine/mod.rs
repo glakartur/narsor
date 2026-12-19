@@ -24,7 +24,6 @@ pub mod timeline_file;
 
 pub use decision::{
     check_label, decide, permitted_labels, permitted_outputs, DecisionError, DecisionOutcome,
-    DecisionRequest,
 };
 pub use recovery::{reconcile, Reconciliation, ReconciliationOutcome};
 pub use retry::RetrySchedule;

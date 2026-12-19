@@ -59,10 +59,9 @@ fn owner() -> OwnerRef {
 fn triage_yaml() -> String {
     format!(
         "schema: v2\nname: triage\nversion: 1\ninputs:\n  - name: ticket\n    type: string\n    \
-         required: true\nglobals:\n  image: \"{}\"\nstates:\n  work:\n    action:\n      \
+         required: true\nstates:\n  work:\n    action:\n      \
          type: script\n      command: \"true\"\n    choices:\n      success: {{ next: done }}\n  \
-         done:\n    description: finished\nterminal_states:\n  done: completed\n",
-        crate::environment_support::workflow_image()
+         done:\n    description: finished\nterminal_states:\n  done: completed\n"
     )
 }
 

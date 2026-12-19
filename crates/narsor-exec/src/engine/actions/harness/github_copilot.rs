@@ -71,7 +71,7 @@ const TECHNICAL_DATA_MAX_BYTES: usize = 1024;
 /// # Workspace access is not enforced
 ///
 /// The SDK session approves every permission request, and nothing narrows
-/// it to the workflow's `workspace_access`: a read-only step can write.
+/// it to the step's workspace access: a read-only step can write.
 /// The prompt names the read-only paths; enforcing them is a separate
 /// change with its own security review
 /// (`docs/follow-ups/2026-11-15-narsor-engine-split-follow-ups.md`).
@@ -235,13 +235,13 @@ fn validate_parameters(request: &AgentRequest) -> Result<(), ActionError> {
     Ok(())
 }
 
-/// The old `sandbox` parameter is refused: `workspace_access` replaced it.
-/// The SDK has no sandbox to translate `workspace_access` into (see
+/// The old `sandbox` parameter is refused: the step's workspace access
+/// replaced it. The SDK has no sandbox to translate the access into (see
 /// [`GitHubCopilotAdapter`]).
 fn reject_sandbox_parameter(request: &AgentRequest) -> Result<(), ActionError> {
     if request.parameters.contains_key("sandbox") {
         return Err(ActionError {
-            message: "parameter 'sandbox' is no longer supported for harness 'github-copilot'; use workflow-level 'workspace_access'".to_string(),
+            message: "parameter 'sandbox' is no longer supported for harness 'github-copilot'; use the step's 'workspaces' section".to_string(),
             error_type: Some("invalid_parameter".to_string()),
             details: Some(serde_json::json!({
                 "harness": GITHUB_COPILOT,

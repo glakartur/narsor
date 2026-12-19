@@ -1298,7 +1298,7 @@ async fn claude_rejects_harness_specific_workspace_permissions() {
     let error = fail(&executor(&fake), config, &root.workspace()).await;
     assert_eq!(error.error_type.as_deref(), Some("invalid_parameter"));
     assert!(
-        error.message.contains("workspace_access"),
+        error.message.contains("'workspaces' section"),
         "{}",
         error.message
     );

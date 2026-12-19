@@ -1,9 +1,10 @@
-# Five independent violations in one file, one per rule group:
+# Five independent violations in one file:
 #   1. `start` references an input that is not declared,
-#   2. `start` declares the output `extra` without a transition,
+#   2. the choice `ok` of `start` requires a variable the state does not define,
 #   3. `middle` has a script action with an empty command,
-#   4. `middle` has a transition for `failure`, which is not among its choices,
+#   4. the choice `failure` of `middle` leads to a state that does not exist,
 #   5. `orphan` is unreachable from the initial state.
+schema: v2
 name: five-violations
 version: 1
 
@@ -17,34 +18,26 @@ states:
     action:
       type: agent
       harness: claude-code
-      prompt: Zaimplementuj {{ inputs.missing }}.
+      message: Implement {{ inputs.missing }}.
     choices:
-      - ok
-      - extra
-    transitions:
-      ok: middle
+      ok: { requires_variables: [summary], next: middle }
 
   middle:
     action:
       type: script
       command: ""
     choices:
-      - success
-    transitions:
-      success: done
-      failure: done
+      success: { next: done }
+      failure: { next: nowhere }
 
   orphan:
     action:
       type: script
       command: ./orphan.sh
-    choices:
-      - success
-    transitions:
-      success: done
+    exit: { next: done }
 
   done:
-    description: Koniec.
+    description: The end.
 
 terminal_states:
-  - done
+  done: completed

@@ -14,10 +14,7 @@ mod source;
 pub mod template;
 pub mod validator;
 
-pub use loader::{
-    compile, compile_with_diagnostics, load_from_file, load_from_str,
-    load_from_str_with_diagnostics, LoadDiagnostic, LoadError, LoadedWorkflow,
-};
+pub use loader::{compile, load_from_file, load_from_str, LoadError};
 pub use retired::without_retired_fields;
 pub use schema::{parse_duration, DurationParseError, DurationSecs, WorkflowFile};
 pub use template::{

@@ -14,29 +14,18 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 pub use crate::config::duration::{parse_duration, DurationParseError};
-use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use crate::domain::{
-    DecisionMaker, HarnessStepConfig, PromptText, SchemaVersion, SetDefinition, VariableScope,
-    VariableSource, VariableType, EXIT_LABEL, LOCAL_VARIABLE_PREFIX,
+    DecisionMaker, HarnessStepConfig, PromptText, SetDefinition, VariableScope, VariableSource,
+    VariableType, EXIT_LABEL,
 };
 
 /// The whole workflow file (`docs/dev/workflow-schema.md` §2).
-///
-/// Two shapes of state exist, see [`StateShape`]. Both are read into the same
-/// [`StateSchema`], so everything past parsing is shape-agnostic.
-///
-/// Which schema the file is written in is read from `schema` and enforced
-/// while parsing: a `v2` file that still uses `globals.workspace` or an
-/// agent's `workspace_access`, and a `v1` file that uses `globals.workspaces`
-/// or a step's `workspace`, is rejected with an error naming the field.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(try_from = "RawWorkflowFile")]
 pub struct WorkflowFile {
-    /// Schema the file is written in; a missing `schema` means `v1`.
-    pub schema: SchemaVersion,
-
     /// Unique workflow name; the loader also derives the definition id from it.
     pub name: String,
 
@@ -52,53 +41,31 @@ pub struct WorkflowFile {
     /// Workflow-wide defaults.
     pub globals: Option<GlobalsSchema>,
 
-    /// The retired `display` section as it was written. It is read only so
-    /// that the loader can report that it is ignored.
-    pub ignored_display: Option<serde_yaml::Value>,
-
     /// The state graph. Order is significant: without an explicit
     /// `initial: true` flag the first state is the entry point, so the mapping
     /// is kept as a vector of pairs instead of a `HashMap`.
     pub states: Vec<(String, StateSchema)>,
 
     /// States whose entry ends the execution, with the status each one
-    /// produces. Accepts both forms of §3.5 — see [`TerminalStatesSchema`].
+    /// produces (§3.5).
     pub terminal_states: TerminalStatesSchema,
-
-    /// The shape the states were written in.
-    pub shape: StateShape,
 }
 
-impl WorkflowFile {
-    /// Whether the file is `schema: v2` but still written in the legacy
-    /// state shape, which only exists so that earlier files keep loading.
-    pub fn uses_deprecated_state_shape(&self) -> bool {
-        self.schema == SchemaVersion::V2 && self.shape == StateShape::Legacy
-    }
+/// The schema a file is written in (`schema` in YAML). Required; `v2` is the
+/// only value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+enum SchemaVersion {
+    #[serde(rename = "v2")]
+    V2,
 }
 
-/// How the states of a file are written.
-///
-/// * `Legacy`: `choices` is a list and `transitions` a separate map; gates
-///   use `inputs`, forks may use a `decision` block. Every `v1` file, and
-///   any `v2` file that keeps this form.
-/// * `Unified`: `choices` is a mapping from label to exit object with its own
-///   `next`, a linear step has `exit`, and a fork decided by someone else is a
-///   `decision` action. Only in `schema: v2`.
-///
-/// The shape is read from the content, not declared: a `v2` file whose states
-/// carry a legacy marker (see [`legacy_marker`]) is `Legacy`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StateShape {
-    Legacy,
-    Unified,
-}
-
-/// The file as it is written, before the schema rules are applied.
+/// The file as it is written, before the rules that need more than one
+/// state are applied.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawWorkflowFile {
-    #[serde(default)]
+    /// Read only so that a missing or unknown `schema` is refused.
+    #[allow(dead_code)]
     schema: SchemaVersion,
     name: String,
     version: u32,
@@ -108,8 +75,6 @@ struct RawWorkflowFile {
     inputs: Vec<InputSchema>,
     #[serde(default)]
     globals: Option<GlobalsSchema>,
-    #[serde(default)]
-    display: Option<serde_yaml::Value>,
     #[serde(deserialize_with = "deserialize_ordered_states")]
     states: Vec<(String, serde_yaml::Value)>,
     #[serde(default)]
@@ -120,169 +85,29 @@ impl TryFrom<RawWorkflowFile> for WorkflowFile {
     type Error = String;
 
     fn try_from(raw: RawWorkflowFile) -> Result<Self, Self::Error> {
-        let marker = match raw.schema {
-            SchemaVersion::V1 => None,
-            SchemaVersion::V2 => legacy_marker(&raw.states, &raw.terminal_states),
-        };
-        let shape = if raw.schema == SchemaVersion::V2 && marker.is_none() {
-            StateShape::Unified
-        } else {
-            StateShape::Legacy
-        };
         let states = raw
             .states
             .into_iter()
-            .map(|(id, value)| {
-                parse_state(shape, &id, value)
-                    .map(|state| (id, state))
-                    .map_err(|error| match &marker {
-                        Some(reason) => format!(
-                            "{error} (the file is read in the legacy state shape because \
-                             {reason})"
-                        ),
-                        None => error,
-                    })
-            })
+            .map(|(id, value)| parse_state(&id, value).map(|state| (id, state)))
             .collect::<Result<Vec<_>, String>>()?;
-
-        let globals = raw.globals.as_ref();
-        match raw.schema {
-            SchemaVersion::V1 => {
-                if globals.is_some_and(|globals| globals.workspaces.is_some()) {
-                    return Err("'globals.workspaces' requires 'schema: v2'".to_string());
-                }
-                if let Some((id, _)) = states.iter().find(|(_, state)| state.workspace.is_some()) {
-                    return Err(format!("'states.{id}.workspaces' requires 'schema: v2'"));
-                }
-            }
-            SchemaVersion::V2 => {
-                if globals.is_some_and(|globals| globals.workspace.is_some()) {
-                    return Err(
-                        "'globals.workspace' is not allowed in 'schema: v2'; declare \
-                         'globals.workspaces'"
-                            .to_string(),
-                    );
-                }
-                let with_access = states.iter().find(|(_, state)| {
-                    matches!(
-                        &state.action,
-                        Some(ActionSchema::Agent(agent)) if agent.workspace_access.is_some()
-                    )
-                });
-                if let Some((id, _)) = with_access {
-                    return Err(format!(
-                        "'states.{id}.action.workspace_access' is not allowed in 'schema: v2'; \
-                         use the step's 'workspaces' section"
-                    ));
-                }
-            }
-        }
-        if shape == StateShape::Unified {
-            check_unified_file(&states, &raw.terminal_states)?;
-        } else if let Some((id, action_type)) =
-            states.iter().find_map(|(id, state)| match state.action {
-                Some(ActionSchema::Decision(_)) => Some((id, "decision")),
-                Some(ActionSchema::Profile(_)) => Some((id, "profile")),
-                _ => None,
-            })
-        {
-            return Err(format!(
-                "'states.{id}.action.type' is '{action_type}', which needs a 'schema: v2' file \
-                 in the unified state shape"
-            ));
-        }
+        check_terminal_states(&states, &raw.terminal_states)?;
         Ok(Self {
-            schema: raw.schema,
             name: raw.name,
             version: raw.version,
             description: raw.description,
             inputs: raw.inputs,
             globals: raw.globals,
-            ignored_display: raw.display,
             states,
             terminal_states: raw.terminal_states,
-            shape,
         })
     }
 }
 
-/// Why a `v2` file is in the legacy shape, if it is: the first thing in it
-/// that only that shape has.
-///
-/// `transitions` and a `decision` block are the legacy shape's own; so is a
-/// `choices` written as a list, `allow_manual_override` and `terminal_states`
-/// written as a list. A `v2` file with none of them is read in the unified
-/// shape.
-fn legacy_marker(
-    states: &[(String, serde_yaml::Value)],
-    terminal_states: &TerminalStatesSchema,
-) -> Option<String> {
-    let in_a_state = states.iter().find_map(|(id, value)| {
-        let state = value.as_mapping()?;
-        let has = |key: &str| state.contains_key(key);
-        let marker = if has("transitions") {
-            "transitions"
-        } else if has("decision") {
-            "decision"
-        } else if has("allow_manual_override") {
-            "allow_manual_override"
-        } else if state
-            .get("choices")
-            .is_some_and(serde_yaml::Value::is_sequence)
-        {
-            "choices as a list"
-        } else {
-            return None;
-        };
-        Some(format!("'states.{id}' has '{marker}'"))
-    });
-    in_a_state.or_else(|| {
-        terminal_states
-            .is_list_form()
-            .then(|| "'terminal_states' is a list".to_string())
-    })
-}
-
-/// A step that writes both `message` and `prompt` names one field twice;
-/// say so, since serde would only report a duplicate field.
-fn reject_both_message_keys(id: &str, value: &serde_yaml::Value) -> Result<(), String> {
-    for block in ["action", "decision"] {
-        let Some(map) = value.get(block).and_then(serde_yaml::Value::as_mapping) else {
-            continue;
-        };
-        let in_scope = matches!(
-            map.get("type").and_then(serde_yaml::Value::as_str),
-            Some("agent" | "profile" | "decision" | "human")
-        );
-        if in_scope && map.contains_key("message") && map.contains_key("prompt") {
-            return Err(format!(
-                "states.{id}.{block}: 'message' and 'prompt' are aliases of one field; \
-                 keep only 'message'"
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn parse_state(
-    shape: StateShape,
-    id: &str,
-    value: serde_yaml::Value,
-) -> Result<StateSchema, String> {
-    let failed = |error: serde_yaml::Error| format!("states.{id}: {error}");
-    reject_both_message_keys(id, &value)?;
-    let state = match shape {
-        StateShape::Legacy => serde_yaml::from_value::<LegacyStateSchema>(value)
-            .map(StateSchema::from)
-            .map_err(failed),
-        StateShape::Unified => serde_yaml::from_value::<UnifiedStateSchema>(value)
-            .map_err(failed)
-            .and_then(|state| {
-                state
-                    .into_schema()
-                    .map_err(|error| format!("states.{id}: {error}"))
-            }),
-    }?;
+fn parse_state(id: &str, value: serde_yaml::Value) -> Result<StateSchema, String> {
+    let state = serde_yaml::from_value::<WrittenStateSchema>(value)
+        .map_err(|error| format!("states.{id}: {error}"))?
+        .into_schema()
+        .map_err(|error| format!("states.{id}: {error}"))?;
     if state
         .variables
         .iter()
@@ -298,26 +123,12 @@ fn parse_state(
 
 const RESERVED_WORKSPACE_NAME: &str = "workspace";
 
-/// The rules of the unified shape that need more than one state: one form of
-/// `terminal_states`, no gate with `inputs`, and no exit on a terminal state.
-fn check_unified_file(
+/// A terminal state ends the execution, so it has no way out.
+fn check_terminal_states(
     states: &[(String, StateSchema)],
     terminal_states: &TerminalStatesSchema,
 ) -> Result<(), String> {
-    if terminal_states.is_list_form() {
-        return Err(
-            "'terminal_states' must be a mapping from state id to status in the unified \
-                    state shape"
-                .to_string(),
-        );
-    }
     for (id, state) in states {
-        if matches!(state.action, Some(ActionSchema::Human(_))) {
-            return Err(format!(
-                "'states.{id}.action.type' is 'human', which the unified state shape does not \
-                 have; use 'type: decision' with 'by: human'"
-            ));
-        }
         if terminal_states.contains(id) && (state.exit.is_some() || !state.choices.is_empty()) {
             return Err(format!(
                 "terminal state '{id}' cannot have 'exit' or 'choices'"
@@ -327,38 +138,25 @@ fn check_unified_file(
     Ok(())
 }
 
-/// The `terminal_states` section (§3.5), in either of its two forms.
-///
-/// The contract accepts a plain list of state ids and a mapping from state id
-/// to the resulting execution status:
+/// The `terminal_states` section (§3.5): a mapping from state id to the
+/// status the execution ends with.
 ///
 /// ```yaml
-/// terminal_states:          # mapping form — explicit
+/// terminal_states:
 ///   completed: completed
 ///   failed: failed
-///
-/// terminal_states:          # list form — every entry means `completed`
-///   - completed
-///   - failed
 /// ```
 ///
-/// Both compile to the same shape: an ordered list of pairs, where the list
-/// form leaves the status undeclared. Order is preserved so that error reports
-/// follow the file.
+/// Order is preserved so that error reports follow the file.
 #[derive(Debug, Clone, Default)]
 pub struct TerminalStatesSchema {
-    entries: Vec<(String, Option<TerminalStatusSchema>)>,
+    entries: Vec<(String, TerminalStatusSchema)>,
 }
 
 impl TerminalStatesSchema {
     /// Builds the section from already-parsed entries.
-    pub fn new(entries: Vec<(String, Option<TerminalStatusSchema>)>) -> Self {
+    pub fn new(entries: Vec<(String, TerminalStatusSchema)>) -> Self {
         Self { entries }
-    }
-
-    /// Whether the list form was used, which declares no status.
-    pub fn is_list_form(&self) -> bool {
-        self.entries.iter().any(|(_, status)| status.is_none())
     }
 
     /// The declared state ids, in file order.
@@ -371,12 +169,12 @@ impl TerminalStatesSchema {
         self.entries.iter().any(|(entry, _)| entry == id)
     }
 
-    /// The status declared for `id`, if the mapping form was used.
+    /// The status declared for `id`, if `id` is terminal.
     pub fn status_of(&self, id: &str) -> Option<TerminalStatusSchema> {
         self.entries
             .iter()
             .find(|(entry, _)| entry == id)
-            .and_then(|(_, status)| *status)
+            .map(|(_, status)| *status)
     }
 }
 
@@ -414,22 +212,8 @@ impl<'de> Deserialize<'de> for TerminalStatesSchema {
             type Value = TerminalStatesSchema;
 
             fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str(
-                    "a list of terminal state ids, or a mapping from state id to one of: completed, failed, cancelled",
-                )
-            }
-
-            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-            where
-                A: SeqAccess<'de>,
-            {
-                // The list form declares no status: every entry is a plain
-                // terminal, which the engine ends as `completed`.
-                let mut entries = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-                while let Some(id) = seq.next_element::<String>()? {
-                    entries.push((id, None));
-                }
-                Ok(TerminalStatesSchema::new(entries))
+                formatter
+                    .write_str("a mapping from state id to one of: completed, failed, cancelled")
             }
 
             fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
@@ -444,13 +228,13 @@ impl<'de> Deserialize<'de> for TerminalStatesSchema {
                             TERMINAL_STATUS_VALUES.join(", ")
                         ))
                     })?;
-                    entries.push((id, Some(status)));
+                    entries.push((id, status));
                 }
                 Ok(TerminalStatesSchema::new(entries))
             }
         }
 
-        deserializer.deserialize_any(TerminalStatesVisitor)
+        deserializer.deserialize_map(TerminalStatesVisitor)
     }
 }
 
@@ -498,20 +282,9 @@ pub struct GlobalsSchema {
     #[serde(default)]
     pub retry_policy: Option<RetryPolicySchema>,
 
-    /// Default workspace for the execution (`schema: v1` only).
-    #[serde(default)]
-    pub workspace: Option<WorkspaceSchema>,
-
-    /// Workspaces of the workflow, one repository each, in file order
-    /// (`schema: v2` only).
+    /// Workspaces of the workflow, one repository each, in file order.
     #[serde(default, deserialize_with = "deserialize_ordered_workspaces")]
     pub workspaces: Option<Vec<RepositorySchema>>,
-
-    /// Base image for every step of a remote task, overriding the
-    /// repository's own (R15). A reference pinned to a digest — see
-    /// [`crate::domain::ImageSpec`].
-    #[serde(default)]
-    pub image: Option<crate::domain::ImageSpec>,
 
     /// The model tier of an agent step that names none: `small`, `medium`,
     /// `large` or `max`. The step's own `model` wins.
@@ -546,65 +319,7 @@ fn default_max_attempts() -> u32 {
     1
 }
 
-/// The `globals.workspace` section (§3.2).
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum WorkspaceSchema {
-    /// Git checkout; needs `repository` and usually `ref`.
-    Git(GitWorkspaceSchema),
-    /// Local folder; needs `path`.
-    Local(LocalWorkspaceSchema),
-}
-
-/// `globals.workspace` with `type: git`.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GitWorkspaceSchema {
-    /// Repository id from the registry.
-    pub repository: String,
-
-    /// Branch, tag or commit.
-    #[serde(default, rename = "ref")]
-    pub git_ref: Option<String>,
-
-    /// Paths captured into a checkpoint even though the repository ignores them.
-    ///
-    /// The one exception to "ignored files do not travel": a file a step
-    /// generates, the repository ignores, and a later step needs — a
-    /// generated lockfile being the usual one. Everything else is rebuilt by
-    /// the worker that takes the execution over.
-    ///
-    /// A preserved path travels into the checkpoint bundle un-encrypted, so it
-    /// must never name a file carrying secrets or credentials (e.g. `.env`) —
-    /// R33 requires that nothing in the record or checkpoint carries
-    /// credentials.
-    #[serde(default)]
-    pub preserve_paths: Vec<String>,
-}
-
-/// `globals.workspace` with `type: local`.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LocalWorkspaceSchema {
-    /// Path to the folder, relative to the task directory.
-    pub path: String,
-
-    /// Paths captured into a checkpoint even though the repository ignores them.
-    ///
-    /// The one exception to "ignored files do not travel": a file a step
-    /// generates, the repository ignores, and a later step needs — a
-    /// generated lockfile being the usual one. Everything else is rebuilt by
-    /// the worker that takes the execution over.
-    ///
-    /// A preserved path travels into the checkpoint bundle un-encrypted, so it
-    /// must never name a file carrying secrets or credentials (e.g. `.env`) —
-    /// R33 requires that nothing in the record or checkpoint carries
-    /// credentials.
-    #[serde(default)]
-    pub preserve_paths: Vec<String>,
-}
-
-/// One entry of `globals.workspaces` (`schema: v2`).
+/// One entry of `globals.workspaces`.
 ///
 /// At most one of `repository` and `path` names the source; with neither,
 /// the owner chooses the repository when creating the task.
@@ -627,7 +342,17 @@ pub struct RepositorySchema {
     pub source: RepositorySourceSchema,
 
     /// Paths captured into a checkpoint even though the repository ignores
-    /// them; the same caveats as [`GitWorkspaceSchema::preserve_paths`].
+    /// them.
+    ///
+    /// The one exception to "ignored files do not travel": a file a step
+    /// generates, the repository ignores, and a later step needs — a
+    /// generated lockfile being the usual one. Everything else is rebuilt by
+    /// the worker that takes the execution over.
+    ///
+    /// A preserved path travels into the checkpoint bundle un-encrypted, so it
+    /// must never name a file carrying secrets or credentials (e.g. `.env`) —
+    /// R33 requires that nothing in the record or checkpoint carries
+    /// credentials.
     pub preserve_paths: Vec<String>,
 }
 
@@ -683,7 +408,7 @@ impl RawRepositorySchema {
     }
 }
 
-/// The `workspaces` section of a step (`schema: v2`): which repositories the
+/// The `workspaces` section of a step: which repositories the
 /// step gets and where the agent starts.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -701,12 +426,10 @@ pub struct StepWorkspaceSchema {
     pub read: Vec<String>,
 }
 
-/// A single state of the graph (§3.3), whichever shape it was written in.
+/// A single state of the graph (§3.3), as the loader compiles it.
 ///
-/// Built from a [`LegacyStateSchema`] or an [`UnifiedStateSchema`]; the
-/// loader compiles this one. A unified state has no `transitions` of its own:
-/// the `next` of each choice is carried over into `transitions`, and `exit`
-/// stays separate until the loader turns it into the reserved choice.
+/// Each choice carries the state it leads to, and `exit` stays separate until
+/// the loader turns it into the reserved choice.
 #[derive(Debug, Clone)]
 pub struct StateSchema {
     /// Maximum number of entries before operator intervention.
@@ -723,17 +446,12 @@ pub struct StateSchema {
     /// only).
     pub artifacts: Vec<DefinitionSchema>,
 
-    /// Possible choices, each optionally described — see [`ChoiceSchema`].
-    pub choices: Vec<ChoiceSchema>,
+    /// The choices of the step, each with the state it leads to, in file
+    /// order.
+    pub choices: Vec<ExitSchema>,
 
-    /// The only way out of a linear step (unified shape only).
+    /// The only way out of a linear step.
     pub exit: Option<ExitSchema>,
-
-    /// Mapping from output label to target state.
-    pub transitions: HashMap<String, String>,
-
-    /// Decision provider; defaults to `rules` (legacy shape only).
-    pub decision: Option<DecisionSchema>,
 
     /// Overrides `globals.timeout`.
     pub timeout: Option<DurationSecs>,
@@ -744,87 +462,22 @@ pub struct StateSchema {
     /// Marks the entry point explicitly, overriding file order (§5.1).
     pub initial: bool,
 
-    /// Allows the operator to force an arbitrary transition out of this state
-    /// (legacy shape only).
-    pub allow_manual_override: bool,
-
     /// The state sets its own `image`. Per-step images are not supported:
     /// the key is still read so that validation can name the step.
     pub declares_image: bool,
 
-    /// Repositories the step gets (`schema: v2` only). Without it the step
-    /// gets all of them, the primary one writable.
+    /// Repositories the step gets. Without it the step gets all of them, the
+    /// primary one writable.
     pub workspace: Option<StepWorkspaceSchema>,
 }
 
-/// A state in the legacy shape, as it is written (§3.3).
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LegacyStateSchema {
-    #[serde(default)]
-    max_entries: Option<u32>,
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default)]
-    action: Option<ActionSchema>,
-    #[serde(default)]
-    variables: Vec<DefinitionSchema>,
-    #[serde(default)]
-    artifacts: Vec<DefinitionSchema>,
-    #[serde(default)]
-    choices: Vec<ChoiceSchema>,
-    #[serde(default)]
-    transitions: HashMap<String, String>,
-    #[serde(default)]
-    decision: Option<DecisionSchema>,
-    #[serde(default)]
-    timeout: Option<DurationSecs>,
-    #[serde(default)]
-    retry_policy: Option<RetryPolicySchema>,
-    #[serde(default)]
-    initial: bool,
-    #[serde(default)]
-    allow_manual_override: bool,
-    #[serde(default)]
-    image: Option<de::IgnoredAny>,
-    #[serde(default, rename = "workspaces")]
-    workspace: Option<StepWorkspaceSchema>,
-}
-
-impl From<LegacyStateSchema> for StateSchema {
-    fn from(state: LegacyStateSchema) -> Self {
-        StateSchema {
-            max_entries: state.max_entries,
-            description: state.description,
-            action: state.action,
-            variables: state
-                .variables
-                .into_iter()
-                .map(VariableSchema::from)
-                .collect(),
-            artifacts: state.artifacts,
-            choices: state.choices,
-            exit: None,
-            transitions: state.transitions,
-            decision: state.decision,
-            timeout: state.timeout,
-            retry_policy: state.retry_policy,
-            initial: state.initial,
-            allow_manual_override: state.allow_manual_override,
-            declares_image: state.image.is_some(),
-            workspace: state.workspace,
-        }
-    }
-}
-
-/// A state in the unified shape, as it is written.
+/// A state as it is written.
 ///
 /// `choices` is a mapping from label to exit object, `exit` the single exit
-/// of a linear step; a step has one of them. There is no `transitions`, no
-/// `decision` block and no `allow_manual_override`.
+/// of a linear step; a step has one of them.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct UnifiedStateSchema {
+struct WrittenStateSchema {
     #[serde(default)]
     max_entries: Option<u32>,
     #[serde(default)]
@@ -851,43 +504,25 @@ struct UnifiedStateSchema {
     workspace: Option<StepWorkspaceSchema>,
 }
 
-impl UnifiedStateSchema {
-    /// Applies the rules of a single unified state and converts it.
+impl WrittenStateSchema {
+    /// Applies the rules of a single state and converts it.
     fn into_schema(self) -> Result<StateSchema, String> {
         if self.exit.is_some() && !self.choices.is_empty() {
             return Err("a step has 'exit' or 'choices', never both".to_string());
         }
-        if let Some(variable) = self
-            .variables
-            .iter()
-            .find(|variable| variable.name.starts_with(LOCAL_VARIABLE_PREFIX))
-        {
-            return Err(format!(
-                "variable '{}' cannot be named with '{LOCAL_VARIABLE_PREFIX}'; declare it with \
-                 'scope: local'",
-                variable.name
-            ));
-        }
 
         let mut choices = Vec::with_capacity(self.choices.len());
-        let mut transitions = HashMap::with_capacity(self.choices.len());
         for (label, object) in self.choices {
             if label == EXIT_LABEL {
                 return Err(format!(
                     "'{EXIT_LABEL}' is reserved for the step's 'exit' and cannot be a choice label"
                 ));
             }
-            let (choice, next) = object.into_choice(label.clone())?;
-            transitions.insert(label, next);
-            choices.push(choice);
+            choices.push(object.into_exit(label)?);
         }
         let exit = self
             .exit
-            .map(|object| {
-                object
-                    .into_choice(EXIT_LABEL.to_string())
-                    .map(|(choice, next)| ExitSchema { choice, next })
-            })
+            .map(|object| object.into_exit(EXIT_LABEL.to_string()))
             .transpose()?;
 
         Ok(StateSchema {
@@ -898,22 +533,20 @@ impl UnifiedStateSchema {
             artifacts: self.artifacts,
             choices,
             exit,
-            transitions,
-            decision: None,
             timeout: self.timeout,
             retry_policy: self.retry_policy,
             initial: self.initial,
-            allow_manual_override: false,
             declares_image: self.image.is_some(),
             workspace: self.workspace,
         })
     }
 }
 
-/// The `exit` of a unified linear step: its only choice and where it leads.
+/// A way out of a step: a choice and where it leads. The `exit` of a linear
+/// step is labelled [`EXIT_LABEL`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExitSchema {
-    /// The choice, labelled [`EXIT_LABEL`].
+    /// The choice.
     pub choice: ChoiceSchema,
     /// The state the step leads to.
     pub next: String,
@@ -940,7 +573,7 @@ struct ExitObjectSchema {
 }
 
 impl ExitObjectSchema {
-    fn into_choice(self, label: String) -> Result<(ChoiceSchema, String), String> {
+    fn into_exit(self, label: String) -> Result<ExitSchema, String> {
         let set = parse_set(self.set).map_err(|error| format!("choice '{label}': {error}"))?;
         let choice = ChoiceSchema {
             label,
@@ -951,7 +584,10 @@ impl ExitObjectSchema {
             resume_comment_field: self.resume_comment_field,
             set,
         };
-        Ok((choice, self.next))
+        Ok(ExitSchema {
+            choice,
+            next: self.next,
+        })
     }
 }
 
@@ -1014,11 +650,9 @@ fn check_set_value(field: &str, value: &serde_json::Value) -> Result<(), String>
     }
 }
 
-/// One entry of a state's `variables` list.
-///
-/// A legacy entry has a name and a description; a unified one may also say
-/// where the value lives (`scope`), who supplies it (`source`), what type it
-/// has and which values it accepts.
+/// One entry of a state's `variables` list: a name, what it means, where the
+/// value lives (`scope`), who supplies it (`source`), what type it has and
+/// which values it accepts.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VariableSchema {
@@ -1035,21 +669,7 @@ pub struct VariableSchema {
     pub options: Vec<String>,
 }
 
-impl From<DefinitionSchema> for VariableSchema {
-    fn from(definition: DefinitionSchema) -> Self {
-        VariableSchema {
-            name: definition.name,
-            description: Some(definition.description),
-            scope: VariableScope::Global,
-            source: VariableSource::Step,
-            variable_type: None,
-            options: Vec::new(),
-        }
-    }
-}
-
-/// One entry of a state's `variables` or `artifacts` list: a name and what
-/// it means.
+/// One entry of a state's `artifacts` list: a name and what it is.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DefinitionSchema {
@@ -1057,23 +677,9 @@ pub struct DefinitionSchema {
     pub description: String,
 }
 
-/// One entry of a state's `choices` list (§3.3), in either of its two forms.
-///
-/// A bare label is the short form; the object form adds a description the
-/// engine shows wherever the label is offered — the agent's output contract,
-/// the input form, the transition menu — and what the choice requires:
-///
-/// ```yaml
-/// choices:
-///   - success                                   # bare label
-///   - label: needs_human
-///     description: A person has to decide first  # described label
-///     requires_variables: [summary]
-///     requires_artifacts: [plan_doc]
-/// ```
-///
-/// Both compile to the same [`crate::domain::ChoiceDefinition`]; a bare label
-/// simply has no description and no requirements.
+/// One choice of a state (§3.3): its label, what it means, what it
+/// requires and what taking it sets. Compiles to a
+/// [`crate::domain::ChoiceDefinition`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChoiceSchema {
     pub label: String,
@@ -1082,90 +688,8 @@ pub struct ChoiceSchema {
     pub requires_artifacts: Vec<String>,
     pub requires_human_approval: bool,
     pub resume_comment_field: Option<String>,
-    /// What taking the choice sets (unified shape only).
+    /// What taking the choice sets.
     pub set: SetDefinition,
-}
-
-/// The object form of a [`ChoiceSchema`]. `deny_unknown_fields` keeps a
-/// misspelled `descripton:` from being dropped silently.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ChoiceObjectSchema {
-    label: String,
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default)]
-    requires_variables: Vec<String>,
-    #[serde(default)]
-    requires_artifacts: Vec<String>,
-    #[serde(default)]
-    requires_human_approval: bool,
-    #[serde(default)]
-    resume_comment_field: Option<String>,
-}
-
-impl ChoiceSchema {
-    fn bare(label: &str) -> Self {
-        ChoiceSchema {
-            label: label.to_string(),
-            description: None,
-            requires_variables: Vec::new(),
-            requires_artifacts: Vec::new(),
-            requires_human_approval: false,
-            resume_comment_field: None,
-            set: SetDefinition::default(),
-        }
-    }
-}
-
-impl From<ChoiceObjectSchema> for ChoiceSchema {
-    fn from(object: ChoiceObjectSchema) -> Self {
-        ChoiceSchema {
-            label: object.label,
-            description: object.description,
-            requires_variables: object.requires_variables,
-            requires_artifacts: object.requires_artifacts,
-            requires_human_approval: object.requires_human_approval,
-            resume_comment_field: object.resume_comment_field,
-            set: SetDefinition::default(),
-        }
-    }
-}
-
-/// A hand-written visitor rather than `#[serde(untagged)]`: an untagged enum
-/// replaces the object form's own error (a misspelled key, a missing label)
-/// with a generic one.
-impl<'de> Deserialize<'de> for ChoiceSchema {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct ChoiceVisitor;
-
-        impl<'de> Visitor<'de> for ChoiceVisitor {
-            type Value = ChoiceSchema;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str(
-                    "a choice label, or a mapping with 'label' and an optional 'description'",
-                )
-            }
-
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                Ok(ChoiceSchema::bare(value))
-            }
-
-            fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
-            where
-                A: MapAccess<'de>,
-            {
-                ChoiceObjectSchema::deserialize(de::value::MapAccessDeserializer::new(map))
-                    .map(ChoiceSchema::from)
-            }
-        }
-
-        deserializer.deserialize_any(ChoiceVisitor)
-    }
 }
 
 /// Action configuration (§3.3.A–D).
@@ -1174,13 +698,10 @@ impl<'de> Deserialize<'de> for ChoiceSchema {
 pub enum ActionSchema {
     Agent(AgentActionSchema),
     Script(ScriptActionSchema),
-    Human(HumanActionSchema),
     /// Removed (R5): never deserializes, so a `type: wait` step fails to
     /// load with a message that says what replaces it.
     Wait(RemovedWaitAction),
-    /// Unified shape only.
     Decision(DecisionActionSchema),
-    /// Unified shape only.
     Profile(ProfileActionSchema),
 }
 
@@ -1192,7 +713,6 @@ pub struct DecisionActionSchema {
     pub by: DecisionMaker,
 
     /// What the decider is asked; templated like an agent prompt.
-    #[serde(alias = "prompt")]
     pub message: PromptText,
 
     /// The observer queue the gate puts its wait episode on (`by: human`
@@ -1290,12 +810,6 @@ pub struct AgentActionSchema {
     #[serde(default)]
     pub ceiling: Option<crate::domain::StepCeiling>,
 
-    /// Workspace permission, translated to native harness permissions at run
-    /// time. Omission leaves the harness's own configuration in effect.
-    #[serde(default)]
-    pub workspace_access: Option<crate::domain::WorkspaceAccess>,
-
-    #[serde(alias = "prompt")]
     pub message: PromptText,
 
     #[serde(default)]
@@ -1321,7 +835,6 @@ impl AgentActionSchema {
     /// that sets both its own model and effort.
     pub fn harness_step(&self) -> HarnessStepConfig {
         HarnessStepConfig {
-            workspace_access: self.workspace_access,
             own_model_and_effort: self.model.is_some() && self.effort.is_some(),
             ..declared_harness_step(
                 &self.harness,
@@ -1360,8 +873,8 @@ fn declared_harness_step(
 
 /// `type: profile`: an agent that proposes a model and an effort for the
 /// workflow's `agent` steps. It shares the harness fields of `type: agent`
-/// but has no `plan` and no `history`, and no `workspace_access`: what the
-/// step may touch comes from its `workspaces` section, read-only without one.
+/// but has no `history`: what the step may touch comes from its `workspaces`
+/// section, read-only without one.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileActionSchema {
@@ -1382,7 +895,6 @@ pub struct ProfileActionSchema {
 
     /// Where the agent finds what the work is about; the engine adds the
     /// steps to profile and the allowed values.
-    #[serde(alias = "prompt")]
     pub message: PromptText,
 
     #[serde(default)]
@@ -1431,76 +943,6 @@ pub struct ScriptActionSchema {
 
     #[serde(default)]
     pub timeout: Option<DurationSecs>,
-}
-
-/// `type: human` (§3.3.C).
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HumanActionSchema {
-    /// Message shown in the UI; the domain calls this field `instruction`.
-    #[serde(alias = "prompt")]
-    pub message: String,
-
-    /// Form fields the operator fills in.
-    #[serde(default)]
-    pub inputs: Vec<HumanInputSchema>,
-}
-
-/// One form field of a human action (§3.3.C).
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HumanInputSchema {
-    pub name: String,
-
-    #[serde(rename = "type")]
-    pub field_type: HumanInputTypeSchema,
-
-    /// Allowed values for a `select` field.
-    #[serde(default)]
-    pub options: Vec<String>,
-
-    #[serde(default)]
-    pub required: bool,
-
-    #[serde(default)]
-    pub description: Option<String>,
-}
-
-/// Kind of a human form field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HumanInputTypeSchema {
-    Text,
-    Select,
-}
-
-/// Decision provider configuration (§3.4).
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum DecisionSchema {
-    /// Static label mapping — the default.
-    Rules,
-    Agent(AgentDecisionSchema),
-    Human(HumanDecisionSchema),
-}
-
-/// `decision: { type: agent }` (§3.4.B).
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AgentDecisionSchema {
-    #[serde(default)]
-    pub harness: Option<String>,
-
-    #[serde(default, alias = "prompt")]
-    pub message: Option<String>,
-}
-
-/// `decision: { type: human }` (§3.4.C).
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HumanDecisionSchema {
-    #[serde(default, alias = "prompt")]
-    pub message: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1607,8 +1049,7 @@ where
 ///
 /// `HashMap` would lose that order, and the order decides which state is the
 /// entry point when no state is flagged `initial: true`. Each state is kept
-/// as raw YAML here, because which shape it is parsed as depends on the whole
-/// file (see [`StateShape`]).
+/// as raw YAML here, so that an error in it can name the state.
 fn deserialize_ordered_states<'de, D>(
     deserializer: D,
 ) -> Result<Vec<(String, serde_yaml::Value)>, D::Error>
@@ -1618,7 +1059,7 @@ where
     deserialize_ordered_map(deserializer, "a mapping of state id to state definition")
 }
 
-/// Deserializes the `choices` mapping of a unified state, keeping the order
+/// Deserializes the `choices` mapping of a state, keeping the order
 /// of the file: the order is how choices are listed to the agent and the
 /// operator.
 fn deserialize_ordered_choices<'de, D>(
@@ -1627,10 +1068,7 @@ fn deserialize_ordered_choices<'de, D>(
 where
     D: Deserializer<'de>,
 {
-    deserialize_ordered_map(
-        deserializer,
-        "a mapping of choice label to exit object (a legacy list of labels is not allowed here)",
-    )
+    deserialize_ordered_map(deserializer, "a mapping of choice label to exit object")
 }
 
 fn deserialize_ordered_map<'de, D, V>(

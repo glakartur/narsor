@@ -35,7 +35,7 @@
 //! # Permissions
 //!
 //! `--auto` auto-approves every permission that is not explicitly denied. The
-//! workflow-level `workspace_access` policy controls it: read-write actions
+//! step's workspace access (its `workspaces` section) controls it: read-write actions
 //! receive `--auto`, while read-only actions do not. OpenCode has no narrower
 //! workspace-only flag, so the provisioner's filesystem permissions remain the
 //! enforcement boundary.
@@ -129,7 +129,7 @@ impl OpenCodeAdapter {
 
         if request.parameters.contains_key("auto_approve") {
             return Err(ActionError {
-                message: "parameter 'auto_approve' is no longer supported for harness 'opencode'; use workflow-level 'workspace_access'".to_string(),
+                message: "parameter 'auto_approve' is no longer supported for harness 'opencode'; use the step's 'workspaces' section".to_string(),
                 error_type: Some("invalid_parameter".to_string()),
                 details: Some(serde_json::json!({ "harness": OPENCODE, "parameter": "auto_approve" })),
             });

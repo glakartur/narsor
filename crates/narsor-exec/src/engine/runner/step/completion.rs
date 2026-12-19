@@ -148,44 +148,7 @@ impl Engine {
             self.publish_from(&execution.id, from)?;
             return Ok(Flow::Stop);
         }
-        let request = match decision::decide(state, &pending.result) {
-            Ok(request) => request,
-            Err(error) => {
-                // A provider this version cannot use is a workflow-author
-                // error, not an action failure: say so and stop.
-                self.record_engine_error(execution, &error.to_string())?;
-                return Err(EngineError::Decision(error));
-            }
-        };
-
-        let outcome = match request {
-            DecisionRequest::Resolved(outcome) => outcome,
-            DecisionRequest::AwaitHuman { message } => {
-                let kept_locals = step_memory::step_locals(execution, &state.id)?;
-                let context = GateContext::of(state, &pending.result, &kept_locals);
-                let request = HumanInputRequest {
-                    action_execution_id: pending.action_execution_id.clone(),
-                    instruction: message,
-                    fields: Vec::new(),
-                    reason: context.reason,
-                    required_values: context.required_values,
-                    answer_tail: context.answer_tail,
-                    agent_harness: None,
-                    agent_session_id: None,
-                    prefilled_answer: None,
-                    permission: None,
-                    gate_watch: None,
-                };
-                self.suspend_for_input(
-                    execution,
-                    state,
-                    request,
-                    decision::permitted_outputs(state),
-                )?;
-                return Ok(Flow::Stop);
-            }
-        };
-
+        let outcome = decision::decide(&pending.result);
         self.apply_decision(definition, execution, state, pending, outcome)
     }
 

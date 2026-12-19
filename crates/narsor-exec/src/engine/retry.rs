@@ -161,7 +161,6 @@ mod tests {
         let globals = GlobalsConfig {
             timeout_secs: None,
             retry_policy: Some(policy(2, 1, 1.0)),
-            image: None,
             default_model: None,
             default_effort: None,
             ceiling: None,
@@ -176,12 +175,10 @@ mod tests {
             artifacts: Vec::new(),
             choices: Vec::new(),
             transitions: Default::default(),
-            decision: None,
             timeout_secs: None,
             retry_policy: None,
             terminal: false,
             terminal_status: None,
-            allow_manual_override: false,
             workspace: None,
             declares_image: false,
         };

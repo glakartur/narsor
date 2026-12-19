@@ -587,8 +587,7 @@ fn definition_file_in(directory: &Path, file_name: &str) -> Option<PathBuf> {
 }
 
 /// Resolves each `watch.queue` and each Git repository id of `definition`
-/// (`globals.repositories[].repository`, or the converted `repository` of a
-/// `v1` file) in the catalogue at `catalog`, written as `lookup` says.
+/// (`globals.workspaces.<name>.repository`) in the catalogue at `catalog`, written as `lookup` says.
 fn resolve_references(
     definition: &mut WorkflowDefinition,
     catalog: &Path,

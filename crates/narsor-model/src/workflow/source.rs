@@ -126,39 +126,41 @@ impl<'de> Visitor<'de> for Measure<'_> {
 mod tests {
     use super::*;
 
-    fn with_section(section: &str) -> String {
-        format!("name: w\nversion: 1\n{section}\nstates:\n  s: {{ initial: true }}\n")
+    fn with_inputs(inputs: &str) -> String {
+        format!(
+            "schema: v2\nname: w\nversion: 1\ninputs:\n{inputs}\nstates:\n  s: {{ initial: true }}\n"
+        )
     }
 
     #[test]
     fn aliases_that_expand_to_a_huge_document_are_refused() {
         let aliases = |count| vec!["*a"; count].join(", ");
         let long_string = format!(
-            "display:\n  a: &a {}\n  b: [{}]",
+            "  - {{ name: a, default: &a {} }}\n  - {{ name: b, default: [{}] }}",
             "x".repeat(50_000),
             aliases(1_000)
         );
         let many_values = format!(
-            "display:\n  a: &a [{}]\n  b: [{}]",
+            "  - {{ name: a, default: &a [{}] }}\n  - {{ name: b, default: [{}] }}",
             vec!["1"; 5_000].join(", "),
             aliases(1_000)
         );
-        let tagged = long_string.replace("b: [", "b: !tag [");
+        let tagged = long_string.replace("default: [", "default: !tag [");
 
         for source in [long_string, many_values, tagged] {
-            let error = parse(&with_section(&source)).expect_err("too large");
+            let error = parse(&with_inputs(&source)).expect_err("too large");
             assert!(error.to_string().contains("too large"), "{error}");
         }
     }
 
     #[test]
     fn a_definition_may_repeat_values_with_aliases() {
-        let file = parse(&with_section(
-            "display: { a: &a [x, 1, 1.5, null, true, !tag y], b: *a, c: *a }",
+        let file = parse(&with_inputs(
+            "  - { name: a, default: &a [x, 1, 1.5, null, true] }\n  - { name: b, default: *a }\n  - { name: c, default: *a }",
         ))
         .expect("a definition of ordinary size");
 
-        let display = file.ignored_display.expect("the section");
-        assert_eq!(display["a"], display["c"]);
+        assert_eq!(file.inputs[0].default, file.inputs[2].default);
+        assert!(file.inputs[2].default.is_some());
     }
 }

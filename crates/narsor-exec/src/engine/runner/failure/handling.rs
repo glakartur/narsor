@@ -50,15 +50,6 @@ impl Engine {
         )
     }
 
-    /// Ends the execution as `Failed`, with no transition taken.
-    fn fail_execution(
-        &self,
-        execution: &mut WorkflowExecution,
-        error: String,
-    ) -> Result<(), EngineError> {
-        self.fail_step(execution, None, error, false)
-    }
-
     /// Ends the execution as `Failed` on its step's attempt `failed_attempt`,
     /// and hands the failure to the conductor (F3) — in the same save that
     /// makes it `Failed`, the record the conductor reads, then the trigger
@@ -88,22 +79,6 @@ impl Engine {
             conductor.step_failed(&execution.id);
         }
         Ok(())
-    }
-
-    /// Records an engine-level problem and fails the execution on it.
-    pub(crate) fn record_engine_error(
-        &self,
-        execution: &mut WorkflowExecution,
-        message: &str,
-    ) -> Result<(), EngineError> {
-        self.emit(
-            &execution.id,
-            EventData::Error {
-                message: message.to_string(),
-                context: json!({ "state": execution.current_state }),
-            },
-        )?;
-        self.fail_execution(execution, message.to_string())
     }
 
     /// Runs `future`, one of the three public entry points, and makes sure any

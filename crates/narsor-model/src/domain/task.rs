@@ -21,7 +21,7 @@ use super::environment::{
     canonical_sha256, ImageSource, ResolvedEnvironment, ResolvedImage, ResourceProfile,
     TaskWorkspace,
 };
-use super::{DefinitionShape, WorkflowDefinition};
+use super::WorkflowDefinition;
 
 /// Longest ticket, in characters.
 pub const TICKET_MAX_CHARS: usize = 64;
@@ -478,10 +478,7 @@ impl TaskLaunchSpec {
         definition: &WorkflowDefinition,
     ) -> Result<Self, serde_json::Error> {
         self.definition = Some(serde_json::to_value(definition)?);
-        self.version = match definition.shape {
-            DefinitionShape::Unified => TASK_LAUNCH_SPEC_VERSION,
-            DefinitionShape::Legacy => LEGACY_SHAPE_LAUNCH_SPEC_VERSION,
-        };
+        self.version = TASK_LAUNCH_SPEC_VERSION;
         self.digest = self.compute_digest();
         Ok(self)
     }

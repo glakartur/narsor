@@ -89,52 +89,6 @@ fn transition_to_unknown_state_is_rejected() {
 }
 
 #[test]
-fn output_without_a_transition_is_rejected() {
-    let errors = errors_of("output_without_transition.yaml");
-    assert!(
-        errors.iter().any(|err| matches!(
-            err,
-            ValidationError::ChoiceWithoutTransition { state, label }
-                if state == "start" && label == "partial_failure"
-        )),
-        "got: {}",
-        describe(&errors)
-    );
-}
-
-#[test]
-fn transition_for_an_undeclared_label_is_rejected() {
-    let errors = errors_of("transition_without_output.yaml");
-    assert!(
-        errors.iter().any(|err| matches!(
-            err,
-            ValidationError::TransitionWithoutChoice { state, label }
-                if state == "start" && label == "failure"
-        )),
-        "got: {}",
-        describe(&errors)
-    );
-}
-
-#[test]
-fn an_output_declared_twice_in_mixed_forms_is_rejected() {
-    let errors = errors_of("duplicate_output.yaml");
-    let duplicates: Vec<_> = errors
-        .iter()
-        .filter(|err| matches!(err, ValidationError::DuplicateChoice { .. }))
-        .collect();
-    assert!(
-        matches!(
-            duplicates[..],
-            [ValidationError::DuplicateChoice { state, label }]
-                if state == "start" && label == "success"
-        ),
-        "exactly one duplicate is reported, got: {}",
-        describe(&errors)
-    );
-}
-
-#[test]
 fn described_outputs_pass_validation() {
     let definition = load_from_str(
         r#"
@@ -190,19 +144,6 @@ fn a_loop_without_an_exit_is_rejected_as_a_deadlock() {
         !errors
             .iter()
             .any(|err| matches!(err, ValidationError::NoPathToTerminal(state) if state == "start")),
-        "got: {}",
-        describe(&errors)
-    );
-}
-
-#[test]
-fn terminal_state_with_transitions_is_rejected() {
-    let errors = errors_of("terminal_state_with_transitions.yaml");
-    assert!(
-        errors.iter().any(|err| matches!(
-            err,
-            ValidationError::TerminalStateWithTransitions(state) if state == "done"
-        )),
         "got: {}",
         describe(&errors)
     );
@@ -287,12 +228,10 @@ fn initial_state_that_does_not_exist_is_rejected() {
             artifacts: Vec::new(),
             choices: Vec::new(),
             transitions: HashMap::new(),
-            decision: None,
             timeout_secs: None,
             retry_policy: None,
             terminal: true,
             terminal_status: None,
-            allow_manual_override: false,
             workspace: None,
             declares_image: false,
         },
@@ -305,8 +244,6 @@ fn initial_state_that_does_not_exist_is_rejected() {
         description: None,
         inputs: Vec::new(),
         globals: Default::default(),
-        source_schema: Default::default(),
-        shape: Default::default(),
         repositories: Vec::new(),
         states,
         initial_state: "missing".to_string(),
@@ -516,34 +453,6 @@ fn an_artifact_reference_no_step_defines_is_rejected() {
 }
 
 #[test]
-fn a_local_variable_on_a_script_step_is_rejected() {
-    let errors = errors_of("local_variable_on_script_step.yaml");
-    assert!(
-        matches!(
-            errors.as_slice(),
-            [ValidationError::LocalVariableOutsideAgent { state, name }]
-                if state == "check" && name == "local.memory"
-        ),
-        "got: {}",
-        describe(&errors)
-    );
-}
-
-#[test]
-fn variables_on_a_human_gate_are_rejected() {
-    let errors = errors_of("variables_on_human_gate.yaml");
-    assert!(
-        matches!(
-            errors.as_slice(),
-            [ValidationError::DefinitionsNotAllowed { state, action_type }]
-                if state == "gate" && *action_type == "human"
-        ),
-        "got: {}",
-        describe(&errors)
-    );
-}
-
-#[test]
 fn a_resume_comment_field_may_point_to_an_optional_text_input() {
     let yaml = r#"
 schema: v2
@@ -658,33 +567,6 @@ fn non_terminal_state_without_an_action_is_rejected() {
         errors.iter().any(|err| matches!(
             err,
             ValidationError::NonTerminalStateWithoutAction(state) if state == "start"
-        )),
-        "got: {}",
-        describe(&errors)
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Group 3: decision correctness
-// ---------------------------------------------------------------------------
-
-#[test]
-fn agent_decision_without_a_prompt_is_rejected() {
-    let errors = errors_of("agent_decision_without_prompt.yaml");
-    assert!(
-        errors.iter().any(|err| matches!(
-            err,
-            ValidationError::AgentDecisionMissingField { state, field }
-                if state == "start" && *field == "message"
-        )),
-        "got: {}",
-        describe(&errors)
-    );
-    // The harness is present, so only the prompt may be reported.
-    assert!(
-        !errors.iter().any(|err| matches!(
-            err,
-            ValidationError::AgentDecisionMissingField { field, .. } if *field == "harness"
         )),
         "got: {}",
         describe(&errors)
@@ -822,16 +704,16 @@ fn five_violations_are_reported_as_five_errors() {
             if state == "start" && variable == "missing")
         },
         |err| {
-            matches!(err, ValidationError::ChoiceWithoutTransition { state, label }
-            if state == "start" && label == "extra")
+            matches!(err, ValidationError::UndefinedRequiredVariable { state, label, name }
+            if state == "start" && label == "ok" && name == "summary")
         },
         |err| {
             matches!(err, ValidationError::MissingActionField { state, field, .. }
             if state == "middle" && *field == "command")
         },
         |err| {
-            matches!(err, ValidationError::TransitionWithoutChoice { state, label }
-            if state == "middle" && label == "failure")
+            matches!(err, ValidationError::TransitionToUnknownState(state, label, target)
+            if state == "middle" && label == "failure" && target == "nowhere")
         },
         |err| matches!(err, ValidationError::UnreachableState(state) if state == "orphan"),
     ];
@@ -952,54 +834,31 @@ terminal_states: {{ completed: completed }}
 // Image overrides (U6, R15)
 // ---------------------------------------------------------------------------
 
-fn image_workflow(globals_image: &str, step_image: &str, terminal_image: &str) -> String {
-    format!(
-        r#"
+#[test]
+fn every_step_with_its_own_image_is_reported() {
+    let yaml = r#"
+schema: v2
 name: images
 version: 1
-globals:
-{globals_image}
 states:
   build:
-{step_image}
-    action:
-      type: script
-      command: make
-    choices: [success]
-    transitions:
-      success: done
+    image: Not/A/Valid:ref
+    action: { type: script, command: make }
+    exit: { next: done }
   done:
-{terminal_image}
+    image: ubuntu@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     description: finished
-terminal_states: [done]
-"#
-    )
-}
+terminal_states: { done: completed }
+"#;
+    let errors = narsor_engine::workflow::validate_source(yaml).expect("the file loads");
 
-#[test]
-fn image_problems_and_step_images_are_reported_at_once() {
-    let yaml = image_workflow(
-        "  image: ubuntu:24.04",
-        "    image: Not/A/Valid:ref",
-        "    image: ubuntu@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    );
-    let errors = narsor_engine::workflow::validate_source(&yaml).expect("the file loads");
-    let report = describe(&errors);
-
-    assert!(
-        errors.iter().any(|error| matches!(
-            error,
-            ValidationError::InvalidImage { field, reason }
-                if field == "globals.image" && reason.contains("no digest")
-        )),
-        "a tag without a digest is refused: {report}"
-    );
     for step in ["build", "done"] {
         assert!(
             errors
                 .iter()
                 .any(|error| matches!(error, ValidationError::StepImage(state) if state == step)),
-            "a step image is refused, naming the step: {report}"
+            "a step image is refused, naming the step: {}",
+            describe(&errors)
         );
     }
 }
@@ -1301,41 +1160,6 @@ fn resume_comment_field_has_to_be_a_text_variable_of_the_decision() {
             ValidationError::InvalidChoiceBehavior { state, label, .. }
                 if state == "approval" && label == "revise"
         )),
-        "got: {}",
-        describe(&errors)
-    );
-}
-
-#[test]
-fn an_old_shape_gate_may_still_have_a_label_named_timeout() {
-    let yaml = r#"
-schema: v2
-name: old-shape-timeout-label
-version: 1
-
-states:
-  gate:
-    action:
-      type: human
-      message: Pick one.
-    choices:
-      - timeout
-      - done
-    transitions:
-      timeout: done
-      done: done
-  done:
-    description: End.
-
-terminal_states:
-  done: completed
-"#;
-
-    let errors = narsor_engine::workflow::validate_source(yaml).expect("the file must compile");
-    assert!(
-        !errors
-            .iter()
-            .any(|err| matches!(err, ValidationError::TimeoutChoiceNotAllowed { .. })),
         "got: {}",
         describe(&errors)
     );

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use environment_support::{
     digest, kubernetes_environment, local_environment, pinned as pinned_spec, resolver,
-    seed_catalog, workflow_image, workflow_yaml, TASK_SECRET,
+    seed_catalog, seed_task_image, task_image_base, workflow_yaml, TASK_SECRET,
 };
 use narsor_controller_runtime::environment::{assemble, task_resources, EnvironmentProblem};
 use narsor_engine::domain::{
@@ -143,11 +143,12 @@ fn intent(workflow: &str) -> LaunchIntent {
     }
 }
 
-/// A workflow that works on repository `app` and pins no image itself.
-fn repository_workflow(image_line: &str) -> String {
+/// A workflow that works on repository `app`; `extra` holds further lines
+/// of its `app` workspace.
+fn repository_workflow(extra: &str) -> String {
     format!(
         "schema: v2\nname: on-app\nversion: 1\nglobals:\n  workspaces:\n    app:\n      \
-         primary: true\n      repository: app\n{image_line}states:\n  work:\n    action:\n      \
+         primary: true\n      repository: app\n{extra}states:\n  work:\n    action:\n      \
          type: script\n      command: \"true\"\n    choices:\n      success: {{ next: done }}\n  \
          done:\n    description: finished\nterminal_states:\n  done: completed\n"
     )
@@ -233,55 +234,9 @@ fn a_repository_without_a_base_image_is_refused_before_anything_exists() {
 }
 
 #[test]
-fn a_workflow_image_wins_over_the_repository_image() {
-    let root = TempRoot::new();
-    root.registry()
-        .add(
-            RepositoryEntry::new("app", "https://example.com/app.git")
-                .with_base_image(ImageSpec::pinned(pinned('d'))),
-        )
-        .unwrap();
-    root.write_workflow(
-        "on-app",
-        &repository_workflow(&format!("  image: \"{}\"\n", pinned('e'))),
-    );
-
-    let environment = root.resolve(&on_app()).unwrap().environment;
-    let base = environment
-        .as_ref()
-        .unwrap()
-        .base_image
-        .clone()
-        .expect("base image");
-    assert_eq!(base.digest.as_str(), digest('e'));
-    assert_eq!(
-        base.source,
-        ImageSource::Workflow {
-            workflow: "on-app".to_string()
-        }
-    );
-}
-
-#[test]
-fn a_tag_without_a_digest_is_refused_at_workflow_load_as_an_invalid_image() {
-    let root = TempRoot::new();
-    root.write_workflow(
-        "tagged",
-        &workflow_yaml("tagged", Some("ghcr.io/acme/dev:2026.10")),
-    );
-
-    let error = root
-        .resolve(&intent("tagged"))
-        .expect_err("a tag is never resolved to a digest");
-
-    assert_eq!(error.code(), "invalid_workflow", "{error}");
-    assert!(error.to_string().contains("no digest"), "{error}");
-}
-
-#[test]
 fn a_local_backend_needs_no_image_and_no_runtime_bundle() {
     let root = TempRoot::new();
-    root.write_workflow("bare", &workflow_yaml("bare", None));
+    root.write_workflow("bare", &workflow_yaml("bare"));
 
     let launch = root
         .resolve_on_local(&intent("bare"))
@@ -322,7 +277,7 @@ fn on_local(workflow: &str) -> LaunchIntent {
 #[test]
 fn a_local_task_seals_the_global_task_image_with_its_script_text() {
     let root = TempRoot::new();
-    root.write_workflow("bare", &workflow_yaml("bare", None));
+    root.write_workflow("bare", &workflow_yaml("bare"));
     let without = root
         .resolve_on_local(&on_local("bare"))
         .unwrap()
@@ -459,7 +414,7 @@ fn an_image_backend_falls_back_to_a_global_task_image_without_components() {
 }
 
 #[test]
-fn a_workflow_or_repository_image_wins_over_the_global_task_image() {
+fn a_repository_image_wins_over_the_global_task_image() {
     let root = two_repository_root(
         RepositoryEntry::new("app", "https://example.com/app.git")
             .with_base_image(ImageSpec::pinned(pinned('d'))),
@@ -477,27 +432,6 @@ fn a_workflow_or_repository_image_wins_over_the_global_task_image() {
         base.source,
         ImageSource::Repository {
             repository: "app".to_string()
-        }
-    );
-
-    root.write_workflow(
-        "two",
-        &TWO_REPOSITORIES.replace(
-            "globals:\n",
-            &format!("globals:\n  image: \"{}\"\n", pinned('e')),
-        ),
-    );
-    let base = root
-        .resolve(&intent("two"))
-        .unwrap()
-        .environment
-        .unwrap()
-        .base_image
-        .expect("base image");
-    assert_eq!(
-        base.source,
-        ImageSource::Workflow {
-            workflow: "two".to_string()
         }
     );
 }
@@ -702,6 +636,7 @@ fn a_local_workspace_must_lie_inside_an_allowed_directory_of_the_controller() {
 #[test]
 fn an_old_backend_file_is_ignored_and_its_harness_list_refuses_nothing() {
     let root = TempRoot::new();
+    seed_task_image(root.path());
     fs::create_dir_all(root.path().join("backends")).unwrap();
     fs::write(
         root.path().join("backends/k8s.yaml"),
@@ -723,6 +658,7 @@ fn an_old_backend_file_is_ignored_and_its_harness_list_refuses_nothing() {
 #[test]
 fn resources_default_to_the_controller_and_never_exceed_its_maximum() {
     let root = TempRoot::new();
+    seed_task_image(root.path());
     let config = kubernetes_environment(root.path());
     let launch = root.resolve(&intent("wf")).unwrap();
     assert_eq!(launch.resources, None, "the owner asked for nothing");
@@ -777,6 +713,7 @@ fn profile(secrets: &[(&str, &str)], tools: &[&str]) -> ProfileRecord {
 #[test]
 fn a_profile_adds_tools_and_secret_references_keyed_in_the_task_secret() {
     let root = TempRoot::new();
+    seed_task_image(root.path());
     root.save_profile(&profile(&[("github-token", "GH_TOKEN")], &["gh"]));
 
     let environment = root.resolve(&intent("wf")).unwrap().environment;
@@ -855,6 +792,7 @@ fn a_repository_git_credential_is_a_name_delivered_for_git_only() {
 #[test]
 fn an_unknown_tool_or_profile_is_refused() {
     let root = TempRoot::new();
+    seed_task_image(root.path());
     root.save_profile(&profile(&[], &["kubectl"]));
     let error = root.resolve(&intent("wf")).unwrap_err();
     assert_eq!(error.code(), "environment_problem");
@@ -872,6 +810,7 @@ fn an_unknown_tool_or_profile_is_refused() {
 #[test]
 fn an_unsupported_harness_is_refused() {
     let root = TempRoot::new();
+    seed_task_image(root.path());
     let error = root
         .resolve(&LaunchIntent {
             harness: Some("nonesuch".to_string()),
@@ -1135,6 +1074,7 @@ fn the_environment_identity_is_stable_across_processes() {
 #[test]
 fn the_environment_identity_changes_with_every_pinned_component() {
     let root = TempRoot::new();
+    seed_task_image(root.path());
     let first = root.resolve(&intent("wf")).unwrap();
     let again = root.resolve(&intent("wf")).unwrap();
     assert_eq!(first, again, "resolution is deterministic");
@@ -1201,6 +1141,7 @@ fn the_environment_identity_changes_with_every_pinned_component() {
 fn two_tasks_for_one_repository_share_one_environment_identity() {
     // AE5: the same pinned image and bundle, not two builds of them.
     let root = TempRoot::new();
+    seed_task_image(root.path());
     let one = root
         .resolve(&LaunchIntent {
             inputs: serde_json::json!({ "ticket": "NAR-1" }),
@@ -1225,7 +1166,7 @@ fn two_tasks_for_one_repository_share_one_environment_identity() {
             .clone()
             .unwrap()
             .pinned,
-        workflow_image()
+        task_image_base()
     );
 }
 
@@ -1621,6 +1562,7 @@ fn a_user_ref_origin_is_saved_as_user_and_read_back() {
 #[test]
 fn a_launch_spec_of_an_older_version_is_refused_naming_both_versions() {
     let root = TempRoot::new();
+    seed_task_image(root.path());
     let spec = root.resolve(&intent("wf")).unwrap();
     let mut value = serde_json::to_value(&spec).unwrap();
     value["version"] = serde_json::json!(3);
@@ -1640,6 +1582,7 @@ fn a_launch_spec_of_an_older_version_is_refused_naming_both_versions() {
 #[test]
 fn a_launch_spec_round_trips_and_detects_a_tampered_environment() {
     let root = TempRoot::new();
+    seed_task_image(root.path());
     let spec = root.resolve(&intent("wf")).unwrap();
     assert_eq!(spec.version, TASK_LAUNCH_SPEC_VERSION);
     let text = serde_json::to_string(&spec).unwrap();
@@ -1660,6 +1603,7 @@ fn a_launch_spec_round_trips_and_detects_a_tampered_environment() {
 #[test]
 fn a_launch_spec_carries_the_definition_it_was_resolved_with() {
     let root = TempRoot::new();
+    seed_task_image(root.path());
     let spec = root.resolve(&intent("wf")).unwrap();
     let definition = spec.definition().expect("the snapshot reads back");
     assert_eq!(definition.id, "wf");
@@ -1685,6 +1629,7 @@ fn a_launch_spec_carries_the_definition_it_was_resolved_with() {
 #[test]
 fn a_snapshot_this_build_does_not_validate_is_refused_on_read() {
     let root = TempRoot::new();
+    seed_task_image(root.path());
     let spec = root.resolve(&intent("wf")).unwrap();
     let mut foreign = spec.definition().unwrap();
     foreign.initial_state = "missing".to_string();
@@ -1755,7 +1700,8 @@ fn an_unchanged_catalogue_refreshes_to_the_identity_sealed_at_creation() {
     // (case, the intent, whether a local controller runs it)
     type Setup = fn(&TempRoot) -> (LaunchIntent, bool);
     let cases: [(&str, Setup); 4] = [
-        ("implicit default profile without a profile file", |_| {
+        ("implicit default profile without a profile file", |root| {
+            seed_task_image(root.path());
             (intent("wf"), false)
         }),
         ("repository base_image on an image backend", |root| {
@@ -1776,10 +1722,8 @@ fn an_unchanged_catalogue_refreshes_to_the_identity_sealed_at_creation() {
                         .with_git_credential("github-token"),
                 )
                 .unwrap();
-            root.write_workflow(
-                "on-app",
-                &repository_workflow(&format!("  image: \"{}\"\n", pinned('e'))),
-            );
+            root.write_workflow("on-app", &repository_workflow(""));
+            seed_task_image(root.path());
             (
                 LaunchIntent {
                     profile: Some("dev".to_string()),
@@ -1789,7 +1733,7 @@ fn an_unchanged_catalogue_refreshes_to_the_identity_sealed_at_creation() {
             )
         }),
         ("task image sealed on a local controller", |root| {
-            root.write_workflow("bare", &workflow_yaml("bare", None));
+            root.write_workflow("bare", &workflow_yaml("bare"));
             write_task_image(
                 root,
                 "  base: debian:trixie-slim\n  components:\n    \
@@ -1817,7 +1761,7 @@ fn an_unchanged_catalogue_refreshes_to_the_identity_sealed_at_creation() {
 #[test]
 fn a_refresh_seals_a_task_image_added_to_the_catalogue_since_creation() {
     let root = TempRoot::new();
-    root.write_workflow("bare", &workflow_yaml("bare", None));
+    root.write_workflow("bare", &workflow_yaml("bare"));
     let launch = root.resolve_on_local(&on_local("bare")).unwrap();
     assert!(launch.pinned_environment().unwrap().task_image.is_none());
 
@@ -1847,13 +1791,15 @@ fn a_refresh_seals_a_task_image_added_to_the_catalogue_since_creation() {
 #[test]
 fn a_refresh_on_an_image_backend_takes_a_new_bundle_and_seals_no_task_image() {
     let root = TempRoot::new();
+    seed_task_image(root.path());
     let launch = root.resolve(&intent("wf")).unwrap();
 
     fs::write(
         root.path().join("runtime/runtime.yaml"),
         format!(
-            "bundle: ghcr.io/narsor/runtime@{}\ntask_image:\n  base: debian:trixie-slim\n",
-            digest('d')
+            "bundle: ghcr.io/narsor/runtime@{}\ntask_image:\n  base: \"{}\"\n",
+            digest('d'),
+            task_image_base()
         ),
     )
     .unwrap();
@@ -1874,6 +1820,7 @@ fn a_refresh_on_an_image_backend_takes_a_new_bundle_and_seals_no_task_image() {
 fn a_refresh_against_a_broken_catalogue_is_refused_like_a_create() {
     // A profile the task was sealed with is gone: no default is substituted.
     let root = TempRoot::new();
+    seed_task_image(root.path());
     root.save_profile(&dev_profile());
     let launch = root
         .resolve(&LaunchIntent {
@@ -1887,6 +1834,7 @@ fn a_refresh_against_a_broken_catalogue_is_refused_like_a_create() {
 
     // An unusable runtime catalogue.
     let root = TempRoot::new();
+    seed_task_image(root.path());
     let launch = root.resolve(&intent("wf")).unwrap();
     fs::write(
         root.path().join("runtime/runtime.yaml"),
@@ -1987,13 +1935,13 @@ fn a_set_workflow_is_sealed_with_the_set_queue_its_gate_watches() {
         &root,
         "sets/team/workflows/review.yaml",
         &format!(
-            "schema: v2\nname: review\nversion: 1\nglobals:\n  image: \"{}\"\nstates:\n  \
+            "schema: v2\nname: review\nversion: 1\nstates:\n  \
              ask:\n    action:\n      type: decision\n      by: human\n      message: m\n      \
              watch:\n        queue: review\n    choices:\n      go: {{ next: done }}\n  \
-             done:\n    description: end\nterminal_states:\n  done: completed\n",
-            workflow_image()
+             done:\n    description: end\nterminal_states:\n  done: completed\n"
         ),
     );
+    seed_task_image(root.path());
 
     let spec = root
         .resolve(&intent("team/review"))

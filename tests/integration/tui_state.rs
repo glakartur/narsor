@@ -9648,7 +9648,10 @@ mod task_app_actions {
         fn every_early_refusal_of_the_control_plane_has_words() {
             for (code, expected) in [
                 ("override_reason_required", "override needs a reason"),
-                ("override_not_allowed", "does not allow override"),
+                (
+                    "override_not_allowed",
+                    "terminal state does not allow override",
+                ),
                 ("illegal_transition", "is not allowed"),
                 ("missing_target", "has no target state"),
                 ("stale_generation", "changed in the meantime"),

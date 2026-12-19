@@ -252,7 +252,7 @@ pub(crate) fn transition_offer(
                 .and_then(|output| output.description.clone()),
         });
     }
-    let override_allowed = manual_override_allowed(definition, state);
+    let override_allowed = manual_override_allowed(state);
     let mut override_targets: Vec<String> = if override_allowed {
         definition
             .states

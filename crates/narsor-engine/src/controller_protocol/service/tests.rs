@@ -1,7 +1,6 @@
 use super::operator::{check_conductor_command, check_override_state, check_step_choice};
 use super::tasks::{manual_transitions, transition_offer, workflow_steps};
 use super::*;
-use crate::domain::WorkflowDefinition;
 use crate::engine::{manual_override_allowed, plan_operator_transition};
 use crate::orchestration::{RunnerState, TaskRecord};
 use crate::workflow::load_from_str;
@@ -20,125 +19,22 @@ states:
 terminal_states: { completed: completed }
 "#;
 
-const LEGACY_WITH_FIELD: &str = r#"
-name: legacy
-version: 1
-states:
-  work:
-    allow_manual_override: true
-    action:
-      type: script
-      command: "true"
-    choices: [done]
-    transitions:
-      done: completed
-  completed:
-    description: Done.
-terminal_states: [completed]
-"#;
-
-const LEGACY_WITHOUT_FIELD: &str = r#"
-name: legacy
-version: 1
-states:
-  work:
-    action:
-      type: script
-      command: "true"
-    choices: [done]
-    transitions:
-      done: completed
-  completed:
-    description: Done.
-terminal_states: [completed]
-"#;
-
-const LEGACY_FIELD_OFF: &str = r#"
-name: legacy
-version: 1
-states:
-  work:
-    allow_manual_override: false
-    action:
-      type: script
-      command: "true"
-    choices: [done]
-    transitions:
-      done: completed
-  completed:
-    description: Done.
-terminal_states: [completed]
-"#;
-
-/// Every shape the consent can depend on, with what it must be.
-fn cases() -> [(&'static str, &'static str, bool); 4] {
-    [
-        ("unified", UNIFIED, true),
-        ("legacy, field on", LEGACY_WITH_FIELD, true),
-        ("legacy, field off", LEGACY_FIELD_OFF, false),
-        ("legacy, no field", LEGACY_WITHOUT_FIELD, false),
-    ]
-}
-
+/// The offer of a control plane and the verdict of the runner agree: a
+/// forced jump leaves every state that is not terminal, and no terminal one.
 #[test]
-fn the_offer_and_the_runners_verdict_come_from_the_same_consent() {
-    for (name, yaml, allowed) in cases() {
-        let definition = load_from_str(yaml).expect(name);
-        let state = &definition.states["work"];
-
-        let offer = transition_offer(&definition, "work").expect(name);
-        let verdict = plan_operator_transition(&definition, state, "completed", true);
-
-        assert_eq!(offer.override_allowed, allowed, "{name}");
-        assert_eq!(
-            offer.override_allowed,
-            manual_override_allowed(&definition, state)
-        );
-        assert_eq!(verdict.is_ok(), offer.override_allowed, "{name}");
-        assert_eq!(!offer.override_targets.is_empty(), allowed, "{name}");
-    }
-}
-
-#[test]
-fn a_terminal_state_of_a_unified_definition_offers_no_override() {
+fn a_forced_jump_is_offered_and_allowed_only_from_a_state_that_is_not_terminal() {
     let definition = load_from_str(UNIFIED).unwrap();
+    for (from, to, allowed) in [("work", "completed", true), ("completed", "work", false)] {
+        let state = &definition.states[from];
 
-    let offer = transition_offer(&definition, "completed").unwrap();
+        let offer = transition_offer(&definition, from).expect(from);
+        let verdict = plan_operator_transition(&definition, state, to, true);
 
-    assert!(!offer.override_allowed);
-}
-
-#[test]
-fn a_saved_definition_without_a_shape_reads_as_legacy_and_keeps_its_field() {
-    let saved = serde_json::to_value(load_from_str(LEGACY_WITH_FIELD).unwrap()).unwrap();
-    assert!(
-        saved.get("shape").is_none(),
-        "a legacy definition adds nothing"
-    );
-
-    let definition: WorkflowDefinition = serde_json::from_value(saved).unwrap();
-
-    assert!(manual_override_allowed(
-        &definition,
-        &definition.states["work"]
-    ));
-    let off: WorkflowDefinition = serde_json::from_value(
-        serde_json::to_value(load_from_str(LEGACY_FIELD_OFF).unwrap()).unwrap(),
-    )
-    .unwrap();
-    assert!(!manual_override_allowed(&off, &off.states["work"]));
-}
-
-#[test]
-fn the_unified_shape_survives_being_saved() {
-    let saved = serde_json::to_value(load_from_str(UNIFIED).unwrap()).unwrap();
-
-    let definition: WorkflowDefinition = serde_json::from_value(saved).unwrap();
-
-    assert!(manual_override_allowed(
-        &definition,
-        &definition.states["work"]
-    ));
+        assert_eq!(offer.override_allowed, allowed, "{from}");
+        assert_eq!(manual_override_allowed(state), allowed, "{from}");
+        assert_eq!(verdict.is_ok(), allowed, "{from}");
+        assert_eq!(!offer.override_targets.is_empty(), allowed, "{from}");
+    }
 }
 
 const STEPS: &str = r#"
