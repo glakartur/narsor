@@ -1592,7 +1592,7 @@ pub fn refusal_reason(error: &ClientError) -> String {
     let known = match code.as_str() {
         "operator_command_refused" => return said,
         "override_reason_required" => "override needs a reason",
-        "override_not_allowed" => "a terminal state does not allow override",
+        "override_not_allowed" => "override is not allowed here",
         "illegal_transition" => "this transition is not allowed from the current state",
         "missing_target" => "the transition has no target state",
         "stale_generation" => "the task changed in the meantime",
