@@ -326,14 +326,11 @@ mod tests {
                 1000,
             );
 
-            assert_eq!(violations.len(), expected.len(), "{name}: {violations:?}");
+            assert_eq!(violations.len(), expected.len(), "{name}");
             for (violation, (requirement, id)) in violations.iter().zip(expected) {
                 assert_eq!(violation.requirement, requirement, "{name}");
-                assert!(violation.detail.contains(id), "{name}: {violation}");
-                assert!(
-                    violation.detail.contains("task user"),
-                    "{name}: {violation}"
-                );
+                assert!(violation.detail.contains(id), "{name}");
+                assert!(violation.detail.contains("task user"), "{name}");
             }
         }
     }

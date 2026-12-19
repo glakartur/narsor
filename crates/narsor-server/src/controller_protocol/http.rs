@@ -1158,6 +1158,9 @@ async fn post_heartbeat(
             )
         })?
     };
+    if let Some(problem) = request.problem() {
+        return Err(ProtocolError::bad_request("invalid_request", problem).into());
+    }
     Ok(Json(
         blocking(&service, move |s| s.heartbeat(&identity, request)).await?,
     ))

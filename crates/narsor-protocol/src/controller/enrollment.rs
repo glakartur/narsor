@@ -51,6 +51,33 @@ pub struct HeartbeatRequest {
     pub image_capability: Option<ImageCapability>,
 }
 
+/// The longest Docker daemon id a heartbeat may report.
+const DAEMON_ID_MAX: usize = 128;
+
+impl HeartbeatRequest {
+    /// Why the server must not store this report, or `None` when it may.
+    ///
+    /// The server keeps the reported daemon id and gives it to clients, so
+    /// it must look like what `docker info` prints: letters, digits, `:`,
+    /// `-` and `_`, at most 128 characters.
+    pub fn problem(&self) -> Option<String> {
+        let Some(ImageCapability::Docker { daemon_id, .. }) = &self.image_capability else {
+            return None;
+        };
+        let valid = !daemon_id.is_empty()
+            && daemon_id.len() <= DAEMON_ID_MAX
+            && daemon_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_'));
+        (!valid).then(|| {
+            format!(
+                "the reported Docker daemon id must be 1 to {DAEMON_ID_MAX} letters, digits, \
+                 ':', '-' or '_'"
+            )
+        })
+    }
+}
+
 /// Controller heartbeat response.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HeartbeatResponse {
@@ -111,4 +138,35 @@ pub struct ControllerView {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ControllerListResponse {
     pub controllers: Vec<ControllerView>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controller::ImageUser;
+
+    fn docker(daemon_id: &str) -> HeartbeatRequest {
+        HeartbeatRequest {
+            image_capability: Some(ImageCapability::Docker {
+                daemon_id: daemon_id.to_string(),
+                user: ImageUser {
+                    uid: 1000,
+                    gid: 1000,
+                },
+            }),
+        }
+    }
+
+    /// The server stores and shows the reported daemon id, so only ids in
+    /// the shape `docker info` prints are accepted.
+    #[test]
+    fn a_heartbeat_reports_only_a_daemon_id_shaped_like_dockers() {
+        for valid in ["ABCD:EFGH:IJKL", "4b1e9b1c-23f0-4d2a-9a51-0c7e0f1d2a3b"] {
+            assert_eq!(docker(valid).problem(), None, "{valid}");
+        }
+        for invalid in ["", "id with spaces", "id\nnewline", &"A".repeat(129)] {
+            assert!(docker(invalid).problem().is_some(), "{invalid:?}");
+        }
+        assert_eq!(HeartbeatRequest::default().problem(), None);
+    }
 }
