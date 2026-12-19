@@ -4,7 +4,8 @@
 //!
 //! - [`docker`]: the `docker` CLI behind the [`docker::DockerTransport`] trait.
 //! - [`docker_fake`]: an in-memory Docker for tests.
-//! - [`task_image`]: the Dockerfile, build context and build of a task image.
+//! - [`task_image`]: the Dockerfile, build context and build of a task image,
+//!   and the check of a definition against the published record.
 
 pub mod docker;
 pub mod docker_fake;

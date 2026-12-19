@@ -182,11 +182,8 @@ struct CacheEntry {
 }
 
 /// The sha256 (hex) of the sealed definition: the key of its job, its cache
-/// entry and its images.
-pub fn definition_hash(image: &TaskImage) -> String {
-    let canonical = serde_json::to_vec(image).expect("a task image serializes");
-    hex(&Sha256::digest(canonical))
-}
+/// entry and its images, and the `definition_hash` of a published record.
+pub use narsor_docker::task_image::definition_hash;
 
 /// The refresh marker of the controller whose state is `paths`.
 pub fn refresh_marker(paths: &ControllerStatePaths) -> PathBuf {

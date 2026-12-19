@@ -381,6 +381,17 @@ impl TaskImageConfig {
             .unwrap_or(digest)
     }
 
+    /// The names of the components whose `version` script is a file of a
+    /// catalog set, text that others push (KTD11). [`Self::seal`] keeps only
+    /// the script texts, so a check takes the origin from here.
+    pub fn set_version_scripts(&self) -> BTreeSet<String> {
+        self.components
+            .iter()
+            .filter(|component| matches!(component.version, Some(ScriptSource::Set { .. })))
+            .map(|component| component.name.clone())
+            .collect()
+    }
+
     /// The definition as a task seals it, with the text of every script
     /// read from under `script_dir`, the directory of the `runtime.yaml` in
     /// use, and every set component script from under `sets_dir`, the

@@ -158,6 +158,15 @@ pub struct UserIds {
     pub gid: u32,
 }
 
+impl From<narsor_protocol::controller::ImageUser> for UserIds {
+    fn from(user: narsor_protocol::controller::ImageUser) -> Self {
+        Self {
+            uid: user.uid,
+            gid: user.gid,
+        }
+    }
+}
+
 /// One container to create and start, in one `docker run -d` call.
 ///
 /// The hardening of KTD5 is fixed by [`run_args`]; this request has no way
@@ -187,6 +196,15 @@ pub struct RunRequest {
 pub trait DockerTransport: fmt::Debug + Send + Sync {
     /// Checks that a rootful daemon answers; returns its version.
     fn check_available(&self) -> DockerResult<String>;
+
+    /// The id of the daemon (`docker info`): tells whether two programs
+    /// use the same daemon, so a local image id is usable for both.
+    fn daemon_id(&self) -> DockerResult<String>;
+
+    /// The digest the tag `reference` points to in its registry, read
+    /// without a pull, `sha256:<64 hex>`. For a multi-platform image it is
+    /// the digest of the index, not of one platform's manifest.
+    fn registry_digest(&self, reference: &str) -> DockerResult<String>;
 
     /// Pulls `reference` from its registry.
     fn pull_image(&self, reference: &str) -> DockerResult<()>;
@@ -296,6 +314,34 @@ impl DockerTransport for DockerCli {
             r#"{"version":{{json .ServerVersion}},"security":{{json .SecurityOptions}}}"#,
         ])?;
         parse_info(&output)
+    }
+
+    fn daemon_id(&self) -> DockerResult<String> {
+        let output = self.docker(&["info", "--format", "{{.ID}}"])?;
+        let id = output.trim();
+        if id.is_empty() {
+            return Err(unexpected("info", "no daemon id"));
+        }
+        Ok(id.to_string())
+    }
+
+    /// `docker buildx imagetools inspect` asks the registry for the
+    /// descriptor the tag points to, with the user's own `docker login`,
+    /// and pulls nothing. `.Manifest` is that root descriptor: the index of
+    /// a multi-platform image, else the single manifest. (`docker manifest
+    /// inspect` is not used: it shows the platform manifests of an index,
+    /// not the index digest.)
+    fn registry_digest(&self, reference: &str) -> DockerResult<String> {
+        check_reference(reference)?;
+        let output = self.docker(&[
+            "buildx",
+            "imagetools",
+            "inspect",
+            "--format",
+            "{{json .Manifest}}",
+            reference,
+        ])?;
+        parse_manifest_digest(&output)
     }
 
     fn pull_image(&self, reference: &str) -> DockerResult<()> {
@@ -904,6 +950,18 @@ pub(crate) fn parse_info(output: &str) -> DockerResult<String> {
         .ok_or_else(|| unexpected("info", "no server version"))
 }
 
+/// Reads the root descriptor `{"mediaType":…,"digest":…,"size":…}` that
+/// [`DockerCli::registry_digest`] prints.
+pub(crate) fn parse_manifest_digest(output: &str) -> DockerResult<String> {
+    let descriptor: Value = serde_json::from_str(output.trim())
+        .map_err(|error| unexpected("buildx imagetools inspect", error))?;
+    descriptor["digest"]
+        .as_str()
+        .filter(|digest| is_sha256(digest))
+        .map(str::to_string)
+        .ok_or_else(|| unexpected("buildx imagetools inspect", "no sha256 digest"))
+}
+
 fn parse_image_inspect(output: &str) -> DockerResult<ImageInfo> {
     let image = first_object(output, "image inspect")?;
     let id = image["Id"]
@@ -1327,6 +1385,29 @@ mod tests {
             "{long:?}"
         );
         assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    }
+
+    #[test]
+    fn the_registry_digest_is_the_digest_of_the_root_descriptor() {
+        let index = format!("sha256:{}", "a".repeat(64));
+        let output = format!(
+            r#"{{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"{index}","size":9}}"#
+        );
+
+        assert_eq!(parse_manifest_digest(&output), Ok(index));
+        assert!(parse_manifest_digest(r#"{"digest":"sha256:short"}"#).is_err());
+        assert!(parse_manifest_digest("ERROR: not found").is_err());
+    }
+
+    /// Needs Docker with buildx and network access to Docker Hub.
+    #[test]
+    #[ignore = "reads a real registry"]
+    fn reads_the_index_digest_of_a_public_tag_without_a_pull() {
+        let digest = DockerCli::default()
+            .registry_digest("docker.io/library/debian:trixie-slim")
+            .unwrap();
+
+        assert!(is_sha256(&digest), "{digest}");
     }
 
     #[test]

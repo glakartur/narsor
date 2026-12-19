@@ -33,6 +33,9 @@ const IDLE_TICK: Duration = Duration::from_millis(20);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DockerCall {
     CheckAvailable,
+    DaemonId,
+    /// A read of the digest this tag points to in its registry.
+    RegistryDigest(String),
     PullImage(String),
     BuildImage(BuildRequest),
     /// A push of this tag.
@@ -89,6 +92,11 @@ struct FakeState {
     build_failure: Option<DockerError>,
     /// While set, pushes fail with this error.
     push_failure: Option<DockerError>,
+    /// The daemon id; `None` is [`DAEMON_ID`].
+    daemon_id: Option<String>,
+    /// The digest each tag points to in its registry; a tag without one
+    /// is missing from the registry.
+    registry_digests: BTreeMap<String, String>,
     next_id: u64,
     /// Whether a started container runs its program as a host process.
     run_programs: bool,
@@ -104,6 +112,9 @@ struct FakeContainer {
 }
 
 const VERSION: &str = "29.0.0-fake";
+
+/// The daemon id of a fake that was not given another one.
+pub const DAEMON_ID: &str = "FAKE:DAEMON:ID";
 
 impl std::fmt::Debug for FakeDocker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -158,6 +169,23 @@ impl FakeDocker {
     /// Every call fails as an unreachable daemon while `unreachable` is set.
     pub fn set_unreachable(&self, unreachable: bool) {
         self.lock().unreachable = unreachable;
+    }
+
+    /// The daemon reports `id` as its id.
+    pub fn set_daemon_id(&self, id: &str) {
+        self.lock().daemon_id = Some(id.to_string());
+    }
+
+    /// The tag `reference` points to `digest` in its registry (`None`:
+    /// the registry does not have it).
+    pub fn set_registry_digest(&self, reference: &str, digest: Option<&str>) {
+        let mut state = self.lock();
+        match digest {
+            Some(digest) => state
+                .registry_digests
+                .insert(reference.to_string(), digest.to_string()),
+            None => state.registry_digests.remove(reference),
+        };
     }
 
     /// Builds fail with `message` (`None` lets them succeed again).
@@ -418,6 +446,26 @@ impl DockerTransport for FakeDocker {
             Some(error) => Err(error.clone()),
             None => Ok(VERSION.to_string()),
         }
+    }
+
+    fn daemon_id(&self) -> DockerResult<String> {
+        let state = self.begin(DockerCall::DaemonId)?;
+        Ok(state
+            .daemon_id
+            .clone()
+            .unwrap_or_else(|| DAEMON_ID.to_string()))
+    }
+
+    fn registry_digest(&self, reference: &str) -> DockerResult<String> {
+        let state = self.begin(DockerCall::RegistryDigest(reference.to_string()))?;
+        state
+            .registry_digests
+            .get(reference)
+            .cloned()
+            .ok_or_else(|| DockerError::Failed {
+                command: "docker buildx imagetools inspect".into(),
+                message: format!("ERROR: {reference}: not found"),
+            })
     }
 
     fn pull_image(&self, reference: &str) -> DockerResult<()> {
