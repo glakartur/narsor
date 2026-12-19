@@ -1,7 +1,7 @@
 ---
 title: "feat: Check the task image for updates on the user's computer and publish it through the server"
 type: feat
-status: active
+status: completed
 date: 2026-12-19
 origin: docs/brainstorms/2026-12-19-task-image-update-check-requirements.md
 ---
