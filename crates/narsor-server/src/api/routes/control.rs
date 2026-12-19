@@ -21,6 +21,7 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 
 use super::{ApiError, AppState};
+use crate::catalog_sets::{CatalogSets, UpdateRefusal};
 use narsor_engine::controller_protocol::{
     CapabilitiesView, CreateRepositoryRequest, ProtocolError, RepositoryBranchesResponse,
     RepositoryListResponse, RepositoryView, ValidateWorkflowRequest, ValidateWorkflowResponse,
@@ -36,6 +37,7 @@ use narsor_engine::registry::{
 };
 use narsor_engine::tasks::{self, TaskError};
 use narsor_engine::workflows::{WorkflowEntry, WorkflowOrigin, WorkflowResolver};
+use narsor_protocol::controller::{CatalogSetListResponse, CatalogSetUpdateRequest};
 
 /// The largest workflow source validation parses. A definition is a few
 /// kilobytes; anything near this is not one.
@@ -62,6 +64,11 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/control/v1/repositories/{id}/branches",
             get(get_repository_branches),
+        )
+        .route("/control/v1/catalog-sets", get(get_catalog_sets))
+        .route(
+            "/control/v1/catalog-sets/update",
+            post(post_catalog_sets_update),
         )
 }
 
@@ -523,6 +530,71 @@ fn registry_refusal(error: RegistryError) -> ProtocolError {
         other => ProtocolError::Internal(other.to_string()),
     }
 }
+
+// ---------------------------------------------------------------------------
+// Catalog sets
+// ---------------------------------------------------------------------------
+
+/// The sets handle, or `503` on a server that updates no sets.
+fn catalog_sets(state: &AppState) -> Result<Arc<CatalogSets>, ApiError> {
+    state
+        .catalog_sets
+        .clone()
+        .ok_or_else(|| ApiError::Unavailable {
+            code: "catalog_sets_unavailable",
+            message: "this server does not update catalog sets".to_string(),
+        })
+}
+
+/// `GET /control/v1/catalog-sets` — the registered sets with their copy,
+/// their updates and their problems.
+async fn get_catalog_sets(
+    State(state): State<AppState>,
+) -> Result<Json<CatalogSetListResponse>, ApiError> {
+    let sets = catalog_sets(&state)?;
+    Ok(Json(blocking(move || sets.list()).await?))
+}
+
+/// `POST /control/v1/catalog-sets/update` — records the owner's request,
+/// wakes the server loop and answers `202` with the list at once: the
+/// update itself can take minutes (KTD10). The body is read here, so that
+/// an unknown field is a `400` with its reason.
+async fn post_catalog_sets_update(
+    State(state): State<AppState>,
+    body: axum::body::Bytes,
+) -> Result<(StatusCode, Json<CatalogSetListResponse>), ApiError> {
+    let sets = catalog_sets(&state)?;
+    let request: CatalogSetUpdateRequest = if body.iter().all(u8::is_ascii_whitespace) {
+        CatalogSetUpdateRequest::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|error| ApiError::Request {
+            code: "invalid_request",
+            message: without_unsafe_chars(&error.to_string()),
+        })?
+    };
+    let list = blocking(move || {
+        sets.request(request.prefix.as_deref())?;
+        Ok::<_, UpdateRefusal>(sets.list())
+    })
+    .await?
+    .map_err(|refusal| {
+        let message = without_unsafe_chars_multiline(&refusal.to_string());
+        match refusal {
+            UpdateRefusal::Unknown(_) => ApiError::Missing {
+                code: "catalog_set_not_found",
+                message,
+            },
+            UpdateRefusal::NotUsable { .. } => ApiError::Refused {
+                code: "catalog_set_not_usable",
+                message,
+            },
+        }
+    })?;
+    Ok((StatusCode::ACCEPTED, Json(list)))
+}
+
+#[cfg(test)]
+mod catalog_set_tests;
 
 #[cfg(test)]
 mod tests {

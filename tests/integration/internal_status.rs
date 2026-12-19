@@ -94,6 +94,7 @@ async fn instance_with(secret_file: Option<&str>, owner: &OwnerConfig) -> Instan
         Arc::clone(&auth),
         secret,
         true,
+        None,
     ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await

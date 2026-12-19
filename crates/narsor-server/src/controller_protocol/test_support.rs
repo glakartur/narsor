@@ -11,8 +11,8 @@ use serde_json::json;
 
 /// Launches nothing, and serves the automation catalogue under
 /// `catalog`: these routes are tested on their gates and refusals.
-pub(super) struct NoLaunches {
-    pub(super) catalog: PathBuf,
+pub(crate) struct NoLaunches {
+    pub(crate) catalog: PathBuf,
 }
 
 /// The refusal of a resolver that launches nothing.

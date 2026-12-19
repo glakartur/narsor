@@ -192,9 +192,14 @@ impl ResolvedWorkflow {
     /// definition is loaded: task creation, validation and views see the
     /// same queue, and the sealed definition names `<prefix>/<queue>`. A
     /// plain name the set does not have stays a local queue.
+    ///
+    /// The id of a set definition is its qualified name (`team/review`), not
+    /// the plain `name` its file declares: a task's launch spec names the
+    /// workflow by this id, and a clone resolves it again by the same id.
     pub fn load(&self) -> Result<WorkflowDefinition, LoadError> {
         let mut definition = load_from_str(&self.source)?;
         if let WorkflowOrigin::Set { prefix, path } = &self.origin {
+            definition.id = self.name.clone();
             if let Some(set_dir) = path.parent().and_then(Path::parent) {
                 qualify_set_queues(&mut definition, prefix, set_dir);
             }

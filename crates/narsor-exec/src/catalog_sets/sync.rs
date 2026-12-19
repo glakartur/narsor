@@ -246,7 +246,12 @@ impl SetSync {
             Err(error) if error.kind() == ErrorKind::NotFound => ReadRegistrations::default(),
             Err(error) => ReadRegistrations {
                 entries: Vec::new(),
-                problems: vec![format!("could not read '{}': {error}", path.display())],
+                // The file name only: the list shows it to the owner, and no
+                // answer names a path of the server.
+                problems: vec![format!(
+                    "could not read '{}': {error}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                )],
             },
         }
     }
@@ -293,16 +298,35 @@ impl SetSync {
         now: DateTime<Utc>,
         trigger: SyncTrigger,
     ) -> Result<SetStatus, PersistenceError> {
+        match self.attempt(set, now, trigger) {
+            Ok(()) => self.write_status(
+                set,
+                SetStatus {
+                    fingerprint: fingerprint(set),
+                    last_attempt_at: now,
+                    last_success_at: Some(now),
+                    next_attempt_at: now + Duration::hours(SUCCESS_INTERVAL_HOURS),
+                    problems: Vec::new(),
+                },
+            ),
+            Err(problems) => self.record_failure(set, now, problems),
+        }
+    }
+
+    /// Records a failed attempt of `set` that ended at `now` with
+    /// `problems`: the copy stays, and the next attempt is one hour later.
+    /// The caller of [`Self::sync_one`] uses it when the attempt panicked,
+    /// so that every path that ends an attempt resets the next attempt.
+    pub fn record_failure(
+        &self,
+        set: &RegisteredSet,
+        now: DateTime<Utc>,
+        problems: Vec<String>,
+    ) -> Result<SetStatus, PersistenceError> {
         let previous = self.status(&set.prefix);
-        let status = match self.attempt(set, now, trigger) {
-            Ok(()) => SetStatus {
-                fingerprint: fingerprint(set),
-                last_attempt_at: now,
-                last_success_at: Some(now),
-                next_attempt_at: now + Duration::hours(SUCCESS_INTERVAL_HOURS),
-                problems: Vec::new(),
-            },
-            Err(problems) => SetStatus {
+        self.write_status(
+            set,
+            SetStatus {
                 fingerprint: fingerprint(set),
                 last_attempt_at: now,
                 last_success_at: previous.and_then(|status| status.last_success_at),
@@ -312,7 +336,14 @@ impl SetSync {
                     .map(|problem| clean(problem, &set.url))
                     .collect(),
             },
-        };
+        )
+    }
+
+    fn write_status(
+        &self,
+        set: &RegisteredSet,
+        status: SetStatus,
+    ) -> Result<SetStatus, PersistenceError> {
         fs::create_dir_all(&self.status_dir).map_err(|source| PersistenceError::Io {
             path: self.status_dir.clone(),
             source,
@@ -442,9 +473,10 @@ impl SetSync {
         // A mounted Kubernetes secret is a link to a regular file.
         match fs::metadata(&path) {
             Ok(metadata) if metadata.is_file() => Ok(Some(path)),
+            // The setting, not the path: the owner's set list shows it.
             _ => Err(format!(
-                "the secret '{secret}' is not a file of the secrets directory '{}'",
-                dir.display()
+                "the secret '{secret}' is not a file of the secrets directory \
+                 (server.observer.secrets_dir)"
             )),
         }
     }

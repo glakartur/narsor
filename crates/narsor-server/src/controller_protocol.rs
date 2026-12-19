@@ -6,4 +6,4 @@ pub mod observer_http;
 #[cfg(test)]
 mod runner_http;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;

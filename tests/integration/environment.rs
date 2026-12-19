@@ -1994,7 +1994,11 @@ fn a_set_workflow_is_sealed_with_the_set_queue_its_gate_watches() {
         .resolve(&intent("team/review"))
         .expect("a set workflow");
 
+    // The task names the set workflow by its qualified name, not by the
+    // plain `name` of its file, which could be a local workflow.
+    assert_eq!(spec.workflow_id, "team/review");
     let definition = spec.definition().expect("the snapshot reads back");
+    assert_eq!(definition.id, "team/review");
     let watched = definition.states["ask"]
         .watched_gate()
         .expect("a watched gate");

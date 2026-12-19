@@ -89,7 +89,9 @@ use narsor_protocol::controller::{
     ValidateWorkflowRequest, ValidateWorkflowResponse, WorkflowListResponse, WorkflowSourceRequest,
     WorkflowSourceResponse,
 };
-use narsor_protocol::controller::{ObserverQueueListResponse, ObserverQueueView};
+use narsor_protocol::controller::{
+    CatalogSetListResponse, CatalogSetUpdateRequest, ObserverQueueListResponse, ObserverQueueView,
+};
 
 use super::token::{TokenCell, TokenSource};
 
@@ -651,6 +653,7 @@ impl ApiClient {
         &self,
         id: &str,
     ) -> Result<RepositoryBranchesResponse, ClientError> {
+        let id = path_segment("repository", id)?;
         let url = format!("{}/control/v1/repositories/{id}/branches", self.base_url);
         self.observed("GET", &url, async {
             let response = self
@@ -676,6 +679,7 @@ impl ApiClient {
 
     /// Removes a repository; [`ClientError::NotFound`] for an unknown id.
     pub async fn control_remove_repository(&self, id: &str) -> Result<RepositoryView, ClientError> {
+        let id = path_segment("repository", id)?;
         let url = format!("{}/control/v1/repositories/{id}", self.base_url);
         self.delete_json(&url).await
     }
@@ -1079,6 +1083,31 @@ impl ApiClient {
     }
 
     // -----------------------------------------------------------------
+    // Shared catalog sets
+    // -----------------------------------------------------------------
+
+    /// The shared catalog sets with their copy, updates and problems —
+    /// `GET /control/v1/catalog-sets`.
+    pub async fn catalog_sets(&self) -> Result<CatalogSetListResponse, ClientError> {
+        let url = format!("{}/control/v1/catalog-sets", self.base_url);
+        self.get_json(&url).await
+    }
+
+    /// Asks the server to update one set (`prefix`) or every registered set
+    /// — `POST /control/v1/catalog-sets/update`. The answer does not wait
+    /// for the update: it is the list, with `requested` and `updating`.
+    pub async fn update_catalog_sets(
+        &self,
+        prefix: Option<&str>,
+    ) -> Result<CatalogSetListResponse, ClientError> {
+        let url = format!("{}/control/v1/catalog-sets/update", self.base_url);
+        let request = CatalogSetUpdateRequest {
+            prefix: prefix.map(str::to_string),
+        };
+        self.post_json(&url, &request).await
+    }
+
+    // -----------------------------------------------------------------
     // Queues: the owner's read-only views, then a run's effect routes
     // -----------------------------------------------------------------
 
@@ -1388,9 +1417,49 @@ impl ApiClient {
     }
 }
 
-/// `value` as one path segment: refused when it is empty or could leave
-/// its segment (`/`, `?`, `#`, `%`, `..`, whitespace or control characters).
-fn path_segment<'a>(what: &str, value: &'a str) -> Result<&'a str, ClientError> {
+/// The longest set prefix (`narsor_model::domain::catalog_set`).
+const MAX_SET_PREFIX_LEN: usize = 32;
+
+/// `value` as one path segment. A plain name must not be empty or able to
+/// leave its segment (`/`, `?`, `#`, `%`, `..`, whitespace or control
+/// characters). A qualified name `<prefix>/<name>` of a shared catalog
+/// set's item holds exactly one `/` between a valid set prefix and a plain
+/// name; the `/` is sent as `%2F`, so the server reads the name as one
+/// segment (KTD14).
+fn path_segment(what: &str, value: &str) -> Result<String, ClientError> {
+    let Some((prefix, name)) = value.split_once('/') else {
+        return plain_segment(what, value).map(str::to_string);
+    };
+    if !is_set_prefix(prefix) {
+        return Err(ClientError::Request {
+            code: "invalid_identifier".to_string(),
+            message: format!(
+                "not a valid {what} name or id: a qualified name is '<prefix>/<name>', with a \
+                 prefix of 1-{MAX_SET_PREFIX_LEN} characters of [a-z0-9-] that starts with a \
+                 letter or a digit"
+            ),
+        });
+    }
+    Ok(format!("{prefix}%2F{}", plain_segment(what, name)?))
+}
+
+/// Whether `value` is a valid set prefix: 1-[`MAX_SET_PREFIX_LEN`]
+/// characters of `[a-z0-9-]`, starting with a letter or a digit.
+fn is_set_prefix(value: &str) -> bool {
+    value.len() <= MAX_SET_PREFIX_LEN
+        && value
+            .bytes()
+            .next()
+            .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+/// `value` as one path segment of a plain name: refused when it is empty or
+/// could leave its segment (`/`, `?`, `#`, `%`, `..`, whitespace or control
+/// characters).
+fn plain_segment<'a>(what: &str, value: &'a str) -> Result<&'a str, ClientError> {
     let unsafe_char =
         |c: char| matches!(c, '/' | '?' | '#' | '%' | '\\') || c.is_whitespace() || c.is_control();
     if value.is_empty() || value == "." || value == ".." || value.chars().any(unsafe_char) {
@@ -1406,27 +1475,14 @@ fn path_segment<'a>(what: &str, value: &'a str) -> Result<&'a str, ClientError> 
 }
 
 /// The run id `value` (`{queue}~{automation}~{sequence}`) as one path
-/// segment. The queue and the automation may each be the qualified name
-/// `<prefix>/<name>` of a shared catalog set's item: its one `/` is sent as
-/// `%2F`, and the prefix and the name must each be a valid segment
+/// segment. The queue and the automation may each be a qualified name
 /// ([`path_segment`]).
 fn run_segment(value: &str) -> Result<String, ClientError> {
-    let parts: Vec<&str> = value.split('~').collect();
-    let mut encoded = Vec::with_capacity(parts.len());
-    for part in &parts {
-        let names: Vec<&str> = part.split('/').collect();
-        if names.len() > 2 {
-            return Err(ClientError::Request {
-                code: "invalid_identifier".to_string(),
-                message: "not a valid run id: a qualified name holds one '/'".to_string(),
-            });
-        }
-        for name in &names {
-            path_segment("run", name)?;
-        }
-        encoded.push(names.join("%2F"));
-    }
-    Ok(encoded.join("~"))
+    value
+        .split('~')
+        .map(|part| path_segment("run", part))
+        .collect::<Result<Vec<_>, _>>()
+        .map(|parts| parts.join("~"))
 }
 
 /// Checks and normalizes the base URL of [`ApiClient::remote`]: the rule
@@ -1788,6 +1844,26 @@ mod material_transfer_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_qualified_name_is_one_encoded_segment_and_other_slashes_are_refused() {
+        assert_eq!(path_segment("repository", "api").unwrap(), "api");
+        assert_eq!(
+            path_segment("repository", "team/api").unwrap(),
+            "team%2Fapi"
+        );
+        for refused in [
+            "a/b/c",
+            "team/../x",
+            "../x",
+            "Team/api",
+            "team/",
+            "/api",
+            "team/a%2Fb",
+        ] {
+            assert!(path_segment("repository", refused).is_err(), "{refused}");
+        }
+    }
 
     #[test]
     fn a_run_id_with_qualified_names_is_one_encoded_path_segment() {
