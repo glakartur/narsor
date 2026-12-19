@@ -23,6 +23,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use narsor_protocol::controller::{
@@ -145,6 +146,9 @@ pub struct CheckCommand {
     /// "Check now": ignores the interval, runs and accepts changed catalog
     /// set scripts.
     pub manual: bool,
+    /// Checks even when the last check is fresh, without the "Check now"
+    /// acceptance of changed set scripts.
+    pub force: bool,
     /// Seconds between automatic checks; `None` is `off`.
     pub interval: Option<u64>,
 }
@@ -171,6 +175,8 @@ impl CheckCommand {
         }
         if self.manual {
             args.push("--manual".into());
+        } else if self.force {
+            args.push("--force".into());
         }
         args
     }
@@ -337,6 +343,9 @@ pub trait DockerDaemon: Send + Sync {
     fn daemon_id(&self) -> BoxFuture<'_, Option<String>>;
 }
 
+/// How long `docker info` may take before Docker counts as not available.
+const DOCKER_INFO_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The `docker` CLI on this computer.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LocalDocker;
@@ -344,13 +353,17 @@ pub struct LocalDocker;
 impl DockerDaemon for LocalDocker {
     fn daemon_id(&self) -> BoxFuture<'_, Option<String>> {
         Box::pin(async {
-            let output = tokio::process::Command::new("docker")
+            // A hung daemon must not block the flow: give up after a while,
+            // and `kill_on_drop` ends the `docker` process.
+            let info = tokio::process::Command::new("docker")
                 .args(["info", "--format", "{{.ID}}"])
                 .stdin(Stdio::null())
                 .stderr(Stdio::null())
                 .kill_on_drop(true)
-                .output()
+                .output();
+            let output = tokio::time::timeout(DOCKER_INFO_TIMEOUT, info)
                 .await
+                .ok()?
                 .ok()?;
             let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
             (output.status.success() && !id.is_empty()).then_some(id)
@@ -595,7 +608,9 @@ impl TaskImageFlow {
 
     /// Checks the task image against the published record. `manual` is
     /// "Check now": it ignores the interval and accepts changed catalog
-    /// set scripts. Nothing runs for the target `none`.
+    /// set scripts. A record published since the last check (another
+    /// generation) also ignores the interval, so stale proposals go away.
+    /// Nothing runs for the target `none`.
     pub async fn check(&self, manual: bool) -> Result<CheckOutcome> {
         let status = self.server_status().await?;
         let target = self.target_of(&status).await;
@@ -609,6 +624,14 @@ impl TaskImageFlow {
                 report: None,
             });
         }
+        let published_generation = status.record.as_ref().map(|record| record.generation);
+        let checked_generation = self
+            .state()
+            .await?
+            .last_check
+            .map(|check| check.baseline_generation);
+        let record_changed =
+            checked_generation.is_some_and(|generation| generation != published_generation);
         let baseline = self.write_baseline(status.record.as_ref()).await?;
         let report = self
             .controller
@@ -617,6 +640,7 @@ impl TaskImageFlow {
                 baseline,
                 runtime: self.settings.runtime.clone(),
                 manual,
+                force: record_changed,
                 interval: self.settings.check_interval,
             })
             .await?;
@@ -1218,6 +1242,23 @@ mod tests {
         assert_eq!(outcome.report, None);
         assert!(!outcome.overview.needs_attention());
         assert!(fx.controller.checks.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_record_published_since_a_fresh_check_forces_an_automatic_check() {
+        let fx = fixture(docker_target("daemon-a"), Some("daemon-a"), None);
+        fx.server.publish_directly(record(registry_image('a'), &[]));
+        fx.flow.check(false).await.expect("first check");
+        // Another computer publishes while the last check is still fresh.
+        fx.server.publish_directly(record(registry_image('e'), &[]));
+
+        fx.flow.check(false).await.expect("second check");
+
+        let checks = fx.controller.checks.lock().unwrap().clone();
+        assert!(!checks[0].force, "same generation: the interval decides");
+        assert!(checks[1].force, "new generation: check now");
+        assert!(!checks[1].manual);
+        assert!(!checks[1].args().contains(&"--manual".into()));
     }
 
     #[test]

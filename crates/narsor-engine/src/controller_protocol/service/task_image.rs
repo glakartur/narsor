@@ -157,3 +157,156 @@ fn generation_conflict(stored: Option<u64>, expected: Option<u64>) -> String {
         describe(stored)
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use chrono::{DateTime, Duration, Utc};
+    use narsor_protocol::controller::{ImageCapability, ImageUser};
+
+    use crate::auth::pop;
+    use crate::controller_protocol::service::test_launches::NoLaunches;
+    use crate::controller_protocol::service::ProtocolService;
+    use crate::orchestration::{Clock, ControlPlane};
+    use crate::persistence::ServerStatePaths;
+
+    #[derive(Debug)]
+    struct ManualClock(Mutex<DateTime<Utc>>);
+
+    impl Clock for ManualClock {
+        fn now(&self) -> DateTime<Utc> {
+            *self.0.lock().unwrap()
+        }
+    }
+
+    const USER: ImageUser = ImageUser { uid: 1, gid: 1 };
+
+    fn docker() -> Option<ImageCapability> {
+        Some(ImageCapability::Docker {
+            daemon_id: "daemon".into(),
+            user: USER,
+        })
+    }
+
+    fn registry() -> Option<ImageCapability> {
+        Some(ImageCapability::Registry { user: USER })
+    }
+
+    /// One controller of a case: what it reported and whether it was
+    /// revoked. Controllers report in order, a minute apart, so a later one
+    /// has the more recent heartbeat.
+    struct Reporter {
+        capability: Option<ImageCapability>,
+        revoked: bool,
+    }
+
+    fn reporter(capability: Option<ImageCapability>, revoked: bool) -> Reporter {
+        Reporter {
+            capability,
+            revoked,
+        }
+    }
+
+    /// The target and the admission rule after `reporters` reported and
+    /// the controller at `holder` (if any) took the lease.
+    fn target_of(
+        reporters: Vec<Reporter>,
+        holder: Option<usize>,
+    ) -> (Option<ImageCapability>, bool) {
+        let root = std::env::temp_dir().join(format!("narsor-task-image-{}", uuid::Uuid::new_v4()));
+        let clock = Arc::new(ManualClock(Mutex::new(Utc::now())));
+        let control = ControlPlane::with_clock(ServerStatePaths::new(&root), clock.clone());
+        let service = ProtocolService::new(control.clone(), Arc::new(NoLaunches::default()));
+        let credentials = service.credentials();
+        let mut ids = Vec::new();
+        for reporter in reporters {
+            let (_, code) = credentials
+                .create_enrollment(None, Duration::minutes(5))
+                .unwrap();
+            let request =
+                pop::signed_enrollment_request(code.expose(), &pop::ControllerKey::generate());
+            let id = credentials
+                .redeem_enrollment(
+                    &request.enrollment_code,
+                    &request.public_key,
+                    &request.proof,
+                )
+                .unwrap()
+                .unwrap()
+                .controller_id;
+            *clock.0.lock().unwrap() += Duration::minutes(1);
+            credentials
+                .record_heartbeat_reporting(&id, reporter.capability)
+                .unwrap();
+            if reporter.revoked {
+                credentials.revoke_controller(&id).unwrap();
+            }
+            ids.push(id);
+        }
+        if let Some(holder) = holder {
+            control
+                .acquire_lease(&ids[holder], Duration::minutes(5))
+                .unwrap();
+        }
+        let answer = (
+            service.task_image_target().unwrap(),
+            service.task_image_missing(),
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        answer
+    }
+
+    #[test]
+    fn the_target_comes_from_the_lease_holder_else_the_latest_live_report() {
+        let cases = [
+            (
+                "the holder wins over a more recent report",
+                vec![reporter(docker(), false), reporter(registry(), false)],
+                Some(0),
+                docker(),
+            ),
+            (
+                "a holder that reported nothing decides: no target",
+                vec![reporter(None, false), reporter(registry(), false)],
+                Some(0),
+                None,
+            ),
+            (
+                "a revoked holder does not decide: the latest live report does",
+                vec![
+                    reporter(registry(), false),
+                    reporter(docker(), true),
+                    reporter(None, false),
+                ],
+                Some(1),
+                registry(),
+            ),
+            (
+                "no lease: the latest report of a controller that is not revoked",
+                vec![
+                    reporter(docker(), false),
+                    reporter(registry(), false),
+                    reporter(docker(), true),
+                ],
+                None,
+                registry(),
+            ),
+            (
+                "no lease and no report: no target",
+                vec![reporter(None, false)],
+                None,
+                None,
+            ),
+        ];
+        for (case, reporters, holder, expected) in cases {
+            let needs_image = expected.is_some();
+
+            let (target, missing) = target_of(reporters, holder);
+
+            assert_eq!(target, expected, "{case}");
+            // Nothing is published: tasks wait exactly when an image runs.
+            assert_eq!(missing, needs_image, "{case}");
+        }
+    }
+}
