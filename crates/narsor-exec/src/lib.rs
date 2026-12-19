@@ -11,6 +11,7 @@ pub use narsor_model::{config, domain, workflow};
 pub use narsor_store as persistence;
 
 pub mod api;
+pub mod catalog_sets;
 pub mod conductor;
 pub mod engine;
 pub mod materials;
