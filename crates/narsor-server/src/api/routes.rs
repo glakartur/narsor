@@ -39,8 +39,9 @@ use narsor_engine::api::dto::{
     StartTaskResponse,
 };
 use narsor_engine::controller_protocol::{ProtocolError, ProtocolService};
+use narsor_engine::domain::catalog_set::{Lookup, SetItemKind};
 use narsor_engine::domain::TaskId;
-use narsor_engine::environment::LaunchIntent;
+use narsor_engine::environment::{LaunchError, LaunchIntent, LaunchResolver};
 use narsor_engine::launch::CatalogLaunchResolver;
 use narsor_engine::orchestration::OwnerRef;
 use narsor_engine::persistence::{
@@ -392,9 +393,27 @@ async fn post_start_task(
         return Ok((StatusCode::ACCEPTED, Json(StartTaskResponse { task })));
     }
     // A workflow is named, never given as a path: no server opens a file
-    // that a request body names.
+    // that a request body names. The owner's names follow the lookup rule
+    // of catalog sets without a set (KTD12).
+    let invalid_reference = |error: LaunchError| ProtocolError::BadRequest {
+        code: error.code(),
+        message: error.to_string(),
+    };
+    let workflow = launch
+        .resolve_reference(SetItemKind::Workflow, &body.workflow, Lookup::Request)
+        .map_err(invalid_reference)?;
+    let mut workspaces = body.workspaces.clone();
+    for workspace in workspaces.values_mut() {
+        if let Some(repository) = &workspace.repository {
+            workspace.repository = Some(
+                launch
+                    .resolve_reference(SetItemKind::Repository, repository, Lookup::Request)
+                    .map_err(invalid_reference)?,
+            );
+        }
+    }
     let resolved = WorkflowResolver::new(state.catalog_dir.clone())
-        .resolve_name(&body.workflow)
+        .resolve_name(&workflow)
         .map_err(|error| ProtocolError::BadRequest {
             code: "invalid_workflow",
             message: error.to_string(),
@@ -427,7 +446,7 @@ async fn post_start_task(
                 workflow_id: definition.id.clone(),
                 workflow_version: definition.version,
                 inputs,
-                workspaces: body.workspaces.clone(),
+                workspaces,
                 ticket,
                 title,
                 ..LaunchIntent::default()

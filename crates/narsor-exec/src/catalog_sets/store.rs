@@ -38,7 +38,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::domain::catalog_set::set_prefix_problem;
+use crate::domain::catalog_set::{set_prefix_problem, SetItemKind};
 use crate::persistence::atomic::{remove_file_if_exists, sync_parent_dir};
 use crate::persistence::{read_json, write_json_atomic, CatalogPaths, PersistenceError};
 
@@ -439,6 +439,31 @@ pub fn set_prefixes(sets_dir: &Path) -> Vec<String> {
         .collect();
     prefixes.sort();
     prefixes
+}
+
+/// Whether the catalogue at `catalog` has the file item `name` of `kind`
+/// (`<kind>/<name>.yaml` or `.yml`): the local one for `set` `None`, else
+/// the one in the copy of that set. A folder kind (automations,
+/// components), an invalid prefix and a name that is not one plain file
+/// name are never found.
+pub fn has_file_item(catalog: &Path, set: Option<&str>, kind: SetItemKind, name: &str) -> bool {
+    if kind.is_folder()
+        || set.is_some_and(|prefix| set_prefix_problem(prefix).is_some())
+        || name.is_empty()
+        || name.starts_with('.')
+        || name.contains(['/', '\\'])
+    {
+        return false;
+    }
+    let paths = CatalogPaths::new(catalog);
+    let dir = match set {
+        Some(prefix) => paths.sets_dir().join(prefix),
+        None => catalog.to_path_buf(),
+    }
+    .join(kind.key());
+    ["yaml", "yml"]
+        .iter()
+        .any(|extension| dir.join(format!("{name}.{extension}")).is_file())
 }
 
 fn check_prefix(prefix: &str) -> Result<()> {

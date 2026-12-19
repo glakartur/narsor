@@ -73,6 +73,12 @@ pub enum LoadError {
 
     #[error("workflow '{0}' declares no states")]
     NoStates(String),
+
+    /// A queue or repository name the definition cannot use, by the lookup
+    /// rule of catalog sets: another set's item named in a set, or a plain
+    /// name more than one set has.
+    #[error("{0}")]
+    Reference(String),
 }
 
 /// Something a loaded file does that still works but should change.

@@ -86,7 +86,9 @@ with `.`. A `watch` block of a gate names the queue.
 A [catalog set](catalogue.md#catalog-sets) adds automations and queues with
 a qualified name, `<prefix>/<name>` (for example `team/ci-green`). A set
 queue that names a plain automation uses the set's automation first, then
-the local one. The rules are in [Names](catalogue.md#names).
+the local one. A set queue uses plain names only. A local queue names a set
+automation by its qualified name. The rules are in
+[Names](catalogue.md#names).
 
 ### Automation
 

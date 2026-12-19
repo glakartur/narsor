@@ -374,3 +374,84 @@ fn a_set_run_creates_its_task_from_the_sets_workflow_first_then_the_local_one() 
         .unwrap();
     assert_eq!(record.last_run.unwrap().status, RunStatus::Succeeded);
 }
+
+#[test]
+fn a_plain_name_finds_the_one_set_for_the_owner_but_never_another_set_for_a_set_run() {
+    // KTD12: in the owner's request, a plain name that is not local is the
+    // item of the one set that has it; in a set, no qualified name is
+    // used and another set is never reached.
+    let fx = Fixture::of_a_set();
+    let image = crate::environment_support::workflow_image();
+    let yaml = |name: &str| crate::environment_support::workflow_yaml(name, Some(&image));
+    write(&fx.root, "sets/ops/workflows/deploy.yaml", &yaml("deploy"));
+    write(&fx.root, "sets/ops/workflows/lint.yaml", &yaml("lint"));
+    write(&fx.root, "sets/team/workflows/lint.yaml", &yaml("lint"));
+    let request = |workflow: &str| -> CreateTaskRequest {
+        serde_json::from_value(json!({"launch": {"workflow_id": workflow, "workflow_version": 1}}))
+            .unwrap()
+    };
+    let refusal = |error: ProtocolError| match error {
+        ProtocolError::BadRequest { message, .. } => message,
+        other => panic!("expected a 400, got {other:?}"),
+    };
+
+    let owners = fx
+        .service
+        .create_task(&installation_owner(), request("deploy"))
+        .unwrap();
+    let ambiguous = fx
+        .service
+        .create_task(&installation_owner(), request("lint"))
+        .unwrap_err();
+    let run = fx.claim();
+    let foreign = fx.create(
+        &run,
+        json!({"launch": {"workflow_id": "ops/deploy", "workflow_version": 0}}),
+    );
+    let not_in_set = fx.create(
+        &run,
+        json!({"launch": {"workflow_id": "deploy", "workflow_version": 0}}),
+    );
+    fx.finish(&run);
+
+    assert_eq!(owners.workflow_id, "ops/deploy");
+    assert_eq!(
+        refusal(ambiguous),
+        "workflow 'lint' is in more than one catalog set: ops/lint, team/lint; \
+         use the qualified name"
+    );
+    let foreign = refusal(foreign.unwrap_err());
+    assert!(foreign.contains("chosen by the instance"), "{foreign}");
+    let not_in_set = refusal(not_in_set.unwrap_err());
+    assert!(not_in_set.contains("'deploy'"), "{not_in_set}");
+}
+
+#[test]
+fn a_local_automation_run_names_a_set_workflow_by_its_qualified_name() {
+    // KTD12: the script of a local automation is local catalogue content.
+    let fx = Fixture::seeded(Some(installation_owner()), |root| {
+        automation(root, AUTOMATION, CHECK_SCRIPT, &[]);
+        always_queue(root, QUEUE, AUTOMATION, "{interval_secs: 300}");
+        let image = crate::environment_support::workflow_image();
+        write(
+            root,
+            "sets/ops/workflows/deploy.yaml",
+            &crate::environment_support::workflow_yaml("deploy", Some(&image)),
+        );
+    });
+    let run = fx.claim();
+    let launch =
+        |workflow: &str| json!({"launch": {"workflow_id": workflow, "workflow_version": 0}});
+
+    let plain = fx.create(&run, launch("deploy")).unwrap_err();
+    let qualified = fx.create(&run, launch("ops/deploy")).unwrap();
+    fx.finish(&run);
+
+    match plain {
+        ProtocolError::BadRequest { message, .. } => {
+            assert!(message.ends_with("qualified name: ops/deploy"), "{message}")
+        }
+        other => panic!("expected a 400, got {other:?}"),
+    }
+    assert_eq!(qualified.outcome, ObserverEffectOutcome::Created);
+}

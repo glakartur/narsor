@@ -588,6 +588,7 @@ pub fn resolve_definition(
                 .unwrap_or_else(|| execution.workflow_id.clone()),
             origin: WorkflowOrigin::File(pinned),
             source,
+            catalog: None,
         });
     }
 
@@ -606,6 +607,7 @@ pub fn resolve_definition(
             }),
             origin: WorkflowOrigin::File(path.clone()),
             source,
+            catalog: None,
         });
     }
 

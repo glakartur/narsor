@@ -390,6 +390,17 @@ the local catalog.
 - A set that is no longer registered is removed only when the whole
   registration file is usable.
 
+**Names** (`narsor_shared::qualified_name::Lookup`): in a set item (a
+queue's automation, a workflow's `watch.queue` and repositories, a task
+that a run of a set automation creates) only plain names are allowed: the
+set's own item, else the local one. The instance chooses the prefix, so a
+qualified name is refused. In the local catalogue (local items, a task
+that a run of a local automation creates) a plain name is a local item
+only; a set item needs its qualified name. Only a request of a person or a
+client looks a plain name up in the sets: the local item, else the item of
+the one set that has it; two sets make it ambiguous and it is refused. One
+function holds the rule: `narsor_shared::qualified_name::resolve_reference`.
+
 **Lifecycle of a set item in a task:** a task that uses a set workflow seals
 the content of the copy at creation (D48). A later update of the set does
 not change the task.

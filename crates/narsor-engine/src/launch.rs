@@ -49,7 +49,8 @@ pub use narsor_protocol::controller::WorkspaceRequest;
 use crate::automations::{
     AutomationCatalog, AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
 };
-use crate::domain::catalog_set::{set_prefix_problem, SetItemKind};
+use crate::catalog_sets::{has_file_item, set_prefixes};
+use crate::domain::catalog_set::{resolve_reference, Lookup, SetItemKind};
 use crate::domain::{
     ActionConfig, Context, DecisionConfig, EnvironmentRequest, GitIdentity, ImageSource, ImageSpec,
     ProfileRequest, RefOrigin, RepositoryDefinition, RepositorySource, ResolvedImage,
@@ -669,22 +670,23 @@ impl LaunchResolver for CatalogLaunchResolver {
         Ok(self.registry.get(id)?.is_some())
     }
 
-    fn set_has_item(&self, prefix: &str, kind: SetItemKind, name: &str) -> bool {
-        if kind.is_folder()
-            || set_prefix_problem(prefix).is_some()
-            || name.is_empty()
-            || name.starts_with('.')
-            || name.contains(['/', '\\'])
-        {
-            return false;
-        }
-        let dir = CatalogPaths::new(&self.catalog_root)
-            .sets_dir()
-            .join(prefix)
-            .join(kind.key());
-        controller_environment::catalog::EXTENSIONS
-            .iter()
-            .any(|extension| dir.join(format!("{name}.{extension}")).is_file())
+    fn resolve_reference(
+        &self,
+        kind: SetItemKind,
+        written: &str,
+        lookup: Lookup<'_>,
+    ) -> Result<String, LaunchError> {
+        let resolved = match kind {
+            SetItemKind::Workflow => self.workflows.resolve_reference(written, lookup),
+            _ => resolve_reference(
+                kind.noun(),
+                written,
+                lookup,
+                |set, plain| has_file_item(&self.catalog_root, set, kind, plain),
+                || set_prefixes(&CatalogPaths::new(&self.catalog_root).sets_dir()),
+            ),
+        };
+        resolved.map_err(LaunchError::InvalidReference)
     }
 
     fn automation_catalog(&self) -> AutomationCatalogLoad {

@@ -234,6 +234,23 @@ update (KTD8), and an owner-only list route (KTD10).
 
   Local items name set items by the qualified name. A plain name with no
   match in the set resolves locally.
+
+  *Amended 2026-12-19, decided by the owner after implementation:* the
+  rule is the same for every reference (a queue's automation,
+  `watch.queue`, a workflow's repositories, a task's workflow and
+  repositories), with three lookups (`Lookup`):
+  - In a set: plain names only. The instance owner chooses the prefix at
+    registration, so the set author cannot know it; any qualified name,
+    the set's own prefix included, is refused. A plain name is the set's
+    item, else the local one.
+  - In the local catalogue (local items, a run of a local automation): a
+    plain name is a local item only; a set item needs its qualified name.
+  - In a request of a person or a client: a plain name is the local item,
+    else the item of the one set that has it; two or more sets make it
+    ambiguous and it is refused with their qualified names.
+
+  One function holds the rule:
+  `narsor_shared::qualified_name::resolve_reference`.
 - **KTD13. Qualified names in the observer model and in state paths.**
   - `AutomationKey`, `QueueEntry` and `RunId` accept a qualified name. The
     rule is: an optional valid prefix, `/`, and a plain name that passes

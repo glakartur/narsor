@@ -216,7 +216,11 @@ All item types in the scope of this document are read by the server, or by
 - No approval step on the instance for new or changed set items. Trust and
   review are in the set repository (see Dependencies / Assumptions).
 - No dependencies between sets, and no version ranges. A set is one
-  repository at one ref.
+  repository at one ref. (2026-12-19, decided by the owner after
+  implementation: a set item names other items by plain names only, since
+  the instance chooses the prefix; the local catalogue names set items by
+  qualified names; only a request of a person or a client may find a plain
+  name in the one set that has it.)
 - Set contents are not stored in the Kubernetes ConfigMap.
 
 ---

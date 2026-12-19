@@ -428,18 +428,31 @@ holds `/`, so a set item never replaces a local item.
 | Queue | `team/merge-requests` | `watch.queue`, `narsor-cli queue list` |
 | Component | `team/glab` | `install: { set: team/glab/install.sh }` in `runtime.yaml` |
 
-Inside a set, a plain name points to the set first:
+A reference to a workflow, repository, automation or queue is either
+qualified (`team/api`) or plain (`api`). The server looks it up by where it
+is written:
 
-* A set queue that names `ci-green` uses the set's automation `team/ci-green`.
-  When the set has none, it uses the local `ci-green`. It cannot name an
-  automation of another set.
-* A set workflow with `watch.queue: merge-requests` uses the set's queue
-  when the set lists it.
-* A set workflow with `repository: api` in `globals.workspaces` (or in
-  `globals.workspace` of a `v1` file) uses the set's repository `team/api`
-  when the set lists it. Otherwise it uses the local `api`.
-* A task that a set automation creates looks up a plain workflow or
-  repository name in the set first.
+* **In a set** `team`: a set queue that names an automation, a set
+  workflow's `watch.queue` and its repositories in `globals.workspaces` (or
+  `globals.workspace` of a `v1` file), and a task that a run of a set
+  automation creates (the workflow and the repositories). The instance
+  owner chooses the prefix when they register the set, so the set author
+  cannot know it: a set uses plain names only.
+* **In the local catalogue**: the same references in local items, and a
+  task that a run of a local automation creates (its script is catalogue
+  content too). A set item needs its qualified name here.
+* **In a request**: a task that you create (`narsor-cli task create`, the
+  API, the browser interface).
+
+| You write | In the set `team` | In the local catalogue | In a request |
+| --- | --- | --- | --- |
+| `team/api`, `ops/api` | Refused: a set uses plain names only. | Used as written. | Used as written. |
+| `api` | `team/api` when the set lists `api` (also when that item has a problem: then you see its problem). Otherwise the local `api`. Other sets are not searched. | The local `api`. When there is none but a set has `api`, the reference is refused with the qualified names to use, for example `team/api`. | The local `api`. When there is none: the item of the one set that has `api`. When two or more sets have it, the request is refused with the qualified names to choose from, for example `ops/api, team/api`. |
+
+When a plain name matches nothing, you get the usual "not found" error.
+
+A task keeps the workflow and the repositories that the server found when
+it created the task.
 
 A set repository checks out under its plain name: `team/api` is in the
 folder `api` of the workspace. Set repositories are read-only. A write of a

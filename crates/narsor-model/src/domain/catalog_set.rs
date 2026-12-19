@@ -38,8 +38,8 @@ use narsor_shared::catalog_paths::{
 };
 
 pub use narsor_shared::qualified_name::{
-    plain_part, qualify, set_prefix_problem, split_qualified, MAX_SET_PREFIX_LEN,
-    QUALIFIED_SEPARATOR,
+    plain_part, qualify, resolve_reference, set_prefix_problem, split_qualified, Lookup,
+    MAX_SET_PREFIX_LEN, QUALIFIED_SEPARATOR,
 };
 
 use crate::domain::observer_name::name_like_problem;
@@ -77,6 +77,17 @@ impl SetItemKind {
             SetItemKind::Queue => QUEUES_DIR,
             SetItemKind::Repository => REPOSITORIES_DIR,
             SetItemKind::Component => COMPONENTS_DIR,
+        }
+    }
+
+    /// The kind as a message names one item of it: `workflow`, `queue`, …
+    pub fn noun(self) -> &'static str {
+        match self {
+            SetItemKind::Workflow => "workflow",
+            SetItemKind::Automation => "automation",
+            SetItemKind::Queue => "queue",
+            SetItemKind::Repository => "repository",
+            SetItemKind::Component => "component",
         }
     }
 

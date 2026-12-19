@@ -209,7 +209,7 @@ mod catalog_sets {
     }
 
     #[test]
-    fn a_set_gate_watches_the_set_queue_only_when_the_set_has_it() {
+    fn a_set_gate_watches_its_own_queue_and_a_local_gate_names_a_set_queue_qualified() {
         let root = TempRoot::new();
         write(
             root.path(),
@@ -229,16 +229,28 @@ mod catalog_sets {
         write(
             root.path(),
             "workflows/local.yaml",
-            &workflow("Local", "review"),
+            &workflow("Local", "team/review"),
+        );
+        write(
+            root.path(),
+            "workflows/plain.yaml",
+            &workflow("Plain", "review"),
         );
 
         assert_eq!(sealed_queue(root.path(), "team/own"), "team/review");
         assert_eq!(sealed_queue(root.path(), "team/other"), "triage");
-        assert_eq!(sealed_queue(root.path(), "local"), "review");
+        assert_eq!(sealed_queue(root.path(), "local"), "team/review");
+        let plain = resolver(root.path())
+            .resolve_name("plain")
+            .expect("resolves")
+            .load()
+            .expect_err("the local catalogue names a set queue qualified")
+            .to_string();
+        assert!(plain.ends_with("qualified name: team/review"), "{plain}");
     }
 
     #[test]
-    fn a_set_workflow_works_on_the_set_repository_only_when_the_set_has_it() {
+    fn a_workflow_resolves_its_repositories_by_the_rules_of_catalog_sets() {
         let root = TempRoot::new();
         let on = |repository: &str| {
             format!(
@@ -247,20 +259,26 @@ mod catalog_sets {
                  states:\n  done:\n    description: done\nterminal_states: [done]\n"
             )
         };
+        let entry = "url: https://git.example.com/api.git\n";
         write(root.path(), "sets/team/workflows/own.yaml", &on("api"));
         write(root.path(), "sets/team/workflows/other.yaml", &on("web"));
         write(
             root.path(),
-            "sets/team/repositories/api.yaml",
-            "url: https://git.example.com/api.git\n",
+            "sets/team/workflows/prefixed.yaml",
+            &on("team/api"),
         );
-        write(root.path(), "workflows/local.yaml", &on("api"));
-        let sealed_repository = |name: &str| {
-            let definition = resolver(root.path())
+        write(root.path(), "sets/team/repositories/api.yaml", entry);
+        write(root.path(), "workflows/local.yaml", &on("team/api"));
+        write(root.path(), "workflows/plain.yaml", &on("api"));
+        let load = |name: &str| {
+            resolver(root.path())
                 .resolve_name(name)
                 .expect("resolves")
                 .load()
-                .expect("loads");
+                .map_err(|error| error.to_string())
+        };
+        let sealed_repository = |name: &str| {
+            let definition = load(name).expect("loads");
             match &definition
                 .primary_repository()
                 .expect("a repository")
@@ -273,6 +291,10 @@ mod catalog_sets {
 
         assert_eq!(sealed_repository("team/own"), "team/api");
         assert_eq!(sealed_repository("team/other"), "web");
-        assert_eq!(sealed_repository("local"), "api");
+        assert_eq!(sealed_repository("local"), "team/api");
+        let prefixed = load("team/prefixed").expect_err("a set names no prefix");
+        assert!(prefixed.contains("chosen by the instance"), "{prefixed}");
+        let plain = load("plain").expect_err("the local catalogue names it qualified");
+        assert!(plain.ends_with("qualified name: team/api"), "{plain}");
     }
 }

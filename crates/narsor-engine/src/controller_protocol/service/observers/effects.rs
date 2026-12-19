@@ -41,10 +41,9 @@
 
 use crate::automations::HookPhase;
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
-use crate::controller_protocol::service::tasks::launch_refusal;
+use crate::controller_protocol::service::tasks::{launch_refusal, run_lookup};
 use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::*;
-use crate::domain::catalog_set::{qualify, split_qualified, SetItemKind, QUALIFIED_SEPARATOR};
 use crate::domain::TaskId;
 use crate::engine::actions::check_gate_answer;
 use crate::engine::HumanInputDelivery;
@@ -109,13 +108,16 @@ impl ProtocolService {
         mut request: CreateTaskRequest,
     ) -> ProtocolResult<ObserverEffectResponse> {
         let scope = self.effect_scope(run_id)?;
-        self.resolve_in_run_set(run_id, &mut request.launch);
         // No version given: the catalogue's, as the owner's CLI asks the
-        // workflow list for it (a run token cannot list workflows).
+        // workflow list for it (a run token cannot list workflows). The
+        // names are resolved on a copy: the task's creation resolves the
+        // request as written, in the run's set or the local catalogue.
         if request.launch.workflow_version == 0 {
+            let mut resolved = request.launch.clone();
+            self.resolve_launch_names(run_lookup(&run_id.key.automation), &mut resolved)?;
             request.launch.workflow_version = self
                 .launch
-                .workflow_definition(&request.launch.workflow_id)
+                .workflow_definition(&resolved.workflow_id)
                 .map_err(launch_refusal)?
                 .version;
         }
@@ -134,32 +136,6 @@ impl ProtocolService {
             input_id: None,
             message: format!("created task {created}"),
         })
-    }
-
-    /// Resolves the plain workflow name and repository ids of a task that
-    /// a run of a shared catalog set's automation creates in the run's set
-    /// first, then locally (KTD12): a plain name the set has becomes
-    /// `<prefix>/<name>`. So one set registered under two prefixes needs no
-    /// change in its scripts. A run of a local automation, and a qualified
-    /// name, are left as they are.
-    fn resolve_in_run_set(&self, run_id: &RunId, launch: &mut LaunchRequest) {
-        let Some((prefix, _)) = split_qualified(&run_id.key.automation) else {
-            return;
-        };
-        let in_set = |kind: SetItemKind, name: &str| {
-            (!name.contains(QUALIFIED_SEPARATOR) && self.launch.set_has_item(prefix, kind, name))
-                .then(|| qualify(prefix, name))
-        };
-        if let Some(qualified) = in_set(SetItemKind::Workflow, &launch.workflow_id) {
-            launch.workflow_id = qualified;
-        }
-        for workspace in launch.workspaces.values_mut() {
-            if let Some(repository) = &workspace.repository {
-                if let Some(qualified) = in_set(SetItemKind::Repository, repository) {
-                    workspace.repository = Some(qualified);
-                }
-            }
-        }
     }
 
     /// Answers the gate of the queue entry the run `run_id` was started

@@ -32,8 +32,8 @@
 //! resolved once per load, so a load never mixes two generations of a set;
 //! a problem still names the file as `sets/<prefix>/…`. In a set's queue a
 //! plain automation name is the set's own automation when the set has it,
-//! and the local one otherwise; a name of another set is refused. A local
-//! queue names a set automation by its qualified name. A set automation
+//! and the local one otherwise; a qualified name is refused. A local
+//! queue names a set automation by its qualified name only. A set automation
 //! that declares the fetch secret of any registration in
 //! `catalog-sets.yaml` is a problem and does not run.
 
@@ -45,7 +45,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::domain::catalog_set::{qualify, set_prefix_problem, split_qualified};
+use crate::domain::catalog_set::{
+    qualify, resolve_reference, set_prefix_problem, split_qualified, Lookup, SetItemKind,
+};
 use crate::domain::observer_name::{name_like_problem, param_name_problem, queue_name_problem};
 use crate::observers::store::script_digest;
 use crate::observers::{
@@ -855,31 +857,38 @@ impl KnownAutomations<'_> {
         self.valid.contains_key(name) || self.invalid.contains(name)
     }
 
-    /// The automation a queue of `source` means by `written` (KTD12): in a
+    /// The automation a queue of `source` means by `written`, by the
+    /// lookup rule of catalog sets ([`resolve_reference`], KTD12): in a
     /// set's queue, a plain name is the set's own automation when the set
-    /// has it and the local one otherwise (AE5), and a qualified name of
-    /// another set is refused (no dependencies between sets). A local queue
-    /// names a set automation by its qualified name.
+    /// has it and the local one otherwise (AE5), and a qualified name is
+    /// refused (the instance chooses the prefix). A local queue
+    /// names a local automation by its plain name and a set automation by
+    /// its qualified name.
     fn resolve(&self, source: &Source, written: &str) -> Result<String, String> {
-        let Some(prefix) = &source.prefix else {
-            return Ok(written.to_string());
-        };
-        match split_qualified(written) {
-            Some((other, _)) if other != prefix => Err(format!(
-                "automation '{written}' belongs to the catalog set '{other}': a queue of the \
-                 set '{prefix}' names its own automations or local ones (no dependencies \
-                 between sets)"
-            )),
-            Some(_) => Ok(written.to_string()),
-            None => {
-                let own = source.qualified(written);
-                Ok(if self.is_listed(&own) {
-                    own
-                } else {
-                    written.to_string()
-                })
-            }
-        }
+        resolve_reference(
+            SetItemKind::Automation.noun(),
+            written,
+            source
+                .prefix
+                .as_deref()
+                .map_or(Lookup::LocalCatalog, Lookup::InSet),
+            |set, plain| match set {
+                Some(prefix) => self.is_listed(&qualify(prefix, plain)),
+                None => self.is_listed(plain),
+            },
+            || self.set_prefixes(),
+        )
+    }
+
+    /// The prefixes of the sets the load found an automation of.
+    fn set_prefixes(&self) -> Vec<String> {
+        let prefixes: BTreeSet<&str> = self
+            .valid
+            .keys()
+            .chain(self.invalid.iter())
+            .filter_map(|name| split_qualified(name).map(|(prefix, _)| prefix))
+            .collect();
+        prefixes.into_iter().map(str::to_string).collect()
     }
 }
 
@@ -1181,19 +1190,35 @@ mod tests {
     }
 
     #[test]
-    fn a_set_queue_uses_its_own_automation_first_and_a_local_queue_names_it_qualified() {
+    fn a_set_queue_names_plain_automations_and_a_local_queue_names_set_ones_qualified() {
         let root = Root::new();
         root.set("team")
             .automation("ci-green", &["check.sh"])
             .automation("local-only", &["check.sh"])
             .automation_in("sets/team/", "ci-green", &["check.sh"])
+            .automation_in("sets/team/", "deploy", &["check.sh"])
             .queue_in("sets/team/", "review", "ci-green")
             .queue_in("sets/team/", "fallback", "local-only")
-            .queue("gate", "team/ci-green");
+            .queue_in("sets/team/", "prefixed", "team/deploy")
+            .queue("gate", "team/ci-green")
+            .queue("ship", "deploy");
 
         let load = root.load();
 
-        assert_eq!(load.problems, Vec::new());
+        assert_eq!(
+            problem_files(&load),
+            ["queues/ship.yaml", "sets/team/queues/prefixed.yaml"]
+        );
+        let reason = |file: &str| {
+            let problem = load.problems.iter().find(|p| p.file == Path::new(file));
+            problem.unwrap().reason.clone()
+        };
+        assert!(
+            reason("queues/ship.yaml").contains("by its qualified name: team/deploy"),
+            "{}",
+            reason("queues/ship.yaml")
+        );
+        assert!(reason("sets/team/queues/prefixed.yaml").contains("chosen by the instance"));
         assert_eq!(load.queues["team/review"].automations, ["team/ci-green"]);
         assert_eq!(load.queues["team/review"].name, "team/review");
         assert_eq!(load.queues["team/fallback"].automations, ["local-only"]);
