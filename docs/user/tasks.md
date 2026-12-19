@@ -286,10 +286,7 @@ in the TUI or the browser interface, stop the task and use *Change step*.
 - It always needs a reason. The task's events keep the reason and the owner.
 - A stopped task has no forced jump: the server refuses it with
   `override_not_allowed`.
-- A workflow in the unified shape (`schema: v2` with `choices` as a map)
-  allows it from each state that is not terminal.
-- A workflow in the older shape needs `allow_manual_override` on the state.
-  Without it, the server refuses the jump.
+- It is allowed from each state that is not terminal.
 - A forced jump does not apply the `set` of a choice.
 
 ### Archive

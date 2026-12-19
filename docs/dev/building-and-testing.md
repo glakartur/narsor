@@ -209,7 +209,7 @@ program the runner's PATH check looks for). The SDK is behind the
 `copilot-sdk` feature of `narsor-exec`, and only `narsor-runner` enables it.
 The SDK's default feature `bundled-cli` is off, because it embeds the whole
 Copilot CLI runtime (about 200 MB) in every binary that links the SDK.
-**`github-copilot` does not enforce `workspace_access`:** the SDK session
+**`github-copilot` does not enforce read-only access:** the SDK session
 approves every permission, so a read-only step can write. The prompt names the
 read-only paths, and the conversation records that read-only access is not
 enforced; the fix is a separate change with its own security review.
@@ -242,9 +242,12 @@ output is what carries the session id as well as the text. The flag that takes
 exactly one value is always the last one of the harness's own before the
 prompt, so a prompt can never be read as a flag's argument.
 
-`workspace_access` is the portable access policy for the action: `read-write`
-(the default) or `read-only`. It is translated to each harness's native flags,
-so a workflow does not need to know which harness is selected. `parameters`
+The step's `workspaces` section is the portable access policy for the action:
+a step with a repository to write is `read-write`, a step with nothing to write
+is `read-only`, and a step without the section keeps the harness's own
+permission configuration (see [Running AI agents](../user/agents.md)). It is
+translated to each harness's native flags, so a workflow does not need to know
+which harness is selected. `parameters`
 remain harness-specific for settings unrelated to that policy: `max_turns`,
 `append_system_prompt` and `resume_session` for `claude-code`; `agent`, `fork`
 and `resume_session` for `opencode`; `approval_policy` (only `never`) and
@@ -334,8 +337,6 @@ The ordinary test suite needs no cluster. Against a real cluster:
 Deliberately deferred, and verified against the code — each item needs a plan
 of its own:
 
-- **Agent decisions** (`decision: { type: agent }`) — they return an explicit
-  "not available" error instead of quietly behaving like a rule-based decision.
 - **Isolation of local tasks in `process` mode** — a task started by
   `narsor-controller local` in the default `process` work mode runs as the
   user's account without a container, so isolation rests on filesystem
