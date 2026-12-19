@@ -226,7 +226,10 @@ and its problems, then the problems of `catalog-sets.yaml`. **Update now** at
 the top asks the server to update all sets; the button on a set updates only
 that set. The server does not wait for the fetch: the page shows the set as
 *update requested*, then *updating*, and reads the list again every 2 seconds
-until the update ends. Only the installation's owner can use it.
+until the update ends. **Check now** asks the server to read
+`catalog-sets.yaml` at once instead of at its next check (every 15 minutes).
+The server then gets only a new or changed set from git. Only the
+installation's owner can use the page.
 
 ## Keyboard
 

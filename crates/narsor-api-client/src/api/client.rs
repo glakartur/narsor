@@ -1108,6 +1108,14 @@ impl ApiClient {
         self.post_json(&url, &request).await
     }
 
+    /// Asks the server for a local check of `catalog-sets.yaml` now —
+    /// `POST /control/v1/catalog-sets/check`. It asks for no git update; the
+    /// answer is the list at once.
+    pub async fn check_catalog_sets(&self) -> Result<CatalogSetListResponse, ClientError> {
+        let url = format!("{}/control/v1/catalog-sets/check", self.base_url);
+        self.post_empty(&url).await
+    }
+
     // -----------------------------------------------------------------
     // Queues: the owner's read-only views, then a run's effect routes
     // -----------------------------------------------------------------

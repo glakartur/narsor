@@ -58,21 +58,27 @@ test('the page lists each set with its commit, last update and problems', () => 
   assert.match(text, /Problems of catalog-sets.yaml \(1\) sets\[2\]: the prefix is registered twice/);
 });
 
-test('"Update now" of one set posts its prefix; the one of all sets posts none', async () => {
+test('"Update now" of one set posts its prefix; the one of all sets posts none; "Check now" posts a check', async () => {
   const posted = [];
   const fetch = async (url, init) => {
     posted.push({ path: new URL(url).pathname, method: init.method, body: JSON.parse(init.body) });
     return { status: 202, text: async () => JSON.stringify({ sets: [], problems: [] }) };
   };
   const api = new Api('http://narsor.test/', 'token', fetch);
-  const buttons = buttonsOf(SetList({ list: { sets: [team, ops] }, onUpdate: (prefix) => api.updateCatalogSets(prefix) }));
+  const buttons = buttonsOf(SetList({
+    list: { sets: [team, ops] },
+    onUpdate: (prefix) => api.updateCatalogSets(prefix),
+    onCheck: () => api.checkCatalogSets(),
+  }));
 
   await buttons['Update team now'].onClick();
   await buttons['Update all sets now'].onClick();
+  await buttons['Check catalog-sets.yaml now'].onClick();
 
   assert.deepEqual(posted, [
     { path: '/control/v1/catalog-sets/update', method: 'POST', body: { prefix: 'team' } },
     { path: '/control/v1/catalog-sets/update', method: 'POST', body: {} },
+    { path: '/control/v1/catalog-sets/check', method: 'POST', body: {} },
   ]);
 });
 
@@ -86,6 +92,7 @@ test('the page reads again while a set is requested or updating, and its buttons
   assert.equal(buttons['Update team now'].disabled, true);
   assert.equal(buttons['Update ops now'].disabled, false);
   assert.equal(buttons['Update all sets now'].disabled, true);
+  assert.ok(!buttons['Check catalog-sets.yaml now'].disabled, 'a check does not wait for an update');
 });
 
 test('the page has its own address', () => {

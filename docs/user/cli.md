@@ -645,17 +645,19 @@ printed without control characters.
 ### `catalog-set`
 
 Shows the [catalog sets](catalogue.md#catalog-sets) of the instance and asks
-the server to update them. Only the installation's owner can use these
+the server to update or check them. Only the installation's owner can use these
 commands.
 
 | Command | What it does |
 |---|---|
 | `catalog-set list [--json]` | One block per set: prefix, name, description, URL and ref, commit (12 characters), last update, next attempt and problems. Then the problems of `catalog-sets.yaml`. A set that was never fetched shows "never updated". With `--json`, the server's whole answer. |
 | `catalog-set update [<PREFIX>] [--no-wait]` | Asks for an update of one set, or of all sets without a prefix. It waits until the update ends (at most 10 minutes) and prints the result. It exits with a non-zero code when a requested set has a problem from this update (an older problem does not count), and when the update has not ended after 10 minutes. `--no-wait` returns at once. An unknown prefix is refused with its name. |
+| `catalog-set check` | Asks the server to read `catalog-sets.yaml` now instead of at its next check (every 15 minutes). The server gets only a due set from git, for example a new set or a set whose registration changed. It does not wait for the check. |
 
 ```console
 $ narsor-cli catalog-set list
 $ narsor-cli catalog-set update team
+$ narsor-cli catalog-set check
 ```
 
 ### `secret set <NAME>`

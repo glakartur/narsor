@@ -53,6 +53,7 @@ struct ScriptedApi {
     reads: Mutex<VecDeque<CatalogSetListResponse>>,
     requests: Mutex<Vec<Option<String>>>,
     read_count: Mutex<usize>,
+    checks: Mutex<usize>,
 }
 
 impl ScriptedApi {
@@ -69,6 +70,7 @@ impl ScriptedApi {
             reads: Mutex::new(reads.into()),
             requests: Mutex::new(Vec::new()),
             read_count: Mutex::new(0),
+            checks: Mutex::new(0),
         }
     }
 }
@@ -99,6 +101,12 @@ impl CatalogSetApi for ScriptedApi {
             Err(other) => panic!("unscripted error {other:?}"),
         };
         Box::pin(async move { answer })
+    }
+
+    fn check_catalog_sets(&self) -> BoxFuture<'_, Result<CatalogSetListResponse, ClientError>> {
+        *self.checks.lock().unwrap() += 1;
+        let answer = self.posted.as_ref().cloned().unwrap_or_default();
+        Box::pin(async move { Ok(answer) })
     }
 }
 
@@ -279,6 +287,24 @@ async fn update_waits_for_the_update_and_fails_only_on_a_problem_from_it() {
             assert!(outcome.output.contains("team: up to date at fedcba987654"));
         }
     }
+}
+
+#[tokio::test]
+async fn check_asks_for_a_local_check_and_no_update() {
+    let api = ScriptedApi::new(list(vec![team()]), Vec::new());
+
+    let outcome = operate(&api, command(&["check"]), &PausedClock::new())
+        .await
+        .unwrap();
+
+    assert_eq!(*api.checks.lock().unwrap(), 1);
+    assert!(api.requests.lock().unwrap().is_empty());
+    assert!(outcome.failure.is_none());
+    assert!(
+        outcome.output.contains("catalog-set list"),
+        "{}",
+        outcome.output
+    );
 }
 
 #[tokio::test]

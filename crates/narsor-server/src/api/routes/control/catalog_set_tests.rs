@@ -15,7 +15,9 @@ use tower::ServiceExt as _;
 
 use crate::api::ApiServices;
 use crate::auth_gate::OwnerAuth;
-use crate::catalog_sets::test_support::{commit, now, team_sets, Answer, FakeFetcher, Scratch};
+use crate::catalog_sets::test_support::{
+    commit, now, team_sets, Answer, FakeFetcher, Scratch, URL,
+};
 use crate::catalog_sets::CatalogSets;
 use crate::controller_protocol::test_support::NoLaunches;
 
@@ -86,6 +88,7 @@ async fn only_the_owner_lists_and_updates_sets_and_a_refused_update_requests_not
     for (method, uri) in [
         ("GET", "/control/v1/catalog-sets"),
         ("POST", "/control/v1/catalog-sets/update"),
+        ("POST", "/control/v1/catalog-sets/check"),
     ] {
         for token in [None, Some("wrong")] {
             let (status, _) = send(&router, method, uri, token, r#"{"prefix":"team"}"#).await;
@@ -121,6 +124,46 @@ async fn an_update_request_is_accepted_at_once_and_the_next_pass_fetches_the_set
         "requested, so due before its next attempt"
     );
     assert!(!sets.list().sets[0].requested);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_applies_a_changed_registration_now_and_asks_for_no_update() {
+    let scratch = Scratch::new();
+    let fetcher = FakeFetcher::serving(&commit('a'));
+    let sets = team_sets(&scratch, Arc::clone(&fetcher));
+    let router = router(&scratch, &sets, Arc::default());
+    let _loop = crate::catalog_sets::spawn_loop(Arc::clone(&sets));
+    wait_for_fetches(&fetcher, 1).await;
+    scratch.register(&format!(
+        "sets:\n  - prefix: team\n    url: {URL}\n    ref: release\n    file: narsor-set.yaml\n"
+    ));
+
+    let (status, body) = send(
+        &router,
+        "POST",
+        "/control/v1/catalog-sets/check",
+        Some(TOKEN),
+        "",
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body["sets"][0]["requested"], false, "{body}");
+    wait_for_fetches(&fetcher, 2).await;
+}
+
+/// Waits until `fetcher` has run `count` fetches; the loop's own interval
+/// is far longer than this wait.
+async fn wait_for_fetches(fetcher: &FakeFetcher, count: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while fetcher.calls() < count {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{} fetches, not {count}",
+            fetcher.calls()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test]

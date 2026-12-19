@@ -264,6 +264,8 @@ export class Api {
   updateCatalogSets(prefix = null) {
     return this.post('/control/v1/catalog-sets/update', prefix ? { prefix } : {});
   }
+  /** Asks for a local check of `catalog-sets.yaml` now: no git update of a set that is not due. */
+  checkCatalogSets() { return this.post('/control/v1/catalog-sets/check', {}); }
 
   /**
    * The event stream from `cursor`: an async generator of envelopes

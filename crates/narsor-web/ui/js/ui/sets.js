@@ -1,6 +1,8 @@
 // The catalog sets page: the shared catalog sets of the instance, as
 // `narsor-cli catalog-set list` shows them (the commit of each copy, its
-// last update and its problems), and "Update now" for all sets or one set.
+// last update and its problems), "Update now" for all sets or one set (a git
+// fetch), and "Check now" (the server reads `catalog-sets.yaml` at once
+// instead of at its next check, every 15 minutes).
 // The server does not wait for an update: it answers at once with the sets
 // `requested` or `updating`, and the page reads the list again every 2 s
 // until no set is. Only the owner can use it. Everything a set file or a
@@ -52,6 +54,18 @@ export function CatalogSets({ store }) {
     } catch { /* shown */ }
   };
 
+  const check = async () => {
+    try {
+      const data = await store.mutate((api) => api.checkCatalogSets(), {
+        success: 'check of catalog-sets.yaml requested',
+        failure: 'check not requested',
+      });
+      if (data) setRead({ data, error: null, loading: false });
+      // The check runs after the answer: read the list again to show its result.
+      setTimeout(() => setTick((value) => value + 1), SETS_POLL_MS);
+    } catch { /* shown */ }
+  };
+
   return html`<main class="view-page" aria-label="Catalog sets">
     <section class="pane view-pane">
       <div class="pane-head">
@@ -59,21 +73,25 @@ export function CatalogSets({ store }) {
       </div>
       <div class="view-body">
         <${ReadState} read=${read} />
-        ${read.data && html`<${SetList} list=${read.data} onUpdate=${update} />`}
+        ${read.data && html`<${SetList} list=${read.data} onUpdate=${update} onCheck=${check} />`}
       </div>
     </section>
   </main>`;
 }
 
 /** The sets with their copy, updates and problems, and the problems of the registration file. */
-export function SetList({ list, onUpdate }) {
+export function SetList({ list, onUpdate, onCheck }) {
   const sets = list.sets ?? [];
   const problems = list.problems ?? [];
   return html`
     <div class="observer-head">
       <button disabled=${!sets.length || updatePending(list)} onClick=${() => onUpdate(null)}
         aria-label="Update all sets now">Update now</button>
-      <span class="muted small-text">fetches every set again; the page shows a set as updating until the update ends</span>
+      <span class="muted small-text">fetches every set from git again; the page shows a set as updating until the update ends</span>
+    </div>
+    <div class="observer-head">
+      <button onClick=${() => onCheck()} aria-label="Check catalog-sets.yaml now">Check now</button>
+      <span class="muted small-text">reads catalog-sets.yaml at once instead of at the next check (every 15 minutes); fetches only a new or changed set</span>
     </div>
     ${!sets.length && html`<p class="empty">no catalog sets are registered. Register them in <code>catalog-sets.yaml</code> in the catalogue.</p>`}
     ${sets.map((set) => html`<${SetCard} key=${set.prefix} set=${set} onUpdate=${onUpdate} />`)}

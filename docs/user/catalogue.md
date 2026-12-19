@@ -82,7 +82,7 @@ flowchart LR
 | Task image | `{catalog}/runtime/runtime.yaml`, key `task_image`; its scripts in `{catalog}/runtime/components/` | the controller, at the first start |
 | Default profile | setting `server.defaults.profile` (default `default`) | the server, at creation |
 | Automations and queues | `{catalog}/automations/{name}/` (`automation.yaml`, `check.sh`, optional `in.sh`, `out.sh`), `{catalog}/queues/{name}.yaml` | the server, at every run; not sealed into a task (see [Automations and queues](automations.md#2-the-catalogue-files)) |
-| Catalog sets | registration `{catalog}/catalog-sets.yaml`; copies in `{catalog}/sets/{prefix}/` | the server, every 60 s; the copies as the local items (see [Catalog sets](#catalog-sets)) |
+| Catalog sets | registration `{catalog}/catalog-sets.yaml`; copies in `{catalog}/sets/{prefix}/` | the server: a git fetch of each set once a day, a local check of the registration every 15 min; the copies as the local items (see [Catalog sets](#catalog-sets)) |
 
 An old `{catalog}/backends/` directory is ignored.
 
@@ -332,8 +332,8 @@ items of a set have the names `<prefix>/<name>`, for example `team/review`.
 
 ```mermaid
 flowchart LR
-    reg["{catalog}/catalog-sets.yaml<br/>prefix, url, ref, file"] --> loop["server<br/>checks every 60 s"]
-    repo["git repository<br/>set file + items"] -- "shallow fetch<br/>over https" --> loop
+    reg["{catalog}/catalog-sets.yaml<br/>prefix, url, ref, file"] -- "local check<br/>every 15 min<br/>or Check now" --> loop["server"]
+    repo["git repository<br/>set file + items"] -- "git fetch once a day<br/>(shallow, over https;<br/>1 h after a failure,<br/>or Update now)" --> loop
     loop -- "copy the listed items,<br/>swap the link" --> copy["{catalog}/sets/&lt;prefix&gt;"]
     loop -- "problem:<br/>keep the previous copy" --> status["set status"]
     copy --> use["team/review, team/api,<br/>team/ci-green, …"]
@@ -454,12 +454,19 @@ the repository entry in the set repository.
 
 ### Updates and status
 
-The server checks the sets every 60 s. It updates a set when:
+The server gets a set from git **once a day**. Every 15 min it does only a
+local check: it reads `catalog-sets.yaml` and the status of each set. Git
+runs only for a set that is due. A set is due when:
 
 * the set has no copy;
 * its registration changed;
 * 24 h passed after the last success, or 1 h after the last failure;
 * the owner asked for an update.
+
+The local check also removes the copy of a set that is no longer
+registered. A change of `catalog-sets.yaml` applies at the next check, at
+most 15 min later. To apply it at once, the owner asks for a check
+(**Check now**). A check does not get the other sets from git.
 
 A sleeping instance updates its sets when it wakes. A running update keeps
 the instance awake. An update swaps the whole copy at once. A task that
@@ -468,8 +475,9 @@ already uses a set workflow keeps the definition it sealed at creation.
 | Where | What |
 | --- | --- |
 | [`narsor-cli catalog-set list`](cli.md#catalog-set) | Each set: commit, last and next attempt, problems. |
-| [`narsor-cli catalog-set update [<prefix>]`](cli.md#catalog-set) | Ask for an update now (owner). |
-| The **Catalog sets** page of the [browser interface](web.md#catalog-sets) | The same list, with **Update now**. |
+| [`narsor-cli catalog-set update [<prefix>]`](cli.md#catalog-set) | Get one set or all sets from git now (owner). |
+| [`narsor-cli catalog-set check`](cli.md#catalog-set) | Do the local check of `catalog-sets.yaml` now (owner). |
+| The **Catalog sets** page of the [browser interface](web.md#catalog-sets) | The same list, with **Update now** and **Check now**. |
 
 ### Secrets and credentials
 
