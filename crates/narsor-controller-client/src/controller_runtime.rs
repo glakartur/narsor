@@ -7,8 +7,8 @@ use narsor_controller_runtime::{
 };
 use narsor_protocol::controller::{
     AckResponse, CommandAck, CommandsResponse, EnvironmentReport, EnvironmentReportResponse,
-    HeartbeatResponse, LeaseView, ReportRequest, ReportResponse, RunnerCredentialRequest,
-    RunnerCredentialResponse,
+    HeartbeatRequest, HeartbeatResponse, LeaseView, PublishedTaskImage, ReportRequest,
+    ReportResponse, RunnerCredentialRequest, RunnerCredentialResponse,
 };
 use narsor_shared::api_error::ClientError;
 
@@ -25,8 +25,11 @@ impl ControllerLink for ControllerClient {
     async fn release_lease(&self, epoch: u64) -> Result<LeaseView, ClientError> {
         ControllerClient::release_lease(self, epoch).await
     }
-    async fn heartbeat(&self) -> Result<HeartbeatResponse, ClientError> {
-        ControllerClient::heartbeat(self).await
+    async fn heartbeat(&self, report: &HeartbeatRequest) -> Result<HeartbeatResponse, ClientError> {
+        ControllerClient::heartbeat_reporting(self, report).await
+    }
+    async fn task_image(&self) -> Result<Option<PublishedTaskImage>, ClientError> {
+        ControllerClient::task_image(self).await
     }
     async fn commands(
         &self,

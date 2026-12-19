@@ -114,8 +114,6 @@ controller:
     insecure_process_mode: false   # true lets a network server's own controller run tasks in the process mode
     workspace_roots: []        # not set: server.local_workspace_roots; a list set here counts, even an empty one
     catalog: ""                # where runtime/runtime.yaml and profiles/ are; empty: server.catalog of the server that starts the controller
-    docker:
-      update_interval: 24h     # how long a built task image is used before its component versions are checked again; `none` never checks
 runner:
   agent_args:                  # by harness (claude, codex, opencode, copilot); only the running harness's list is added to its command
     claude:                    # one list item is one argument, spaces included; win over Narsor's own values of the same flag
@@ -199,7 +197,6 @@ its new one; the program still starts on the values it found.
 | `controller.local.insecure_process_mode` | `NARSOR_CONTROLLER__LOCAL__INSECURE_PROCESS_MODE` (`false` or `true`) | `false`. `true` lets the local controller of a network server run tasks in the `process` work mode: a task then runs as the server's account and can read the server's state, other tasks and the automation secrets. Without it such a server refuses to start. |
 | `controller.local.workspace_roots` | `NARSOR_CONTROLLER__LOCAL__WORKSPACE_ROOTS` | empty: a controller the server starts uses `server.local_workspace_roots`. The host directories a task of this controller may use as its workspace. |
 | `controller.local.catalog` | `NARSOR_CONTROLLER__LOCAL__CATALOG` | empty: a controller the server starts uses `server.catalog`. The catalogue directory the controller reads `runtime/runtime.yaml` and `profiles/` from when it assembles a task's environment. A controller started by hand has no other source: without this setting it cannot assemble an environment, and each task stops at start with a problem that names the setting. |
-| `controller.local.docker.update_interval` | `NARSOR_CONTROLLER__LOCAL__DOCKER__UPDATE_INTERVAL` | `24h` |
 | `runner.agent_args` | `NARSOR_RUNNER__AGENT_ARGS` (a mapping as YAML text; see below) | empty |
 | `runner.conductor.model` | `NARSOR_RUNNER__CONDUCTOR__MODEL` | empty |
 | `runner.conductor.effort` | `NARSOR_RUNNER__CONDUCTOR__EFFORT` | empty |
@@ -271,9 +268,11 @@ not set, Docker mode uses `private`; an explicitly set
 the controller and the server. Docker mode needs the local daemon as the
 control plane: a controller started by hand for a control plane beyond this
 machine refuses to start in Docker mode.
-`controller.local.docker.update_interval` sets how long a built task image
-is used before the controller checks its component versions again; `none`
-never checks again. See [Local tasks in Docker](local-docker.md) for the
+The controller builds no task image itself: it runs the task image the
+owner published (`client.image.check_interval` sets how often a client
+checks it for updates). The former `controller.local.docker.update_interval`
+is no longer read; a configuration that still sets it gets a warning at
+start. See [Local tasks in Docker](local-docker.md) for the
 task image, the token store and the limits of the Docker mode, and
 [An external local controller](../operations/server.md#an-external-local-controller)
 for a controller started by hand.

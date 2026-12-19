@@ -15,6 +15,7 @@
 //! Unit tests check the `docker` argument lists; the rest is checked by
 //! hand against a real daemon (see `docs/dev/building-and-testing.md`).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,7 +25,8 @@ use super::{stub_runner, ContractTarget};
 use narsor_controller::local::backend::{LocalBackend, LocalBackendConfig};
 use narsor_controller::local::container::docker::{DockerTransport, UserIds};
 use narsor_controller::local::container::docker_fake::FakeDocker;
-use narsor_controller::local::container::image::{BuildSettings, TaskImageBuilds};
+use narsor_controller::local::container::docker_fake::DAEMON_ID;
+use narsor_controller::local::container::image::TaskImages;
 use narsor_controller::local::container::secrets::SecretStore;
 use narsor_controller::local::container::{ContainerMode, DEFAULT_START_WINDOW, TASK_LABEL};
 use narsor_controller::local::paths::{ControllerStatePaths, ControllerWorkPaths};
@@ -37,6 +39,8 @@ pub struct LocalDockerTarget {
     pub docker: Arc<FakeDocker>,
     scratch: PathBuf,
     program: PathBuf,
+    /// The id of the published task image in the daemon.
+    image: String,
 }
 
 impl LocalDockerTarget {
@@ -56,16 +60,19 @@ impl ContractTarget for LocalDockerTarget {
         let program = stub_runner::install(&scratch.join("bin"));
         let docker = Arc::new(FakeDocker::new());
         docker.run_programs();
+        // The image a one-shot build left in the daemon and published.
+        let image = docker.add_image("narsor-task-image:contract", BTreeMap::new());
         Some(Self {
             docker,
             scratch: scratch.to_path_buf(),
             program,
+            image,
         })
     }
 
     fn backend(&self) -> LocalBackend {
-        // A new instance, with a new build registry over the same cache
-        // directory: exactly a restarted controller.
+        // A new instance over the same state directory: exactly a
+        // restarted controller.
         let user = current_user();
         let transport: Arc<dyn DockerTransport> = self.docker.clone();
         let state_root = self.scratch.join("state");
@@ -77,28 +84,13 @@ impl ContractTarget for LocalDockerTarget {
         );
         config.docker = Some(transport.clone());
         let catalog = self.scratch.join("catalog");
-        fs::create_dir_all(catalog.join("runtime")).unwrap();
-        fs::write(
-            catalog.join("runtime/runtime.yaml"),
-            "task_image:\n  base: debian:trixie-slim\n",
-        )
-        .unwrap();
+        fs::create_dir_all(&catalog).unwrap();
         config.environment = Some(crate::environment_support::local_environment(
             &catalog,
             Vec::new(),
         ));
         config.container_mode = Some(ContainerMode {
-            builds: TaskImageBuilds::new(
-                transport,
-                &state,
-                BuildSettings {
-                    update_interval: None,
-                    version_timeout: Duration::from_secs(5),
-                    version_output_cap: 64,
-                    user,
-                    retry_delay: Duration::from_millis(100),
-                },
-            ),
+            images: TaskImages::new(transport, &state, Some(&state_root)),
             secrets: SecretStore::of(&state),
             state_root,
             user,
@@ -111,7 +103,7 @@ impl ContractTarget for LocalDockerTarget {
     }
 
     /// A new task's spec: the controller assembles its environment, the
-    /// task image of the catalogue's `runtime.yaml` sealed in it.
+    /// published task image pinned in it.
     fn launch_spec(&self) -> TaskLaunchSpec {
         let definition = super::workflow();
         TaskLaunchSpec::for_controller(
@@ -126,6 +118,20 @@ impl ContractTarget for LocalDockerTarget {
         )
         .with_definition(&definition)
         .expect("snapshot the definition")
+    }
+
+    fn task_image(&self) -> Option<narsor_protocol::controller::TaskImageRecord> {
+        let user = current_user();
+        Some(
+            serde_json::from_value(serde_json::json!({
+                "version": 1,
+                "image": {"kind": "local", "id": self.image, "daemon_id": DAEMON_ID},
+                "user": format!("{}:{}", user.uid, user.gid),
+                "base": {"reference": "debian:trixie-slim"},
+                "definition_hash": "e".repeat(64),
+            }))
+            .expect("a record"),
+        )
     }
 
     fn kill_workload(&self, _backend: &LocalBackend, task: &TaskResources) {

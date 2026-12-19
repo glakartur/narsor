@@ -126,10 +126,14 @@ mod containers {
 
     use super::*;
     use crate::local::container::docker_fake::{DockerCall, FakeDocker};
-    use crate::local::container::image::{BuildSettings, TaskImageBuilds};
+    use crate::local::container::image::{
+        controller_id, definition_hash, TaskImages, BUILT_AT_LABEL, CONTROLLER_LABEL,
+        DEFINITION_LABEL,
+    };
     use narsor_model::domain::{
-        ComponentSecret, HomeSource, ImageSpec, ResolvedEnvironment, ResourceProfile,
-        SecretDelivery, TaskImageComponent, TaskRepository, TaskWorkspace,
+        ComponentSecret, HomeSource, ImageDigest, ImageSource, ImageSpec, PinnedImageComponent,
+        ResolvedEnvironment, ResolvedImage, ResourceProfile, SecretDelivery, SecretReference,
+        TaskImageComponent, TaskRepository, TaskWorkspace,
     };
 
     const USER: UserIds = UserIds {
@@ -138,35 +142,42 @@ mod containers {
     };
 
     /// A scratch backend in the Docker mode over a fake Docker, with a
-    /// home source, a local workspace, a configuration file and a
-    /// token store.
+    /// published task image in the daemon (as the one-shot build left it),
+    /// a home source, a local workspace, a configuration file and a token
+    /// store.
     struct Fixture {
         scratch: Scratch,
         docker: Arc<FakeDocker>,
-        version_file: PathBuf,
-        /// How long a checked image stays current: zero checks the
-        /// component versions at every start.
-        update_interval: Duration,
+        /// The id of the published local image.
+        published: String,
     }
 
     impl Fixture {
         fn new() -> Self {
-            Self::with_update_interval(Duration::ZERO)
-        }
-
-        fn with_update_interval(update_interval: Duration) -> Self {
             let scratch = Scratch::new();
             for dir in ["home/.claude/skills", "project"] {
                 fs::create_dir_all(scratch.root.join(dir)).unwrap();
             }
             fs::write(scratch.root.join("config.yaml"), "{}\n").unwrap();
-            let version_file = scratch.root.join("version");
-            fs::write(&version_file, "1.0\n").unwrap();
+            let docker = Arc::new(FakeDocker::new());
+            let published = docker.add_image(
+                "narsor-task-image:published",
+                BTreeMap::from([
+                    (MANAGED_LABEL.to_string(), "true".to_string()),
+                    (
+                        CONTROLLER_LABEL.to_string(),
+                        controller_id(&scratch.backend.config.state),
+                    ),
+                    (
+                        BUILT_AT_LABEL.to_string(),
+                        "2020-01-01T00:00:00Z".to_string(),
+                    ),
+                ]),
+            );
             let mut fixture = Self {
                 scratch,
-                docker: Arc::new(FakeDocker::new()),
-                version_file,
-                update_interval,
+                docker,
+                published,
             };
             fixture.use_backend(true);
             fixture
@@ -191,16 +202,10 @@ mod containers {
             let mut config = (*self.scratch.backend.config).clone();
             config.docker = Some(self.docker.clone());
             config.container_mode = docker_mode.then(|| ContainerMode {
-                builds: TaskImageBuilds::new(
+                images: TaskImages::new(
                     self.docker.clone(),
                     &self.state(),
-                    BuildSettings {
-                        update_interval: Some(self.update_interval),
-                        version_timeout: Duration::from_secs(5),
-                        version_output_cap: 64,
-                        user: USER,
-                        retry_delay: Duration::from_millis(100),
-                    },
+                    Some(&self.root().join("state")),
                 ),
                 secrets: self.store(),
                 state_root: self.root().join("state"),
@@ -226,39 +231,52 @@ mod containers {
             self.backend_ref().resources(&id, key).unwrap()
         }
 
-        fn image(&self) -> TaskImage {
+        /// A sealed definition of an older version (KTD5).
+        fn sealed_image(&self) -> TaskImage {
             TaskImage {
                 base: ImageSpec::pinned("debian:trixie-slim"),
-                components: vec![
-                    TaskImageComponent {
-                        name: "claude-code".into(),
-                        install: "echo claude\n".into(),
-                        version: Some(format!("cat '{}'", self.version_file.display())),
-                        secrets: vec![ComponentSecret {
-                            name: "claude-token".into(),
-                            delivery: SecretDelivery::Env("CLAUDE_CODE_OAUTH_TOKEN".into()),
-                        }],
-                        home: vec![HomeSource {
-                            from: "~/.claude/skills".into(),
-                            to: ".claude/skills".into(),
-                        }],
-                    },
-                    TaskImageComponent {
-                        name: "glab".into(),
-                        install: "echo glab\n".into(),
-                        version: None,
-                        secrets: Vec::new(),
-                        home: Vec::new(),
-                    },
-                ],
+                components: vec![TaskImageComponent {
+                    name: "claude-code".into(),
+                    install: "echo claude\n".into(),
+                    version: None,
+                    secrets: vec![ComponentSecret {
+                        name: "claude-token".into(),
+                        delivery: SecretDelivery::Env("CLAUDE_CODE_OAUTH_TOKEN".into()),
+                    }],
+                    home: Vec::new(),
+                }],
                 secrets: Vec::new(),
             }
         }
 
-        fn environment(&self) -> ResolvedEnvironment {
+        /// An environment that pins the published image `pinned` with the
+        /// component `claude-code`, its home source and its secret.
+        fn pinning(&self, pinned: &str, digest: &str) -> ResolvedEnvironment {
             let mut environment = ResolvedEnvironment::harness_only("claude-code");
-            environment.task_image = Some(self.image());
-            environment
+            environment.base_image = Some(ResolvedImage {
+                reference: pinned.to_string(),
+                digest: ImageDigest::parse(digest).unwrap(),
+                pinned: pinned.to_string(),
+                source: ImageSource::PublishedTaskImage,
+            });
+            environment.secrets = vec![SecretReference::new(
+                "claude-token",
+                "claude-code",
+                "claude-token",
+                SecretDelivery::Env("CLAUDE_CODE_OAUTH_TOKEN".into()),
+            )];
+            environment.with_image_components(vec![PinnedImageComponent {
+                name: "claude-code".into(),
+                version: Some("2.0.1".into()),
+                home: vec![HomeSource {
+                    from: "~/.claude/skills".into(),
+                    to: ".claude/skills".into(),
+                }],
+            }])
+        }
+
+        fn environment(&self) -> ResolvedEnvironment {
+            self.pinning(&self.published, &self.published)
         }
 
         fn launch(&self, key: &str, environment: ResolvedEnvironment) -> WorkloadLaunch {
@@ -385,49 +403,40 @@ mod containers {
         }
     }
 
+    /// KTD4, KTD12: the container starts on the published image its
+    /// environment pins, without any build.
     #[tokio::test]
-    async fn a_container_starts_once_its_image_is_built_with_only_what_the_task_needs() {
+    async fn a_container_starts_on_the_pinned_published_image_with_only_what_the_task_needs() {
         let fixture = Fixture::new();
         fixture.store().set("claude-token", "oauth-secret").unwrap();
         fixture.store().set("db-password", "db-secret").unwrap();
         let mut environment = fixture.environment();
-        environment.task_image.as_mut().unwrap().secrets = vec![ComponentSecret {
-            name: "db-password".into(),
-            delivery: SecretDelivery::Env("DATABASE_PASSWORD".into()),
-        }];
+        environment.secrets.push(SecretReference::new(
+            "db-password",
+            "task-image",
+            "db-password",
+            SecretDelivery::Env("DATABASE_PASSWORD".into()),
+        ));
         let launch = fixture.launch("task-1", environment);
-        let (release, wait) = mpsc::channel::<()>();
-        let wait = Mutex::new(wait);
-        fixture.docker.on_build(move |_| {
-            let _ = wait.lock().unwrap().recv();
-        });
         let task = fixture.task("task-1");
 
-        let started = Instant::now();
         let provisioned = fixture
             .backend_ref()
             .provision(&task, &launch)
             .await
             .unwrap();
 
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "no wait for the build"
-        );
         assert_eq!(provisioned.workload.phase, WorkloadPhase::Starting);
-        let observed = fixture.backend_ref().observe(&task).await.unwrap();
-        assert_eq!(observed.workload.unwrap().phase, WorkloadPhase::Starting);
-        assert!(fixture.docker.runs().is_empty());
-
-        release.send(()).unwrap();
         let state = fixture.settled(&task).await.unwrap();
         assert_eq!(state.phase, WorkloadPhase::Running);
         let runs = fixture.docker.runs();
         assert_eq!(runs.len(), 1);
         let run = &runs[0];
+        assert!(fixture.docker.builds().is_empty(), "nothing is built");
 
-        // The image just built, the workload's name and labels, the host
+        // The published image, the workload's name and labels, the host
         // user (the hardening flags are fixed by the transport).
+        assert_eq!(run.image, fixture.published);
         assert_eq!(run.name, state.uid);
         assert_eq!(run.labels[WORKLOAD_LABEL], state.uid);
         assert_eq!(run.labels[MANAGED_LABEL], "true");
@@ -474,12 +483,9 @@ mod containers {
         assert_eq!(run.workdir.as_deref(), Some(storage.as_path()));
         assert_eq!(arg_after(run, "--home"), ["private"]);
         assert_eq!(arg_after(run, "--secrets-dir"), [secrets.to_str().unwrap()]);
-        assert_eq!(
-            arg_after(run, "--deliver-secret"),
-            [
-                "db-password=env:DATABASE_PASSWORD",
-                "claude-token=env:CLAUDE_CODE_OAUTH_TOKEN"
-            ]
+        assert!(
+            arg_after(run, "--deliver-secret").is_empty(),
+            "the runner delivers the environment's secrets itself"
         );
         assert_eq!(
             arg_after(run, "--home-source"),
@@ -492,7 +498,7 @@ mod containers {
         assert_eq!(
             fs::read_to_string(secrets.join("db-password")).unwrap(),
             "db-secret",
-            "an image-level secret is copied like a component's"
+            "an image-level secret is copied like a profile's"
         );
 
         // AE5: no host harness directory, no host HOME, keys or socket.
@@ -556,8 +562,7 @@ mod containers {
         let home_source = |from: fn(&Fixture) -> PathBuf| -> Launch {
             Box::new(move |fixture| {
                 let mut environment = fixture.environment();
-                let image = environment.task_image.as_mut().unwrap();
-                image.components[0].home.push(HomeSource {
+                environment.image_components[0].home.push(HomeSource {
                     from: from(fixture).display().to_string(),
                     to: ".narsor".into(),
                 });
@@ -597,10 +602,31 @@ mod containers {
                 Transient,
             ),
             (
-                "no sealed task image",
+                "no task image",
                 healthy,
                 Box::new(|fixture| {
                     fixture.launch("task-1", ResolvedEnvironment::harness_only("claude-code"))
+                }),
+                "then run `narsor-cli task refresh-env task-1`",
+                Rejected,
+            ),
+            (
+                "a published local image that is not in the daemon",
+                healthy,
+                Box::new(|fixture| {
+                    let gone = format!("sha256:{}", "9".repeat(64));
+                    fixture.launch("task-1", fixture.pinning(&gone, &gone))
+                }),
+                "build and publish the task image again",
+                Rejected,
+            ),
+            (
+                "a sealed definition without an image of it (KTD5)",
+                healthy,
+                Box::new(|fixture| {
+                    let mut environment = ResolvedEnvironment::harness_only("claude-code");
+                    environment.task_image = Some(fixture.sealed_image());
+                    fixture.launch("task-1", environment)
                 }),
                 "then run `narsor-cli task refresh-env task-1`",
                 Rejected,
@@ -732,34 +758,158 @@ mod containers {
         }
     }
 
-    /// R11: a resumed task runs on the image it started on, even when
-    /// its definition has a newer build.
+    /// KTD5: a task pinned to the sealed definition of an older version
+    /// runs the image an older controller built for it (its cache entry,
+    /// else its label), keeps it across a resume, and delivers the sealed
+    /// secrets as before.
     #[tokio::test]
-    async fn a_resumed_task_runs_on_its_recorded_image_after_a_newer_build() {
+    async fn a_task_pinned_to_a_sealed_definition_keeps_the_image_built_for_it() {
         let fixture = Fixture::new();
         fixture.store().set("claude-token", "t").unwrap();
-        let (task, first) = fixture.running("task-1").await;
-        fixture.backend_ref().release_compute(&task).await.unwrap();
-
-        fs::write(&fixture.version_file, "2.0\n").unwrap();
-        let (_, newer) = fixture.running("task-2").await;
-        assert_ne!(newer.image, first.image, "a new build");
+        let sealed = fixture.sealed_image();
+        let hash = definition_hash(&sealed);
+        let labels = |built_at: &str| {
+            BTreeMap::from([
+                (MANAGED_LABEL.to_string(), "true".to_string()),
+                (DEFINITION_LABEL.to_string(), hash.clone()),
+                (BUILT_AT_LABEL.to_string(), built_at.to_string()),
+            ])
+        };
+        let older = fixture
+            .docker
+            .add_image("old:1", labels("2025-01-01T00:00:00Z"));
+        let newest = fixture
+            .docker
+            .add_image("old:2", labels("2025-02-01T00:00:00Z"));
+        let mut environment = ResolvedEnvironment::harness_only("claude-code");
+        environment.task_image = Some(sealed);
+        let task = fixture.task("task-1");
+        let launch = fixture.launch("task-1", environment);
 
         fixture
             .backend_ref()
-            .resume(&task, &fixture.default_launch("task-1"))
+            .provision(&task, &launch)
             .await
             .unwrap();
-        let state = fixture.settled(&task).await.unwrap();
+        fixture.settled(&task).await.unwrap();
 
-        assert_eq!(state.phase, WorkloadPhase::Running);
-        let resumed = fixture.docker.runs().pop().unwrap();
-        assert_eq!(resumed.labels[TASK_LABEL], "task-1");
-        assert_eq!(resumed.image, first.image);
-        assert!(fixture.docker.image_ids().contains(&first.image));
+        let run = fixture.docker.runs().pop().unwrap();
+        assert_eq!(
+            run.image, newest,
+            "the newest image labelled with the definition"
+        );
+        assert_eq!(
+            arg_after(&run, "--deliver-secret"),
+            ["claude-token=env:CLAUDE_CODE_OAUTH_TOKEN"]
+        );
+
+        // The cache entry of an older controller names the image to use;
+        // the image the task last ran still wins on a resume.
+        let images = fixture.state().images_dir();
+        fs::create_dir_all(&images).unwrap();
+        fs::write(
+            images.join(format!("{hash}.json")),
+            format!("{{\"image_id\": \"{older}\"}}"),
+        )
+        .unwrap();
+        fixture.backend_ref().release_compute(&task).await.unwrap();
+        fixture.backend_ref().resume(&task, &launch).await.unwrap();
+        fixture.settled(&task).await.unwrap();
+        assert_eq!(fixture.docker.runs().pop().unwrap().image, newest);
+
+        let other = fixture.task("task-2");
+        let other_launch = fixture.launch("task-2", launch_environment(&launch));
+        fixture
+            .backend_ref()
+            .provision(&other, &other_launch)
+            .await
+            .unwrap();
+        fixture.settled(&other).await.unwrap();
+        assert_eq!(fixture.docker.runs().pop().unwrap().image, older);
     }
 
-    /// D58: an unreachable daemon is "cannot tell", never a loss; a
+    /// The environment a launch carries.
+    fn launch_environment(launch: &WorkloadLaunch) -> ResolvedEnvironment {
+        serde_json::from_value::<TaskLaunchSpec>(launch.launch_spec.clone())
+            .unwrap()
+            .pinned_environment()
+            .unwrap()
+            .clone()
+    }
+
+    /// KTD12: garbage collection keeps every root (the images the records
+    /// name, the published image of this computer's task image state, the
+    /// image of a definition a task asked for, a recent build) and removes
+    /// only an old image of this controller that none of them names.
+    #[tokio::test]
+    async fn garbage_collection_never_removes_the_published_image_or_a_pinned_tasks_image() {
+        let fixture = Fixture::new();
+        fixture.store().set("claude-token", "t").unwrap();
+        let ours = |built_at: &str, definition: Option<&str>| {
+            let mut labels = BTreeMap::from([
+                (MANAGED_LABEL.to_string(), "true".to_string()),
+                (
+                    CONTROLLER_LABEL.to_string(),
+                    controller_id(&fixture.state()),
+                ),
+                (BUILT_AT_LABEL.to_string(), built_at.to_string()),
+            ]);
+            if let Some(hash) = definition {
+                labels.insert(DEFINITION_LABEL.to_string(), hash.to_string());
+            }
+            labels
+        };
+        let sealed = fixture.sealed_image();
+        let hash = definition_hash(&sealed);
+        let pinned = fixture
+            .docker
+            .add_image("sealed:1", ours("2020-01-01T00:00:00Z", Some(&hash)));
+        let old = fixture
+            .docker
+            .add_image("old:1", ours("2020-01-01T00:00:00Z", None));
+        let recent = fixture
+            .docker
+            .add_image("recent:1", ours(&chrono::Utc::now().to_rfc3339(), None));
+        let stranger = fixture.docker.add_image(
+            "stranger:1",
+            BTreeMap::from([(MANAGED_LABEL.to_string(), "true".to_string())]),
+        );
+        let published: narsor_protocol::controller::PublishedTaskImage =
+            serde_json::from_value(serde_json::json!({
+                "generation": 1,
+                "published_at": "2020-01-02T00:00:00Z",
+                "record": {
+                    "version": 1,
+                    "image": {"kind": "local", "id": fixture.published, "daemon_id": "d"},
+                    "user": "1000:100",
+                    "base": {"reference": "debian:trixie-slim"},
+                    "definition_hash": "e".repeat(64),
+                },
+            }))
+            .unwrap();
+        narsor_shared::task_image_state::TaskImageStateStore::new(fixture.root().join("state"))
+            .write_baseline(Some(&published))
+            .unwrap();
+        // A task pinned to the sealed definition asked for its image.
+        let mut environment = ResolvedEnvironment::harness_only("claude-code");
+        environment.task_image = Some(sealed);
+        let task = fixture.task("task-1");
+        fixture
+            .backend_ref()
+            .provision(&task, &fixture.launch("task-1", environment))
+            .await
+            .unwrap();
+
+        fixture.backend_ref().collect_image_garbage();
+
+        let left = fixture.docker.image_ids();
+        for kept in [&fixture.published, &pinned, &recent, &stranger] {
+            assert!(left.contains(kept), "{kept} stays: {left:?}");
+        }
+        assert!(!left.contains(&old), "only the old unnamed image goes");
+    }
+
+    /// D58: an unreachable daemon is "cannot tell", never a loss; a    /// D58: an unreachable daemon is "cannot tell", never a loss; a
     /// container that is gone, with its storage, is absent; an early
     /// exit with a loader error records why.
     #[tokio::test]
@@ -850,27 +1000,23 @@ mod containers {
             .any(|call| matches!(call, DockerCall::RemoveContainer(_))));
     }
 
-    /// A start refused because the image build already failed leaves no
-    /// new task storage behind.
+    /// A start refused because the published image is not in the daemon
+    /// leaves no new task storage behind.
     #[tokio::test]
-    async fn a_start_refused_for_a_failed_build_leaves_no_task_storage() {
-        let fixture = Fixture::with_update_interval(Duration::from_secs(3600));
+    async fn a_start_refused_for_a_missing_published_image_leaves_no_task_storage() {
+        let fixture = Fixture::new();
         fixture.store().set("claude-token", "t").unwrap();
-        fixture.docker.fail_builds(Some("exit code: 1"));
-        let first = fixture.task("task-1");
-        fixture
-            .backend_ref()
-            .provision(&first, &fixture.default_launch("task-1"))
-            .await
-            .unwrap();
-        fixture.settled(&first).await.unwrap();
-        let task = fixture.task("task-2");
+        let gone = format!("sha256:{}", "9".repeat(64));
+        let task = fixture.task("task-1");
 
         let refused = fixture
             .backend_ref()
-            .provision(&task, &fixture.default_launch("task-2"))
+            .provision(
+                &task,
+                &fixture.launch("task-1", fixture.pinning(&gone, &gone)),
+            )
             .await
-            .expect_err("the build already failed");
+            .expect_err("the image is gone");
 
         assert_eq!(
             refused.kind,
@@ -879,18 +1025,13 @@ mod containers {
         assert!(!fixture.backend_ref().storage_dir(&task).exists());
     }
 
-    /// KTD4: a controller restarted while the image builds no longer holds
-    /// the launch spec; the container waits until the controller fetched it
-    /// again, then starts from it.
+    /// KTD4: a controller restarted before the container started no
+    /// longer holds the launch spec; the container waits until the
+    /// controller fetched it again, then starts from it.
     #[tokio::test]
     async fn after_a_restart_the_container_starts_once_its_spec_is_fetched_again() {
         let mut fixture = Fixture::new();
         fixture.store().set("claude-token", "t").unwrap();
-        let (release, wait) = mpsc::channel::<()>();
-        let wait = Mutex::new(wait);
-        fixture.docker.on_build(move |_| {
-            let _ = wait.lock().unwrap().recv();
-        });
         let task = fixture.task("task-1");
         let launch = fixture.default_launch("task-1");
         fixture
@@ -900,7 +1041,6 @@ mod containers {
             .unwrap();
 
         fixture.use_backend(true);
-        drop(release);
         let specs = fixture.backend_ref().launch_specs().expect("shared");
         let observed = fixture.backend_ref().observe(&task).await.unwrap();
         assert_eq!(observed.workload.unwrap().phase, WorkloadPhase::Starting);
@@ -914,7 +1054,7 @@ mod containers {
         assert_eq!(fixture.docker.runs().len(), 1);
     }
 
-    /// The image build can outlast the credential issued at creation: the
+    /// An image pull can outlast the credential issued at creation: the
     /// container starts only with a fresh one, issued for the same
     /// incarnation when the start asks for it, in the file the runner reads.
     /// The workload directory holds no launch spec, only its digest in the
@@ -960,41 +1100,53 @@ mod containers {
         assert!(!dir.join("launch-spec.json").exists());
     }
 
-    /// A build that cannot reach Docker is tried again after a short
-    /// delay: its task waits as for a build and a new task is not
-    /// refused meanwhile.
+    /// A published registry image that is not in the daemon yet is pulled
+    /// in the background: the start does not wait for it, the task waits
+    /// in `Starting`, and the container starts on the pulled image.
     #[tokio::test]
-    async fn a_task_waits_while_its_image_build_cannot_reach_docker() {
-        let fixture = Fixture::with_update_interval(Duration::from_secs(3600));
+    async fn a_registry_image_is_pulled_in_the_background_while_the_task_waits() {
+        let fixture = Fixture::new();
         fixture.store().set("claude-token", "t").unwrap();
-        fixture
-            .docker
-            .fail_builds_with(Some(DockerError::Unreachable("restarting".into())));
+        let reference = format!("ghcr.io/acme/task-image@sha256:{}", "a".repeat(64));
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let (release, wait) = mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        fixture.docker.on_call(move |call| {
+            if matches!(call, DockerCall::PullImage(_)) {
+                let _ = wait.lock().unwrap().recv();
+            }
+        });
         let task = fixture.task("task-1");
-        fixture
+
+        let started = Instant::now();
+        let provisioned = fixture
             .backend_ref()
-            .provision(&task, &fixture.default_launch("task-1"))
+            .provision(
+                &task,
+                &fixture.launch("task-1", fixture.pinning(&reference, &digest)),
+            )
             .await
             .unwrap();
 
-        let waited_until = Instant::now() + Duration::from_millis(400);
-        while Instant::now() < waited_until {
-            let observed = fixture.backend_ref().observe(&task).await.unwrap();
-            assert_eq!(observed.workload.unwrap().phase, WorkloadPhase::Starting);
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let other = fixture.task("task-2");
-        let accepted = fixture
-            .backend_ref()
-            .provision(&other, &fixture.default_launch("task-2"))
-            .await
-            .unwrap();
-        assert_eq!(accepted.workload.phase, WorkloadPhase::Starting);
-        assert!(fixture.docker.builds().len() >= 2, "the build was retried");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "no wait for the pull"
+        );
+        assert_eq!(provisioned.workload.phase, WorkloadPhase::Starting);
+        let observed = fixture.backend_ref().observe(&task).await.unwrap();
+        assert_eq!(observed.workload.unwrap().phase, WorkloadPhase::Starting);
+        assert!(fixture.docker.runs().is_empty());
 
-        fixture.docker.fail_builds_with(None);
+        release.send(()).unwrap();
         let state = fixture.settled(&task).await.unwrap();
         assert_eq!(state.phase, WorkloadPhase::Running);
+        let pulled = fixture
+            .docker
+            .inspect_image(&reference)
+            .unwrap()
+            .unwrap()
+            .id;
+        assert_eq!(fixture.docker.runs()[0].image, pulled);
     }
 
     /// A relative storage root (the server's default layout) still gives
@@ -1022,37 +1174,6 @@ mod containers {
             assert!(mount.source.is_absolute(), "{}", mount.source.display());
         }
         assert!(run.workdir.unwrap().is_absolute());
-    }
-
-    /// KTD12: a failed build with no previous image ends the workload
-    /// with the failing component named, and the next start says so.
-    #[tokio::test]
-    async fn a_failed_build_ends_the_workload_naming_the_component() {
-        let fixture = Fixture::with_update_interval(Duration::from_secs(3600));
-        fixture.store().set("claude-token", "t").unwrap();
-        fixture.docker.fail_builds(Some(
-            "process \"/bin/sh -c sh /opt/narsor/components/glab.sh\" did not complete \
-             successfully: exit code: 1",
-        ));
-        let task = fixture.task("task-1");
-        let launch = fixture.default_launch("task-1");
-        fixture
-            .backend_ref()
-            .provision(&task, &launch)
-            .await
-            .unwrap();
-
-        let state = fixture.settled(&task).await.unwrap();
-
-        assert_eq!(state.phase, WorkloadPhase::Exited { code: None });
-        assert!(fixture.docker.runs().is_empty());
-        fixture.backend_ref().release_compute(&task).await.unwrap();
-        let refused = fixture
-            .backend_ref()
-            .resume(&task, &launch)
-            .await
-            .expect_err("the build still fails");
-        assert!(refused.message.contains("component 'glab'"), "{refused}");
     }
 
     /// Waits, in real time, up to `limit` for `check`.

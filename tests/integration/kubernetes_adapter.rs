@@ -2084,38 +2084,42 @@ async fn live_cluster_smoke() {
 // The environment the Kubernetes controller assembles (U7) and old specs (R25)
 // ---------------------------------------------------------------------------
 
-/// A directory laid out like the mounted `narsor-catalog` ConfigMap: flat
-/// keys `runtime.yaml` and `profile-default.yaml`. Removed on drop.
-struct MountedCatalog(PathBuf);
+/// A directory laid out like the mounted `narsor-catalog` ConfigMap: the
+/// flat key `profile-default.yaml`, with the task image `image` published.
+/// Removed on drop.
+struct MountedCatalog(PathBuf, String);
 
 impl MountedCatalog {
-    fn new(base: &str) -> Self {
+    fn new(image: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("narsor-catalog-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let pinned = |name: &str, hex: char| {
-            format!("registry.test/{name}@sha256:{}", hex.to_string().repeat(64))
-        };
-        std::fs::write(
-            dir.join("runtime.yaml"),
-            format!(
-                "bundle: {}\ntask_image:\n  base: {base}\n",
-                pinned("runtime", 'b')
-            ),
-        )
-        .unwrap();
         std::fs::write(
             dir.join("profile-default.yaml"),
             "version: 1\nsecrets:\n  - { name: github-token, env: GH_TOKEN, tool: gh }\n",
         )
         .unwrap();
-        Self(dir)
+        Self(dir, image.to_string())
     }
 
     fn config(&self) -> KubernetesBackendConfig {
         KubernetesBackendConfig {
             catalog_dir: self.0.display().to_string(),
+            runtime_bundle: Some(format!("registry.test/runtime@sha256:{}", "b".repeat(64))),
             ..config()
         }
+    }
+
+    /// The published record of the image, built for the Pod user.
+    fn record(&self) -> narsor_protocol::controller::TaskImageRecord {
+        let config = self.config();
+        serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "image": {"kind": "registry", "reference": self.1},
+            "user": format!("{}:{}", config.run_as_user, config.run_as_group),
+            "base": {"reference": "debian:trixie-slim"},
+            "definition_hash": "e".repeat(64),
+        }))
+        .unwrap()
     }
 }
 
@@ -2146,6 +2150,7 @@ fn a_profile_secret_mounts_only_its_key_of_the_task_secret_as_an_optional_item()
     let environment = narsor_controller_runtime::environment::assemble(
         &spec,
         &manifest::environment_config(&config),
+        Some(&catalog.record()),
     )
     .expect("assembled from the mounted catalogue");
     let pinned = spec.clone().with_environment(environment.clone());
@@ -2194,6 +2199,7 @@ fn an_image_without_a_digest_is_an_environment_problem_naming_it() {
     let problem = narsor_controller_runtime::environment::assemble(
         &controller_spec(),
         &manifest::environment_config(&catalog.config()),
+        Some(&catalog.record()),
     )
     .expect_err("a tag is not pinned");
 

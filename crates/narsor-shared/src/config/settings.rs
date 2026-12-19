@@ -117,10 +117,6 @@ pub const DEFAULT_LOCAL_MODE: &str = "process";
 /// The local work modes: a host process, or a Docker container.
 pub const LOCAL_MODES: [&str; 2] = ["process", "docker"];
 
-/// How long a built task image is trusted before the controller checks its
-/// component versions again, when nothing says otherwise: one day.
-pub const DEFAULT_DOCKER_UPDATE_INTERVAL_SECS: u64 = 24 * 60 * 60;
-
 /// How often the task image is checked for updates when nothing says
 /// otherwise (`client.image.check_interval`): one day.
 pub const DEFAULT_IMAGE_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
@@ -290,11 +286,31 @@ impl fmt::Display for Section {
 pub const REMOVED_FLAT_KEYS: [&str; 3] =
     ["agent_timeout", "escalation_threshold", "default_backend"];
 
-/// Keys of the tree that were removed: ignored silently, never refused.
-pub const REMOVED_KEYS: [&str; 2] = [
+/// Keys of the tree that were removed: ignored, never refused. Those of
+/// [`REPLACED_KEYS`] also give a startup warning.
+pub const REMOVED_KEYS: [&str; 3] = [
     "server.defaults.backend",
     "server.bootstrap_enrollment.backend",
+    "controller.local.docker.update_interval",
 ];
+
+/// Removed keys of the tree that another setting replaces, with that
+/// setting: a configuration that still sets one gets a startup warning that
+/// names the replacement.
+pub const REPLACED_KEYS: [(&str, SettingKey); 1] = [(
+    "controller.local.docker.update_interval",
+    SettingKey::ClientImageCheckInterval,
+)];
+
+/// Whether the dotted path `path` is a section that holds only removed
+/// keys now (`controller.local.docker`): read, so the removed keys in it are
+/// ignored rather than refused.
+pub fn is_removed_group(path: &str) -> bool {
+    REMOVED_KEYS.iter().any(|key| {
+        key.strip_prefix(path)
+            .is_some_and(|rest| rest.starts_with('.'))
+    })
+}
 
 /// The environment variable of the dotted path `key` (see
 /// [`SettingKey::env_var`]).
@@ -447,9 +463,6 @@ pub enum SettingKey {
     /// `profiles/` from when it assembles a task's environment; empty: the
     /// catalogue of the server that starts it (`server.catalog`).
     LocalControllerCatalog,
-    /// How long a built task image is used before the controller checks
-    /// its component versions again (Docker mode); `none` never checks.
-    LocalDockerUpdateInterval,
     /// Extra command-line arguments of the harness runs, listed by harness
     /// (`claude: [--flag]`). They win over the same arguments Narsor works
     /// out itself.
@@ -488,7 +501,7 @@ pub enum SettingKey {
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 59] = [
+    pub const ALL: [SettingKey; 58] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
         SettingKey::CatalogDir,
@@ -536,7 +549,6 @@ impl SettingKey {
         SettingKey::LocalInsecureProcessMode,
         SettingKey::LocalControllerWorkspaceRoots,
         SettingKey::LocalControllerCatalog,
-        SettingKey::LocalDockerUpdateInterval,
         SettingKey::AgentArgs,
         SettingKey::ConductorModel,
         SettingKey::ConductorEffort,
@@ -611,7 +623,6 @@ impl SettingKey {
             SettingKey::LocalInsecureProcessMode => "controller.local.insecure_process_mode",
             SettingKey::LocalControllerWorkspaceRoots => "controller.local.workspace_roots",
             SettingKey::LocalControllerCatalog => "controller.local.catalog",
-            SettingKey::LocalDockerUpdateInterval => "controller.local.docker.update_interval",
             SettingKey::AgentArgs => "runner.agent_args",
             SettingKey::ConductorModel => "runner.conductor.model",
             SettingKey::ConductorEffort => "runner.conductor.effort",
@@ -651,7 +662,6 @@ impl SettingKey {
             | SettingKey::LocalInsecureProcessMode
             | SettingKey::LocalControllerWorkspaceRoots
             | SettingKey::LocalControllerCatalog
-            | SettingKey::LocalDockerUpdateInterval
             | SettingKey::SlotReleaseGrace
             | SettingKey::SlotReleaseReadExtension
             | SettingKey::SlotReaderIdle
@@ -787,7 +797,6 @@ impl SettingKey {
             | SettingKey::LocalInsecureProcessMode
             | SettingKey::LocalControllerWorkspaceRoots
             | SettingKey::LocalControllerCatalog
-            | SettingKey::LocalDockerUpdateInterval
             | SettingKey::AgentArgs
             | SettingKey::ConductorModel
             | SettingKey::ConductorEffort
@@ -833,9 +842,6 @@ impl SettingKey {
             SettingKey::OwnerMatch => SettingValue::Text(OWNER_MATCH_FIRST_BINDING.to_string()),
             SettingKey::LocalHome => SettingValue::Text(DEFAULT_LOCAL_HOME.to_string()),
             SettingKey::LocalMode => SettingValue::Text(DEFAULT_LOCAL_MODE.to_string()),
-            SettingKey::LocalDockerUpdateInterval => {
-                SettingValue::Duration(Some(DEFAULT_DOCKER_UPDATE_INTERVAL_SECS))
-            }
             SettingKey::SlotReleaseGrace => {
                 SettingValue::Duration(Some(DEFAULT_SLOT_RELEASE_GRACE_SECS))
             }
@@ -914,9 +920,7 @@ impl SettingKey {
     pub fn is_duration(self) -> bool {
         matches!(
             self,
-            SettingKey::TuiRefreshInterval
-                | SettingKey::LocalDockerUpdateInterval
-                | SettingKey::ClientImageCheckInterval
+            SettingKey::TuiRefreshInterval | SettingKey::ClientImageCheckInterval
         ) || self.is_slot_period()
     }
 

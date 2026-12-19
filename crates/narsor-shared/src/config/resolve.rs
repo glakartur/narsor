@@ -267,15 +267,6 @@ impl Resolved {
         }
     }
 
-    /// How long a built task image is used before its component versions
-    /// are checked again (`controller.local.docker.update_interval`), in
-    /// seconds; `None` never checks again.
-    pub fn local_docker_update_interval(&self) -> Option<u64> {
-        self.value(SettingKey::LocalDockerUpdateInterval)
-            .as_duration()
-            .expect("the update interval is a duration")
-    }
-
     /// How often a client checks the task image for updates at most
     /// (`client.image.check_interval`), in seconds; `None` turns the
     /// automatic check off.

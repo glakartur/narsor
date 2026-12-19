@@ -480,17 +480,23 @@ impl ExecutionBackend for KubernetesBackend {
         &self,
         _task_id: &TaskId,
         spec: &narsor_model::domain::TaskLaunchSpec,
+        task_image: Option<&narsor_protocol::controller::TaskImageRecord>,
     ) -> Result<narsor_model::domain::ResolvedEnvironment, String> {
         // Resources above this controller's limit are refused here too,
         // before the environment is pinned.
         let spec = spec.clone();
+        let task_image = task_image.cloned();
         let config = manifest::environment_config(&self.config);
         tokio::task::spawn_blocking(move || {
-            narsor_controller_runtime::environment::assemble(&spec, &config)
+            narsor_controller_runtime::environment::assemble(&spec, &config, task_image.as_ref())
                 .map_err(|problem| problem.to_string())
         })
         .await
         .map_err(|error| format!("assembling the task's environment failed: {error}"))?
+    }
+
+    fn image_capability(&self) -> Option<narsor_protocol::controller::ImageCapability> {
+        Some(manifest::image_capability(&self.config))
     }
 
     async fn changed(&self) {

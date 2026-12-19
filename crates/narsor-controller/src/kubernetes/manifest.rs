@@ -55,6 +55,7 @@ use narsor_controller_runtime::backend::{
     BackendError, BackendResult, TaskResources, WorkloadLaunch,
 };
 use narsor_model::domain::{ImageReference, ResolvedImage, SecretReference, TaskLaunchSpec};
+use narsor_protocol::controller::{ImageCapability, ImageUser};
 use narsor_shared::config::{HarnessHome, AGENT_ARGS_ENV};
 pub use narsor_shared::kubernetes_backend::{split_secret_key, KubernetesBackendConfig};
 
@@ -63,9 +64,21 @@ use narsor_controller_runtime::environment::{
 };
 use narsor_model::domain::ResourceProfile;
 
+/// What image a Kubernetes controller runs: one pushed to a registry, built
+/// for the Pod user `run_as_user:run_as_group` (KTD2).
+pub fn image_capability(config: &KubernetesBackendConfig) -> ImageCapability {
+    ImageCapability::Registry {
+        user: ImageUser {
+            uid: config.run_as_user,
+            gid: config.run_as_group,
+        },
+    }
+}
+
 /// What the Kubernetes controller assembles environments from: the
-/// mounted `narsor-catalog` ConfigMap (flat keys), its task resources and
-/// the task Secret every declared secret is a key of.
+/// mounted `narsor-catalog` ConfigMap (flat keys), its task resources, its
+/// runtime bundle, its image capability and the task Secret every declared
+/// secret is a key of.
 pub fn environment_config(config: &KubernetesBackendConfig) -> EnvironmentConfig {
     let profile = |settings: narsor_shared::kubernetes_backend::TaskResourceSettings| {
         ResourceProfile::new(settings.cpu_millicores, settings.memory_mib)
@@ -78,8 +91,10 @@ pub fn environment_config(config: &KubernetesBackendConfig) -> EnvironmentConfig
                 default: profile(config.default_task_resources),
                 max: profile(config.max_task_resources()),
             },
+            runtime_bundle: config.runtime_bundle.clone(),
         },
         secret_locator: SecretLocator::InSecret(config.task_secret.clone()),
+        image_capability: image_capability(config),
     }
 }
 
@@ -233,8 +248,8 @@ pub fn plan(
     }
     let base_image = environment.base_image.as_ref().ok_or_else(|| {
         rejected(
-            "the task has no base image; a Kubernetes task runs in the task image of \
-             runtime.yaml (task_image)",
+            "the task has no base image; a Kubernetes task runs in the published task image: \
+             publish one with `narsor-cli image build`, then run `narsor-cli task refresh-env`",
         )
     })?;
     let base_image = check_image("base image", base_image)?;

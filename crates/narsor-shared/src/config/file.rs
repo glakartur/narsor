@@ -393,7 +393,10 @@ impl Walk<'_> {
                         Some(name) => format!("{key}.{name}"),
                         None => format!("{key}.{}", describe(raw_child)),
                     };
-                    if SettingKey::from_key(&child).is_some() || SettingKey::is_group(&child) {
+                    if SettingKey::from_key(&child).is_some()
+                        || SettingKey::is_group(&child)
+                        || settings::is_removed_group(&child)
+                    {
                         self.node(child, raw_value);
                     } else if settings::REMOVED_KEYS.contains(&child.as_str()) {
                         // A removed key is ignored silently.
@@ -602,7 +605,6 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
         }
 
         SettingKey::TuiRefreshInterval
-        | SettingKey::LocalDockerUpdateInterval
         | SettingKey::ClientImageCheckInterval
         | SettingKey::SlotReleaseGrace
         | SettingKey::SlotReleaseReadExtension

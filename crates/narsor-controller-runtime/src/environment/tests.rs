@@ -3,8 +3,12 @@
 use std::path::{Path, PathBuf};
 
 use narsor_model::domain::{
-    EnvironmentRequest, GitIdentity, ImageSource, ProfileRequest, ResourceProfile, SecretDelivery,
-    TaskLaunchSpec, TaskRepository, TaskRepositorySource, TaskWorkspace,
+    EnvironmentRequest, GitIdentity, ImageSource, ProfileRequest, ResolvedEnvironment,
+    ResourceProfile, SecretDelivery, TaskLaunchSpec, TaskRepository, TaskRepositorySource,
+    TaskWorkspace,
+};
+use narsor_protocol::controller::{
+    ImageCapability, ImageUser, TaskImageHomeSource, TaskImageRecord, TaskImageReference,
 };
 
 use super::*;
@@ -42,21 +46,68 @@ fn pinned(name: &str, hex: char) -> String {
     format!("ghcr.io/acme/{name}@sha256:{}", hex.to_string().repeat(64))
 }
 
-const PROFILE: &str = "version: 2\nsecrets:\n  - { name: github-token, env: GH_TOKEN, tool: gh }\n";
+const PROFILE: &str =
+    "version: 2\ntools: [gh]\nsecrets:\n  - { name: github-token, env: GH_TOKEN, tool: gh }\n";
 
-/// A catalogue with a profile `dev` and a runtime catalogue whose task image
-/// has base `base`.
-fn catalogue(base: &str) -> TempDir {
+const USER: ImageUser = ImageUser {
+    uid: 1000,
+    gid: 1000,
+};
+
+const DAEMON: &str = "daemon-1";
+
+/// A catalogue with the profile `dev`, in the tree layout and the flat
+/// one of a ConfigMap.
+fn catalogue() -> TempDir {
     let root = TempDir::new();
     root.write("profiles/dev.yaml", PROFILE);
-    root.write(
-        "runtime/runtime.yaml",
-        &format!(
-            "bundle: {}\ntask_image:\n  base: {base}\n  secrets: [{{ name: db-password, env: DB_PASSWORD }}]\n",
-            pinned("runtime", 'b')
-        ),
-    );
+    root.write("profile-dev.yaml", PROFILE);
     root
+}
+
+/// A published record of `image` with the component `glab` at
+/// `glab_version`, the tool `gh`, an image secret and a component secret.
+fn record(image: TaskImageReference, glab_version: &str) -> TaskImageRecord {
+    serde_json::from_value(serde_json::json!({
+        "version": 1,
+        "image": image,
+        "user": "1000:1000",
+        "base": {"reference": "debian:trixie-slim"},
+        "tools": {"gh": pinned("tools/gh", 'c')},
+        "secrets": [{"name": "db-password", "env": "DB_PASSWORD"}],
+        "components": [{
+            "name": "glab",
+            "version": glab_version,
+            "script_hash": format!("sha256:{}", "d".repeat(64)),
+            "secrets": [{"name": "gitlab-token", "env": "GITLAB_TOKEN"}],
+        }],
+        "definition_hash": "e".repeat(64),
+    }))
+    .expect("a record")
+}
+
+fn registry_record(glab_version: &str) -> TaskImageRecord {
+    record(
+        TaskImageReference::Registry {
+            reference: pinned("task-image", 'a'),
+        },
+        glab_version,
+    )
+}
+
+fn local_record() -> TaskImageRecord {
+    let mut record = record(
+        TaskImageReference::Local {
+            id: format!("sha256:{}", "f".repeat(64)),
+            daemon_id: DAEMON.to_string(),
+        },
+        "1.52.0",
+    );
+    record.components[0].home = vec![TaskImageHomeSource {
+        from: "~/.config/glab-cli".to_string(),
+        to: ".config/glab-cli".to_string(),
+    }];
+    record
 }
 
 fn spec(workspace: TaskWorkspace, profile: &str, required: bool) -> TaskLaunchSpec {
@@ -76,7 +127,11 @@ fn spec(workspace: TaskWorkspace, profile: &str, required: bool) -> TaskLaunchSp
     )
 }
 
-fn local(catalog: &Path, roots: Vec<PathBuf>) -> EnvironmentConfig {
+fn local(
+    catalog: &Path,
+    roots: Vec<PathBuf>,
+    image_capability: ImageCapability,
+) -> EnvironmentConfig {
     EnvironmentConfig {
         catalog_dir: catalog.to_path_buf(),
         catalog_layout: CatalogLayout::Tree,
@@ -84,22 +139,49 @@ fn local(catalog: &Path, roots: Vec<PathBuf>) -> EnvironmentConfig {
             workspace_roots: roots,
         },
         secret_locator: SecretLocator::ByName,
+        image_capability,
     }
 }
 
-fn kubernetes(catalog: &Path) -> EnvironmentConfig {
+fn process(catalog: &Path, roots: Vec<PathBuf>) -> EnvironmentConfig {
+    local(catalog, roots, ImageCapability::None)
+}
+
+fn docker(catalog: &Path) -> EnvironmentConfig {
+    local(
+        catalog,
+        Vec::new(),
+        ImageCapability::Docker {
+            daemon_id: DAEMON.to_string(),
+            user: USER,
+        },
+    )
+}
+
+fn kubernetes(catalog: &Path, runtime_bundle: Option<String>) -> EnvironmentConfig {
     let default = ResourceProfile::new(1000, 2048);
     EnvironmentConfig {
         catalog_dir: catalog.to_path_buf(),
-        catalog_layout: CatalogLayout::Tree,
+        catalog_layout: CatalogLayout::Flat,
         kind: ControllerKind::Images {
             resources: ResourceLimits {
                 default,
                 max: default,
             },
+            runtime_bundle,
         },
         secret_locator: SecretLocator::InSecret("narsor-task-secrets".to_string()),
+        image_capability: ImageCapability::Registry { user: USER },
     }
+}
+
+/// The runtime bundle of a release: each release has its own digest.
+fn bundle(version: &str) -> String {
+    let hex = if version == "1.5.0" { '5' } else { '6' };
+    format!(
+        "ghcr.io/narsor/runtime:{version}@sha256:{}",
+        hex.to_string().repeat(64)
+    )
 }
 
 fn folder(name: &str, path: String) -> TaskWorkspace {
@@ -109,75 +191,131 @@ fn folder(name: &str, path: String) -> TaskWorkspace {
     ))
 }
 
-#[test]
-fn a_local_controller_seals_the_task_image_and_keys_secrets_by_name() {
-    let catalog = catalogue("debian:trixie-slim");
-    let host = TempDir::new();
-    let code = host.mkdir("projects/app");
-    let config = local(&catalog.0, vec![host.0.join("projects")]);
-
-    let environment = assemble(&spec(folder("app", code), "dev", true), &config).unwrap();
-
-    assert!(environment.identity_is_valid());
-    assert!(environment.base_image.is_none() && environment.runtime_bundle.is_none());
-    let task_image = environment.task_image.as_ref().expect("sealed task image");
-    assert_eq!(task_image.base.reference, "debian:trixie-slim");
-    assert_eq!(environment.harness, "claude-code");
-    assert_eq!(environment.profile.id, "dev");
-    let names: Vec<_> = environment
+fn secret_names(environment: &ResolvedEnvironment) -> Vec<&str> {
+    environment
         .secrets
         .iter()
-        .map(|s| s.name.as_str())
-        .collect();
-    assert_eq!(
-        names,
-        ["github-token"],
-        "the task image's own secrets travel sealed"
-    );
-    assert_eq!(environment.secrets[0].key, "github-token");
+        .map(|secret| secret.name.as_str())
+        .collect()
 }
 
 #[test]
-fn a_kubernetes_controller_pins_images_and_keys_secrets_in_its_task_secret() {
-    // The ConfigMap's flat keys, as the Kubernetes controller mounts them.
-    let catalog = catalogue(&pinned("base", 'a'));
-    let flat = TempDir::new();
-    let copy = |from: &str, to: &str| {
-        flat.write(to, &std::fs::read_to_string(catalog.0.join(from)).unwrap());
-    };
-    copy("runtime/runtime.yaml", "runtime.yaml");
-    copy("profiles/dev.yaml", "profile-dev.yaml");
-    let config = EnvironmentConfig {
-        catalog_layout: CatalogLayout::Flat,
-        ..kubernetes(&flat.0)
-    };
-    let spec = spec(TaskWorkspace::none(), "dev", true);
+fn the_local_process_mode_runs_no_image_and_takes_only_tools_and_secrets_from_the_record() {
+    let catalog = catalogue();
+    let host = TempDir::new();
+    let code = host.mkdir("projects/app");
+    let config = process(&catalog.0, vec![host.0.join("projects")]);
+    let task = spec(folder("app", code), "dev", true);
 
-    let environment = assemble(&spec, &config).unwrap();
+    let environment = assemble(&task, &config, Some(&registry_record("1.52.0"))).unwrap();
 
-    let base = environment.base_image.as_ref().expect("base image");
-    assert_eq!(base.source, ImageSource::GlobalTaskImage);
-    assert_eq!(base.pinned, pinned("base", 'a'));
-    assert!(environment.runtime_bundle.is_some());
-    assert!(environment.task_image.is_none());
-    let github = environment
+    assert!(environment.identity_is_valid());
+    assert!(environment.base_image.is_none() && environment.runtime_bundle.is_none());
+    assert!(environment.task_image.is_none() && environment.image_components.is_empty());
+    assert_eq!(environment.tools["gh"].pinned, pinned("tools/gh", 'c'));
+    assert_eq!(
+        secret_names(&environment),
+        ["db-password", "github-token", "gitlab-token"]
+    );
+    assert_eq!(environment.secrets[0].key, "db-password");
+
+    // Without a record: still assembled, as long as the profile needs no tool.
+    let catalog = TempDir::new();
+    catalog.write("profiles/plain.yaml", "version: 1\n");
+    let config = process(&catalog.0, Vec::new());
+    let environment = assemble(&spec(TaskWorkspace::none(), "plain", true), &config, None)
+        .expect("no record is needed");
+    assert!(environment.base_image.is_none());
+}
+
+#[test]
+fn the_local_docker_mode_pins_its_own_daemons_image_with_the_components_home() {
+    let catalog = catalogue();
+
+    let environment = assemble(
+        &spec(TaskWorkspace::none(), "dev", true),
+        &docker(&catalog.0),
+        Some(&local_record()),
+    )
+    .unwrap();
+
+    let base = environment
+        .base_image
+        .as_ref()
+        .expect("the published image");
+    let id = format!("sha256:{}", "f".repeat(64));
+    assert_eq!(base.source, ImageSource::PublishedTaskImage);
+    assert_eq!(
+        (base.pinned.as_str(), base.digest.as_str()),
+        (id.as_str(), id.as_str())
+    );
+    assert!(environment.runtime_bundle.is_none());
+    let glab = &environment.image_components[0];
+    assert_eq!(glab.version.as_deref(), Some("1.52.0"));
+    assert_eq!(glab.home[0].to, ".config/glab-cli");
+    assert_eq!(environment.secrets[0].key, "db-password");
+}
+
+/// Covers AE9: the bundle comes from the controller's configuration, so a
+/// new task and a refreshed one run the runner of the configured release.
+#[test]
+fn a_kubernetes_task_pins_the_published_image_and_the_configured_bundle() {
+    let catalog = catalogue();
+    let task = spec(TaskWorkspace::none(), "dev", true);
+    let config = kubernetes(&catalog.0, Some(bundle("1.5.0")));
+    let older = assemble(&task, &config, Some(&registry_record("1.52.0"))).unwrap();
+
+    let config = kubernetes(&catalog.0, Some(bundle("1.6.0")));
+    let newer = assemble(&task, &config, Some(&registry_record("1.53.0"))).unwrap();
+
+    let base = newer.base_image.as_ref().expect("the published image");
+    assert_eq!(base.source, ImageSource::PublishedTaskImage);
+    assert_eq!(base.pinned, pinned("task-image", 'a'));
+    let runtime = newer.runtime_bundle.as_ref().expect("the bundle");
+    assert_eq!(runtime.reference, bundle("1.6.0"));
+    assert_eq!(runtime.source, ImageSource::RuntimeBundle);
+    let github = newer
         .secrets
         .iter()
         .find(|secret| secret.name == "github-token")
         .expect("the profile's secret");
     assert_eq!(github.key, "narsor-task-secrets/github-token");
     assert_eq!(github.delivery, SecretDelivery::Env("GH_TOKEN".to_string()));
-    assert_eq!(github.tool, "gh");
-    let database = environment
-        .secrets
-        .iter()
-        .find(|secret| secret.name == "db-password")
-        .expect("the task image's secret");
-    assert_eq!(database.key, "narsor-task-secrets/db-password");
     assert_eq!(
-        task_resources(&spec, &config).unwrap(),
+        task_resources(&task, &config).unwrap(),
         Some(ResourceProfile::new(1000, 2048))
     );
+    let diff = older.diff(&newer);
+    assert_eq!(diff.task_image_components.changed, ["glab 1.52.0 → 1.53.0"]);
+    assert_eq!(
+        diff.runtime_bundle.and_then(|change| change.after),
+        Some(runtime.pinned.clone())
+    );
+}
+
+/// An environment assembled before, with the sealed definition of
+/// `runtime.yaml`, and one that pins the published image: a refresh lists
+/// the component as changed and the base image as new.
+#[test]
+fn a_refresh_from_a_sealed_definition_to_the_published_image_lists_the_change() {
+    let stored = include_str!(
+        "../../../../tests/fixtures/persisted/launch_spec_local_sealed_task_image_before_published_image.json"
+    );
+    let stored: TaskLaunchSpec = serde_json::from_str(stored).unwrap();
+    let catalog = catalogue();
+
+    let newer = assemble(
+        &spec(TaskWorkspace::none(), "dev", true),
+        &docker(&catalog.0),
+        Some(&local_record()),
+    )
+    .unwrap();
+
+    let diff = stored.pinned_environment().unwrap().diff(&newer);
+    assert_eq!(diff.task_image_components.changed, ["glab"]);
+    assert!(diff
+        .base_image
+        .is_some_and(|change| change.before.is_none()));
 }
 
 #[test]
@@ -198,85 +336,162 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
             })),
         ))
     };
+    let catalog = catalogue();
     let roots = vec![host.0.join("projects")];
-    type Case = (
-        &'static str,
-        &'static str,
+    let with_bundle = kubernetes(&catalog.0, Some(bundle("1.6.0")));
+    let registry = registry_record("1.53.0");
+    let mut with_home = registry_record("1.53.0");
+    with_home.components[0].home = local_record().components[0].home.clone();
+    let mut other_user = registry_record("1.53.0");
+    other_user.user = ImageUser { uid: 501, gid: 20 };
+    let mut other_daemon = local_record();
+    other_daemon.image = TaskImageReference::Local {
+        id: format!("sha256:{}", "f".repeat(64)),
+        daemon_id: "daemon-2".to_string(),
+    };
+    let none = TaskWorkspace::none;
+    /// (case, config, workspace, profile, record, texts the problem names)
+    type Case<'a> = (
+        &'a str,
+        EnvironmentConfig,
         TaskWorkspace,
-        &'static str,
-        bool,
-        &'static str,
+        &'a str,
+        Option<TaskImageRecord>,
+        &'a [&'a str],
     );
     let cases: Vec<Case> = vec![
         (
-            "image without a digest on kubernetes",
-            "kubernetes",
-            TaskWorkspace::none(),
+            "no published image on kubernetes",
+            with_bundle.clone(),
+            none(),
             "dev",
-            true,
-            "debian:trixie-slim",
+            None,
+            &["no task image is published"],
+        ),
+        (
+            "a local image id on kubernetes",
+            with_bundle.clone(),
+            none(),
+            "dev",
+            Some(local_record()),
+            &["local image", "--push"],
+        ),
+        (
+            "a component with home on kubernetes",
+            with_bundle.clone(),
+            none(),
+            "dev",
+            Some(with_home),
+            &["components[0].home"],
+        ),
+        (
+            "an image built for another user",
+            with_bundle.clone(),
+            none(),
+            "dev",
+            Some(other_user.clone()),
+            &["501:20", "--user 1000:1000"],
+        ),
+        (
+            "an image built for another user in the docker mode",
+            docker(&catalog.0),
+            none(),
+            "dev",
+            Some(other_user),
+            &["--user 1000:1000"],
+        ),
+        (
+            "a local image of another daemon",
+            docker(&catalog.0),
+            none(),
+            "dev",
+            Some(other_daemon),
+            &["daemon-2", "this controller's daemon"],
+        ),
+        (
+            "kubernetes without a runtime bundle",
+            kubernetes(&catalog.0, None),
+            none(),
+            "dev",
+            Some(registry.clone()),
+            &["NARSOR_RUNTIME_BUNDLE", "runtime_bundle"],
+        ),
+        (
+            "a runtime bundle without a digest",
+            kubernetes(&catalog.0, Some("ghcr.io/narsor/runtime:1.6.0".to_string())),
+            none(),
+            "dev",
+            Some(registry.clone()),
+            &["runtime bundle", "digest"],
+        ),
+        (
+            "a profile tool the record does not define",
+            process(&catalog.0, roots.clone()),
+            none(),
+            "dev",
+            None,
+            &["tool 'gh'", "published task image"],
         ),
         (
             "a required profile that is not defined",
-            "local",
-            TaskWorkspace::none(),
+            process(&catalog.0, roots.clone()),
+            none(),
             "someone",
-            true,
-            "profile 'someone'",
+            None,
+            &["profile 'someone'"],
         ),
         (
             "a local folder outside the allowed roots",
-            "local",
+            process(&catalog.0, roots.clone()),
             folder("app", outside.clone()),
             "dev",
-            true,
-            "outside every directory",
+            Some(registry.clone()),
+            &["outside every directory"],
         ),
         (
             "a local Git repository outside the allowed roots",
-            "local",
+            process(&catalog.0, roots.clone()),
             local_git(outside),
             "dev",
-            true,
-            "outside every directory",
+            Some(registry.clone()),
+            &["outside every directory"],
         ),
         (
             "a local folder named through '..'",
-            "local",
+            process(&catalog.0, roots.clone()),
             folder(
                 "app",
                 host.0.join("projects/app/../app").display().to_string(),
             ),
             "dev",
-            true,
-            "not a canonical path",
+            Some(registry.clone()),
+            &["not a canonical path"],
         ),
         (
             "a local folder on kubernetes",
-            "kubernetes",
+            with_bundle,
             folder("app", inside),
             "dev",
-            true,
-            "local folder",
+            Some(registry),
+            &["local folder"],
         ),
     ];
-    let catalog = catalogue("debian:trixie-slim");
-    for (case, kind, workspace, profile, required, expected) in cases {
-        let config = match kind {
-            "local" => local(&catalog.0, roots.clone()),
-            _ => kubernetes(&catalog.0),
-        };
-
-        let problem = assemble(&spec(workspace, profile, required), &config)
+    for (case, config, workspace, profile, record, expected) in cases {
+        let problem = assemble(&spec(workspace, profile, true), &config, record.as_ref())
             .expect_err(case)
             .to_string();
 
-        assert!(problem.contains(expected), "{case}: {problem}");
+        for text in expected {
+            assert!(problem.contains(text), "{case}: {problem}");
+        }
     }
     // The implicit default profile may be absent: it is then empty.
-    let config = local(&catalog.0, roots);
-    let environment = assemble(&spec(TaskWorkspace::none(), "default", false), &config)
-        .expect("the empty default profile");
+    let environment = assemble(
+        &spec(TaskWorkspace::none(), "default", false),
+        &process(&catalog.0, roots),
+        None,
+    )
+    .expect("the empty default profile");
     assert_eq!(environment.profile.version, 0);
 }
 
@@ -287,7 +502,8 @@ fn a_plain_profile_secret_is_refused_with_the_new_shape() {
 
     let problem = assemble(
         &spec(TaskWorkspace::none(), "dev", true),
-        &local(&catalog.0, Vec::new()),
+        &process(&catalog.0, Vec::new()),
+        None,
     )
     .unwrap_err()
     .to_string();

@@ -3,9 +3,11 @@
 //!
 //! Since U6 every create request is resolved against configuration before
 //! anything is stored, so a test that only cares about orchestration still
-//! needs a runtime bundle and a workflow. This module writes
-//! exactly that under a catalogue root and builds the resolver the control
-//! plane uses.
+//! needs a workflow. This module writes exactly that under a catalogue root
+//! and builds the resolver the control plane uses. The task image a
+//! controller runs comes from the record the owner published: here a file
+//! beside the catalogue ([`publish`]), which [`pinned`] hands to the
+//! controller's assembly as the controller would fetch it.
 
 #![allow(dead_code)]
 
@@ -22,6 +24,7 @@ use narsor_engine::launch::{
     CatalogLaunchResolver, HarnessDefaults, OwnerDefaults, StaticHarnessDefaults,
 };
 use narsor_engine::workflows::WorkflowResolver;
+use narsor_protocol::controller::{ImageCapability, ImageUser, TaskImageRecord};
 
 /// Workflows seeded by [`seed_catalog`], all at version 1.
 pub const WORKFLOWS: [&str; 2] = ["implement-feature", "wf"];
@@ -31,21 +34,62 @@ pub fn digest(ch: char) -> String {
     format!("sha256:{}", ch.to_string().repeat(64))
 }
 
-/// The base image of the `task_image` that [`seed_task_image`] adds.
+/// The image of the record [`seed_task_image`] publishes.
 pub fn task_image_base() -> String {
     format!("ghcr.io/acme/dev@{}", digest('a'))
 }
 
-/// Adds a `task_image` with only a pinned base, [`task_image_base`], to the
-/// runtime catalogue under `root`, keeping the rest: a controller that runs
-/// images then runs every task in that base.
+/// The runtime bundle of [`kubernetes_environment`].
+pub fn runtime_bundle() -> String {
+    format!("ghcr.io/narsor/runtime@{}", digest('b'))
+}
+
+/// The task user of [`kubernetes_environment`] and of the published records.
+pub const TASK_USER: ImageUser = ImageUser {
+    uid: 1000,
+    gid: 1000,
+};
+
+/// A published record of the registry image [`task_image_base`], built for
+/// [`TASK_USER`], with the tool `gh` and no component.
+pub fn published_record() -> TaskImageRecord {
+    serde_json::from_value(serde_json::json!({
+        "version": 1,
+        "image": {"kind": "registry", "reference": task_image_base()},
+        "user": TASK_USER,
+        "base": {"reference": "debian:trixie-slim"},
+        "tools": {"gh": format!("ghcr.io/narsor/tools/gh@{}", digest('c'))},
+        "definition_hash": "e".repeat(64),
+    }))
+    .expect("a record")
+}
+
+/// The file the record published for the catalogue at `root` is kept in.
+fn published_file(root: &Path) -> PathBuf {
+    root.join("published-task-image.json")
+}
+
+/// Publishes `record` for the catalogue at `root`.
+pub fn publish(root: &Path, record: &TaskImageRecord) {
+    std::fs::write(
+        published_file(root),
+        serde_json::to_vec(record).expect("a record serializes"),
+    )
+    .expect("write the published record");
+}
+
+/// The record published for the catalogue at `root`, `None` before
+/// [`publish`].
+pub fn published(root: &Path) -> Option<TaskImageRecord> {
+    let bytes = std::fs::read(published_file(root)).ok()?;
+    Some(serde_json::from_slice(&bytes).expect("a published record"))
+}
+
+/// Publishes [`published_record`] for the catalogue at `root`: a
+/// controller that runs images then runs every task in
+/// [`task_image_base`].
 pub fn seed_task_image(root: &Path) {
-    let path = root.join("runtime/runtime.yaml");
-    let mut runtime: serde_yaml::Value =
-        serde_yaml::from_str(&std::fs::read_to_string(&path).expect("runtime.yaml")).unwrap();
-    runtime["task_image"] =
-        serde_yaml::from_str(&format!("base: \"{}\"", task_image_base())).expect("a task image");
-    std::fs::write(&path, serde_yaml::to_string(&runtime).unwrap()).expect("write runtime.yaml");
+    publish(root, &published_record());
 }
 
 /// A workflow with one script step.
@@ -79,10 +123,6 @@ pub fn seed_catalog(root: &Path) {
     write_runtime(
         root,
         &RuntimeCatalog {
-            bundle: Some(ImageSpec::pinned(format!(
-                "ghcr.io/narsor/runtime@{}",
-                digest('b')
-            ))),
             tools: [(
                 "gh".to_string(),
                 ImageSpec::pinned(format!("ghcr.io/narsor/tools/gh@{}", digest('c'))),
@@ -156,8 +196,10 @@ pub fn kubernetes_environment(root: &Path) -> EnvironmentConfig {
                 default: ResourceProfile::new(1000, 2048),
                 max: ResourceProfile::new(4000, 8192),
             },
+            runtime_bundle: Some(runtime_bundle()),
         },
         secret_locator: SecretLocator::InSecret(TASK_SECRET.to_string()),
+        image_capability: ImageCapability::Registry { user: TASK_USER },
     }
 }
 
@@ -169,14 +211,17 @@ pub fn local_environment(root: &Path, workspace_roots: Vec<PathBuf>) -> Environm
         catalog_layout: CatalogLayout::Tree,
         kind: ControllerKind::Local { workspace_roots },
         secret_locator: SecretLocator::ByName,
+        image_capability: ImageCapability::None,
     }
 }
 
 /// `spec` with the environment the controller of `config` assembles for
-/// it, as the control plane pins it.
+/// it from the record published for its catalogue, as the control plane
+/// pins it.
 pub fn pinned(
     spec: &TaskLaunchSpec,
     config: &EnvironmentConfig,
 ) -> Result<TaskLaunchSpec, EnvironmentProblem> {
-    assemble(spec, config).map(|environment| spec.clone().with_environment(environment))
+    assemble(spec, config, published(&config.catalog_dir).as_ref())
+        .map(|environment| spec.clone().with_environment(environment))
 }

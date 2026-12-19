@@ -54,10 +54,16 @@ pub struct KubernetesBackendConfig {
     #[serde(default = "default_start_timeout")]
     pub start_timeout_secs: u64,
     /// Where the `narsor-catalog` ConfigMap is mounted read-only: its flat
-    /// keys `runtime.yaml` and `profile-<id>.yaml` are what the controller
-    /// assembles a task's environment from.
+    /// keys `profile-<id>.yaml` are the profiles the controller assembles a
+    /// task's environment from.
     #[serde(default = "default_catalog_dir")]
     pub catalog_dir: String,
+    /// The Narsor runtime bundle every task Pod materializes, by digest
+    /// (`repository[:tag]@sha256:…`), for an install without Helm. The
+    /// controller's `NARSOR_RUNTIME_BUNDLE` (which Helm renders from
+    /// `images.runtime` at every upgrade) wins over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_bundle: Option<String>,
     /// The one Secret of the task namespace a task's credentials come from:
     /// every secret a task declares is the key of its name, mounted as an
     /// optional item, so a missing key is the runner's report, not a Pod
@@ -127,6 +133,7 @@ impl KubernetesBackendConfig {
             claude_profile_secret: None,
             start_timeout_secs: default_start_timeout(),
             catalog_dir: default_catalog_dir(),
+            runtime_bundle: None,
             task_secret: default_task_secret(),
             default_task_resources: default_task_resources(),
             max_task_resources: None,

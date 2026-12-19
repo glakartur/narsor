@@ -1,48 +1,67 @@
 //! Assembling the environment of a controller spec (Phase B, U7).
 //!
 //! The server seals the task definition; the controller that runs the task
-//! assembles the environment from its own configuration at the first start
-//! and reports it. The rules are those the server applied before Phase B:
+//! assembles the environment from its own configuration and the task image
+//! the owner published, at the first start and at a refresh, and reports
+//! it. No controller reads `runtime.yaml`: it is the definition a client
+//! checks, builds and publishes.
 //!
-//! * **Base image** — on a controller that runs tasks in images, the global
-//!   task image of `runtime.yaml` (`task_image`) with its secrets (KTD9),
-//!   and nothing else: the spec's historic `base_image`, which an older
-//!   server wrote, is ignored. None on a local controller.
-//! * **Task image** — a local controller seals the global task image of
-//!   `runtime.yaml`, scripts included, when the catalogue defines one (KTD8).
+//! * **Base image** — on a controller that runs images, the published task
+//!   image (KTD4), pinned with its components; none in the local process
+//!   mode. What the controller can run is its [`ImageCapability`], the one it
+//!   reports with its heartbeat: Kubernetes runs only a registry image built
+//!   for its Pod user, without host files (`home`); the local Docker mode
+//!   runs a registry image or a local image of its own daemon, built for its
+//!   user.
 //! * **Runtime bundle** — required, by digest, on a controller that runs
-//!   tasks in images; none on a local one.
+//!   tasks in images (Kubernetes), from its own configuration (KTD6); none
+//!   on a local one.
+//! * **Tools** — those the profile names, by digest, from the published
+//!   record.
 //! * **Profile** — the spec's profile request; a missing file is the empty
 //!   profile only when the request is not required.
 //! * **Harness** — the owner's request, else the profile's, else the
 //!   server's default at creation.
-//! * **Secrets** — declared with their delivery by the profile and the task
-//!   image; the controller's [`SecretLocator`] gives each its key. A
-//!   repository's git credential is delivered for git only and is not part
-//!   of the environment.
+//! * **Secrets** — declared with their delivery by the profile and the
+//!   published record (the image's own and its components'); the
+//!   controller's [`SecretLocator`] gives each its key. A repository's git
+//!   credential is delivered for git only and is not part of the
+//!   environment.
 //! * **Local folders** — a local controller accepts only paths inside its
 //!   allowed roots; a controller that runs tasks in images refuses them.
 //! * **Resources** — the owner's request, else the controller's default,
 //!   never above its maximum ([`task_resources`]).
+//!
+//! The record comes from the server, which a controller does not have to
+//! trust: it is checked again ([`record_problems`]) before anything of it is
+//! used.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use narsor_model::domain::task_image_record::record_problems;
 use narsor_model::domain::{
-    ImageSource, ProfileRequest, ResolvedEnvironment, ResolvedImage, ResourceProfile,
-    SecretDelivery, SecretReference, TaskLaunchSpec, TaskRepositorySource,
+    HomeSource, ImageSource, ImageSpec, PinnedImageComponent, ProfileRequest, ResolvedEnvironment,
+    ResolvedImage, ResourceProfile, SecretDelivery, SecretReference, TaskLaunchSpec,
+    TaskRepositorySource,
+};
+use narsor_protocol::controller::{
+    ImageCapability, ImageUser, TaskImageRecord, TaskImageReference, TaskImageSecret,
 };
 
-use super::catalog::{CatalogLayout, CatalogReader, LocatedRuntime};
-use super::images::{global_task_image, resolve_image};
+use super::catalog::{CatalogLayout, CatalogReader};
+use super::images::{published_image, resolve_image};
 use super::profile::{ProfileRecord, DEFAULT_PROFILE};
-use super::secrets::{task_image_secrets, SecretSet};
+use super::secrets::SecretSet;
+
+/// The setting that names the runtime bundle of a Kubernetes controller.
+pub const RUNTIME_BUNDLE_ENV: &str = "NARSOR_RUNTIME_BUNDLE";
 
 /// What a controller assembles environments from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentConfig {
-    /// The catalogue root holding `runtime/runtime.yaml` and `profiles/`.
+    /// The catalogue root holding `profiles/`.
     pub catalog_dir: PathBuf,
     /// How the files under [`Self::catalog_dir`] are laid out.
     pub catalog_layout: CatalogLayout,
@@ -50,6 +69,9 @@ pub struct EnvironmentConfig {
     pub kind: ControllerKind,
     /// How a secret's name becomes its key.
     pub secret_locator: SecretLocator,
+    /// What task image the controller can run: the capability it reports
+    /// with its heartbeat. `None` in the local process mode.
+    pub image_capability: ImageCapability,
 }
 
 /// How a controller runs tasks, with the settings that depend on it.
@@ -65,6 +87,11 @@ pub enum ControllerKind {
     Images {
         /// What one task may use.
         resources: ResourceLimits,
+        /// The Narsor runtime bundle every task Pod materializes (R20), as
+        /// the controller's configuration names it ([`RUNTIME_BUNDLE_ENV`]
+        /// or `runtime_bundle` of the backend configuration); `None` when
+        /// neither names one.
+        runtime_bundle: Option<String>,
     },
 }
 
@@ -150,10 +177,13 @@ impl From<super::images::ImageProblem> for EnvironmentProblem {
 }
 
 /// Assembles and seals the environment of the controller spec `spec` from
-/// `config` (see the module documentation for the rules).
+/// `config` and `task_image`, the record the owner published (`None`
+/// before the first publication); see the module documentation for the
+/// rules.
 pub fn assemble(
     spec: &TaskLaunchSpec,
     config: &EnvironmentConfig,
+    task_image: Option<&TaskImageRecord>,
 ) -> Result<ResolvedEnvironment, EnvironmentProblem> {
     if !spec.is_controller_environment() {
         return Err(EnvironmentProblem::new(
@@ -163,71 +193,55 @@ pub fn assemble(
     }
     check_local_paths(spec, &config.kind)?;
     task_resources(spec, config)?;
+    if let Some(record) = task_image {
+        let problems = record_problems(record);
+        if !problems.is_empty() {
+            return Err(EnvironmentProblem::new(format!(
+                "the published task image is invalid: {}",
+                problems.join("; ")
+            )));
+        }
+    }
 
-    let reader = CatalogReader::with_layout(&config.catalog_dir, config.catalog_layout);
-    let located = runtime(&reader)?;
-    let runtime = located.as_ref().map(|located| &located.catalog);
-    let global = runtime.and_then(|runtime| runtime.task_image.as_ref());
-    let images = config.kind.runs_container_images();
-    let mut secrets = SecretSet::default();
-
-    let base_image =
-        match global {
-            Some(global) if images => {
-                let image = global_task_image(global).map_err(|problem| {
-                    EnvironmentProblem::new(format!(
-                        "the global task image of runtime.yaml cannot be the base image: {problem}"
-                    ))
-                })?;
-                for declared in task_image_secrets(global) {
-                    let reference = config.secret_locator.reference(
-                        &declared.name,
-                        declared.tool,
-                        declared.delivery,
-                    );
-                    secrets
-                        .insert_unique(reference)
-                        .map_err(EnvironmentProblem::new)?;
-                }
-                Some(image)
-            }
-            None if images => return Err(EnvironmentProblem::new(
-                "runtime.yaml names no task image ('task_image'), which a task that runs in an \
-                 image needs",
-            )),
-            _ => None,
-        };
-    // The local controller builds its Docker-mode image from the sealed
-    // definition, so a local task carries it whatever the mode is now.
-    let sealed_task_image = match (global, &located) {
-        (Some(global), Some(located)) if !images => Some(
-            global
-                .seal(&located.script_dir, located.sets_dir.as_deref())
-                .map_err(|problems| {
-                    EnvironmentProblem::new(format!(
-                        "the task image of runtime.yaml cannot be sealed: {}",
-                        problems.join("; ")
-                    ))
-                })?,
-        ),
-        _ => None,
+    let (base_image, image_components) = match base_image(&config.image_capability, task_image)? {
+        Some((image, components)) => (Some(image), components),
+        None => (None, Vec::new()),
+    };
+    let runtime_bundle = match &config.kind {
+        ControllerKind::Images {
+            runtime_bundle: Some(bundle),
+            ..
+        } => Some(resolve_image(
+            &format!("the runtime bundle ({RUNTIME_BUNDLE_ENV})"),
+            &ImageSpec::pinned(bundle.clone()),
+            ImageSource::RuntimeBundle,
+        )?),
+        ControllerKind::Images {
+            runtime_bundle: None,
+            ..
+        } => {
+            return Err(EnvironmentProblem::new(format!(
+                "this controller names no runtime bundle, which a task that runs in an image \
+                 needs: set {RUNTIME_BUNDLE_ENV} in the controller's environment or \
+                 runtime_bundle in its Kubernetes backend configuration"
+            )))
+        }
+        ControllerKind::Local { .. } => None,
     };
 
+    let reader = CatalogReader::with_layout(&config.catalog_dir, config.catalog_layout);
     let profile = profile(&reader, spec.profile.as_ref())?;
-    let runtime_bundle =
-        match (runtime.and_then(|runtime| runtime.bundle.as_ref()), images) {
-            (Some(bundle), true) => Some(resolve_image(
-                "runtime.yaml bundle",
-                bundle,
-                ImageSource::RuntimeBundle,
-            )?),
-            (None, true) => return Err(EnvironmentProblem::new(
-                "runtime.yaml names no runtime bundle ('bundle'), which a task that runs in an \
-                 image needs",
-            )),
-            (_, false) => None,
-        };
-    let tools = tools(runtime, &profile)?;
+    let tools = tools(task_image, &profile)?;
+    let mut secrets = SecretSet::default();
+    for declared in task_image.into_iter().flat_map(record_secrets) {
+        let reference =
+            config
+                .secret_locator
+                .reference(&declared.name, declared.tool, declared.delivery);
+        secrets
+            .insert_unique(reference)
+            .map_err(EnvironmentProblem::new)?;
+    }
     for secret in &profile.secrets {
         let Some(delivery) = secret.delivery() else {
             continue; // Refused by the profile's problems.
@@ -259,9 +273,126 @@ pub fn assemble(
         profile.resolve(),
         harness,
         secrets.into_references(),
-        sealed_task_image,
+        None,
     )
+    .with_image_components(image_components)
     .sealed())
+}
+
+/// The base image of a controller with `capability`, pinned from `record`
+/// with its components; `None` for a controller that runs no images. A
+/// record this controller cannot run is refused with the cause.
+fn base_image(
+    capability: &ImageCapability,
+    record: Option<&TaskImageRecord>,
+) -> Result<Option<(ResolvedImage, Vec<PinnedImageComponent>)>, EnvironmentProblem> {
+    let (user, own_daemon, kubernetes) = match capability {
+        ImageCapability::Docker { daemon_id, user } => (*user, Some(daemon_id.as_str()), false),
+        ImageCapability::Registry { user } => (*user, None, true),
+        ImageCapability::None | ImageCapability::Unrecognized => return Ok(None),
+    };
+    let Some(record) = record else {
+        return Err(EnvironmentProblem::new(
+            "no task image is published, and this controller runs tasks in an image: build and \
+             publish one with `narsor-cli image build`",
+        ));
+    };
+    match &record.image {
+        TaskImageReference::Local { daemon_id, .. } if kubernetes => {
+            return Err(EnvironmentProblem::new(format!(
+                "the published task image is a local image of the Docker daemon {daemon_id}, \
+                 which a Kubernetes controller cannot pull: build it again with `narsor-cli \
+                 image build --push <registry-prefix>` and publish it"
+            )))
+        }
+        TaskImageReference::Local { daemon_id, .. } if Some(daemon_id.as_str()) != own_daemon => {
+            return Err(EnvironmentProblem::new(format!(
+                "the published task image is a local image of the Docker daemon {daemon_id}, \
+                 not of this controller's daemon: build it on this computer, or push it to a \
+                 registry with `narsor-cli image build --push <registry-prefix>`, and publish \
+                 it"
+            )))
+        }
+        _ => {}
+    }
+    if kubernetes {
+        if let Some(component) = record.components.iter().find(|c| !c.home.is_empty()) {
+            return Err(EnvironmentProblem::new(format!(
+                "task image component '{}' copies host files into HOME ('home'), which a task \
+                 that runs in Kubernetes cannot do: install the files in the image or deliver \
+                 them as a secret file",
+                component.name
+            )));
+        }
+    }
+    if record.user != user {
+        return Err(EnvironmentProblem::new(user_mismatch(record.user, user)));
+    }
+    let image = published_image(&record.image)?;
+    let components = record
+        .components
+        .iter()
+        .map(|component| PinnedImageComponent {
+            name: component.name.clone(),
+            version: component.version.clone(),
+            home: component
+                .home
+                .iter()
+                .map(|home| HomeSource {
+                    from: home.from.clone(),
+                    to: home.to.clone(),
+                })
+                .collect(),
+        })
+        .collect();
+    Ok(Some((image, components)))
+}
+
+/// The problem of an image built for `built` that a controller runs as
+/// `expected`.
+fn user_mismatch(built: ImageUser, expected: ImageUser) -> String {
+    format!(
+        "the published task image was built for the user {built}, but this controller runs \
+         tasks as {expected}: build it again with `narsor-cli image build --user {expected}` \
+         and publish it"
+    )
+}
+
+/// One secret the published record declares.
+struct DeclaredSecret {
+    name: String,
+    delivery: SecretDelivery,
+    /// The component's name, `task-image` for the image's own secrets.
+    tool: String,
+}
+
+/// Every secret of `record`: the image's own, then those of its components
+/// in installation order. The record's validation refuses an entry
+/// without exactly one delivery before this is read.
+fn record_secrets(record: &TaskImageRecord) -> Vec<DeclaredSecret> {
+    let declared = |secret: &TaskImageSecret, tool: &str| {
+        let delivery = match (&secret.env, &secret.file) {
+            (Some(env), None) => SecretDelivery::Env(env.clone()),
+            (None, Some(file)) => SecretDelivery::File(file.clone()),
+            _ => return None,
+        };
+        Some(DeclaredSecret {
+            name: secret.name.clone(),
+            delivery,
+            tool: tool.to_string(),
+        })
+    };
+    let image = record
+        .secrets
+        .iter()
+        .filter_map(|secret| declared(secret, "task-image"));
+    let components = record.components.iter().flat_map(|component| {
+        component
+            .secrets
+            .iter()
+            .filter_map(|secret| declared(secret, &component.name))
+    });
+    image.chain(components).collect()
 }
 
 /// The resources of the task of `spec`: on a controller that runs tasks in
@@ -271,7 +402,10 @@ pub fn task_resources(
     spec: &TaskLaunchSpec,
     config: &EnvironmentConfig,
 ) -> Result<Option<ResourceProfile>, EnvironmentProblem> {
-    let ControllerKind::Images { resources: limits } = &config.kind else {
+    let ControllerKind::Images {
+        resources: limits, ..
+    } = &config.kind
+    else {
         return Ok(None);
     };
     let resources = spec.resources.unwrap_or(limits.default);
@@ -289,22 +423,6 @@ pub fn task_resources(
         )));
     }
     Ok(Some(resources))
-}
-
-/// The runtime catalogue in use, refused when it has problems.
-fn runtime(reader: &CatalogReader) -> Result<Option<LocatedRuntime>, EnvironmentProblem> {
-    let located = reader.runtime()?;
-    if let Some(located) = &located {
-        let problems = located.catalog.problems();
-        if !problems.is_empty() {
-            return Err(EnvironmentProblem::new(format!(
-                "{} is invalid: {}",
-                located.file.display(),
-                problems.join("; ")
-            )));
-        }
-    }
-    Ok(located)
 }
 
 /// The profile `request` names, the implicit default when it names none.
@@ -335,24 +453,25 @@ fn profile(
     Ok(record)
 }
 
-/// The tool packages `profile` names, pinned from the runtime catalogue.
+/// The tool packages `profile` names, pinned from the published record.
 fn tools(
-    runtime: Option<&narsor_model::domain::runtime_catalog::RuntimeCatalog>,
+    record: Option<&TaskImageRecord>,
     profile: &ProfileRecord,
 ) -> Result<BTreeMap<String, ResolvedImage>, EnvironmentProblem> {
     let mut tools = BTreeMap::new();
     for tool in &profile.tools {
-        let spec = runtime
-            .and_then(|runtime| runtime.tools.get(tool))
+        let reference = record
+            .and_then(|record| record.tools.get(tool))
             .ok_or_else(|| {
                 EnvironmentProblem::new(format!(
-                    "profile '{}' names tool '{tool}', which runtime.yaml does not define",
+                    "profile '{}' names tool '{tool}', which the published task image does \
+                     not define",
                     profile.id
                 ))
             })?;
         let resolved = resolve_image(
-            &format!("runtime.yaml tools.{tool}"),
-            spec,
+            &format!("the published task image's tools.{tool}"),
+            &ImageSpec::pinned(reference.clone()),
             ImageSource::Tool { tool: tool.clone() },
         )?;
         tools.insert(tool.clone(), resolved);

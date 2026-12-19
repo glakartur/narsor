@@ -362,10 +362,13 @@ impl ImageSpec {
 
 /// Where a resolved image was chosen from (R18).
 ///
-/// A new base image always comes from `task_image` in `runtime.yaml`
-/// ([`ImageSource::GlobalTaskImage`]). [`ImageSource::Repository`] and
-/// [`ImageSource::Workflow`] are historic: read from stored records (events,
-/// resolved environments, launch specs), never written.
+/// A new base image is always the task image the owner published
+/// ([`ImageSource::PublishedTaskImage`]). [`ImageSource::Repository`],
+/// [`ImageSource::Workflow`] and [`ImageSource::GlobalTaskImage`] are
+/// historic: read from stored records (events, resolved environments,
+/// launch specs), never written. So is [`ImageSource::RuntimeBundle`] as the
+/// source of a bundle read from `runtime.yaml`; the bundle now comes from
+/// the controller's configuration, with the same source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ImageSource {
@@ -388,10 +391,20 @@ pub enum ImageSource {
         /// Tool name.
         tool: String,
     },
-    /// The base of the global task image in `runtime.yaml` (`task_image`),
-    /// the only source of a base image on a backend that runs images. Only a
-    /// task image without components is used this way (KTD9).
+    /// Historic, read from stored records, never written: the global task
+    /// image of `runtime.yaml` (`task_image`, its base or its recorded
+    /// build) in an older version.
     GlobalTaskImage,
+    /// The task image the owner published through the server
+    /// (`/control/v1/task-image`), the only source of a new base image.
+    ///
+    /// A registry image is pinned as usual (`repository@sha256:…`). An
+    /// image that exists only in one Docker daemon (a local image id
+    /// `sha256:…`) has no repository: its [`ResolvedImage::reference`],
+    /// [`ResolvedImage::digest`] and [`ResolvedImage::pinned`] are all the
+    /// id. Docker runs an image by its id, and only the local controller on
+    /// that daemon accepts such an environment.
+    PublishedTaskImage,
 }
 
 /// An image pinned to a digest, with where it came from.
@@ -899,6 +912,23 @@ pub struct HomeSource {
     pub to: String,
 }
 
+/// One component of the published task image as a task pins it: what a
+/// refresh compares and the host configuration the local controller copies
+/// into the private HOME. The scripts stay out: the image is already built.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedImageComponent {
+    /// The component name.
+    pub name: String,
+    /// The version installed in the image, as its `version` script printed
+    /// it at the build; `None` without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Host configuration copied into the private HOME (a local image
+    /// only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub home: Vec<HomeSource>,
+}
+
 /// Every pinned component a task's runner environment is made of (KTD5).
 ///
 /// Built once at task creation and never re-resolved for that task: a later
@@ -925,12 +955,18 @@ pub struct ResolvedEnvironment {
     /// Credentials the controller injects, as references only, by name.
     #[serde(default)]
     pub secrets: Vec<SecretReference>,
-    /// The global task image from `runtime.yaml`, sealed on the local
-    /// backend when the catalogue defines one (KTD8). Left out of the
-    /// serialized form when absent, so the identity of a task without it
-    /// does not change.
+    /// The global task image from `runtime.yaml`, sealed by an older local
+    /// controller (KTD8). Only read now, never written: a new environment
+    /// pins the published image as [`Self::base_image`] instead. Left out
+    /// of the serialized form when absent, so the identity of a task
+    /// without it does not change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_image: Option<TaskImage>,
+    /// The components of the published task image [`Self::base_image`]
+    /// names, in installation order. Left out of the serialized form when
+    /// empty, so the identity of an older environment does not change.
+    #[serde(default)]
+    pub image_components: Vec<PinnedImageComponent>,
     /// `sha256:` hash of every field above (R21).
     pub identity: String,
     /// The per-step images, now removed, of a task created before: kept as
@@ -984,9 +1020,17 @@ impl ResolvedEnvironment {
             harness,
             secrets,
             task_image,
+            image_components: Vec::new(),
             identity: String::new(),
             stored_step_images: BTreeMap::new(),
         }
+    }
+
+    /// The environment with `components`, the components of the published
+    /// image it pins, in place of its own; not sealed again.
+    pub fn with_image_components(mut self, components: Vec<PinnedImageComponent>) -> Self {
+        self.image_components = components;
+        self
     }
 
     /// Computes and stores [`Self::identity`].
@@ -1012,21 +1056,20 @@ impl ResolvedEnvironment {
 
     /// What changed from this environment to `newer`, part by part (R9).
     ///
-    /// Covers what a refresh re-resolves from the catalogue: the task image
-    /// (base, components, image-level secrets), the secret references, the
-    /// base image, the runtime bundle, the tools and the profile.
-    /// The harness is kept by a refresh and is not compared.
+    /// Covers what a refresh re-resolves: the task image (base, components,
+    /// image-level secrets), the secret references, the base image, the
+    /// runtime bundle, the tools and the profile. A component of the
+    /// published image whose version changed is listed as
+    /// `name old → new`. The harness is kept by a refresh and is not
+    /// compared.
     pub fn diff(&self, newer: &Self) -> EnvironmentDiff {
-        let (old_components, old_image_secrets) = task_image_parts(&self.task_image);
-        let (new_components, new_image_secrets) = task_image_parts(&newer.task_image);
+        let (_, old_image_secrets) = task_image_parts(&self.task_image);
+        let (_, new_image_secrets) = task_image_parts(&newer.task_image);
         let base =
             |image: &Option<TaskImage>| image.as_ref().map(|image| image.base.reference.clone());
         EnvironmentDiff {
             task_image_base: value_change(base(&self.task_image), base(&newer.task_image)),
-            task_image_components: named_changes(
-                by_name(old_components, |component| &component.name),
-                by_name(new_components, |component| &component.name),
-            ),
+            task_image_components: component_changes(self, newer),
             task_image_secrets: named_changes(
                 by_name(old_image_secrets, |secret| &secret.name),
                 by_name(new_image_secrets, |secret| &secret.name),
@@ -1064,6 +1107,8 @@ impl Serialize for ResolvedEnvironment {
             secrets: &'a [SecretReference],
             #[serde(skip_serializing_if = "Option::is_none")]
             task_image: &'a Option<TaskImage>,
+            #[serde(skip_serializing_if = "<[_]>::is_empty")]
+            image_components: &'a [PinnedImageComponent],
             identity: &'a str,
         }
         // Destructured, so a new field cannot be left out of the wire form.
@@ -1075,6 +1120,7 @@ impl Serialize for ResolvedEnvironment {
             harness,
             secrets,
             task_image,
+            image_components,
             identity,
             stored_step_images,
         } = self;
@@ -1087,6 +1133,7 @@ impl Serialize for ResolvedEnvironment {
             harness,
             secrets,
             task_image,
+            image_components,
             identity,
         }
         .serialize(serializer)
@@ -1098,6 +1145,54 @@ fn task_image_parts(image: &Option<TaskImage>) -> (&[TaskImageComponent], &[Comp
     image.as_ref().map_or((&[][..], &[][..]), |image| {
         (&image.components[..], &image.secrets[..])
     })
+}
+
+/// One component as a refresh compares it: from the sealed definition of
+/// an older environment or from the published image of a newer one. A
+/// component that moved from one to the other counts as changed.
+#[derive(PartialEq)]
+enum ComparedComponent<'a> {
+    Sealed(&'a TaskImageComponent),
+    Published(&'a PinnedImageComponent),
+}
+
+/// The components added, removed and changed from `old` to `new`, in name
+/// order. A published component whose version changed is written
+/// `name old → new` (`none` for a missing version).
+fn component_changes(old: &ResolvedEnvironment, new: &ResolvedEnvironment) -> NamedChanges {
+    fn compared(environment: &ResolvedEnvironment) -> BTreeMap<String, ComparedComponent<'_>> {
+        let sealed = task_image_parts(&environment.task_image)
+            .0
+            .iter()
+            .map(|component| (component.name.clone(), ComparedComponent::Sealed(component)));
+        let published = environment.image_components.iter().map(|component| {
+            (
+                component.name.clone(),
+                ComparedComponent::Published(component),
+            )
+        });
+        sealed.chain(published).collect()
+    }
+    let (old, new) = (compared(old), compared(new));
+    let mut changes = named_changes(old.iter().collect(), new.iter().collect());
+    for name in &mut changes.changed {
+        if let (
+            Some(ComparedComponent::Published(before)),
+            Some(ComparedComponent::Published(after)),
+        ) = (old.get(name), new.get(name))
+        {
+            if before.version != after.version {
+                let version = |component: &PinnedImageComponent| {
+                    component
+                        .version
+                        .clone()
+                        .unwrap_or_else(|| "none".to_string())
+                };
+                *name = format!("{name} {} → {}", version(before), version(after));
+            }
+        }
+    }
+    changes
 }
 
 /// `items` keyed by the name `name` gives each.

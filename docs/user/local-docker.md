@@ -62,8 +62,6 @@ The steps:
    controller:
      local:
        mode: docker
-       docker:
-         update_interval: 24h   # 0: check at every task start; none: never re-check
    ```
 
 4. Create a task as usual. The first start builds the image in the
@@ -163,21 +161,14 @@ distribution:
 
 ### Updates
 
-The controller keeps one image per definition. At a task start it uses the
-cached image while the last version check is younger than
-`controller.local.docker.update_interval` (24 h by default; `0` checks at
-every start; `none` never checks again after the first build). When the
-check is due, a background job pulls the base, runs the `version` scripts and
-rebuilds only when something changed. A task waits for that job; a running
-task keeps its image.
-
-To check now, without waiting for the interval:
-
-```console
-$ narsor-cli image refresh
-```
-
-The next task start then checks every definition again.
+The controller builds no image. A new task runs the task image the owner
+published; a task keeps the image its environment pins until
+`narsor-cli task refresh-env`. A task created before this version, with the
+sealed definition and no published image, keeps the image the controller
+built for it then. `narsor-cli image check` compares the definition with the
+published image and proposes a build (`client.image.check_interval`, 24 h by
+default). The former `controller.local.docker.update_interval` and
+`narsor-cli image refresh` are gone.
 
 A **resumed** task runs on the image it last ran on, as long as that image
 exists and was built from the same definition, so a resume never changes the
@@ -442,17 +433,14 @@ HOME settings, and tools installed only in the image are missing.
 ## Cleaning up
 
 The controller removes old task images by itself: at its start and after a
-new image is first used, it removes the images it built (label
-`io.narsor.controller`, whose value is the controller id in
-`<server.state>/narsor-controller-local/controller-id`; an updated
+new image is first used, it removes the images it or `narsor-cli image
+build` built (label `io.narsor.controller`, whose value is the controller id
+in `<server.state>/narsor-controller-local/controller-id`; an updated
 installation keeps the id of its old directory, so the images it built
-before stay its own) that no task uses and that are not the latest image
-of a definition in use. A definition is in use while a task runs on, or last
-ran on, one of its images, or while it was requested within the update
-interval (at least one day; one week with `update_interval: none`). A
-definition out of use loses its cached image; the next task that needs it
-builds it again. Images of another controller on the same Docker daemon are
-never removed.
+before stay its own) that nothing keeps. It keeps the published task image of this computer,
+every image a task runs on or last ran on, the images of a definition an
+older task asked for within one week, and every image built within one week.
+Images of another controller on the same Docker daemon are never removed.
 
 To remove everything Narsor left (stop the daemon first, or running tasks
 lose their containers):

@@ -40,7 +40,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Once, OnceLock};
 
 use narsor_controller_runtime::backend::{
     ArchiveProgress, BackendError, BackendResult, ExecutionBackend, Provisioned, ReaderStart,
@@ -49,7 +49,9 @@ use narsor_controller_runtime::backend::{
 };
 use narsor_controller_runtime::environment::{assemble, EnvironmentConfig};
 use narsor_controller_runtime::LaunchSpecs;
+use narsor_model::domain::runtime_catalog::RuntimeCatalog;
 use narsor_model::domain::{ResolvedEnvironment, TaskId, TaskLaunchSpec};
+use narsor_protocol::controller::{ImageCapability, ImageUser, TaskImageRecord};
 
 use super::container::docker::DockerTransport;
 use super::container::secrets::SecretStore;
@@ -186,6 +188,9 @@ pub struct LocalBackend {
     listener: Arc<WakeListener>,
     /// Starts what wakes it, once, at the first wait.
     following: Arc<Once>,
+    /// The id of the Docker daemon of the Docker mode (`docker info`),
+    /// once it was read.
+    daemon_id: Arc<OnceLock<String>>,
 }
 
 impl LocalBackend {
@@ -199,6 +204,7 @@ impl LocalBackend {
             listener: Arc::new(wake.listen()),
             wake,
             following: Arc::new(Once::new()),
+            daemon_id: Arc::new(OnceLock::new()),
             process: ProcessRunners::new(config.clone(), store.clone()),
             containers: ContainerRunners::new(config.clone(), store.clone(), launch_specs.clone()),
             launch_specs,
@@ -223,11 +229,42 @@ impl LocalBackend {
         self.store.storage_dir(task)
     }
 
-    /// Removes the task images no per-task record names and no cached
-    /// definition has as its latest (KTD12); nothing outside the Docker
-    /// mode. Run at controller start; a failure is only logged.
+    /// Removes the task images no root keeps (KTD12); nothing outside the
+    /// Docker mode. Run at controller start; a failure is only logged.
     pub fn collect_image_garbage(&self) {
         self.containers.collect_image_garbage();
+    }
+
+    /// What task image this controller runs (KTD2): none in the process
+    /// mode; in the Docker mode images of its daemon or a registry, built
+    /// for the host user it runs containers as. `None` while the daemon's
+    /// id is not known; with `ask` it is read now (a blocking call), else
+    /// only what was read before counts.
+    pub fn docker_capability(&self, ask: bool) -> Option<ImageCapability> {
+        let Some(mode) = &self.config.container_mode else {
+            return Some(ImageCapability::None);
+        };
+        let daemon_id = match self.daemon_id.get() {
+            Some(id) => id.clone(),
+            None if ask => {
+                let docker = self.config.docker.as_ref()?;
+                match docker.daemon_id() {
+                    Ok(id) => self.daemon_id.get_or_init(|| id).clone(),
+                    Err(error) => {
+                        tracing::warn!(%error, "local backend: cannot read the Docker daemon's id");
+                        return None;
+                    }
+                }
+            }
+            None => return None,
+        };
+        Some(ImageCapability::Docker {
+            daemon_id,
+            user: ImageUser {
+                uid: mode.user.uid,
+                gid: mode.user.gid,
+            },
+        })
     }
 
     /// The workload's phase, following the kind of its record.
@@ -316,7 +353,7 @@ impl LocalBackend {
         // Everything the Docker mode can refuse is refused before anything
         // of the task is created; there is no fallback to a host process.
         let container = match &self.config.container_mode {
-            Some(mode) => Some((mode, self.containers.preflight(mode, &task.task_id, &spec)?)),
+            Some(mode) => Some((mode, self.containers.preflight(mode, task, &spec)?)),
             None => None,
         };
         if created_storage {
@@ -460,7 +497,11 @@ impl LocalBackend {
 
     /// [`ExecutionBackend::assemble_environment`] on the calling thread: it
     /// reads the catalogue and the token store.
-    fn assemble_here(&self, spec: &TaskLaunchSpec) -> Result<ResolvedEnvironment, String> {
+    fn assemble_here(
+        &self,
+        spec: &TaskLaunchSpec,
+        task_image: Option<&TaskImageRecord>,
+    ) -> Result<ResolvedEnvironment, String> {
         let config = self.config.environment.as_ref().ok_or_else(|| {
             format!(
                 "this local controller has no catalogue to assemble the task's environment \
@@ -468,7 +509,22 @@ impl LocalBackend {
                 narsor_shared::config::SettingKey::LocalControllerCatalog
             )
         })?;
-        let environment = assemble(spec, config).map_err(|problem| problem.to_string())?;
+        let image_capability = self.docker_capability(true).ok_or_else(|| {
+            "the docker work mode cannot read the id of its Docker daemon, which tells \
+             whether a published local image is in it; check that Docker runs"
+                .to_string()
+        })?;
+        let config = EnvironmentConfig {
+            image_capability,
+            ..config.clone()
+        };
+        let environment =
+            assemble(spec, &config, task_image).map_err(|problem| problem.to_string())?;
+        check_home_sources(
+            &environment,
+            &config.catalog_dir,
+            self.config.own_environments_only,
+        )?;
         if let Some(store) = &self.config.stored_secrets_only {
             for secret in &environment.secrets {
                 let stored = store
@@ -491,16 +547,81 @@ impl LocalBackend {
     }
 }
 
+/// Refuses host files the published record asks to copy into a task's
+/// HOME unless this controller's own definition asks for them: the record
+/// comes from the server, and a `home` source is a path on this computer.
+/// Each `home` entry of a component must be one of the same component in
+/// `{catalog_dir}/runtime/runtime.yaml`, the definition the one-shot build
+/// of this computer reads. With a control plane beyond this machine
+/// (`remote`) no `home` source is accepted at all.
+fn check_home_sources(
+    environment: &ResolvedEnvironment,
+    catalog_dir: &std::path::Path,
+    remote: bool,
+) -> Result<(), String> {
+    let Some(first) = environment
+        .image_components
+        .iter()
+        .find(|component| !component.home.is_empty())
+    else {
+        return Ok(());
+    };
+    if remote {
+        return Err(format!(
+            "the published task image copies host files into HOME (component '{}'), which a \
+             control plane beyond this machine may not ask for",
+            first.name
+        ));
+    }
+    let file = catalog_dir.join("runtime").join("runtime.yaml");
+    let local = fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| serde_yaml::from_str::<RuntimeCatalog>(&text).ok())
+        .and_then(|runtime| runtime.task_image);
+    for component in &environment.image_components {
+        let own = local.as_ref().and_then(|image| {
+            image
+                .components
+                .iter()
+                .find(|own| own.name == component.name)
+        });
+        let unknown = component.home.iter().find(|home| {
+            !own.is_some_and(|own| {
+                own.home
+                    .iter()
+                    .any(|mine| mine.from == home.from && mine.to == home.to)
+            })
+        });
+        if let Some(home) = unknown {
+            return Err(format!(
+                "the published task image copies '{}' into HOME for component '{}', which \
+                 this computer's task image definition ({}) does not ask for: publish an \
+                 image built from it, then run `narsor-cli task refresh-env`",
+                home.from,
+                component.name,
+                file.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl ExecutionBackend for LocalBackend {
     async fn assemble_environment(
         &self,
         _task_id: &TaskId,
         spec: &TaskLaunchSpec,
+        task_image: Option<&TaskImageRecord>,
     ) -> Result<ResolvedEnvironment, String> {
         let spec = spec.clone();
-        self.off_thread(move |backend| Ok(backend.assemble_here(&spec)))
+        let task_image = task_image.cloned();
+        self.off_thread(move |backend| Ok(backend.assemble_here(&spec, task_image.as_ref())))
             .await
             .map_err(|error| error.to_string())?
+    }
+
+    fn image_capability(&self) -> Option<ImageCapability> {
+        self.docker_capability(false)
     }
 
     /// With a control plane beyond this machine, records `identity` as the
@@ -688,6 +809,7 @@ mod tests {
                 workspace_roots: Vec::new(),
             },
             secret_locator: SecretLocator::ByName,
+            image_capability: narsor_protocol::controller::ImageCapability::None,
         });
         config.stored_secrets_only = Some(store.clone());
         scratch.backend = LocalBackend::new(config);
@@ -708,13 +830,13 @@ mod tests {
         let task_id = TaskId::parse("task-1").unwrap();
         let unknown = scratch
             .backend
-            .assemble_environment(&task_id, &spec("ops"))
+            .assemble_environment(&task_id, &spec("ops"), None)
             .await
             .unwrap_err();
         assert!(unknown.contains("'ops'"), "{unknown}");
         let unstored = scratch
             .backend
-            .assemble_environment(&task_id, &spec("dev"))
+            .assemble_environment(&task_id, &spec("dev"), None)
             .await
             .unwrap_err();
         assert!(
@@ -725,10 +847,53 @@ mod tests {
         store.set("github-token", "ghp_test").unwrap();
         let environment = scratch
             .backend
-            .assemble_environment(&task_id, &spec("dev"))
+            .assemble_environment(&task_id, &spec("dev"), None)
             .await
             .expect("held here");
         assert_eq!(environment.secrets[0].key, "github-token");
+    }
+
+    /// A `home` source of the published record is a path on this computer
+    /// that the server chose: only one this computer's own definition names
+    /// for the component is accepted, and none with a remote control plane.
+    #[test]
+    fn a_home_source_the_local_definition_does_not_name_is_refused() {
+        use narsor_model::domain::{HomeSource, PinnedImageComponent};
+        let scratch = Scratch::new();
+        let catalog = scratch.root.join("catalog");
+        fs::create_dir_all(catalog.join("runtime")).unwrap();
+        fs::write(
+            catalog.join("runtime/runtime.yaml"),
+            "task_image:\n  base: debian:trixie-slim\n  components:\n    - name: glab\n      \
+             install: { inline: \"true\" }\n      \
+             home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }]\n",
+        )
+        .unwrap();
+        let with_home = |from: &str| {
+            ResolvedEnvironment::harness_only("claude-code").with_image_components(vec![
+                PinnedImageComponent {
+                    name: "glab".into(),
+                    version: None,
+                    home: vec![HomeSource {
+                        from: from.into(),
+                        to: ".config/glab-cli".into(),
+                    }],
+                },
+            ])
+        };
+
+        assert_eq!(
+            check_home_sources(&with_home("~/.config/glab-cli"), &catalog, false),
+            Ok(())
+        );
+        let foreign = check_home_sources(&with_home("~/.ssh"), &catalog, false).unwrap_err();
+        assert!(
+            foreign.contains("~/.ssh") && foreign.contains("'glab'"),
+            "{foreign}"
+        );
+        let remote =
+            check_home_sources(&with_home("~/.config/glab-cli"), &catalog, true).unwrap_err();
+        assert!(remote.contains("beyond this machine"), "{remote}");
     }
 
     /// With a control plane beyond this machine a pinned environment is
@@ -752,6 +917,7 @@ mod tests {
                 workspace_roots: Vec::new(),
             },
             secret_locator: SecretLocator::ByName,
+            image_capability: narsor_protocol::controller::ImageCapability::None,
         });
         config.own_environments_only = true;
         scratch.backend = LocalBackend::new(config.clone());
@@ -771,7 +937,7 @@ mod tests {
         );
         let assembled = scratch
             .backend
-            .assemble_environment(&task_1, &spec)
+            .assemble_environment(&task_1, &spec, None)
             .await
             .expect("assembled");
         scratch

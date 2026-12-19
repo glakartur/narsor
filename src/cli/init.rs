@@ -810,11 +810,6 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
          server's catalogue.",
     ),
     (
-        SettingKey::LocalDockerUpdateInterval,
-        "24h",
-        "How long a built task image is used before its component versions are checked again, or none.",
-    ),
-    (
         SettingKey::CorsAllowedOrigins,
         "[]",
         "Browser origins allowed to call the API.",

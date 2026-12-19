@@ -59,17 +59,17 @@ fn the_example_catalog_loads_with_no_problems() {
 /// with every script's text, in the order the image installs them.
 #[test]
 fn the_example_task_image_seals_with_its_scripts() {
-    let located = narsor_controller_runtime::environment::CatalogReader::new(example_catalog())
-        .runtime()
-        .expect("runtime.yaml parses")
-        .expect("runtime.yaml exists");
-    let runtime = located.catalog;
+    let runtime_dir = example_catalog().join("runtime");
+    let runtime: narsor_engine::environment::RuntimeCatalog = serde_yaml::from_str(
+        &std::fs::read_to_string(runtime_dir.join("runtime.yaml")).expect("runtime.yaml exists"),
+    )
+    .expect("runtime.yaml parses");
     assert_eq!(runtime.problems(), Vec::<String>::new());
 
     let sealed = runtime
         .task_image
         .expect("a task image")
-        .seal(&located.script_dir, located.sets_dir.as_deref())
+        .seal(&runtime_dir, Some(&example_catalog().join("sets")))
         .expect("every script loads");
 
     let names: Vec<&str> = sealed.components.iter().map(|c| c.name.as_str()).collect();

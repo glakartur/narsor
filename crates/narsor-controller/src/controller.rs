@@ -202,6 +202,11 @@ pub struct KubernetesArgs {
     #[arg(long, env = "NARSOR_KUBERNETES_CONFIG", value_name = "FILE")]
     pub kubernetes_config: Option<PathBuf>,
 
+    /// The Narsor runtime bundle every task Pod materializes, by digest;
+    /// overrides `runtime_bundle` of the backend configuration (KTD6).
+    #[arg(long, env = "NARSOR_RUNTIME_BUNDLE", value_name = "IMAGE")]
+    pub runtime_bundle: Option<String>,
+
     /// How the cluster is reached.
     #[command(flatten)]
     pub cluster: ClusterArgs,
@@ -278,6 +283,13 @@ async fn run_kubernetes(args: KubernetesArgs) -> Result<(), ControllerError> {
     let mut config = read_backend_config(&kubernetes_config)?;
     if args.cluster.namespace.is_some() {
         config.namespace = args.cluster.namespace.clone();
+    }
+    if let Some(bundle) = args
+        .runtime_bundle
+        .clone()
+        .filter(|bundle| !bundle.is_empty())
+    {
+        config.runtime_bundle = Some(bundle);
     }
     let access = cluster_access(&args.cluster, config.namespace.clone())?;
     let backend = KubernetesBackend::new(&access, config).map_err(ControllerError::usage)?;

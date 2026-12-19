@@ -272,6 +272,7 @@ impl ExecutionBackend for FakeBackend {
         &self,
         _task_id: &TaskId,
         spec: &TaskLaunchSpec,
+        _task_image: Option<&narsor_protocol::controller::TaskImageRecord>,
     ) -> Result<ResolvedEnvironment, String> {
         let harness = spec
             .harness

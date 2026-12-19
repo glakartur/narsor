@@ -284,3 +284,38 @@ fn a_spec_stored_with_a_repository_or_workflow_image_verifies_and_round_trips() 
         accepted(&spec);
     }
 }
+
+/// Specs written before environments pinned the published task image: a
+/// local one with the sealed `task_image` definition (components, scripts,
+/// secrets and `home`) and a Kubernetes one with the built task image as its
+/// base and the runtime bundle of `runtime.yaml`. Both are only read now.
+/// Stored tasks keep verifying and are written back byte for byte.
+#[test]
+fn a_spec_stored_before_the_published_task_image_verifies_and_round_trips() {
+    let cases = [
+        include_str!(
+            "../fixtures/persisted/launch_spec_local_sealed_task_image_before_published_image.json"
+        ),
+        include_str!(
+            "../fixtures/persisted/launch_spec_kubernetes_task_image_and_bundle_before_published_image.json"
+        ),
+    ];
+    for stored in cases {
+        let pinned = serde_json::from_str::<serde_json::Value>(stored).unwrap()["digest"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let spec: TaskLaunchSpec = serde_json::from_str(stored).expect("the stored spec loads");
+
+        assert!(spec.digest_is_valid());
+        assert_eq!(spec.check_pinned_digest(&pinned), Ok(()));
+        assert!(spec.pinned_environment().unwrap().identity_is_valid());
+        assert_eq!(
+            serde_json::to_string_pretty(&spec).unwrap() + "\n",
+            stored,
+            "written back byte for byte"
+        );
+        accepted(&spec);
+    }
+}
