@@ -203,14 +203,16 @@ pub fn assemble(
     // The local controller builds its Docker-mode image from the sealed
     // definition, so a local task carries it whatever the mode is now.
     let sealed_task_image = match (global, &located) {
-        (Some(global), Some(located)) if !images => {
-            Some(global.seal(&located.script_dir).map_err(|problems| {
-                EnvironmentProblem::new(format!(
-                    "the task image of runtime.yaml cannot be sealed: {}",
-                    problems.join("; ")
-                ))
-            })?)
-        }
+        (Some(global), Some(located)) if !images => Some(
+            global
+                .seal(&located.script_dir, located.sets_dir.as_deref())
+                .map_err(|problems| {
+                    EnvironmentProblem::new(format!(
+                        "the task image of runtime.yaml cannot be sealed: {}",
+                        problems.join("; ")
+                    ))
+                })?,
+        ),
         _ => None,
     };
 

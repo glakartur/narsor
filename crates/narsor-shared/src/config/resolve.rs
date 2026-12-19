@@ -284,12 +284,19 @@ impl Resolved {
         }
         Some(ObserverWorkerConfig {
             server: self.text(SettingKey::ObserverServerUrl).map(str::to_string),
-            secrets_dir: self.text(SettingKey::ObserverSecretsDir).map(PathBuf::from),
+            secrets_dir: self.secrets_dir(),
             script_user: self
                 .text(SettingKey::ObserverScriptUser)
                 .map(str::to_string),
             insecure_same_user: self.text(SettingKey::ObserverInsecureSameUser) == Some("true"),
         })
+    }
+
+    /// The server's secrets directory (`server.observer.secrets_dir`),
+    /// `None` when it is not set. Read whether the observer worker is on or
+    /// not: the fetch secrets of catalog sets are files of it too.
+    pub fn secrets_dir(&self) -> Option<PathBuf> {
+        self.text(SettingKey::ObserverSecretsDir).map(PathBuf::from)
     }
 
     /// One text setting as written, `None` when it is empty (not set).

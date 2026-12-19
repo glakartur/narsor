@@ -6,32 +6,12 @@
 // when its queue file, `automation.yaml` or `check` script changes in the
 // catalogue.
 
-import { html, useEffect, useRef, useState } from '../lib.js';
+import { html } from '../lib.js';
 import { shortId } from '../model.js';
-import { refusalReason } from '../store.js';
+import { ReadState, Spinner, useLoaded } from './read.js';
 import {
   automationState, dateTime, entryAutomationParts, firstLine, lastRunText, modeText, scheduleText,
 } from '../text.js';
-
-/**
- * `load()` again whenever `key` changes; the last data stays while a new
- * read runs, so a refresh does not blank the page.
- */
-function useLoaded(load, key) {
-  const [result, setResult] = useState({ data: null, error: null, loading: true });
-  const latest = useRef(load);
-  latest.current = load;
-  useEffect(() => {
-    let live = true;
-    setResult((old) => ({ ...old, loading: true }));
-    latest.current().then(
-      (data) => { if (live) setResult({ data, error: null, loading: false }); },
-      (error) => { if (live) setResult((old) => ({ data: old.data, error, loading: false })); },
-    );
-    return () => { live = false; };
-  }, [key]);
-  return result;
-}
 
 /** The page: the list of queues, or one queue (`state.queue`). */
 export function Queues({ store, state, onOpenTask }) {
@@ -45,17 +25,6 @@ export function Queues({ store, state, onOpenTask }) {
       : html`<${QueuePage} key=${state.queue} store=${store} queue=${state.queue} tick=${tick} known=${known}
           onOpenTask=${onOpenTask} />`}
   </main>`;
-}
-
-function Spinner({ read }) {
-  return read.loading && read.data ? html` <span class="spinner" aria-hidden="true">⠋</span>` : '';
-}
-
-/** The read state of a page: loading, or the refusal of the read. */
-function ReadState({ read }) {
-  return html`
-    ${read.loading && !read.data && html`<p class="muted">loading…</p>`}
-    ${read.error && html`<p class="role-problem">${refusalReason(read.error)}</p>`}`;
 }
 
 /** The catalogue files that did not load (`[{file, reason}]`). */
@@ -73,7 +42,7 @@ export function Problems({ problems, title }) {
 // The list of queues
 
 function QueueList({ store, tick }) {
-  const read = useLoaded(() => store.api.observerQueues(), tick);
+  const [read] = useLoaded(() => store.api.observerQueues(), tick);
   return html`<section class="pane view-pane">
     <div class="pane-head">
       <h2 class="details-title">Automations<${Spinner} read=${read} /></h2>
@@ -112,7 +81,7 @@ export function QueueTable({ list, onOpen }) {
 // One queue
 
 function QueuePage({ store, queue, tick, known, onOpenTask }) {
-  const read = useLoaded(() => store.api.observerQueue(queue), tick);
+  const [read] = useLoaded(() => store.api.observerQueue(queue), tick);
   return html`<section class="pane view-pane">
     <div class="pane-head">
       <button class="small" onClick=${() => store.openAutomations(null)} aria-label="Back to the list of queues">←</button>

@@ -15,12 +15,14 @@
 
 use std::sync::Arc;
 
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 
 use super::{ApiError, AppState};
+use crate::catalog_sets::{CatalogSets, UpdateRefusal};
 use narsor_engine::controller_protocol::{
     CapabilitiesView, CreateRepositoryRequest, ProtocolError, RepositoryBranchesResponse,
     RepositoryListResponse, RepositoryView, ValidateWorkflowRequest, ValidateWorkflowResponse,
@@ -36,6 +38,7 @@ use narsor_engine::registry::{
 };
 use narsor_engine::tasks::{self, TaskError};
 use narsor_engine::workflows::{WorkflowEntry, WorkflowOrigin, WorkflowResolver};
+use narsor_protocol::controller::{CatalogSetListResponse, CatalogSetUpdateRequest};
 
 /// The largest workflow source validation parses. A definition is a few
 /// kilobytes; anything near this is not one.
@@ -62,6 +65,11 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/control/v1/repositories/{id}/branches",
             get(get_repository_branches),
+        )
+        .route("/control/v1/catalog-sets", get(get_catalog_sets))
+        .route(
+            "/control/v1/catalog-sets/update",
+            post(post_catalog_sets_update),
         )
 }
 
@@ -168,6 +176,7 @@ fn workflow_view(resolver: &WorkflowResolver, entry: WorkflowEntry) -> WorkflowV
     };
     let overrides = entry.is_override();
     let origin_label = entry.origin.label().to_string();
+    let set = entry.origin.set_prefix().map(str::to_string);
     let shadow_labels = entry
         .shadows
         .iter()
@@ -178,7 +187,9 @@ fn workflow_view(resolver: &WorkflowResolver, entry: WorkflowEntry) -> WorkflowV
         source: match entry.origin {
             WorkflowOrigin::BuiltIn => WorkflowSource::BuiltIn,
             WorkflowOrigin::User(_) => WorkflowSource::User,
-            WorkflowOrigin::Root(_) | WorkflowOrigin::File(_) => WorkflowSource::Catalog,
+            WorkflowOrigin::Root(_) | WorkflowOrigin::File(_) | WorkflowOrigin::Set { .. } => {
+                WorkflowSource::Catalog
+            }
         },
         description: entry
             .description
@@ -194,6 +205,7 @@ fn workflow_view(resolver: &WorkflowResolver, entry: WorkflowEntry) -> WorkflowV
         origin_label,
         shadow_labels,
         has_builtin: Some(narsor_engine::workflows::builtin(&entry.name).is_some()),
+        set,
     }
 }
 
@@ -505,6 +517,10 @@ fn registry_refusal(error: RegistryError) -> ProtocolError {
             format!("repository '{id}' is already registered"),
         ),
         RegistryError::NotFound { .. } => ProtocolError::NotFound,
+        RegistryError::SetEntry { .. } => ProtocolError::conflict(
+            "repository_in_set",
+            without_unsafe_chars(&error.to_string()),
+        ),
         RegistryError::InvalidId { .. }
         | RegistryError::InvalidRemote { .. }
         | RegistryError::InvalidBaseImage { .. }
@@ -515,6 +531,68 @@ fn registry_refusal(error: RegistryError) -> ProtocolError {
         other => ProtocolError::Internal(other.to_string()),
     }
 }
+
+// ---------------------------------------------------------------------------
+// Catalog sets
+// ---------------------------------------------------------------------------
+
+/// The sets handle, or `503` on a server that updates no sets.
+fn catalog_sets(state: &AppState) -> Result<Arc<CatalogSets>, ApiError> {
+    state
+        .catalog_sets
+        .clone()
+        .ok_or_else(|| ApiError::Unavailable {
+            code: "catalog_sets_unavailable",
+            message: "this server does not update catalog sets".to_string(),
+        })
+}
+
+/// `GET /control/v1/catalog-sets` — the registered sets with their copy,
+/// their updates and their problems.
+async fn get_catalog_sets(
+    State(state): State<AppState>,
+) -> Result<Json<CatalogSetListResponse>, ApiError> {
+    let sets = catalog_sets(&state)?;
+    Ok(Json(blocking(move || sets.list()).await?))
+}
+
+/// `POST /control/v1/catalog-sets/update` — records the owner's request,
+/// wakes the server loop and answers `202` with the list at once: the
+/// update itself can take minutes (KTD10). The body is a JSON object (`{}`
+/// for every set); a body that is not one, or that has an unknown field, is
+/// a `400` with its reason.
+async fn post_catalog_sets_update(
+    State(state): State<AppState>,
+    payload: Result<Json<CatalogSetUpdateRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<CatalogSetListResponse>), ApiError> {
+    let sets = catalog_sets(&state)?;
+    let Json(request) = payload.map_err(|rejection| ApiError::Request {
+        code: "invalid_request",
+        message: without_unsafe_chars(&rejection.body_text()),
+    })?;
+    let list = blocking(move || {
+        sets.request(request.prefix.as_deref())?;
+        Ok::<_, UpdateRefusal>(sets.list())
+    })
+    .await?
+    .map_err(|refusal| {
+        let message = without_unsafe_chars_multiline(&refusal.to_string());
+        match refusal {
+            UpdateRefusal::Unknown(_) => ApiError::Missing {
+                code: "catalog_set_not_found",
+                message,
+            },
+            UpdateRefusal::NotUsable { .. } => ApiError::Refused {
+                code: "catalog_set_not_usable",
+                message,
+            },
+        }
+    })?;
+    Ok((StatusCode::ACCEPTED, Json(list)))
+}
+
+#[cfg(test)]
+mod catalog_set_tests;
 
 #[cfg(test)]
 mod tests {

@@ -20,6 +20,7 @@ pub use narsor_protocol::controller::WorkspaceRequest;
 use crate::automations::{
     AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
 };
+use crate::domain::catalog_set::{resolve_reference, Lookup, SetItemKind};
 use crate::domain::{
     GitIdentityError, ImageError, ResourceProfile, TaskLaunchSpec, WorkflowDefinition,
 };
@@ -117,6 +118,11 @@ pub enum LaunchError {
     /// A repository entry is broken.
     #[error(transparent)]
     Registry(#[from] RegistryError),
+    /// A workflow or repository name the lookup rule of catalog sets
+    /// refuses: another set's item named in a set, or a plain name more
+    /// than one set has.
+    #[error("{0}")]
+    InvalidReference(String),
 }
 
 impl LaunchError {
@@ -135,6 +141,7 @@ impl LaunchError {
             LaunchError::UnsupportedHarness { .. } => "unsupported_harness",
             LaunchError::InvalidResources(_) => "invalid_resources",
             LaunchError::Registry(_) => "invalid_configuration",
+            LaunchError::InvalidReference(_) => "invalid_reference",
         }
     }
 
@@ -178,6 +185,22 @@ pub trait LaunchResolver: Send + Sync {
             workflow: workflow_id.to_string(),
             message: "this server has no workflow catalogue".to_string(),
         })
+    }
+
+    /// The name `written`, the workflow id or a repository id of a
+    /// create-task request, stands for by the lookup rule of catalog sets
+    /// (KTD12), as `lookup` says where it is written: the owner's request,
+    /// or the script of a set or a local automation's run. A name that
+    /// is not found is returned as written, for the usual "not found"
+    /// error. A resolver without a catalogue finds no item.
+    fn resolve_reference(
+        &self,
+        kind: SetItemKind,
+        written: &str,
+        lookup: Lookup<'_>,
+    ) -> Result<String, LaunchError> {
+        resolve_reference(kind.noun(), written, lookup, |_, _| false, Vec::new)
+            .map_err(LaunchError::InvalidReference)
     }
 
     /// The catalogue's automations and queues, read now (no cache), with a

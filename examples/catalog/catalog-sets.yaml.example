@@ -1,0 +1,40 @@
+# Example registration of catalog sets. The server does not read this file.
+# To use it, copy it to {catalog}/catalog-sets.yaml and change the values.
+# On Kubernetes, put it in the ConfigMap narsor-catalog as the key
+# catalog-sets.yaml; it applies at the next start of the server Pod.
+#
+# The server fetches each set from git, keeps a copy in {catalog}/sets/<prefix>
+# and updates it every 24 h (1 h after a failure). The items of a set have
+# the names <prefix>/<name>, for example team/review.
+# See docs/user/catalogue.md#catalog-sets.
+#
+# Trust: anyone who can push to the tracked ref changes, within a day, the
+# workflows that drive your agents and the automation scripts that run with
+# your automation secrets. Protect the ref, or pin a tag or a commit.
+sets:
+  - prefix: team                 # 1-32 characters of [a-z0-9-]; unique
+    url: https://git.example.com/team/narsor-catalog.git   # https only
+    ref: v1.4.0                  # optional: a branch, a tag or a full commit id;
+                                 # the default branch when unset
+    file: narsor-set.yaml        # the set file, a path in the repository
+    # A file of the server's secrets directory (server.observer.secrets_dir;
+    # on Kubernetes a key of the Secret narsor-observer-secrets). Its content
+    # is the HTTPS token for the fetch. Leave it out for a public repository.
+    secret: team-catalog-token
+    # The task secrets that the set's repositories may name as
+    # git_credential. A set repository that names another one is not usable.
+    credentials: [gitlab-token]
+
+# The set file, in the set repository (narsor-set.yaml above). Paths are
+# relative to the repository root. The item name is the file stem of a file,
+# or the name of a folder.
+#
+#   version: 1                                 # optional, the only version
+#   name: Team tools                           # required
+#   description: Shared review flow
+#   workflows: [workflows/review.yaml]         # files  -> team/review
+#   automations: [automations/ci-green]        # folders -> team/ci-green
+#   queues: [queues/merge-requests.yaml]       # files  -> team/merge-requests
+#   repositories: [repositories/api.yaml]      # files  -> team/api
+#   components: [components/glab]              # folders, for runtime.yaml:
+#                                              #   install: { set: team/glab/install.sh }

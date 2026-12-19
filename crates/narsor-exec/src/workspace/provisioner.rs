@@ -726,33 +726,15 @@ fn clone_without_checkout(
         ));
     }
 
-    let helper = match credential_file {
-        Some(file) => {
-            let file = file.to_string_lossy();
-            if file.contains('\'') || file.contains('\n') {
-                return Err(WorkspaceError::io(
-                    file.as_ref(),
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "a credential file path may not contain a quote or a newline",
-                    ),
-                ));
-            }
-            Some(format!(
-                "credential.helper=!f() {{ test \"$1\" = get || exit 0; \
-                 printf 'username=x-access-token\\n'; \
-                 printf 'password=%s\\n' \"$(cat '{file}')\"; }}; f"
-            ))
-        }
-        None => None,
-    };
+    let helper = credential_file
+        .map(pinned_credential_helper)
+        .transpose()
+        .map_err(|error| WorkspaceError::io(credential_file.unwrap_or(target), error))?;
 
     let target_arg = target.to_string_lossy().into_owned();
     let mut clone: Vec<&str> = Vec::new();
     if let Some(helper) = &helper {
-        // The empty value first drops every helper the image configured, so
-        // the pinned credential is the only one git asks.
-        clone.extend(["-c", "credential.helper=", "-c", helper.as_str()]);
+        clone.extend(pinned_credential_args(helper));
     }
     clone.extend([
         "clone",
@@ -764,6 +746,33 @@ fn clone_without_checkout(
     ]);
     run_git_with(repository, &clone, access)?;
     Ok(target_arg)
+}
+
+/// The `credential.helper=...` value of a one-shot credential helper that
+/// reads the HTTPS token from `file` itself: the token is never an argument,
+/// an environment variable or a line of `.git/config`. The helper answers
+/// with the user name `x-access-token`, which GitHub and GitLab both accept
+/// for a token. Refused when the path holds a quote or a newline.
+pub(crate) fn pinned_credential_helper(file: &Path) -> io::Result<String> {
+    let file = file.to_string_lossy();
+    if file.contains('\'') || file.contains('\n') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a credential file path may not contain a quote or a newline",
+        ));
+    }
+    Ok(format!(
+        "credential.helper=!f() {{ test \"$1\" = get || exit 0; \
+         printf 'username=x-access-token\\n'; \
+         printf 'password=%s\\n' \"$(cat '{file}')\"; }}; f"
+    ))
+}
+
+/// The git options that make `helper` (from [`pinned_credential_helper`])
+/// the only credential helper: the empty value first drops every helper the
+/// image configured, so the pinned credential is the only one git asks.
+pub(crate) fn pinned_credential_args(helper: &str) -> [&str; 4] {
+    ["-c", "credential.helper=", "-c", helper]
 }
 
 pub fn clone_pinned_commit(
@@ -1005,6 +1014,13 @@ pub(crate) fn redact_credentials(text: &str) -> String {
 
     out.push_str(rest);
     out
+}
+
+/// `text` without the credentials of the remote `url` or of any other URL
+/// in it. Git repeats a remote as it was written, and that may hold a token
+/// in a form [`redact_credentials`] alone does not see.
+pub(crate) fn redact_remote(text: &str, url: &str) -> String {
+    redact_credentials(&text.replace(url, &narsor_shared::git::without_credentials(url)))
 }
 
 /// Rejects a remote `git` would not read as a plain URL.

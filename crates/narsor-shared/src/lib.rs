@@ -37,4 +37,5 @@ pub mod kube_access;
 pub mod kubernetes_backend;
 pub mod pkce;
 pub mod process_liveness;
+pub mod qualified_name;
 pub mod run_paths;

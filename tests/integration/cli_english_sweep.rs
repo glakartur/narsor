@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use chrono::{Duration, Utc};
 use clap::Parser;
+use narsor::cli::catalog_set_text::{catalog_set_list_output, catalog_set_update_output};
 use narsor::cli::task_text;
 use narsor::cli::Cli;
 use narsor_api_client::api::token::TokenSource;
@@ -24,11 +25,13 @@ use narsor_engine::orchestration::{
     ControlPlane, ControllerReport, LeaseToken, Observation, ObservedSummary, OwnerCommand,
 };
 use narsor_engine::persistence::ServerStatePaths;
+use narsor_exec::catalog_sets::{FetchError, SetFetcher, SetSync};
 use narsor_protocol::controller::{
     CreateTaskRequest, LaunchRequest, MoveTaskRequest, MoveTaskTarget, SubmitCommentRequest,
     TaskSummary,
 };
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
+use narsor_server::catalog_sets::CatalogSets;
 
 const TASK: &str = "task-sweep";
 
@@ -303,6 +306,77 @@ async fn the_cli_texts_of_a_task_in_each_state_are_english() {
     assert!(
         polish.is_empty(),
         "Polish text in the CLI output: {polish:#?}"
+    );
+}
+
+/// A fetcher whose every fetch fails, as a repository that is gone does.
+struct GoneRepository;
+
+impl SetFetcher for GoneRepository {
+    fn fetch(
+        &self,
+        _url: &str,
+        _git_ref: Option<&str>,
+        _credential_file: Option<&std::path::Path>,
+        _target: &std::path::Path,
+    ) -> Result<String, FetchError> {
+        Err(FetchError::Refused(
+            "the repository was not found".to_string(),
+        ))
+    }
+}
+
+#[test]
+fn the_catalog_set_texts_and_refusals_are_english() {
+    let root = std::env::temp_dir().join(format!("narsor-sweep-sets-{}", uuid::Uuid::new_v4()));
+    let catalog = root.join("catalog");
+    fs::create_dir_all(&catalog).unwrap();
+    fs::write(
+        catalog.join("catalog-sets.yaml"),
+        "sets:\n  - prefix: team\n    url: https://git.example.com/team/sets.git\n    \
+         file: narsor-set.yaml\n  - prefix: ops\n    url: https://git.example.com/ops/sets.git\n    \
+         file: narsor-set.yaml\n  - prefix: ops\n    url: https://git.example.com/b.git\n    \
+         file: narsor-set.yaml\n  - prefix: Bad_Prefix\n    url: http://localhost/x.git\n    \
+         file: narsor-set.yaml\n",
+    )
+    .unwrap();
+    let sets = CatalogSets::new(SetSync::new(
+        catalog,
+        Arc::new(GoneRepository),
+        None,
+        root.join("status"),
+    ));
+    let now = Utc::now();
+    let mut texts: Vec<String> = ["nope", "Bad_Prefix"]
+        .into_iter()
+        .filter_map(|prefix| sets.request(Some(prefix)).err())
+        .map(|refusal| refusal.to_string())
+        .collect();
+    sets.request(None).unwrap();
+    texts.push(catalog_set_list_output(&sets.list(), now));
+    sets.run_pass(now);
+    let listing = sets.list();
+    let prefixes: Vec<String> = listing.sets.iter().map(|set| set.prefix.clone()).collect();
+    texts.push(catalog_set_list_output(&listing, now));
+    // No attempt before the request: every problem is from the update.
+    let before = prefixes
+        .iter()
+        .map(|prefix| (prefix.clone(), None))
+        .collect();
+    texts.push(catalog_set_update_output(&listing, &prefixes, &before, now));
+    let _ = fs::remove_dir_all(&root);
+
+    assert!(
+        listing
+            .sets
+            .iter()
+            .any(|set| set.last_attempt_at.is_some() && !set.problems.is_empty()),
+        "the sweep reads a set with problems: {listing:?}"
+    );
+    let polish: Vec<&String> = texts.iter().filter(|text| is_polish(text)).collect();
+    assert!(
+        polish.is_empty(),
+        "Polish text in the catalog set output: {polish:#?}"
     );
 }
 

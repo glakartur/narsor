@@ -21,6 +21,7 @@ use narsor_protocol::internal::{
 
 use crate::auth_gate::NetworkAuth;
 use crate::bootstrap::BootstrapReport;
+use crate::catalog_sets::CatalogSets;
 use crate::gateway_secret::{require_gateway_secret, GatewaySecret};
 
 /// The bootstrap status route.
@@ -117,17 +118,20 @@ struct SleepStatusState {
     control: Arc<ProtocolService>,
     auth: Arc<NetworkAuth>,
     observers_enabled: bool,
+    catalog_sets: Option<Arc<CatalogSets>>,
 }
 
 /// `GET /internal/v1/sleep-status` for the gateway, behind the gateway
 /// secret. `observers_enabled`: whether this server runs its observer
 /// worker; without it the automations' schedule cannot keep the instance
-/// awake.
+/// awake. `catalog_sets`: the server's set updates; while one runs the
+/// answer is `busy`, so the gateway does not stop the server during a fetch.
 pub fn sleep_status_routes(
     control: Arc<ProtocolService>,
     auth: Arc<NetworkAuth>,
     secret: Arc<GatewaySecret>,
     observers_enabled: bool,
+    catalog_sets: Option<Arc<CatalogSets>>,
 ) -> Router {
     Router::new()
         .route(SLEEP_STATUS_PATH, get(sleep_status))
@@ -135,6 +139,7 @@ pub fn sleep_status_routes(
             control,
             auth,
             observers_enabled,
+            catalog_sets,
         }))
         .layer(axum::middleware::from_fn_with_state(
             secret,
@@ -143,6 +148,14 @@ pub fn sleep_status_routes(
 }
 
 async fn sleep_status(State(state): State<Arc<SleepStatusState>>) -> Json<SleepStatus> {
+    if state
+        .catalog_sets
+        .as_ref()
+        .is_some_and(|sets| sets.is_busy())
+    {
+        tracing::debug!("sleep status: busy: a catalog set is being updated");
+        return Json(SleepStatus::Busy);
+    }
     let control = Arc::clone(&state.control);
     let observers_enabled = state.observers_enabled;
     // File reads under advisory locks: keep them off the async workers.

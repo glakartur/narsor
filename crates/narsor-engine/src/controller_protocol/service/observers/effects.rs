@@ -5,6 +5,10 @@
 //! create task   a run whose phase is not `check`
 //!                                     → refused (not_a_check_run)
 //!               no installation owner (unclaimed)       → refused
+//!               run of a set automation (`<prefix>/<name>`)
+//!                                     → a plain workflow name or repository
+//!                                       id the set has becomes
+//!                                       `<prefix>/<name>`, then as below
 //!               otherwise             → create_task with the request as the
 //!                                       owner sends it, owned by the
 //!                                       installation owner, provenance of
@@ -37,7 +41,7 @@
 
 use crate::automations::HookPhase;
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
-use crate::controller_protocol::service::tasks::launch_refusal;
+use crate::controller_protocol::service::tasks::{launch_refusal, run_lookup};
 use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::*;
 use crate::domain::TaskId;
@@ -105,11 +109,15 @@ impl ProtocolService {
     ) -> ProtocolResult<ObserverEffectResponse> {
         let scope = self.effect_scope(run_id)?;
         // No version given: the catalogue's, as the owner's CLI asks the
-        // workflow list for it (a run token cannot list workflows).
+        // workflow list for it (a run token cannot list workflows). The
+        // names are resolved on a copy: the task's creation resolves the
+        // request as written, in the run's set or the local catalogue.
         if request.launch.workflow_version == 0 {
+            let mut resolved = request.launch.clone();
+            self.resolve_launch_names(run_lookup(&run_id.key.automation), &mut resolved)?;
             request.launch.workflow_version = self
                 .launch
-                .workflow_definition(&request.launch.workflow_id)
+                .workflow_definition(&resolved.workflow_id)
                 .map_err(launch_refusal)?
                 .version;
         }

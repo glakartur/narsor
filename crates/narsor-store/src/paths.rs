@@ -17,6 +17,8 @@
 //! {catalog}/queues/{name}.yaml       -- queues served by automations
 //! {catalog}/runtime/runtime.yaml     -- runtime catalogue: bundle, tools,
 //! {catalog}/runtime/components/…        task image and the scripts it names
+//! {catalog}/catalog-sets.yaml        -- registered shared catalog sets
+//! {catalog}/sets/{prefix}/…          -- local copies of the shared sets
 //!
 //! {state}/narsor-server/…            -- ServerStatePaths: the server's own state
 //!     daemon.instance.lock            -- held by the running daemon
@@ -26,11 +28,13 @@
 //!                                        controller identities, runner sessions
 //!     materials/…                     -- bounded task materials (U9): manifests
 //!                                        and blobs, outside any workspace
+//!     catalog-sets/{prefix}.json      -- status of each shared catalog set
 //!     observer-queues/entries/…       -- entries of observer queues (wait
 //!                                        episodes of decision gates)
 //!     observer-queues/automations/{queue}/{automation}/…
 //!                                     -- runtime state of a catalogue (queue,
-//!                                        automation) pair: runs, run errors
+//!                                        automation) pair: runs, run errors;
+//!                                        each name through `encode_segment`
 //!
 //! {storage}/executions/{id}/…        -- StatePaths: one task storage, written
 //! {storage}/launch-specs/{task}.json    by its runner
@@ -53,8 +57,8 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_ROOT: &str = "./.narsor";
 
 pub use narsor_shared::catalog_paths::{
-    CatalogPaths, AUTOMATIONS_DIR, COMPONENTS_DIR, PROFILES_DIR, QUEUES_DIR, REPOSITORIES_DIR,
-    RUNTIME_DIR, RUNTIME_FILE, WORKFLOWS_DIR,
+    CatalogPaths, AUTOMATIONS_DIR, CATALOG_SETS_FILE, COMPONENTS_DIR, PROFILES_DIR, QUEUES_DIR,
+    REPOSITORIES_DIR, RUNTIME_DIR, RUNTIME_FILE, SETS_DIR, WORKFLOWS_DIR,
 };
 
 /// Directory holding every execution workspace, under the work root.
@@ -302,6 +306,11 @@ pub const AUTOMATION_STATE_LOCK_FILE: &str = "state.lock";
 /// Directory of the execution errors of a pair's runs (failed or lost
 /// runs only).
 pub const AUTOMATION_ERRORS_DIR: &str = "errors";
+
+/// The status files of the shared catalog sets, one `<prefix>.json` each:
+/// attempt times, the next attempt, the registration fingerprint and
+/// problems. The copies themselves live under the catalog root.
+pub const CATALOG_SETS_STATUS_DIR: &str = "catalog-sets";
 
 /// The runtime state of observer queues, directly under the state root
 /// (see `narsor_engine::observers::store`): the queue entries, and the
@@ -773,14 +782,17 @@ impl ServerStatePaths {
         self.observer_queues_dir().join(AUTOMATION_STATES_DIR)
     }
 
-    /// `{state}/narsor-server/observer-queues/automations/{queue}`
+    /// `{state}/narsor-server/observer-queues/automations/{queue}`, the
+    /// queue name through [`encode_segment`].
     pub fn automation_queue_dir(&self, queue: &str) -> PathBuf {
-        self.automation_states_dir().join(queue)
+        self.automation_states_dir().join(encode_segment(queue))
     }
 
-    /// `{state}/narsor-server/observer-queues/automations/{queue}/{automation}`
+    /// `{state}/narsor-server/observer-queues/automations/{queue}/{automation}`,
+    /// each name through [`encode_segment`].
     pub fn automation_state_dir(&self, queue: &str, automation: &str) -> PathBuf {
-        self.automation_queue_dir(queue).join(automation)
+        self.automation_queue_dir(queue)
+            .join(encode_segment(automation))
     }
 
     /// `{state}/narsor-server/observer-queues/automations/{queue}/{automation}/state.json`
@@ -805,6 +817,12 @@ impl ServerStatePaths {
     pub fn automation_error_file(&self, queue: &str, automation: &str, sequence: u64) -> PathBuf {
         self.automation_errors_dir(queue, automation)
             .join(event_file_name(sequence))
+    }
+
+    /// `{state}/narsor-server/catalog-sets`: the status files of the
+    /// shared catalog sets.
+    pub fn catalog_sets_dir(&self) -> PathBuf {
+        self.dir.join(CATALOG_SETS_STATUS_DIR)
     }
 
     /// `{state}/narsor-server/observer-queues`
@@ -915,6 +933,21 @@ impl Default for WorkPaths {
     fn default() -> Self {
         Self::new(DEFAULT_ROOT)
     }
+}
+
+/// The state path segment of a queue or automation name: the qualified
+/// name `<prefix>/<name>` of a shared catalog set's item maps `/` to `+`, so
+/// it stays one folder. Injective: no name or prefix holds `+` or `/`
+/// otherwise. `~` is not used, because it separates the parts of a run id.
+pub fn encode_segment(name: &str) -> String {
+    name.replace('/', "+")
+}
+
+/// The queue or automation name of a state path segment, the inverse of
+/// [`encode_segment`]. A reader that builds a name from a folder name
+/// decodes it first.
+pub fn decode_segment(segment: &str) -> String {
+    segment.replace('+', "/")
 }
 
 /// Renders the file name of an event: zero-padded sequence plus `.json`.

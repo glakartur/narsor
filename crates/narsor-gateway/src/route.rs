@@ -3,9 +3,10 @@
 //!
 //! The path is never decoded or normalized: anything that could make the
 //! instance's own router see another path than the gateway checked — a dot
-//! segment, an encoded dot, slash or backslash, a backslash, an empty
-//! segment — is refused, so a request can never reach another instance or
-//! the internal routes.
+//! segment, an encoded dot or backslash, a backslash, an empty segment, or
+//! a dot or empty part around an encoded slash — is refused, so a request
+//! can never reach another instance or the internal routes. An encoded
+//! slash inside a segment (`team%2Fapi`) passes unchanged.
 
 use narsor_shared::dns_name::is_dns_label;
 
@@ -97,7 +98,11 @@ fn upstream_of(rest: &str, query: Option<&str>) -> Result<String, RouteError> {
     if !rest.starts_with('/') || has_trick(rest) {
         return Err(RouteError::Malformed);
     }
-    if rest == "/internal" || rest.starts_with("/internal/") {
+    // `/internal%2F...` too: a proxy behind the gateway could decode it.
+    if rest == "/internal"
+        || rest.starts_with("/internal/")
+        || rest.to_ascii_lowercase().starts_with("/internal%2f")
+    {
         return Err(RouteError::NotInstance);
     }
     Ok(match query {
@@ -107,26 +112,33 @@ fn upstream_of(rest: &str, query: Option<&str>) -> Result<String, RouteError> {
 }
 
 /// Whether the path (after the user) could be read as another path: a
-/// backslash, an encoded dot, slash or backslash, a dot segment, or an
-/// empty segment (`/` alone is the root, not an empty segment).
+/// backslash, an encoded dot or backslash, a dot segment, or an empty
+/// segment (`/` alone is the root, not an empty segment).
+///
+/// An encoded slash (`%2F`) may stay inside a segment: the instance's router
+/// reads it as part of one segment, and a qualified name (`team%2Fapi`)
+/// needs it. Each part between encoded slashes must still be a real name,
+/// so a proxy that decodes `%2F` sees no dot or empty segment either.
 fn has_trick(path: &str) -> bool {
     if path.contains('\\') {
         return true;
     }
     let lower = path.to_ascii_lowercase();
-    if ["%2e", "%2f", "%5c"]
-        .iter()
-        .any(|code| lower.contains(code))
-    {
+    if ["%2e", "%5c"].iter().any(|code| lower.contains(code)) {
         return true;
     }
-    if path == "/" {
+    if lower == "/" {
         return false;
     }
-    let segments: Vec<&str> = path[1..].split('/').collect();
+    let segments: Vec<&str> = lower[1..].split('/').collect();
     let last = segments.len() - 1;
     segments.iter().enumerate().any(|(index, segment)| {
-        matches!(*segment, "." | "..") || (segment.is_empty() && index != last)
+        if segment.is_empty() {
+            return index != last;
+        }
+        segment
+            .split("%2f")
+            .any(|part| matches!(part, "" | "." | ".."))
     })
 }
 
@@ -167,7 +179,27 @@ mod tests {
             ("/u/alice/%2e%2e/bob/control", Err(RouteError::Malformed)),
             ("/u/alice/%2E./bob/control", Err(RouteError::Malformed)),
             ("/u/alice/./control", Err(RouteError::Malformed)),
-            ("/u/alice/a%2fb", Err(RouteError::Malformed)),
+            (
+                "/u/alice/control/v1/repositories/team%2Fapi/branches",
+                routed("alice", "/control/v1/repositories/team%2Fapi/branches"),
+            ),
+            (
+                "/u/alice/control/v1/observer-queues/team%2freview",
+                routed("alice", "/control/v1/observer-queues/team%2freview"),
+            ),
+            (
+                "/u/alice/observer/v1/runs/team%2Freview~team%2Fci-green~1/tasks",
+                routed(
+                    "alice",
+                    "/observer/v1/runs/team%2Freview~team%2Fci-green~1/tasks",
+                ),
+            ),
+            ("/u/alice/a%2F..", Err(RouteError::Malformed)),
+            ("/u/alice/..%2Fa", Err(RouteError::Malformed)),
+            ("/u/alice/%2Fetc", Err(RouteError::Malformed)),
+            ("/u/alice/a%2F", Err(RouteError::Malformed)),
+            ("/u/alice/a%2F%2Fb", Err(RouteError::Malformed)),
+            ("/u/alice/a%2F.%2Fb", Err(RouteError::Malformed)),
             ("/u/alice/a%5Cb", Err(RouteError::Malformed)),
             ("/u/alice/control\\v1", Err(RouteError::Malformed)),
             ("/u/alice//internal/v1/ready", Err(RouteError::Malformed)),
@@ -176,6 +208,10 @@ mod tests {
                 Err(RouteError::NotInstance),
             ),
             ("/u/alice/internal", Err(RouteError::NotInstance)),
+            (
+                "/u/alice/internal%2Fv1%2Fready",
+                Err(RouteError::NotInstance),
+            ),
         ];
         for (path, expected) in cases {
             assert_eq!(route(path), expected, "{path}");
@@ -215,7 +251,12 @@ mod tests {
                 "/a/../b",
                 Err(RouteError::Malformed),
             ),
-            ("alice.narsor.example", "/a%2fb", Err(RouteError::Malformed)),
+            ("alice.narsor.example", "/a%2fb", routed("alice", "/a%2fb")),
+            (
+                "alice.narsor.example",
+                "/a%2f..",
+                Err(RouteError::Malformed),
+            ),
             ("alice.narsor.example", "", routed("alice", "/")),
         ];
         for (host, target, expected) in cases {

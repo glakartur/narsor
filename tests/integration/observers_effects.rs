@@ -75,13 +75,52 @@ impl Fixture {
     }
 
     fn owned_by(owner: Option<OwnerRef>) -> Self {
+        Self::seeded(owner, |root| {
+            automation(root, AUTOMATION, CHECK_SCRIPT, &[]);
+            always_queue(root, QUEUE, AUTOMATION, "{interval_secs: 300}");
+        })
+    }
+
+    /// The `always` queue `team/intake` of the set `team`, served by the
+    /// set's `ci-green`, with a `review` workflow in the set and locally.
+    fn of_a_set() -> Self {
+        Self::seeded(Some(installation_owner()), |root| {
+            let review = crate::environment_support::workflow_yaml(
+                "review",
+                Some(&crate::environment_support::workflow_image()),
+            );
+            write(root, "workflows/review.yaml", &review);
+            // The set's copy is version 2, so a task shows which one it runs.
+            write(
+                root,
+                "sets/team/workflows/review.yaml",
+                &review.replace("version: 1", "version: 2"),
+            );
+            write(
+                root,
+                "sets/team/automations/ci-green/automation.yaml",
+                "description: set automation\n",
+            );
+            write(
+                root,
+                "sets/team/automations/ci-green/check.sh",
+                CHECK_SCRIPT,
+            );
+            write(
+                root,
+                "sets/team/queues/intake.yaml",
+                "automations: [ci-green]\nmode: always\nschedule: {interval_secs: 300}\n",
+            );
+        })
+    }
+
+    fn seeded(owner: Option<OwnerRef>, seed: impl FnOnce(&std::path::Path)) -> Self {
         let root =
             std::env::temp_dir().join(format!("narsor-obs-effects-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let resolver = crate::environment_support::seeded_resolver(&root);
         write(&root, "workflows/triage.yaml", &triage_yaml());
-        automation(&root, AUTOMATION, CHECK_SCRIPT, &[]);
-        always_queue(&root, QUEUE, AUTOMATION, "{interval_secs: 300}");
+        seed(&root);
         let clock = Arc::new(ManualClock(Mutex::new(
             Utc.with_ymd_and_hms(2026, 11, 13, 12, 0, 0).unwrap(),
         )));
@@ -304,4 +343,115 @@ fn an_owner_key_with_the_observer_prefix_is_refused() {
         }
         other => panic!("expected a 400, got {other:?}"),
     }
+}
+
+#[test]
+fn a_set_run_creates_its_task_from_the_sets_workflow_first_then_the_local_one() {
+    // KTD12: a plain workflow name of a set automation's task resolves in
+    // the run's set first.
+    let fx = Fixture::of_a_set();
+    let run = fx.claim();
+    assert_eq!(run.run_id.to_string(), "team/intake~team/ci-green~1");
+    let review = json!({"launch": {"workflow_id": "review", "workflow_version": 0}});
+    let version_of = |response: ObserverEffectResponse| {
+        let task_id = TaskId::parse(response.task_id.unwrap()).unwrap();
+        let record = fx.service.control_plane().task(&task_id).unwrap();
+        record.launch_spec.workflow_version
+    };
+
+    let from_set = fx.create(&run, review.clone()).unwrap();
+    fs::remove_file(fx.root.join("sets/team/workflows/review.yaml")).unwrap();
+    let local = fx.create(&run, review).unwrap();
+    fx.finish(&run);
+
+    assert_eq!(version_of(from_set), 2, "the set's review");
+    assert_eq!(version_of(local), 1, "the local review");
+    let record = fx
+        .service
+        .observers()
+        .load(&run.run_id.key)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.last_run.unwrap().status, RunStatus::Succeeded);
+}
+
+#[test]
+fn a_plain_name_finds_the_one_set_for_the_owner_but_never_another_set_for_a_set_run() {
+    // KTD12: in the owner's request, a plain name that is not local is the
+    // item of the one set that has it; in a set, no qualified name is
+    // used and another set is never reached.
+    let fx = Fixture::of_a_set();
+    let image = crate::environment_support::workflow_image();
+    let yaml = |name: &str| crate::environment_support::workflow_yaml(name, Some(&image));
+    write(&fx.root, "sets/ops/workflows/deploy.yaml", &yaml("deploy"));
+    write(&fx.root, "sets/ops/workflows/lint.yaml", &yaml("lint"));
+    write(&fx.root, "sets/team/workflows/lint.yaml", &yaml("lint"));
+    let request = |workflow: &str| -> CreateTaskRequest {
+        serde_json::from_value(json!({"launch": {"workflow_id": workflow, "workflow_version": 1}}))
+            .unwrap()
+    };
+    let refusal = |error: ProtocolError| match error {
+        ProtocolError::BadRequest { message, .. } => message,
+        other => panic!("expected a 400, got {other:?}"),
+    };
+
+    let owners = fx
+        .service
+        .create_task(&installation_owner(), request("deploy"))
+        .unwrap();
+    let ambiguous = fx
+        .service
+        .create_task(&installation_owner(), request("lint"))
+        .unwrap_err();
+    let run = fx.claim();
+    let foreign = fx.create(
+        &run,
+        json!({"launch": {"workflow_id": "ops/deploy", "workflow_version": 0}}),
+    );
+    let not_in_set = fx.create(
+        &run,
+        json!({"launch": {"workflow_id": "deploy", "workflow_version": 0}}),
+    );
+    fx.finish(&run);
+
+    assert_eq!(owners.workflow_id, "ops/deploy");
+    assert_eq!(
+        refusal(ambiguous),
+        "workflow 'lint' is in more than one catalog set: ops/lint, team/lint; \
+         use the qualified name"
+    );
+    let foreign = refusal(foreign.unwrap_err());
+    assert!(foreign.contains("chosen by the instance"), "{foreign}");
+    let not_in_set = refusal(not_in_set.unwrap_err());
+    assert!(not_in_set.contains("'deploy'"), "{not_in_set}");
+}
+
+#[test]
+fn a_local_automation_run_names_a_set_workflow_by_its_qualified_name() {
+    // KTD12: the script of a local automation is local catalogue content.
+    let fx = Fixture::seeded(Some(installation_owner()), |root| {
+        automation(root, AUTOMATION, CHECK_SCRIPT, &[]);
+        always_queue(root, QUEUE, AUTOMATION, "{interval_secs: 300}");
+        let image = crate::environment_support::workflow_image();
+        write(
+            root,
+            "sets/ops/workflows/deploy.yaml",
+            &crate::environment_support::workflow_yaml("deploy", Some(&image)),
+        );
+    });
+    let run = fx.claim();
+    let launch =
+        |workflow: &str| json!({"launch": {"workflow_id": workflow, "workflow_version": 0}});
+
+    let plain = fx.create(&run, launch("deploy")).unwrap_err();
+    let qualified = fx.create(&run, launch("ops/deploy")).unwrap();
+    fx.finish(&run);
+
+    match plain {
+        ProtocolError::BadRequest { message, .. } => {
+            assert!(message.ends_with("qualified name: ops/deploy"), "{message}")
+        }
+        other => panic!("expected a 400, got {other:?}"),
+    }
+    assert_eq!(qualified.outcome, ObserverEffectOutcome::Created);
 }

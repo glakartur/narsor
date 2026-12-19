@@ -1,0 +1,212 @@
+//! The owner routes of the shared catalog sets and a qualified repository
+//! id in a path, sent in process through the daemon's router.
+
+use std::sync::{Arc, Mutex};
+
+use axum::body::{to_bytes, Body};
+use axum::http::{header, Request, StatusCode};
+use axum::Router;
+use narsor_engine::controller_protocol::ProtocolService;
+use narsor_engine::orchestration::ControlPlane;
+use narsor_engine::persistence::ServerStatePaths;
+use narsor_engine::registry::{BranchListError, BranchLister};
+use serde_json::Value;
+use tower::ServiceExt as _;
+
+use crate::api::ApiServices;
+use crate::auth_gate::OwnerAuth;
+use crate::catalog_sets::test_support::{commit, now, team_sets, Answer, FakeFetcher, Scratch};
+use crate::catalog_sets::CatalogSets;
+use crate::controller_protocol::test_support::NoLaunches;
+
+const TOKEN: &str = "owner-token";
+
+/// Records the remotes it is asked about; answers `main`.
+#[derive(Default)]
+struct Branches(Mutex<Vec<String>>);
+
+impl BranchLister for Branches {
+    fn list_branches(&self, remote: &str) -> Result<Vec<String>, BranchListError> {
+        self.0.lock().unwrap().push(remote.to_string());
+        Ok(vec!["main".to_string()])
+    }
+}
+
+fn router(scratch: &Scratch, sets: &Arc<CatalogSets>, branches: Arc<Branches>) -> Router {
+    let control = ProtocolService::new(
+        ControlPlane::new(ServerStatePaths::new(scratch.0.join("state"))),
+        Arc::new(NoLaunches {
+            catalog: scratch.catalog(),
+        }),
+    );
+    super::super::router(
+        OwnerAuth::Trusted {
+            token: TOKEN.to_string(),
+        },
+        scratch.catalog(),
+        ApiServices {
+            control: Some(Arc::new(control)),
+            catalog_sets: Some(Arc::clone(sets)),
+            branch_lister: Some(branches),
+            ..ApiServices::default()
+        },
+    )
+}
+
+async fn send(
+    router: &Router,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    body: &str,
+) -> (StatusCode, Value) {
+    let mut request = Request::builder().method(method).uri(uri);
+    if let Some(token) = token {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let request = request
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn only_the_owner_lists_and_updates_sets_and_a_refused_update_requests_nothing() {
+    let scratch = Scratch::new();
+    let sets = team_sets(&scratch, FakeFetcher::serving(&commit('a')));
+    let router = router(&scratch, &sets, Arc::default());
+
+    for (method, uri) in [
+        ("GET", "/control/v1/catalog-sets"),
+        ("POST", "/control/v1/catalog-sets/update"),
+    ] {
+        for token in [None, Some("wrong")] {
+            let (status, _) = send(&router, method, uri, token, r#"{"prefix":"team"}"#).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri} {token:?}");
+        }
+    }
+    assert!(!sets.list().sets[0].requested);
+}
+
+#[tokio::test]
+async fn an_update_request_is_accepted_at_once_and_the_next_pass_fetches_the_set() {
+    let scratch = Scratch::new();
+    let fetcher = FakeFetcher::serving(&commit('a'));
+    let sets = team_sets(&scratch, Arc::clone(&fetcher));
+    sets.run_pass(now());
+    let router = router(&scratch, &sets, Arc::default());
+
+    let (status, body) = send(
+        &router,
+        "POST",
+        "/control/v1/catalog-sets/update",
+        Some(TOKEN),
+        r#"{"prefix":"team"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body["sets"][0]["requested"], true);
+
+    sets.run_pass(now());
+    assert_eq!(
+        fetcher.calls(),
+        2,
+        "requested, so due before its next attempt"
+    );
+    assert!(!sets.list().sets[0].requested);
+}
+
+#[tokio::test]
+async fn an_unknown_prefix_is_not_found_by_name_and_an_unknown_field_is_a_bad_request() {
+    let scratch = Scratch::new();
+    let sets = team_sets(&scratch, FakeFetcher::serving(&commit('a')));
+    let router = router(&scratch, &sets, Arc::default());
+    let update = |body: &'static str| {
+        let router = router.clone();
+        async move {
+            send(
+                &router,
+                "POST",
+                "/control/v1/catalog-sets/update",
+                Some(TOKEN),
+                body,
+            )
+            .await
+        }
+    };
+
+    let (status, body) = update(r#"{"prefix":"nope"}"#).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        body["message"].as_str().unwrap().contains("'nope'"),
+        "{body}"
+    );
+
+    let (status, _) = update(r#"{"prefx":"team"}"#).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!sets.list().sets[0].requested);
+}
+
+#[tokio::test]
+async fn the_list_shows_the_copy_and_the_last_problem_without_the_url_credentials() {
+    let scratch = Scratch::new();
+    let fetcher = FakeFetcher::serving(&commit('a'));
+    let sets = team_sets(&scratch, Arc::clone(&fetcher));
+    sets.run_pass(now());
+    fetcher.answer(Answer::Fail("the host did not answer".to_string()));
+    sets.run_pass(now() + chrono::Duration::days(2));
+    let router = router(&scratch, &sets, Arc::default());
+
+    let (status, body) = send(&router, "GET", "/control/v1/catalog-sets", Some(TOKEN), "").await;
+
+    assert_eq!(status, StatusCode::OK);
+    let set = &body["sets"][0];
+    assert_eq!(set["commit"], commit('a'));
+    assert_eq!(set["updated_at"], serde_json::to_value(now()).unwrap());
+    assert!(
+        set["problems"][0]
+            .as_str()
+            .unwrap()
+            .contains("did not answer"),
+        "{set}"
+    );
+    assert_eq!(set["url"], "https://git.example.com/team/catalog.git");
+    assert!(!body.to_string().contains("s3cret"), "{body}");
+}
+
+#[tokio::test]
+async fn an_encoded_qualified_repository_id_reaches_the_branch_listing_as_one_id() {
+    let scratch = Scratch::new();
+    let sets = team_sets(&scratch, FakeFetcher::serving(&commit('a')));
+    let repository = scratch.catalog().join("sets/team/repositories");
+    std::fs::create_dir_all(&repository).unwrap();
+    std::fs::write(
+        repository.join("api.yaml"),
+        "name: API\nprovider: git\nremote: https://example.com/team/api.git\n",
+    )
+    .unwrap();
+    let branches = Arc::new(Branches::default());
+    let router = router(&scratch, &sets, Arc::clone(&branches));
+
+    let (status, body) = send(
+        &router,
+        "GET",
+        "/control/v1/repositories/team%2Fapi/branches",
+        Some(TOKEN),
+        "",
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        *branches.0.lock().unwrap(),
+        ["https://example.com/team/api.git"]
+    );
+}

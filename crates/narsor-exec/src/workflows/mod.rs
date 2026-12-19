@@ -25,6 +25,16 @@
 //! built-in, edit it, and every later `run` picks up the edited one. The name
 //! may be written with or without a `.yaml`/`.yml` suffix.
 //!
+//! # Workflows of a shared catalog set
+//!
+//! A qualified name `<prefix>/<name>` is looked up only in the local copy of
+//! the set, `{root}/sets/<prefix>/workflows/<name>.yaml` (then `.yml`), and
+//! never in the user directory or the built-ins. A local name cannot hold
+//! `/`, so a set workflow never shadows a local one, and a local one never
+//! shadows a set workflow. When a definition is loaded, its `watch.queue`
+//! and repository ids are resolved by the lookup rule of catalog sets
+//! ([`ResolvedWorkflow::load`]).
+//!
 //! # Nothing here reads the environment twice
 //!
 //! The user directory is resolved from the environment **once**, when the
@@ -39,7 +49,13 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::domain::{ValidationError, WorkflowDefinition};
+use crate::catalog_sets::{has_file_item, set_prefixes};
+use crate::domain::catalog_set::{
+    qualify, resolve_reference, set_prefix_problem, split_qualified, Lookup, SetItemKind,
+    QUALIFIED_SEPARATOR,
+};
+use crate::domain::{ActionConfig, RepositorySource, ValidationError, WorkflowDefinition};
+use crate::persistence::CatalogPaths;
 use crate::workflow::{load_from_str, validate_source, LoadError};
 
 pub use crate::persistence::paths::WORKFLOWS_DIR;
@@ -105,6 +121,14 @@ pub enum WorkflowOrigin {
     User(PathBuf),
     /// Compiled into the binary.
     BuiltIn,
+    /// `{root}/sets/<prefix>/workflows/<name>.yaml`: the local copy of a
+    /// shared catalog set.
+    Set {
+        /// The prefix the set is registered under.
+        prefix: String,
+        /// The file in the set's current copy.
+        path: PathBuf,
+    },
 }
 
 impl WorkflowOrigin {
@@ -115,6 +139,15 @@ impl WorkflowOrigin {
             WorkflowOrigin::Root(_) => "root",
             WorkflowOrigin::User(_) => "user",
             WorkflowOrigin::BuiltIn => "built-in",
+            WorkflowOrigin::Set { .. } => "set",
+        }
+    }
+
+    /// The prefix of the set it comes from, for a set workflow.
+    pub fn set_prefix(&self) -> Option<&str> {
+        match self {
+            WorkflowOrigin::Set { prefix, .. } => Some(prefix),
+            _ => None,
         }
     }
 
@@ -123,7 +156,8 @@ impl WorkflowOrigin {
         match self {
             WorkflowOrigin::File(path)
             | WorkflowOrigin::Root(path)
-            | WorkflowOrigin::User(path) => Some(path),
+            | WorkflowOrigin::User(path)
+            | WorkflowOrigin::Set { path, .. } => Some(path),
             WorkflowOrigin::BuiltIn => None,
         }
     }
@@ -147,6 +181,10 @@ pub struct ResolvedWorkflow {
     pub origin: WorkflowOrigin,
     /// The YAML itself.
     pub source: String,
+    /// The catalogue root the queue and repository names of the definition
+    /// are looked up in when it is loaded; `None` for a file outside the
+    /// search path (a pinned copy), whose names are used as written.
+    pub catalog: Option<PathBuf>,
 }
 
 impl ResolvedWorkflow {
@@ -156,8 +194,30 @@ impl ResolvedWorkflow {
     }
 
     /// Compiles it into the domain model.
+    ///
+    /// Each `watch.queue` and each repository id of the definition is
+    /// resolved here by the lookup rule of catalog sets
+    /// ([`resolve_reference`], KTD12), the one place a definition is loaded:
+    /// task creation, validation and views see the same names, and a task
+    /// seals the definition with them. In a set workflow a plain name is the
+    /// set's own item (`<prefix>/<name>`) when the set has it, else the
+    /// local one, and a qualified name is refused. A local workflow names a
+    /// local item by its plain name and a set item by its qualified name.
+    ///
+    /// The id of a set definition is its qualified name (`team/review`), not
+    /// the plain `name` its file declares: a task's launch spec names the
+    /// workflow by this id, and a clone resolves it again by the same id.
     pub fn load(&self) -> Result<WorkflowDefinition, LoadError> {
-        load_from_str(&self.source)
+        let mut definition = load_from_str(&self.source)?;
+        let set = self.origin.set_prefix();
+        if set.is_some() {
+            definition.id = self.name.clone();
+        }
+        let lookup = set.map_or(Lookup::LocalCatalog, Lookup::InSet);
+        if let Some(catalog) = &self.catalog {
+            resolve_references(&mut definition, catalog, lookup).map_err(LoadError::Reference)?;
+        }
+        Ok(definition)
     }
 
     /// Every static violation it has, all at once.
@@ -278,6 +338,10 @@ impl WorkflowResolver {
         let name = workflow_name(reference).to_string();
         let mut searched = Vec::new();
 
+        if name.contains(QUALIFIED_SEPARATOR) {
+            return self.resolve_set_name(reference, &name);
+        }
+
         // A name is a name, not a path: `../../etc/passwd` never becomes a
         // directory lookup.
         if !is_plain_name(&name) {
@@ -298,6 +362,7 @@ impl WorkflowResolver {
                         name,
                         origin: origin(path),
                         source,
+                        catalog: Some(self.root.clone()),
                     });
                 }
             }
@@ -309,15 +374,40 @@ impl WorkflowResolver {
                 name,
                 origin: WorkflowOrigin::BuiltIn,
                 source: builtin.source.to_string(),
+                catalog: Some(self.root.clone()),
             });
         }
 
         Err(self.not_found(reference, searched))
     }
 
+    /// The workflow name `written` stands for by the lookup rule of catalog
+    /// sets ([`resolve_reference`], KTD12), as `lookup` says where it is
+    /// written: a plain name is a local workflow (the search directories and
+    /// the built-ins) or a workflow of a set. A name that is not found is
+    /// returned as written, for [`Self::resolve_name`] to report.
+    pub fn resolve_reference(&self, written: &str, lookup: Lookup<'_>) -> Result<String, String> {
+        let written = workflow_name(written);
+        let sets = CatalogPaths::new(&self.root).sets_dir();
+        resolve_reference(
+            SetItemKind::Workflow.noun(),
+            written,
+            lookup,
+            |set, plain| match set {
+                Some(prefix) => {
+                    has_file_item(&self.root, Some(prefix), SetItemKind::Workflow, plain)
+                }
+                None => !self.origins_of(plain).is_empty(),
+            },
+            || set_prefixes(&sets),
+        )
+    }
+
     /// Every workflow reachable right now, by name, overrides marked.
     ///
-    /// Sorted by name, so two runs of `workflow list` never disagree.
+    /// Sorted by name, so two runs of `workflow list` never disagree. The
+    /// workflows of the shared catalog sets follow the local ones, by
+    /// qualified name.
     pub fn list(&self) -> Vec<WorkflowEntry> {
         let mut names: Vec<String> = builtin_names()
             .into_iter()
@@ -347,7 +437,74 @@ impl WorkflowResolver {
                 shadows: origins,
             });
         }
+        entries.extend(self.set_entries());
         entries
+    }
+
+    /// A qualified name: only the set's own copy, never the user directory
+    /// or the built-ins.
+    fn resolve_set_name(
+        &self,
+        reference: &str,
+        name: &str,
+    ) -> Result<ResolvedWorkflow, ResolveError> {
+        let mut searched = Vec::new();
+        let Some((prefix, plain)) = split_qualified(name)
+            .filter(|(prefix, plain)| set_prefix_problem(prefix).is_none() && is_plain_name(plain))
+        else {
+            return Err(self.not_found(reference, searched));
+        };
+        let directory = self.set_dir(prefix).join(WORKFLOWS_DIR);
+        for extension in EXTENSIONS {
+            let file_name = format!("{plain}.{extension}");
+            searched.push(format!("'{}'", directory.join(&file_name).display()));
+            if let Some(path) = definition_file_in(&directory, &file_name) {
+                let source =
+                    std::fs::read_to_string(&path).map_err(|source| ResolveError::Read {
+                        path: path.clone(),
+                        source,
+                    })?;
+                return Ok(ResolvedWorkflow {
+                    name: name.to_string(),
+                    origin: WorkflowOrigin::Set {
+                        prefix: prefix.to_string(),
+                        path,
+                    },
+                    source,
+                    catalog: Some(self.root.clone()),
+                });
+            }
+        }
+        Err(self.not_found(reference, searched))
+    }
+
+    /// `{root}/sets/<prefix>`: a link to the set's current copy.
+    fn set_dir(&self, prefix: &str) -> PathBuf {
+        CatalogPaths::new(&self.root).sets_dir().join(prefix)
+    }
+
+    /// The workflows of every set copy, by qualified name, sorted.
+    fn set_entries(&self) -> Vec<WorkflowEntry> {
+        let mut listed = Vec::new();
+        for prefix in set_prefixes(&CatalogPaths::new(&self.root).sets_dir()) {
+            let mut names = definition_names_in(&self.set_dir(&prefix).join(WORKFLOWS_DIR));
+            names.retain(|name| is_plain_name(name));
+            names.sort();
+            names.dedup();
+            for name in names {
+                let qualified = qualify(&prefix, &name);
+                let Ok(resolved) = self.resolve_name(&qualified) else {
+                    continue;
+                };
+                listed.push(WorkflowEntry {
+                    name: qualified,
+                    description: description_of(&resolved.source),
+                    origin: resolved.origin,
+                    shadows: Vec::new(),
+                });
+            }
+        }
+        listed
     }
 
     /// Every copy of one name, in precedence order.
@@ -427,6 +584,43 @@ fn definition_file_in(directory: &Path, file_name: &str) -> Option<PathBuf> {
         .find(|entry| entry.file_name().to_str() == Some(file_name))
         .map(|entry| entry.path())
         .filter(|path| path.is_file())
+}
+
+/// Resolves each `watch.queue` and each Git repository id of `definition`
+/// (`globals.repositories[].repository`, or the converted `repository` of a
+/// `v1` file) in the catalogue at `catalog`, written as `lookup` says.
+fn resolve_references(
+    definition: &mut WorkflowDefinition,
+    catalog: &Path,
+    lookup: Lookup<'_>,
+) -> Result<(), String> {
+    let resolve = |kind: SetItemKind, written: &mut String| -> Result<(), String> {
+        let trimmed = written.trim();
+        let resolved = resolve_reference(
+            kind.noun(),
+            trimmed,
+            lookup,
+            |set, plain| has_file_item(catalog, set, kind, plain),
+            || set_prefixes(&CatalogPaths::new(catalog).sets_dir()),
+        )?;
+        if resolved != trimmed {
+            *written = resolved;
+        }
+        Ok(())
+    };
+    for state in definition.states.values_mut() {
+        if let Some(ActionConfig::Decision(decision)) = &mut state.action {
+            if let Some(watch) = &mut decision.watch {
+                resolve(SetItemKind::Queue, &mut watch.queue)?;
+            }
+        }
+    }
+    for repository in &mut definition.repositories {
+        if let RepositorySource::Git { repository } = &mut repository.source {
+            resolve(SetItemKind::Repository, repository)?;
+        }
+    }
+    Ok(())
 }
 
 /// The definition names a directory holds.

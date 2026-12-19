@@ -177,6 +177,10 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         .as_ref()
         .map(|plan| crate::bootstrap::register(&control, plan));
     let _scheduler = spawn_periodic_admission(Arc::clone(&control));
+    // The shared catalog sets: a loop of its own, since a fetch can take
+    // minutes (KTD9).
+    let catalog_sets = catalog_sets(config, &paths);
+    let _catalog_sets_loop = crate::catalog_sets::spawn_loop(Arc::clone(&catalog_sets));
     // The platform admin's status route and the gateway's sleep status, on
     // the internal listener only.
     let gateway_secret = Arc::new(crate::gateway_secret::GatewaySecret::new(
@@ -198,6 +202,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
                 Arc::clone(auth),
                 gateway_secret,
                 observers_enabled,
+                Some(Arc::clone(&catalog_sets)),
             )),
         ),
         ServerSecurity::Trusted { .. } => None,
@@ -209,6 +214,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
             harness_selector: Some(selector),
             control: Some(Arc::clone(&control)),
             local_launch: Some(launch),
+            catalog_sets: Some(catalog_sets),
             internal_routes,
             oidc_client,
             local_controller_listener: local_controller_plan
@@ -461,6 +467,28 @@ pub fn run_periodic_pass(control: &ProtocolService) -> AutoResumePass {
     control.observer_pass();
     resumed
 }
+
+/// The shared catalog sets of the server's catalogue: fetched with git in a
+/// HOME of their own under the server's state, with the fetch secrets of the
+/// server's secrets directory (`server.observer.secrets_dir`, read whether
+/// the observer worker is on or not, KTD7).
+fn catalog_sets(
+    config: &Resolved,
+    paths: &narsor_engine::persistence::ServerStatePaths,
+) -> Arc<crate::catalog_sets::CatalogSets> {
+    let status_dir = paths.catalog_sets_dir();
+    let fetcher = narsor_engine::catalog_sets::GitSetFetcher::new(status_dir.join(GIT_HOME_DIR));
+    crate::catalog_sets::CatalogSets::new(narsor_engine::catalog_sets::SetSync::new(
+        config.catalog_dir(),
+        Arc::new(fetcher),
+        config.secrets_dir(),
+        status_dir,
+    ))
+}
+
+/// The HOME git runs with for set fetches, below the status folder of the
+/// sets. Its name ends in no `.json`, so it is never read as a status.
+const GIT_HOME_DIR: &str = "git-home";
 
 /// The server's security from its checked `plan` (U7).
 ///

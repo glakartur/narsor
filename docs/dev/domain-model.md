@@ -23,6 +23,7 @@ The main entities of the system and their responsibilities are presented below:
 | `Automation` | Scripts (`check`, optional `in` and `out`) that create tasks or serve decision gates | `{catalog}/automations/{name}/` |
 | `Queue` | The automations that serve a queue of gates or create tasks, with their mode and schedule | `{catalog}/queues/{name}.yaml`; runtime state per (queue, automation) in `{state}/narsor-server/observer-queues/automations/` |
 | `QueueEntry` | One wait episode of a `decision` gate with `watch`, on a queue | `{state}/narsor-server/observer-queues/entries/` in the control plane |
+| `CatalogSet` | A copy of a shared catalog set from git: workflows, automations, queues, repositories and components under the prefix `<prefix>/` | `{catalog}/sets/<prefix>` (link to a generation); status in `{state}/narsor-server/catalog-sets/<prefix>.json` |
 
 ---
 
@@ -351,6 +352,58 @@ create`, as the owner does; the tasks belong to the installation owner.
   `errors/{seq}.json`: the runtime state of a pair.
 - `{state}/narsor-server/observer-queues/entries/{entry}.json`: one file per entry, created
   once and never changed.
+
+### 2.13 CatalogSet
+
+A **catalog set** is a group of catalog items that a git repository
+publishes (D100; see [Catalog sets](../user/catalogue.md#catalog-sets)). The
+server keeps a copy of each registered set and reads the copy as it reads
+the local catalog.
+
+**Attributes of a registration** (one entry of `{catalog}/catalog-sets.yaml`):
+- `prefix`: the first part of the qualified names `<prefix>/<name>` of the
+  set's items. `[a-z0-9][a-z0-9-]*`, 1–32 characters, unique.
+- `url`, `ref` (optional), `file`: where the set file is.
+- `secret` (optional): the fetch token, a file of the server's secrets
+  directory.
+- `credentials` (optional): the task secrets that the set's repositories
+  may name as `git_credential`.
+
+**Storage:**
+
+```text
+{catalog}/catalog-sets.yaml                      the registrations
+{catalog}/sets/<prefix>                          symbolic link to the current generation
+{catalog}/sets/.generations/<prefix>/<generation>/
+    workflows/ automations/ queues/ repositories/ components/
+    set.json                                     name, description, URL, ref, commit, fetch time
+{state}/narsor-server/catalog-sets/<prefix>.json the status: last attempt, next attempt, problems
+```
+
+- An update builds a new generation and renames a new link over
+  `sets/<prefix>`. The rename is atomic.
+- The current and the previous generation are kept. Older ones are deleted.
+- One load of the automation catalog resolves the link once and reads all
+  files of a set from that generation.
+- A failed update changes no file of the copy. It records its problems in
+  the status.
+- A set that is no longer registered is removed only when the whole
+  registration file is usable.
+
+**Names** (`narsor_shared::qualified_name::Lookup`): in a set item (a
+queue's automation, a workflow's `watch.queue` and repositories, a task
+that a run of a set automation creates) only plain names are allowed: the
+set's own item, else the local one. The instance chooses the prefix, so a
+qualified name is refused. In the local catalogue (local items, a task
+that a run of a local automation creates) a plain name is a local item
+only; a set item needs its qualified name. Only a request of a person or a
+client looks a plain name up in the sets: the local item, else the item of
+the one set that has it; two sets make it ambiguous and it is refused. One
+function holds the rule: `narsor_shared::qualified_name::resolve_reference`.
+
+**Lifecycle of a set item in a task:** a task that uses a set workflow seals
+the content of the copy at creation (D48). A later update of the set does
+not change the task.
 
 ---
 

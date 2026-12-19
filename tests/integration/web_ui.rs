@@ -313,3 +313,39 @@ async fn the_queue_reads_go_through_and_the_observer_management_routes_are_gone(
     assert_eq!(created.status(), StatusCode::NOT_FOUND);
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn the_catalog_sets_page_is_served_and_its_routes_go_through() {
+    let root = TempRoot::new();
+    let server = server(&root).await;
+    let base = format!("http://{}", web(&server, TokenMode::Server).await);
+
+    let app = served(&base, "/ui/js/ui/app.js").await;
+    assert!(app.contains("from './sets.js'"), "app.js imports the page");
+    let store = served(&base, "/ui/js/store.js").await;
+    assert!(
+        store.contains("#/catalog-sets"),
+        "store.js knows its address"
+    );
+    let sets = served(&base, "/ui/js/ui/sets.js").await;
+    assert!(sets.contains("Update now"), "sets.js offers the update");
+    assert!(
+        !sets.contains("innerHTML"),
+        "sets.js shows the server's text as text"
+    );
+
+    // The gateway passes both routes to the server, which here updates no
+    // sets and says so (not a 404 of the gateway).
+    for request in [
+        http().get(format!("{base}/control/v1/catalog-sets")),
+        http()
+            .post(format!("{base}/control/v1/catalog-sets/update"))
+            .json(&serde_json::json!({ "prefix": "team" })),
+    ] {
+        let answer = request.bearer_auth(SESSION).send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: serde_json::Value = answer.json().await.unwrap();
+        assert_eq!(body["code"], "catalog_sets_unavailable");
+    }
+    server.shutdown().await;
+}

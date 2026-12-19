@@ -110,6 +110,15 @@ impl CatalogReader {
         }
     }
 
+    /// The sets folder of the catalogue, where set component scripts are
+    /// read from. The flat layout (a ConfigMap) has none.
+    fn sets_dir(&self) -> Option<PathBuf> {
+        match self.layout {
+            CatalogLayout::Tree => Some(self.paths.sets_dir()),
+            CatalogLayout::Flat => None,
+        }
+    }
+
     /// The runtime catalogue with the place it was read from, or `None`
     /// when there is none.
     ///
@@ -125,6 +134,7 @@ impl CatalogReader {
             catalog,
             file,
             script_dir: self.runtime_dir(),
+            sets_dir: self.sets_dir(),
         }))
     }
 
@@ -150,6 +160,9 @@ pub struct LocatedRuntime {
     /// The directory its script paths resolve from: the directory of
     /// `file`.
     pub script_dir: PathBuf,
+    /// The sets folder set component scripts resolve from, `None` when the
+    /// catalogue has none (the flat layout).
+    pub sets_dir: Option<PathBuf>,
 }
 
 fn file_exists(path: &Path) -> Result<bool, CatalogReadError> {

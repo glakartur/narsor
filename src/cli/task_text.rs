@@ -449,6 +449,16 @@ pub fn safe_json<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
     serde_json::to_string_pretty(&value)
 }
 
+/// `value` as the output of a `--json` command: [`safe_json`] with a final
+/// newline, or the failure to print.
+pub(crate) fn safe_json_output<T: Serialize>(value: &T) -> super::commands::Result<String> {
+    safe_json(value)
+        .map(|json| format!("{json}\n"))
+        .map_err(|error| {
+            super::commands::CliError::failure(format!("Could not write JSON: {error}"))
+        })
+}
+
 /// Whether a runner that holds a slot is expected to report.
 fn is_live(task: &TaskSummary) -> bool {
     task.holds_slot

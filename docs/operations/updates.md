@@ -4,6 +4,40 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to shared catalog sets
+
+An instance can now use [catalog sets](../user/catalogue.md#catalog-sets)
+from git. Without `{catalog}/catalog-sets.yaml`, nothing changes. Nothing is
+migrated: the update adds the folder `{catalog}/sets/` and the status
+folder `{state}/narsor-server/catalog-sets/` when the first set is fetched.
+
+Set items have names with `/` (`team/ci-green`). So the id of an automation
+run can hold `/`, and the clients percent-encode it in a path (`%2F`). A
+proxy in front of the server must pass `%2F` unchanged. The Narsor gateway
+passes `%2F` inside a path segment unchanged. It refuses (`400`) a segment
+in which `%2F` leaves an empty, `.` or `..` part (`a%2F..`, `%2Fetc`,
+`a%2F%2Fb`).
+
+### Update order
+
+1. Update the server.
+2. Update the gateway (`narsor-admin upgrade --all`, or Helm), if the
+   instances are behind one. An earlier gateway refuses a path with `%2F`.
+3. Update the observer worker. An earlier worker does not percent-encode
+   a run id that holds `/`.
+4. Update `narsor-cli`, `narsor` and `narsor-web`. An earlier client lists
+   the set items, but has no `catalog-set` commands and no *Catalog sets*
+   page.
+5. Register the sets. On Kubernetes, add the key `catalog-sets.yaml` to
+   `narsor-catalog` and the fetch tokens to `narsor-observer-secrets`, then
+   restart the server Pod.
+
+### Rollback
+
+Before you roll back, finish or archive the tasks that use a set workflow,
+and remove `catalog-sets.yaml`. An earlier version does not know qualified
+names. It ignores the folder `{catalog}/sets/`.
+
 ## Update to one-step onboarding and owner values
 
 `narsor-cli auth login`, the TUI and the browser interface now take the

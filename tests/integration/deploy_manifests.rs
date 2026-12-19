@@ -458,3 +458,43 @@ fn the_chart_renders_the_owner_rule_only_with_a_value_and_never_with_an_owner_su
         "{error}"
     );
 }
+
+/// The init scripts that copy the catalogue at every start of the server
+/// Pod: the chart's and the copy in the kind manifest.
+const CATALOG_INIT_SCRIPTS: [&str; 2] = [
+    "deploy/helm/narsor-instance/files/catalog-init.sh",
+    "deploy/kind/server.yaml",
+];
+
+/// The copies of the catalog sets live in `{catalog}/sets/` on the server's
+/// volume and must survive a restart: an init script removes only named
+/// folders below the catalogue root, never `sets` and never the root itself.
+#[test]
+fn the_catalog_init_scripts_never_remove_the_catalog_sets_or_the_catalog_root() {
+    for script in CATALOG_INIT_SCRIPTS {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(script);
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let removed: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("rm "))
+            .flat_map(|line| line.split_whitespace().skip(1))
+            .filter(|word| !word.starts_with('-'))
+            .map(|word| word.trim_matches('"'))
+            .collect();
+
+        assert!(!removed.is_empty(), "{script}: no rm line found");
+        for target in removed {
+            let folder = target.strip_prefix("$root/").unwrap_or_else(|| {
+                panic!("{script}: '{target}' is not a folder below the catalogue root")
+            });
+            assert!(
+                !folder.is_empty()
+                    && !folder.contains(['/', '*', '?', '.', '$'])
+                    && folder != "sets",
+                "{script}: removes '{target}'"
+            );
+        }
+    }
+}

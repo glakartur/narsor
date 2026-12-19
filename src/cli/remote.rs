@@ -1249,10 +1249,19 @@ pub async fn task(
                     .control_workflows()
                     .await
                     .map_err(|error| failure("Could not list workflows", error))?;
+                // The server's lookup rule of catalog sets, over the
+                // listing: a plain name only one set has is that set's.
+                let names: Vec<&str> = listing
+                    .workflows
+                    .iter()
+                    .map(|workflow| workflow.name.as_str())
+                    .collect();
+                let workflow = listed_workflow(&names, &request.launch.workflow_id)
+                    .map_err(CliError::usage)?;
                 request.launch.workflow_version = listing
                     .workflows
                     .iter()
-                    .find(|workflow| workflow.name == request.launch.workflow_id)
+                    .find(|listed| listed.name == workflow)
                     .and_then(|workflow| workflow.version)
                     .ok_or_else(|| {
                         CliError::usage(format!(
@@ -3068,6 +3077,30 @@ pub async fn controller_admin(
             Ok(())
         }
     }
+}
+
+/// The name in a workflow listing that `written` stands for, by the lookup
+/// rule of catalog sets the server applies to the owner's request: as
+/// written when listed, else `<prefix>/<written>` of the one set that lists
+/// it. Two sets that list it are refused; a name that is not found is
+/// returned as written.
+fn listed_workflow(names: &[&str], written: &str) -> std::result::Result<String, String> {
+    use narsor_shared::qualified_name::{qualify, resolve_reference, split_qualified, Lookup};
+    resolve_reference(
+        "workflow",
+        written,
+        Lookup::Request,
+        |set, plain| match set {
+            Some(prefix) => names.contains(&qualify(prefix, plain).as_str()),
+            None => names.contains(&plain),
+        },
+        || {
+            names
+                .iter()
+                .filter_map(|name| split_qualified(name).map(|(prefix, _)| prefix.to_string()))
+                .collect()
+        },
+    )
 }
 
 #[cfg(test)]

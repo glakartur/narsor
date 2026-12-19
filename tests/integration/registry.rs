@@ -882,3 +882,130 @@ fn a_described_entry_defaults_the_name_and_the_provider_and_is_validated_on_add(
     ));
     registry.add(entry).expect("registered");
 }
+
+// ---------------------------------------------------------------------------
+// Repositories of a shared catalog set (U4: R4, R17; KTD15)
+// ---------------------------------------------------------------------------
+
+/// Writes `contents` as the entry `name` of the set `prefix`.
+fn plant_in_set(root: &TempRoot, prefix: &str, name: &str, contents: &str) -> PathBuf {
+    let dir = root.path().join("sets").join(prefix).join("repositories");
+    fs::create_dir_all(&dir).expect("create the set's repositories");
+    let path = dir.join(name);
+    fs::write(&path, contents).expect("write the set entry");
+    path
+}
+
+const SET_ENTRY: &str =
+    "name: API\nprovider: gitlab\nremote: https://gitlab.example.com/team/api.git\n\
+                         default_branch: develop\ngit_credential: missing-token\n";
+
+/// Registers set `prefix` and lets its repository entries name `credentials`.
+fn register_set(root: &TempRoot, prefix: &str, credentials: &[&str]) {
+    let credentials = credentials.join(", ");
+    fs::write(
+        root.path().join("catalog-sets.yaml"),
+        format!(
+            "sets:\n  - prefix: {prefix}\n    url: https://git.example.com/{prefix}.git\n    \
+             file: narsor-set.yaml\n    credentials: [{credentials}]\n"
+        ),
+    )
+    .expect("write the registrations");
+}
+
+#[test]
+fn a_set_entry_is_read_and_listed_by_its_qualified_id() {
+    let root = TempRoot::new();
+    root.registry().add(full_entry()).unwrap();
+    register_set(&root, "team", &["missing-token"]);
+    plant_in_set(&root, "team", "api.yaml", SET_ENTRY);
+    let broken = plant_in_set(&root, "team", "broken.yaml", "name: [");
+
+    let entry = root.registry().get("team/api").unwrap().expect("set entry");
+    assert_eq!(entry.id, "team/api");
+    assert_eq!(entry.default_branch.as_deref(), Some("develop"));
+    assert_eq!(entry.git_credential.as_deref(), Some("missing-token"));
+    assert_eq!(entry.checkout_name(), "api");
+    assert!(
+        root.registry().get("api").unwrap().is_none(),
+        "no local 'api'"
+    );
+    assert!(root.registry().get("nope/api").unwrap().is_none());
+
+    let listing = root.registry().list().unwrap();
+    let ids: Vec<&str> = listing
+        .entries
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect();
+    assert_eq!(ids, ["acme-api", "team/api"]);
+    assert_eq!(
+        listing
+            .failures
+            .iter()
+            .map(|failure| &failure.path)
+            .collect::<Vec<_>>(),
+        [&broken]
+    );
+}
+
+#[test]
+fn a_set_entry_cannot_reach_a_credential_or_a_remote_the_owner_did_not_allow() {
+    // A set entry passed no `repo add`: a credential the registration does
+    // not list, or a remote that is not https beyond this machine, would let
+    // the set send an instance credential where it likes.
+    let cases = [
+        ("not allowed", &[][..], SET_ENTRY, "does not allow"),
+        (
+            "other credential allowed",
+            &["other-token"][..],
+            SET_ENTRY,
+            "does not allow",
+        ),
+        (
+            "plain http",
+            &["missing-token"][..],
+            "name: API\nprovider: git\nremote: http://git.example.com/team/api.git\n",
+            "https",
+        ),
+        (
+            "internal host",
+            &["missing-token"][..],
+            "name: API\nprovider: git\nremote: https://169.254.169.254/team/api.git\n",
+            "private network",
+        ),
+    ];
+    for (case, allowed, contents, reason) in cases {
+        let root = TempRoot::new();
+        register_set(&root, "team", allowed);
+        let path = plant_in_set(&root, "team", "api.yaml", contents);
+
+        let refused = root.registry().get("team/api").unwrap_err().to_string();
+        let listing = root.registry().list().unwrap();
+
+        assert!(refused.contains(reason), "{case}: {refused}");
+        assert!(listing.entries.is_empty(), "{case}");
+        assert_eq!(listing.failures.len(), 1, "{case}");
+        assert_eq!(listing.failures[0].path, path, "{case}");
+    }
+}
+
+#[test]
+fn writes_to_a_set_entry_are_refused_naming_the_set() {
+    let root = TempRoot::new();
+    let path = plant_in_set(&root, "team", "api.yaml", SET_ENTRY);
+    let registry = root.registry();
+    let entry = RepositoryEntry::new("team/api", "https://example.com/other.git");
+
+    let refusals = [
+        registry.add(entry.clone()).unwrap_err(),
+        registry.update(entry).unwrap_err(),
+        registry.remove("team/api").unwrap_err(),
+    ];
+
+    for error in refusals {
+        assert!(matches!(error, RegistryError::SetEntry { .. }), "{error}");
+        assert!(error.to_string().contains("catalog set 'team'"), "{error}");
+    }
+    assert_eq!(fs::read_to_string(path).unwrap(), SET_ENTRY);
+}

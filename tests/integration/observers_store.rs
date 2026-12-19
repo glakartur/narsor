@@ -224,6 +224,26 @@ fn deleting_a_record_removes_its_errors_and_the_empty_queue_directory() {
 }
 
 #[test]
+fn a_qualified_pair_has_its_own_state_folder_and_the_listing_finds_it() {
+    // KTD13: `/` of a qualified name never nests folders, so the pair
+    // (`team/q`, `a`) is not the pair (`team`, `q`).
+    let root = TempRoot::new();
+    let store = root.store();
+    let qualified = saved(&store, &key("team/q", "a"));
+    let plain = saved(&store, &key("team", "q"));
+    let set_pair = saved(&store, &key("team/review", "team/ci-green"));
+
+    assert_ne!(
+        root.paths().automation_state_dir("team/q", "a"),
+        root.paths().automation_state_dir("team", "q")
+    );
+    assert_eq!(
+        store.list_readable().unwrap(),
+        vec![plain, qualified, set_pair]
+    );
+}
+
+#[test]
 fn the_listing_skips_unreadable_records_and_directories_without_one() {
     // D7: one bad file stops no other pair.
     let root = TempRoot::new();

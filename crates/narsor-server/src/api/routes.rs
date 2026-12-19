@@ -39,8 +39,9 @@ use narsor_engine::api::dto::{
     StartTaskResponse,
 };
 use narsor_engine::controller_protocol::{ProtocolError, ProtocolService};
+use narsor_engine::domain::catalog_set::{Lookup, SetItemKind};
 use narsor_engine::domain::TaskId;
-use narsor_engine::environment::LaunchIntent;
+use narsor_engine::environment::{LaunchError, LaunchIntent, LaunchResolver};
 use narsor_engine::launch::CatalogLaunchResolver;
 use narsor_engine::orchestration::OwnerRef;
 use narsor_engine::persistence::{
@@ -60,6 +61,8 @@ struct AppState {
     harness_selector: Option<Arc<DefaultHarnessSelector>>,
     control: Option<Arc<narsor_engine::controller_protocol::ProtocolService>>,
     local_launch: Option<Arc<CatalogLaunchResolver>>,
+    /// The shared catalog sets `/control/v1/catalog-sets` lists and updates.
+    catalog_sets: Option<Arc<crate::catalog_sets::CatalogSets>>,
     /// The workflows `GET /control/v1/workflows` lists.
     workflows: WorkflowResolver,
     /// Whether this is the trusted local daemon: only it serves the files
@@ -148,6 +151,7 @@ pub fn public_router(auth: OwnerAuth, catalog_dir: PathBuf, services: ApiService
         harness_selector: services.harness_selector,
         control: control.clone(),
         local_launch: services.local_launch,
+        catalog_sets: services.catalog_sets,
         branch_lister: services
             .branch_lister
             .unwrap_or_else(|| Arc::new(GitBranchLister::default())),
@@ -220,6 +224,12 @@ fn require_harness_selector(state: &AppState) -> Result<Arc<DefaultHarnessSelect
 /// same trust boundary and there is nothing a body would add.
 enum ApiError {
     NotFound,
+    /// The thing the request names does not exist, and the caller is told
+    /// which: `404` with a [`RequestErrorResponse`] body.
+    Missing {
+        code: &'static str,
+        message: String,
+    },
     /// The request itself is malformed or asks for something the workflow
     /// definition does not allow (an unknown workflow reference, an illegal
     /// transition target). `400`.
@@ -249,6 +259,14 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         match self {
             ApiError::NotFound => StatusCode::NOT_FOUND.into_response(),
+            ApiError::Missing { code, message } => (
+                StatusCode::NOT_FOUND,
+                Json(RequestErrorResponse {
+                    code: code.to_owned(),
+                    message,
+                }),
+            )
+                .into_response(),
             ApiError::BadRequest(message) => {
                 tracing::debug!(message, "api: bad request");
                 StatusCode::BAD_REQUEST.into_response()
@@ -375,9 +393,27 @@ async fn post_start_task(
         return Ok((StatusCode::ACCEPTED, Json(StartTaskResponse { task })));
     }
     // A workflow is named, never given as a path: no server opens a file
-    // that a request body names.
+    // that a request body names. The owner's names follow the lookup rule
+    // of catalog sets without a set (KTD12).
+    let invalid_reference = |error: LaunchError| ProtocolError::BadRequest {
+        code: error.code(),
+        message: error.to_string(),
+    };
+    let workflow = launch
+        .resolve_reference(SetItemKind::Workflow, &body.workflow, Lookup::Request)
+        .map_err(invalid_reference)?;
+    let mut workspaces = body.workspaces.clone();
+    for workspace in workspaces.values_mut() {
+        if let Some(repository) = &workspace.repository {
+            workspace.repository = Some(
+                launch
+                    .resolve_reference(SetItemKind::Repository, repository, Lookup::Request)
+                    .map_err(invalid_reference)?,
+            );
+        }
+    }
     let resolved = WorkflowResolver::new(state.catalog_dir.clone())
-        .resolve_name(&body.workflow)
+        .resolve_name(&workflow)
         .map_err(|error| ProtocolError::BadRequest {
             code: "invalid_workflow",
             message: error.to_string(),
@@ -410,7 +446,7 @@ async fn post_start_task(
                 workflow_id: definition.id.clone(),
                 workflow_version: definition.version,
                 inputs,
-                workspaces: body.workspaces.clone(),
+                workspaces,
                 ticket,
                 title,
                 ..LaunchIntent::default()

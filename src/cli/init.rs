@@ -2201,7 +2201,9 @@ mod tests {
                 .collect();
             assert_eq!(names, ["base-tools", "claude-code"], "{case}");
             assert!(
-                task_image.seal(&catalog.join("runtime")).is_ok(),
+                task_image
+                    .seal(&catalog.join("runtime"), Some(&catalog.join("sets")))
+                    .is_ok(),
                 "{case}: the component scripts are in the runtime directory"
             );
             assert!(initial_runtime().contains(&format!("name: {CLAUDE_TOKEN_SECRET}")));

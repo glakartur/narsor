@@ -689,8 +689,12 @@ review_work:
       next: plan
 ```
 
-*   `queue` is required. It is the plain name of a queue file of the catalogue. It cannot be a
-    template. The workflow loads also when the catalogue has no such queue.
+*   `queue` is required. It is the name of a queue file of the catalogue: a plain name, or a
+    qualified name `<prefix>/<name>` of a queue of a catalog set (D100,
+    [Catalog sets](../user/catalogue.md#catalog-sets)). It cannot be a template. The workflow loads
+    also when the catalogue has no such queue. In a workflow of a set, a plain name that the set
+    lists as a queue is read as the set's queue (`merge-requests` in the set `team` is
+    `team/merge-requests`); the sealed definition holds the qualified name.
 *   `params` is optional. It is a flat map of names to text. The engine renders the template of each
     value when the gate starts. A number or a boolean is read as text. A list, a map or an empty
     value is a load error. Narsor does not interpret a value: not as a URL, a host or an object id.

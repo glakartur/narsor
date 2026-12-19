@@ -4,6 +4,7 @@
 
 pub mod action;
 pub mod artifact;
+pub mod catalog_set;
 pub mod context;
 pub mod decision;
 pub mod display;

@@ -69,7 +69,7 @@ fn the_example_task_image_seals_with_its_scripts() {
     let sealed = runtime
         .task_image
         .expect("a task image")
-        .seal(&located.script_dir)
+        .seal(&located.script_dir, located.sets_dir.as_deref())
         .expect("every script loads");
 
     let names: Vec<&str> = sealed.components.iter().map(|c| c.name.as_str()).collect();

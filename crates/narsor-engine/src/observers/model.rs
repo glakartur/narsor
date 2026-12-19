@@ -15,7 +15,9 @@
 use super::schedule_expr::CronSchedule;
 use super::{ObserverError, Result};
 use crate::automations::HookPhase;
-use crate::domain::observer_name::{name_like_problem, queue_name_problem};
+use crate::domain::observer_name::{
+    name_like_problem, qualified_automation_name_problem, qualified_queue_name_problem,
+};
 use crate::domain::TaskId;
 use chrono::{DateTime, Utc};
 pub use narsor_protocol::controller::ObserverMode;
@@ -66,22 +68,26 @@ fn validate_name_like(field: &'static str, value: &str, allow_dot: bool) -> Resu
 }
 
 /// The separator of the parts of a [`RunId`]: no queue or automation name
-/// holds it, and it needs no escaping in a URL path.
+/// holds it, qualified or not. On the wire a run id is one path segment,
+/// with the `/` of a qualified name percent-encoded.
 const RUN_ID_SEPARATOR: char = '~';
 
 /// One (queue, automation) pair of the catalogue: the scheduling unit, and
 /// the key of its runtime record (R2).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct AutomationKey {
-    /// The queue, a catalogue file stem.
+    /// The queue, a catalogue file stem, or `<prefix>/<stem>` for a queue
+    /// of a shared catalog set.
     pub queue: String,
-    /// The automation, a catalogue directory name.
+    /// The automation, a catalogue directory name, or `<prefix>/<name>`
+    /// for an automation of a shared catalog set.
     pub automation: String,
 }
 
 impl AutomationKey {
     /// The pair of `queue` and `automation`, both checked as the
-    /// catalogue checks them: safe path components.
+    /// catalogue checks them: plain or qualified names, which the state
+    /// paths encode as one folder each.
     pub fn new(queue: impl Into<String>, automation: impl Into<String>) -> Result<Self> {
         let key = Self {
             queue: queue.into(),
@@ -91,12 +97,16 @@ impl AutomationKey {
         Ok(key)
     }
 
-    /// Refuses a queue or automation name that is no safe path component.
+    /// Refuses a queue or automation name that is neither a plain nor a
+    /// qualified name.
     pub fn validate(&self) -> Result<()> {
-        if let Some(reason) = queue_name_problem(&self.queue) {
+        if let Some(reason) = qualified_queue_name_problem(&self.queue) {
             return Err(ObserverError::invalid("queue", reason));
         }
-        validate_name_like("automation", &self.automation, true)
+        if let Some(reason) = qualified_automation_name_problem(&self.automation) {
+            return Err(ObserverError::invalid("automation", reason));
+        }
+        Ok(())
     }
 }
 
@@ -852,7 +862,7 @@ impl QueueEntry {
                 "the entry id does not match its task and episode".into(),
             ));
         }
-        if let Some(reason) = queue_name_problem(&self.queue) {
+        if let Some(reason) = qualified_queue_name_problem(&self.queue) {
             return Err(ObserverError::invalid("queue", reason));
         }
         if self.episode.is_empty()
@@ -902,10 +912,31 @@ mod tests {
             "mr.review~gitlab-mr.label~42"
         );
         for value in [
-            "q~a", "q~a~", "q~a~x", "~a~1", "q~~1", "q~a~+4", "q~a~1~2", "q/x~a~1", "q~.a~1",
+            "q~a",
+            "q~a~",
+            "q~a~x",
+            "~a~1",
+            "q~~1",
+            "q~a~+4",
+            "q~a~1~2",
+            "Q/x~a~1",
+            "q/x/y~a~1",
+            "q~.a~1",
+            "q~a/~1",
+            "q~/a~1",
         ] {
             assert!(RunId::parse(value).is_err(), "{value}");
         }
+    }
+
+    #[test]
+    fn a_qualified_pair_round_trips_through_its_run_id() {
+        let key = AutomationKey::new("team/review", "team/ci-green").unwrap();
+        let run = RunId::new(key.clone(), 7);
+
+        assert_eq!(run.to_string(), "team/review~team/ci-green~7");
+        assert_eq!(RunId::parse(&run.to_string()).unwrap(), run);
+        assert!(AutomationKey::new("team/review", "Team/ci-green").is_err());
     }
 
     #[test]

@@ -22,19 +22,37 @@
 //! enumerate the directory. [`list`](RepositoryRegistry::list) is the only one
 //! that reads the catalogue as a whole, and it is the only one that survives a
 //! file it cannot parse.
+//!
+//! # Repositories of a shared catalog set
+//!
+//! A qualified id `<prefix>/<name>` names the entry
+//! `{catalog}/sets/<prefix>/repositories/<name>.yaml` of a set's local copy.
+//! [`get`](RepositoryRegistry::get) and [`list`](RepositoryRegistry::list)
+//! read it with the qualified id. It is read-only here:
+//! [`add`](RepositoryRegistry::add), [`update`](RepositoryRegistry::update)
+//! and [`remove`](RepositoryRegistry::remove) refuse the qualified id of a
+//! set that is there with [`RegistryError::SetEntry`], because the set's own
+//! repository is where it changes.
 
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::domain::catalog_set::{
+    plain_part, qualify, set_prefix_problem, split_qualified, Registrations,
+};
 use crate::domain::is_usable_directory_name;
 use crate::domain::{ImageError, ImageSpec, RefOrigin, RepositoryInfo, RepositoryReference};
 use crate::persistence::{write_atomic, write_atomic_exclusive, PersistenceError};
 use crate::workspace::provisioner::check_remote;
 
+use crate::catalog_sets::set_prefixes;
 pub use crate::persistence::paths::REPOSITORIES_DIR;
+use crate::persistence::CatalogPaths;
+use narsor_shared::git::{check_https_remote, RemoteWording};
 
 /// The file extensions a registry entry may use, in lookup order.
 ///
@@ -135,6 +153,17 @@ pub enum RegistryError {
         /// What is wrong with the image.
         #[source]
         source: ImageError,
+    },
+
+    /// A write to an entry of a shared catalog set, which is read-only.
+    #[error(
+        "repository '{id}' belongs to the catalog set '{prefix}'; change it in the set's repository"
+    )]
+    SetEntry {
+        /// The qualified id.
+        id: String,
+        /// The prefix of the set.
+        prefix: String,
     },
 
     /// The Git credential reference is blank.
@@ -343,6 +372,14 @@ impl RepositoryEntry {
         Ok(())
     }
 
+    /// The folder a checkout of this repository lands in when the task
+    /// names none: the id, or its plain part for an entry of a shared
+    /// catalog set (`api` for `team/api`), so a qualified id never makes
+    /// nested folders.
+    pub fn checkout_name(&self) -> &str {
+        plain_part(&self.id)
+    }
+
     /// The context-level reference to this repository.
     pub fn to_reference(&self) -> RepositoryReference {
         RepositoryReference {
@@ -423,6 +460,8 @@ impl RegistryListing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepositoryRegistry {
     dir: PathBuf,
+    sets_dir: PathBuf,
+    catalog_sets_file: PathBuf,
 }
 
 impl RepositoryRegistry {
@@ -431,8 +470,11 @@ impl RepositoryRegistry {
     /// Nothing is created or read here: a root without a `repositories`
     /// directory is simply an empty registry.
     pub fn new(root: impl AsRef<Path>) -> Self {
+        let paths = CatalogPaths::new(root.as_ref());
         Self {
-            dir: root.as_ref().join(REPOSITORIES_DIR),
+            dir: paths.repositories_dir(),
+            sets_dir: paths.sets_dir(),
+            catalog_sets_file: paths.catalog_sets_file(),
         }
     }
 
@@ -447,20 +489,42 @@ impl RepositoryRegistry {
     }
 
     /// Every registered repository, ordered by id, beside every file that
-    /// could not be read as one.
+    /// could not be read as one. The entries of the shared catalog sets
+    /// follow the local ones, by qualified id, ordered by prefix.
     ///
     /// A missing directory is an empty registry, never an error: not having
     /// registered anything yet is the normal state of a fresh catalogue.
     pub fn list(&self) -> Result<RegistryListing> {
-        let entries = match std::fs::read_dir(&self.dir) {
+        let mut listing = self.list_dir(&self.dir, None)?;
+        let credentials = self.set_credentials();
+        for prefix in set_prefixes(&self.sets_dir) {
+            let dir = self.sets_dir.join(&prefix).join(REPOSITORIES_DIR);
+            match self.list_dir(&dir, Some(SetSource::of(&prefix, &credentials))) {
+                Ok(set) => {
+                    listing.entries.extend(set.entries);
+                    listing.failures.extend(set.failures);
+                }
+                Err(error) => listing.failures.push(RegistryFailure {
+                    path: dir,
+                    reason: error.to_string(),
+                }),
+            }
+        }
+        Ok(listing)
+    }
+
+    /// The entries of one directory, ordered by id, with the ids qualified
+    /// by the prefix of `set` for a set's directory.
+    fn list_dir(&self, dir: &Path, set: Option<SetSource<'_>>) -> Result<RegistryListing> {
+        let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(source) if source.kind() == ErrorKind::NotFound => {
                 return Ok(RegistryListing::default())
             }
             Err(source) => {
                 return Err(RegistryError::Storage {
-                    path: self.dir.clone(),
-                    source: PersistenceError::io(&self.dir, source),
+                    path: dir.to_path_buf(),
+                    source: PersistenceError::io(dir, source),
                 })
             }
         };
@@ -468,8 +532,8 @@ impl RepositoryRegistry {
         let mut listing = RegistryListing::default();
         for entry in entries {
             let entry = entry.map_err(|source| RegistryError::Storage {
-                path: self.dir.clone(),
-                source: PersistenceError::io(&self.dir, source),
+                path: dir.to_path_buf(),
+                source: PersistenceError::io(dir, source),
             })?;
             let path = entry.path();
 
@@ -480,7 +544,7 @@ impl RepositoryRegistry {
                 continue;
             }
 
-            match self.read_entry(&path) {
+            match self.read_entry(&path, set) {
                 Ok(entry) => listing.entries.push(entry),
                 Err(reason) => listing.failures.push(RegistryFailure { path, reason }),
             }
@@ -509,12 +573,22 @@ impl RepositoryRegistry {
     /// them here would break the fallback that lets a workflow name a URL
     /// directly.
     pub fn get(&self, id: &str) -> Result<Option<RepositoryEntry>> {
-        if validate_id(id).is_err() {
-            return Ok(None);
-        }
+        let credentials;
+        let (dir, plain, set) = match set_entry_of(id) {
+            Some((prefix, plain)) => {
+                credentials = self.set_credentials();
+                (
+                    self.sets_dir.join(prefix).join(REPOSITORIES_DIR),
+                    plain,
+                    Some(SetSource::of(prefix, &credentials)),
+                )
+            }
+            None if validate_id(id).is_ok() => (self.dir.clone(), id, None),
+            None => return Ok(None),
+        };
         for extension in EXTENSIONS {
-            let path = self.dir.join(format!("{id}.{extension}"));
-            match self.read_entry(&path) {
+            let path = dir.join(format!("{plain}.{extension}"));
+            match self.read_entry(&path, set) {
                 Ok(entry) => return Ok(Some(entry)),
                 Err(_) if !path.exists() => continue,
                 Err(message) => return Err(RegistryError::Corrupt { path, message }),
@@ -535,6 +609,7 @@ impl RepositoryRegistry {
     /// rejection the stored entry is left exactly as it was — the file is not
     /// opened at all.
     pub fn add(&self, entry: RepositoryEntry) -> Result<()> {
+        self.refuse_set_entry(&entry.id)?;
         entry.validate()?;
 
         let path = self.entry_path(&entry.id);
@@ -551,6 +626,7 @@ impl RepositoryRegistry {
 
     /// Stores an entry, replacing one with the same id if there is one.
     pub fn update(&self, entry: RepositoryEntry) -> Result<()> {
+        self.refuse_set_entry(&entry.id)?;
         entry.validate()?;
 
         let path = self.entry_path(&entry.id);
@@ -564,6 +640,7 @@ impl RepositoryRegistry {
     /// who mistypes an id would otherwise be told the repository is gone while
     /// it is still registered.
     pub fn remove(&self, id: &str) -> Result<RepositoryEntry> {
+        self.refuse_set_entry(id)?;
         validate_id(id)?;
         let removed = self.get(id)?.ok_or_else(|| RegistryError::NotFound {
             id: id.to_string(),
@@ -587,17 +664,64 @@ impl RepositoryRegistry {
         })
     }
 
-    /// Reads one entry file, filling the id in from the file name.
+    /// Refuses a write to `<prefix>/<name>` when a set is there under
+    /// `prefix`: an entry of a set changes only in the set's own repository.
+    /// Any other id with `/` is left to the id check, which refuses it.
+    fn refuse_set_entry(&self, id: &str) -> Result<()> {
+        match split_qualified(id) {
+            Some((prefix, _))
+                if set_prefix_problem(prefix).is_none() && self.sets_dir.join(prefix).exists() =>
+            {
+                Err(RegistryError::SetEntry {
+                    id: id.to_string(),
+                    prefix: prefix.to_string(),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The task secrets each registered set allows its entries to name
+    /// (`credentials`), by prefix, read from `catalog-sets.yaml` once per
+    /// lookup. A file that cannot be read or parsed allows none: the check
+    /// fails closed.
+    fn set_credentials(&self) -> BTreeMap<String, Vec<String>> {
+        let mut allowed: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let registrations = std::fs::read_to_string(&self.catalog_sets_file)
+            .ok()
+            .and_then(|text| Registrations::parse(&text).ok());
+        for set in registrations.into_iter().flat_map(|file| file.sets) {
+            allowed
+                .entry(set.prefix)
+                .or_default()
+                .extend(set.credentials);
+        }
+        allowed
+    }
+
+    /// Reads one entry file, filling the id in from the file name, qualified
+    /// with the prefix of `set` for an entry of a set.
     ///
     /// The `Err` is a one-line reason rather than a [`RegistryError`] because
     /// both callers wrap it differently: [`list`](Self::list) collects it as a
     /// named failure, [`get`](Self::get) raises it.
-    fn read_entry(&self, path: &Path) -> std::result::Result<RepositoryEntry, String> {
+    fn read_entry(
+        &self,
+        path: &Path,
+        set: Option<SetSource<'_>>,
+    ) -> std::result::Result<RepositoryEntry, String> {
         let id = entry_id(path).ok_or_else(|| "the file name is not a usable id".to_string())?;
+        let id = match set {
+            Some(set) => qualify(set.prefix, &id),
+            None => id,
+        };
         let contents = std::fs::read_to_string(path).map_err(|source| source.to_string())?;
         let mut entry: RepositoryEntry =
             serde_yaml::from_str(&contents).map_err(|source| source.to_string())?;
         entry.id = id;
+        if let Some(set) = set {
+            check_set_entry(&entry, set)?;
+        }
         Ok(entry)
     }
 
@@ -620,6 +744,46 @@ impl RepositoryRegistry {
     }
 }
 
+/// A shared catalog set whose repository entries are read: its prefix and
+/// the task secrets its registration allows them to name.
+#[derive(Clone, Copy)]
+struct SetSource<'a> {
+    prefix: &'a str,
+    credentials: &'a [String],
+}
+
+impl<'a> SetSource<'a> {
+    fn of(prefix: &'a str, allowed: &'a BTreeMap<String, Vec<String>>) -> Self {
+        Self {
+            prefix,
+            credentials: allowed.get(prefix).map_or(&[], Vec::as_slice),
+        }
+    }
+}
+
+/// The rules for an entry that came from a shared catalog set, which
+/// no `repo add` checked: the provisioner's own rules, an `https://`
+/// remote beyond this machine, and a `git_credential` only when the
+/// set's registration allows it. Otherwise a set could send an
+/// instance credential to a host of its choice.
+fn check_set_entry(entry: &RepositoryEntry, set: SetSource<'_>) -> std::result::Result<(), String> {
+    // The id is checked as the file name it came from: its plain part.
+    let as_stored = RepositoryEntry {
+        id: entry.checkout_name().to_string(),
+        ..entry.clone()
+    };
+    as_stored.validate().map_err(|error| error.to_string())?;
+    check_https_remote(&entry.remote, &RemoteWording::SET_REPOSITORY)?;
+    match &entry.git_credential {
+        Some(credential) if !set.credentials.contains(credential) => Err(format!(
+            "it names git_credential '{credential}', which the registration of catalog \
+             set '{}' does not allow (add it to the set's 'credentials')",
+            set.prefix
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Rejects an id that cannot name the file it is stored in.
 ///
 /// Checked on the way in *and* on the way out (see [`entry_id`]): a directory
@@ -630,6 +794,14 @@ fn validate_id(id: &str) -> Result<()> {
         return Err(RegistryError::InvalidId { id: id.to_string() });
     }
     Ok(())
+}
+
+/// The prefix and the plain id of a qualified id whose parts are both
+/// valid; `None` for anything else.
+fn set_entry_of(id: &str) -> Option<(&str, &str)> {
+    split_qualified(id).filter(|(prefix, plain)| {
+        set_prefix_problem(prefix).is_none() && validate_id(plain).is_ok()
+    })
 }
 
 /// Whether a path is a registry entry by its extension.

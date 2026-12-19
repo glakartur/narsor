@@ -49,13 +49,15 @@ pub use narsor_protocol::controller::WorkspaceRequest;
 use crate::automations::{
     AutomationCatalog, AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
 };
+use crate::catalog_sets::{has_file_item, set_prefixes};
+use crate::domain::catalog_set::{resolve_reference, Lookup, SetItemKind};
 use crate::domain::{
     ActionConfig, Context, DecisionConfig, EnvironmentRequest, GitIdentity, ImageSource, ImageSpec,
     ProfileRequest, RefOrigin, RepositoryDefinition, RepositorySource, ResolvedImage,
     SchemaVersion, SecretDelivery, SecretReference, TaskLaunchSpec, TaskRepository,
     TaskRepositorySource, TaskWorkspace, WorkflowDefinition,
 };
-use crate::persistence::{DefaultHarnessSelector, HarnessSelectionSnapshot};
+use crate::persistence::{CatalogPaths, DefaultHarnessSelector, HarnessSelectionSnapshot};
 use crate::registry::{RepositoryEntry, RepositoryRegistry};
 use crate::workflow::TemplateScope;
 use crate::workflows::WorkflowResolver;
@@ -399,7 +401,9 @@ impl CatalogLaunchResolver {
             ref_origin,
             credential,
         };
-        let name = name.map(str::to_string).unwrap_or_else(|| entry.id.clone());
+        let name = name
+            .map(str::to_string)
+            .unwrap_or_else(|| entry.checkout_name().to_string());
         let mut task_repository =
             TaskRepository::new(name, TaskRepositorySource::Git(Box::new(identity)));
         task_repository.branch = branch;
@@ -664,6 +668,25 @@ impl LaunchResolver for CatalogLaunchResolver {
 
     fn has_repository(&self, id: &str) -> Result<bool, LaunchError> {
         Ok(self.registry.get(id)?.is_some())
+    }
+
+    fn resolve_reference(
+        &self,
+        kind: SetItemKind,
+        written: &str,
+        lookup: Lookup<'_>,
+    ) -> Result<String, LaunchError> {
+        let resolved = match kind {
+            SetItemKind::Workflow => self.workflows.resolve_reference(written, lookup),
+            _ => resolve_reference(
+                kind.noun(),
+                written,
+                lookup,
+                |set, plain| has_file_item(&self.catalog_root, set, kind, plain),
+                || set_prefixes(&CatalogPaths::new(&self.catalog_root).sets_dir()),
+            ),
+        };
+        resolved.map_err(LaunchError::InvalidReference)
     }
 
     fn automation_catalog(&self) -> AutomationCatalogLoad {

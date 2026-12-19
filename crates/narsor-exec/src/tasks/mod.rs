@@ -400,7 +400,10 @@ pub fn resolve_repository(
                 git_ref = git_ref.as_deref().unwrap_or("(clone default)"),
                 "resolved the workspace repository from the registry"
             );
-            Ok(RepositorySpec::git(entry.id, entry.remote, git_ref).with_ref_origin(ref_origin))
+            Ok(
+                RepositorySpec::git(entry.checkout_name(), entry.remote.clone(), git_ref)
+                    .with_ref_origin(ref_origin),
+            )
         }
         None => {
             tracing::debug!(
@@ -585,6 +588,7 @@ pub fn resolve_definition(
                 .unwrap_or_else(|| execution.workflow_id.clone()),
             origin: WorkflowOrigin::File(pinned),
             source,
+            catalog: None,
         });
     }
 
@@ -603,6 +607,7 @@ pub fn resolve_definition(
             }),
             origin: WorkflowOrigin::File(path.clone()),
             source,
+            catalog: None,
         });
     }
 

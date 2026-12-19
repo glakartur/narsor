@@ -3,7 +3,8 @@
 // not answer (503) or a reader that is starting (409) is a note in the tab,
 // not an error of the connection.
 
-import { useEffect, useRef, useState } from '../lib.js';
+import { html, useEffect, useRef, useState } from '../lib.js';
+import { refusalReason } from '../store.js';
 
 export const RUNNER_SILENT = 'the runner does not answer. Narsor will try again at the next change';
 const READER_RETRY_MS = 1500;
@@ -70,4 +71,38 @@ export function useLoad(load, deps = []) {
   };
   useEffect(reload, deps);
   return [state, reload];
+}
+
+/**
+ * `load()` again whenever `key` changes; the last data stays while a new
+ * read runs, so a refresh does not blank the page. Returns
+ * `[{data, error, loading}, set]`; `set` puts in data that came another way
+ * (the answer of a change).
+ */
+export function useLoaded(load, key) {
+  const [result, setResult] = useState({ data: null, error: null, loading: true });
+  const latest = useRef(load);
+  latest.current = load;
+  useEffect(() => {
+    let live = true;
+    setResult((old) => ({ ...old, loading: true }));
+    latest.current().then(
+      (data) => { if (live) setResult({ data, error: null, loading: false }); },
+      (error) => { if (live) setResult((old) => ({ data: old.data, error, loading: false })); },
+    );
+    return () => { live = false; };
+  }, [key]);
+  return [result, setResult];
+}
+
+/** The spinner beside a page title while a page that has data reads again. */
+export function Spinner({ read }) {
+  return read.loading && read.data ? html` <span class="spinner" aria-hidden="true">⠋</span>` : '';
+}
+
+/** The read state of a page: loading, or the refusal of the read. */
+export function ReadState({ read }) {
+  return html`
+    ${read.loading && !read.data && html`<p class="muted">loading…</p>`}
+    ${read.error && html`<p class="role-problem">${refusalReason(read.error)}</p>`}`;
 }

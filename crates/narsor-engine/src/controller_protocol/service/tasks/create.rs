@@ -3,6 +3,7 @@
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::{parse_identifier, ProtocolService};
 use crate::controller_protocol::wire::*;
+use crate::domain::catalog_set::{split_qualified, Lookup, SetItemKind};
 use crate::domain::{
     normalize_label, LabelError, ResourceProfile, TaskId, TICKET_MAX_CHARS, TITLE_MAX_CHARS,
 };
@@ -54,7 +55,11 @@ impl ProtocolService {
         // the control plane is asked to store anything, so an invalid backend
         // limit, an unregistered secret, an unsupported harness or a missing
         // image leaves no task and no assignment behind (U6).
-        let launch = request.launch;
+        let mut launch = request.launch;
+        let lookup = provenance.as_ref().map_or(Lookup::Request, |provenance| {
+            run_lookup(&provenance.observer_name)
+        });
+        self.resolve_launch_names(lookup, &mut launch)?;
         let ticket = normalize_label("ticket", launch.ticket.as_deref(), TICKET_MAX_CHARS)
             .map_err(label_refusal)?;
         let title = normalize_label("title", launch.title.as_deref(), TITLE_MAX_CHARS)
@@ -76,6 +81,31 @@ impl ProtocolService {
             })
             .map_err(launch_refusal)?;
         self.create_sealed_task_from(owner, task_id, request_digest, spec, provenance)
+    }
+
+    /// Resolves the workflow id and the chosen repository ids of `launch` by
+    /// the lookup rule of catalog sets (KTD12), where they are written
+    /// (`lookup`): the owner's request, or the script of an automation's
+    /// run ([`run_lookup`]). A refused name refuses the task.
+    pub(crate) fn resolve_launch_names(
+        &self,
+        lookup: Lookup<'_>,
+        launch: &mut LaunchRequest,
+    ) -> ProtocolResult<()> {
+        launch.workflow_id = self
+            .launch
+            .resolve_reference(SetItemKind::Workflow, &launch.workflow_id, lookup)
+            .map_err(launch_refusal)?;
+        for workspace in launch.workspaces.values_mut() {
+            if let Some(repository) = &workspace.repository {
+                let resolved = self
+                    .launch
+                    .resolve_reference(SetItemKind::Repository, repository, lookup)
+                    .map_err(launch_refusal)?;
+                workspace.repository = Some(resolved);
+            }
+        }
+        Ok(())
     }
 
     /// Persists an already-resolved task through the same idempotent
@@ -175,6 +205,16 @@ pub(crate) fn launch_refusal(error: LaunchError) -> ProtocolError {
         ProtocolError::Internal(error.to_string())
     } else {
         ProtocolError::bad_request(error.code(), error.to_string())
+    }
+}
+
+/// Where the names of a task that a run of `automation` creates are
+/// written: in the automation's set for a set automation, in the local
+/// catalogue for a local one (its script is catalogue content too).
+pub(crate) fn run_lookup(automation: &str) -> Lookup<'_> {
+    match split_qualified(automation) {
+        Some((prefix, _)) => Lookup::InSet(prefix),
+        None => Lookup::LocalCatalog,
     }
 }
 

@@ -119,6 +119,7 @@ export const VIEWS = [
   ['history', 'History'],
   ['automations', 'Automations'],
   ['repositories', 'Repositories'],
+  ['sets', 'Catalog sets'],
 ];
 
 /** The ids of the views, from `VIEWS`. */
@@ -126,8 +127,8 @@ export const PAGES = VIEWS.map(([page]) => page);
 
 /**
  * The view an address names: `#/tasks`, `#/task/<id>/<tab>`, `#/history`,
- * `#/history/<id>`, `#/automations`, `#/automations/<queue>` or
- * `#/repositories`. The old
+ * `#/history/<id>`, `#/automations`, `#/automations/<queue>`,
+ * `#/repositories` or `#/catalog-sets`. The old
  * `#/queues…` addresses name the automations page. Any other address
  * names the tasks page.
  */
@@ -140,6 +141,7 @@ export function routeOf(hash) {
     case 'queues': return { page: 'automations', queue: name };
     case 'history': return { page: 'history', taskId: name };
     case 'repositories': return { page: kind };
+    case 'catalog-sets': return { page: 'sets' };
     default: break;
   }
   return { page: 'tasks', taskId: null, tab: null };
@@ -151,6 +153,7 @@ export function hashOf(state) {
     case 'automations': return state.queue ? `#/automations/${encodeURIComponent(state.queue)}` : '#/automations';
     case 'history': return state.historyTaskId ? `#/history/${encodeURIComponent(state.historyTaskId)}` : '#/history';
     case 'repositories': return '#/repositories';
+    case 'sets': return '#/catalog-sets';
     default: return state.selectedTaskId ? `#/task/${encodeURIComponent(state.selectedTaskId)}/${state.tab}` : '#/tasks';
   }
 }
