@@ -673,10 +673,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         let now = Instant::now();
         if let Some(mut lease) = self.lease {
             if now.duration_since(lease.renewed_at) < self.config.renew_after() {
-                let report = HeartbeatRequest {
-                    image_capability: self.backend.image_capability(),
-                    docker_answers: self.backend.docker_answers(),
-                };
+                let report = self.backend.heartbeat_report();
                 if now.duration_since(lease.heartbeat_at) >= self.config.heartbeat_interval
                     || self.last_report.as_ref() != Some(&report)
                 {

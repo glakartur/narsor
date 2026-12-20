@@ -101,11 +101,12 @@ use container::{image, secrets, ContainerMode};
 pub use image_command::{ImageBuildArgs, ImageCheckArgs};
 use narsor_controller_client::controller_runtime::load_or_enroll_with_options;
 use narsor_controller_client::{ClientOptions, ControllerClient};
+use narsor_controller_runtime::backend::ExecutionBackend;
 use narsor_controller_runtime::environment::{
     CatalogLayout, ControllerKind, EnvironmentConfig, SecretLocator,
 };
 use narsor_controller_runtime::{Controller, ControllerConfig};
-use narsor_protocol::controller::{HeartbeatRequest, ImageUser};
+use narsor_protocol::controller::ImageUser;
 use narsor_shared::config::local_controller::{self, LocalMode};
 use narsor_shared::config::{Flags, HarnessHome, HomeMode, Resolved, SettingKey, Source};
 use paths::{ControllerStatePaths, ControllerWorkPaths};
@@ -716,10 +717,7 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
     );
     let client = load_or_enroll(&connection, &options).await?;
     if place == ControlPlanePlace::Remote {
-        let report = HeartbeatRequest {
-            image_capability: backend.docker_capability(false),
-            docker_answers: backend.docker_answers(),
-        };
+        let report = ExecutionBackend::heartbeat_report(&backend);
         match client.heartbeat_reporting(&report).await {
             Ok(heartbeat) => eprintln!(
                 "narsor-controller: serving the control plane as controller {}.",

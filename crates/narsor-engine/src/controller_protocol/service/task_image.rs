@@ -133,9 +133,7 @@ impl ProtocolService {
             };
             Ok(self
                 .credentials
-                .controllers()?
-                .into_iter()
-                .find(|record| record.controller_id == lease.controller_id)
+                .controller(&lease.controller_id)?
                 .and_then(|record| record.docker_answers))
         };
         match read() {

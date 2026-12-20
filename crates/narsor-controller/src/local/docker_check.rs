@@ -151,7 +151,7 @@ pub struct DockerCheck {
     intervals: DockerCheckIntervals,
     /// Set when the thread starts. The thread stops when the last clone of
     /// this `Arc` is dropped.
-    nudge: Arc<OnceLock<Mutex<Sender<()>>>>,
+    nudge: Arc<OnceLock<Sender<()>>>,
 }
 
 impl DockerCheck {
@@ -179,10 +179,7 @@ impl DockerCheck {
     pub fn failed(&self) {
         self.state.record_failure();
         if let Some(nudge) = self.nudge.get() {
-            let _ = nudge
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .send(());
+            let _ = nudge.send(());
         }
     }
 
@@ -195,7 +192,7 @@ impl DockerCheck {
         }
         let first = check_once(docker.as_ref(), &self.state, &self.intervals);
         let (sender, nudges) = mpsc::channel();
-        if self.nudge.set(Mutex::new(sender)).is_err() {
+        if self.nudge.set(sender).is_err() {
             return;
         }
         let state = self.state.clone();

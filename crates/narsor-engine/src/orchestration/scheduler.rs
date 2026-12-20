@@ -170,15 +170,7 @@ impl ControlPlane {
             // A task that waits for the controller's Docker or for a task
             // image takes no place in the capacity line: when only the image
             // is missing, the tasks behind it may start.
-            let held = if !online {
-                None
-            } else if policy.docker_down {
-                Some(QueueReason::DockerNotAnswering)
-            } else if policy.task_image_missing && task.needs_task_image() {
-                Some(QueueReason::TaskImageMissing)
-            } else {
-                None
-            };
+            let held = online.then(|| policy.hold_reason(task)).flatten();
             if let Some(reason) = held {
                 verdicts.push((
                     task.task_id.clone(),
@@ -365,7 +357,7 @@ impl ControlPlane {
         let mut queue_resume = false;
         if takes_slot {
             let policy = policy();
-            if policy.docker_down || (policy.task_image_missing && record.needs_task_image()) {
+            if policy.hold_reason(&record).is_some() {
                 // The next scheduling pass gives it its reason.
                 queue_resume = true;
             } else if let Some(limit) = policy.max_concurrent_tasks {
