@@ -270,6 +270,12 @@ pub struct ControllerRecord {
     /// heartbeat reported none (a controller older than the report).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_capability: Option<ImageCapability>,
+    /// Whether its Docker answered, from its last heartbeat; `None` when
+    /// that heartbeat did not say (an older controller, the process mode,
+    /// Kubernetes). Only `Some(false)` holds admissions
+    /// ([`narsor_protocol::controller::docker_does_not_answer`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker_answers: Option<bool>,
 }
 
 /// A one-time enrollment code's record.
@@ -562,6 +568,7 @@ impl CredentialStore {
             last_heartbeat_at: None,
             acknowledged: BTreeMap::new(),
             image_capability: None,
+            docker_answers: None,
         };
         // The identity first, then the redemption mark: a crash in between
         // leaves an identity nobody knows the id of and a code that still
@@ -659,22 +666,26 @@ impl CredentialStore {
     }
 
     /// [`Self::record_heartbeat`] of `POST /controller/v1/heartbeat`, with
-    /// the image capability it reported. A heartbeat without a report
-    /// clears the stored one: the controller that sends it does not report
-    /// (an older version), and must not be judged by an earlier one.
+    /// the image capability and the Docker state it reported. A heartbeat
+    /// without a report clears the stored one: the controller that sends it
+    /// does not report (an older version), and must not be judged by an
+    /// earlier one.
     ///
-    /// Whether the report changed the stored capability; `None` for an
-    /// unknown controller.
+    /// Whether the report changed the stored capability or Docker state;
+    /// `None` for an unknown controller.
     pub fn record_heartbeat_reporting(
         &self,
         controller_id: &str,
         image_capability: Option<ImageCapability>,
+        docker_answers: Option<bool>,
     ) -> Result<Option<bool>> {
         let mut changed = false;
         let record = self.update_controller(controller_id, |record, now| {
             record.last_heartbeat_at = Some(now);
-            changed = record.image_capability != image_capability;
+            changed = record.image_capability != image_capability
+                || record.docker_answers != docker_answers;
             record.image_capability = image_capability;
+            record.docker_answers = docker_answers;
         })?;
         Ok(record.map(|_| changed))
     }
@@ -965,6 +976,25 @@ mod tests {
         fn now(&self) -> DateTime<Utc> {
             *self.0.lock().unwrap()
         }
+    }
+
+    /// A record written before the Docker state was reported loads, and
+    /// says nothing about Docker.
+    #[test]
+    fn a_controller_record_without_the_docker_state_loads() {
+        let record: ControllerRecord = serde_json::from_value(serde_json::json!({
+            "record_version": CONTROLLER_RECORD_VERSION,
+            "controller_id": "ctl-1",
+            "name": null,
+            "public_key": "key",
+            "enrolled_at": "2026-12-01T10:00:00Z",
+            "revoked_at": null,
+            "last_heartbeat_at": "2026-12-01T10:00:00Z",
+            "image_capability": { "kind": "none" }
+        }))
+        .unwrap();
+
+        assert_eq!(record.docker_answers, None);
     }
 
     /// Each start of the daemon's controller makes a code; the ones that

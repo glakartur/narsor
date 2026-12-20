@@ -57,6 +57,18 @@
 //! line. A task with a pinned environment keeps its image and is admitted
 //! as usual. A publication re-runs admission.
 //!
+//! # Docker does not answer
+//!
+//! While the controller that holds the lease reports that its Docker does
+//! not answer ([`SchedulingPolicy::docker_down`]), no task is admitted:
+//! a waiting task shows [`QueueReason::DockerNotAnswering`] and takes no
+//! place in the capacity line, and an owner's start or resume of a
+//! `Stopped` task goes to `Queued`. Reservations already granted stay, as
+//! for an offline controller: the controller holds their start until its
+//! Docker answers. The heartbeat that reports "answers" re-runs
+//! admission. An offline controller takes precedence, and this reason
+//! takes precedence over a missing task image.
+//!
 //! # An offline controller
 //!
 //! While no controller holds an unexpired lease (it crashed,
@@ -155,10 +167,19 @@ impl ControlPlane {
             .collect();
         let mut still_waiting = Vec::new();
         for task in waiting {
-            // A task that waits for a task image takes no place in the
-            // capacity line: the tasks behind it may start.
-            if online && policy.task_image_missing && task.needs_task_image() {
-                let reason = QueueReason::TaskImageMissing;
+            // A task that waits for the controller's Docker or for a task
+            // image takes no place in the capacity line: when only the image
+            // is missing, the tasks behind it may start.
+            let held = if !online {
+                None
+            } else if policy.docker_down {
+                Some(QueueReason::DockerNotAnswering)
+            } else if policy.task_image_missing && task.needs_task_image() {
+                Some(QueueReason::TaskImageMissing)
+            } else {
+                None
+            };
+            if let Some(reason) = held {
                 verdicts.push((
                     task.task_id.clone(),
                     if revoked.contains(&&task.task_id) {
@@ -302,10 +323,12 @@ impl ControlPlane {
     /// Only resuming a `Stopped` task needs a slot — every other command
     /// keeps or frees the task's slot — and it is decided under the
     /// schedule lock, like an admission. With a free slot the
-    /// resume goes straight to `Provisioning`. Without one it does not
-    /// fail and stops nothing (R11): the task goes to `Queued` holding
-    /// nothing, at its own place in the queue, and a later
-    /// [`ControlPlane::schedule`] pass admits it when its turn comes.
+    /// resume goes straight to `Provisioning`. Without one — or while the
+    /// controller's Docker does not answer, or the task needs a task image
+    /// that is not published — it does not fail and stops nothing (R11):
+    /// the task goes to `Queued` holding nothing, at its own place in the
+    /// queue, and a later [`ControlPlane::schedule`] pass gives it its
+    /// reason and admits it when its turn comes.
     /// A retry of an accepted command is answered from its receipt as
     /// always, whatever the capacity now.
     pub fn command_with_capacity(
@@ -342,7 +365,7 @@ impl ControlPlane {
         let mut queue_resume = false;
         if takes_slot {
             let policy = policy();
-            if policy.task_image_missing && record.needs_task_image() {
+            if policy.docker_down || (policy.task_image_missing && record.needs_task_image()) {
                 // The next scheduling pass gives it its reason.
                 queue_resume = true;
             } else if let Some(limit) = policy.max_concurrent_tasks {

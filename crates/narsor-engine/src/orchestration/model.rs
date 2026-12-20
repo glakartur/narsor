@@ -1071,6 +1071,11 @@ pub struct SchedulingPolicy {
     /// needs one ([`TaskRecord::needs_task_image`]) is not admitted and
     /// waits with [`QueueReason::TaskImageMissing`] (KTD3).
     pub task_image_missing: bool,
+    /// The controller that holds the lease reports that its Docker does
+    /// not answer: no task is admitted and a new one waits with
+    /// [`QueueReason::DockerNotAnswering`]. Reservations already granted
+    /// stay.
+    pub docker_down: bool,
 }
 
 /// The last accepted runner snapshot with its provenance.

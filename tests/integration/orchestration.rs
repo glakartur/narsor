@@ -7325,3 +7325,200 @@ mod usage_wait {
         );
     }
 }
+
+/// Issue #237: while the controller that holds the lease reports that its
+/// Docker does not answer, every admission is held and released by the
+/// heartbeat that reports "answers" — through a real `ProtocolService`.
+mod docker_not_answering {
+    use super::*;
+    use narsor_engine::auth::{pop, ControllerKey};
+    use narsor_engine::controller_protocol::{
+        ControllerIdentity, CreateEnrollmentRequest, HeartbeatRequest, ProtocolService,
+    };
+
+    /// A central with one enrolled controller that holds the lease.
+    struct Central {
+        service: ProtocolService,
+        identity: ControllerIdentity,
+        lease: BackendLease,
+    }
+
+    impl Central {
+        fn new(fx: &Fixture, slots: Option<u32>) -> Self {
+            let service = ProtocolService::new(
+                fx.reopen(),
+                crate::environment_support::seeded_resolver(fx.root.path()),
+            )
+            .with_max_concurrent_tasks(slots);
+            let code = service
+                .create_enrollment(CreateEnrollmentRequest::default())
+                .expect("an enrollment code");
+            let enrolled = service
+                .enroll(pop::signed_enrollment_request(
+                    &code.enrollment_code,
+                    &ControllerKey::generate(),
+                ))
+                .expect("enroll");
+            let lease = long_lease(fx, &enrolled.controller_id);
+            Self {
+                service,
+                identity: ControllerIdentity {
+                    controller_id: enrolled.controller_id,
+                },
+                lease,
+            }
+        }
+
+        /// A heartbeat that says whether Docker answers; `None` is a
+        /// controller that does not say (an older one, the process mode).
+        fn heartbeat(&self, docker_answers: Option<bool>) {
+            self.service
+                .heartbeat(
+                    &self.identity,
+                    HeartbeatRequest {
+                        docker_answers,
+                        ..HeartbeatRequest::default()
+                    },
+                )
+                .expect("heartbeat");
+        }
+
+        /// An owner command through the service, with its capacity rule.
+        fn command(&self, id: &str, command: OwnerCommand, key: &str) -> TaskRecord {
+            self.service
+                .apply_command(&task(id), CommandRequest::new(command, key))
+                .expect("owner command")
+                .task
+        }
+
+        /// A new task, and the admission pass the service runs after it.
+        fn create(&self, fx: &Fixture, id: &str) {
+            fx.create(id);
+            self.service.reschedule();
+        }
+    }
+
+    fn events(fx: &Fixture, id: &str) -> Vec<TaskEventKind> {
+        fx.control
+            .events_since(&task(id), 0)
+            .unwrap()
+            .into_iter()
+            .map(|event| event.kind)
+            .collect()
+    }
+
+    #[test]
+    fn a_new_task_waits_only_while_docker_does_not_answer_and_starts_on_the_heartbeat_that_says_it_does(
+    ) {
+        for (reported, expected) in [
+            (None, QueueReason::Admitted),
+            (Some(true), QueueReason::Admitted),
+            (Some(false), QueueReason::DockerNotAnswering),
+        ] {
+            let fx = Fixture::new();
+            let central = Central::new(&fx, None);
+            central.create(&fx, "before");
+
+            central.heartbeat(reported);
+            central.create(&fx, "new");
+
+            assert_eq!(reason(&fx, "new"), Some(expected), "{reported:?}");
+            assert_eq!(
+                reason(&fx, "before"),
+                Some(QueueReason::Admitted),
+                "{reported:?}: a reservation granted before the outage stays"
+            );
+            report_now(&fx, "before", &central.lease, Observation::StartAccepted)
+                .expect("the admitted task starts");
+
+            central.heartbeat(Some(true));
+            assert_eq!(
+                reason(&fx, "new"),
+                Some(QueueReason::Admitted),
+                "{reported:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_owner_resume_of_a_stopped_task_waits_for_docker_and_one_of_an_interrupted_task_does_not()
+    {
+        let fx = Fixture::new();
+        let central = Central::new(&fx, Some(1));
+        fx.running("stopped", &central.lease);
+        fx.command("stopped", OwnerCommand::Pause, "pause-1");
+        fx.observe("stopped", &central.lease, Observation::PausedAtSafePoint)
+            .expect("stopped at its safe point");
+        central.heartbeat(Some(false));
+
+        let resumed = central.command("stopped", OwnerCommand::Resume, "resume-1");
+
+        assert_eq!(resumed.runner_state, RunnerState::Queued);
+        assert_eq!(
+            reason(&fx, "stopped"),
+            Some(QueueReason::DockerNotAnswering)
+        );
+        central.heartbeat(Some(true));
+        assert_eq!(reason(&fx, "stopped"), Some(QueueReason::Admitted));
+
+        // An interrupted task holds its slot: its resume needs no free one
+        // and goes straight on, under a full limit, whatever Docker says.
+        for answers in [true, false] {
+            let fx = Fixture::new();
+            let central = Central::new(&fx, Some(1));
+            fx.running("lost", &central.lease);
+            lose(
+                &fx,
+                "lost",
+                &central.lease,
+                true,
+                "the container was removed",
+            );
+            central.heartbeat(Some(answers));
+
+            let resumed = central.command("lost", OwnerCommand::Resume, "resume-1");
+
+            assert_eq!(
+                resumed.runner_state,
+                RunnerState::Provisioning,
+                "answers: {answers}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_due_automatic_resume_waits_for_docker_without_using_an_attempt() {
+        let fx = Fixture::new();
+        let central = Central::new(&fx, Some(1));
+        fx.running("task-1", &central.lease);
+        let lost = lose(&fx, "task-1", &central.lease, true, "Docker went away");
+        let due = lost.resume.next_attempt_at.expect("a planned attempt");
+        fx.clock
+            .advance((due - fx.control.now()).max(Duration::zero()));
+        central.heartbeat(Some(false));
+
+        let pass = central.service.auto_resume_pass();
+
+        assert!(pass.resumed.is_empty());
+        let held = fx.control.task(&task("task-1")).unwrap();
+        assert_eq!(held.runner_state, RunnerState::Interrupted);
+        assert!(held.holds_capacity());
+        assert_eq!(
+            held.resume.consecutive_losses,
+            lost.resume.consecutive_losses
+        );
+        assert!(!events(&fx, "task-1")
+            .iter()
+            .any(|event| matches!(event, TaskEventKind::AutoResumed { .. })));
+
+        central.heartbeat(Some(true));
+        assert_eq!(
+            central.service.auto_resume_pass().resumed,
+            vec![task("task-1")]
+        );
+        assert_eq!(
+            fx.control.task(&task("task-1")).unwrap().runner_state,
+            RunnerState::Provisioning
+        );
+    }
+}
