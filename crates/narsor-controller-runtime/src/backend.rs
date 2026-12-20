@@ -446,6 +446,15 @@ pub trait ExecutionBackend: Send + Sync + 'static {
         None
     }
 
+    /// Whether the backend's Docker daemon answers, reported with every
+    /// heartbeat next to [`Self::image_capability`]: while it reports
+    /// `Some(false)` the server holds new admissions. `None` (the default)
+    /// reports nothing, which never holds a task: a backend that runs no
+    /// Docker.
+    fn docker_answers(&self) -> Option<bool> {
+        None
+    }
+
     /// Called with the identity of an environment this controller assembled
     /// for `task_id`, just before it reports it for pinning (never for one a
     /// reader uses alone). A backend that accepts only its own environments

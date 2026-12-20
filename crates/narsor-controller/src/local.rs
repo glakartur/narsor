@@ -87,6 +87,7 @@ use untrusted::UntrustedServer;
 
 pub mod backend;
 pub mod container;
+pub mod docker_check;
 mod image_command;
 pub mod paths;
 mod process;
@@ -694,12 +695,12 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
     let backend = LocalBackend::new(backend_config);
     if setup.mode == LocalMode::Docker {
         let collector = backend.clone();
-        // Images no root keeps any more go at start (KTD12), and the
-        // daemon's id is read for the first heartbeat (KTD2); a failure is
-        // only logged.
+        // Images no root keeps any more go at start (KTD12), and the daemon
+        // is checked once for the first heartbeat (KTD2), then in the
+        // background; a failure is only logged and reported.
         let _ = tokio::task::spawn_blocking(move || {
             collector.collect_image_garbage();
-            collector.docker_capability(true);
+            collector.check_docker();
         })
         .await;
     }
@@ -717,7 +718,7 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
     if place == ControlPlanePlace::Remote {
         let report = HeartbeatRequest {
             image_capability: backend.docker_capability(false),
-            docker_answers: None,
+            docker_answers: backend.docker_answers(),
         };
         match client.heartbeat_reporting(&report).await {
             Ok(heartbeat) => eprintln!(
