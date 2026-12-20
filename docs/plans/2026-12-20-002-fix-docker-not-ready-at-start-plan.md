@@ -1,7 +1,7 @@
 ---
 title: "fix: Hold tasks while the controller's Docker does not answer"
 type: fix
-status: active
+status: completed
 date: 2026-12-20
 origin: docs/brainstorms/2026-12-20-docker-not-ready-at-start-requirements.md
 issue: 237
