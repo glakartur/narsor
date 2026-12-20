@@ -209,8 +209,9 @@ hand (`docker pull`) is used at the next check.
 
 Every `docker` call has a deadline: 15 minutes for a pull or a build, 30 s for
 the other calls. A call that does not end in time is stopped and counts as a
-daemon that does not answer, so the controller tries again later. A daemon
-that does not answer when a task starts delays the task; it does not fail it.
+daemon that does not answer, so the controller tries again later. What a
+daemon that does not answer does to tasks is in
+[When Docker does not answer](#when-docker-does-not-answer).
 
 ### Refresh the environment of a task
 
@@ -379,6 +380,40 @@ HOME settings, and tools installed only in the image are missing.
 > `.claude/settings.json` then run on your host. Only the log warning above
 > guards this. Before you switch the mode, inspect such tasks or archive
 > them.
+
+## When Docker does not answer
+
+The controller checks its Docker daemon in the background. A check never
+delays a heartbeat.
+
+| When | What the controller does |
+|---|---|
+| At start, before it connects to the server | Checks once. |
+| While Docker does not answer | Checks every 15 s. |
+| While Docker answers | Checks every 5 minutes. |
+| At each start of a container | Uses the availability check of the start. A failure switches to checks every 15 s at once. |
+
+A check that succeeds reads the daemon id again. The controller therefore
+sees a changed daemon (for example after a reset of Docker Desktop or a
+switch of the Docker context) without a restart. A check that fails keeps
+the last daemon id. Every heartbeat reports whether Docker answers; the
+controller sends a change at once.
+
+While the controller reports that Docker does not answer, no task starts and
+no task fails:
+
+| Task | What happens |
+|---|---|
+| A new task | Waits in the queue with `waiting for Docker on the controller`. |
+| A `Stopped` task that you resume or start | Goes back to the queue at its own place, with the same reason. |
+| An `Interrupted` task with a due automatic resume | Waits. It shows the planned automatic resume, keeps its slot and uses no attempt. |
+| An `Interrupted` or `Unknown` task that you resume or start | Goes to the controller. When the controller has read a daemon id since its start, the task waits in `Starting`. When it has not, the start fails once, and the automatic resume takes the task when Docker answers. |
+| A task that was admitted or is starting | Waits in `Starting`. |
+
+When Docker answers again, the next heartbeat reports it and every waiting
+task starts without an action. **Build** of the task image is refused while
+the controller reports that Docker does not answer (see
+[Where a build goes](task-image.md#where-a-build-goes)).
 
 ## Limits
 

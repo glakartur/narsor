@@ -391,6 +391,8 @@ Sub-objects:
 // other QueueReason values:
 { "reason": "admitted" }
 { "reason": "controller_offline" }
+{ "reason": "task_image_missing" }
+{ "reason": "docker_not_answering" }      // the lease holder reports that its Docker does not answer
 { "reason": "backend_unknown", "detail": "…" }
 
 // AttentionItem

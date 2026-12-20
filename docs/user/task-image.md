@@ -53,6 +53,7 @@ compares that report with its own Docker daemon and chooses the target:
 | Local, Docker mode, on the Docker daemon of your computer | this computer's Docker | Builds in your Docker and publishes the local image id. No push. |
 | Local, Docker mode, on another Docker daemon (a network server, a controller on another host) | a registry | Builds, pushes and publishes the digest. |
 | Kubernetes | a registry | Builds for `run_as_user:run_as_group` of `backend.yaml`, pushes and publishes the digest. |
+| Local, Docker mode, and its Docker does not answer | none | Nothing. The build is refused with `Docker on the controller does not answer; start Docker there and try again.` (see [When Docker does not answer](local-docker.md#when-docker-does-not-answer)). |
 | Not connected yet | unknown | Nothing. Start the controller, wait until it connects, and try again. |
 
 For a registry target, the registry prefix is, in this order: `--push
