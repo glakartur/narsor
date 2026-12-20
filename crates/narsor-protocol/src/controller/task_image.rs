@@ -119,6 +119,18 @@ pub enum TaskImageReference {
     Unrecognized,
 }
 
+impl TaskImageReference {
+    /// The text `docker` reads: the digest reference or the local image id;
+    /// `None` for a kind this version does not know.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Registry { reference } => Some(reference),
+            Self::Local { id, .. } => Some(id),
+            Self::Unrecognized => None,
+        }
+    }
+}
+
 /// The base image of a build: the reference as the definition names it and
 /// the digest it resolved to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,6 +214,33 @@ pub enum ImageCapability {
     /// A kind from a newer controller.
     #[serde(other)]
     Unrecognized,
+}
+
+impl ImageCapability {
+    /// The user tasks run as, for a controller that runs task images;
+    /// `None` for process mode and for a kind this version does not know.
+    pub fn image_user(&self) -> Option<ImageUser> {
+        match self {
+            Self::Docker { user, .. } | Self::Registry { user } => Some(*user),
+            Self::None | Self::Unrecognized => None,
+        }
+    }
+}
+
+/// The longest Docker daemon id a heartbeat or a record may carry.
+const DAEMON_ID_MAX: usize = 128;
+
+/// Why `daemon_id` is not shaped like the id `docker info` prints (letters,
+/// digits, `:`, `-` and `_`, at most 128 characters), or `None`.
+pub fn daemon_id_problem(daemon_id: &str) -> Option<String> {
+    let valid = !daemon_id.is_empty()
+        && daemon_id.len() <= DAEMON_ID_MAX
+        && daemon_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_'));
+    (!valid).then(|| {
+        format!("a Docker daemon id must be 1 to {DAEMON_ID_MAX} letters, digits, ':', '-' or '_'")
+    })
 }
 
 /// A numeric task user, written `uid:gid`.

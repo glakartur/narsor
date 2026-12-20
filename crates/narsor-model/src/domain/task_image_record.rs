@@ -48,7 +48,7 @@ pub fn record_problems(record: &TaskImageRecord) -> Vec<String> {
                     "image.id: '{id}' must be 'sha256:' followed by 64 lowercase hex characters"
                 ));
             }
-            if let Some(problem) = text_problem(daemon_id, false) {
+            if let Some(problem) = narsor_protocol::controller::daemon_id_problem(daemon_id) {
                 problems.push(format!("image.daemon_id: {problem}"));
             }
             true

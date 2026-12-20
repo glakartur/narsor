@@ -51,30 +51,16 @@ pub struct HeartbeatRequest {
     pub image_capability: Option<ImageCapability>,
 }
 
-/// The longest Docker daemon id a heartbeat may report.
-const DAEMON_ID_MAX: usize = 128;
-
 impl HeartbeatRequest {
-    /// Why the server must not store this report, or `None` when it may.
-    ///
-    /// The server keeps the reported daemon id and gives it to clients, so
-    /// it must look like what `docker info` prints: letters, digits, `:`,
-    /// `-` and `_`, at most 128 characters.
+    /// Why the server must not store this report, or `None` when it may:
+    /// the server keeps the reported daemon id and gives it to clients.
     pub fn problem(&self) -> Option<String> {
-        let Some(ImageCapability::Docker { daemon_id, .. }) = &self.image_capability else {
-            return None;
-        };
-        let valid = !daemon_id.is_empty()
-            && daemon_id.len() <= DAEMON_ID_MAX
-            && daemon_id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_'));
-        (!valid).then(|| {
-            format!(
-                "the reported Docker daemon id must be 1 to {DAEMON_ID_MAX} letters, digits, \
-                 ':', '-' or '_'"
-            )
-        })
+        match &self.image_capability {
+            Some(ImageCapability::Docker { daemon_id, .. }) => {
+                crate::controller::daemon_id_problem(daemon_id)
+            }
+            _ => None,
+        }
     }
 }
 
