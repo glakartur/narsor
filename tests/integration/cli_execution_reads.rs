@@ -212,6 +212,7 @@ impl Fixture {
         control
             .schedule(&SchedulingPolicy {
                 max_concurrent_tasks: Some(16),
+                ..SchedulingPolicy::default()
             })
             .unwrap();
         self.report(&task_id, &lease, Observation::StartAccepted);

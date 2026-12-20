@@ -3,6 +3,7 @@
 //! the manifest stops runners from receiving `runner.agent_args` without any
 //! error.
 
+use narsor_controller_runtime::environment::RUNTIME_BUNDLE_ENV;
 use narsor_engine::config::AGENT_ARGS_ENV;
 
 fn manifest(name: &str) -> String {
@@ -410,24 +411,42 @@ fn helm_template(values: &serde_json::Value) -> Option<Result<String, String>> {
     })
 }
 
+/// An image of release `version`, by digest.
+fn release_image(name: &str, version: &str) -> String {
+    format!(
+        "r.example/narsor/{name}-{version}@sha256:{}",
+        "0".repeat(64)
+    )
+}
+
+/// The required values of the instance chart for release `version`.
+fn chart_values(version: &str) -> serde_json::Value {
+    serde_json::json!({
+        "user": "alice",
+        "images": {
+            "server": release_image("server", version),
+            "controller": release_image("controller", version),
+            "runtime": release_image("runtime", version),
+        },
+        "oidc": {"issuer": "https://issuer.example", "audience": "narsor"},
+        "server": {"trustedProxies": ["10.0.0.0/8"]},
+    })
+}
+
 /// The owner rule reaches the server configuration only with an owner
 /// value, and never together with `server.ownerSubject`.
 #[test]
 fn the_chart_renders_the_owner_rule_only_with_a_value_and_never_with_an_owner_subject() {
-    let image = |name: &str| format!("r.example/narsor/{name}@sha256:{}", "0".repeat(64));
     let values = |owner: serde_json::Value, owner_subject: &str| {
-        serde_json::json!({
-            "user": "alice",
-            "images": {
-                "server": image("server"),
-                "controller": image("controller"),
-                "runtime": image("runtime"),
-                "taskBase": image("task-base"),
-            },
-            "oidc": {"issuer": "https://issuer.example", "audience": "narsor"},
-            "server": {"trustedProxies": ["10.0.0.0/8"], "ownerSubject": owner_subject},
-            "owner": owner,
-        })
+        let mut values = chart_values("1.4.0");
+        merge(
+            &mut values,
+            &serde_json::json!({
+                "server": {"ownerSubject": owner_subject},
+                "owner": owner,
+            }),
+        );
+        values
     };
     let rule = serde_json::json!({
         "claim": "email", "match": "every_request", "value": "alice@example.com"
@@ -457,6 +476,69 @@ fn the_chart_renders_the_owner_rule_only_with_a_value_and_never_with_an_owner_su
         error.contains("server.ownerSubject and owner.value"),
         "{error}"
     );
+}
+
+/// The controller Deployment, which every upgrade renders again, carries
+/// the runtime bundle of the release; the seeded catalogue, which an
+/// upgrade never changes, has no `runtime.yaml` (KTD6).
+#[test]
+fn the_chart_takes_the_runtime_bundle_of_the_release_and_seeds_no_runtime_catalogue() {
+    let Some(first) = helm_template(&chart_values("1.4.0")) else {
+        eprintln!("skipping: `helm` is not on PATH");
+        return;
+    };
+    let upgraded = helm_template(&chart_values("1.5.0")).unwrap();
+    for (version, rendered) in [("1.4.0", first), ("1.5.0", upgraded)] {
+        let rendered = rendered.expect("the chart renders");
+        let documents: Vec<serde_json::Value> = serde_yaml::Deserializer::from_str(&rendered)
+            .map(|document| {
+                let value: serde_yaml::Value = serde::Deserialize::deserialize(document).unwrap();
+                serde_json::to_value(value).unwrap()
+            })
+            .collect();
+        let object = |kind: &str, name: &str| {
+            documents
+                .iter()
+                .find(|object| object["kind"] == kind && object["metadata"]["name"] == name)
+                .unwrap_or_else(|| panic!("no {kind} {name}"))
+        };
+        let catalog = &object("ConfigMap", "narsor-catalog")["data"];
+        assert!(catalog.get("runtime.yaml").is_none(), "{catalog}");
+        assert_eq!(
+            controller_env(
+                object("Deployment", "narsor-controller"),
+                RUNTIME_BUNDLE_ENV
+            ),
+            Some(release_image("runtime", version)),
+            "{version}"
+        );
+    }
+}
+
+/// The plain controller manifest names the release's runtime bundle by
+/// digest, as the chart does.
+#[test]
+fn the_plain_controller_manifest_names_the_runtime_bundle_by_digest() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/kubernetes/controller.yaml");
+    let documents = yaml_documents(&path);
+    let deployment = documents
+        .iter()
+        .find(|object| object["kind"] == "Deployment")
+        .expect("the controller Deployment");
+    let bundle = controller_env(deployment, RUNTIME_BUNDLE_ENV).expect("the runtime bundle");
+    assert!(bundle.contains("narsor-runtime@sha256:"), "{bundle}");
+}
+
+/// The value of the variable `name` of the first container of
+/// `deployment`.
+fn controller_env(deployment: &serde_json::Value, name: &str) -> Option<String> {
+    deployment["spec"]["template"]["spec"]["containers"][0]["env"]
+        .as_array()?
+        .iter()
+        .find(|variable| variable["name"] == name)
+        .and_then(|variable| variable["value"].as_str())
+        .map(str::to_string)
 }
 
 /// The init scripts that copy the catalogue at every start of the server

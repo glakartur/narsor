@@ -393,7 +393,10 @@ impl Walk<'_> {
                         Some(name) => format!("{key}.{name}"),
                         None => format!("{key}.{}", describe(raw_child)),
                     };
-                    if SettingKey::from_key(&child).is_some() || SettingKey::is_group(&child) {
+                    if SettingKey::from_key(&child).is_some()
+                        || SettingKey::is_group(&child)
+                        || settings::is_removed_group(&child)
+                    {
                         self.node(child, raw_value);
                     } else if settings::REMOVED_KEYS.contains(&child.as_str()) {
                         // A removed key is ignored silently.
@@ -595,8 +598,14 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
             }
         }
 
+        SettingKey::ClientImageCheckInterval
+            if text.trim().eq_ignore_ascii_case(settings::IMAGE_CHECK_OFF) =>
+        {
+            Ok(SettingValue::Duration(None))
+        }
+
         SettingKey::TuiRefreshInterval
-        | SettingKey::LocalDockerUpdateInterval
+        | SettingKey::ClientImageCheckInterval
         | SettingKey::SlotReleaseGrace
         | SettingKey::SlotReleaseReadExtension
         | SettingKey::SlotReaderIdle
@@ -681,6 +690,25 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
         SettingKey::ClientServer if text.trim().is_empty() => Ok(SettingValue::Text(String::new())),
         SettingKey::ClientServer => {
             super::security_validation::normalize_server_url(text).map(SettingValue::Text)
+        }
+
+        // Empty text is "not set". A prefix never carries credentials: the
+        // push signs in with the user's own `docker login`.
+        SettingKey::ClientImageRegistry => {
+            let prefix = text.trim().trim_end_matches('/');
+            if prefix.contains('@')
+                || prefix
+                    .chars()
+                    .any(|ch| ch.is_whitespace() || ch.is_control())
+            {
+                Err(format!(
+                    "a registry and path like 'registry.example/team' was expected, without \
+                     credentials or spaces, but '{}' was found",
+                    prefix.escape_default()
+                ))
+            } else {
+                Ok(SettingValue::Text(prefix.to_string()))
+            }
         }
 
         SettingKey::WebToken => one_of(
@@ -852,7 +880,8 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
 
         SettingKey::ObserverEnabled
         | SettingKey::ObserverInsecureSameUser
-        | SettingKey::LocalInsecureProcessMode => one_of(text, "boolean", &["false", "true"]),
+        | SettingKey::LocalInsecureProcessMode
+        | SettingKey::WebImageCheck => one_of(text, "boolean", &["false", "true"]),
 
         SettingKey::ObserverServerUrl => {
             let written = text.trim();

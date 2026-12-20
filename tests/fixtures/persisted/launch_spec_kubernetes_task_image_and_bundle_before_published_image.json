@@ -1,0 +1,88 @@
+{
+  "version": 5,
+  "workflow_id": "wf",
+  "workflow_version": 1,
+  "inputs": {},
+  "workspace": {
+    "repositories": []
+  },
+  "environment": {
+    "base_image": {
+      "reference": "ghcr.io/acme/task-image@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "pinned": "ghcr.io/acme/task-image@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tag_resolved": false,
+      "source": {
+        "kind": "global_task_image"
+      }
+    },
+    "step_images": {},
+    "runtime_bundle": {
+      "reference": "ghcr.io/acme/runtime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "pinned": "ghcr.io/acme/runtime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "tag_resolved": false,
+      "source": {
+        "kind": "runtime_bundle"
+      }
+    },
+    "tools": {
+      "gh": {
+        "reference": "ghcr.io/acme/tools/gh@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "pinned": "ghcr.io/acme/tools/gh@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "tag_resolved": false,
+        "source": {
+          "kind": "tool",
+          "tool": "gh"
+        }
+      }
+    },
+    "profile": {
+      "id": "dev",
+      "version": 4,
+      "digest": "sha256:dbe12b1e1506c0e84cb29349d676bebd97abd1a441559dcfb3626078bfa1f2ae",
+      "settings": {},
+      "skills": [],
+      "tools": [
+        "gh"
+      ]
+    },
+    "harness": "claude-code",
+    "secrets": [
+      {
+        "name": "db-password",
+        "tool": "task-image",
+        "key": "narsor-task-secrets/db-password",
+        "delivery": {
+          "env": "DB_PASSWORD"
+        }
+      },
+      {
+        "name": "github-token",
+        "tool": "gh",
+        "key": "narsor-task-secrets/github-token",
+        "delivery": {
+          "env": "GH_TOKEN"
+        }
+      },
+      {
+        "name": "gitlab-token",
+        "tool": "glab",
+        "key": "narsor-task-secrets/gitlab-token",
+        "delivery": {
+          "env": "GITLAB_TOKEN"
+        }
+      }
+    ],
+    "identity": "sha256:6d524a44b93dc839ecee4d9da9b17cf445e56e73b129ac9d535efe75fe1f5924"
+  },
+  "definition": null,
+  "environment_source": "controller",
+  "profile": {
+    "id": "dev",
+    "required": true
+  },
+  "default_harness": "claude-code",
+  "digest": "sha256:96b25f43a18278a41a00868b87c0c48b6aaabdbb0e591327e50288140129e4bb"
+}

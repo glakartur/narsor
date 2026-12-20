@@ -1,8 +1,9 @@
 //! Refreshing the environment of an existing task (U8): the owner route
 //! over HTTP in front of a real `ProtocolService` over a seeded catalogue.
-//! The controller's part — assembling the environment at a start and
-//! pinning it — is played with the controller's own assembler over the
-//! same catalogue.
+//! The controller's part — fetching the published task image, assembling
+//! the environment at a start and pinning it — is played with the
+//! controller's own assembler over the same catalogue, as a local
+//! controller in the Docker work mode.
 
 use std::fs;
 use std::path::PathBuf;
@@ -22,11 +23,16 @@ use narsor_engine::orchestration::{
     OwnerRef, RunnerState, TaskEventKind, TaskRecord,
 };
 use narsor_engine::persistence::ServerStatePaths;
-use narsor_protocol::controller::{CreateTaskRequest, LaunchRequest, TaskActionId, TaskSummary};
+use narsor_protocol::controller::{
+    CreateTaskRequest, ImageCapability, LaunchRequest, PublishTaskImageRequest, TaskActionId,
+    TaskImageRecord, TaskSummary,
+};
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 
 const TASK: &str = "task-refresh";
 const CONTROLLER: &str = "controller-local";
+/// The Docker daemon of the controller and of its published images.
+const DAEMON: &str = "daemon-local";
 
 /// A seeded catalogue with a local backend, a service over it and the
 /// owner API on a loopback port.
@@ -73,6 +79,12 @@ impl Fixture {
             TokenSource::Static(server.token().to_string()),
         )
         .expect("a loopback client");
+        service
+            .publish_task_image(PublishTaskImageRequest {
+                expected_generation: None,
+                record: record(DAEMON, &[]),
+            })
+            .expect("the first publication");
         Self {
             _root: TempRoot(root),
             state,
@@ -82,9 +94,9 @@ impl Fixture {
         }
     }
 
-    /// Creates the task over HTTP while the catalogue has no task image,
-    /// starts it through a controller and loses its workload: the task is
-    /// `Interrupted`, pinned without a task image.
+    /// Creates the task over HTTP while the published task image has no
+    /// component, starts it through a controller and loses its workload:
+    /// the task is `Interrupted`, pinned without a component.
     async fn interrupted_task(&self) -> (TaskRecord, LeaseToken) {
         let lease = self.started_task().await;
         self.report(&lease, Observation::WorkloadLost { state_known: true });
@@ -94,8 +106,8 @@ impl Fixture {
             .launch_spec
             .pinned_environment()
             .unwrap()
-            .task_image
-            .is_none());
+            .image_components
+            .is_empty());
         (record, lease)
     }
 
@@ -154,8 +166,22 @@ impl Fixture {
             return Ok(());
         }
         let config = crate::environment_support::local_environment(&self.state, Vec::new());
-        let environment = narsor_controller_runtime::environment::assemble(&spec, &config)
-            .map_err(|problem| problem.to_string())?;
+        let capability = ImageCapability::Docker {
+            daemon_id: DAEMON.to_string(),
+            user: crate::environment_support::TASK_USER,
+        };
+        let published = self
+            .service
+            .published_task_image()
+            .expect("the published record")
+            .map(|published| published.record);
+        let environment = narsor_controller_runtime::environment::assemble(
+            &spec,
+            &config,
+            &capability,
+            published.as_ref(),
+        )
+        .map_err(|problem| problem.to_string())?;
         self.service
             .report_environment(
                 &identity,
@@ -228,16 +254,20 @@ impl Fixture {
         self.service.control_plane().task(&task_id()).unwrap()
     }
 
-    /// Writes `runtime/runtime.yaml` with the seeded bundle and `task_image`.
-    fn write_task_image(&self, task_image: &str) {
-        fs::write(
-            self.state.join("runtime/runtime.yaml"),
-            format!(
-                "bundle: ghcr.io/narsor/runtime@{}\ntask_image:\n{task_image}",
-                crate::environment_support::digest('b')
-            ),
-        )
-        .expect("write runtime/runtime.yaml");
+    /// The owner publishes a new task image of the Docker daemon
+    /// `daemon` with the components `components`.
+    fn publish(&self, daemon: &str, components: &[&str]) {
+        let generation = self
+            .service
+            .published_task_image()
+            .unwrap()
+            .map(|published| published.generation);
+        self.service
+            .publish_task_image(PublishTaskImageRequest {
+                expected_generation: generation,
+                record: record(daemon, components),
+            })
+            .expect("the publication");
     }
 
     /// The controller's desired command for the task, read as it polls.
@@ -266,6 +296,30 @@ fn task_id() -> TaskId {
     TaskId::parse(TASK).unwrap()
 }
 
+/// A record of a local image of the Docker daemon `daemon` with
+/// `components`; the image id differs with the components.
+fn record(daemon: &str, components: &[&str]) -> TaskImageRecord {
+    let hex = if components.is_empty() { 'a' } else { 'b' };
+    let components: Vec<_> = components
+        .iter()
+        .map(|name| {
+            serde_json::json!({
+                "name": name,
+                "script_hash": crate::environment_support::digest('d'),
+            })
+        })
+        .collect();
+    serde_json::from_value(serde_json::json!({
+        "version": 1,
+        "image": {"kind": "local", "id": crate::environment_support::digest(hex), "daemon_id": daemon},
+        "user": crate::environment_support::TASK_USER,
+        "base": {"reference": "debian:trixie-slim"},
+        "components": components,
+        "definition_hash": "e".repeat(64),
+    }))
+    .unwrap()
+}
+
 #[tokio::test]
 async fn a_refresh_pins_the_environment_assembled_at_the_next_start_and_names_the_owner() {
     let fx = Fixture::new().await;
@@ -276,10 +330,7 @@ async fn a_refresh_pins_the_environment_assembled_at_the_next_start_and_names_th
         .unwrap()
         .identity
         .clone();
-    fx.write_task_image(
-        "  base: debian:trixie-slim\n  components:\n    \
-         - { name: glab, install: { inline: \"apt-get install -y glab\" } }\n",
-    );
+    fx.publish(DAEMON, &["glab"]);
 
     // Another owner's task does not exist for them.
     let foreign = fx
@@ -365,7 +416,7 @@ async fn a_refresh_pins_the_environment_assembled_at_the_next_start_and_names_th
     assert_eq!((reported_old, reported_new), (&old_identity, &new_identity));
     assert_eq!(diff.task_image_components.added, vec!["glab".to_string()]);
 
-    // The catalogue has not moved since: the next start says so.
+    // Nothing was published since: the next start says so.
     fx.report(&lease, Observation::WorkloadLost { state_known: true });
     let again = fx
         .client
@@ -397,14 +448,11 @@ async fn a_refresh_pins_the_environment_assembled_at_the_next_start_and_names_th
 }
 
 #[tokio::test]
-async fn a_second_start_keeps_the_pinned_environment_after_the_catalogue_changed() {
+async fn a_second_start_keeps_the_pinned_environment_after_a_new_publication() {
     let fx = Fixture::new().await;
     let (before, lease) = fx.interrupted_task().await;
     let pinned = before.launch_spec.pinned_environment().unwrap().clone();
-    fx.write_task_image(
-        "  base: debian:trixie-slim\n  components:\n    \
-         - { name: glab, install: { inline: \"apt-get install -y glab\" } }\n",
-    );
+    fx.publish(DAEMON, &["glab"]);
 
     fx.resume(&lease, "resume-1")
         .await
@@ -417,13 +465,10 @@ async fn a_second_start_keeps_the_pinned_environment_after_the_catalogue_changed
 }
 
 #[tokio::test]
-async fn a_refresh_reads_no_catalogue_and_the_controller_names_a_broken_one_at_the_next_start() {
+async fn a_refresh_reads_no_image_and_the_controller_names_one_it_cannot_run_at_the_next_start() {
     let fx = Fixture::new().await;
     let (before, lease) = fx.interrupted_task().await;
-    fx.write_task_image(
-        "  base: debian:trixie-slim\n  components:\n    \
-         - { name: glab, install: components/missing.sh }\n",
-    );
+    fx.publish("daemon-elsewhere", &["glab"]);
 
     let response = fx
         .client
@@ -441,10 +486,7 @@ async fn a_refresh_reads_no_catalogue_and_the_controller_names_a_broken_one_at_t
     ));
 
     let problem = fx.resume(&lease, "resume-1").await.unwrap_err();
-    assert!(
-        problem.contains("task_image.components[0].install"),
-        "{problem}"
-    );
+    assert!(problem.contains("daemon-elsewhere"), "{problem}");
     let record = fx.record();
     assert!(
         record.launch_spec.pinned_environment().is_none(),
@@ -558,10 +600,7 @@ async fn a_refreshed_and_resumed_task_resumes_on_its_storage_with_the_new_spec()
     fx.report(&lease, Observation::WorkloadLost { state_known: true });
 
     // The owner refreshes with a catalogue that adds a component and resumes.
-    fx.write_task_image(
-        "  base: debian:trixie-slim\n  components:\n    \
-         - { name: glab, install: { inline: \"apt-get install -y glab\" } }\n",
-    );
+    fx.publish(DAEMON, &["glab"]);
     fx.client
         .control_refresh_environment(TASK, &RefreshEnvironmentRequest::default())
         .await
@@ -573,7 +612,7 @@ async fn a_refreshed_and_resumed_task_resumes_on_its_storage_with_the_new_spec()
     let new = served(command.generation);
     assert_eq!(new.digest, command.launch_digest);
     let environment = new.pinned_environment().unwrap();
-    assert!(environment.task_image.is_some());
+    assert_eq!(environment.image_components[0].name, "glab");
 
     // The runner on the storage: its copy misses the environment the
     // controller pinned, and the served spec is accepted as an environment

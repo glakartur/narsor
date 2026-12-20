@@ -33,12 +33,11 @@ impl Scope {
         &[SettingKey::StateDir],
     );
 
-    /// `narsor-cli`: it also hosts the `tui` command (R25), finds the local
-    /// daemon through `server.state`, and `image build` reads the
-    /// catalogue's `runtime/runtime.yaml` through `server.catalog`.
+    /// `narsor-cli`: it also hosts the `tui` command (R25) and finds the
+    /// local daemon through `server.state`.
     pub const CLI: Scope = Scope::new(
         &[Section::Global, Section::Cli, Section::Tui, Section::Client],
-        &[SettingKey::StateDir, SettingKey::CatalogDir],
+        &[SettingKey::StateDir],
     );
 
     /// `narsor-runner`.
@@ -101,8 +100,7 @@ mod tests {
         }
         assert!(!Scope::WEB.includes(SettingKey::CatalogDir));
         assert!(!Scope::TUI.includes(SettingKey::CatalogDir));
-        // `image build` reads the catalogue's runtime.yaml.
-        assert!(Scope::CLI.includes(SettingKey::CatalogDir));
+        assert!(!Scope::CLI.includes(SettingKey::CatalogDir));
         assert!(Scope::CLI.includes(SettingKey::TuiRefreshInterval));
         assert!(!Scope::SERVER.includes(SettingKey::LocalHome));
         assert_eq!(Scope::ALL.settings().count(), SettingKey::ALL.len());

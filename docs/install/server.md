@@ -125,7 +125,24 @@ token source (see [Tokens](../user/connecting.md#tokens)) and
 `narsor-cli auth claim '<claim-code>'`. To give the installation to a known
 person without a code, see [The owner](../operations/server.md#the-owner).
 
-## 4. Optional: run the tasks on another computer
+## 4. Publish the task image
+
+The server has no task image yet. A new task waits in the queue until you
+publish one. The controller on the VM runs tasks in its own Docker daemon,
+so an image that you build on your own computer goes through a registry
+that the VM's Docker can pull from. On your computer, with the frontend
+(the `frontend` role installs `narsor-controller` too), Docker and a
+`docker login` to that registry:
+
+```bash
+narsor-cli image build --push registry.example.com/team
+```
+
+`client.image.registry` saves the prefix for later builds. The definition,
+the check and the proposal are described in
+[The task image](../user/task-image.md).
+
+## 5. Optional: run the tasks on another computer
 
 By default the server's own controller runs the tasks on the VM. To run
 them on another computer (a laptop, a workstation) instead, make that
@@ -144,11 +161,12 @@ first: there tasks run as the computer's user, without a container.
    ```
 
 3. On the computer, set `controller.local.catalog` in its Narsor
-   configuration file to a catalogue directory with `runtime/runtime.yaml`
-   and `profiles/`, and store each secret that they declare with
+   configuration file to a catalogue directory with `profiles/`, and store
+   each secret that the profiles and the task image declare with
    `narsor-controller local secret set <name>` (the value comes from
-   standard input; `--state-root` as for the controller below). The controller assembles each task's
-   environment from these, not from the server.
+   standard input; `--state-root` as for the controller below). The
+   controller assembles each task's environment from these and from the
+   task image that the owner published.
 4. With `narsor-controller` and `narsor-runner` in one directory, start the
    controller. The code goes in the environment or in a file, never on the
    command line:
@@ -171,13 +189,13 @@ prints the server's address and a warning. Check that it holds the lease:
 narsor-cli controller list
 ```
 
-## 5. Optional: run automations
+## 6. Optional: run automations
 
 Automations of the catalogue need the observer worker, which is off by
 default. Turn it on as [The observer worker](../operations/observer-worker.md)
 describes.
 
-## 6. Connect your other computers
+## 7. Connect your other computers
 
 Give each user the server's HTTPS URL. On each computer with the
 frontend, the user signs in once with

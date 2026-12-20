@@ -472,23 +472,33 @@ fn local_tasks_run_as_host_processes_unless_the_controller_section_says_docker()
     let root = TempRoot::new();
     let resolved = root.resolve(&Flags::default(), &[], Scope::CONTROLLER);
     assert_eq!(resolved.local_mode(), LocalMode::Process);
-    assert_eq!(resolved.local_docker_update_interval(), Some(24 * 60 * 60));
 
+    // The removed update interval is ignored, not refused: the startup
+    // warning names its replacement.
     root.user_config(
         "controller:\n  local:\n    mode: docker\n    docker:\n      update_interval: 6h\n",
     );
-    let resolved = root.resolve(
-        &Flags::default(),
-        &[("NARSOR_CONTROLLER__LOCAL__DOCKER__UPDATE_INTERVAL", "none")],
-        Scope::CONTROLLER,
-    );
+    let environment = [("NARSOR_CONTROLLER__LOCAL__DOCKER__UPDATE_INTERVAL", "none")];
+    let resolved = root.resolve(&Flags::default(), &environment, Scope::CONTROLLER);
     assert!(resolved.is_ok(), "{:?}", resolved.errors());
     assert_eq!(resolved.local_mode(), LocalMode::Docker);
     assert!(matches!(
         resolved.source(SettingKey::LocalMode),
         Source::File(_)
     ));
-    assert_eq!(resolved.local_docker_update_interval(), None);
+    let warning = narsor_engine::config::legacy::warning(
+        &resolved,
+        &environment
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect(),
+    )
+    .expect("a warning");
+    assert!(
+        warning.contains("controller.local.docker.update_interval")
+            && warning.contains("client.image.check_interval"),
+        "{warning}"
+    );
 
     root.user_config("controller:\n  local:\n    mode: dokcer\n");
     let resolved = root.resolve(&Flags::default(), &[], Scope::CONTROLLER);

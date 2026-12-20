@@ -23,8 +23,8 @@ data:
     run_as_group: 1000
     fs_group: 1000
     start_timeout_secs: {{ int .Values.backend.startTimeoutSecs }}
-    # The catalogue (runtime.yaml, profile-<id>.yaml) the controller
-    # assembles a task's environment from: the narsor-catalog mount.
+    # The catalogue (profile-<id>.yaml) the controller assembles a task's
+    # environment from: the narsor-catalog mount.
     catalog_dir: /etc/narsor/catalog
     # The Secret every task secret comes from; one key per secret name.
     task_secret: {{ .Values.backend.taskSecret | quote }}
@@ -98,6 +98,10 @@ spec:
               value: /var/lib/narsor-controller/controller.credential
             - name: NARSOR_KUBERNETES_CONFIG
               value: /etc/narsor/controller/backend.yaml
+            # The runtime bundle of the task Pods: the release's runtime
+            # image, rendered at every upgrade (the seeded ConfigMaps are not).
+            - name: NARSOR_RUNTIME_BUNDLE
+              value: {{ .Values.images.runtime | quote }}
             - name: NARSOR_ENROLLMENT_CODE
               valueFrom:
                 secretKeyRef:

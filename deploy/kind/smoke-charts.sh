@@ -119,7 +119,6 @@ build_images() {
     SERVER_IMAGE="$(image server)"
     CONTROLLER_IMAGE="$(image controller)"
     RUNTIME_IMAGE="$(image runtime)"
-    TASK_BASE_IMAGE="$(image task-base)"
 
     local oidc="$REGISTRY/narsor/narsor-dev-oidc"
     docker build --quiet -f deploy/kind/dev-oidc.Dockerfile -t "$oidc:smoke" deploy/kind >&2
@@ -127,7 +126,7 @@ build_images() {
     GATEWAY_IMAGE="$(image gateway)"
     OIDC_IMAGE="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$oidc:smoke" \
         | grep -m1 "^$oidc@sha256:")"
-    for reference in "$SERVER_IMAGE" "$CONTROLLER_IMAGE" "$RUNTIME_IMAGE" "$TASK_BASE_IMAGE" \
+    for reference in "$SERVER_IMAGE" "$CONTROLLER_IMAGE" "$RUNTIME_IMAGE" \
         "$GATEWAY_IMAGE" "$OIDC_IMAGE"; do
         [[ "$reference" == *@sha256:* ]] || fail "image without a digest: '$reference'"
     done
@@ -174,7 +173,6 @@ images:
   server: $SERVER_IMAGE
   controller: $CONTROLLER_IMAGE
   runtime: $RUNTIME_IMAGE
-  taskBase: $TASK_BASE_IMAGE
 server:
   extraContainers:
     - name: oidc

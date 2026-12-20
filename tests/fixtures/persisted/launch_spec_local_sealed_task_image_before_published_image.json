@@ -1,0 +1,88 @@
+{
+  "version": 5,
+  "workflow_id": "wf",
+  "workflow_version": 1,
+  "inputs": {},
+  "workspace": {
+    "repositories": []
+  },
+  "environment": {
+    "base_image": null,
+    "step_images": {},
+    "runtime_bundle": null,
+    "tools": {
+      "gh": {
+        "reference": "ghcr.io/acme/tools/gh@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "pinned": "ghcr.io/acme/tools/gh@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "tag_resolved": false,
+        "source": {
+          "kind": "tool",
+          "tool": "gh"
+        }
+      }
+    },
+    "profile": {
+      "id": "dev",
+      "version": 4,
+      "digest": "sha256:dbe12b1e1506c0e84cb29349d676bebd97abd1a441559dcfb3626078bfa1f2ae",
+      "settings": {},
+      "skills": [],
+      "tools": [
+        "gh"
+      ]
+    },
+    "harness": "claude-code",
+    "secrets": [
+      {
+        "name": "github-token",
+        "tool": "gh",
+        "key": "github-token",
+        "delivery": {
+          "env": "GH_TOKEN"
+        }
+      }
+    ],
+    "task_image": {
+      "base": "debian:trixie-slim",
+      "components": [
+        {
+          "name": "glab",
+          "install": "apt-get install -y glab\n",
+          "version": "echo 1.52.0\n",
+          "secrets": [
+            {
+              "name": "gitlab-token",
+              "delivery": {
+                "env": "GITLAB_TOKEN"
+              }
+            }
+          ],
+          "home": [
+            {
+              "from": "~/.config/glab-cli",
+              "to": ".config/glab-cli"
+            }
+          ]
+        }
+      ],
+      "secrets": [
+        {
+          "name": "db-password",
+          "delivery": {
+            "env": "DB_PASSWORD"
+          }
+        }
+      ]
+    },
+    "identity": "sha256:156c2db164d4e792120a491bdfb51e675723e5cb19d08c37a8221f082537f139"
+  },
+  "definition": null,
+  "environment_source": "controller",
+  "profile": {
+    "id": "dev",
+    "required": true
+  },
+  "default_harness": "claude-code",
+  "digest": "sha256:96b25f43a18278a41a00868b87c0c48b6aaabdbb0e591327e50288140129e4bb"
+}

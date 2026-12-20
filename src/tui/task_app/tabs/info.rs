@@ -198,7 +198,11 @@ pub fn lines(task: &TaskSummary, styles: &Styles, stale: bool) -> Vec<Line<'stat
             }
             QueueReason::ControllerOffline => "controller offline — nothing starts".to_string(),
             QueueReason::Admitted => "admitted, waits for the controller to start it".to_string(),
+            QueueReason::TaskImageMissing => {
+                "no task image is published — publish one (narsor-cli image build)".to_string()
+            }
             QueueReason::BackendUnknown { detail } => format!("backend unknown: {detail}"),
+            QueueReason::Unrecognized => "waits for a reason this client does not know".to_string(),
         };
         sheet.row(
             "queue",

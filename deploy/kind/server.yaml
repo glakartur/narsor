@@ -22,9 +22,9 @@
 #                                       (automation.yaml, check.sh, in.sh, out.sh)
 #   queue-<name>.yaml                -> queues/<name>.yaml
 #   backend-*                        -> ignored (no catalogue backends)
-#   anything else (runtime.yaml)     -> <key>
+#   anything else                    -> <key>
 # The controller (deploy/kubernetes/controller.yaml) mounts the same
-# ConfigMap and reads runtime.yaml and profile-<id>.yaml from it.
+# ConfigMap and reads profile-<id>.yaml from it.
 # For example, the example catalogue from a checkout of the repository (a
 # queue is used only with every automation it names):
 #   args=

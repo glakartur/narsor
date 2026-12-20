@@ -101,6 +101,7 @@ function ViewMenu({ state, onDialog, onHelp }) {
       <li role="separator"></li>
       <li role="none"><button role="menuitem" onClick=${choose(() => onDialog('harness'))}>Harness</button></li>
       <li role="none"><button role="menuitem" onClick=${choose(() => onDialog('limit'))}>Limit</button></li>
+      ${state.taskImage && !state.taskImageOff && html`<li role="none"><button role="menuitem" onClick=${choose(() => onDialog('task-image'))}>Task image</button></li>`}
       <li role="none"><button role="menuitem" onClick=${choose(onHelp)}>Help</button></li>
     </ul>`}
   </div>`;

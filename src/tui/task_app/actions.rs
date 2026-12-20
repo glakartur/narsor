@@ -72,6 +72,7 @@ use super::list::{title_of, CommandResolved};
 use super::new_task::CloneSource;
 use super::notify::Severity;
 use super::panel::AnswerRequest;
+use super::task_image::{LineKind, TaskImageDialog};
 use super::{failure_reason, idempotency_key, is_transport, Request, TaskApp};
 
 // ---------------------------------------------------------------------
@@ -593,6 +594,8 @@ pub enum Overlay {
     Harness(HarnessList),
     /// The limit of tasks processed at once (Limit in the view menu); about no task.
     Limit(LimitList),
+    /// The task image of this computer (Task image in the view menu); about no task.
+    TaskImage(TaskImageDialog),
     /// The text of a comment (`c`).
     Comment(CommentForm),
     /// The `y` / `n` window.
@@ -606,6 +609,7 @@ impl Overlay {
             Self::Comment(form) => Some(&mut form.chooser),
             Self::Harness(list) => Some(list.chooser_mut()),
             Self::Limit(list) => Some(list.chooser_mut()),
+            Self::TaskImage(dialog) => Some(dialog.chooser_mut()),
             Self::Actions(_) | Self::Confirm(_) => None,
         }
     }
@@ -614,7 +618,7 @@ impl Overlay {
     /// away. The window that removes a repository is about none.
     pub fn is_task_bound(&self) -> bool {
         match self {
-            Self::Harness(_) | Self::Limit(_) => false,
+            Self::Harness(_) | Self::Limit(_) | Self::TaskImage(_) => false,
             Self::Confirm(confirmation) => {
                 !matches!(confirmation.confirmed, Confirmed::RemoveRepository(_))
             }
@@ -627,7 +631,7 @@ impl Overlay {
         match self {
             Self::Actions(panel) => Some(&panel.task_id),
             Self::Comment(form) => Some(&form.task_id),
-            Self::Harness(_) | Self::Limit(_) => None,
+            Self::Harness(_) | Self::Limit(_) | Self::TaskImage(_) => None,
             Self::Confirm(confirmation) => Some(&confirmation.task_id),
         }
     }
@@ -639,6 +643,7 @@ impl Overlay {
             Self::Comment(form) => Some(&form.chooser),
             Self::Harness(list) => Some(list.chooser()),
             Self::Limit(list) => Some(list.chooser()),
+            Self::TaskImage(dialog) => Some(dialog.chooser()),
             Self::Confirm(_) => None,
         }
     }
@@ -667,6 +672,7 @@ impl Overlay {
             Self::Comment(form) => chooser_context(&form.chooser),
             Self::Harness(list) => chooser_context(list.chooser()),
             Self::Limit(list) => chooser_context(list.chooser()),
+            Self::TaskImage(dialog) => chooser_context(dialog.chooser()),
         }
     }
 }
@@ -901,6 +907,7 @@ impl TaskApp {
             Overlay::Comment(_) => self.on_list_key(key),
             Overlay::Harness(_) => self.on_harness_key(key),
             Overlay::Limit(_) => self.on_limit_key(key),
+            Overlay::TaskImage(_) => self.on_task_image_key(key),
         }
     }
 
@@ -1643,6 +1650,10 @@ fn launch_browser(url: &str) -> std::io::Result<()> {
 /// it drew a window that takes clicks: not the action panel drawn in the
 /// details.
 pub fn render(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles) -> Option<Rect> {
+    // The dialog's lines are read before the overlay is borrowed to draw.
+    let image_lines = matches!(app.overlay, Some(Overlay::TaskImage(_)))
+        .then(|| app.task_image_lines())
+        .unwrap_or_default();
     let title = app
         .overlay
         .as_ref()
@@ -1675,6 +1686,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles)
             render_list(frame, area, "Default harness", list.chooser_mut(), styles)
         }
         Overlay::Limit(list) => render_list(frame, area, "Task limit", list.chooser_mut(), styles),
+        Overlay::TaskImage(dialog) => {
+            render_task_image(frame, area, &image_lines, dialog.chooser_mut(), styles)
+        }
     };
     Some(place)
 }
@@ -1800,6 +1814,55 @@ fn render_list(
     let inner = framed(frame, place, Role::Focus, title, styles);
     // An overlay has the keys for as long as it is open.
     chooser::render(frame, inner, chooser, styles, true);
+    place
+}
+
+/// The Task image dialog: what is known, then the entries.
+fn render_task_image(
+    frame: &mut Frame,
+    area: Rect,
+    lines: &[(LineKind, String)],
+    chooser: &mut Chooser,
+    styles: &Styles,
+) -> Rect {
+    let width = area.width.saturating_sub(4).min(100);
+    let text_width = usize::from(width.saturating_sub(4)).max(1);
+    let text_rows = u16::try_from(wrapped_rows(
+        lines.iter().map(|(_, line)| one_line(line)),
+        text_width,
+    ))
+    .unwrap_or(u16::MAX);
+    let list_rows = chooser.preferred_height(width.saturating_sub(4));
+    let height = text_rows
+        .saturating_add(1)
+        .saturating_add(list_rows)
+        .saturating_add(2);
+    let place = popup(area, width, height.min(area.height.saturating_sub(2)));
+    let inner = framed(frame, place, Role::Focus, "Task image", styles);
+    // The list keeps at least a few rows on a low screen; the text gives way.
+    let list_height = list_rows.min(inner.height).max(inner.height.min(4));
+    let text_height = inner.height.saturating_sub(list_height).saturating_sub(1);
+    let text_area = Rect::new(inner.x, inner.y, inner.width, text_height);
+    let list_area = Rect::new(
+        inner.x,
+        inner.y + inner.height - list_height,
+        inner.width,
+        list_height,
+    );
+    let text: Vec<Line> = lines
+        .iter()
+        .map(|(kind, line)| {
+            let style = match kind {
+                LineKind::Fact => styles.of(Role::Calm),
+                LineKind::Heading => styles.strong(Role::Calm),
+                LineKind::Warning => styles.of(Role::Attention),
+                LineKind::Error => styles.of(Role::Problem),
+            };
+            Line::styled(one_line(line), style)
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), text_area);
+    chooser::render(frame, list_area, chooser, styles, true);
     place
 }
 

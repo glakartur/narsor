@@ -188,6 +188,7 @@ fn a_task_stored_with_a_backend_id_runs_its_whole_life_on_the_one_queue() {
     control
         .schedule(&SchedulingPolicy {
             max_concurrent_tasks: Some(1),
+            ..SchedulingPolicy::default()
         })
         .unwrap();
     report(&control, &task, &lease, Observation::StartAccepted);

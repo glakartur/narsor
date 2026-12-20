@@ -2,8 +2,8 @@
 
 The browser interface does what the [TUI](tui.md) does, in a web browser:
 the task queue, the details of a task, answers to what waits for you, the
-actions of a task, new tasks, history, repositories, the default harness and
-the task limit.
+actions of a task, new tasks, history, repositories, the default harness,
+the task limit and the task image.
 
 It is served by **`narsor-web`**, a separate program. `narsor-web` serves
 the files of the interface and passes the owner API (`/control/v1`) on to a
@@ -26,7 +26,8 @@ NARSOR_TOKEN_COMMAND='my-oidc-token' narsor-web --open
 ```
 
 The settings are the `web` section of the shared
-[configuration](configuration.md) (`web.bind`, `web.upstream`, `web.token`);
+[configuration](configuration.md) (`web.bind`, `web.upstream`, `web.token`,
+`web.image_check`);
 `narsor-cli config show` lists them.
 `narsor-web` accepts `--root` and `--config` like the other programs.
 
@@ -115,7 +116,8 @@ interface does not know opens *Tasks*.
   default harness, the slots, the counters `?` (tasks that ask) and `!`
   (tasks with a problem) and the usage limits of the harnesses. The view name
   (`Tasks ▾`) is a button: it drops down a menu with the five views, a
-  separator, then *Harness*, *Limit* and *Help*. There is no *Quit*: close
+  separator, then *Harness*, *Limit*, *Task image* (only when the task
+  image check runs, see [The task image](#the-task-image)) and *Help*. There is no *Quit*: close
   the browser tab. In the menu `↓` / `↑` / `Home` / `End` move, `Enter`
   chooses, and `Esc` or a click outside closes it.
 - **Task list:** the queue in server order, with the same state icons as the
@@ -230,6 +232,31 @@ until the update ends. **Check now** asks the server to read
 `catalog-sets.yaml` at once instead of at its next check (every 15 minutes).
 The server then gets only a new or changed set from git. Only the
 installation's owner can use the page.
+
+### The task image
+
+A local `narsor-web` checks the task image for updates: at its start and
+then periodically, at most once per `client.image.check_interval`. A
+proposal shows as a banner, *A new task image is available*, with the
+changes and **Build** (or **Publish new version**), **Skip these versions**
+and **Later**. *Task image* in the menu opens a dialog with the published
+image, the last check and **Check now**. While a build runs, the banner says
+*Building the task image…*; after it, the banner shows the result and the
+stopped tasks on an older image, each with **Refresh environment**.
+
+| `web.image_check` | `web.token` | Banner and *Task image* | Periodic check |
+| --- | --- | --- | --- |
+| `false` | any | no | no |
+| `true` (default) | `server` | yes | yes |
+| `true` | `passthrough`, with a token of `narsor-web`'s own (`--token-file`, `--token-command`, `NARSOR_TOKEN`) | no | yes |
+| `true` | `passthrough`, without such a token | no | no |
+
+An operator who runs `narsor-web` next to a server sets
+`web.image_check: false`. The routes of the check (`/gateway/v1/task-image`)
+need the session token and take no value from the browser: the registry
+prefix, the task user and the definition come from the settings, the state
+file and the controller. See
+[The task image: check, build and publish](task-image.md).
 
 ## Keyboard
 

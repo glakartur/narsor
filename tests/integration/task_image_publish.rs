@@ -1,0 +1,192 @@
+//! Publishing the task image (U4, AE6): a controller that runs images
+//! reports so in its heartbeat, new tasks wait until a record is published,
+//! and the publication starts them. The owner API and the controller routes
+//! over HTTP in front of a real `ProtocolService` over a seeded catalogue.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use chrono::Duration;
+use narsor_api_client::api::token::TokenSource;
+use narsor_api_client::api::ApiClient;
+use narsor_controller_client::ControllerClient;
+use narsor_engine::auth::{ControllerCredential, ControllerKey};
+use narsor_engine::controller_protocol::{
+    CreateEnrollmentRequest, HeartbeatRequest, ImageCapability, ImageUser, ProtocolService,
+    PublishTaskImageRequest, TaskImageRecord,
+};
+use narsor_engine::domain::TaskId;
+use narsor_engine::orchestration::{ControlPlane, QueueReason};
+use narsor_engine::persistence::ServerStatePaths;
+use narsor_protocol::controller::{CreateTaskRequest, LaunchRequest};
+use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
+
+const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// A temporary directory, removed when dropped.
+struct TempRoot(PathBuf);
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A seeded catalogue, a service over it, the server on a loopback port,
+/// an owner client and an enrolled controller that holds the lease.
+struct Fixture {
+    _root: TempRoot,
+    service: Arc<ProtocolService>,
+    server: ApiHandle,
+    owner: ApiClient,
+    controller: ControllerClient,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("narsor-task-image-{}", uuid::Uuid::new_v4()));
+        let state = root.join("state");
+        let catalog = root.join("catalog");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&catalog).unwrap();
+        let service = Arc::new(ProtocolService::new(
+            ControlPlane::new(ServerStatePaths::new(&state)),
+            crate::environment_support::seeded_resolver(&state),
+        ));
+        let server = start_with_services(
+            catalog,
+            ApiServices {
+                control: Some(Arc::clone(&service)),
+                ..ApiServices::default()
+            },
+        )
+        .await
+        .expect("start the server");
+        let url = format!("http://{}", server.addr());
+        let owner = ApiClient::remote(&url, TokenSource::Static(server.token().to_string()))
+            .expect("a loopback client");
+
+        let code = service
+            .create_enrollment(CreateEnrollmentRequest::default())
+            .expect("an enrollment code");
+        let key = ControllerKey::generate();
+        let enrolled = service
+            .enroll(narsor_engine::auth::pop::signed_enrollment_request(
+                &code.enrollment_code,
+                &key,
+            ))
+            .expect("enroll");
+        service
+            .control_plane()
+            .acquire_lease(&enrolled.controller_id, Duration::days(1))
+            .expect("acquire the lease");
+        let controller = ControllerClient::new(
+            url,
+            ControllerCredential::new(enrolled.controller_id, key).expose(),
+        );
+        Self {
+            _root: TempRoot(root),
+            service,
+            server,
+            owner,
+            controller,
+        }
+    }
+
+    async fn report(&self, capability: ImageCapability) {
+        self.controller
+            .heartbeat_reporting(&HeartbeatRequest {
+                image_capability: Some(capability),
+            })
+            .await
+            .expect("heartbeat");
+    }
+
+    async fn create(&self, task: &str) {
+        self.owner
+            .create_control_task(&CreateTaskRequest {
+                task_id: Some(task.to_string()),
+                launch: LaunchRequest {
+                    workflow_id: "wf".to_string(),
+                    workflow_version: 1,
+                    inputs: serde_json::json!({}),
+                    workspaces: Default::default(),
+                    profile: None,
+                    harness: None,
+                    resources: None,
+                    ticket: None,
+                    title: None,
+                },
+            })
+            .await
+            .expect("create the task");
+        self.service.reschedule();
+    }
+
+    fn reason(&self, task: &str) -> Option<QueueReason> {
+        let record = self
+            .service
+            .control_plane()
+            .task(&TaskId::parse(task).unwrap())
+            .expect("the task");
+        record.queue.map(|queue| queue.reason)
+    }
+}
+
+fn record() -> TaskImageRecord {
+    serde_json::from_value(serde_json::json!({
+        "version": 1,
+        "image": { "kind": "registry", "reference": format!("ghcr.io/acme/task@{DIGEST}") },
+        "user": "1000:1000",
+        "base": { "reference": "debian:trixie-slim", "digest": DIGEST },
+        "definition_hash": "ab".repeat(32),
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_task_waits_for_the_first_publication_and_starts_with_it() {
+    let fixture = Fixture::new().await;
+    let user = ImageUser {
+        uid: 1000,
+        gid: 1000,
+    };
+    fixture.report(ImageCapability::Registry { user }).await;
+    fixture.create("task-waits").await;
+
+    assert_eq!(
+        fixture.reason("task-waits"),
+        Some(QueueReason::TaskImageMissing)
+    );
+    let status = fixture.owner.task_image().await.expect("the status");
+    assert_eq!(status.record, None);
+    assert_eq!(status.target, Some(ImageCapability::Registry { user }));
+    assert_eq!(fixture.controller.task_image().await.unwrap(), None);
+
+    let published = fixture
+        .owner
+        .publish_task_image(&PublishTaskImageRequest {
+            expected_generation: None,
+            record: record(),
+        })
+        .await
+        .expect("publish");
+
+    assert_eq!(fixture.reason("task-waits"), Some(QueueReason::Admitted));
+    assert_eq!(
+        fixture.controller.task_image().await.unwrap(),
+        Some(published)
+    );
+    drop(fixture.server);
+}
+
+#[tokio::test]
+async fn a_controller_that_runs_no_images_starts_tasks_without_a_record() {
+    let fixture = Fixture::new().await;
+    fixture.report(ImageCapability::None).await;
+    fixture.create("task-process").await;
+
+    assert_eq!(fixture.reason("task-process"), Some(QueueReason::Admitted));
+    assert_eq!(fixture.service.published_task_image().unwrap(), None);
+}

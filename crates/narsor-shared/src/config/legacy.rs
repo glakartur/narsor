@@ -15,7 +15,7 @@ use std::path::Path;
 
 use super::file::MAX_FILE_BYTES;
 use super::resolve::{Environment, Resolved};
-use super::settings::{SettingKey, ENV_PREFIX, REMOVED_FLAT_KEYS};
+use super::settings::{env_var_of, SettingKey, ENV_PREFIX, REMOVED_FLAT_KEYS, REPLACED_KEYS};
 
 /// Where an old name was found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,9 +104,60 @@ pub fn top_level_keys(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Every key of [`REPLACED_KEYS`] set in the file at `path` (best effort,
+/// like [`top_level_keys`]) or as its variable in `environment`, with the
+/// setting that replaces it: `key (now <setting>)`.
+pub fn replaced_keys(path: Option<&Path>, environment: &Environment) -> Vec<String> {
+    let file = path
+        .filter(|path| std::fs::metadata(path).is_ok_and(|meta| meta.len() <= MAX_FILE_BYTES))
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| {
+            serde_yaml::from_str::<serde_yaml::Value>(text.trim_start_matches('\u{feff}')).ok()
+        });
+    let in_file = |key: &str| {
+        let mut node = file.as_ref();
+        for segment in key.split('.') {
+            node = node.and_then(|node| node.get(segment));
+        }
+        node.is_some()
+    };
+    REPLACED_KEYS
+        .into_iter()
+        .filter_map(|(key, setting)| {
+            let variable = env_var_of(key);
+            let place = if in_file(key) {
+                key.to_string()
+            } else if environment.contains_key(&variable) {
+                variable
+            } else {
+                return None;
+            };
+            Some(format!("{place} (now {})", setting.key()))
+        })
+        .collect()
+}
+
 /// The startup warning about old names in the winning file and in
-/// `environment`, `None` when there are none.
+/// `environment`, `None` when there are none: names of the old flat
+/// layout, and removed keys of the tree another setting replaces.
 pub fn warning(resolved: &Resolved, environment: &Environment) -> Option<String> {
+    let replaced = replaced_keys(resolved.file().path(), environment);
+    let replaced = (!replaced.is_empty()).then(|| {
+        format!(
+            "the configuration sets keys that are no longer read: {}",
+            replaced.join(", ")
+        )
+    });
+    let flat = flat_warning(resolved, environment);
+    match (flat, replaced) {
+        (Some(flat), Some(replaced)) => Some(format!("{flat}. Also, {replaced}")),
+        (flat, replaced) => flat.or(replaced),
+    }
+}
+
+/// The warning about names of the old flat layout, `None` when there are
+/// none.
+fn flat_warning(resolved: &Resolved, environment: &Environment) -> Option<String> {
     let keys = resolved
         .file()
         .path()

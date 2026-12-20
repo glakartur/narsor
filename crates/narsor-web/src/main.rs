@@ -4,7 +4,8 @@
 //! `narsor-server`: the local daemon (`web.upstream: local`, discovered or
 //! launched like the CLI and the TUI do) or a server at a URL. The settings
 //! and their rules are in [`narsor_web::settings`], the proxy and its guards
-//! in [`narsor_web::gateway`].
+//! in [`narsor_web::gateway`], the task image check in
+//! [`narsor_web::task_image`].
 
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -15,11 +16,13 @@ use clap::Parser;
 use narsor_api_client::api::login;
 use narsor_api_client::api::token::TokenSource;
 use narsor_api_client::api::{ensure_daemon_running, ApiClient, DiscoveryError};
+use narsor_api_client::task_image::{TaskImageFlow, TaskImageSettings};
 use narsor_shared::config::{self, CheckReport, Flags};
 use narsor_web::gateway::{Gateway, Reconnect, Upstream};
 use narsor_web::launch;
 use narsor_web::paths::WebStatePaths;
 use narsor_web::settings::{configure, TokenMode, Upstream as UpstreamSetting, WebSettings};
+use narsor_web::task_image::{self, TaskImageService};
 use tokio::net::TcpListener;
 
 /// The browser interface of Narsor.
@@ -90,7 +93,7 @@ async fn run(cli: Cli) -> Result<(), String> {
     let state = resolved.state_dir().to_path_buf();
     let paths = WebStatePaths::new(&state);
 
-    let upstream = upstream(&settings, &cli, &state, &flags).await?;
+    let upstream = Arc::new(upstream(&settings, &cli, &state, &flags).await?);
     let listener = TcpListener::bind(settings.bind)
         .await
         .map_err(|error| format!("could not listen on {}: {error}", settings.bind))?;
@@ -127,7 +130,30 @@ async fn run(cli: Cli) -> Result<(), String> {
         }
     }
 
-    let app = Gateway::new(upstream, settings.token, session, address.port()).router();
+    let mut gateway = Gateway::new(
+        Arc::clone(&upstream),
+        settings.token,
+        session,
+        address.port(),
+    );
+    let own_token = token_source(&cli).is_some();
+    if task_image::checks_run(settings.image_check, settings.token, own_token) {
+        match TaskImageFlow::local(upstream, &state, TaskImageSettings::from_config(&resolved)) {
+            Ok(flow) => {
+                let service = TaskImageService::new(flow);
+                service.spawn_checks();
+                gateway = gateway.with_task_image(service);
+            }
+            Err(error) => tracing::warn!("narsor-web: no task image check: {error}"),
+        }
+    } else if settings.image_check {
+        tracing::info!(
+            "narsor-web: no task image check: in the passthrough mode it needs a token of its \
+             own to read the published task image (--token-file, --token-command or \
+             NARSOR_TOKEN); or set web.image_check: false"
+        );
+    }
+    let app = gateway.router();
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

@@ -33,8 +33,8 @@ const CONTROLLER_SERVICE_ACCOUNT: &str = "narsor-controller";
 const STATE_PVC: &str = "narsor-controller-state";
 /// The ConfigMap that holds `backend.yaml`.
 const CONTROLLER_CONFIG: &str = "narsor-controller-config";
-/// The server's catalogue ConfigMap.
-const CATALOGUE: &str = "narsor-catalog";
+/// The controller's variable of the runtime bundle (KTD6).
+const RUNTIME_BUNDLE_ENV: &str = "NARSOR_RUNTIME_BUNDLE";
 /// The Deployments that run next to the tasks.
 const WORKLOADS: [&str; 2] = ["narsor-server", "narsor-controller"];
 
@@ -139,11 +139,10 @@ impl Outcome {
     }
 }
 
-/// The configuration the instance runs: `backend.yaml`, the catalogue and
-/// the Deployments next to the tasks.
+/// The configuration the instance runs: `backend.yaml` and the
+/// Deployments next to the tasks.
 pub struct InstanceConfig {
     backend_yaml: String,
-    catalogue: BTreeMap<String, String>,
     workloads: Vec<Value>,
 }
 
@@ -158,7 +157,6 @@ impl InstanceConfig {
         };
         Self::from_objects(
             find("ConfigMap", CONTROLLER_CONFIG),
-            find("ConfigMap", CATALOGUE),
             WORKLOADS.map(|name| find("Deployment", name)),
         )
     }
@@ -168,7 +166,6 @@ impl InstanceConfig {
         let find = |kind: &str, name: &str| cluster.object(Some(namespace), kind, name);
         Self::from_objects(
             find("configmap", CONTROLLER_CONFIG)?,
-            find("configmap", CATALOGUE)?,
             [
                 find("deployment", WORKLOADS[0])?,
                 find("deployment", WORKLOADS[1])?,
@@ -178,7 +175,6 @@ impl InstanceConfig {
 
     fn from_objects(
         controller_config: Option<Value>,
-        catalogue: Option<Value>,
         workloads: [Option<Value>; 2],
     ) -> Result<Self> {
         let missing = |name: &str| AdminError::Invalid(format!("the instance has no {name}"));
@@ -187,12 +183,8 @@ impl InstanceConfig {
             .and_then(|map| map["data"]["backend.yaml"].as_str())
             .ok_or_else(|| missing(&format!("ConfigMap {CONTROLLER_CONFIG} with backend.yaml")))?
             .to_string();
-        let catalogue = catalogue
-            .map(|map| string_map(&map["data"]))
-            .ok_or_else(|| missing(&format!("ConfigMap {CATALOGUE}")))?;
         Ok(Self {
             backend_yaml,
-            catalogue,
             workloads: workloads.into_iter().flatten().collect(),
         })
     }
@@ -202,7 +194,8 @@ impl InstanceConfig {
 pub struct CheckedConfig {
     backend: KubernetesBackendConfig,
     largest_task: TaskSize,
-    task_image: String,
+    /// The image of the dry-run task Pods: the runtime bundle.
+    probe_image: String,
     /// The Deployments that run next to the tasks.
     workloads: Vec<Value>,
 }
@@ -222,8 +215,8 @@ pub fn check_configuration(config: &InstanceConfig) -> Result<CheckedConfig> {
         .map_err(|error| AdminError::Failed(format!("backend.yaml: {error}")))?;
     Ok(CheckedConfig {
         largest_task: largest_task(&backend),
+        probe_image: runtime_bundle(&config.workloads, &backend)?,
         backend,
-        task_image: task_image(&config.catalogue)?,
         workloads: config.workloads.clone(),
     })
 }
@@ -238,20 +231,32 @@ fn largest_task(backend: &KubernetesBackendConfig) -> TaskSize {
     }
 }
 
-/// The task base image of the catalogue's `runtime.yaml`.
-fn task_image(catalogue: &BTreeMap<String, String>) -> Result<String> {
-    let runtime: serde_yaml::Value = catalogue
-        .get("runtime.yaml")
-        .map(|text| serde_yaml::from_str(text))
-        .transpose()
-        .map_err(|error| AdminError::Invalid(format!("catalogue runtime.yaml: {error}")))?
-        .unwrap_or_default();
-    runtime["task_image"]["base"]
-        .as_str()
+/// The runtime bundle the controller runs: its Deployment's
+/// `NARSOR_RUNTIME_BUNDLE` (the chart renders `images.runtime` there), else
+/// `runtime_bundle` of `backend.yaml`. The dry-run task Pods use it: an
+/// image of the release, pinned by digest, that every task Pod pulls.
+fn runtime_bundle(workloads: &[Value], backend: &KubernetesBackendConfig) -> Result<String> {
+    let from_env = workloads
+        .iter()
+        .filter(|deployment| deployment["metadata"]["name"] == WORKLOADS[1])
+        .flat_map(|deployment| {
+            deployment["spec"]["template"]["spec"]["containers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+        })
+        .flat_map(|container| container["env"].as_array().into_iter().flatten())
+        .find(|variable| variable["name"] == RUNTIME_BUNDLE_ENV)
+        .and_then(|variable| variable["value"].as_str())
+        .filter(|value| !value.is_empty());
+    from_env
+        .or(backend.runtime_bundle.as_deref())
         .map(str::to_string)
         .ok_or_else(|| {
             AdminError::Invalid(format!(
-                "the catalogue ({CATALOGUE}) names no task base image (runtime.yaml task_image.base)"
+                "the controller names no runtime bundle (env {RUNTIME_BUNDLE_ENV} of the \
+                 Deployment {} or runtime_bundle of backend.yaml)",
+                WORKLOADS[1]
             ))
         })
 }
@@ -317,7 +322,7 @@ fn dry_run_pods(namespace: &str, checked: &CheckedConfig) -> TaskPods {
         &unique_name("narsor-doctor"),
         namespace,
         &checked.backend,
-        &checked.task_image,
+        &checked.probe_image,
         checked.largest_task,
     );
     TaskPods {

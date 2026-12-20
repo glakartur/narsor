@@ -6,7 +6,6 @@
 #   workflow-<name>.yaml        -> workflows/<name>.yaml
 #   automation-<name>--<file>   -> automations/<name>/<file> (split at the last --)
 #   queue-<name>.yaml           -> queues/<name>.yaml
-#   runtime.yaml                -> runtime/runtime.yaml
 #   catalog-sets.yaml           -> catalog-sets.yaml (an "other key": the
 #                                  registration of the catalog sets)
 #   any other key               -> the same name at the catalogue root
@@ -41,7 +40,6 @@ for file in "$seed"/*; do
       mkdir -p "$root/automations/${rest%--*}"
       cp "$file" "$root/automations/${rest%--*}/${rest##*--}" ;;
     queue-*)    cp "$file" "$root/queues/${name#queue-}" ;;
-    runtime.yaml) cp "$file" "$root/runtime/runtime.yaml" ;;
     *)          cp "$file" "$root/$name" ;;
   esac
 done

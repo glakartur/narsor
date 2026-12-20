@@ -22,6 +22,7 @@
 //! | [`EXIT_SUCCESS`] | the command did what it was asked |
 //! | [`EXIT_FAILURE`] | the definition is invalid, the execution failed, or the store could not answer |
 //! | [`EXIT_USAGE`]   | the invocation itself is wrong: bad flags, an unknown input, a missing required input |
+//! | [`EXIT_PROPOSAL`] | `image check` only: a task image build or publication waits |
 //!
 //! A *failing workflow* is [`EXIT_FAILURE`], not a usage error: the engine ran
 //! exactly as asked and the workflow ended in a failure terminal state.
@@ -58,6 +59,9 @@ pub const EXIT_FAILURE: i32 = 1;
 
 /// The invocation itself was wrong.
 pub const EXIT_USAGE: i32 = 2;
+
+/// `image check`: a task image build or publication waits for the user.
+pub const EXIT_PROPOSAL: i32 = 3;
 
 /// The `narsor` command line.
 #[derive(Debug, Parser)]
@@ -339,9 +343,7 @@ pub enum Command {
         command: SecretCommand,
     },
 
-    /// Manages task images: those the local controller builds for
-    /// Docker-mode tasks, and the one built here for a backend that runs
-    /// images.
+    /// Checks, builds and publishes the task image of the instance.
     Image {
         /// What to do with the images.
         #[command(subcommand)]
@@ -360,14 +362,38 @@ pub enum Command {
 /// What `image` can do.
 #[derive(Debug, Subcommand)]
 pub enum ImageCommand {
-    /// Checks the component versions of every task image again at its next
-    /// use, even inside `controller.local.docker.update_interval`. A
-    /// changed version rebuilds its layer and the ones after it.
-    Refresh,
-    /// Builds the task image of runtime.yaml for a backend that runs
-    /// images, pushes it to REGISTRY_PREFIX and records its digest in
-    /// runtime.yaml.
-    Build(commands::ImageBuildArgs),
+    /// Compares the task image with the published one and shows what
+    /// changed. Exit code 0: nothing to do; 3: a build or a publication
+    /// waits; 1: a failure.
+    Check {
+        /// Check now, even when the last check is younger than
+        /// `client.image.check_interval`, and run a version script that
+        /// changed in a catalog set.
+        #[arg(long)]
+        force: bool,
+        /// The runtime.yaml to check (default:
+        /// `{catalog}/runtime/runtime.yaml`).
+        #[arg(long, value_name = "FILE")]
+        runtime: Option<PathBuf>,
+    },
+    /// Builds the task image for the controller of the instance and
+    /// publishes it, then lists the stopped tasks on an older image.
+    Build {
+        /// Push to this registry prefix (`registry.example/team`). Default:
+        /// the prefix of the last pushed build, else
+        /// `client.image.registry`; needed only when the controller runs
+        /// images from a registry.
+        #[arg(long, value_name = "PREFIX")]
+        push: Option<String>,
+        /// The runtime.yaml to build (default:
+        /// `{catalog}/runtime/runtime.yaml`).
+        #[arg(long, value_name = "FILE")]
+        runtime: Option<PathBuf>,
+    },
+    /// Publishes a build that waits for publication.
+    Publish,
+    /// Hides the proposed versions until another value shows up.
+    Skip,
 }
 
 /// What `secret` can do.
@@ -674,12 +700,9 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
         Command::Secret {
             command: SecretCommand::Set { name },
         } => commands::secret_set(&state, &name),
-        Command::Image {
-            command: ImageCommand::Refresh,
-        } => commands::image_refresh(&state),
-        Command::Image {
-            command: ImageCommand::Build(args),
-        } => commands::image_build(config.catalog_dir(), &args),
+        Command::Image { command } => {
+            commands::image(command, &target, &state, &flags, &config).await
+        }
         Command::HarnessProfile { command } => harness_profile::harness_profile(command).await,
         Command::Daemon {
             command: DaemonCommand::Stop,
@@ -689,7 +712,9 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
     match outcome {
         Ok(()) => EXIT_SUCCESS,
         Err(error) => {
-            eprintln!("{}", error.message);
+            if !error.message.is_empty() {
+                eprintln!("{}", error.message);
+            }
             error.exit_code
         }
     }

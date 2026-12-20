@@ -284,9 +284,12 @@ Cluster contract of narsor-u-alice:
 
 `doctor` takes the namespace from the registry. It reads `backend.yaml`
 from the live ConfigMap `narsor-controller-config` (the largest allowed
-task is its `max_task_resources`, else `default_task_resources`), the task
-base image from the catalogue ConfigMap `narsor-catalog`, and the resources
-of the `narsor-server` and `narsor-controller` Deployments. It runs the
+task is its `max_task_resources`, else `default_task_resources`), the
+resources of the `narsor-server` and `narsor-controller` Deployments, and
+the runtime bundle of the controller: `NARSOR_RUNTIME_BUNDLE` of the
+`narsor-controller` Deployment, else `runtime_bundle` of `backend.yaml`.
+The dry-run task Pods use the bundle as their image: it is an image of the
+release, pinned by digest, that every task Pod pulls. It runs the
 configuration rules of `backend.yaml`, then the checks of
 both phases of `instance add`. It exits with 0 when every outcome is
 delivered or accepted; else it exits non-zero and names the outcomes. An
@@ -406,7 +409,10 @@ renders the chart from `admin.yaml` (no `--reuse-values`) with `seed:
 false`, and takes only `user`, `namespace` and `owner` back from the release.
 So an instance keeps its owner settings (see [`owner`](#owner)); `upgrade`
 prints a notice when they differ from `admin.yaml`. An instance installed
-before owner values has none and gets none.
+before owner values has none and gets none. The release's `runtime` image
+becomes `images.runtime`, which the chart gives the controller as
+`NARSOR_RUNTIME_BUNDLE`: new tasks and refreshed tasks run the runner of
+the new release. The user does nothing for it.
 
 - An **awake** instance is upgraded server first: one Helm revision with the
   new server and the old controller, a wait for the server's rollout, then

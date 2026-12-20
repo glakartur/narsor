@@ -7,6 +7,7 @@ use std::fmt;
 
 use crate::launch_specs::LaunchSpecs;
 use narsor_model::domain::{ResolvedEnvironment, TaskLaunchSpec};
+use narsor_protocol::controller::{ImageCapability, TaskImageRecord};
 use narsor_protocol::identifier::TaskId;
 use narsor_protocol::launch::{unsupported_launch_spec_version, LaunchSpecEnvelope};
 use serde_json::Value;
@@ -424,15 +425,26 @@ pub trait ExecutionBackend: Send + Sync + 'static {
 
     /// Assembles and seals the environment of `spec`, the launch spec of
     /// `task_id` that leaves it to the controller, from the backend's own
-    /// configuration (`crate::environment::assemble`). The error names what
-    /// is missing or wrong, for the owner: the task stops with it and
-    /// nothing is created. It reads files, so a backend runs it off the
-    /// async runtime.
+    /// configuration and `task_image`, the record the owner published
+    /// (`None` before the first publication), which the controller fetched
+    /// for it (`crate::environment::assemble`). A backend makes no call to
+    /// the control plane itself. The error names what is missing or wrong,
+    /// for the owner: the task stops with it and nothing is created. It
+    /// reads files, so a backend runs it off the async runtime.
     fn assemble_environment(
         &self,
         task_id: &TaskId,
         spec: &TaskLaunchSpec,
+        task_image: Option<&TaskImageRecord>,
     ) -> impl Future<Output = Result<ResolvedEnvironment, String>> + Send;
+
+    /// What task image the backend can run, reported with every heartbeat
+    /// (KTD2): the server derives the publication target from it and holds
+    /// new tasks while an image is needed and none is published. `None`
+    /// (the default) reports nothing, which never holds a task.
+    fn image_capability(&self) -> Option<ImageCapability> {
+        None
+    }
 
     /// Called with the identity of an environment this controller assembled
     /// for `task_id`, just before it reports it for pinning (never for one a

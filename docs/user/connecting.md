@@ -141,6 +141,8 @@ before it. The rules are in
 
 ## Next steps
 
+- [The task image](task-image.md): publish the image your tasks run in. A
+  new instance runs no task until you do.
 - [Tasks](tasks.md): what happens to a task on a server.
 - [Your instance on Kubernetes](kubernetes.md): what you configure in your
   own namespace.

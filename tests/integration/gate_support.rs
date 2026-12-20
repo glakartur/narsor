@@ -132,6 +132,7 @@ pub fn running(service: &ProtocolService, task: &TaskId) -> BackendLease {
     control
         .schedule(&SchedulingPolicy {
             max_concurrent_tasks: Some(16),
+            ..SchedulingPolicy::default()
         })
         .unwrap();
     observe(service, task, &lease, Observation::StartAccepted);

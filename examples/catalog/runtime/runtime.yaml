@@ -1,10 +1,12 @@
 # The runtime catalogue: copy this directory, with components/, to
 # {catalog}/runtime/. Script paths are relative to this directory.
 #
-# `task_image` is the image the local controller builds for tasks in the
-# Docker work mode (controller.local.mode: docker). See
-# docs/user/local-docker.md. A backend that runs images (Kubernetes) also
-# needs `bundle`; the local backend does not.
+# `task_image` is the image tasks run in, in the Docker work mode
+# (controller.local.mode: docker) and on Kubernetes. `narsor-cli image
+# check` compares it with the image the owner published; `narsor-cli image
+# build` builds and publishes it. See docs/user/local-docker.md. The runtime
+# bundle of a Kubernetes controller is not set here: it comes from the
+# controller's configuration (NARSOR_RUNTIME_BUNDLE).
 task_image:
   # Pin a digest (debian:trixie-slim@sha256:…) for repeatable builds; a tag
   # is pulled again at every version check.

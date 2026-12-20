@@ -1,7 +1,9 @@
 # The Kubernetes controller of one server (`narsor-controller`).
 #
 # Before applying:
-#   * set the image digest of the Narsor release below;
+#   * set the image digests of the Narsor release below: the controller
+#     image and NARSOR_RUNTIME_BUNDLE (the runtime bundle of the task Pods).
+#     Set both again at every upgrade;
 #   * set NARSOR_CONTROL_PLANE (and NARSOR_RUNNER_CONTROL_PLANE when task
 #     Pods reach the control plane under another URL). In a cluster with the
 #     narsor-instance chart the URL is the server's internal Service,
@@ -21,9 +23,10 @@
 #     it;
 #   * create the ConfigMap narsor-catalog (the server's catalogue keys, see
 #     deploy/kind/server.yaml): the controller assembles a task's
-#     environment from its runtime.yaml and profile-<id>.yaml keys;
+#     environment from its profile-<id>.yaml keys and the task image the
+#     owner published;
 #   * create the task Secret (task_secret below) with one key per secret
-#     name that runtime.yaml or a profile declares, for example
+#     name that the published task image or a profile declares, for example
 #       kubectl -n narsor-user create secret generic narsor-task-secrets \
 #         --from-literal=github-token=<token>
 #     The controller has no right to it either; a task that needs a missing
@@ -118,6 +121,10 @@ spec:
               value: /var/lib/narsor-controller/controller.credential
             - name: NARSOR_KUBERNETES_CONFIG
               value: /etc/narsor/controller/backend.yaml
+            # The "runtime" image of the release's images.json (by digest):
+            # the runtime bundle every task Pod mounts.
+            - name: NARSOR_RUNTIME_BUNDLE
+              value: ghcr.io/OWNER/narsor-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000
             - name: NARSOR_ENROLLMENT_CODE
               valueFrom:
                 secretKeyRef:

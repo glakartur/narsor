@@ -7,8 +7,9 @@ a directory; on a Kubernetes instance it is the ConfigMap `narsor-catalog`
 (see [below](#the-catalogue-in-a-configmap)).
 
 Workflows are described in [Workflows](workflows.md), automations and
-queues in [Automations and queues](automations.md), and the task image of the
-Docker work mode in [Local tasks in Docker](local-docker.md#the-task-image).
+queues in [Automations and queues](automations.md). The task image is defined
+on your own computer and published to the server: see
+[The task image: check, build and publish](task-image.md).
 
 ## Who reads what
 
@@ -22,10 +23,11 @@ A server has exactly one controller (`server.controller`, see
   a digest. It also fetches the registered
   [catalog sets](#catalog-sets) into `{catalog}/sets/` and reads their items
   as it reads the local ones.
-* **The controller** reads `runtime/runtime.yaml` and the profiles. At the
-  first start of a task it assembles the task's **environment** from them
-  (the images, the runtime bundle, the tools, the profile and the secret
-  names), seals it with its own digest and reports it to the server. The
+* **The controller** reads the profiles. At the first start of a task it
+  assembles the task's **environment** from them, from the task image that
+  the owner published (with its tools and secrets) and from its own runtime
+  bundle. It seals the environment with its own digest and reports it to
+  the server. The
   server stores this pinned environment and does not interpret it. Later
   starts use the same environment.
 
@@ -53,19 +55,19 @@ flowchart LR
     subgraph cat["catalogue"]
         wf["workflows/, repositories/"]
         pr["profiles/"]
-        rt["runtime/runtime.yaml"]
     end
+    pub["published task image<br/>(on the server)"]
     create(["task create"]) --> def["task definition<br/>sealed by the server"]
     wf -- "read at creation" --> def
     def --> ctl["controller<br/>first start"]
-    pr & rt -- "read at the first start" --> ctl
+    pr & pub -- "read at the first start" --> ctl
     ctl --> env["environment<br/>sealed by the controller,<br/>pinned by the server"]
     refresh(["task refresh-env"]) -. "assemble again<br/>at the next start" .-> ctl
     def & env --> run["runner<br/>verifies both digests"]
     aut["automations/, queues/"] -- "read at every run,<br/>never sealed" --> obs["observer worker"]
     class def,env focal
     class ctl,run,obs narsor
-    class create,refresh ext
+    class create,refresh,pub ext
     classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
     classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
     classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
@@ -78,8 +80,9 @@ flowchart LR
 | Workflows | `{catalog}/workflows/{name}.yaml` | the server, at creation |
 | Repositories | `{catalog}/repositories/{id}.yaml` | the server, at creation |
 | Profiles | `{catalog}/profiles/{id}.yaml` | the controller, at the first start |
-| Runtime bundle and tool images | `{catalog}/runtime/runtime.yaml` | the controller, at the first start |
-| Task image | `{catalog}/runtime/runtime.yaml`, key `task_image`; its scripts in `{catalog}/runtime/components/` | the controller, at the first start |
+| Task image and tool images: the definition | `{catalog}/runtime/runtime.yaml` on your computer; its scripts in `{catalog}/runtime/components/` | the clients, when they check and build (see [The task image](task-image.md)) |
+| Task image and tool images: what tasks run | the published record on the server | the controller, at the first start |
+| Runtime bundle | not in the catalogue: `NARSOR_RUNTIME_BUNDLE` of the Kubernetes controller, set from the Narsor release; a local controller mounts the runner of its host | the controller, at the first start |
 | Default profile | setting `server.defaults.profile` (default `default`) | the server, at creation |
 | Automations and queues | `{catalog}/automations/{name}/` (`automation.yaml`, `check.sh`, optional `in.sh`, `out.sh`), `{catalog}/queues/{name}.yaml` | the server, at every run; not sealed into a task (see [Automations and queues](automations.md#2-the-catalogue-files)) |
 | Catalog sets | registration `{catalog}/catalog-sets.yaml`; copies in `{catalog}/sets/{prefix}/` | the server: a git fetch of each set once a day, a local check of the registration every 15 min; the copies as the local items (see [Catalog sets](#catalog-sets)) |
@@ -104,7 +107,7 @@ version: 3                 # bump on every change: it is part of the environment
 harness: claude-code       # optional
 settings: {}               # allowed settings
 skills: []
-tools: [gh]                # tool images from runtime/runtime.yaml
+tools: [gh]                # tool images of the published task image
 secrets:                   # each with its delivery: env or file (exactly one)
   - { name: github-token, env: GH_TOKEN, tool: gh }   # tool is optional
 ```
@@ -112,67 +115,43 @@ secrets:                   # each with its delivery: env or file (exactly one)
 ## Runtime catalogue
 
 ```yaml
-# {catalog}/runtime/runtime.yaml
-bundle: ghcr.io/OWNER/narsor-runtime@sha256:<64 hex>   # "runtime" in the release's images.json
+# {catalog}/runtime/runtime.yaml, on your computer
 tools:
   gh: registry.example/tools/gh@sha256:<64 hex>        # tool images are your own
+task_image: …                                          # see local-docker.md
 ```
 
-Every release publishes the bundle and the other Narsor images and lists
-them by digest in `images.json` (see
-[Container images](../operations/container-images.md)).
+The tool images are published together with the task image. The runtime
+bundle is not in this file: it comes from the Narsor release of the
+instance (see
+[The runtime bundle image](../operations/container-images.md#the-runtime-bundle-image)).
 
 ## Task image and digests
 
 Every task that runs in an image (Kubernetes, local Docker mode) runs in the
-`task_image` of `runtime/runtime.yaml`. A workflow and a repository do not
-choose an image, and a workflow state cannot set its own `image`. The
-controller checks the image at the first start of the task:
-
-* without `components`: the task runs in `task_image.base`;
-* with `components`: the task runs in the **built task image**. The
-  Kubernetes controller builds nothing: build the image on your own computer
-  or in CI with `narsor-cli image build --push <registry-prefix>`, which
-  pushes it and records it in `runtime.yaml` as `task_image.built` (see
-  [The same image on Kubernetes](local-docker.md#the-same-image-on-kubernetes)).
-
-Every secret of the task image (`task_image.secrets` and each component's
-`secrets`) is a task secret, see [Secrets](#secrets). On Kubernetes:
+**published task image** of the server. A workflow and a repository do not
+choose an image, and a workflow state cannot set its own `image`. You
+define the image in `runtime/runtime.yaml` on your computer, and a client
+builds and publishes it after you confirm (see
+[The task image: check, build and publish](task-image.md)).
 
 ```mermaid
 flowchart TD
-    q0{"runtime.yaml<br/>has task_image?"} -- no --> e0["stops at start:<br/>no task image"]
-    q0 -- yes --> q3{"task_image<br/>has components?"}
-    q3 -- no --> i3["task_image.base"]
-    q3 -- yes --> q4{"task_image.built<br/>matches the definition?"}
-    q4 -- yes --> i4["task_image.built"]
-    q4 -- "no record" --> e1["stops at start:<br/>never built"]
-    q4 -- "other fingerprint" --> e2["stops at start:<br/>built from another definition"]
-    class i3,i4 narsor
-    class e0,e1,e2 ext
+    q0{"Does the controller<br/>run images?"} -- "no (process mode)" --> p0["no task image"]
+    q0 -- yes --> q1{"Is a task image<br/>published?"}
+    q1 -- no --> w0["the task waits:<br/>task image missing"]
+    q1 -- yes --> i0["the published image,<br/>pinned at the first start"]
+    class i0 narsor
+    class p0,w0 ext
     classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
     classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
     classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
 ```
 
-The task stops at its first start with a problem when:
-
-| Problem | What to do |
-| --- | --- |
-| `runtime.yaml` has no `task_image` | Add `task_image` to `runtime/runtime.yaml`. |
-| The image has components, but no `built` record | Build the image and update the catalogue. |
-| The `built` record was made from another `base` or other components (its `fingerprint` does not match) | Build again and update the catalogue. |
-| A component has `home` | Install the files in the image or deliver them as a secret file: there is no host to copy files from. |
-
-```yaml
-# {catalog}/runtime/runtime.yaml
-task_image:
-  base: ghcr.io/acme/dev@sha256:<64 hex>
-  components:
-    - { name: glab, install: components/glab/install.sh }
-  # written by `narsor-cli image build --push registry.example/team`
-  built: { image: "registry.example/team/narsor-task-image@sha256:<64 hex>", fingerprint: "<64 hex>" }
-```
+Every secret of the task image (`task_image.secrets` and each component's
+`secrets`) is a task secret, see [Secrets](#secrets). The problems a task
+can stop with at its start are in
+[Problems at task start](task-image.md#problems-at-task-start).
 
 ```yaml
 # {catalog}/repositories/api.yaml (narsor-cli repo add …, then edit)
@@ -183,12 +162,9 @@ git_credential: github-token     # optional: the name of the secret used for the
 A repository file refuses a key that it does not know, for example
 `base_image`.
 
-**A tag needs a digest.** On Kubernetes the images of `runtime.yaml` (the
-bundle, the tools and `task_image.built`, or `task_image.base` without
-components) must be pinned: a reference without `@sha256:…` stops the task
-at its first start with "pin it as 'name@sha256:…'". Write images by
-digest. The local Docker mode is different: it lets `docker` pull a tag of
-`task_image.base` itself.
+**Images by digest.** The published record names the task image by digest
+(or, for the local Docker mode, by the local image id), and each tool image
+by digest. On Kubernetes the runtime bundle must be pinned by digest too.
 
 Digests are recorded in the task's pinned environment
 (`ResolvedEnvironment`); a later change of any component affects only tasks
@@ -213,8 +189,8 @@ The two readers see an edit at different times:
   edit of a workflow, an automation or a queue with
   `kubectl rollout restart deploy/narsor-server`.
 * **The Kubernetes controller** mounts the ConfigMap read-only at
-  `catalog_dir` (default `/etc/narsor/catalog`) and reads `runtime.yaml` and
-  the `profile-{id}.yaml` keys directly, with no cache. The kubelet updates
+  `catalog_dir` (default `/etc/narsor/catalog`) and reads the
+  `profile-{id}.yaml` keys directly, with no cache. The kubelet updates
   the mounted files after a short delay, so an edit reaches the next
   environment the controller assembles without a restart.
 
@@ -226,7 +202,6 @@ A ConfigMap key cannot hold `/`, so the key names the target file:
 | `workflow-{name}.yaml` | `workflows/{name}.yaml` |
 | `automation-{name}--{file}` | `automations/{name}/{file}`, where `{file}` is `automation.yaml`, `check.sh`, `in.sh` or `out.sh` |
 | `queue-{name}.yaml` | `queues/{name}.yaml` |
-| `runtime.yaml` | `runtime/runtime.yaml` |
 | `catalog-sets.yaml` | `catalog-sets.yaml` (the [catalog sets](#catalog-sets)) |
 | any other key | the same name at the catalogue root |
 
@@ -237,10 +212,10 @@ removed from the ConfigMap is gone after the next start. It never touches
 `repositories/`: the repository registry that `narsor-cli repo add` writes
 stays on the server's volume. It never touches `sets/` either: the copies of
 the [catalog sets](#catalog-sets) stay on the server's volume and survive a
-restart. The ConfigMap does not carry
-component scripts, and needs none: a global task image with components
-needs its `built` record (see above), and the scripts stay on the machine
-that runs `narsor-cli image build`. A queue is used
+restart. The ConfigMap has no `runtime.yaml` and no component scripts: the
+task image definition stays on your computer, and the instance reads only
+the published record. A `runtime.yaml` key in an older ConfigMap is
+ignored. A queue is used
 only when every automation it names is complete; the problems are shown in
 the queue views (`narsor-cli queue list`). To add the example catalogue
 ([`examples/catalog/`](../../examples/catalog/)), add one key per file
@@ -257,7 +232,8 @@ A task secret is declared **by name** in the catalogue, with how the runner
 receives it:
 
 * in a profile (`secrets` of `profiles/{id}.yaml`);
-* in `runtime.yaml` (`task_image.secrets` and each component's `secrets`);
+* in the task image (`task_image.secrets` and each component's `secrets`
+  of `runtime.yaml`), which the published record carries;
 * as a repository's `git_credential` (delivered to git only, for the clone).
 
 The value never is in the catalogue. The controller that runs the task
@@ -280,7 +256,7 @@ Rules:
   secret. On a local controller the message gives the
   `narsor-cli secret set <name>` command to run.
 * On Kubernetes the chart does not create the task Secret. Create it with
-  one key for each secret name that `runtime.yaml` or a profile declares:
+  one key for each secret name that the task image or a profile declares:
 
   ```bash
   kubectl -n narsor-u-alice create secret generic narsor-task-secrets \
@@ -510,16 +486,14 @@ task_image:
     - { name: glab, install: { set: team/glab/install.sh } }
 ```
 
-The script is read from `{catalog}/sets/team/components/glab/`. Only a
-reader of a catalogue with the `sets` folder finds it:
+The script is read from `{catalog}/sets/team/components/glab/` of the
+catalogue on your computer (`controller.local.catalog`, else
+`server.catalog`), when a client checks or builds the image. Only a local
+server writes copies of the sets there: on a computer without a local
+server that fetches the set, the script is not found.
 
-| Reader | Set components |
-| --- | --- |
-| The local controller, without `controller.local.catalog` | Read from the server's catalogue. |
-| The local controller with `controller.local.catalog` | Read from `sets/` of that catalogue. The server does not write copies there. |
-| `narsor-cli image build` | Read from `sets/` of its catalogue: use it on the computer of a local server. |
-| The Kubernetes controller | Not read: its catalogue is the ConfigMap. The copies stay on the server volume, so a Kubernetes instance cannot use set components. |
-
-The fingerprint of a built image does not include the script text. After
-the set changes a script, build the image again (`narsor-cli image build`),
-or change the output of the component's `version` script.
+The check compares the text of every script with the published one and
+reports a changed script (`glab: its scripts changed`). An automatic check
+does not run a changed `version` script of a set: it warns, and
+`narsor-cli image check --force` or **Check now** runs the script and
+accepts its text (see [What the check finds](task-image.md#what-the-check-finds)).

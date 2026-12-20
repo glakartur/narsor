@@ -149,7 +149,9 @@ ask_path() {
 binaries_for_role() {
     case "$role" in
         local) printf '%s\n' "${instance_binaries[@]}" ;;
-        frontend) printf '%s\n' narsor narsor-cli narsor-web ;;
+        # narsor-controller checks and builds the task image the frontends
+        # publish (`narsor-controller local image check|build`).
+        frontend) printf '%s\n' narsor narsor-cli narsor-web narsor-controller ;;
         server)
             if ((with_frontend)); then
                 printf '%s\n' "${instance_binaries[@]}"

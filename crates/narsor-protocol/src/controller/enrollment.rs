@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::controller::LeaseView;
+use crate::controller::{ImageCapability, LeaseView};
 use crate::identifier::TaskId;
 
 /// A controller's protocol-visible identity after enrollment.
@@ -35,6 +35,33 @@ pub struct RotateKeyRequest {
 pub struct RotateKeyResponse {
     pub controller_id: String,
     pub rotated_at: DateTime<Utc>,
+}
+
+/// `POST /controller/v1/heartbeat` body. Every field is optional and unknown
+/// fields are ignored, so controllers of any version can send it; a
+/// controller older than a field sends an empty object.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HeartbeatRequest {
+    /// What task image the controller can run. The server keeps the last
+    /// report of each controller: it is the publication target of
+    /// `GET /control/v1/task-image` and decides whether new tasks wait for a
+    /// published image. `None` from a controller that does not report it;
+    /// such a controller never makes a task wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_capability: Option<ImageCapability>,
+}
+
+impl HeartbeatRequest {
+    /// Why the server must not store this report, or `None` when it may:
+    /// the server keeps the reported daemon id and gives it to clients.
+    pub fn problem(&self) -> Option<String> {
+        match &self.image_capability {
+            Some(ImageCapability::Docker { daemon_id, .. }) => {
+                crate::controller::daemon_id_problem(daemon_id)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Controller heartbeat response.
@@ -97,4 +124,35 @@ pub struct ControllerView {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ControllerListResponse {
     pub controllers: Vec<ControllerView>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controller::ImageUser;
+
+    fn docker(daemon_id: &str) -> HeartbeatRequest {
+        HeartbeatRequest {
+            image_capability: Some(ImageCapability::Docker {
+                daemon_id: daemon_id.to_string(),
+                user: ImageUser {
+                    uid: 1000,
+                    gid: 1000,
+                },
+            }),
+        }
+    }
+
+    /// The server stores and shows the reported daemon id, so only ids in
+    /// the shape `docker info` prints are accepted.
+    #[test]
+    fn a_heartbeat_reports_only_a_daemon_id_shaped_like_dockers() {
+        for valid in ["ABCD:EFGH:IJKL", "4b1e9b1c-23f0-4d2a-9a51-0c7e0f1d2a3b"] {
+            assert_eq!(docker(valid).problem(), None, "{valid}");
+        }
+        for invalid in ["", "id with spaces", "id\nnewline", &"A".repeat(129)] {
+            assert!(docker(invalid).problem().is_some(), "{invalid:?}");
+        }
+        assert_eq!(HeartbeatRequest::default().problem(), None);
+    }
 }

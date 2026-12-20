@@ -388,10 +388,29 @@ impl ControllerClient {
         Ok((client, response))
     }
 
-    /// `POST /controller/v1/heartbeat`.
+    /// `POST /controller/v1/heartbeat` with an empty report.
     pub async fn heartbeat(&self) -> Result<HeartbeatResponse, ClientError> {
+        self.heartbeat_reporting(&HeartbeatRequest::default()).await
+    }
+
+    /// `POST /controller/v1/heartbeat` carrying `report` (the image
+    /// capability). The server keeps the last report; a heartbeat without
+    /// one clears it.
+    pub async fn heartbeat_reporting(
+        &self,
+        report: &HeartbeatRequest,
+    ) -> Result<HeartbeatResponse, ClientError> {
         self.transport
-            .post("/controller/v1/heartbeat", &serde_json::json!({}))
+            .post("/controller/v1/heartbeat", report)
+            .await
+    }
+
+    /// `GET /controller/v1/task-image`: the published task image record;
+    /// `None` before the first publication.
+    pub async fn task_image(&self) -> Result<Option<PublishedTaskImage>, ClientError> {
+        let no_query: [(&str, &str); 0] = [];
+        self.transport
+            .get("/controller/v1/task-image", &no_query, Duration::ZERO)
             .await
     }
 

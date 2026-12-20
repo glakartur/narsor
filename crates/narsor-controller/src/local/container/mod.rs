@@ -2,14 +2,15 @@
 //! containers on the local, rootful Docker daemon.
 //!
 //! In this mode ([`ContainerMode`]) `provision` and `resume` check what the
-//! container needs, write a container record and ask the image build job
-//! for the task image, and return at once; `observe` reports `Starting`
-//! while the image builds, then copies the task's secrets into the workload
-//! directory and starts the container (KTD5–KTD7, KTD10, KTD12). The launch
+//! container needs, write a container record and ask for the task image the
+//! environment pins (the controller builds none, KTD12), and return at
+//! once; `observe` reports `Starting` while a registry image is pulled,
+//! then copies the task's secrets into the workload directory and starts
+//! the container (KTD5–KTD7, KTD10). The launch
 //! spec it starts the container from is kept in memory ([`LaunchSpecs`]);
 //! after a controller restart the controller fetches it again. The runner
 //! fetches the spec itself (R5) with a credential issued when the container
-//! starts — an image build can outlast the one issued at creation — which
+//! starts — an image pull can outlast the one issued at creation — which
 //! the controller hands over through the same cache. There is no
 //! fallback to a host process (R4). The read-only runner (D63) stays a host
 //! process in both modes.
@@ -29,7 +30,7 @@
 //!
 //! - [`docker`]: the `docker` CLI behind the [`DockerTransport`] trait.
 //! - [`docker_fake`]: an in-memory Docker for tests.
-//! - [`image`]: the task image build jobs and their garbage collection.
+//! - [`image`]: the task images, their pulls and their garbage collection.
 //! - [`secrets`]: the controller's token store (KTD10).
 
 pub use narsor_docker::{docker, docker_fake};
@@ -47,12 +48,12 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use narsor_controller_runtime::backend::{
-    BackendError, BackendResult, TaskResources, WakeSignal, WorkloadLaunch, WorkloadPhase,
-    WorkloadState,
+    BackendError, BackendErrorKind, BackendResult, TaskResources, WakeSignal, WorkloadLaunch,
+    WorkloadPhase, WorkloadState,
 };
 use narsor_controller_runtime::LaunchSpecs;
 use narsor_model::domain::{
-    SecretDelivery, TaskId, TaskImage, TaskLaunchSpec, TaskRepositorySource,
+    HomeSource, SecretDelivery, TaskImage, TaskLaunchSpec, TaskRepositorySource,
 };
 
 use super::backend::LocalBackendConfig;
@@ -63,7 +64,7 @@ use super::workload::{
 use docker::{
     ContainerEvent, ContainerState, DockerError, DockerTransport, Mount, RunRequest, UserIds,
 };
-use image::{definition_hash, BuildState, TaskImageBuilds, DEFINITION_LABEL, MANAGED_LABEL};
+use image::{ImageState, TaskImages, MANAGED_LABEL};
 use secrets::{SecretError, SecretStore};
 
 /// Where the runner binary is mounted in a container.
@@ -110,8 +111,8 @@ pub const DEFAULT_START_WINDOW: Duration = Duration::from_secs(15);
 /// What the Docker work mode needs beside the transport.
 #[derive(Debug, Clone)]
 pub struct ContainerMode {
-    /// The task image build jobs (KTD12).
-    pub builds: TaskImageBuilds,
+    /// The task images, their pulls and their garbage collection (KTD12).
+    pub images: TaskImages,
     /// The controller's token store (KTD10).
     pub secrets: SecretStore,
     /// The state root the controller was given: no host path mounted into
@@ -141,8 +142,10 @@ struct ContainerInputs {
     home_sources: Vec<(PathBuf, String, String)>,
     /// The token store entries the task needs.
     secret_names: Vec<String>,
-    /// The secrets the task image (itself or its components) names, as
-    /// `--deliver-secret` values: the runner knows nothing of task images.
+    /// The secrets a sealed task image of an older version (itself or its
+    /// components) names, as `--deliver-secret` values: the runner knows
+    /// nothing of task images. A published image's secrets are references
+    /// of the environment, which the runner delivers itself.
     secret_grants: Vec<String>,
 }
 
@@ -194,14 +197,13 @@ impl ContainerRunners {
         }
     }
 
-    /// Removes the task images no per-task record names and no cached
-    /// definition has as its latest (KTD12); nothing outside the Docker
-    /// mode. A failure is only logged.
+    /// Removes the task images no root keeps (KTD12, see [`image`]);
+    /// nothing outside the Docker mode. A failure is only logged.
     pub(super) fn collect_image_garbage(&self) {
         let Some(mode) = &self.config.container_mode else {
             return;
         };
-        match mode.builds.collect_garbage(&self.referenced_images()) {
+        match mode.images.collect_garbage(&self.referenced_images()) {
             Ok(0) => {}
             Ok(removed) => tracing::info!(removed, "local backend: removed unused task images"),
             Err(error) => tracing::warn!(%error, "local backend: cannot collect task images"),
@@ -225,27 +227,16 @@ impl ContainerRunners {
         images
     }
 
-    /// Refuses a task the Docker mode cannot run, naming the fix: no sealed
-    /// task image, Docker missing, unreachable or rootless, a
-    /// host path it cannot mount, a secret missing from the store. Returns
-    /// the task image.
+    /// Refuses a task the Docker mode cannot run, naming the fix: no task
+    /// image, Docker missing, unreachable or rootless, a host path it
+    /// cannot mount, a secret missing from the store. Returns the image the
+    /// container starts from (see [`Self::run_image`]).
     pub(super) fn preflight(
         &self,
         mode: &ContainerMode,
-        task: &TaskId,
+        task: &TaskResources,
         spec: &TaskLaunchSpec,
-    ) -> BackendResult<TaskImage> {
-        let environment = spec
-            .pinned_environment()
-            .ok_or_else(|| BackendError::rejected("the task's environment is not assembled yet"))?;
-        let image = environment.task_image.clone().ok_or_else(|| {
-            BackendError::rejected(format!(
-                "the docker work mode needs a task image, and this task has none: define \
-                 `task_image` in runtime/runtime.yaml of the catalogue, then run \
-                 `narsor-cli task refresh-env {task}` (a task created before that has none \
-                 sealed), or set controller.local.mode to 'process'"
-            ))
-        })?;
+    ) -> BackendResult<String> {
         let docker = self
             .docker()
             .map_err(|error| BackendError::rejected(error.message))?;
@@ -259,6 +250,7 @@ impl ContainerRunners {
                 docker_error(&error)
             }
         })?;
+        let image = self.run_image(mode, task, spec)?;
         let inputs =
             container_inputs(mode, spec, self.store.work_dir()).map_err(BackendError::rejected)?;
         let mut missing = Vec::new();
@@ -277,37 +269,66 @@ impl ContainerRunners {
         Ok(image)
     }
 
-    /// Writes a container record and asks for the image: the one the
-    /// per-task record names while it exists (R11), else the build job's.
-    /// Never waits for a build.
+    /// The image a container of `spec` starts from: the published task
+    /// image its environment pins (KTD4), a local image id or a registry
+    /// reference. An environment of an older version with the sealed
+    /// definition and no pinned image (KTD5) keeps the image the task last
+    /// ran, else the one an older controller built from that definition;
+    /// without one the refusal says to refresh the environment.
+    fn run_image(
+        &self,
+        mode: &ContainerMode,
+        task: &TaskResources,
+        spec: &TaskLaunchSpec,
+    ) -> BackendResult<String> {
+        let environment = spec
+            .pinned_environment()
+            .ok_or_else(|| BackendError::rejected("the task's environment is not assembled yet"))?;
+        let task_id = &task.task_id;
+        if let Some(image) = &environment.base_image {
+            return Ok(image.pinned.clone());
+        }
+        let refresh = format!(
+            "publish a task image (`narsor-cli image build`), then run `narsor-cli task \
+             refresh-env {task_id}`, or set controller.local.mode to 'process'"
+        );
+        let Some(sealed) = &environment.task_image else {
+            return Err(BackendError::rejected(format!(
+                "the docker work mode needs a task image, and this task has none: {refresh}"
+            )));
+        };
+        let recorded = self
+            .store
+            .read_task_record(task)
+            .and_then(|record| record.image)
+            .filter(|id| mode.images.built_from(id, sealed));
+        if let Some(id) = recorded {
+            return Ok(id);
+        }
+        match mode.images.sealed_image(sealed) {
+            Ok(Some(id)) => Ok(id),
+            Ok(None) => Err(BackendError::rejected(format!(
+                "this task was created with a task image definition that this controller no \
+                 longer builds, and no image of it is left: {refresh}"
+            ))),
+            Err(error) => Err(docker_error(&error)),
+        }
+    }
+
+    /// Writes a container record and asks for the image `image` (see
+    /// [`Self::run_image`]). Never waits for a pull.
     pub(super) fn create(
         &self,
         mode: &ContainerMode,
         task: &TaskResources,
         launch: &WorkloadLaunch,
-        image: &TaskImage,
+        image: &str,
     ) -> BackendResult<WorkloadState> {
-        let hash = definition_hash(image);
-        let docker = self.docker()?;
-        let recorded = self
-            .store
-            .read_task_record(task)
-            .and_then(|record| record.image)
-            .filter(|id| {
-                matches!(
-                    docker.inspect_image(id),
-                    Ok(Some(info)) if info.labels.get(DEFINITION_LABEL) == Some(&hash)
-                )
-            });
-        let image_id = match recorded {
-            Some(id) => Some(id),
-            None => match mode.builds.request(image) {
-                // A retryable failure is retried by the build job; the
-                // workload waits as for a build.
-                BuildState::Building | BuildState::Retrying(_) => None,
-                BuildState::Ready(id) => Some(id),
-                BuildState::Failed(problem) => return Err(BackendError::rejected(problem)),
-            },
+        let image_id = match mode.images.prepare(image) {
+            // A pull runs, or runs again soon; the workload waits for it.
+            ImageState::Pending => None,
+            ImageState::Ready(id) => Some(id),
+            ImageState::Failed(problem) => return Err(BackendError::rejected(problem)),
         };
         let dir = self.store.prepare_workload_dir(task, Role::Work, launch)?;
         let uid = format!("narsor-local-{}", uuid::Uuid::new_v4().simple());
@@ -342,7 +363,7 @@ impl ContainerRunners {
         })
     }
 
-    /// A container workload's phase: `Starting` while its image builds,
+    /// A container workload's phase: `Starting` while its image is pulled,
     /// then what Docker says. Starts the container once the image is ready.
     pub(super) fn look(
         &self,
@@ -388,19 +409,15 @@ impl ContainerRunners {
         let image_id = match &container.image {
             Some(id) => id.clone(),
             None => {
-                let Some(image) = spec
-                    .pinned_environment()
-                    .and_then(|environment| environment.task_image.as_ref())
-                else {
-                    let problem = "the task has no task image".to_string();
-                    return Ok(ended(task, record, None, problem));
+                let image = match self.run_image(mode, task, &spec) {
+                    Ok(image) => image,
+                    Err(error) if error.kind == BackendErrorKind::Transient => return Err(error),
+                    Err(error) => return Ok(ended(task, record, None, error.message)),
                 };
-                match mode.builds.poll(image) {
-                    BuildState::Building | BuildState::Retrying(_) => {
-                        return Ok(Look::phase(WorkloadPhase::Starting))
-                    }
-                    BuildState::Failed(problem) => return Ok(ended(task, record, None, problem)),
-                    BuildState::Ready(id) => id,
+                match mode.images.prepare(&image) {
+                    ImageState::Pending => return Ok(Look::phase(WorkloadPhase::Starting)),
+                    ImageState::Failed(problem) => return Ok(ended(task, record, None, problem)),
+                    ImageState::Ready(id) => id,
                 }
             }
         };
@@ -447,7 +464,7 @@ impl ContainerRunners {
             Err(error) => return Err(docker_error(&error)),
         }
         // The credential issued at creation may have run out while the image
-        // built: the runner starts with a fresh one, issued for the same
+        // was pulled: the runner starts with a fresh one, issued for the same
         // incarnation at the controller's next observation of the task.
         let Some(credential) = self.specs.take_credential_or_request(
             &task.task_id,
@@ -478,7 +495,7 @@ impl ContainerRunners {
             }
         }
         // The new image is named by a per-task record now; older ones may go.
-        if let Err(error) = mode.builds.collect_garbage(&self.referenced_images()) {
+        if let Err(error) = mode.images.collect_garbage(&self.referenced_images()) {
             tracing::warn!(%error, "local backend: cannot collect task images");
         }
         let WorkloadKind::Container { container } = &started.kind else {
@@ -712,43 +729,55 @@ fn container_inputs(
     let mut home_sources = Vec::new();
     let mut secret_names = BTreeSet::new();
     let mut secret_grants = Vec::new();
-    let task_image = spec
-        .pinned_environment()
-        .and_then(|environment| environment.task_image.as_ref());
-    let components = task_image.iter().flat_map(|image| &image.components);
-    for component in components {
-        for (index, source) in component.home.iter().enumerate() {
+    let environment = spec.pinned_environment();
+    let task_image = environment.and_then(|environment| environment.task_image.as_ref());
+    // The home sources of the published image's components, else those of a
+    // sealed definition of an older version.
+    let components: Vec<(&str, &[HomeSource])> = match environment {
+        Some(environment) if !environment.image_components.is_empty() => environment
+            .image_components
+            .iter()
+            .map(|component| (component.name.as_str(), &component.home[..]))
+            .collect(),
+        _ => task_image
+            .iter()
+            .flat_map(|image| &image.components)
+            .map(|component| (component.name.as_str(), &component.home[..]))
+            .collect(),
+    };
+    for (component, sources) in components {
+        for (index, source) in sources.iter().enumerate() {
             let host = expand_home(&source.from, mode.host_home.as_deref()).ok_or_else(|| {
                 format!(
-                    "the home source '{}' of component '{}' must be an absolute path or start \
-                     with '~/' (with HOME set)",
-                    source.from, component.name
+                    "the home source '{}' of component '{component}' must be an absolute path \
+                     or start with '~/' (with HOME set)",
+                    source.from
                 )
             })?;
             if !host.exists() {
                 return Err(format!(
-                    "the home source '{}' of component '{}' does not exist on this host ({})",
+                    "the home source '{}' of component '{component}' does not exist on this \
+                     host ({})",
                     source.from,
-                    component.name,
                     host.display()
                 ));
             }
             if let Some(protected) = overlapping(&protected, &host) {
                 return Err(format!(
-                    "the home source '{}' of component '{}' overlaps Narsor's protected \
-                     directory {}, so it cannot be mounted into a task's container",
+                    "the home source '{}' of component '{component}' overlaps Narsor's \
+                     protected directory {}, so it cannot be mounted into a task's container",
                     source.from,
-                    component.name,
                     protected.display()
                 ));
             }
             if source.to.contains('=') {
                 return Err(format!(
-                    "the home source target '{}' of component '{}' must not contain '='",
-                    source.to, component.name
+                    "the home source target '{}' of component '{component}' must not contain \
+                     '='",
+                    source.to
                 ));
             }
-            let target = format!("{HOME_SOURCES_IN_CONTAINER}/{}-{index}", component.name);
+            let target = format!("{HOME_SOURCES_IN_CONTAINER}/{component}-{index}");
             home_sources.push((host, target, source.to.clone()));
         }
     }

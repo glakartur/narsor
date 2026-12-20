@@ -146,14 +146,6 @@ skills: []
 tools: []
 secrets: []
 EOF
-    # The controller reads runtime.yaml from its mount of narsor-catalog.
-    # Without components, task_image.base is the fallback task image.
-    cat >"$dir/runtime.yaml" <<EOF
-bundle: $RUNTIME_IMAGE
-tools: {}
-task_image:
-  base: $BASE_IMAGE
-EOF
     local workflow
     for workflow in "$REPO_ROOT"/workflows/*.yaml; do
         [[ "$(basename "$workflow")" == template.yaml ]] && continue
@@ -222,7 +214,10 @@ deploy_controller() {
       {\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/command\",
        \"value\": [\"/opt/narsor/bin/narsor-controller\", \"kubernetes\"]}
     ]" >/dev/null
-    kube set env deployment/narsor-controller NARSOR_CONTROL_PLANE="$CONTROL_PLANE" >/dev/null
+    # The runtime bundle comes from the controller's environment; the task
+    # image from the record the owner publishes (no runtime.yaml).
+    kube set env deployment/narsor-controller NARSOR_CONTROL_PLANE="$CONTROL_PLANE" \
+        NARSOR_RUNTIME_BUNDLE="$RUNTIME_IMAGE" >/dev/null
     kube rollout status deployment/narsor-controller --timeout=180s
 
     # A rollout counts a Pod that crashes a moment later, so wait for the
@@ -267,6 +262,9 @@ Narsor $RELEASE_VERSION runs in kind (context $CONTEXT, namespace $NAMESPACE).
   $BIN_DIR/narsor-cli controller list
 
 The token is valid for 12 h; deploy/kind/server.sh token makes a new one.
+Tasks wait until the owner publishes a task image: narsor-cli image build
+--push $REGISTRY/narsor, with a runtime.yaml whose task_image.base is,
+for example, $BASE_IMAGE.
 EOF
 }
 

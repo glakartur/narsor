@@ -1866,7 +1866,6 @@ dependencies = [
  "narsor-controller",
  "narsor-controller-client",
  "narsor-controller-runtime",
- "narsor-docker",
  "narsor-engine",
  "narsor-exec",
  "narsor-gateway",
@@ -2022,6 +2021,8 @@ dependencies = [
  "chrono",
  "libc",
  "narsor-model",
+ "narsor-protocol",
+ "narsor-shared",
  "serde",
  "serde_json",
  "sha2 0.11.2",
@@ -2207,6 +2208,7 @@ name = "narsor-shared"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "chrono",
  "clap",
  "http",
  "ipnet",
@@ -2247,6 +2249,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "bytes",
+ "chrono",
  "clap",
  "futures",
  "include_dir",
@@ -2254,6 +2257,7 @@ dependencies = [
  "narsor-protocol",
  "narsor-shared",
  "reqwest",
+ "serde",
  "serde_json",
  "tokio",
  "tower",

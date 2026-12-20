@@ -62,11 +62,11 @@ pub struct ImageSet {
     pub server: String,
     /// The controller image.
     pub controller: String,
-    /// The runtime image.
+    /// The runtime image: the runtime bundle of the task Pods.
     pub runtime: String,
-    /// The task base image.
-    pub task_base: String,
-    /// Further images a later release adds (`gateway`).
+    /// Every other image of the release (`gateway`, and `task-base`, which
+    /// releases still ship as a base for task images but the instance
+    /// chart does not use).
     pub extra: BTreeMap<String, String>,
 }
 
@@ -113,7 +113,6 @@ impl ImageSet {
             server: take("server")?,
             controller: take("controller")?,
             runtime: take("runtime")?,
-            task_base: take("task-base")?,
             extra: images,
         })
     }
@@ -238,10 +237,6 @@ mod tests {
         let set = ImageSet::parse(&images_json(1, "1.4.0", &server, None), Some("v1.4.0"))
             .expect("a valid set");
         assert_eq!(set.server, server);
-        assert_eq!(
-            set.task_base,
-            format!("ghcr.io/x/narsor-task-base@{DIGEST}")
-        );
         assert_eq!(
             set.extra.get("gateway").map(String::as_str),
             Some(format!("ghcr.io/x/narsor-gateway@{DIGEST}").as_str())

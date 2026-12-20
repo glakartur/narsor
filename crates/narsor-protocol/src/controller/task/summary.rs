@@ -69,6 +69,13 @@ pub struct TaskSummary {
     /// assembled it at the first start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_identity: Option<String>,
+    /// The task image the pinned environment runs: a `repository@sha256:…`
+    /// reference or a local image id. `None` until the environment is
+    /// assembled, and for an environment without an image. A client
+    /// compares it with the published record to find tasks on an older
+    /// image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_image: Option<String>,
     pub archive: Option<ArchiveTombstone>,
     pub observation: Option<ObservationView>,
     pub runner: Option<RunnerView>,
@@ -327,11 +334,17 @@ pub enum QueueReason {
         limit: u32,
     },
     ControllerOffline,
+    /// The controller runs task images, and no task image is published
+    /// yet: the task starts when one is (`PUT /control/v1/task-image`).
+    TaskImageMissing,
     /// No longer produced: the server has one backend. Kept so that a
     /// stored event or record of an older server still reads.
     BackendUnknown {
         detail: String,
     },
+    /// A reason from a newer server.
+    #[serde(other)]
+    Unrecognized,
 }
 
 impl QueueReason {
@@ -343,7 +356,11 @@ impl QueueReason {
                 format!("waiting for capacity: {running} of {limit} slots in use")
             }
             Self::ControllerOffline => "waiting for the backend's controller to come online".into(),
+            Self::TaskImageMissing => {
+                "waiting for a task image to be published (narsor-cli image build)".into()
+            }
             Self::BackendUnknown { detail } => format!("cannot be scheduled: {detail}"),
+            Self::Unrecognized => "waiting".into(),
         }
     }
 }
@@ -450,5 +467,17 @@ mod tests {
         let outcome = newer.outcome.expect("an outcome");
         assert_eq!(outcome.kind, TaskOutcomeKind::Unrecognized);
         assert_eq!(outcome.status, Some(TerminalStatusView::Unrecognized));
+    }
+
+    /// A queue reason of a newer server, with fields this client does not
+    /// know, reads as `Unrecognized` instead of failing the whole summary.
+    #[test]
+    fn a_queue_reason_from_a_newer_server_reads_as_unrecognized() {
+        let missing: QueueReason =
+            serde_json::from_str(r#"{"reason":"task_image_missing"}"#).unwrap();
+        assert_eq!(missing, QueueReason::TaskImageMissing);
+        let newer: QueueReason =
+            serde_json::from_str(r#"{"reason":"waiting_for_quota","quota":3}"#).unwrap();
+        assert_eq!(newer, QueueReason::Unrecognized);
     }
 }

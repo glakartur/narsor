@@ -14,20 +14,23 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use environment_support::{
-    digest, kubernetes_environment, local_environment, pinned as pinned_spec, resolver,
-    seed_catalog, seed_task_image, task_image_base, workflow_yaml, TASK_SECRET,
+    digest, kubernetes_environment, local_environment, pinned as pinned_spec, publish, published,
+    published_record, resolver, seed_catalog, seed_task_image, task_image_base, workflow_yaml,
+    KUBERNETES_CAPABILITY, TASK_SECRET,
 };
-use narsor_controller_runtime::environment::{assemble, task_resources, EnvironmentProblem};
+use narsor_controller_runtime::environment::{
+    assemble, task_resources, ControllerKind, EnvironmentProblem,
+};
 use narsor_engine::domain::{
-    ComponentSecret, ImageDigest, ImageSource, ImageSpec, LaunchDefinitionError, RefOrigin,
-    ResolvedEnvironment, ResourceProfile, SecretDelivery, TaskLaunchSpec, TaskRepository,
-    TaskRepositorySource, TaskWorkspace, TASK_LAUNCH_SPEC_VERSION,
+    ImageDigest, ImageSource, LaunchDefinitionError, RefOrigin, ResolvedEnvironment,
+    ResourceProfile, SecretDelivery, TaskLaunchSpec, TaskRepository, TaskRepositorySource,
+    TaskWorkspace, TASK_LAUNCH_SPEC_VERSION,
 };
 use narsor_engine::environment::{
-    LaunchError, LaunchIntent, LaunchResolver, ProfileRecord, ProfileSecret, RuntimeCatalog,
-    WorkspaceRequest,
+    LaunchError, LaunchIntent, LaunchResolver, ProfileRecord, ProfileSecret, WorkspaceRequest,
 };
 use narsor_engine::registry::{RepositoryEntry, RepositoryRegistry};
+use narsor_protocol::controller::{ImageCapability, TaskImageRecord};
 
 /// A temporary catalogue root that deletes itself.
 struct TempRoot {
@@ -66,7 +69,11 @@ impl TempRoot {
     /// assembles for it from this catalogue.
     fn resolve(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, Refusal> {
         let spec = resolver(&self.path).resolve(intent)?;
-        Ok(pinned_spec(&spec, &kubernetes_environment(&self.path))?)
+        Ok(pinned_spec(
+            &spec,
+            &kubernetes_environment(&self.path),
+            &KUBERNETES_CAPABILITY,
+        )?)
     }
 
     /// Resolves `intent` and pins the environment a local controller that
@@ -83,7 +90,11 @@ impl TempRoot {
         roots: Vec<PathBuf>,
     ) -> Result<TaskLaunchSpec, Refusal> {
         let spec = resolver(&self.path).resolve(intent)?;
-        Ok(pinned_spec(&spec, &local_environment(&self.path, roots))?)
+        Ok(pinned_spec(
+            &spec,
+            &local_environment(&self.path, roots),
+            &ImageCapability::None,
+        )?)
     }
 }
 
@@ -184,21 +195,18 @@ fn on_app() -> LaunchIntent {
 // ---------------------------------------------------------------------------
 
 /// Asserts that `error` is the controller's refusal of a task without a base
-/// image, and that it names `task_image` in `runtime.yaml` and nothing else.
+/// image, and that it names the missing publication and nothing else.
 fn assert_refused_for_no_task_image(error: &Refusal) {
     assert_eq!(error.code(), "environment_problem", "{error}");
     let message = error.to_string();
-    assert!(
-        message.contains("'task_image'") && message.contains("runtime.yaml"),
-        "{message}"
-    );
+    assert!(message.contains("no task image is published"), "{message}");
     for other in ["globals.image", "base_image", "repository", "workflow"] {
         assert!(!message.contains(other), "names {other}: {message}");
     }
 }
 
 #[test]
-fn an_image_backend_runs_a_repository_task_in_the_runtime_task_image() {
+fn an_image_backend_runs_a_repository_task_in_the_published_task_image() {
     let root = TempRoot::new();
     root.registry()
         .add(RepositoryEntry::new("app", "https://example.com/app.git"))
@@ -218,7 +226,7 @@ fn an_image_backend_runs_a_repository_task_in_the_runtime_task_image() {
         .clone()
         .expect("base image");
     assert_eq!(base.pinned, task_image_base());
-    assert_eq!(base.source, ImageSource::GlobalTaskImage);
+    assert_eq!(base.source, ImageSource::PublishedTaskImage);
     let [repository] = launch.workspace.repositories.as_slice() else {
         panic!("expected one repository, got {:?}", launch.workspace);
     };
@@ -232,7 +240,7 @@ fn an_image_backend_runs_a_repository_task_in_the_runtime_task_image() {
 }
 
 #[test]
-fn a_stored_spec_with_a_repository_image_assembles_with_the_runtime_task_image() {
+fn a_stored_spec_with_a_repository_image_assembles_with_the_published_task_image() {
     let stored = include_str!("../fixtures/persisted/launch_spec_v5_with_repository_image.json");
     let pinned_digest = serde_json::from_str::<serde_json::Value>(stored).unwrap()["digest"]
         .as_str()
@@ -246,11 +254,17 @@ fn a_stored_spec_with_a_repository_image_assembles_with_the_runtime_task_image()
     let root = TempRoot::new();
     seed_task_image(root.path());
 
-    let environment = assemble(&spec, &kubernetes_environment(root.path())).expect("assembles");
+    let environment = assemble(
+        &spec,
+        &kubernetes_environment(root.path()),
+        &KUBERNETES_CAPABILITY,
+        published(root.path()).as_ref(),
+    )
+    .expect("assembles");
 
     let base = environment.base_image.clone().expect("base image");
     assert_eq!(base.pinned, task_image_base());
-    assert_eq!(base.source, ImageSource::GlobalTaskImage);
+    assert_eq!(base.source, ImageSource::PublishedTaskImage);
     let refreshed = spec.with_environment(environment);
     assert!(refreshed.digest_is_valid());
     assert_eq!(refreshed.check_pinned_digest(&pinned_digest), Ok(()));
@@ -276,115 +290,21 @@ fn a_local_backend_needs_no_image_and_no_runtime_bundle() {
 }
 
 // ---------------------------------------------------------------------------
-// Global task image (KTD8, KTD9)
+// Published task image (KTD4)
 // ---------------------------------------------------------------------------
 
-/// Writes `runtime/runtime.yaml` with the seeded bundle and `task_image`.
-fn write_task_image(root: &TempRoot, task_image: &str) {
-    fs::write(
-        root.path().join("runtime/runtime.yaml"),
-        format!(
-            "bundle: ghcr.io/narsor/runtime@{}\ntask_image:\n{task_image}",
-            digest('b')
-        ),
-    )
-    .expect("write runtime/runtime.yaml");
-}
-
-/// The intent of `workflow`, resolved with [`TempRoot::resolve_on_local`].
-fn on_local(workflow: &str) -> LaunchIntent {
-    intent(workflow)
-}
-
-#[test]
-fn a_local_task_seals_the_global_task_image_with_its_script_text() {
-    let root = TempRoot::new();
-    root.write_workflow("bare", &workflow_yaml("bare"));
-    let without = root
-        .resolve_on_local(&on_local("bare"))
-        .unwrap()
-        .environment;
-    assert!(without.as_ref().unwrap().task_image.is_none());
-
-    fs::create_dir_all(root.path().join("runtime/components")).unwrap();
-    fs::write(
-        root.path().join("runtime/components/glab.sh"),
-        "apt-get install -y glab\n",
-    )
-    .unwrap();
-    write_task_image(
-        &root,
-        "  base: debian:trixie-slim\n  \
-         secrets: [{ name: db-password, env: DATABASE_PASSWORD }]\n  components:\n    \
-         - { name: glab, install: components/glab.sh, \
-             secrets: [{ name: gitlab-token, env: GITLAB_TOKEN }] }\n    \
-         - { name: tools, install: { inline: \"echo tools\" }, version: { inline: \"echo 1\" } }\n",
-    );
-
-    let environment = root
-        .resolve_on_local(&on_local("bare"))
-        .unwrap()
-        .environment;
-    let task_image = environment
-        .as_ref()
-        .unwrap()
-        .task_image
-        .as_ref()
-        .expect("sealed task image");
-    assert_eq!(task_image.base, ImageSpec::pinned("debian:trixie-slim"));
-    let sealed: Vec<_> = task_image
-        .components
-        .iter()
-        .map(|c| (c.name.as_str(), c.install.as_str(), c.version.as_deref()))
-        .collect();
-    assert_eq!(
-        sealed,
-        [
-            ("glab", "apt-get install -y glab\n", None),
-            ("tools", "echo tools", Some("echo 1")),
-        ]
-    );
-    assert_eq!(
-        task_image.components[0].secrets[0].delivery,
-        SecretDelivery::Env("GITLAB_TOKEN".to_string())
-    );
-    assert_eq!(
-        task_image.secrets,
-        [ComponentSecret {
-            name: "db-password".to_string(),
-            delivery: SecretDelivery::Env("DATABASE_PASSWORD".to_string()),
-        }]
-    );
-    assert!(
-        environment.as_ref().unwrap().base_image.is_none(),
-        "a local task runs no image"
-    );
-    assert_ne!(
-        environment.as_ref().unwrap().identity,
-        without.as_ref().unwrap().identity
-    );
-
-    // A script that leaves the runtime directory through a link is refused,
-    // also when the link stays inside the catalogue.
-    let outside = root.path().join("outside.sh");
-    fs::write(&outside, "echo outside\n").unwrap();
-    std::os::unix::fs::symlink(&outside, root.path().join("runtime/components/link.sh")).unwrap();
-    write_task_image(
-        &root,
-        "  base: debian:trixie-slim\n  components:\n    \
-         - { name: link, install: components/link.sh }\n",
-    );
-    let error = root
-        .resolve_on_local(&on_local("bare"))
-        .expect_err("escaping script");
-    assert_eq!(error.code(), "environment_problem", "{error}");
-    assert!(
-        error
-            .to_string()
-            .contains("task_image.components[0].install")
-            && error.to_string().contains("outside the runtime directory"),
-        "{error}"
-    );
+/// [`published_record`] with the component `claude-code`, which needs the
+/// secret `claude-token` delivered as `variable`.
+fn record_with_component_secret(variable: &str) -> TaskImageRecord {
+    let mut record = published_record();
+    record.components = vec![serde_json::from_value(serde_json::json!({
+        "name": "claude-code",
+        "version": "2.0.1",
+        "script_hash": digest('d'),
+        "secrets": [{"name": "claude-token", "env": variable}],
+    }))
+    .unwrap()];
+    record
 }
 
 /// A `v2` workflow over two registered repositories that pins no image.
@@ -405,117 +325,12 @@ fn two_repository_root(app: RepositoryEntry) -> TempRoot {
     root
 }
 
-fn global_task_image(root: &TempRoot, components: &str) {
-    write_task_image(
-        root,
-        &format!(
-            "  base: \"ghcr.io/acme/global@{}\"\n{components}",
-            digest('7')
-        ),
-    );
-}
-
-#[test]
-fn an_image_backend_falls_back_to_a_global_task_image_without_components() {
-    let root = two_repository_root(RepositoryEntry::new("app", "https://example.com/app.git"));
-    global_task_image(&root, "");
-
-    let launch = root.resolve(&intent("two")).expect("global image");
-    let base = launch
-        .pinned_environment()
-        .unwrap()
-        .base_image
-        .clone()
-        .expect("base image");
-    assert_eq!(base.pinned, format!("ghcr.io/acme/global@{}", digest('7')));
-    assert_eq!(base.source, ImageSource::GlobalTaskImage);
-    assert!(
-        launch.pinned_environment().unwrap().task_image.is_none(),
-        "an image backend runs the base, it does not build the definition"
-    );
-}
-
-/// The `task_image` fingerprint of the `runtime.yaml` the root holds.
-fn current_fingerprint(root: &TempRoot) -> String {
-    let text = fs::read_to_string(root.path().join("runtime/runtime.yaml")).unwrap();
-    let runtime: RuntimeCatalog = serde_yaml::from_str(&text).unwrap();
-    runtime.task_image.expect("a task_image").fingerprint()
-}
-
-const GLAB: &str = "  components:\n    - { name: glab, install: { inline: \"echo glab\" } }\n";
-
-fn built_line(fingerprint: &str) -> String {
-    format!(
-        "  built: {{ image: \"registry.example/team/narsor-task-image@{}\", \
-         fingerprint: \"{fingerprint}\" }}\n",
-        digest('9')
-    )
-}
-
-#[test]
-fn a_global_task_image_on_an_image_backend_needs_a_current_build() {
-    let root = two_repository_root(RepositoryEntry::new("app", "https://example.com/app.git"));
-    let built_image = format!("registry.example/team/narsor-task-image@{}", digest('9'));
-    let with_home = "  components:\n    - { name: glab, install: { inline: \"echo glab\" }, \
-                     home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }] }\n";
-
-    // (components, whether `built` carries the current fingerprint, refused, texts)
-    let cases: [(&str, Option<bool>, bool, &[&str]); 4] = [
-        (
-            GLAB,
-            None,
-            true,
-            &["narsor-cli image build", "'task_image' in runtime.yaml"],
-        ),
-        (GLAB, Some(false), true, &[&built_image, "again"]),
-        (GLAB, Some(true), false, &[]),
-        (with_home, Some(true), true, &["glab", "HOME"]),
-    ];
-    for (components, current, refused, texts) in cases {
-        global_task_image(&root, components);
-        if let Some(current) = current {
-            let fingerprint = if current {
-                current_fingerprint(&root)
-            } else {
-                "0".repeat(64)
-            };
-            global_task_image(&root, &format!("{components}{}", built_line(&fingerprint)));
-        }
-        let result = root.resolve(&intent("two"));
-        match refused {
-            true => {
-                let error = result.expect_err(texts[0]);
-                assert_eq!(error.code(), "environment_problem", "{error}");
-                assert!(!error.to_string().contains("globals.image"), "{error}");
-                for text in texts {
-                    assert!(error.to_string().contains(text), "{text}: {error}");
-                }
-            }
-            false => {
-                let launch = result.expect("the current built image");
-                let base = launch
-                    .pinned_environment()
-                    .unwrap()
-                    .base_image
-                    .clone()
-                    .expect("base image");
-                assert_eq!(base.pinned, built_image);
-                assert_eq!(base.source, ImageSource::GlobalTaskImage);
-            }
-        }
-    }
-}
-
 #[test]
 fn task_image_secrets_are_keys_of_the_task_secret_with_the_image_delivery() {
     let root = two_repository_root(RepositoryEntry::new("app", "https://example.com/app.git"));
-    let components = "  components:\n    - name: claude-code\n      \
-                      install: { inline: \"echo claude\" }\n      \
-                      secrets: [{ name: claude-token, env: CLAUDE_CODE_OAUTH_TOKEN }]\n";
-    global_task_image(&root, components);
-    global_task_image(
-        &root,
-        &format!("{components}{}", built_line(&current_fingerprint(&root))),
+    publish(
+        root.path(),
+        &record_with_component_secret("CLAUDE_CODE_OAUTH_TOKEN"),
     );
 
     let launch = root.resolve(&intent("two")).expect("assembled");
@@ -1665,7 +1480,12 @@ fn refresh(
     root: &TempRoot,
     launch: &TaskLaunchSpec,
 ) -> Result<ResolvedEnvironment, EnvironmentProblem> {
-    assemble(launch, &kubernetes_environment(root.path()))
+    assemble(
+        launch,
+        &kubernetes_environment(root.path()),
+        &KUBERNETES_CAPABILITY,
+        published(root.path()).as_ref(),
+    )
 }
 
 /// [`refresh`] on a local controller.
@@ -1676,6 +1496,8 @@ fn refresh_on_local(
     assemble(
         launch,
         &local_environment(root.path(), vec![root.path().to_path_buf()]),
+        &ImageCapability::None,
+        published(root.path()).as_ref(),
     )
 }
 
@@ -1723,14 +1545,10 @@ fn an_unchanged_catalogue_refreshes_to_the_identity_sealed_at_creation() {
                 false,
             )
         }),
-        ("task image sealed on a local controller", |root| {
+        ("published secrets on a local controller", |root| {
             root.write_workflow("bare", &workflow_yaml("bare"));
-            write_task_image(
-                root,
-                "  base: debian:trixie-slim\n  components:\n    \
-                 - { name: tools, install: { inline: \"echo tools\" } }\n",
-            );
-            (on_local("bare"), true)
+            publish(root.path(), &record_with_component_secret("CLAUDE_TOKEN"));
+            (intent("bare"), true)
         }),
     ];
     for (case, setup) in cases {
@@ -1749,62 +1567,38 @@ fn an_unchanged_catalogue_refreshes_to_the_identity_sealed_at_creation() {
     }
 }
 
+/// Covers AE9 and R16: a refresh pins what a new task would, the newly
+/// published image and the bundle of the controller's configuration now.
 #[test]
-fn a_refresh_seals_a_task_image_added_to_the_catalogue_since_creation() {
-    let root = TempRoot::new();
-    root.write_workflow("bare", &workflow_yaml("bare"));
-    let launch = root.resolve_on_local(&on_local("bare")).unwrap();
-    assert!(launch.pinned_environment().unwrap().task_image.is_none());
-
-    write_task_image(
-        &root,
-        "  base: debian:trixie-slim\n  components:\n    \
-         - { name: tools, install: { inline: \"echo tools\" } }\n",
-    );
-    let refreshed = refresh_on_local(&root, &launch).expect("refresh");
-
-    let task_image = refreshed.task_image.as_ref().expect("sealed task image");
-    assert_eq!(task_image.components[0].install, "echo tools");
-    assert_ne!(
-        refreshed.identity,
-        launch.pinned_environment().unwrap().identity
-    );
-    assert!(refreshed.identity_is_valid());
-    assert_eq!(
-        Some(refreshed),
-        root.resolve_on_local(&on_local("bare"))
-            .unwrap()
-            .environment,
-        "a refresh resolves what a new task would"
-    );
-}
-
-#[test]
-fn a_refresh_on_an_image_backend_takes_a_new_bundle_and_seals_no_task_image() {
+fn a_refresh_takes_the_newly_published_image_and_the_configured_bundle() {
     let root = TempRoot::new();
     seed_task_image(root.path());
     let launch = root.resolve(&intent("wf")).unwrap();
 
-    fs::write(
-        root.path().join("runtime/runtime.yaml"),
-        format!(
-            "bundle: ghcr.io/narsor/runtime@{}\ntask_image:\n  base: \"{}\"\n",
-            digest('d'),
-            task_image_base()
-        ),
-    )
+    let newer = format!("ghcr.io/acme/dev@{}", digest('5'));
+    let mut record = published_record();
+    record.image = serde_json::from_value(serde_json::json!({
+        "kind": "registry",
+        "reference": newer,
+    }))
     .unwrap();
-    let refreshed = refresh(&root, &launch).expect("refresh");
+    publish(root.path(), &record);
+    let mut config = kubernetes_environment(root.path());
+    let bundle = format!("ghcr.io/narsor/runtime:1.6.0@{}", digest('6'));
+    if let ControllerKind::Images { runtime_bundle, .. } = &mut config.kind {
+        *runtime_bundle = Some(bundle.clone());
+    }
+    let refreshed = assemble(
+        &launch,
+        &config,
+        &KUBERNETES_CAPABILITY,
+        published(root.path()).as_ref(),
+    )
+    .expect("refresh");
 
-    assert_eq!(
-        refreshed.runtime_bundle.expect("bundle").digest.as_str(),
-        digest('d')
-    );
+    assert_eq!(refreshed.base_image.expect("base image").pinned, newer);
+    assert_eq!(refreshed.runtime_bundle.expect("bundle").reference, bundle);
     assert!(refreshed.task_image.is_none());
-    assert_eq!(
-        refreshed.base_image,
-        launch.pinned_environment().unwrap().base_image
-    );
 }
 
 #[test]
@@ -1823,17 +1617,24 @@ fn a_refresh_against_a_broken_catalogue_is_refused_like_a_create() {
     let error = refresh(&root, &launch).expect_err("profile gone");
     assert!(error.to_string().contains("'dev'"), "{error}");
 
-    // An unusable runtime catalogue.
+    // An unusable published record: the controller checks it again.
     let root = TempRoot::new();
     seed_task_image(root.path());
     let launch = root.resolve(&intent("wf")).unwrap();
-    fs::write(
-        root.path().join("runtime/runtime.yaml"),
-        "bundle: ghcr.io/narsor/runtime:latest\n",
-    )
-    .unwrap();
-    let error = refresh(&root, &launch).expect_err("invalid runtime");
-    assert!(error.to_string().contains("runtime.yaml"), "{error}");
+    let mut record = published_record();
+    record.tools.insert(
+        "gh".to_string(),
+        "ghcr.io/narsor/tools/gh:latest".to_string(),
+    );
+    publish(root.path(), &record);
+    let error = refresh(&root, &launch).expect_err("invalid record");
+    assert!(
+        error
+            .to_string()
+            .contains("published task image is invalid")
+            && error.to_string().contains("tools.gh"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1841,14 +1642,7 @@ fn two_secrets_delivered_to_one_target_are_refused() {
     let root = two_repository_root(RepositoryEntry::new("app", "https://example.com/app.git"));
     // The profile delivers its github-token as GH_TOKEN.
     root.save_profile(&profile(&[("github-token", "GH_TOKEN")], &[]));
-    let components = "  components:\n    - name: claude-code\n      \
-                      install: { inline: \"echo claude\" }\n      \
-                      secrets: [{ name: claude-token, env: GH_TOKEN }]\n";
-    global_task_image(&root, components);
-    global_task_image(
-        &root,
-        &format!("{components}{}", built_line(&current_fingerprint(&root))),
-    );
+    publish(root.path(), &record_with_component_secret("GH_TOKEN"));
 
     let error = root
         .resolve(&intent("two"))

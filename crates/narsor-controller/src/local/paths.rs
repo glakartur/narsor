@@ -77,7 +77,9 @@ impl ControllerStatePaths {
         self.dir.join("secrets")
     }
 
-    /// `images/`: the task image cache entries and the refresh marker.
+    /// `images/`: per sealed image definition hash, the cache entry an older
+    /// controller wrote (`<hash>.json`, the image it names) and the time a
+    /// task last asked for that image (`<hash>.requested`).
     pub fn images_dir(&self) -> PathBuf {
         self.dir.join("images")
     }

@@ -44,7 +44,7 @@ names the installed version.
 | Role | Installed programs | Use |
 | --- | --- | --- |
 | `local` | `narsor`, `narsor-cli`, `narsor-web`, `narsor-server`, `narsor-controller`, `narsor-runner`, `narsor-observer-worker` | Run the TUI, CLI and browser interface with the local server and controller. |
-| `frontend` | `narsor`, `narsor-cli`, `narsor-web` | Connect the TUI, CLI or browser interface to a separately operated server. |
+| `frontend` | `narsor`, `narsor-cli`, `narsor-web`, `narsor-controller` | Connect the TUI, CLI or browser interface to a separately operated server. `narsor-controller` checks and builds the task image that the frontends publish. |
 | `server` | `narsor-server`, `narsor-controller`, `narsor-runner`, `narsor-observer-worker` | Run a network control plane. Add `--with-frontend` to install the TUI, CLI and `narsor-web` too. See [Install a network server](server.md). |
 | `admin` | `narsor-admin` | Administer a multi-user Kubernetes platform. Writes no configuration; see [Install on Kubernetes](kubernetes.md). |
 
@@ -70,8 +70,9 @@ the question asks whether to write the docker mode anyway (default: no, use
 `process`); an explicit `--local-mode docker` is written with a warning.
 The `server` role refuses `--local-mode docker`.
 
-After the installation, store the Claude Code token and check the task
-image as [Local tasks in Docker](../user/local-docker.md#setup) describes.
+After the installation, store the Claude Code token, then build and
+publish the task image as [Local tasks in Docker](../user/local-docker.md#setup)
+describes. Until you publish it, a new task waits in the queue.
 
 ## 3. What the installer writes
 

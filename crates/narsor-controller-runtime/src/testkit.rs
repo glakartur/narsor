@@ -316,8 +316,15 @@ impl<B: ExecutionBackend> ExecutionBackend for Probed<B> {
         &self,
         task_id: &TaskId,
         spec: &narsor_model::domain::TaskLaunchSpec,
+        task_image: Option<&narsor_protocol::controller::TaskImageRecord>,
     ) -> Result<narsor_model::domain::ResolvedEnvironment, String> {
-        self.inner.assemble_environment(task_id, spec).await
+        self.inner
+            .assemble_environment(task_id, spec, task_image)
+            .await
+    }
+
+    fn image_capability(&self) -> Option<narsor_protocol::controller::ImageCapability> {
+        self.inner.image_capability()
     }
 
     fn environment_pinned(&self, task_id: &TaskId, identity: &str) -> Result<(), String> {
@@ -535,9 +542,19 @@ impl<L: ControllerLink> ControllerLink for SeverableLink<L> {
         self.inner.release_lease(epoch).await
     }
 
-    async fn heartbeat(&self) -> Result<HeartbeatResponse, ClientError> {
+    async fn heartbeat(
+        &self,
+        report: &narsor_protocol::controller::HeartbeatRequest,
+    ) -> Result<HeartbeatResponse, ClientError> {
         self.check()?;
-        self.inner.heartbeat().await
+        self.inner.heartbeat(report).await
+    }
+
+    async fn task_image(
+        &self,
+    ) -> Result<Option<narsor_protocol::controller::PublishedTaskImage>, ClientError> {
+        self.check()?;
+        self.inner.task_image().await
     }
 
     async fn commands(

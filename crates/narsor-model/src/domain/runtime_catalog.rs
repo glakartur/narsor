@@ -1,12 +1,12 @@
 //! The runtime catalogue (R20), `{catalog}/runtime/runtime.yaml`.
 //!
-//! It names the Narsor runtime bundle, the tool packages profiles may pick
-//! from, and the global task image (KTD8). A bare-string script is a path
-//! relative to the directory of `runtime.yaml`, so the scripts sit beside it
-//! in `{catalog}/runtime/components/`:
+//! It names the tool packages profiles may pick from and the definition of
+//! the task image (KTD8), which a client checks, builds and publishes. No
+//! controller reads it. A bare-string script is a path relative to the
+//! directory of `runtime.yaml`, so the scripts sit beside it in
+//! `{catalog}/runtime/components/`:
 //!
 //! ```yaml
-//! bundle: ghcr.io/narsor/runtime@sha256:…   # needed by backends that run images
 //! tools:
 //!   gh: ghcr.io/narsor/tools/gh@sha256:…
 //! task_image:
@@ -25,6 +25,11 @@
 //! `{ set: <prefix>/<component>/<file> }` names a file of the component
 //! `<component>` of the shared catalog set `<prefix>`, read from
 //! `{catalog}/sets/<prefix>/components/<component>/<file>`.
+//!
+//! The keys `bundle` and `task_image.built` of older versions are refused
+//! with a message that says to delete them: the runtime bundle comes from
+//! the controller's configuration, and a built image is published through
+//! the server.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
@@ -33,19 +38,14 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::domain::catalog_set::{set_prefix_problem, SetItemKind};
 use crate::domain::{
-    canonical_sha256, is_reference_name, ComponentSecret, HomeSource, ImageReference, ImageSpec,
-    SecretDelivery, TaskImage, TaskImageComponent,
+    is_reference_name, ComponentSecret, HomeSource, ImageReference, ImageSpec, SecretDelivery,
+    TaskImage, TaskImageComponent,
 };
 
-/// The runtime bundle, the tool packages (R20) and the global task image
-/// (KTD8).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// The tool packages (R20) and the global task image (KTD8).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "RuntimeCatalogFile")]
 pub struct RuntimeCatalog {
-    /// The Narsor runtime bundle OCI image. Every backend that runs images
-    /// needs it; the local backend does not.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bundle: Option<ImageSpec>,
     /// Tool package images, by tool name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tools: BTreeMap<String, ImageSpec>,
@@ -54,15 +54,50 @@ pub struct RuntimeCatalog {
     pub task_image: Option<TaskImageConfig>,
 }
 
+/// `runtime.yaml` as it is read: [`RuntimeCatalog`] and the refused key
+/// `bundle`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuntimeCatalogFile {
+    #[serde(default, deserialize_with = "refuse_bundle")]
+    #[allow(dead_code)]
+    bundle: (),
+    #[serde(default)]
+    tools: BTreeMap<String, ImageSpec>,
+    #[serde(default)]
+    task_image: Option<TaskImageConfig>,
+}
+
+impl From<RuntimeCatalogFile> for RuntimeCatalog {
+    fn from(file: RuntimeCatalogFile) -> Self {
+        Self {
+            tools: file.tools,
+            task_image: file.task_image,
+        }
+    }
+}
+
+/// Refuses the key `bundle` of an older `runtime.yaml`.
+fn refuse_bundle<'de, D: Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "'bundle' is no longer read from runtime.yaml: delete it. The runtime bundle now comes \
+         from the controller's configuration (NARSOR_RUNTIME_BUNDLE or runtime_bundle in the \
+         Kubernetes backend configuration)",
+    ))
+}
+
+/// Refuses the key `task_image.built` of an older `runtime.yaml`.
+fn refuse_built<'de, D: Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "'task_image.built' is no longer read from runtime.yaml: delete it. A built task image \
+         is now published through the server (`narsor-cli image build`)",
+    ))
+}
+
 impl RuntimeCatalog {
     /// Every problem with the catalogue, empty when it is usable.
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
-        if let Some(bundle) = &self.bundle {
-            if let Err(error) = bundle.check() {
-                problems.push(format!("bundle: {error}"));
-            }
-        }
         for (name, image) in &self.tools {
             if !is_reference_name(name) {
                 problems.push(format!("tools: '{name}' is not a usable name"));
@@ -92,7 +127,7 @@ fn reserved_env_problem(name: &str) -> Option<String> {
 /// The global task image as `runtime.yaml` writes it: a base and the
 /// components installed on it, in order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "TaskImageConfigFile")]
 pub struct TaskImageConfig {
     /// The base image. Only its syntax is checked here: the local Docker
     /// mode lets `docker` pull a tag itself, and a backend that runs images
@@ -105,22 +140,31 @@ pub struct TaskImageConfig {
     /// of any component.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<ComponentSecretConfig>,
-    /// The image `narsor-cli image build` built and pushed from this
-    /// definition, for backends that run images. Not part of the image's
-    /// identity: [`Self::seal`] and [`Self::fingerprint`] ignore it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub built: Option<BuiltTaskImage>,
 }
 
-/// The pushed task image as `runtime.yaml` records it:
-/// `built: { image: "<repository>@sha256:<64 hex>", fingerprint: "<64 hex>" }`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `task_image` as it is read: [`TaskImageConfig`] and the refused key
+/// `built`.
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BuiltTaskImage {
-    /// The pushed image, by digest.
-    pub image: String,
-    /// [`TaskImageConfig::fingerprint`] of the definition it was built from.
-    pub fingerprint: String,
+struct TaskImageConfigFile {
+    base: ImageSpec,
+    #[serde(default)]
+    components: Vec<ComponentConfig>,
+    #[serde(default)]
+    secrets: Vec<ComponentSecretConfig>,
+    #[serde(default, deserialize_with = "refuse_built")]
+    #[allow(dead_code)]
+    built: (),
+}
+
+impl From<TaskImageConfigFile> for TaskImageConfig {
+    fn from(file: TaskImageConfigFile) -> Self {
+        Self {
+            base: file.base,
+            components: file.components,
+            secrets: file.secrets,
+        }
+    }
 }
 
 /// One component of the task image as `runtime.yaml` writes it.
@@ -225,7 +269,7 @@ impl ComponentSecretConfig {
     /// Adds the problems of the entry at `field` to `problems`, and refuses
     /// a target (an environment variable or a file) that an entry checked
     /// before already delivers: `targets` maps each target to that entry.
-    fn check(
+    pub(crate) fn check(
         &self,
         field: &str,
         targets: &mut BTreeMap<String, String>,
@@ -287,17 +331,6 @@ impl TaskImageConfig {
         if let Err(error) = ImageReference::parse(&self.base.reference) {
             problems.push(format!("task_image.base: {error}"));
         }
-        if let Some(built) = &self.built {
-            if let Err(error) = ImageSpec::pinned(built.image.clone()).check() {
-                problems.push(format!("task_image.built.image: {error}"));
-            }
-            if !is_fingerprint(&built.fingerprint) {
-                problems.push(format!(
-                    "task_image.built.fingerprint: '{}' is not 64 lower-case hex digits",
-                    built.fingerprint
-                ));
-            }
-        }
         let mut targets = BTreeMap::new();
         for (index, secret) in self.secrets.iter().enumerate() {
             secret.check(
@@ -351,34 +384,15 @@ impl TaskImageConfig {
         problems
     }
 
-    /// What the image is built from, as 64 lower-case hex digits: the
-    /// SHA-256 of the base reference and each component's name, install and
-    /// version script as written (a path or the inline text), in order.
-    /// Secrets, `home` and `built` do not change the image and are left out;
-    /// so is the content of a script file, which the control plane on
-    /// Kubernetes does not have. A set component script counts as written
-    /// too, so a set update that changes only its text keeps the
-    /// fingerprint.
-    pub fn fingerprint(&self) -> String {
-        let components: Vec<serde_json::Value> = self
-            .components
+    /// The names of the components whose `version` script is a file of a
+    /// catalog set, text that others push (KTD11). [`Self::seal`] keeps only
+    /// the script texts, so a check takes the origin from here.
+    pub fn set_version_scripts(&self) -> BTreeSet<String> {
+        self.components
             .iter()
-            .map(|component| {
-                serde_json::json!({
-                    "name": component.name,
-                    "install": component.install,
-                    "version": component.version,
-                })
-            })
-            .collect();
-        let digest = canonical_sha256(&serde_json::json!({
-            "base": self.base.reference,
-            "components": components,
-        }));
-        digest
-            .strip_prefix("sha256:")
-            .map(str::to_string)
-            .unwrap_or(digest)
+            .filter(|component| matches!(component.version, Some(ScriptSource::Set { .. })))
+            .map(|component| component.name.clone())
+            .collect()
     }
 
     /// The definition as a task seals it, with the text of every script
@@ -532,14 +546,14 @@ fn split_set_script(set: &str) -> Result<(&str, &str, &str), String> {
     Ok((prefix, component, file))
 }
 
-fn is_fingerprint(value: &str) -> bool {
+pub(crate) fn is_fingerprint(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn is_component_name(name: &str) -> bool {
+pub(crate) fn is_component_name(name: &str) -> bool {
     name.bytes()
         .next()
         .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
@@ -562,7 +576,7 @@ pub(crate) fn is_relative_inside(path: &str) -> bool {
 /// Why a home source's host path cannot be used, if it cannot. It must be
 /// absolute or start with `~`, and must name neither a filesystem root nor
 /// the Docker socket: either would hand the task the whole host.
-fn home_from_problem(from: &str) -> Option<String> {
+pub(crate) fn home_from_problem(from: &str) -> Option<String> {
     let path = Path::new(from);
     if !(from.starts_with('/') || from == "~" || from.starts_with("~/")) {
         return Some(format!(
@@ -611,7 +625,6 @@ mod tests {
              secrets: [{{ name: db-password, env: DATABASE_PASSWORD }}]\n  \
              components:\n{VALID_COMPONENT}"
         ));
-        assert!(runtime.bundle.is_none());
         assert_eq!(runtime.problems(), Vec::<String>::new());
     }
 
@@ -719,116 +732,36 @@ mod tests {
         }
     }
 
-    const FINGERPRINT_BASE: &str = concat!(
-        "task_image:\n",
-        "  base: debian:trixie-slim\n",
-        "  components:\n",
-        "    - name: glab\n",
-        "      install: components/glab.sh\n",
-        "      version: { inline: \"glab --version\" }\n",
-        "    - name: gh\n",
-        "      install: { inline: \"apt-get install -y gh\" }\n",
-    );
-
     fn task_image(yaml: &str) -> TaskImageConfig {
         runtime(yaml).task_image.expect("a task_image")
     }
 
     #[test]
-    fn the_fingerprint_follows_what_the_image_is_built_from() {
-        let base = task_image(FINGERPRINT_BASE).fingerprint();
-        assert_eq!(base.len(), 64, "{base}");
-        assert!(base
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
-        let changed = [
-            ("base: debian:trixie-slim", "base: debian:bookworm-slim"),
-            ("name: glab", "name: glab2"),
-            (
-                "install: components/glab.sh",
-                "install: components/other.sh",
-            ),
-            ("apt-get install -y gh", "apt-get install -y gh git"),
-            ("glab --version", "glab version"),
-        ];
-        for (from, to) in changed {
-            let edited = FINGERPRINT_BASE.replace(from, to);
-            assert_ne!(task_image(&edited).fingerprint(), base, "{from} -> {to}");
-        }
-        let mut reordered = task_image(FINGERPRINT_BASE);
-        reordered.components.reverse();
-        assert_ne!(reordered.fingerprint(), base, "component order");
-
-        let unchanged = [
-            "  secrets: [{ name: db-password, env: DATABASE_PASSWORD }]\n",
-            "  built: { image: \"r.example/t@sha256:1111111111111111111111111111111111111111111111111111111111111111\", fingerprint: \"2222222222222222222222222222222222222222222222222222222222222222\" }\n",
-        ];
-        for extra in unchanged {
-            let edited = format!("{FINGERPRINT_BASE}{extra}");
-            assert_eq!(task_image(&edited).fingerprint(), base, "{extra}");
-        }
-        let with_secret_and_home = FINGERPRINT_BASE.replace(
-            "      version: { inline: \"glab --version\" }\n",
-            "      version: { inline: \"glab --version\" }\n      \
-             secrets: [{ name: gitlab-token, env: GITLAB_TOKEN }]\n      \
-             home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }]\n",
-        );
-        assert_eq!(task_image(&with_secret_and_home).fingerprint(), base);
-    }
-
-    #[test]
-    fn a_built_record_must_name_a_digest_and_a_fingerprint() {
-        let digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
-        let hex = "2222222222222222222222222222222222222222222222222222222222222222";
+    fn the_keys_of_older_versions_are_refused_with_a_message_to_delete_them() {
+        let digest = format!("sha256:{}", "1".repeat(64));
         let cases = [
             (
-                "ghcr.io/a/t:1".to_string(),
-                hex.to_string(),
-                Some("task_image.built.image"),
+                format!("bundle: ghcr.io/narsor/runtime@{digest}\n"),
+                "'bundle'",
             ),
             (
-                format!("ghcr.io/a/t@{digest}"),
-                "abc".to_string(),
-                Some("task_image.built.fingerprint"),
-            ),
-            (
-                format!("ghcr.io/a/t@{digest}"),
-                "AB".repeat(32),
-                Some("task_image.built.fingerprint"),
-            ),
-            (format!("ghcr.io/a/t@{digest}"), hex.to_string(), None),
-        ];
-        for (image, fingerprint, expected) in cases {
-            let problems = runtime(&format!(
-                "task_image:\n  base: debian:trixie-slim\n  \
-                 built: {{ image: \"{image}\", fingerprint: \"{fingerprint}\" }}\n"
-            ))
-            .problems();
-            match expected {
-                Some(field) => assert!(
-                    problems.iter().any(|problem| problem.starts_with(field)),
-                    "{image} {fingerprint}: {problems:?}"
+                format!(
+                    "task_image:\n  base: debian:trixie-slim\n  \
+                     built: {{ image: \"r.example/t@{digest}\", fingerprint: \"{}\" }}\n",
+                    "2".repeat(64)
                 ),
-                None => assert_eq!(problems, Vec::<String>::new()),
-            }
+                "'task_image.built'",
+            ),
+        ];
+        for (yaml, key) in cases {
+            let error = serde_yaml::from_str::<RuntimeCatalog>(&yaml)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(key) && error.contains("delete it"),
+                "{error}"
+            );
         }
-    }
-
-    #[test]
-    fn sealing_ignores_the_built_record() {
-        let dir = std::env::temp_dir().join(format!("narsor-seal-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let without = task_image(
-            "task_image:\n  base: debian:trixie-slim\n  \
-             components: [{ name: one, install: { inline: \"true\" } }]\n",
-        );
-        let mut with = without.clone();
-        with.built = Some(BuiltTaskImage {
-            image: format!("r.example/t@sha256:{}", "1".repeat(64)),
-            fingerprint: "2".repeat(64),
-        });
-        assert_eq!(with.seal(&dir, None), without.seal(&dir, None));
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     const SET_COMPONENT: &str = "task_image:\n  base: debian:trixie-slim\n  \
@@ -904,24 +837,6 @@ mod tests {
         assert!(
             problems[0].contains("lies outside the folder of set component 'team/glab'"),
             "{problems:?}"
-        );
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn the_fingerprint_of_a_set_script_ignores_its_text() {
-        let root = catalog_with_set("set-fingerprint", "echo one\n");
-        let definition = task_image(SET_COMPONENT);
-        let before = definition.fingerprint();
-        std::fs::write(
-            root.join("sets/team/components/glab/install.sh"),
-            "echo two\n",
-        )
-        .unwrap();
-        assert_eq!(definition.fingerprint(), before);
-        assert_ne!(
-            task_image(&SET_COMPONENT.replace("glab/install.sh", "glab/other.sh")).fingerprint(),
-            before
         );
         std::fs::remove_dir_all(&root).ok();
     }

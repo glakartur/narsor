@@ -40,6 +40,7 @@ use crate::auth::pop::{self, Proof, ReplayGuard, SignedRequest};
 use crate::domain::TaskId;
 use crate::orchestration::{ControlPlane, OrchestrationError, Result, RunnerState};
 use crate::persistence::{read_json, write_json_atomic_with_mode};
+use narsor_protocol::controller::ImageCapability;
 
 /// Current schema version of [`ControllerRecord`]. Version 1 identities
 /// held a bearer secret; they no longer authenticate and must re-enroll.
@@ -265,6 +266,10 @@ pub struct ControllerRecord {
     /// reconnects, so a reconnecting controller is only sent what is newer.
     #[serde(default)]
     pub acknowledged: BTreeMap<String, u64>,
+    /// The task image capability of its last heartbeat; `None` when that
+    /// heartbeat reported none (a controller older than the report).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_capability: Option<ImageCapability>,
 }
 
 /// A one-time enrollment code's record.
@@ -556,6 +561,7 @@ impl CredentialStore {
             revoked_at: None,
             last_heartbeat_at: None,
             acknowledged: BTreeMap::new(),
+            image_capability: None,
         };
         // The identity first, then the redemption mark: a crash in between
         // leaves an identity nobody knows the id of and a code that still
@@ -650,6 +656,27 @@ impl CredentialStore {
         self.update_controller(controller_id, |record, now| {
             record.last_heartbeat_at = Some(now);
         })
+    }
+
+    /// [`Self::record_heartbeat`] of `POST /controller/v1/heartbeat`, with
+    /// the image capability it reported. A heartbeat without a report
+    /// clears the stored one: the controller that sends it does not report
+    /// (an older version), and must not be judged by an earlier one.
+    ///
+    /// Whether the report changed the stored capability; `None` for an
+    /// unknown controller.
+    pub fn record_heartbeat_reporting(
+        &self,
+        controller_id: &str,
+        image_capability: Option<ImageCapability>,
+    ) -> Result<Option<bool>> {
+        let mut changed = false;
+        let record = self.update_controller(controller_id, |record, now| {
+            record.last_heartbeat_at = Some(now);
+            changed = record.image_capability != image_capability;
+            record.image_capability = image_capability;
+        })?;
+        Ok(record.map(|_| changed))
     }
 
     /// Raises the acknowledged generation of each `(task, generation)`;

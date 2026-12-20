@@ -31,6 +31,7 @@ fn running_task(fx: &Fixture) -> (TaskId, RunnerIdentity) {
     control
         .schedule(&SchedulingPolicy {
             max_concurrent_tasks: Some(16),
+            ..SchedulingPolicy::default()
         })
         .unwrap();
     for observation in [Observation::StartAccepted, Observation::RunnerReady] {

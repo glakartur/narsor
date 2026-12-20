@@ -852,6 +852,7 @@ fn start_task(fx: &Fixture, runner: &Runner) {
         if observation == Observation::StartAccepted {
             let policy = SchedulingPolicy {
                 max_concurrent_tasks: Some(16),
+                ..SchedulingPolicy::default()
             };
             control.schedule(&policy).unwrap();
         }

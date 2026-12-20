@@ -47,7 +47,8 @@ state, and it wins over every other transition.
 
 * **First start: the environment.** At the first start of a task the
   controller assembles its environment (images, runtime bundle, tools,
-  profile, secret names) from its own configuration and pins it (see
+  profile, secret names) from its own configuration and the published task
+  image, and pins it (see
   [The catalogue](catalogue.md#who-reads-what)). When something is missing
   (an image without a digest, a secret, a profile), no workload is created:
   the task stops at start with the reason `environment problem: …`, which
@@ -171,7 +172,9 @@ prints it (see [Task commands](cli.md#task-commands)).
 
 * A queued task shows why it waits: `waiting for capacity` (position,
   slots in use / limit), `controller offline` (no controller holds the lease),
-  or `admitted` (starting).
+  `waiting for a task image to be published` (the controller runs tasks in
+  an image and none is published; see
+  [A new instance](task-image.md#a-new-instance)), or `admitted` (starting).
 * Resuming a stopped task needs a free slot; when all slots are in use the task goes
   back to the queue at its own place (state `queued`, no reservation) and
   starts when its turn comes. The command response says `queued_for_slot`. The

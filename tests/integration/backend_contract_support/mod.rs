@@ -88,6 +88,12 @@ pub trait ContractTarget: Send + Sync + Sized + 'static {
     /// workflow.
     fn launch_spec(&self) -> TaskLaunchSpec;
 
+    /// The task image the owner publishes before any task, for a target
+    /// that runs images; `None` (the default) publishes none.
+    fn task_image(&self) -> Option<narsor_protocol::controller::TaskImageRecord> {
+        None
+    }
+
     /// The platform loses the task's workload unexpectedly.
     fn kill_workload(&self, backend: &Self::Backend, task: &TaskResources);
 
@@ -264,6 +270,14 @@ impl<T: ContractTarget> Harness<T> {
         let server = tokio::spawn(async move {
             axum::serve(listener, router).await.expect("serve");
         });
+        if let Some(record) = target.task_image() {
+            service
+                .publish_task_image(narsor_protocol::controller::PublishTaskImageRequest {
+                    expected_generation: None,
+                    record,
+                })
+                .expect("publish the task image");
+        }
         let policy = auto_resume.then(|| spawn_policy(Arc::clone(&service)));
         let probe = Probed::new(target.backend());
         Some(Self {

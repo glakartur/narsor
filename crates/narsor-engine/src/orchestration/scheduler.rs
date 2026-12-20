@@ -48,6 +48,15 @@
 //! after the owner's `Pause` or `Stop` of a task that waited for the owner,
 //! until that wait's deadline, `ReleaseSlot`, a resume or an archive ends it.
 //!
+//! # No published task image
+//!
+//! While the controller runs task images and none is published
+//! ([`SchedulingPolicy::task_image_missing`]), a task whose environment
+//! the controller has yet to assemble is not admitted and shows
+//! [`QueueReason::TaskImageMissing`]; it takes no place in the capacity
+//! line. A task with a pinned environment keeps its image and is admitted
+//! as usual. A publication re-runs admission.
+//!
 //! # An offline controller
 //!
 //! While no controller holds an unexpired lease (it crashed,
@@ -146,6 +155,20 @@ impl ControlPlane {
             .collect();
         let mut still_waiting = Vec::new();
         for task in waiting {
+            // A task that waits for a task image takes no place in the
+            // capacity line: the tasks behind it may start.
+            if online && policy.task_image_missing && task.needs_task_image() {
+                let reason = QueueReason::TaskImageMissing;
+                verdicts.push((
+                    task.task_id.clone(),
+                    if revoked.contains(&&task.task_id) {
+                        Verdict::Revoke(reason)
+                    } else {
+                        Verdict::Wait(reason)
+                    },
+                ));
+                continue;
+            }
             if online
                 && policy
                     .max_concurrent_tasks
@@ -318,7 +341,11 @@ impl ControlPlane {
             );
         let mut queue_resume = false;
         if takes_slot {
-            if let Some(limit) = policy().max_concurrent_tasks {
+            let policy = policy();
+            if policy.task_image_missing && record.needs_task_image() {
+                // The next scheduling pass gives it its reason.
+                queue_resume = true;
+            } else if let Some(limit) = policy.max_concurrent_tasks {
                 queue_resume = self.total_capacity_in_use()? >= limit;
             }
         }

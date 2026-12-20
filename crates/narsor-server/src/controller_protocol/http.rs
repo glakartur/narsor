@@ -438,6 +438,7 @@ where
 {
     let gated = Router::new()
         .route("/controller/v1/heartbeat", post(post_heartbeat))
+        .route("/controller/v1/task-image", get(get_task_image))
         .route("/controller/v1/key", post(post_rotate_key))
         .route("/controller/v1/lease", post(post_acquire_lease))
         .route("/controller/v1/lease/renew", post(post_renew_lease))
@@ -1139,12 +1140,30 @@ async fn post_rotate_key(
     ))
 }
 
+/// A heartbeat, with what the controller reports in its body. Every field
+/// of the report is optional, so a controller of any version can send it;
+/// one older than a field sends `{}`.
 async fn post_heartbeat(
     State(service): State<Service>,
     Extension(identity): Extension<ControllerIdentity>,
+    Json(request): Json<HeartbeatRequest>,
 ) -> ProtocolResult<Json<HeartbeatResponse>> {
+    if let Some(problem) = request.problem() {
+        return Err(ProtocolError::bad_request("invalid_request", problem).into());
+    }
     Ok(Json(
-        blocking(&service, move |s| s.heartbeat(&identity)).await?,
+        blocking(&service, move |s| s.heartbeat(&identity, request)).await?,
+    ))
+}
+
+/// `GET /controller/v1/task-image`: the published task image record the
+/// controller assembles environments from; `null` before the first
+/// publication.
+async fn get_task_image(
+    State(service): State<Service>,
+) -> ProtocolResult<Json<Option<PublishedTaskImage>>> {
+    Ok(Json(
+        blocking(&service, |s| s.published_task_image()).await?,
     ))
 }
 

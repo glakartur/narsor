@@ -100,9 +100,9 @@ use crate::launch_specs::{verify_launch_spec, LaunchSpecs};
 use narsor_model::domain::TaskLaunchSpec;
 use narsor_protocol::controller::{
     AckResponse, CommandAck, CommandsResponse, DesiredAction, DesiredCommand, EnvironmentReport,
-    EnvironmentReportResponse, HeartbeatResponse, LeaseView, Observation, ObservedSummary,
-    ReportRequest, ReportResponse, ResourceIdentity, RunnerCredentialRequest,
-    RunnerCredentialResponse, RunnerState,
+    EnvironmentReportResponse, HeartbeatRequest, HeartbeatResponse, LeaseView, Observation,
+    ObservedSummary, PublishedTaskImage, ReportRequest, ReportResponse, ResourceIdentity,
+    RunnerCredentialRequest, RunnerCredentialResponse, RunnerState,
 };
 use narsor_protocol::identifier::TaskId;
 use narsor_protocol::launch::unrunnable_launch_spec_version;
@@ -140,8 +140,17 @@ pub trait ControllerLink: Send + Sync + 'static {
         &self,
         epoch: u64,
     ) -> impl Future<Output = Result<LeaseView, ClientError>> + Send;
-    /// `POST /controller/v1/heartbeat`.
-    fn heartbeat(&self) -> impl Future<Output = Result<HeartbeatResponse, ClientError>> + Send;
+    /// `POST /controller/v1/heartbeat`, carrying `report` (the image
+    /// capability).
+    fn heartbeat(
+        &self,
+        report: &HeartbeatRequest,
+    ) -> impl Future<Output = Result<HeartbeatResponse, ClientError>> + Send;
+    /// `GET /controller/v1/task-image`: the published task image record;
+    /// `None` before the first publication.
+    fn task_image(
+        &self,
+    ) -> impl Future<Output = Result<Option<PublishedTaskImage>, ClientError>> + Send;
     /// `GET /controller/v1/commands`: the whole desired state without
     /// `since`, else what changed since the response with that cursor,
     /// waiting up to `wait_secs` for a change.
@@ -658,7 +667,10 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         if let Some(mut lease) = self.lease {
             if now.duration_since(lease.renewed_at) < self.config.renew_after() {
                 if now.duration_since(lease.heartbeat_at) >= self.config.heartbeat_interval {
-                    self.call(self.link.heartbeat()).await?.ok();
+                    let report = HeartbeatRequest {
+                        image_capability: self.backend.image_capability(),
+                    };
+                    self.call(self.link.heartbeat(&report)).await?.ok();
                     lease.heartbeat_at = now;
                     self.lease = Some(lease);
                 }
@@ -707,7 +719,11 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         self.lease = Some(HeldLease {
             epoch: view.epoch,
             renewed_at: now,
-            heartbeat_at: now,
+            // Due at once: the first heartbeat reports the image capability,
+            // which decides whether new tasks wait for a published image.
+            heartbeat_at: now
+                .checked_sub(self.config.heartbeat_interval)
+                .unwrap_or(now),
         });
         Ok(view.epoch)
     }
@@ -1556,7 +1572,23 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         if !spec.is_controller_environment() {
             return Ok(Ok((spec, true)));
         }
-        let environment = match self.backend.assemble_environment(task_id, &spec).await {
+        // The published task image, fetched for the backend, which makes no
+        // call to the control plane itself (KTD4). The server holds a task
+        // that needs one while none is published (KTD3), so `None` is the
+        // backend's problem to name, not a reason to wait here.
+        let task_image = match self.call(self.link.task_image()).await? {
+            Ok(published) => published.map(|published| published.record),
+            Err(reason) => {
+                let problem = format!("the published task image cannot be read: {reason}");
+                tracing::warn!(task = %task_id, %problem, "controller: the task's environment cannot be assembled");
+                return Ok(Err(SpecMissing::Environment(problem)));
+            }
+        };
+        let environment = match self
+            .backend
+            .assemble_environment(task_id, &spec, task_image.as_ref())
+            .await
+        {
             Ok(environment) => environment,
             Err(problem) => {
                 tracing::warn!(task = %task_id, %problem, "controller: the task's environment cannot be assembled");
@@ -1783,7 +1815,9 @@ mod tests {
         ArchiveProgress, BackendResult, Provisioned, ReaderStart, StorageState, WakeListener,
         WakeSignal,
     };
-    use narsor_protocol::controller::{ReportResponse, RunnerProgress};
+    use narsor_protocol::controller::{
+        ImageCapability, ReportResponse, RunnerProgress, TaskImageRecord,
+    };
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
@@ -1836,6 +1870,8 @@ mod tests {
         observed: usize,
         /// Why the environment cannot be assembled, when it cannot.
         assembly_problem: Option<String>,
+        /// The published record each assembly was given.
+        assembled_with: Vec<Option<TaskImageRecord>>,
     }
 
     impl StubBackend {
@@ -1853,6 +1889,7 @@ mod tests {
                     launched_spec: None,
                     observed: 0,
                     assembly_problem: None,
+                    assembled_with: Vec::new(),
                 })),
                 specs: LaunchSpecs::default(),
             }
@@ -1872,8 +1909,10 @@ mod tests {
             &self,
             _task_id: &TaskId,
             _spec: &TaskLaunchSpec,
+            task_image: Option<&TaskImageRecord>,
         ) -> Result<narsor_model::domain::ResolvedEnvironment, String> {
             self.say("assemble_environment");
+            self.state().assembled_with.push(task_image.cloned());
             match self.state().assembly_problem.clone() {
                 Some(problem) => Err(problem),
                 None => Ok(narsor_model::domain::ResolvedEnvironment::harness_only(
@@ -1883,6 +1922,9 @@ mod tests {
         }
         fn launch_specs(&self) -> Option<LaunchSpecs> {
             Some(self.specs.clone())
+        }
+        fn image_capability(&self) -> Option<ImageCapability> {
+            Some(stub_capability())
         }
         fn resources(&self, task_id: &TaskId, key: &str) -> BackendResult<TaskResources> {
             Ok(TaskResources {
@@ -2006,6 +2048,10 @@ mod tests {
         held_elsewhere: Arc<Mutex<bool>>,
         /// How many times the lease was asked for.
         acquires: Arc<Mutex<usize>>,
+        /// Every heartbeat's report.
+        heartbeats: Arc<Mutex<Vec<HeartbeatRequest>>>,
+        /// The published task image the control plane serves.
+        published: Arc<Mutex<Option<PublishedTaskImage>>>,
     }
 
     impl StubLink {
@@ -2024,6 +2070,15 @@ mod tests {
 
         fn lease(&self) -> LeaseView {
             lease(*self.epoch.lock().unwrap())
+        }
+    }
+
+    fn stub_capability() -> ImageCapability {
+        ImageCapability::Registry {
+            user: narsor_protocol::controller::ImageUser {
+                uid: 1000,
+                gid: 1000,
+            },
         }
     }
 
@@ -2057,8 +2112,19 @@ mod tests {
         async fn release_lease(&self, _epoch: u64) -> Result<LeaseView, ClientError> {
             Ok(self.lease())
         }
-        async fn heartbeat(&self) -> Result<HeartbeatResponse, ClientError> {
-            unreachable!("a fresh lease is not heartbeated")
+        async fn heartbeat(
+            &self,
+            report: &HeartbeatRequest,
+        ) -> Result<HeartbeatResponse, ClientError> {
+            self.heartbeats.lock().unwrap().push(report.clone());
+            Ok(HeartbeatResponse {
+                controller_id: "c".into(),
+                server_time: Utc::now(),
+                lease: Some(self.lease()),
+            })
+        }
+        async fn task_image(&self) -> Result<Option<PublishedTaskImage>, ClientError> {
+            Ok(self.published.lock().unwrap().clone())
         }
         async fn commands(
             &self,
@@ -2274,6 +2340,8 @@ mod tests {
                 long_polls_wait: Arc::default(),
                 held_elsewhere: Arc::default(),
                 acquires: Arc::default(),
+                heartbeats: Arc::default(),
+                published: Arc::default(),
             };
             let mut config = ControllerConfig::new("http://cp.test");
             config.reader_restart_interval = Duration::from_secs(60);
@@ -2666,6 +2734,39 @@ mod tests {
         assert!(launched
             .check_pinned_digest(&controller_spec().digest)
             .is_ok());
+    }
+
+    /// The backend's image capability goes with the first heartbeat of a
+    /// new lease, and the published record reaches the backend's assembly:
+    /// the backend itself makes no control-plane call.
+    #[tokio::test]
+    async fn the_capability_is_reported_and_the_published_record_reaches_assembly() {
+        let mut rig = controller_spec_rig();
+        let record: TaskImageRecord = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "image": {"kind": "registry", "reference": format!("r.example/t@sha256:{}", "a".repeat(64))},
+            "user": "1000:1000",
+            "base": {"reference": "debian:trixie-slim"},
+            "definition_hash": "b".repeat(64),
+        }))
+        .unwrap();
+        *rig.link.published.lock().unwrap() = Some(PublishedTaskImage {
+            generation: 3,
+            published_at: Utc::now(),
+            record: record.clone(),
+        });
+
+        rig.controller.step().await;
+        rig.controller.step().await;
+
+        let heartbeats = rig.link.heartbeats.lock().unwrap().clone();
+        assert_eq!(
+            heartbeats
+                .first()
+                .and_then(|report| report.image_capability.clone()),
+            Some(stub_capability())
+        );
+        assert_eq!(rig.backend.state().assembled_with, vec![Some(record)]);
     }
 
     /// A reader of a task whose environment is not pinned (a refresh is

@@ -49,7 +49,6 @@ helm install narsor-alice deploy/helm/narsor-instance -n narsor-system \
   --set images.server=ghcr.io/OWNER/narsor-server@sha256:… \
   --set images.controller=ghcr.io/OWNER/narsor-controller@sha256:… \
   --set images.runtime=ghcr.io/OWNER/narsor-runtime@sha256:… \
-  --set images.taskBase=ghcr.io/OWNER/narsor-task-base@sha256:… \
   --set storageClass=narsor-delete \
   --set oidc.issuer=https://issuer.example \
   --set oidc.audience=narsor-api \
@@ -72,7 +71,7 @@ refuses a release in the instance namespace.
 | --- | --- | --- |
 | `user` | required; lowercase letters, digits and `-` (not first or last), at most 54 characters | namespace suffix |
 | `namespace` | `narsor-u-<user>` | every object; must exist (the chart does not create it) and must not be the release namespace |
-| `images.server`, `.controller`, `.runtime`, `.taskBase` | required, by digest | Deployments; `runtime.yaml` |
+| `images.server`, `.controller`, `.runtime` | required, by digest | Deployments; `.runtime` is the runtime bundle of the task Pods, given to the controller as `NARSOR_RUNTIME_BUNDLE` at every install and upgrade |
 | `oidc.issuer`, `oidc.audience` | required | `server.oidc.*` |
 | `oidc.clientId`, `oidc.clientScopes`, `oidc.clientExtraParams` (a map), `oidc.clientRedirectUri` | empty (no login configuration) | `server.oidc.client_*`; see [the login configuration](oidc-login.md) |
 | `server.trustedProxies` | required, non-empty list | `server.tls.trusted_proxies` |
@@ -184,16 +183,19 @@ The ConfigMaps `narsor-catalog` ([The catalogue in a ConfigMap](../user/catalogu
 gateway's `narsor-gateway-state` is seeded and kept the same way): the
 chart renders each only when `seed` is true and no object of that name
 exists yet, and always with `helm.sh/resource-policy: keep`. An upgrade
-never replaces or deletes them. The seeded catalogue has `runtime.yaml`
-and `profile-default.yaml` (and the keys of `catalog.files`); the server
-reads its copy of the whole catalogue, the controller reads `runtime.yaml`
-and the profiles from its mount. The user edits them with `kubectl`,
+never replaces or deletes them. The seeded catalogue has
+`profile-default.yaml` (and the keys of `catalog.files`); the server
+reads its copy of the whole catalogue, the controller reads the profiles
+from its mount. The catalogue has no `runtime.yaml`: the task image comes
+from the record that the owner publishes (see
+[The task image](../user/task-image.md)), and the runtime bundle from the
+controller Deployment. The user edits them with `kubectl`,
 together with their Secrets (the task Secret, the Claude profile, observer
 secrets in `narsor-observer-secrets`), and restarts the Deployment that
 reads them (`kubectl rollout restart deploy/narsor-server` for the
 catalogue's workflows, automations and queues, `deploy/narsor-controller`
-for `backend.yaml`). An edit of `runtime.yaml` or a profile reaches the
-controller without a restart.
+for `backend.yaml`). An edit of a profile reaches the controller without a
+restart.
 
 **Catalog sets.** The registration of the
 [catalog sets](../user/catalogue.md#catalog-sets) is the key
@@ -221,7 +223,8 @@ trusted at runtime: the controller does not read StorageClasses.
 | `run_as_user`, `run_as_group`, `fs_group` | `1000` | the non-root runner's user and groups |
 | `claude_profile_secret` | none | the dedicated Claude Code profile Secret (see [The Claude Code profile](../user/kubernetes.md#the-claude-code-profile)) |
 | `start_timeout_secs` | `900` | how long a Pod may take to report ready before it counts as lost |
-| `catalog_dir` | `/etc/narsor/catalog` | where the ConfigMap `narsor-catalog` is mounted read-only; the controller reads `runtime.yaml` and `profile-<id>.yaml` there to assemble a task's environment. Must be an absolute path |
+| `catalog_dir` | `/etc/narsor/catalog` | where the ConfigMap `narsor-catalog` is mounted read-only; the controller reads `profile-<id>.yaml` there to assemble a task's environment. Must be an absolute path |
+| `runtime_bundle` | none | the runtime bundle of the task Pods, by digest, for an install without Helm. `NARSOR_RUNTIME_BUNDLE` of the controller (or `--runtime-bundle`) wins over it |
 | `task_secret` | `narsor-task-secrets` | the Secret of the task namespace that task credentials come from: each key is a secret name (see [The task Secret](#the-task-secret)) |
 | `default_task_resources` | `{cpu_millicores: 1000, memory_mib: 2048}` | what a task gets when its owner asks for no resources |
 | `max_task_resources` | `default_task_resources` | the most one task may ask for; a larger request stops the task at start. `narsor-admin doctor` checks the quota against it |
@@ -248,8 +251,8 @@ of the catalogue to the controller without a restart.
 ### The task Secret
 
 The chart does not create the task Secret. The owner creates it in the
-instance namespace, with one key for each secret name that `runtime.yaml`
-or a profile declares:
+instance namespace, with one key for each secret name that the published
+task image or a profile declares:
 
 ```bash
 kubectl -n narsor-u-alice create secret generic narsor-task-secrets \
@@ -315,11 +318,12 @@ kubectl -n narsor-u-alice rollout status deploy/narsor-server
 helm upgrade narsor-alice deploy/helm/narsor-instance -n narsor-system \
   --reuse-values --set seed=false \
   --set images.controller=…@sha256:… \
-  --set images.runtime=…@sha256:… --set images.taskBase=…@sha256:…
+  --set images.runtime=…@sha256:…
 ```
 
-`images.runtime` and `images.taskBase` reach the seeded `runtime.yaml`
-only at the first seed; after that, edit `narsor-catalog`.
+`images.runtime` reaches the controller Deployment as
+`NARSOR_RUNTIME_BUNDLE` at every upgrade. New tasks and refreshed tasks run
+the runner of the new bundle; the user changes nothing.
 
 The controller runs `narsor-controller kubernetes`; every argument comes
 from the environment (`narsor-controller kubernetes --help` lists the
@@ -340,7 +344,9 @@ kubectl apply -f deploy/kubernetes/controller-rbac.yaml        # the controller'
 kubectl apply -f deploy/kubernetes/controller.yaml             # backend.yaml, state PVC and Deployment
 ```
 
-In `controller.yaml`, set the Narsor release image **by digest**,
+In `controller.yaml`, set the Narsor release images **by digest**: the
+controller image and `NARSOR_RUNTIME_BUNDLE` (the `runtime` image of the
+release's `images.json`). Set both again at every upgrade. Also set
 `NARSOR_CONTROL_PLANE` (the URL the controller uses) and, when task Pods
 reach the control plane under another URL, `NARSOR_RUNNER_CONTROL_PLANE`.
 Task Pods need network egress to that URL.

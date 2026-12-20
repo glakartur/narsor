@@ -102,10 +102,12 @@ impl ProtocolService {
         }
     }
 
-    /// The scheduler's input: the task budget as it is now.
+    /// The scheduler's input: the task budget and the task image as they
+    /// are now.
     pub(crate) fn scheduling_policy(&self) -> SchedulingPolicy {
         SchedulingPolicy {
             max_concurrent_tasks: self.shared_limit(),
+            task_image_missing: self.task_image_missing(),
         }
     }
 }

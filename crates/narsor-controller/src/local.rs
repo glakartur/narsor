@@ -87,6 +87,7 @@ use untrusted::UntrustedServer;
 
 pub mod backend;
 pub mod container;
+mod image_command;
 pub mod paths;
 mod process;
 #[cfg(test)]
@@ -96,12 +97,14 @@ mod workload;
 use backend::{LaunchCheck, LocalBackend, LocalBackendConfig};
 use container::docker::{DockerCli, DockerTransport};
 use container::{image, secrets, ContainerMode};
+pub use image_command::{ImageBuildArgs, ImageCheckArgs};
 use narsor_controller_client::controller_runtime::load_or_enroll_with_options;
 use narsor_controller_client::{ClientOptions, ControllerClient};
 use narsor_controller_runtime::environment::{
     CatalogLayout, ControllerKind, EnvironmentConfig, SecretLocator,
 };
 use narsor_controller_runtime::{Controller, ControllerConfig};
+use narsor_protocol::controller::{HeartbeatRequest, ImageUser};
 use narsor_shared::config::local_controller::{self, LocalMode};
 use narsor_shared::config::{Flags, HarnessHome, HomeMode, Resolved, SettingKey, Source};
 use paths::{ControllerStatePaths, ControllerWorkPaths};
@@ -217,7 +220,7 @@ pub enum LocalCommand {
         #[command(subcommand)]
         command: SecretCommand,
     },
-    /// Manages the task images of the docker work mode.
+    /// Checks and builds the task image on this computer.
     #[command(hide = true)]
     Image {
         /// What to do with the images.
@@ -245,22 +248,15 @@ pub enum DockerCommand {
 /// What `narsor-controller local image` can do.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum ImageCommand {
-    /// Asks for a version check of every task image at its next use, even
-    /// inside the update interval: writes the refresh marker.
-    Refresh(ImageRefreshArgs),
-}
-
-/// Arguments of `narsor-controller local image refresh`.
-#[derive(Debug, Clone, Args)]
-pub struct ImageRefreshArgs {
-    /// The state root of the controller whose images these are. Defaults
-    /// to that of a controller started by hand.
-    #[arg(long, value_name = "DIRECTORY")]
-    pub state_root: Option<PathBuf>,
-
-    /// Refused: replaced by `--state-root`.
-    #[arg(long, hide = true, value_name = "FILE")]
-    pub credential_file: Option<PathBuf>,
+    /// Compares the task image definition with the published record and
+    /// writes the findings to the task image state; does nothing while the
+    /// last check is younger than the interval, unless forced. Prints
+    /// `{"checked": bool, "proposal": bool}`.
+    Check(ImageCheckArgs),
+    /// Builds the task image (pushes it with `--push`) and stores the
+    /// record waiting for publication in the task image state. Prints
+    /// `{"image": "...", "pushed": bool}`.
+    Build(ImageBuildArgs),
 }
 
 /// What `narsor-controller local secret` can do.
@@ -304,8 +300,11 @@ pub fn run_local_helper(
             command: SecretCommand::Set(args),
         } => secret_set(&args, input),
         LocalCommand::Image {
-            command: ImageCommand::Refresh(args),
-        } => image_refresh(&args),
+            command: ImageCommand::Check(args),
+        } => image_command::image_check(&args),
+        LocalCommand::Image {
+            command: ImageCommand::Build(args),
+        } => image_command::image_build(&args),
         LocalCommand::Docker {
             command: DockerCommand::Check,
         } => docker_check(&DockerCli::default()),
@@ -353,20 +352,6 @@ fn replaced_flag(flag: &str, replacement: &str) -> ControllerError {
     ))
 }
 
-/// `local image refresh`: writes the refresh marker in the controller's
-/// state.
-fn image_refresh(args: &ImageRefreshArgs) -> Result<(), ControllerError> {
-    let root = state_root(args.state_root.as_deref(), args.credential_file.as_deref())?;
-    let marker = image::request_refresh(&ControllerStatePaths::new(root)).map_err(|error| {
-        ControllerError::failure(format!("cannot write the image refresh marker: {error}"))
-    })?;
-    eprintln!(
-        "narsor-controller: task images are checked again at their next use ({})",
-        marker.display()
-    );
-    Ok(())
-}
-
 /// `local secret set`: the value from `input`, stored in the controller's
 /// token store.
 fn secret_set(args: &SecretSetArgs, input: &mut impl std::io::Read) -> Result<(), ControllerError> {
@@ -398,9 +383,6 @@ pub struct LocalSetup {
     pub mode: LocalMode,
     /// The HOME settings runners are started with.
     pub home: HarnessHome,
-    /// How long a built task image is used before its component versions
-    /// are checked again (Docker mode); `None` never checks again.
-    pub docker_update_interval: Option<Duration>,
     /// The host directories a task may use as its workspace.
     pub workspace_roots: Vec<String>,
     /// The catalogue the controller assembles environments from; `None`
@@ -455,9 +437,6 @@ fn configure(
     Ok(LocalSetup {
         mode,
         home,
-        docker_update_interval: config
-            .local_docker_update_interval()
-            .map(Duration::from_secs),
         workspace_roots: local_controller::workspace_roots(config, &args.default_workspace_roots),
         catalog: local_controller::catalog(config, args.default_catalog.as_deref()),
     })
@@ -709,16 +688,20 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
             docker,
             &state,
             state_root,
-            setup.docker_update_interval,
             config.file().path().map(Path::to_path_buf),
         ));
     }
     let backend = LocalBackend::new(backend_config);
     if setup.mode == LocalMode::Docker {
         let collector = backend.clone();
-        // Images no task names any more go at start (KTD12); a failure is
+        // Images no root keeps any more go at start (KTD12), and the
+        // daemon's id is read for the first heartbeat (KTD2); a failure is
         // only logged.
-        let _ = tokio::task::spawn_blocking(move || collector.collect_image_garbage()).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            collector.collect_image_garbage();
+            collector.docker_capability(true);
+        })
+        .await;
     }
 
     let options = ClientOptions {
@@ -732,7 +715,10 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
     );
     let client = load_or_enroll(&connection, &options).await?;
     if place == ControlPlanePlace::Remote {
-        match client.heartbeat().await {
+        let report = HeartbeatRequest {
+            image_capability: backend.docker_capability(false),
+        };
+        match client.heartbeat_reporting(&report).await {
             Ok(heartbeat) => eprintln!(
                 "narsor-controller: serving the control plane as controller {}.",
                 heartbeat.controller_id
@@ -763,23 +749,21 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
     Ok(())
 }
 
-/// What the Docker work mode needs: the image build jobs and the token
-/// store of the controller whose state is `state`, the state root no
-/// mount may overlap, and the host user.
+/// What the Docker work mode needs: the task images and the token store of
+/// the controller whose state is `state`, the state root no mount may
+/// overlap (it holds the task image state of this computer too), and the
+/// host user.
 fn container_mode(
     docker: Arc<dyn DockerTransport>,
     state: &ControllerStatePaths,
     state_root: PathBuf,
-    update_interval: Option<Duration>,
     config_file: Option<PathBuf>,
 ) -> ContainerMode {
-    let settings = image::BuildSettings::new(update_interval);
-    let user = settings.user;
     ContainerMode {
-        builds: image::TaskImageBuilds::new(docker, state, settings),
+        images: image::TaskImages::new(docker, state, Some(&state_root)),
         secrets: secrets::SecretStore::of(state),
         state_root,
-        user,
+        user: current_user().into(),
         host_home: std::env::var_os("HOME")
             .filter(|home| !home.is_empty())
             .map(PathBuf::from),
@@ -787,6 +771,13 @@ fn container_mode(
         runner_args: Vec::new(),
         start_window: container::DEFAULT_START_WINDOW,
     }
+}
+
+/// The user this process runs as.
+fn current_user() -> ImageUser {
+    // SAFETY: `getuid` and `getgid` take nothing and cannot fail.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    ImageUser { uid, gid }
 }
 
 /// The checks of every launch spec from a control plane beyond this
@@ -1078,10 +1069,6 @@ mod tests {
         assert_eq!(setup.mode, LocalMode::Docker);
         // KTD5: the built-in `host` gives way to a private HOME.
         assert_eq!(setup.home.mode, HomeMode::Private);
-        assert_eq!(
-            setup.docker_update_interval,
-            Some(Duration::from_secs(24 * 60 * 60))
-        );
 
         let explicit_host = configuration(Some("    mode: docker\n    home: host\n"), &[]);
         let host_flag = LocalArgs {

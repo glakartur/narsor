@@ -75,6 +75,27 @@ impl Drop for TempRoot {
     }
 }
 
+/// The default contract, with passwd and group files under `root` that
+/// name this process's uid and gid: the tests do not depend on the host's
+/// `/etc`.
+fn test_contract(root: &TempRoot) -> BaseImageContract {
+    // SAFETY: `geteuid` and `getegid` have no preconditions and cannot fail.
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let passwd_file = root.0.join("passwd");
+    let group_file = root.0.join("group");
+    fs::write(
+        &passwd_file,
+        format!("narsor:x:{uid}:{gid}::/nonexistent:/bin/sh\n"),
+    )
+    .expect("write passwd");
+    fs::write(&group_file, format!("narsor:x:{gid}:\n")).expect("write group");
+    BaseImageContract {
+        passwd_file,
+        group_file,
+        ..BaseImageContract::default()
+    }
+}
+
 /// A `PATH` of one directory holding an empty executable file per
 /// `program`: a harness that needs one of them is found, any other is not.
 /// Nothing is ever run from it.
@@ -338,7 +359,7 @@ fn offline_config(root: &TempRoot, storage: &Path, incarnation: &str) -> RunnerC
             retry_max: Duration::from_millis(20),
             ..RunnerTiming::default()
         },
-        contract: BaseImageContract::default(),
+        contract: test_contract(root),
         read_only: false,
         pinned_git_credential_only: false,
     }

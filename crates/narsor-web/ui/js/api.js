@@ -8,6 +8,8 @@
 export const RELAYED_TIMEOUT_MS = 25_000;
 /** How long any other call may take. */
 export const DEFAULT_TIMEOUT_MS = 15_000;
+/** How long a manual task image check may take (its version scripts run). */
+export const TASK_IMAGE_CHECK_TIMEOUT_MS = 10 * 60_000;
 /** The `Prefer` header of every request. */
 export const PREFER_WAIT = 'wait=5';
 
@@ -266,6 +268,13 @@ export class Api {
   }
   /** Asks for a local check of `catalog-sets.yaml` now: no git update of a set that is not due. */
   checkCatalogSets() { return this.post('/control/v1/catalog-sets/check', {}); }
+
+  // The task image check of a local narsor-web (`/gateway/v1/task-image`,
+  // answered by narsor-web itself). The POST routes take no parameters.
+  taskImage() { return this.get('/gateway/v1/task-image'); }
+  checkTaskImage() { return this.request('POST', '/gateway/v1/task-image/check', { timeoutMs: TASK_IMAGE_CHECK_TIMEOUT_MS }); }
+  buildTaskImage() { return this.request('POST', '/gateway/v1/task-image/build'); }
+  skipTaskImage() { return this.request('POST', '/gateway/v1/task-image/skip'); }
 
   /**
    * The event stream from `cursor`: an async generator of envelopes
