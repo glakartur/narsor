@@ -327,6 +327,10 @@ impl<B: ExecutionBackend> ExecutionBackend for Probed<B> {
         self.inner.image_capability()
     }
 
+    fn docker_answers(&self) -> Option<bool> {
+        self.inner.docker_answers()
+    }
+
     fn environment_pinned(&self, task_id: &TaskId, identity: &str) -> Result<(), String> {
         self.inner.environment_pinned(task_id, identity)
     }

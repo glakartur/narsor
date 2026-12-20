@@ -7,7 +7,7 @@ use std::fmt;
 
 use crate::launch_specs::LaunchSpecs;
 use narsor_model::domain::{ResolvedEnvironment, TaskLaunchSpec};
-use narsor_protocol::controller::{ImageCapability, TaskImageRecord};
+use narsor_protocol::controller::{HeartbeatRequest, ImageCapability, TaskImageRecord};
 use narsor_protocol::identifier::TaskId;
 use narsor_protocol::launch::{unsupported_launch_spec_version, LaunchSpecEnvelope};
 use serde_json::Value;
@@ -444,6 +444,23 @@ pub trait ExecutionBackend: Send + Sync + 'static {
     /// (the default) reports nothing, which never holds a task.
     fn image_capability(&self) -> Option<ImageCapability> {
         None
+    }
+
+    /// Whether the backend's Docker daemon answers, reported with every
+    /// heartbeat next to [`Self::image_capability`]: while it reports
+    /// `Some(false)` the server holds new admissions. `None` (the default)
+    /// reports nothing, which never holds a task: a backend that runs no
+    /// Docker.
+    fn docker_answers(&self) -> Option<bool> {
+        None
+    }
+
+    /// The report every heartbeat of this backend's controller sends.
+    fn heartbeat_report(&self) -> HeartbeatRequest {
+        HeartbeatRequest {
+            image_capability: self.image_capability(),
+            docker_answers: self.docker_answers(),
+        }
     }
 
     /// Called with the identity of an environment this controller assembled

@@ -86,6 +86,7 @@ impl FakeServer {
             status: Mutex::new(TaskImageStatus {
                 record: None,
                 target,
+                docker_answers: None,
             }),
             tasks: Mutex::new(Vec::new()),
             publish_failure: Mutex::new(None),
@@ -104,6 +105,11 @@ impl FakeServer {
         };
         status.record = Some(published.clone());
         published
+    }
+
+    /// Sets what the controller's last heartbeat said about its Docker.
+    pub fn set_docker_answers(&self, answers: Option<bool>) {
+        self.status.lock().unwrap().docker_answers = answers;
     }
 
     pub fn record(&self) -> Option<PublishedTaskImage> {

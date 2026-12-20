@@ -707,6 +707,49 @@ mod containers {
         }
     }
 
+    /// AE2 and R3: a daemon that stops answering is seen at the next task
+    /// start, before the background check runs again: the start waits
+    /// (transient), the backend reports "does not answer" with the last id,
+    /// and the check is woken to the frequent interval.
+    #[tokio::test]
+    async fn a_task_start_that_finds_docker_down_reports_it_at_once() {
+        use crate::local::docker_check::DockerCheckIntervals;
+        use narsor_controller_runtime::backend::BackendErrorKind::Transient;
+        let fixture = Fixture::new();
+        fixture.store().set("claude-token", "t").unwrap();
+        let mut config = (*fixture.backend_ref().config).clone();
+        config.docker_check = DockerCheckIntervals {
+            down: Duration::from_millis(20),
+            up: Duration::from_secs(3600),
+        };
+        let backend = LocalBackend::new(config);
+        let checker = backend.clone();
+        tokio::task::spawn_blocking(move || checker.check_docker())
+            .await
+            .unwrap();
+        assert_eq!(backend.docker_answers(), Some(true));
+        let capability = backend.image_capability();
+
+        fixture.docker.set_unreachable(true);
+        let task = fixture.task("task-1");
+        let refused = backend
+            .provision(&task, &fixture.default_launch("task-1"))
+            .await
+            .expect_err("Docker does not answer");
+
+        assert_eq!(refused.kind, Transient, "{refused}");
+        assert_eq!(backend.docker_answers(), Some(false));
+        assert!(capability.is_some());
+        assert_eq!(
+            backend.image_capability(),
+            capability,
+            "the last id is kept"
+        );
+        fixture.docker.set_unreachable(false);
+        let answers = eventually(PATIENCE, || backend.docker_answers() == Some(true)).await;
+        assert!(answers, "the woken check sees the daemon again");
+    }
+
     /// AE1 and R3: a task paused in a container, resumed by a
     /// controller restarted in the process mode, runs as a host process
     /// with a warning that names it; the per-task record survived.
@@ -1413,6 +1456,8 @@ mod containers {
         fixture.store().set("claude-token", "t").unwrap();
         let (task, run) = fixture.running("task-1").await;
         let backend = fixture.backend_ref();
+        // The start found the daemon answering: a first report, which wakes.
+        woken(backend).await;
         assert!(!woken(backend).await, "nothing yet");
 
         fixture

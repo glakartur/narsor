@@ -4,6 +4,42 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to the wait for Docker on the controller
+
+A local Docker-mode controller checks its Docker daemon in the background and
+reports in every heartbeat whether it answers. While it does not, the server
+holds new tasks and resumes, and the clients refuse **Build** (see
+[When Docker does not answer](../user/local-docker.md#when-docker-does-not-answer)).
+Nothing is migrated.
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| Controller heartbeat | The daemon id, read at start and at environment assembly while none was known. With Docker down at start, no image capability. | Also `docker_answers`. The daemon id is read again at every successful check; a failed check keeps the last one. |
+| A new task, or a resume of a `Stopped` task, while Docker does not answer | Admitted; the start failed or waited in `Starting`. | Waits in the queue with `docker_not_answering` (`waiting for Docker on the controller`). |
+| A due automatic resume while Docker does not answer | Resumed; the start failed and used an attempt. | Waits and uses no attempt. |
+| **Build** while Docker does not answer | Refused as "not connected", or built for a target from an old daemon id. | Refused with `Docker on the controller does not answer; start Docker there and try again.` |
+| Task image status (`GET /control/v1/task-image`) | — | A new optional field `docker_answers`. |
+
+### Update order
+
+1. Update the server. An older controller does not send `docker_answers`,
+   so no task waits for Docker.
+2. Update the controllers. An older server ignores `docker_answers` and
+   keeps the last daemon id.
+3. Update the clients: `narsor-cli`, `narsor`, `narsor-web`.
+
+> **Warning:** a client that does not read unknown queue reasons as
+> `Unrecognized` cannot read a task summary with `docker_not_answering`.
+> Update the clients right after the controllers.
+
+### Rollback
+
+The controller record keeps one new optional field, `docker_answers`. An
+older server ignores it and drops it at the next save. An older server admits
+tasks while Docker does not answer, and those starts fail as before.
+
 ## Update to the published task image
 
 The task image is no longer read from the catalogue of the instance. The

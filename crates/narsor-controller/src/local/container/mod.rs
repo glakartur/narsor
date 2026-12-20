@@ -57,6 +57,7 @@ use narsor_model::domain::{
 };
 
 use super::backend::LocalBackendConfig;
+use super::docker_check::DockerCheck;
 use super::workload::{
     io_error, task_args, write_credential, ContainerRecord, ExitRecord, LastRunner, Look, Role,
     TaskRecord, WorkloadKind, WorkloadRecord, WorkloadStore, WORKLOAD_MARK_ENV,
@@ -158,20 +159,26 @@ pub(super) struct ContainerRunners {
     /// The launch specs of the workloads created, until their container
     /// starts (shared with the controller).
     specs: LaunchSpecs,
+    /// What the availability check at a task start tells about the daemon
+    /// is recorded here (R3).
+    docker_check: DockerCheck,
 }
 
 impl ContainerRunners {
     /// Containers run as `config` says, recorded in `store`, started from
-    /// the launch specs in `specs`.
+    /// the launch specs in `specs`; what a start learns of the daemon goes
+    /// to `docker_check`.
     pub(super) fn new(
         config: Arc<LocalBackendConfig>,
         store: WorkloadStore,
         specs: LaunchSpecs,
+        docker_check: DockerCheck,
     ) -> Self {
         Self {
             config,
             store,
             specs,
+            docker_check,
         }
     }
 
@@ -241,8 +248,17 @@ impl ContainerRunners {
             .docker()
             .map_err(|error| BackendError::rejected(error.message))?;
         // Docker missing or rootless needs the operator; a daemon that does
-        // not answer now may answer at the next attempt.
-        docker.check_available().map_err(|error| match error {
+        // not answer now may answer at the next attempt. Whether it answers
+        // is recorded (R3); its id is not read here.
+        let available = docker.check_available();
+        match &available {
+            Ok(_) => self.docker_check.answered(None),
+            Err(DockerError::Unreachable(_) | DockerError::NotInstalled) => {
+                self.docker_check.failed()
+            }
+            Err(_) => {}
+        }
+        available.map_err(|error| match error {
             DockerError::NotInstalled | DockerError::Rootless => BackendError::rejected(format!(
                 "the docker work mode cannot start the task: {error}"
             )),

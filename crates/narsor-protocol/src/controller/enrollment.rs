@@ -49,6 +49,14 @@ pub struct HeartbeatRequest {
     /// such a controller never makes a task wait.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_capability: Option<ImageCapability>,
+    /// Whether the controller's Docker daemon answers (the local Docker
+    /// mode only). While it does not, `image_capability` still names the
+    /// last known daemon id, and the server holds new admissions (see
+    /// [`crate::controller::docker_does_not_answer`]). `None` from a
+    /// controller that runs no Docker or does not report it; such a
+    /// controller never makes a task wait for Docker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker_answers: Option<bool>,
 }
 
 impl HeartbeatRequest {
@@ -133,6 +141,7 @@ mod tests {
 
     fn docker(daemon_id: &str) -> HeartbeatRequest {
         HeartbeatRequest {
+            docker_answers: None,
             image_capability: Some(ImageCapability::Docker {
                 daemon_id: daemon_id.to_string(),
                 user: ImageUser {
@@ -154,5 +163,33 @@ mod tests {
             assert!(docker(invalid).problem().is_some(), "{invalid:?}");
         }
         assert_eq!(HeartbeatRequest::default().problem(), None);
+    }
+
+    /// An older controller sends neither field, and an older server
+    /// ignores the Docker state of a newer controller but keeps its last
+    /// daemon id.
+    #[test]
+    fn a_heartbeat_reads_across_versions() {
+        let older: HeartbeatRequest = serde_json::from_str("{}").unwrap();
+        assert_eq!(older, HeartbeatRequest::default());
+
+        let report = HeartbeatRequest {
+            docker_answers: Some(false),
+            ..docker("ABCD")
+        };
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["docker_answers"], false);
+        assert_eq!(
+            serde_json::from_value::<HeartbeatRequest>(json.clone()).unwrap(),
+            report
+        );
+
+        let mut newer = json;
+        newer["a_field_of_a_newer_controller"] = serde_json::json!(1);
+        let read: HeartbeatRequest = serde_json::from_value(newer).unwrap();
+        assert_eq!(read, report);
+
+        let silent = serde_json::to_value(docker("ABCD")).unwrap();
+        assert!(silent.get("docker_answers").is_none());
     }
 }

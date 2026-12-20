@@ -136,6 +136,9 @@ pub fn queue_badge(queue: &QueueView) -> ToneLine {
         ),
         QueueReason::ControllerOffline => ToneLine::new("controller offline", Tone::Warning),
         QueueReason::TaskImageMissing => ToneLine::new("no task image", Tone::Warning),
+        QueueReason::DockerNotAnswering => {
+            ToneLine::new("Docker on the controller does not answer", Tone::Warning)
+        }
         QueueReason::BackendUnknown { detail } => {
             ToneLine::new(format!("backend unknown: {detail}"), Tone::Error)
         }

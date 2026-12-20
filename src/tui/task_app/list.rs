@@ -269,6 +269,7 @@ pub fn state_icon(task: &TaskSummary) -> StateIcon {
             Some(
                 QueueReason::ControllerOffline
                     | QueueReason::TaskImageMissing
+                    | QueueReason::DockerNotAnswering
                     | QueueReason::BackendUnknown { .. }
             )
         );

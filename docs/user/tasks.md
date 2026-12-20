@@ -75,7 +75,9 @@ state, and it wins over every other transition.
   and an `Unknown` task — it turns `Interrupted` only once the controller
   confirms the Pod is gone or terminated while the PVC is present; a Pod in
   phase `Unknown`, one still being deleted or a missing PVC keep it
-  `Unknown`. Resumes need the controller online.
+  `Unknown`. Resumes need the controller online; in the local Docker mode
+  an automatic resume also waits until the controller's Docker answers (see
+  [When Docker does not answer](local-docker.md#when-docker-does-not-answer)).
   On a local controller a runner is marked with `NARSOR_LOCAL_WORKLOAD_UID`;
   before a resume the controller kills what is left of a dead runner's process
   group, but only while a live member of the group still carries that mark.
@@ -174,7 +176,11 @@ prints it (see [Task commands](cli.md#task-commands)).
   slots in use / limit), `controller offline` (no controller holds the lease),
   `waiting for a task image to be published` (the controller runs tasks in
   an image and none is published; see
-  [A new instance](task-image.md#a-new-instance)), or `admitted` (starting).
+  [A new instance](task-image.md#a-new-instance)), `waiting for Docker on
+  the controller` (the Docker daemon of a local Docker-mode controller does
+  not answer; see
+  [When Docker does not answer](local-docker.md#when-docker-does-not-answer)),
+  or `admitted` (starting).
 * Resuming a stopped task needs a free slot; when all slots are in use the task goes
   back to the queue at its own place (state `queued`, no reservation) and
   starts when its turn comes. The command response says `queued_for_slot`. The

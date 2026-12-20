@@ -40,7 +40,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Arc, Once, OnceLock};
+use std::sync::{Arc, Once};
 
 use narsor_controller_runtime::backend::{
     ArchiveProgress, BackendError, BackendResult, ExecutionBackend, Provisioned, ReaderStart,
@@ -56,6 +56,7 @@ use narsor_protocol::controller::{ImageCapability, ImageUser, TaskImageRecord};
 use super::container::docker::DockerTransport;
 use super::container::secrets::SecretStore;
 use super::container::{ContainerMode, ContainerRunners};
+use super::docker_check::{DockerCheck, DockerCheckIntervals};
 use super::paths::{ControllerStatePaths, ControllerWorkPaths};
 use super::process::ProcessRunners;
 use super::workload::{io_error, Look, Role, WorkloadKind, WorkloadRecord, WorkloadStore};
@@ -129,6 +130,9 @@ pub struct LocalBackendConfig {
     /// the server cannot hand it one of its own. Every identity assembled
     /// is recorded in the state directory, and survives a restart.
     pub own_environments_only: bool,
+    /// How often the Docker work mode checks its daemon in the background
+    /// ([`LocalBackend::check_docker`]).
+    pub docker_check: DockerCheckIntervals,
 }
 
 impl LocalBackendConfig {
@@ -166,6 +170,7 @@ impl LocalBackendConfig {
             environment: None,
             stored_secrets_only: None,
             own_environments_only: false,
+            docker_check: DockerCheckIntervals::default(),
         }
     }
 }
@@ -188,9 +193,9 @@ pub struct LocalBackend {
     listener: Arc<WakeListener>,
     /// Starts what wakes it, once, at the first wait.
     following: Arc<Once>,
-    /// The id of the Docker daemon of the Docker mode (`docker info`),
-    /// once it was read.
-    daemon_id: Arc<OnceLock<String>>,
+    /// Whether the Docker daemon of the Docker mode answers, and its last
+    /// id read (`docker info`).
+    docker_check: DockerCheck,
 }
 
 impl LocalBackend {
@@ -200,13 +205,19 @@ impl LocalBackend {
         let store = WorkloadStore::new(config.state.clone(), config.work.clone());
         let launch_specs = LaunchSpecs::default();
         let wake = WakeSignal::new();
+        let docker_check = DockerCheck::new(wake.clone(), config.docker_check);
         Self {
             listener: Arc::new(wake.listen()),
             wake,
             following: Arc::new(Once::new()),
-            daemon_id: Arc::new(OnceLock::new()),
             process: ProcessRunners::new(config.clone(), store.clone()),
-            containers: ContainerRunners::new(config.clone(), store.clone(), launch_specs.clone()),
+            containers: ContainerRunners::new(
+                config.clone(),
+                store.clone(),
+                launch_specs.clone(),
+                docker_check.clone(),
+            ),
+            docker_check,
             launch_specs,
             store,
             config,
@@ -235,23 +246,45 @@ impl LocalBackend {
         self.containers.collect_image_garbage();
     }
 
+    /// In the Docker mode, checks the daemon now (a blocking call), then
+    /// keeps checking it on a thread of its own (see
+    /// [`super::docker_check`]). Nothing in the process mode. Run at
+    /// controller start, before the first heartbeat.
+    pub fn check_docker(&self) {
+        if let (Some(_), Some(docker)) = (&self.config.container_mode, &self.config.docker) {
+            self.docker_check.start(Arc::clone(docker));
+        }
+    }
+
+    /// Whether the Docker daemon of the Docker mode answered its last
+    /// check; `None` in the process mode and before the first check.
+    pub fn docker_answers(&self) -> Option<bool> {
+        self.config.container_mode.as_ref()?;
+        self.docker_check.state().reading().answers
+    }
+
     /// What task image this controller runs (KTD2): none in the process
     /// mode; in the Docker mode images of its daemon or a registry, built
-    /// for the host user it runs containers as. `None` while the daemon's
-    /// id is not known; with `ask` it is read now (a blocking call), else
-    /// only what was read before counts.
+    /// for the host user it runs containers as. The last daemon id read
+    /// counts, also while the daemon does not answer. `None` while no id
+    /// was ever read; with `ask` it is read now (a blocking call whose
+    /// result the check records), else only what was read before counts.
     pub fn docker_capability(&self, ask: bool) -> Option<ImageCapability> {
         let Some(mode) = &self.config.container_mode else {
             return Some(ImageCapability::None);
         };
-        let daemon_id = match self.daemon_id.get() {
-            Some(id) => id.clone(),
+        let daemon_id = match self.docker_check.state().reading().daemon_id {
+            Some(id) => id,
             None if ask => {
                 let docker = self.config.docker.as_ref()?;
                 match docker.daemon_id() {
-                    Ok(id) => self.daemon_id.get_or_init(|| id).clone(),
+                    Ok(id) => {
+                        self.docker_check.answered(Some(id.clone()));
+                        id
+                    }
                     Err(error) => {
                         tracing::warn!(%error, "local backend: cannot read the Docker daemon's id");
+                        self.docker_check.failed();
                         return None;
                     }
                 }
@@ -618,6 +651,10 @@ impl ExecutionBackend for LocalBackend {
 
     fn image_capability(&self) -> Option<ImageCapability> {
         self.docker_capability(false)
+    }
+
+    fn docker_answers(&self) -> Option<bool> {
+        LocalBackend::docker_answers(self)
     }
 
     /// With a control plane beyond this machine, records `identity` as the

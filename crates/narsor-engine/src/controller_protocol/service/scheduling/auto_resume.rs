@@ -24,10 +24,13 @@ impl ProtocolService {
     /// Resumes every interrupted task whose planned attempt is due, and
     /// announces every exhaustion not announced yet.
     ///
-    /// A task is resumed only while a controller holds the server's lease:
+    /// A task is resumed only while a controller holds the server's lease
+    /// and that controller does not report that its Docker does not answer:
     /// with nobody to launch the workload, the history would show a resume
-    /// that never happened. Its attempt stays due and the next pass with
-    /// the controller back takes it. Each resume is a `Resume` receipt of
+    /// that never happened, and the attempt would be used up for nothing.
+    /// No receipt or event is written, the task stays `Interrupted` and
+    /// keeps its slot, its attempt stays due, and the next pass with the
+    /// controller (or its Docker) back takes it. Each resume is a `Resume` receipt of
     /// the policy ([`crate::orchestration::ControlPlane::auto_resume`]): the
     /// receipt, the used-up attempt and the `AutoResumed` event are one
     /// mutation, keyed by the interrupted generation, so two passes before
@@ -45,7 +48,7 @@ impl ProtocolService {
         };
         let now = self.control.now();
         let mut pass = AutoResumePass::default();
-        let mut online: Option<bool> = None;
+        let mut can_launch: Option<bool> = None;
         let mut resumed = false;
         for task in &tasks {
             if self.announce_exhaustion(task) {
@@ -54,8 +57,9 @@ impl ProtocolService {
             if !task.auto_resume_due(now) {
                 continue;
             }
-            let controller_online = *online.get_or_insert_with(|| self.controller_online());
-            if controller_online && self.auto_resume(task) {
+            let can_launch = *can_launch
+                .get_or_insert_with(|| self.controller_online() && !self.controller_docker_down());
+            if can_launch && self.auto_resume(task) {
                 pass.resumed.push(task.task_id.clone());
                 resumed = true;
             }

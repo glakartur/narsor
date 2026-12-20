@@ -87,6 +87,7 @@ use untrusted::UntrustedServer;
 
 pub mod backend;
 pub mod container;
+pub mod docker_check;
 mod image_command;
 pub mod paths;
 mod process;
@@ -100,11 +101,12 @@ use container::{image, secrets, ContainerMode};
 pub use image_command::{ImageBuildArgs, ImageCheckArgs};
 use narsor_controller_client::controller_runtime::load_or_enroll_with_options;
 use narsor_controller_client::{ClientOptions, ControllerClient};
+use narsor_controller_runtime::backend::ExecutionBackend;
 use narsor_controller_runtime::environment::{
     CatalogLayout, ControllerKind, EnvironmentConfig, SecretLocator,
 };
 use narsor_controller_runtime::{Controller, ControllerConfig};
-use narsor_protocol::controller::{HeartbeatRequest, ImageUser};
+use narsor_protocol::controller::ImageUser;
 use narsor_shared::config::local_controller::{self, LocalMode};
 use narsor_shared::config::{Flags, HarnessHome, HomeMode, Resolved, SettingKey, Source};
 use paths::{ControllerStatePaths, ControllerWorkPaths};
@@ -694,12 +696,12 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
     let backend = LocalBackend::new(backend_config);
     if setup.mode == LocalMode::Docker {
         let collector = backend.clone();
-        // Images no root keeps any more go at start (KTD12), and the
-        // daemon's id is read for the first heartbeat (KTD2); a failure is
-        // only logged.
+        // Images no root keeps any more go at start (KTD12), and the daemon
+        // is checked once for the first heartbeat (KTD2), then in the
+        // background; a failure is only logged and reported.
         let _ = tokio::task::spawn_blocking(move || {
             collector.collect_image_garbage();
-            collector.docker_capability(true);
+            collector.check_docker();
         })
         .await;
     }
@@ -715,9 +717,7 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
     );
     let client = load_or_enroll(&connection, &options).await?;
     if place == ControlPlanePlace::Remote {
-        let report = HeartbeatRequest {
-            image_capability: backend.docker_capability(false),
-        };
+        let report = ExecutionBackend::heartbeat_report(&backend);
         match client.heartbeat_reporting(&report).await {
             Ok(heartbeat) => eprintln!(
                 "narsor-controller: serving the control plane as controller {}.",

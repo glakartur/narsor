@@ -59,9 +59,10 @@ impl ProtocolService {
 
     /// Records a heartbeat and answers with the server's view.
     ///
-    /// The image capability it reports is kept with the controller. A
-    /// change of it re-runs admission: tasks may now wait for, or no longer
-    /// wait for, a published task image.
+    /// The image capability and the Docker state it reports are kept with
+    /// the controller. A change of either re-runs admission: tasks may now
+    /// wait for, or no longer wait for, a published task image or the
+    /// controller's Docker.
     pub fn heartbeat(
         &self,
         identity: &ControllerIdentity,
@@ -69,7 +70,11 @@ impl ProtocolService {
     ) -> ProtocolResult<HeartbeatResponse> {
         let changed = self
             .credentials
-            .record_heartbeat_reporting(&identity.controller_id, request.image_capability)?
+            .record_heartbeat_reporting(
+                &identity.controller_id,
+                request.image_capability,
+                request.docker_answers,
+            )?
             .ok_or(ProtocolError::Unauthorized)?;
         if changed {
             self.reschedule();

@@ -404,6 +404,9 @@ pub struct Controller<B, L> {
     /// The desired state as last read (KTD2), every task of which is
     /// reconciled at every step.
     desired: DesiredCache,
+    /// The report the last heartbeat sent: a different one is sent at
+    /// once, without waiting for the heartbeat interval.
+    last_report: Option<HeartbeatRequest>,
 }
 
 /// The cached desired state and where it was read.
@@ -478,6 +481,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             reader_retry_at: HashMap::new(),
             launch_specs,
             desired: DesiredCache::default(),
+            last_report: None,
         }
     }
 
@@ -661,18 +665,22 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         self.launch_specs.retain(|task| live.contains_key(task));
     }
 
-    /// Holds the lease: acquires, renews or heartbeats as due.
+    /// Holds the lease: acquires, renews or heartbeats as due. A heartbeat
+    /// is due when the interval has passed, or at once when the backend's
+    /// report changed since the last one sent (a Docker daemon that stopped
+    /// or started answering holds or releases admissions).
     async fn ensure_lease(&mut self) -> Result<u64, Interrupt> {
         let now = Instant::now();
         if let Some(mut lease) = self.lease {
             if now.duration_since(lease.renewed_at) < self.config.renew_after() {
-                if now.duration_since(lease.heartbeat_at) >= self.config.heartbeat_interval {
-                    let report = HeartbeatRequest {
-                        image_capability: self.backend.image_capability(),
-                    };
+                let report = self.backend.heartbeat_report();
+                if now.duration_since(lease.heartbeat_at) >= self.config.heartbeat_interval
+                    || self.last_report.as_ref() != Some(&report)
+                {
                     self.call(self.link.heartbeat(&report)).await?.ok();
                     lease.heartbeat_at = now;
                     self.lease = Some(lease);
+                    self.last_report = Some(report);
                 }
                 return Ok(lease.epoch);
             }
@@ -698,6 +706,15 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             }
         }
 
+        // The report goes first: the server admits tasks when it grants the
+        // lease, and it must not admit them on what an earlier run of this
+        // controller reported (a Docker that answered then and does not now).
+        let report = self.backend.heartbeat_report();
+        let reported = self.last_report.as_ref() != Some(&report);
+        if reported {
+            self.call(self.link.heartbeat(&report)).await?.ok();
+            self.last_report = Some(report);
+        }
         let view = match self
             .link
             .acquire_lease(Some(self.config.lease_ttl_secs()))
@@ -719,11 +736,15 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         self.lease = Some(HeldLease {
             epoch: view.epoch,
             renewed_at: now,
-            // Due at once: the first heartbeat reports the image capability,
-            // which decides whether new tasks wait for a published image.
-            heartbeat_at: now
-                .checked_sub(self.config.heartbeat_interval)
-                .unwrap_or(now),
+            // Sent just now with the report; else due at once: the first
+            // heartbeat reports the image capability, which decides whether
+            // new tasks wait for a published image.
+            heartbeat_at: if reported {
+                now
+            } else {
+                now.checked_sub(self.config.heartbeat_interval)
+                    .unwrap_or(now)
+            },
         });
         Ok(view.epoch)
     }
@@ -1872,6 +1893,8 @@ mod tests {
         assembly_problem: Option<String>,
         /// The published record each assembly was given.
         assembled_with: Vec<Option<TaskImageRecord>>,
+        /// Whether the stub's Docker answers, as it reports it.
+        docker_answers: Option<bool>,
     }
 
     impl StubBackend {
@@ -1890,6 +1913,7 @@ mod tests {
                     observed: 0,
                     assembly_problem: None,
                     assembled_with: Vec::new(),
+                    docker_answers: None,
                 })),
                 specs: LaunchSpecs::default(),
             }
@@ -1925,6 +1949,9 @@ mod tests {
         }
         fn image_capability(&self) -> Option<ImageCapability> {
             Some(stub_capability())
+        }
+        fn docker_answers(&self) -> Option<bool> {
+            self.state().docker_answers
         }
         fn resources(&self, task_id: &TaskId, key: &str) -> BackendResult<TaskResources> {
             Ok(TaskResources {
@@ -2048,6 +2075,8 @@ mod tests {
         held_elsewhere: Arc<Mutex<bool>>,
         /// How many times the lease was asked for.
         acquires: Arc<Mutex<usize>>,
+        /// How many heartbeats had been sent at each lease acquisition.
+        heartbeats_at_acquire: Arc<Mutex<Vec<usize>>>,
         /// Every heartbeat's report.
         heartbeats: Arc<Mutex<Vec<HeartbeatRequest>>>,
         /// The published task image the control plane serves.
@@ -2094,6 +2123,10 @@ mod tests {
     impl ControllerLink for StubLink {
         async fn acquire_lease(&self, _ttl: Option<u64>) -> Result<LeaseView, ClientError> {
             *self.acquires.lock().unwrap() += 1;
+            self.heartbeats_at_acquire
+                .lock()
+                .unwrap()
+                .push(self.heartbeats.lock().unwrap().len());
             if *self.held_elsewhere.lock().unwrap() {
                 return Err(ClientError::Refused {
                     code: "lease_held".into(),
@@ -2340,6 +2373,7 @@ mod tests {
                 long_polls_wait: Arc::default(),
                 held_elsewhere: Arc::default(),
                 acquires: Arc::default(),
+                heartbeats_at_acquire: Arc::default(),
                 heartbeats: Arc::default(),
                 published: Arc::default(),
             };
@@ -2767,6 +2801,64 @@ mod tests {
             Some(stub_capability())
         );
         assert_eq!(rig.backend.state().assembled_with, vec![Some(record)]);
+        assert!(
+            heartbeats
+                .iter()
+                .all(|report| report.docker_answers.is_none()),
+            "a backend that runs no Docker reports nothing of it (R11)"
+        );
+    }
+
+    /// R6, R7: a change of whether the backend's Docker answers is sent at
+    /// the next step, without waiting for the heartbeat interval.
+    #[tokio::test]
+    async fn a_change_of_dockers_answer_is_reported_before_the_heartbeat_interval() {
+        let mut rig = Rig::with_config(
+            desired(RunnerState::Stopped, DesiredAction::KeepPaused, false),
+            |config| config.heartbeat_interval = Duration::from_secs(3600),
+        );
+        rig.backend.state().docker_answers = Some(false);
+        rig.controller.step().await;
+        rig.controller.step().await;
+
+        rig.backend.state().docker_answers = Some(true);
+        rig.controller.step().await;
+
+        let sent: Vec<Option<bool>> = rig
+            .link
+            .heartbeats
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|report| report.docker_answers)
+            .collect();
+        assert_eq!(sent, vec![Some(false), Some(true)]);
+    }
+
+    /// The server admits tasks when it grants the lease: a controller that
+    /// starts while its Docker does not answer reports that first, so no
+    /// task is admitted on what an earlier run of it reported.
+    #[tokio::test]
+    async fn the_report_reaches_the_server_before_the_lease_is_acquired() {
+        let mut rig = Rig::with_config(
+            desired(RunnerState::Stopped, DesiredAction::KeepPaused, false),
+            |config| config.heartbeat_interval = Duration::from_secs(3600),
+        );
+        rig.backend.state().docker_answers = Some(false);
+
+        rig.controller.step().await;
+        rig.controller.step().await;
+
+        assert_eq!(*rig.link.heartbeats_at_acquire.lock().unwrap(), vec![1]);
+        let sent: Vec<Option<bool>> = rig
+            .link
+            .heartbeats
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|report| report.docker_answers)
+            .collect();
+        assert_eq!(sent, vec![Some(false)], "the same report is not sent twice");
     }
 
     /// A reader of a task whose environment is not pinned (a refresh is

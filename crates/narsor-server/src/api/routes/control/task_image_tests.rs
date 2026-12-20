@@ -65,6 +65,7 @@ fn reporting_controller(service: &ProtocolService, capability: ImageCapability) 
             },
             HeartbeatRequest {
                 image_capability: Some(capability),
+                ..HeartbeatRequest::default()
             },
         )
         .unwrap();

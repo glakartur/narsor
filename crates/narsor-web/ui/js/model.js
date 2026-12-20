@@ -90,6 +90,7 @@ export function stateIcon(task) {
   const queueBlocked =
     state === 'queued' &&
     (queueReason === 'controller_offline' ||
+      queueReason === 'docker_not_answering' ||
       queueReason === 'task_image_missing' ||
       queueReason === 'backend_unknown');
   if (queueBlocked || ((state === 'running' || autoResume) && controllerOffline(task))) {
@@ -268,6 +269,8 @@ export function queueText(task) {
       return `waiting for a slot (${reason.running}/${reason.limit})`;
     case 'controller_offline':
       return `controller offline ${shortAge(secondsBetween(task.queue.since, task.as_of))}`;
+    case 'docker_not_answering':
+      return 'waits for Docker on the controller';
     case 'admitted':
       return 'accepted, waiting to start';
     case 'task_image_missing':

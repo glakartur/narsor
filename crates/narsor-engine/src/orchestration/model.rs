@@ -1071,6 +1071,26 @@ pub struct SchedulingPolicy {
     /// needs one ([`TaskRecord::needs_task_image`]) is not admitted and
     /// waits with [`QueueReason::TaskImageMissing`] (KTD3).
     pub task_image_missing: bool,
+    /// The controller that holds the lease reports that its Docker does
+    /// not answer: no task is admitted and a new one waits with
+    /// [`QueueReason::DockerNotAnswering`]. Reservations already granted
+    /// stay.
+    pub docker_down: bool,
+}
+
+impl SchedulingPolicy {
+    /// Why `task` must wait whatever the capacity, while the controller is
+    /// online: its Docker does not answer, else the task needs a task
+    /// image and none is published. `None` when only capacity decides.
+    pub fn hold_reason(&self, task: &TaskRecord) -> Option<QueueReason> {
+        if self.docker_down {
+            Some(QueueReason::DockerNotAnswering)
+        } else if self.task_image_missing && task.needs_task_image() {
+            Some(QueueReason::TaskImageMissing)
+        } else {
+            None
+        }
+    }
 }
 
 /// The last accepted runner snapshot with its provenance.
