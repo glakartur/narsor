@@ -38,12 +38,10 @@ const buttonLabels = (node) =>
 const proposal = (patch = {}) => ({
   target: { kind: 'local', user: '1000:1000' },
   checked_at: '2026-12-19T09:00:00Z',
-  findings: [
-    { kind: 'component_changed', component: 'glab', from: '1.52.0', to: '1.53.0' },
-    { kind: 'component_unknown', component: 'claude', warning: 'the script ran longer than 60 s' },
-  ],
-  warnings: [],
+  changes: ['glab 1.52.0 → 1.53.0'],
+  warnings: ['claude: version unknown (the script ran longer than 60 s)'],
   proposal: true,
+  publishes_only: false,
   docker_unavailable: false,
   running: null,
   ...patch,
@@ -68,10 +66,7 @@ test('without Docker the proposal says so instead of offering Build', () => {
 });
 
 test('a ready image is offered as a new version to publish', () => {
-  const node = Proposal({
-    overview: proposal({ findings: [{ kind: 'publish_new_version', reference: 'team/image:1', to: `sha256:${'a'.repeat(64)}` }] }),
-    ...handlers,
-  });
+  const node = Proposal({ overview: proposal({ publishes_only: true }), ...handlers });
 
   assert.equal(buttonLabels(node)[0], 'Publish new version');
 });
@@ -79,7 +74,7 @@ test('a ready image is offered as a new version to publish', () => {
 test('markup in a version or a task title is rendered as text', () => {
   const evil = '<img src=x onerror=alert(1)>';
   const node = Proposal({
-    overview: proposal({ findings: [{ kind: 'component_changed', component: 'glab', from: '1.52.0', to: evil }] }),
+    overview: proposal({ changes: [`glab 1.52.0 → ${evil}`] }),
     ...handlers,
   });
   const result = BuildResult({

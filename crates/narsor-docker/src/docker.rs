@@ -857,7 +857,8 @@ fn read_all(mut pipe: impl io::Read + Send + 'static) -> JoinHandle<Vec<u8>> {
     })
 }
 
-fn kill_group(child: &mut std::process::Child) {
+/// Kills the process group `child` leads, then `child`, and reaps it.
+pub(crate) fn kill_group(child: &mut std::process::Child) {
     if let Ok(pid) = libc::pid_t::try_from(child.id()) {
         // SAFETY: a plain signal to the process group the child leads.
         unsafe {

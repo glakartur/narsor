@@ -16,7 +16,7 @@ use clap::Parser;
 use narsor_api_client::api::login;
 use narsor_api_client::api::token::TokenSource;
 use narsor_api_client::api::{ensure_daemon_running, ApiClient, DiscoveryError};
-use narsor_api_client::task_image::{ControllerProcess, LocalDocker, TaskImageFlow};
+use narsor_api_client::task_image::{TaskImageFlow, TaskImageSettings};
 use narsor_shared::config::{self, CheckReport, Flags};
 use narsor_web::gateway::{Gateway, Reconnect, Upstream};
 use narsor_web::launch;
@@ -138,15 +138,8 @@ async fn run(cli: Cli) -> Result<(), String> {
     );
     let own_token = token_source(&cli).is_some();
     if task_image::checks_run(settings.image_check, settings.token, own_token) {
-        match ControllerProcess::sibling() {
-            Ok(controller) => {
-                let flow = TaskImageFlow::new(
-                    upstream,
-                    Arc::new(controller),
-                    Arc::new(LocalDocker),
-                    &state,
-                    task_image::image_settings(&resolved),
-                );
+        match TaskImageFlow::local(upstream, &state, TaskImageSettings::from_config(&resolved)) {
+            Ok(flow) => {
                 let service = TaskImageService::new(flow);
                 service.spawn_checks();
                 gateway = gateway.with_task_image(service);

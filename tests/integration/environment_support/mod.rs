@@ -50,6 +50,9 @@ pub const TASK_USER: ImageUser = ImageUser {
     gid: 1000,
 };
 
+/// What a Kubernetes controller of [`kubernetes_environment`] runs.
+pub const KUBERNETES_CAPABILITY: ImageCapability = ImageCapability::Registry { user: TASK_USER };
+
 /// A published record of the registry image [`task_image_base`], built for
 /// [`TASK_USER`], with the tool `gh` and no component.
 pub fn published_record() -> TaskImageRecord {
@@ -199,7 +202,6 @@ pub fn kubernetes_environment(root: &Path) -> EnvironmentConfig {
             runtime_bundle: Some(runtime_bundle()),
         },
         secret_locator: SecretLocator::InSecret(TASK_SECRET.to_string()),
-        image_capability: ImageCapability::Registry { user: TASK_USER },
     }
 }
 
@@ -211,17 +213,22 @@ pub fn local_environment(root: &Path, workspace_roots: Vec<PathBuf>) -> Environm
         catalog_layout: CatalogLayout::Tree,
         kind: ControllerKind::Local { workspace_roots },
         secret_locator: SecretLocator::ByName,
-        image_capability: ImageCapability::None,
     }
 }
 
-/// `spec` with the environment the controller of `config` assembles for
-/// it from the record published for its catalogue, as the control plane
-/// pins it.
+/// `spec` with the environment the controller of `config` and `capability`
+/// assembles for it from the record published for its catalogue, as the
+/// control plane pins it.
 pub fn pinned(
     spec: &TaskLaunchSpec,
     config: &EnvironmentConfig,
+    capability: &ImageCapability,
 ) -> Result<TaskLaunchSpec, EnvironmentProblem> {
-    assemble(spec, config, published(&config.catalog_dir).as_ref())
-        .map(|environment| spec.clone().with_environment(environment))
+    assemble(
+        spec,
+        config,
+        capability,
+        published(&config.catalog_dir).as_ref(),
+    )
+    .map(|environment| spec.clone().with_environment(environment))
 }

@@ -12,7 +12,6 @@ use std::sync::Arc;
 use chrono::{Duration, Utc};
 use narsor_api_client::api::token::TokenSource;
 use narsor_api_client::api::{ApiClient, ClientError};
-use narsor_controller_runtime::environment::EnvironmentConfig;
 use narsor_engine::controller_protocol::{
     CommandsQuery, ControllerIdentity, DesiredCommand, EnvironmentRefreshResult, EnvironmentReport,
     OwnerCommandRequest, ProtocolError, ProtocolService, RefreshEnvironmentRequest,
@@ -166,21 +165,23 @@ impl Fixture {
         if spec.pinned_environment().is_some() {
             return Ok(());
         }
-        let config = EnvironmentConfig {
-            image_capability: ImageCapability::Docker {
-                daemon_id: DAEMON.to_string(),
-                user: crate::environment_support::TASK_USER,
-            },
-            ..crate::environment_support::local_environment(&self.state, Vec::new())
+        let config = crate::environment_support::local_environment(&self.state, Vec::new());
+        let capability = ImageCapability::Docker {
+            daemon_id: DAEMON.to_string(),
+            user: crate::environment_support::TASK_USER,
         };
         let published = self
             .service
             .published_task_image()
             .expect("the published record")
             .map(|published| published.record);
-        let environment =
-            narsor_controller_runtime::environment::assemble(&spec, &config, published.as_ref())
-                .map_err(|problem| problem.to_string())?;
+        let environment = narsor_controller_runtime::environment::assemble(
+            &spec,
+            &config,
+            &capability,
+            published.as_ref(),
+        )
+        .map_err(|problem| problem.to_string())?;
         self.service
             .report_environment(
                 &identity,

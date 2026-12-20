@@ -2150,6 +2150,7 @@ fn a_profile_secret_mounts_only_its_key_of_the_task_secret_as_an_optional_item()
     let environment = narsor_controller_runtime::environment::assemble(
         &spec,
         &manifest::environment_config(&config),
+        &manifest::image_capability(&config),
         Some(&catalog.record()),
     )
     .expect("assembled from the mounted catalogue");
@@ -2199,6 +2200,7 @@ fn an_image_without_a_digest_is_an_environment_problem_naming_it() {
     let problem = narsor_controller_runtime::environment::assemble(
         &controller_spec(),
         &manifest::environment_config(&catalog.config()),
+        &manifest::image_capability(&catalog.config()),
         Some(&catalog.record()),
     )
     .expect_err("a tag is not pinned");

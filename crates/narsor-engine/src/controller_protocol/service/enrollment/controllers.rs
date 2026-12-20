@@ -67,15 +67,11 @@ impl ProtocolService {
         identity: &ControllerIdentity,
         request: HeartbeatRequest,
     ) -> ProtocolResult<HeartbeatResponse> {
-        let before = self
-            .credentials
-            .controller(&identity.controller_id)?
-            .and_then(|record| record.image_capability);
-        let record = self
+        let changed = self
             .credentials
             .record_heartbeat_reporting(&identity.controller_id, request.image_capability)?
             .ok_or(ProtocolError::Unauthorized)?;
-        if record.image_capability != before {
+        if changed {
             self.reschedule();
         }
         let lease = self.control.held_lease(&identity.controller_id)?;

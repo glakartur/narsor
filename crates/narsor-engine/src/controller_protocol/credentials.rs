@@ -662,15 +662,21 @@ impl CredentialStore {
     /// the image capability it reported. A heartbeat without a report
     /// clears the stored one: the controller that sends it does not report
     /// (an older version), and must not be judged by an earlier one.
+    ///
+    /// Whether the report changed the stored capability; `None` for an
+    /// unknown controller.
     pub fn record_heartbeat_reporting(
         &self,
         controller_id: &str,
         image_capability: Option<ImageCapability>,
-    ) -> Result<Option<ControllerRecord>> {
-        self.update_controller(controller_id, |record, now| {
+    ) -> Result<Option<bool>> {
+        let mut changed = false;
+        let record = self.update_controller(controller_id, |record, now| {
             record.last_heartbeat_at = Some(now);
+            changed = record.image_capability != image_capability;
             record.image_capability = image_capability;
-        })
+        })?;
+        Ok(record.map(|_| changed))
     }
 
     /// Raises the acknowledged generation of each `(task, generation)`;

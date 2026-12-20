@@ -14,14 +14,16 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 
+use narsor_api_client::task_image::text::{
+    finding_lines, record_line, short_digest, target_text, STALE_BUILD,
+};
 use narsor_api_client::task_image::{
-    self, published_reference, CheckReport, ControllerProcess, LocalDocker, PublicationTarget,
-    PublishOutcome, TaskImageError, TaskImageErrorKind, TaskImageFlow, TaskImageOverview,
-    TaskImageSettings,
+    self, CheckReport, ControllerProcess, LocalDocker, PublicationTarget, PublishOutcome,
+    TaskImageError, TaskImageErrorKind, TaskImageFlow, TaskImageOverview, TaskImageSettings,
 };
 use narsor_protocol::controller::{PublishedTaskImage, TaskSummary};
 use narsor_protocol::display::without_unsafe_chars;
-use narsor_shared::task_image_state::{Finding, TaskImageState, TaskImageStateStore};
+use narsor_shared::task_image_state::{TaskImageState, TaskImageStateStore};
 
 use super::{CliError, Result};
 use crate::api::ServerTarget;
@@ -55,15 +57,6 @@ impl ImageOutcome {
     }
 }
 
-/// The flow's settings from the CLI's configuration.
-pub fn image_settings(config: &Resolved) -> TaskImageSettings {
-    TaskImageSettings {
-        check_interval: config.image_check_interval(),
-        registry: config.image_registry().map(str::to_string),
-        runtime: None,
-    }
-}
-
 /// `narsor-cli image …`.
 pub async fn image(
     command: ImageCommand,
@@ -74,10 +67,7 @@ pub async fn image(
 ) -> Result<()> {
     let outcome = if matches!(command, ImageCommand::Skip) {
         // Local only: no server to connect to.
-        let skipped = task_image::skip(&TaskImageStateStore::new(state))
-            .await
-            .map_err(cli_error)?;
-        ImageOutcome::done(skip_output(&skipped))
+        skip(&TaskImageStateStore::new(state)).await?
     } else {
         let client = crate::api::connect(target, state, flags)
             .await
@@ -91,7 +81,7 @@ pub async fn image(
             Arc::new(controller),
             Arc::new(LocalDocker),
             state,
-            image_settings(config),
+            TaskImageSettings::from_config(config),
         );
         operate(&flow, command).await?
     };
@@ -135,7 +125,7 @@ pub async fn operate(flow: &TaskImageFlow, command: ImageCommand) -> Result<Imag
             let mut output = format!("Built {}\n", without_unsafe_chars(&built.report.image));
             Ok(match built.publication {
                 Ok(outcome) => {
-                    let published = publication(&flow, outcome).await;
+                    let published = publication(outcome);
                     output.push_str(&published.output);
                     ImageOutcome {
                         output,
@@ -152,17 +142,20 @@ pub async fn operate(flow: &TaskImageFlow, command: ImageCommand) -> Result<Imag
             })
         }
         ImageCommand::Publish => match flow.publish_pending().await {
-            Ok(outcome) => Ok(publication(flow, outcome).await),
+            Ok(outcome) => Ok(publication(outcome)),
             Err(error) => Ok(ImageOutcome::failed(
                 String::new(),
                 format!("{error}\nThe build still waits: run `narsor-cli image publish` again."),
             )),
         },
-        ImageCommand::Skip => {
-            let skipped = flow.skip().await.map_err(cli_error)?;
-            Ok(ImageOutcome::done(skip_output(&skipped)))
-        }
+        ImageCommand::Skip => skip(flow.store()).await,
     }
+}
+
+/// `image skip`: needs no server.
+async fn skip(store: &TaskImageStateStore) -> Result<ImageOutcome> {
+    let skipped = task_image::skip(store).await.map_err(cli_error)?;
+    Ok(ImageOutcome::done(skip_output(&skipped)))
 }
 
 fn with_runtime(flow: &TaskImageFlow, runtime: Option<std::path::PathBuf>) -> TaskImageFlow {
@@ -173,31 +166,30 @@ fn with_runtime(flow: &TaskImageFlow, runtime: Option<std::path::PathBuf>) -> Ta
 }
 
 /// What a publication prints, with the stopped tasks on an older image.
-async fn publication(flow: &TaskImageFlow, outcome: PublishOutcome) -> ImageOutcome {
+fn publication(outcome: PublishOutcome) -> ImageOutcome {
     match outcome {
         PublishOutcome::NothingWaiting => {
             ImageOutcome::done("No build waits for publication.\n".to_string())
         }
-        PublishOutcome::Stale => ImageOutcome::failed(String::new(), STALE.to_string()),
-        PublishOutcome::Published(published) => {
-            let mut output = String::new();
-            let stale = match flow.stale_tasks(&published).await {
-                Ok(stale) => stale,
-                Err(error) => {
-                    eprintln!("narsor-cli: warning: {error}");
-                    Vec::new()
-                }
-            };
-            output.push_str(&published_output(&published, &stale));
-            ImageOutcome::done(output)
+        PublishOutcome::Stale => ImageOutcome::failed(
+            String::new(),
+            format!("{STALE_BUILD} Run `narsor-cli image check` to compare with the new one."),
+        ),
+        PublishOutcome::Published {
+            record,
+            stale_tasks,
+        } => {
+            let stale = stale_tasks.unwrap_or_else(|error| {
+                eprintln!("narsor-cli: warning: {error}");
+                Vec::new()
+            });
+            ImageOutcome::done(published_output(&record, &stale))
         }
     }
 }
 
-/// Why a stale build was dropped.
-pub const STALE: &str = "Another task image was published after this build was based on the \
-     previous one, so the build was dropped. Run `narsor-cli image check` to compare with the \
-     new one.";
+/// How `image check --force` is named in a warning.
+const CHECK_NOW: &str = "`narsor-cli image check --force` runs and accepts it.";
 
 /// What `image check` prints about `overview`.
 pub fn check_output(overview: &TaskImageOverview, report: Option<&CheckReport>) -> String {
@@ -225,26 +217,13 @@ pub fn check_output(overview: &TaskImageOverview, report: Option<&CheckReport>) 
         None => out.push_str("No check has run yet.\n"),
     }
 
-    let visible = state.visible_findings();
-    let changes: Vec<String> = visible.iter().filter_map(|f| change_line(f)).collect();
-    if !changes.is_empty() {
-        out.push_str("Changes:\n");
-        for line in &changes {
-            let _ = writeln!(out, "  {line}");
-        }
-    }
-    let mut warnings: Vec<String> = visible.iter().filter_map(|f| warning_line(f)).collect();
-    warnings.extend(
-        state
-            .last_check
-            .iter()
-            .flat_map(|check| &check.warnings)
-            .map(|warning| without_unsafe_chars(warning)),
-    );
-    if !warnings.is_empty() {
-        out.push_str("Warnings:\n");
-        for line in &warnings {
-            let _ = writeln!(out, "  {line}");
+    let (changes, warnings) = finding_lines(state, CHECK_NOW);
+    for (heading, lines) in [("Changes", changes), ("Warnings", warnings)] {
+        if !lines.is_empty() {
+            let _ = writeln!(out, "{heading}:");
+            for line in &lines {
+                let _ = writeln!(out, "  {line}");
+            }
         }
     }
     let docker_missing = state.docker_unavailable();
@@ -256,101 +235,6 @@ pub fn check_output(overview: &TaskImageOverview, report: Option<&CheckReport>) 
     }
     let _ = writeln!(out, "{}", next_step(state, docker_missing));
     out
-}
-
-fn record_line(record: Option<&PublishedTaskImage>) -> String {
-    match record {
-        None => "No task image is published yet.".to_string(),
-        Some(published) => format!(
-            "Published task image: {} (generation {}, {})",
-            published_reference(published)
-                .map(without_unsafe_chars)
-                .unwrap_or_else(|| "of a kind this client does not know".to_string()),
-            published.generation,
-            published.published_at.format("%Y-%m-%d %H:%M UTC"),
-        ),
-    }
-}
-
-fn target_text(target: &PublicationTarget) -> String {
-    match target {
-        PublicationTarget::None => "none".to_string(),
-        PublicationTarget::Unknown => {
-            "unknown: the controller of the instance has not reported yet".to_string()
-        }
-        PublicationTarget::Local { user } => {
-            format!("this computer's Docker (task user {user})")
-        }
-        PublicationTarget::Registry { user } => {
-            format!("a registry the controller pulls from (task user {user})")
-        }
-    }
-}
-
-pub fn short_digest(digest: &str) -> String {
-    let digest = without_unsafe_chars(digest);
-    match digest.strip_prefix("sha256:") {
-        Some(hex) if hex.len() > 12 => format!("sha256:{}…", &hex[..12]),
-        _ => digest,
-    }
-}
-
-/// One line of the "Changes" list; `None` for a warning-only finding.
-pub fn change_line(finding: &Finding) -> Option<String> {
-    let text = without_unsafe_chars;
-    Some(match finding {
-        Finding::ComponentChanged {
-            component,
-            from: Some(from),
-            to,
-        } => format!("{} {} → {}", text(component), text(from), text(to)),
-        Finding::ComponentChanged {
-            component,
-            from: None,
-            to,
-        } => format!("{} → {} (no published version)", text(component), text(to)),
-        Finding::ScriptChanged { component } => {
-            format!("{}: its scripts changed", text(component))
-        }
-        Finding::BaseNewDigest {
-            reference,
-            from,
-            to,
-        }
-        | Finding::PublishNewVersion {
-            reference,
-            from,
-            to,
-        } => format!(
-            "base {} {} → {}",
-            text(reference),
-            from.as_deref().map_or("?".to_string(), short_digest),
-            short_digest(to)
-        ),
-        Finding::DefinitionChanged => "the task image definition changed".to_string(),
-        Finding::NotPublished => "no task image is published yet".to_string(),
-        Finding::ComponentUnknown { .. }
-        | Finding::ScriptNotAccepted { .. }
-        | Finding::BaseSkipped
-        | Finding::Unrecognized => return None,
-    })
-}
-
-/// One line of the "Warnings" list.
-fn warning_line(finding: &Finding) -> Option<String> {
-    match finding {
-        Finding::ComponentUnknown { component, warning } => Some(format!(
-            "{}: version unknown ({})",
-            without_unsafe_chars(component),
-            without_unsafe_chars(warning)
-        )),
-        Finding::ScriptNotAccepted { component, .. } => Some(format!(
-            "{}: its version script changed in a catalog set and was not run; `narsor-cli image \
-             check --force` runs and accepts it",
-            without_unsafe_chars(component)
-        )),
-        _ => None,
-    }
 }
 
 fn next_step(state: &TaskImageState, docker_missing: bool) -> String {
@@ -370,7 +254,10 @@ fn next_step(state: &TaskImageState, docker_missing: bool) -> String {
 pub fn published_output(published: &PublishedTaskImage, stale: &[TaskSummary]) -> String {
     let mut out = format!(
         "Published {} (generation {}). New tasks use it.\n",
-        published_reference(published)
+        published
+            .record
+            .image
+            .as_str()
             .map(without_unsafe_chars)
             .unwrap_or_default(),
         published.generation
@@ -421,9 +308,9 @@ pub fn skip_output(state: &TaskImageState) -> String {
 #[cfg(test)]
 mod tests {
     use chrono::{TimeZone, Utc};
-    use narsor_api_client::task_image::testing::{record, registry_image, task};
+    use narsor_api_client::task_image::testing::{component_changed, record, registry_image, task};
     use narsor_protocol::controller::ImageUser;
-    use narsor_shared::task_image_state::LastCheck;
+    use narsor_shared::task_image_state::{Finding, LastCheck};
 
     use super::*;
 
@@ -452,11 +339,7 @@ mod tests {
     fn a_check_shows_the_version_change_the_unknown_version_and_the_next_step() {
         let text = check_output(
             &overview(vec![
-                Finding::ComponentChanged {
-                    component: "glab".into(),
-                    from: Some("1.52.0".into()),
-                    to: "1.53.0".into(),
-                },
+                component_changed("glab", "1.52.0", "1.53.0"),
                 Finding::ComponentUnknown {
                     component: "claude".into(),
                     warning: "the script ran longer than 60 s".into(),
@@ -480,11 +363,7 @@ mod tests {
     fn without_docker_the_check_says_so_instead_of_proposing_a_build() {
         let text = check_output(
             &overview(vec![
-                Finding::ComponentChanged {
-                    component: "glab".into(),
-                    from: Some("1.52.0".into()),
-                    to: "1.53.0".into(),
-                },
+                component_changed("glab", "1.52.0", "1.53.0"),
                 Finding::BaseSkipped,
             ]),
             None,

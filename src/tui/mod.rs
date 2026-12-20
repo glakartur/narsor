@@ -78,9 +78,7 @@ use crossterm::terminal::{
 use tokio::sync::mpsc;
 
 use crate::api::ApiClient;
-use narsor_api_client::task_image::{
-    ControllerProcess, LocalDocker, TaskImageFlow, TaskImageSettings,
-};
+use narsor_api_client::task_image::{TaskImageFlow, TaskImageSettings};
 
 use screen::Screen;
 use style::Styles;
@@ -317,14 +315,7 @@ pub async fn run(
     if let Some((state, settings)) = task_image {
         // Without the controller nothing can be checked or built: the
         // interface then shows nothing about the task image.
-        if let Ok(controller) = ControllerProcess::sibling() {
-            let flow = TaskImageFlow::new(
-                Arc::new(app.client().clone()),
-                Arc::new(controller),
-                Arc::new(LocalDocker),
-                state,
-                settings,
-            );
+        if let Ok(flow) = TaskImageFlow::local(Arc::new(app.client().clone()), state, settings) {
             app = app.with_task_image(flow);
         }
     }

@@ -28,7 +28,6 @@
 //! nothing is collected while a pull runs.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -36,12 +35,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use narsor_model::domain::TaskImage;
-use narsor_protocol::controller::{PublishedTaskImage, TaskImageReference};
 use narsor_shared::task_image_state::TaskImageStateStore;
 use serde::Deserialize;
-use sha2::{Digest as _, Sha256};
 
-use narsor_docker::task_image::create_private_dir;
+use narsor_docker::task_image::{create_private_dir, sha256_hex};
 pub use narsor_docker::task_image::{BUILT_AT_LABEL, DEFINITION_LABEL, MANAGED_LABEL};
 
 use super::docker::{DockerError, DockerTransport};
@@ -143,6 +140,15 @@ impl TaskImages {
     /// once.
     pub fn prepare(&self, reference: &str) -> ImageState {
         let inner = &self.inner;
+        // A running pull, or one that waits to run again, needs no Docker
+        // call. A failed one does: the image may have come in by other means.
+        match inner.lock_pulls().get(reference) {
+            Some(Pull::Running) => return ImageState::Pending,
+            Some(Pull::Retrying { retry_at }) if SystemTime::now() < *retry_at => {
+                return ImageState::Pending
+            }
+            _ => {}
+        }
         match inner.docker.inspect_image(reference) {
             Ok(Some(info)) => {
                 inner.lock_pulls().remove(reference);
@@ -162,11 +168,9 @@ impl TaskImages {
         }
         let mut pulls = inner.lock_pulls();
         match pulls.get(reference) {
+            // Another call started the pull while this one inspected.
             Some(Pull::Running) => return ImageState::Pending,
             Some(Pull::Failed(message)) => return ImageState::Failed(message.clone()),
-            Some(Pull::Retrying { retry_at }) if SystemTime::now() < *retry_at => {
-                return ImageState::Pending
-            }
             _ => {}
         }
         pulls.insert(reference.to_string(), Pull::Running);
@@ -333,20 +337,12 @@ impl Inner {
         let pending = store
             .read()
             .ok()
-            .and_then(|state| state.pending_publication)
-            .map(|pending| PublishedTaskImage {
-                generation: 0,
-                published_at: pending.built_at,
-                record: pending.record,
-            });
+            .and_then(|state| state.pending_publication);
         baseline
+            .map(|published| published.record)
             .into_iter()
-            .chain(pending)
-            .filter_map(|published| match published.record.image {
-                TaskImageReference::Registry { reference } => Some(reference),
-                TaskImageReference::Local { id, .. } => Some(id),
-                TaskImageReference::Unrecognized => None,
-            })
+            .chain(pending.map(|pending| pending.record))
+            .filter_map(|record| record.image.as_str().map(str::to_owned))
             .collect()
     }
 
@@ -454,7 +450,7 @@ fn id_of_directory(dir: &Path) -> String {
     let canonical = fs::canonicalize(dir)
         .or_else(|_| std::path::absolute(dir))
         .unwrap_or_else(|_| dir.to_path_buf());
-    let digest = hex(&Sha256::digest(canonical.as_os_str().as_encoded_bytes()));
+    let digest = sha256_hex(canonical.as_os_str().as_encoded_bytes());
     digest[..16].to_string()
 }
 
@@ -472,13 +468,6 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     fs::rename(&temporary, path)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut text, byte| {
-        let _ = write!(text, "{byte:02x}");
-        text
-    })
 }
 
 fn short(hash: &str) -> &str {

@@ -65,7 +65,6 @@ fn time(text: &str) -> DateTime<Utc> {
 fn automatic(now: &str) -> CheckRequest {
     CheckRequest {
         mode: CheckMode::Automatic,
-        force: false,
         interval: Some(Duration::from_secs(24 * 60 * 60)),
         now: time(now),
     }
@@ -85,8 +84,30 @@ fn build_request(push: Option<&str>) -> BuildRequest {
 
 fn no_wait() {}
 
+/// The baseline of `sources` at `generation`: a record of its definition.
+fn publish(sources: &Sources, generation: u64) {
+    let record = published_record(
+        &sources.definition().unwrap().image,
+        BuiltTaskImage {
+            image: TaskImageReference::Registry {
+                reference: format!("registry.example/team/{IMAGE_NAME}@{}", digest("0c")),
+            },
+            user: ImageUser { uid: 1, gid: 1 },
+            base_digest: Some(digest("0b")),
+            versions: BTreeMap::from([("glab".into(), "1.53.0".into())]),
+            tools: BTreeMap::new(),
+        },
+    );
+    let published = PublishedTaskImage {
+        generation,
+        published_at: time("2026-12-01T00:00:00Z"),
+        record,
+    };
+    sources.store.write_baseline(Some(&published)).unwrap();
+}
+
 #[test]
-fn a_check_runs_once_per_interval_unless_forced() {
+fn a_check_runs_once_per_interval_unless_manual_or_the_record_changed() {
     let scratch = Scratch::new(GLAB);
     let sources = scratch.sources();
     let docker = docker();
@@ -95,15 +116,11 @@ fn a_check_runs_once_per_interval_unless_forced() {
         runs.fetch_add(1, Ordering::SeqCst);
         Ok("1.53.0".into())
     };
+    let check_at = |request: CheckRequest| {
+        run_check(&sources, &docker, &run_script, &request, &mut no_wait).unwrap()
+    };
 
-    let first = run_check(
-        &sources,
-        &docker,
-        &run_script,
-        &automatic("2026-12-19T08:00:00Z"),
-        &mut no_wait,
-    )
-    .unwrap();
+    let first = check_at(automatic("2026-12-19T08:00:00Z"));
     assert!(first.checked);
     let check = first.state.last_check.as_ref().unwrap();
     assert_eq!(check.checked_at, time("2026-12-19T08:00:00Z"));
@@ -115,30 +132,38 @@ fn a_check_runs_once_per_interval_unless_forced() {
         "the result is in the state file"
     );
 
-    let inside = run_check(
-        &sources,
-        &docker,
-        &run_script,
-        &automatic("2026-12-19T09:00:00Z"),
-        &mut no_wait,
-    )
-    .unwrap();
+    let inside = check_at(automatic("2026-12-19T09:00:00Z"));
     assert!(
         !inside.checked,
         "the last check is younger than the interval"
     );
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 
-    let forced = CheckRequest {
-        force: true,
+    let manual = check_at(CheckRequest {
+        mode: CheckMode::Manual,
         ..automatic("2026-12-19T09:30:00Z")
-    };
-    let forced = run_check(&sources, &docker, &run_script, &forced, &mut no_wait).unwrap();
-    assert!(forced.checked);
+    });
+    assert!(manual.checked);
     assert_eq!(runs.load(Ordering::SeqCst), 2);
+
+    publish(&sources, 1);
+    let published = check_at(automatic("2026-12-19T09:40:00Z"));
+    assert!(
+        published.checked,
+        "a record was published since the last check"
+    );
+    assert!(!published.state.needs_proposal(), "{:?}", published.state);
+    assert!(
+        !check_at(automatic("2026-12-19T09:50:00Z")).checked,
+        "same record, fresh check"
+    );
+
+    publish(&sources, 2);
+    let republished = check_at(automatic("2026-12-19T10:00:00Z"));
+    assert!(republished.checked, "a new generation");
     assert_eq!(
-        forced.state.last_check.unwrap().checked_at,
-        time("2026-12-19T09:30:00Z")
+        republished.state.last_check.unwrap().baseline_generation,
+        Some(2)
     );
 }
 

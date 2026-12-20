@@ -487,9 +487,15 @@ impl ExecutionBackend for KubernetesBackend {
         let spec = spec.clone();
         let task_image = task_image.cloned();
         let config = manifest::environment_config(&self.config);
+        let capability = manifest::image_capability(&self.config);
         tokio::task::spawn_blocking(move || {
-            narsor_controller_runtime::environment::assemble(&spec, &config, task_image.as_ref())
-                .map_err(|problem| problem.to_string())
+            narsor_controller_runtime::environment::assemble(
+                &spec,
+                &config,
+                &capability,
+                task_image.as_ref(),
+            )
+            .map_err(|problem| problem.to_string())
         })
         .await
         .map_err(|error| format!("assembling the task's environment failed: {error}"))?

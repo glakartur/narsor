@@ -127,27 +127,42 @@ fn spec(workspace: TaskWorkspace, profile: &str, required: bool) -> TaskLaunchSp
     )
 }
 
-fn local(
-    catalog: &Path,
-    roots: Vec<PathBuf>,
-    image_capability: ImageCapability,
-) -> EnvironmentConfig {
-    EnvironmentConfig {
-        catalog_dir: catalog.to_path_buf(),
-        catalog_layout: CatalogLayout::Tree,
-        kind: ControllerKind::Local {
-            workspace_roots: roots,
-        },
-        secret_locator: SecretLocator::ByName,
-        image_capability,
+/// A controller's configuration with the image capability it reports.
+#[derive(Clone)]
+struct Controller {
+    config: EnvironmentConfig,
+    capability: ImageCapability,
+}
+
+impl Controller {
+    fn assemble(
+        &self,
+        spec: &TaskLaunchSpec,
+        record: Option<&TaskImageRecord>,
+    ) -> Result<ResolvedEnvironment, EnvironmentProblem> {
+        assemble(spec, &self.config, &self.capability, record)
     }
 }
 
-fn process(catalog: &Path, roots: Vec<PathBuf>) -> EnvironmentConfig {
+fn local(catalog: &Path, roots: Vec<PathBuf>, capability: ImageCapability) -> Controller {
+    Controller {
+        config: EnvironmentConfig {
+            catalog_dir: catalog.to_path_buf(),
+            catalog_layout: CatalogLayout::Tree,
+            kind: ControllerKind::Local {
+                workspace_roots: roots,
+            },
+            secret_locator: SecretLocator::ByName,
+        },
+        capability,
+    }
+}
+
+fn process(catalog: &Path, roots: Vec<PathBuf>) -> Controller {
     local(catalog, roots, ImageCapability::None)
 }
 
-fn docker(catalog: &Path) -> EnvironmentConfig {
+fn docker(catalog: &Path) -> Controller {
     local(
         catalog,
         Vec::new(),
@@ -158,20 +173,22 @@ fn docker(catalog: &Path) -> EnvironmentConfig {
     )
 }
 
-fn kubernetes(catalog: &Path, runtime_bundle: Option<String>) -> EnvironmentConfig {
+fn kubernetes(catalog: &Path, runtime_bundle: Option<String>) -> Controller {
     let default = ResourceProfile::new(1000, 2048);
-    EnvironmentConfig {
-        catalog_dir: catalog.to_path_buf(),
-        catalog_layout: CatalogLayout::Flat,
-        kind: ControllerKind::Images {
-            resources: ResourceLimits {
-                default,
-                max: default,
+    Controller {
+        config: EnvironmentConfig {
+            catalog_dir: catalog.to_path_buf(),
+            catalog_layout: CatalogLayout::Flat,
+            kind: ControllerKind::Images {
+                resources: ResourceLimits {
+                    default,
+                    max: default,
+                },
+                runtime_bundle,
             },
-            runtime_bundle,
+            secret_locator: SecretLocator::InSecret("narsor-task-secrets".to_string()),
         },
-        secret_locator: SecretLocator::InSecret("narsor-task-secrets".to_string()),
-        image_capability: ImageCapability::Registry { user: USER },
+        capability: ImageCapability::Registry { user: USER },
     }
 }
 
@@ -207,7 +224,9 @@ fn the_local_process_mode_runs_no_image_and_takes_only_tools_and_secrets_from_th
     let config = process(&catalog.0, vec![host.0.join("projects")]);
     let task = spec(folder("app", code), "dev", true);
 
-    let environment = assemble(&task, &config, Some(&registry_record("1.52.0"))).unwrap();
+    let environment = config
+        .assemble(&task, Some(&registry_record("1.52.0")))
+        .unwrap();
 
     assert!(environment.identity_is_valid());
     assert!(environment.base_image.is_none() && environment.runtime_bundle.is_none());
@@ -223,7 +242,8 @@ fn the_local_process_mode_runs_no_image_and_takes_only_tools_and_secrets_from_th
     let catalog = TempDir::new();
     catalog.write("profiles/plain.yaml", "version: 1\n");
     let config = process(&catalog.0, Vec::new());
-    let environment = assemble(&spec(TaskWorkspace::none(), "plain", true), &config, None)
+    let environment = config
+        .assemble(&spec(TaskWorkspace::none(), "plain", true), None)
         .expect("no record is needed");
     assert!(environment.base_image.is_none());
 }
@@ -232,12 +252,12 @@ fn the_local_process_mode_runs_no_image_and_takes_only_tools_and_secrets_from_th
 fn the_local_docker_mode_pins_its_own_daemons_image_with_the_components_home() {
     let catalog = catalogue();
 
-    let environment = assemble(
-        &spec(TaskWorkspace::none(), "dev", true),
-        &docker(&catalog.0),
-        Some(&local_record()),
-    )
-    .unwrap();
+    let environment = docker(&catalog.0)
+        .assemble(
+            &spec(TaskWorkspace::none(), "dev", true),
+            Some(&local_record()),
+        )
+        .unwrap();
 
     let base = environment
         .base_image
@@ -263,10 +283,14 @@ fn a_kubernetes_task_pins_the_published_image_and_the_configured_bundle() {
     let catalog = catalogue();
     let task = spec(TaskWorkspace::none(), "dev", true);
     let config = kubernetes(&catalog.0, Some(bundle("1.5.0")));
-    let older = assemble(&task, &config, Some(&registry_record("1.52.0"))).unwrap();
+    let older = config
+        .assemble(&task, Some(&registry_record("1.52.0")))
+        .unwrap();
 
     let config = kubernetes(&catalog.0, Some(bundle("1.6.0")));
-    let newer = assemble(&task, &config, Some(&registry_record("1.53.0"))).unwrap();
+    let newer = config
+        .assemble(&task, Some(&registry_record("1.53.0")))
+        .unwrap();
 
     let base = newer.base_image.as_ref().expect("the published image");
     assert_eq!(base.source, ImageSource::PublishedTaskImage);
@@ -282,7 +306,7 @@ fn a_kubernetes_task_pins_the_published_image_and_the_configured_bundle() {
     assert_eq!(github.key, "narsor-task-secrets/github-token");
     assert_eq!(github.delivery, SecretDelivery::Env("GH_TOKEN".to_string()));
     assert_eq!(
-        task_resources(&task, &config).unwrap(),
+        task_resources(&task, &config.config).unwrap(),
         Some(ResourceProfile::new(1000, 2048))
     );
     let diff = older.diff(&newer);
@@ -304,12 +328,12 @@ fn a_refresh_from_a_sealed_definition_to_the_published_image_lists_the_change() 
     let stored: TaskLaunchSpec = serde_json::from_str(stored).unwrap();
     let catalog = catalogue();
 
-    let newer = assemble(
-        &spec(TaskWorkspace::none(), "dev", true),
-        &docker(&catalog.0),
-        Some(&local_record()),
-    )
-    .unwrap();
+    let newer = docker(&catalog.0)
+        .assemble(
+            &spec(TaskWorkspace::none(), "dev", true),
+            Some(&local_record()),
+        )
+        .unwrap();
 
     let diff = stored.pinned_environment().unwrap().diff(&newer);
     assert_eq!(diff.task_image_components.changed, ["glab"]);
@@ -353,7 +377,7 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
     /// (case, config, workspace, profile, record, texts the problem names)
     type Case<'a> = (
         &'a str,
-        EnvironmentConfig,
+        Controller,
         TaskWorkspace,
         &'a str,
         Option<TaskImageRecord>,
@@ -390,7 +414,11 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
             none(),
             "dev",
             Some(other_user.clone()),
-            &["501:20", "runs tasks as 1000:1000", "narsor-cli image build`"],
+            &[
+                "501:20",
+                "runs tasks as 1000:1000",
+                "narsor-cli image build`",
+            ],
         ),
         (
             "an image built for another user in the docker mode",
@@ -406,7 +434,7 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
             none(),
             "dev",
             Some(other_daemon),
-            &["daemon-2", "this controller's daemon"],
+            &["daemon-2", "this controller cannot run"],
         ),
         (
             "kubernetes without a runtime bundle",
@@ -477,7 +505,8 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
         ),
     ];
     for (case, config, workspace, profile, record, expected) in cases {
-        let problem = assemble(&spec(workspace, profile, true), &config, record.as_ref())
+        let problem = config
+            .assemble(&spec(workspace, profile, true), record.as_ref())
             .expect_err(case)
             .to_string();
 
@@ -486,12 +515,9 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
         }
     }
     // The implicit default profile may be absent: it is then empty.
-    let environment = assemble(
-        &spec(TaskWorkspace::none(), "default", false),
-        &process(&catalog.0, roots),
-        None,
-    )
-    .expect("the empty default profile");
+    let environment = process(&catalog.0, roots)
+        .assemble(&spec(TaskWorkspace::none(), "default", false), None)
+        .expect("the empty default profile");
     assert_eq!(environment.profile.version, 0);
 }
 
@@ -500,13 +526,10 @@ fn a_plain_profile_secret_is_refused_with_the_new_shape() {
     let catalog = TempDir::new();
     catalog.write("profiles/dev.yaml", "version: 1\nsecrets: [github-token]\n");
 
-    let problem = assemble(
-        &spec(TaskWorkspace::none(), "dev", true),
-        &process(&catalog.0, Vec::new()),
-        None,
-    )
-    .unwrap_err()
-    .to_string();
+    let problem = process(&catalog.0, Vec::new())
+        .assemble(&spec(TaskWorkspace::none(), "dev", true), None)
+        .unwrap_err()
+        .to_string();
 
     for text in ["github-token", "env:", "file:"] {
         assert!(problem.contains(text), "{text}: {problem}");

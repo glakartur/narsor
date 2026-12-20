@@ -69,9 +69,6 @@ pub struct EnvironmentConfig {
     pub kind: ControllerKind,
     /// How a secret's name becomes its key.
     pub secret_locator: SecretLocator,
-    /// What task image the controller can run: the capability it reports
-    /// with its heartbeat. `None` in the local process mode.
-    pub image_capability: ImageCapability,
 }
 
 /// How a controller runs tasks, with the settings that depend on it.
@@ -177,12 +174,14 @@ impl From<super::images::ImageProblem> for EnvironmentProblem {
 }
 
 /// Assembles and seals the environment of the controller spec `spec` from
-/// `config` and `task_image`, the record the owner published (`None`
-/// before the first publication); see the module documentation for the
-/// rules.
+/// `config`, `capability` (what task image the controller can run: the
+/// capability it reports with its heartbeat) and `task_image`, the record
+/// the owner published (`None` before the first publication); see the
+/// module documentation for the rules.
 pub fn assemble(
     spec: &TaskLaunchSpec,
     config: &EnvironmentConfig,
+    capability: &ImageCapability,
     task_image: Option<&TaskImageRecord>,
 ) -> Result<ResolvedEnvironment, EnvironmentProblem> {
     if !spec.is_controller_environment() {
@@ -203,7 +202,7 @@ pub fn assemble(
         }
     }
 
-    let (base_image, image_components) = match base_image(&config.image_capability, task_image)? {
+    let (base_image, image_components) = match base_image(capability, task_image)? {
         Some((image, components)) => (Some(image), components),
         None => (None, Vec::new()),
     };
@@ -286,10 +285,8 @@ fn base_image(
     capability: &ImageCapability,
     record: Option<&TaskImageRecord>,
 ) -> Result<Option<(ResolvedImage, Vec<PinnedImageComponent>)>, EnvironmentProblem> {
-    let (user, own_daemon, kubernetes) = match capability {
-        ImageCapability::Docker { daemon_id, user } => (*user, Some(daemon_id.as_str()), false),
-        ImageCapability::Registry { user } => (*user, None, true),
-        ImageCapability::None | ImageCapability::Unrecognized => return Ok(None),
+    let Some(user) = capability.image_user() else {
+        return Ok(None);
     };
     let Some(record) = record else {
         return Err(EnvironmentProblem::new(
@@ -297,25 +294,22 @@ fn base_image(
              publish one with `narsor-cli image build`",
         ));
     };
-    match &record.image {
-        TaskImageReference::Local { daemon_id, .. } if kubernetes => {
+    if let TaskImageReference::Local { daemon_id, .. } = &record.image {
+        let own_daemon = matches!(
+            capability,
+            ImageCapability::Docker { daemon_id: own, .. } if own == daemon_id
+        );
+        if !own_daemon {
             return Err(EnvironmentProblem::new(format!(
                 "the published task image is a local image of the Docker daemon {daemon_id}, \
-                 which a Kubernetes controller cannot pull: build it again with `narsor-cli \
-                 image build --push <registry-prefix>` and publish it"
-            )))
+                 which this controller cannot run: only a local controller of that daemon \
+                 can, and a Kubernetes controller cannot pull it. Push it to a registry with \
+                 `narsor-cli image build --push <registry-prefix>` (or, on a local Docker \
+                 controller, build it on its computer) and publish it"
+            )));
         }
-        TaskImageReference::Local { daemon_id, .. } if Some(daemon_id.as_str()) != own_daemon => {
-            return Err(EnvironmentProblem::new(format!(
-                "the published task image is a local image of the Docker daemon {daemon_id}, \
-                 not of this controller's daemon: build it on this computer, or push it to a \
-                 registry with `narsor-cli image build --push <registry-prefix>`, and publish \
-                 it"
-            )))
-        }
-        _ => {}
     }
-    if kubernetes {
+    if matches!(capability, ImageCapability::Registry { .. }) {
         if let Some(component) = record.components.iter().find(|c| !c.home.is_empty()) {
             return Err(EnvironmentProblem::new(format!(
                 "task image component '{}' copies host files into HOME ('home'), which a task \

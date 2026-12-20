@@ -112,6 +112,7 @@ impl<'a> Check<'a> {
                 accepted_set_scripts: &self.accepted,
             },
             docker,
+            &docker.check_available(),
             run_script,
         )
     }

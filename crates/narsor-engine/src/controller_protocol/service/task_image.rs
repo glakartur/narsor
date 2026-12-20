@@ -113,29 +113,21 @@ impl ProtocolService {
     /// (`docker` or `registry`) and no record is published. A controller
     /// that reported nothing, or `none`, never makes a task wait.
     ///
-    /// The one rule admission and its tests share. A store error is logged
-    /// and holds nothing back: the controller then reports the missing
-    /// image itself when it assembles.
+    /// The one rule admission and its tests share. It runs under the
+    /// schedule lock on every pass, so it looks for the record first: once
+    /// one is published, nothing else is read. A store error is logged and
+    /// holds nothing back: the controller then reports the missing image
+    /// itself when it assembles.
     ///
     /// [`QueueReason::TaskImageMissing`]: crate::orchestration::QueueReason::TaskImageMissing
     pub(crate) fn task_image_missing(&self) -> bool {
-        let needs_image = match self.task_image_target() {
-            Ok(target) => matches!(
-                target,
-                Some(ImageCapability::Docker { .. } | ImageCapability::Registry { .. })
-            ),
-            Err(error) => {
-                tracing::warn!(%error, "scheduler: could not read the image capability");
-                false
-            }
-        };
-        if !needs_image {
+        if self.control.store().paths().task_image_file().exists() {
             return false;
         }
-        match self.published_task_image() {
-            Ok(record) => record.is_none(),
+        match self.task_image_target() {
+            Ok(target) => target.is_some_and(|target| target.image_user().is_some()),
             Err(error) => {
-                tracing::warn!(%error, "scheduler: could not read the published task image");
+                tracing::warn!(%error, "scheduler: could not read the image capability");
                 false
             }
         }

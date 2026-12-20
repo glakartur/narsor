@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use narsor_protocol::controller::{ImageUser, PublishedTaskImage, TaskImageRecord};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::run_paths::{prepare_private_dir, RunDirError};
@@ -179,6 +180,24 @@ impl Finding {
             | Finding::Unrecognized => false,
         }
     }
+
+    /// The value "Skip these versions" records for the finding: the
+    /// component (`None`: the base) and its new value; `None` for a
+    /// finding that cannot be skipped.
+    fn skip_value(&self) -> Option<(Option<&str>, &str)> {
+        match self {
+            Finding::ComponentChanged { component, to, .. } => Some((Some(component), to)),
+            Finding::BaseNewDigest { to, .. } | Finding::PublishNewVersion { to, .. } => {
+                Some((None, to))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether "Skip these versions" can hide the finding.
+    pub fn skippable(&self) -> bool {
+        self.skip_value().is_some()
+    }
 }
 
 /// The skipped values: a finding is hidden while it names exactly the
@@ -201,18 +220,14 @@ impl SkippedValues {
 
     /// Whether `finding` names a skipped value.
     pub fn hides(&self, finding: &Finding) -> bool {
-        let same = |skipped: Option<&String>, found: &str| {
-            skipped.is_some_and(|skipped| skipped.trim() == found.trim())
+        let Some((component, found)) = finding.skip_value() else {
+            return false;
         };
-        match finding {
-            Finding::ComponentChanged { component, to, .. } => {
-                same(self.components.get(component), to)
-            }
-            Finding::BaseNewDigest { to, .. } | Finding::PublishNewVersion { to, .. } => {
-                same(self.base.as_ref(), to)
-            }
-            _ => false,
-        }
+        let skipped = match component {
+            Some(component) => self.components.get(component),
+            None => self.base.as_ref(),
+        };
+        skipped.is_some_and(|skipped| skipped.trim() == found.trim())
     }
 }
 
@@ -256,21 +271,34 @@ impl TaskImageState {
             .any(|finding| matches!(finding, Finding::BaseSkipped))
     }
 
+    /// Whether "Skip these versions" has something to hide.
+    pub fn can_skip(&self) -> bool {
+        self.visible_findings().into_iter().any(Finding::skippable)
+    }
+
+    /// Whether the proposal only publishes a new digest of a ready image
+    /// ("Publish new version" in place of **Build**).
+    pub fn publishes_only(&self) -> bool {
+        self.visible_findings()
+            .into_iter()
+            .any(|finding| matches!(finding, Finding::PublishNewVersion { .. }))
+    }
+
     /// "Skip these versions": records the value of every visible
     /// component and base finding as skipped.
     pub fn skip_visible_findings(&mut self) {
-        let findings: Vec<Finding> = self.visible_findings().into_iter().cloned().collect();
-        for finding in findings {
-            match finding {
-                Finding::ComponentChanged { component, to, .. } => {
-                    self.skipped
-                        .components
-                        .insert(component, to.trim().to_string());
+        let values: Vec<(Option<String>, String)> = self
+            .visible_findings()
+            .into_iter()
+            .filter_map(Finding::skip_value)
+            .map(|(component, to)| (component.map(str::to_string), to.trim().to_string()))
+            .collect();
+        for (component, to) in values {
+            match component {
+                Some(component) => {
+                    self.skipped.components.insert(component, to);
                 }
-                Finding::BaseNewDigest { to, .. } | Finding::PublishNewVersion { to, .. } => {
-                    self.skipped.base = Some(to.trim().to_string());
-                }
-                _ => {}
+                None => self.skipped.base = Some(to),
             }
         }
     }
@@ -361,24 +389,7 @@ impl TaskImageStateStore {
     /// The state; the empty state when no file exists yet. Needs no lock:
     /// writes replace the file atomically.
     pub fn read(&self) -> Result<TaskImageState, TaskImageStateError> {
-        let path = self.paths.state_file();
-        if !self.paths.dir.exists() {
-            return Ok(TaskImageState::default());
-        }
-        prepare_private_dir(&self.paths.dir)?;
-        let mut file = match open_no_follow(&path, OpenOptions::new().read(true)) {
-            Ok(file) => file,
-            Err(TaskImageStateError::Io { source, .. })
-                if source.kind() == std::io::ErrorKind::NotFound =>
-            {
-                return Ok(TaskImageState::default());
-            }
-            Err(error) => return Err(error),
-        };
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)
-            .map_err(|source| io(&path, source))?;
-        serde_json::from_slice(&bytes).map_err(|source| TaskImageStateError::Parse { path, source })
+        self.read_or_default(&self.paths.state_file())
     }
 
     /// Takes the lock, waiting while another program holds it.
@@ -412,21 +423,34 @@ impl TaskImageStateStore {
         baseline: Option<&PublishedTaskImage>,
     ) -> Result<(), TaskImageStateError> {
         let bytes = serde_json::to_vec_pretty(&baseline).expect("a published record serializes");
-        self.write_file(&self.paths.baseline_file(), &bytes)
+        let path = self.paths.baseline_file();
+        if read_bytes(&path).is_ok_and(|written| written == bytes) {
+            return Ok(());
+        }
+        self.write_file(&path, &bytes)
     }
 
     /// The published record in `baseline.json`; `None` when the file says
     /// nothing is published or does not exist.
     pub fn read_baseline(&self) -> Result<Option<PublishedTaskImage>, TaskImageStateError> {
+        self.read_or_default(&self.paths.baseline_file())
+    }
+
+    /// The JSON file `path` of the state; the default when the directory
+    /// or the file does not exist.
+    fn read_or_default<T: DeserializeOwned + Default>(
+        &self,
+        path: &Path,
+    ) -> Result<T, TaskImageStateError> {
         if !self.paths.dir.exists() {
-            return Ok(None);
+            return Ok(T::default());
         }
         prepare_private_dir(&self.paths.dir)?;
-        match read_baseline_file(&self.paths.baseline_file()) {
+        match read_json(path) {
             Err(TaskImageStateError::Io { source, .. })
                 if source.kind() == std::io::ErrorKind::NotFound =>
             {
-                Ok(None)
+                Ok(T::default())
             }
             other => other,
         }
@@ -505,14 +529,24 @@ impl TaskImageStateStore {
 /// `Option<PublishedTaskImage>`, as [`TaskImageStateStore::write_baseline`]
 /// writes it). A missing file is an error here; a symbolic link is refused.
 pub fn read_baseline_file(path: &Path) -> Result<Option<PublishedTaskImage>, TaskImageStateError> {
-    let mut file = open_no_follow(path, OpenOptions::new().read(true))?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|source| io(path, source))?;
-    serde_json::from_slice(&bytes).map_err(|source| TaskImageStateError::Parse {
+    read_json(path)
+}
+
+/// The JSON in `path`; a symbolic link is refused.
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, TaskImageStateError> {
+    serde_json::from_slice(&read_bytes(path)?).map_err(|source| TaskImageStateError::Parse {
         path: path.to_path_buf(),
         source,
     })
+}
+
+/// The bytes of `path`; a symbolic link is refused.
+fn read_bytes(path: &Path) -> Result<Vec<u8>, TaskImageStateError> {
+    let mut bytes = Vec::new();
+    open_no_follow(path, OpenOptions::new().read(true))?
+        .read_to_end(&mut bytes)
+        .map_err(|source| io(path, source))?;
+    Ok(bytes)
 }
 
 /// Opens `path` without following a symbolic link at its last component.
@@ -737,8 +771,10 @@ mod tests {
                 to: "sha256:new".into(),
             },
         ]);
+        assert!(skipped.can_skip() && skipped.publishes_only());
         skipped.skip_visible_findings();
         assert!(!skipped.needs_proposal(), "{:?}", skipped.skipped);
+        assert!(!skipped.can_skip() && !skipped.publishes_only());
     }
 
     #[test]

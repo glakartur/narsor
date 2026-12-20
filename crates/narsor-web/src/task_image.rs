@@ -52,17 +52,15 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use narsor_api_client::api::ClientError;
+use narsor_api_client::task_image::text::{finding_lines, target_text, STALE_BUILD};
 use narsor_api_client::task_image::{
-    published_reference, PublicationTarget, PublishOutcome, Result as FlowResult, TaskImageError,
-    TaskImageErrorKind, TaskImageFlow, TaskImageOverview, TaskImageServer, TaskImageSettings,
+    self, PublicationTarget, PublishOutcome, Result as FlowResult, TaskImageError,
+    TaskImageErrorKind, TaskImageFlow, TaskImageOverview, TaskImageServer,
 };
 use narsor_protocol::controller::{
     PublishTaskImageRequest, PublishedTaskImage, TaskImageStatus, TaskSummary,
 };
-use narsor_shared::config::Resolved;
-use narsor_shared::task_image_state::Finding;
 use serde::Serialize;
-use tokio::sync::OwnedMutexGuard;
 
 use crate::gateway::{Gateway, Upstream};
 use crate::settings::TokenMode;
@@ -71,23 +69,13 @@ use crate::settings::TokenMode;
 /// only when the check interval has passed.
 pub const CHECK_TICK: Duration = Duration::from_secs(15 * 60);
 
-/// Why a build was dropped at publication (KTD10).
-const STALE: &str = "Another task image was published after this build was based on the \
-     previous one, so the build was dropped. narsor-web checked again against the new one.";
+/// How the browser names "Check now" in a warning.
+const CHECK_NOW: &str = "Check now runs and accepts it.";
 
 /// Whether the periodic check runs: `web.image_check` is on, and
 /// `narsor-web` has a token of its own to read the published record with.
 pub fn checks_run(image_check: bool, mode: TokenMode, own_token: bool) -> bool {
     image_check && (mode == TokenMode::Server || own_token)
-}
-
-/// The flow's settings from `narsor-web`'s configuration.
-pub fn image_settings(config: &Resolved) -> TaskImageSettings {
-    TaskImageSettings {
-        check_interval: config.image_check_interval(),
-        registry: config.image_registry().map(str::to_string),
-        runtime: None,
-    }
 }
 
 impl TaskImageServer for Upstream {
@@ -171,13 +159,11 @@ struct Activity {
 /// operation at a time, and what the browser is told about it.
 pub struct TaskImageService {
     flow: TaskImageFlow,
-    busy: Arc<tokio::sync::Mutex<()>>,
     activity: Mutex<Activity>,
 }
 
 /// One operation that runs; dropping it lets the next one start.
 struct Running {
-    _guard: OwnedMutexGuard<()>,
     service: Arc<TaskImageService>,
 }
 
@@ -191,7 +177,6 @@ impl TaskImageService {
     pub fn new(flow: TaskImageFlow) -> Arc<Self> {
         Arc::new(Self {
             flow,
-            busy: Arc::new(tokio::sync::Mutex::new(())),
             activity: Mutex::new(Activity::default()),
         })
     }
@@ -204,10 +189,12 @@ impl TaskImageService {
 
     /// Claims the one slot for `operation`; `None` while another runs.
     fn begin(self: &Arc<Self>, operation: Operation) -> Option<Running> {
-        let guard = Arc::clone(&self.busy).try_lock_owned().ok()?;
-        self.activity().running = Some(operation);
+        let mut activity = self.activity();
+        if activity.running.is_some() {
+            return None;
+        }
+        activity.running = Some(operation);
         Some(Running {
-            _guard: guard,
             service: Arc::clone(self),
         })
     }
@@ -258,10 +245,13 @@ impl TaskImageService {
         publication: FlowResult<PublishOutcome>,
     ) -> BuildResult {
         match publication {
-            Ok(PublishOutcome::Published(published)) => {
-                let reference = published_reference(&published).map(str::to_string);
+            Ok(PublishOutcome::Published {
+                record,
+                stale_tasks,
+            }) => {
+                let reference = record.record.image.as_str().map(str::to_string);
                 let mut result = BuildResult::new(BuildEnd::Published, reference.or(image), None);
-                match self.flow.stale_tasks(&published).await {
+                match stale_tasks {
                     Ok(tasks) => {
                         result.stale_tasks = tasks
                             .into_iter()
@@ -280,7 +270,9 @@ impl TaskImageService {
                 if let Err(error) = self.flow.check(false).await {
                     tracing::warn!(%error, "narsor-web: the task image check failed");
                 }
-                BuildResult::new(BuildEnd::Stale, image, Some(STALE.to_string()))
+                let message =
+                    format!("{STALE_BUILD} narsor-web checked again against the new one.");
+                BuildResult::new(BuildEnd::Stale, image, Some(message))
             }
             Ok(PublishOutcome::NothingWaiting) => {
                 BuildResult::new(BuildEnd::Published, image, None)
@@ -301,26 +293,23 @@ impl TaskImageService {
         let state = &overview.state;
         let activity = self.activity();
         let active = overview.target != PublicationTarget::None;
+        let (changes, warnings) = if active {
+            finding_lines(state, CHECK_NOW)
+        } else {
+            Default::default()
+        };
         OverviewView {
             target: TargetView::of(&overview.target),
             record: overview.record.as_ref().map(|published| RecordView {
-                reference: published_reference(published).map(str::to_string),
+                reference: published.record.image.as_str().map(str::to_string),
                 generation: published.generation,
                 published_at: published.published_at,
             }),
             checked_at: state.last_check.as_ref().map(|check| check.checked_at),
-            findings: if active {
-                state.visible_findings().into_iter().cloned().collect()
-            } else {
-                Vec::new()
-            },
-            warnings: state
-                .last_check
-                .iter()
-                .filter(|_| active)
-                .flat_map(|check| check.warnings.clone())
-                .collect(),
+            changes,
+            warnings,
             proposal: active && state.needs_proposal(),
+            publishes_only: active && state.publishes_only(),
             docker_unavailable: active && state.docker_unavailable(),
             pending_publication: active && state.pending_publication.is_some(),
             running: activity.running,
@@ -341,11 +330,13 @@ struct OverviewView {
     target: TargetView,
     record: Option<RecordView>,
     checked_at: Option<DateTime<Utc>>,
-    /// The findings of the last check that are not skipped.
-    findings: Vec<Finding>,
+    /// The changes and warnings of the last check, one safe line each.
+    changes: Vec<String>,
     warnings: Vec<String>,
     /// Something to build or publish: **Build** / **Skip** / **Later**.
     proposal: bool,
+    /// **Publish new version** in place of **Build**: a ready image.
+    publishes_only: bool,
     docker_unavailable: bool,
     pending_publication: bool,
     running: Option<Operation>,
@@ -357,6 +348,8 @@ struct TargetView {
     kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     user: Option<String>,
+    /// The target in words.
+    text: String,
 }
 
 impl TargetView {
@@ -367,7 +360,11 @@ impl TargetView {
             PublicationTarget::Local { user } => ("local", Some(user.to_string())),
             PublicationTarget::Registry { user } => ("registry", Some(user.to_string())),
         };
-        Self { kind, user }
+        Self {
+            kind,
+            user,
+            text: target_text(target),
+        }
     }
 }
 
@@ -469,7 +466,7 @@ async fn build(State(gateway): State<Arc<Gateway>>) -> Response {
 /// **Skip these versions**.
 async fn skip(State(gateway): State<Arc<Gateway>>) -> Response {
     let service = service(&gateway);
-    if let Err(error) = service.flow.skip().await {
+    if let Err(error) = task_image::skip(service.flow.store()).await {
         return refusal(&error);
     }
     service.overview().await
@@ -477,15 +474,14 @@ async fn skip(State(gateway): State<Arc<Gateway>>) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use axum::body::{to_bytes, Body};
     use axum::http::{header, Method};
     use chrono::Duration as ChronoDuration;
     use narsor_api_client::api::token::TokenSource;
     use narsor_api_client::api::ApiClient;
-    use narsor_api_client::task_image::testing::{FakeController, FakeDocker, FakeServer};
-    use narsor_protocol::controller::{ImageCapability, ImageUser};
+    use narsor_api_client::task_image::testing::{component_changed, docker, FlowHarness};
+    use narsor_api_client::task_image::TaskImageSettings;
+    use narsor_protocol::controller::ImageUser;
     use narsor_shared::task_image_state::{LastCheck, TaskImageStateStore};
     use serde_json::Value;
     use tower::ServiceExt as _;
@@ -499,52 +495,23 @@ mod tests {
         gid: 1000,
     };
 
-    struct TempRoot(PathBuf);
-
-    impl TempRoot {
-        fn new() -> Self {
-            let path =
-                std::env::temp_dir().join(format!("narsor-web-image-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TempRoot {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     /// A gateway with the task image service over the doubles; the
     /// controller runs on this computer's Docker daemon.
     struct Harness {
-        root: TempRoot,
-        server: Arc<FakeServer>,
-        controller: Arc<FakeController>,
+        flow: FlowHarness,
         service: Arc<TaskImageService>,
     }
 
     impl Harness {
         fn new() -> Self {
-            let root = TempRoot::new();
-            let server = Arc::new(FakeServer::with_target(Some(ImageCapability::Docker {
-                daemon_id: "daemon".into(),
-                user: USER,
-            })));
-            let controller = Arc::new(FakeController::new(&root.0));
-            let flow = TaskImageFlow::new(
-                server.clone(),
-                controller.clone(),
-                Arc::new(FakeDocker(Some("daemon".into()))),
-                &root.0,
+            let flow = FlowHarness::new(
+                Some(docker("daemon", USER)),
+                Some("daemon"),
                 TaskImageSettings::default(),
             );
             Self {
-                service: TaskImageService::new(flow),
-                root,
-                server,
-                controller,
+                service: TaskImageService::new(flow.flow.clone()),
+                flow,
             }
         }
 
@@ -563,16 +530,13 @@ mod tests {
             }
         }
 
-        fn store(&self) -> TaskImageStateStore {
-            TaskImageStateStore::new(&self.root.0)
+        fn store(&self) -> &TaskImageStateStore {
+            self.flow.store()
         }
 
         fn propose(&self) {
-            *self.controller.findings.lock().unwrap() = vec![Finding::ComponentChanged {
-                component: "glab".into(),
-                from: Some("1.52.0".into()),
-                to: "1.53.0".into(),
-            }];
+            self.flow
+                .finds(vec![component_changed("glab", "1.52.0", "1.53.0")]);
         }
     }
 
@@ -623,8 +587,11 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{checked}");
         assert_eq!(checked["proposal"], true);
         assert_eq!(checked["target"]["kind"], "local");
-        assert_eq!(checked["findings"][0]["component"], "glab");
-        assert_eq!(checked["findings"][0]["to"], "1.53.0");
+        assert_eq!(
+            checked["changes"],
+            serde_json::json!(["glab 1.52.0 → 1.53.0"])
+        );
+        assert_eq!(checked["publishes_only"], false);
 
         let (status, _) = send(
             &router,
@@ -634,8 +601,8 @@ mod tests {
         assert_eq!(status, StatusCode::ACCEPTED);
         let after = settled(&router).await;
 
-        assert_eq!(harness.controller.builds().len(), 1);
-        assert_eq!(harness.server.publications.lock().unwrap().len(), 1);
+        assert_eq!(harness.flow.controller.builds().len(), 1);
+        assert_eq!(harness.flow.server.publications.lock().unwrap().len(), 1);
         assert_eq!(after["last_build"]["outcome"], "published", "{after}");
         assert_eq!(after["record"]["generation"], 1);
     }
@@ -644,7 +611,7 @@ mod tests {
     async fn a_second_build_is_refused_while_one_runs() {
         let harness = Harness::new();
         let router = harness.router(TokenMode::Server, true);
-        let _held = Arc::clone(&harness.service.busy).try_lock_owned().unwrap();
+        let _held = harness.service.begin(Operation::Check).unwrap();
 
         let (status, body) = send(
             &router,
@@ -654,7 +621,7 @@ mod tests {
 
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(body["code"], "task_image_busy");
-        assert!(harness.controller.builds().is_empty());
+        assert!(harness.flow.controller.builds().is_empty());
     }
 
     #[tokio::test]
@@ -672,7 +639,7 @@ mod tests {
         assert_eq!(status, StatusCode::ACCEPTED);
         settled(&router).await;
 
-        let builds = harness.controller.builds();
+        let builds = harness.flow.controller.builds();
         assert_eq!(builds.len(), 1);
         assert_eq!(builds[0].push, None);
         assert_eq!(builds[0].runtime, None);
@@ -699,7 +666,7 @@ mod tests {
         assert_eq!(send(&router, unsigned).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(send(&router, wrong).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(send(&router, foreign).await.0, StatusCode::FORBIDDEN);
-        assert!(harness.controller.builds().is_empty());
+        assert!(harness.flow.controller.builds().is_empty());
     }
 
     #[tokio::test]
@@ -719,7 +686,7 @@ mod tests {
                 );
             }
         }
-        assert!(harness.controller.builds().is_empty());
+        assert!(harness.flow.controller.builds().is_empty());
     }
 
     #[test]
@@ -750,11 +717,7 @@ mod tests {
                 state.last_check = Some(LastCheck {
                     checked_at,
                     baseline_generation: None,
-                    findings: vec![Finding::ComponentChanged {
-                        component: "glab".into(),
-                        from: Some("1.52.0".into()),
-                        to: "1.53.0".into(),
-                    }],
+                    findings: vec![component_changed("glab", "1.52.0", "1.53.0")],
                     warnings: vec!["claude: the script ran longer than 60 s".into()],
                 })
             })
@@ -777,13 +740,13 @@ mod tests {
             body["warnings"][0],
             "claude: the script ran longer than 60 s"
         );
-        assert!(harness.controller.checks.lock().unwrap().is_empty());
+        assert!(harness.flow.controller.checks().is_empty());
     }
 
     #[tokio::test]
     async fn a_tick_publishes_a_waiting_build_then_checks() {
         let harness = Harness::new();
-        *harness.server.publish_failure.lock().unwrap() =
+        *harness.flow.server.publish_failure.lock().unwrap() =
             Some(ClientError::Unavailable("the server restarts".into()));
         harness.service.build().await;
         assert!(harness
@@ -801,9 +764,9 @@ mod tests {
             .unwrap()
             .pending_publication
             .is_none());
-        assert_eq!(harness.server.record().unwrap().generation, 1);
-        assert_eq!(harness.controller.checks.lock().unwrap().len(), 1);
-        let checks = harness.controller.checks.lock().unwrap();
+        assert_eq!(harness.flow.server.record().unwrap().generation, 1);
+        let checks = harness.flow.controller.checks();
+        assert_eq!(checks.len(), 1);
         assert!(!checks[0].manual, "an automatic check is not a manual one");
     }
 
@@ -823,6 +786,6 @@ mod tests {
 
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["proposal"], false);
-        assert_eq!(body["findings"], serde_json::json!([]));
+        assert_eq!(body["changes"], serde_json::json!([]));
     }
 }

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use environment_support::{
     digest, kubernetes_environment, local_environment, pinned as pinned_spec, publish, published,
     published_record, resolver, seed_catalog, seed_task_image, task_image_base, workflow_yaml,
-    TASK_SECRET,
+    KUBERNETES_CAPABILITY, TASK_SECRET,
 };
 use narsor_controller_runtime::environment::{
     assemble, task_resources, ControllerKind, EnvironmentProblem,
@@ -30,7 +30,7 @@ use narsor_engine::environment::{
     LaunchError, LaunchIntent, LaunchResolver, ProfileRecord, ProfileSecret, WorkspaceRequest,
 };
 use narsor_engine::registry::{RepositoryEntry, RepositoryRegistry};
-use narsor_protocol::controller::TaskImageRecord;
+use narsor_protocol::controller::{ImageCapability, TaskImageRecord};
 
 /// A temporary catalogue root that deletes itself.
 struct TempRoot {
@@ -69,7 +69,11 @@ impl TempRoot {
     /// assembles for it from this catalogue.
     fn resolve(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, Refusal> {
         let spec = resolver(&self.path).resolve(intent)?;
-        Ok(pinned_spec(&spec, &kubernetes_environment(&self.path))?)
+        Ok(pinned_spec(
+            &spec,
+            &kubernetes_environment(&self.path),
+            &KUBERNETES_CAPABILITY,
+        )?)
     }
 
     /// Resolves `intent` and pins the environment a local controller that
@@ -86,7 +90,11 @@ impl TempRoot {
         roots: Vec<PathBuf>,
     ) -> Result<TaskLaunchSpec, Refusal> {
         let spec = resolver(&self.path).resolve(intent)?;
-        Ok(pinned_spec(&spec, &local_environment(&self.path, roots))?)
+        Ok(pinned_spec(
+            &spec,
+            &local_environment(&self.path, roots),
+            &ImageCapability::None,
+        )?)
     }
 }
 
@@ -249,6 +257,7 @@ fn a_stored_spec_with_a_repository_image_assembles_with_the_published_task_image
     let environment = assemble(
         &spec,
         &kubernetes_environment(root.path()),
+        &KUBERNETES_CAPABILITY,
         published(root.path()).as_ref(),
     )
     .expect("assembles");
@@ -1474,6 +1483,7 @@ fn refresh(
     assemble(
         launch,
         &kubernetes_environment(root.path()),
+        &KUBERNETES_CAPABILITY,
         published(root.path()).as_ref(),
     )
 }
@@ -1486,6 +1496,7 @@ fn refresh_on_local(
     assemble(
         launch,
         &local_environment(root.path(), vec![root.path().to_path_buf()]),
+        &ImageCapability::None,
         published(root.path()).as_ref(),
     )
 }
@@ -1577,7 +1588,13 @@ fn a_refresh_takes_the_newly_published_image_and_the_configured_bundle() {
     if let ControllerKind::Images { runtime_bundle, .. } = &mut config.kind {
         *runtime_bundle = Some(bundle.clone());
     }
-    let refreshed = assemble(&launch, &config, published(root.path()).as_ref()).expect("refresh");
+    let refreshed = assemble(
+        &launch,
+        &config,
+        &KUBERNETES_CAPABILITY,
+        published(root.path()).as_ref(),
+    )
+    .expect("refresh");
 
     assert_eq!(refreshed.base_image.expect("base image").pinned, newer);
     assert_eq!(refreshed.runtime_bundle.expect("bundle").reference, bundle);

@@ -104,7 +104,7 @@ use narsor_controller_runtime::environment::{
     CatalogLayout, ControllerKind, EnvironmentConfig, SecretLocator,
 };
 use narsor_controller_runtime::{Controller, ControllerConfig};
-use narsor_protocol::controller::{HeartbeatRequest, ImageCapability};
+use narsor_protocol::controller::{HeartbeatRequest, ImageUser};
 use narsor_shared::config::local_controller::{self, LocalMode};
 use narsor_shared::config::{Flags, HarnessHome, HomeMode, Resolved, SettingKey, Source};
 use paths::{ControllerStatePaths, ControllerWorkPaths};
@@ -667,9 +667,6 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
             workspace_roots: setup.workspace_roots.iter().map(PathBuf::from).collect(),
         },
         secret_locator: SecretLocator::ByName,
-        // Filled in at every assembly from the work mode
-        // (`LocalBackend::docker_capability`).
-        image_capability: ImageCapability::None,
     });
     if place == ControlPlanePlace::Remote {
         backend_config.stored_secrets_only = Some(secrets::SecretStore::of(&state));
@@ -762,13 +759,11 @@ fn container_mode(
     state_root: PathBuf,
     config_file: Option<PathBuf>,
 ) -> ContainerMode {
-    // SAFETY: `getuid` and `getgid` take nothing and cannot fail.
-    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     ContainerMode {
         images: image::TaskImages::new(docker, state, Some(&state_root)),
         secrets: secrets::SecretStore::of(state),
         state_root,
-        user: container::docker::UserIds { uid, gid },
+        user: current_user().into(),
         host_home: std::env::var_os("HOME")
             .filter(|home| !home.is_empty())
             .map(PathBuf::from),
@@ -776,6 +771,13 @@ fn container_mode(
         runner_args: Vec::new(),
         start_window: container::DEFAULT_START_WINDOW,
     }
+}
+
+/// The user this process runs as.
+fn current_user() -> ImageUser {
+    // SAFETY: `getuid` and `getgid` take nothing and cannot fail.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    ImageUser { uid, gid }
 }
 
 /// The checks of every launch spec from a control plane beyond this

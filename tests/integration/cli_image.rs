@@ -2,73 +2,28 @@
 //! shared task image flow, with doubles of the owner API, the one-shot
 //! controller (it writes the real state file) and the Docker daemon.
 
-use std::path::PathBuf;
-use std::sync::Arc;
-
 use clap::Parser;
 use narsor::api::ClientError;
 use narsor::cli::commands::operate;
 use narsor::cli::{Cli, ImageCommand};
-use narsor_api_client::task_image::testing::{task, FakeController, FakeDocker, FakeServer};
-use narsor_api_client::task_image::{TaskImageFlow, TaskImageSettings};
+use narsor_api_client::task_image::testing::{component_changed, docker, task, FlowHarness};
+use narsor_api_client::task_image::TaskImageSettings;
 use narsor_protocol::controller::{ImageCapability, ImageUser};
 use narsor_shared::task_image_state::Finding;
 
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("narsor-cli-image-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-struct Fixture {
-    _dir: TempDir,
-    server: Arc<FakeServer>,
-    controller: Arc<FakeController>,
-    flow: TaskImageFlow,
-}
-
-/// A local Docker controller on this computer's daemon.
-fn fixture(target: ImageCapability) -> Fixture {
-    let dir = TempDir::new();
-    let server = Arc::new(FakeServer::with_target(Some(target)));
-    let controller = Arc::new(FakeController::new(&dir.0));
-    let flow = TaskImageFlow::new(
-        server.clone(),
-        controller.clone(),
-        Arc::new(FakeDocker(Some("daemon-a".into()))),
-        &dir.0,
-        TaskImageSettings {
-            check_interval: Some(86_400),
-            registry: None,
-            runtime: None,
-        },
-    );
-    Fixture {
-        _dir: dir,
-        server,
-        controller,
-        flow,
-    }
+/// A controller of `target`, on this computer's Docker daemon `daemon-a`.
+fn fixture(target: ImageCapability) -> FlowHarness {
+    FlowHarness::new(Some(target), Some("daemon-a"), TaskImageSettings::default())
 }
 
 fn local_docker() -> ImageCapability {
-    ImageCapability::Docker {
-        daemon_id: "daemon-a".into(),
-        user: ImageUser {
+    docker(
+        "daemon-a",
+        ImageUser {
             uid: 1000,
             gid: 1000,
         },
-    }
+    )
 }
 
 fn check() -> ImageCommand {
@@ -87,18 +42,14 @@ fn build() -> ImageCommand {
 
 #[tokio::test]
 async fn image_check_exits_3_while_a_change_is_proposed_and_0_without_one() {
-    let glab = Finding::ComponentChanged {
-        component: "glab".into(),
-        from: Some("1.52.0".into()),
-        to: "1.53.0".into(),
-    };
+    let glab = component_changed("glab", "1.52.0", "1.53.0");
     let unknown = Finding::ComponentUnknown {
         component: "claude".into(),
         warning: "the script failed".into(),
     };
     for (findings, exit_code) in [(vec![glab, unknown.clone()], 3), (vec![unknown], 0)] {
         let fx = fixture(local_docker());
-        *fx.controller.findings.lock().unwrap() = findings;
+        fx.finds(findings);
 
         let outcome = operate(&fx.flow, check()).await.expect("checked");
 

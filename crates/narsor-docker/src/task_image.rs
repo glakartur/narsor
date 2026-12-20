@@ -31,85 +31,9 @@ use narsor_protocol::controller::{
 use narsor_shared::task_image_state::Finding;
 use sha2::{Digest as _, Sha256};
 
-use crate::docker::{BuildRequest, DockerError, DockerTransport, ImageInfo, UserIds};
-
-/// Why a build ended without an image.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BuildFailure {
-    /// What failed.
-    pub message: String,
-    /// Whether the cause may pass on its own (the daemon or the registry
-    /// did not answer), so trying again later may succeed.
-    pub retryable: bool,
-}
-
-impl BuildFailure {
-    /// A failure that does not pass on its own.
-    pub fn permanent(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            retryable: false,
-        }
-    }
-}
-
-/// The `version` output of every component of `image` that has a script,
-/// each run with `timeout` and at most `cap` bytes of output kept. A script
-/// that fails keeps its output from `previous`, if any, and is logged.
-pub fn check_versions(
-    image: &TaskImage,
-    previous: &BTreeMap<String, String>,
-    timeout: Duration,
-    cap: usize,
-) -> BTreeMap<String, String> {
-    check_versions_reporting(
-        image,
-        previous,
-        timeout,
-        cap,
-        &mut |component, error, kept| {
-            let kept = if kept {
-                "its previous version"
-            } else {
-                "an empty version"
-            };
-            tracing::warn!(
-                "task image: the version script of component '{component}' {error}; keeping {kept}"
-            );
-        },
-    )
-}
-
-/// [`check_versions`], each failing script handed to `report`: the
-/// component, why, and whether a previous output is kept (else the build
-/// argument is empty).
-pub fn check_versions_reporting(
-    image: &TaskImage,
-    previous: &BTreeMap<String, String>,
-    timeout: Duration,
-    cap: usize,
-    report: &mut dyn FnMut(&str, &str, bool),
-) -> BTreeMap<String, String> {
-    let mut versions = BTreeMap::new();
-    for component in &image.components {
-        let Some(script) = &component.version else {
-            continue;
-        };
-        match run_version_script(script, timeout, cap) {
-            Ok(output) => {
-                versions.insert(component.name.clone(), output);
-            }
-            Err(error) => {
-                let kept = previous.get(&component.name);
-                report(&component.name, &error.to_string(), kept.is_some());
-                if let Some(output) = kept {
-                    versions.insert(component.name.clone(), output.clone());
-                }
-            }
-        }
-    }
-    versions
-}
+use crate::docker::{
+    kill_group, BuildRequest, DockerError, DockerResult, DockerTransport, ImageInfo, UserIds,
+};
 
 /// Builds `image` for `user` in the fresh directory `context` as `tag`,
 /// with `versions` as the components' build arguments and `labels` on the
@@ -122,7 +46,7 @@ pub fn build(
     versions: &BTreeMap<String, String>,
     tag: String,
     labels: BTreeMap<String, String>,
-) -> Result<ImageInfo, BuildFailure> {
+) -> Result<ImageInfo, String> {
     let result = build_in(docker, context, image, user, versions, tag, labels);
     let _ = fs::remove_dir_all(context);
     result
@@ -136,11 +60,10 @@ fn build_in(
     versions: &BTreeMap<String, String>,
     tag: String,
     labels: BTreeMap<String, String>,
-) -> Result<ImageInfo, BuildFailure> {
-    check_definition(image).map_err(BuildFailure::permanent)?;
-    write_context(context, image, user).map_err(|error| {
-        BuildFailure::permanent(format!("cannot write the build context: {error}"))
-    })?;
+) -> Result<ImageInfo, String> {
+    check_definition(image)?;
+    write_context(context, image, user)
+        .map_err(|error| format!("cannot write the build context: {error}"))?;
     let request = BuildRequest {
         context: context.to_path_buf(),
         dockerfile: None,
@@ -173,16 +96,9 @@ pub const IMAGE_USER: &str = "narsor";
 pub const VERSION_SCRIPT_ENV: [&str; 3] = ["PATH", "HOME", "LANG"];
 
 /// The failure of a build: the component whose layer failed, when the build
-/// output names its script, else the build error. Only a daemon that did not
-/// answer or a registry that could not be reached is retryable.
-pub fn build_failure(components: &[TaskImageComponent], error: &DockerError) -> BuildFailure {
+/// output names its script, else the build error.
+fn build_failure(components: &[TaskImageComponent], error: &DockerError) -> String {
     let text = error.to_string();
-    if matches!(error, DockerError::Unreachable(_)) {
-        return BuildFailure {
-            message: format!("the task image build failed: {text}"),
-            retryable: true,
-        };
-    }
     // The failing step is named last (BuildKit ends with the failing
     // command and the Dockerfile excerpt).
     let failed = components
@@ -193,35 +109,12 @@ pub fn build_failure(components: &[TaskImageComponent], error: &DockerError) -> 
         })
         .max_by_key(|(at, _)| *at);
     match failed {
-        Some((_, component)) => BuildFailure::permanent(format!(
+        Some((_, component)) => format!(
             "the install script of component '{}' failed while building the task image: {text}",
             component.name
-        )),
-        None => BuildFailure {
-            retryable: is_network_failure(&text),
-            message: format!("the task image build failed: {text}"),
-        },
+        ),
+        None => format!("the task image build failed: {text}"),
     }
-}
-
-/// Whether a build error says the registry or the network could not be
-/// reached (pulling the base, typically), which may pass on its own.
-pub fn is_network_failure(text: &str) -> bool {
-    const NETWORK: [&str; 11] = [
-        "failed to resolve source metadata",
-        "failed to do request",
-        "dial tcp",
-        "i/o timeout",
-        "tls handshake timeout",
-        "connection refused",
-        "connection reset by peer",
-        "temporary failure in name resolution",
-        "no such host",
-        "toomanyrequests",
-        "503 service unavailable",
-    ];
-    let lower = text.to_lowercase();
-    NETWORK.iter().any(|marker| lower.contains(marker))
 }
 
 /// Refuses what would change the Dockerfile's structure: a base with
@@ -379,17 +272,6 @@ pub fn run_version_script(
     Ok(String::from_utf8_lossy(&output).trim().to_string())
 }
 
-pub fn kill_group(child: &mut std::process::Child) {
-    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: a plain signal to the process group the child leads.
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 pub fn create_private_dir(path: &Path) -> io::Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
@@ -481,9 +363,12 @@ pub struct CheckOutcome {
 ///   differs and the script findings do not already explain it (the
 ///   component names and the base reference are unchanged).
 /// - No record: [`Finding::NotPublished`], and every version is a change.
+///
+/// `available` is what [`DockerTransport::check_available`] answered.
 pub fn check(
     input: CheckInput<'_>,
     docker: &dyn DockerTransport,
+    available: &DockerResult<String>,
     run_script: ScriptRunner<'_>,
 ) -> CheckOutcome {
     let image = input.image;
@@ -535,7 +420,7 @@ pub fn check(
             }
         }
     }
-    check_base(image, input.baseline, docker, &mut outcome);
+    check_base(image, input.baseline, docker, available, &mut outcome);
     outcome.findings.extend(component_findings);
     outcome
 }
@@ -605,11 +490,11 @@ fn check_base(
     image: &TaskImage,
     baseline: Option<&TaskImageRecord>,
     docker: &dyn DockerTransport,
+    available: &DockerResult<String>,
     outcome: &mut CheckOutcome,
 ) {
     let reference = &image.base.reference;
-    let available = docker.check_available();
-    if let Err(error) = &available {
+    if let Err(error) = available {
         // `BaseSkipped` also tells the frontends that Docker is not
         // available, so it is reported for a base named by digest too.
         outcome.findings.push(Finding::BaseSkipped);
@@ -667,20 +552,25 @@ fn check_base(
 pub fn script_hash(component: &TaskImageComponent) -> String {
     let texts =
         serde_json::to_vec(&(&component.install, &component.version)).expect("strings serialize");
-    format!("sha256:{}", hex(&Sha256::digest(texts)))
+    format!("sha256:{}", sha256_hex(texts))
 }
 
 /// `sha256:<64 hex>` of a `version` script text: what the user accepts for
 /// a catalog set script (KTD11).
 pub fn version_script_hash(script: &str) -> String {
-    format!("sha256:{}", hex(&Sha256::digest(script.as_bytes())))
+    format!("sha256:{}", sha256_hex(script))
 }
 
 /// The sha256 (64 lower-case hex digits) of the sealed definition: the
 /// `definition_hash` of its published record, and the key of its images.
 pub fn definition_hash(image: &TaskImage) -> String {
     let canonical = serde_json::to_vec(image).expect("a task image serializes");
-    hex(&Sha256::digest(canonical))
+    sha256_hex(canonical)
+}
+
+/// The sha256 of `bytes` as 64 lower-case hex digits.
+pub fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
+    hex(&Sha256::digest(bytes))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -775,46 +665,6 @@ mod tests {
             version: version.map(str::to_string),
             secrets: Vec::new(),
             home: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn only_a_daemon_or_registry_that_did_not_answer_makes_a_build_retryable() {
-        let components = [component("glab", None)];
-        let failed = |message: &str| DockerError::Failed {
-            command: "docker build".into(),
-            message: message.into(),
-        };
-        let cases = [
-            (
-                DockerError::Unreachable("`docker build` did not answer within 900s".into()),
-                true,
-            ),
-            (
-                failed(
-                    "failed to resolve source metadata for docker.io/library/debian: dial tcp: \
-                     lookup registry-1.docker.io: Temporary failure in name resolution",
-                ),
-                true,
-            ),
-            (
-                failed(
-                    "process \"/bin/sh -c sh /opt/narsor/components/glab.sh\" did not complete \
-                     successfully: exit code: 1",
-                ),
-                false,
-            ),
-            (
-                failed("dockerfile parse error on line 3: unknown instruction"),
-                false,
-            ),
-        ];
-        for (error, retryable) in cases {
-            assert_eq!(
-                build_failure(&components, &error).retryable,
-                retryable,
-                "{error}"
-            );
         }
     }
 

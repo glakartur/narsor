@@ -5,7 +5,7 @@
 //! ([`narsor_shared::task_image_state`]); they publish it themselves.
 //!
 //! ```text
-//! check  lock → due? → check against the baseline → LastCheck
+//! check  lock → due, or a new baseline? → check against it → LastCheck
 //! build  lock → versions and base digest → build (+ push) → record
 //!        waiting for publication
 //! ```
@@ -14,7 +14,6 @@
 //! and then sees the fresh result. Exit codes: 0 done, 1 failure, 2 usage.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -22,9 +21,9 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use clap::Args;
 use narsor_docker::task_image::{
-    self, check, definition_hash, published_record, run_version_script_checked, BuiltTaskImage,
-    CheckInput, CheckMode, CheckOutcome, ScriptRunner, BUILT_AT_LABEL, DEFINITION_LABEL,
-    MANAGED_LABEL,
+    self, check, definition_hash, published_record, run_version_script_checked, sha256_hex,
+    BuiltTaskImage, CheckInput, CheckMode, CheckOutcome, ScriptRunner, BUILT_AT_LABEL,
+    DEFINITION_LABEL, MANAGED_LABEL,
 };
 use narsor_model::domain::runtime_catalog::RuntimeCatalog;
 use narsor_model::domain::task_image_record::record_problems;
@@ -33,19 +32,18 @@ use narsor_protocol::controller::{
     reference_credentials_problem, ImageUser, PublishedTaskImage, TaskImageReference,
 };
 use narsor_shared::catalog_paths::CatalogPaths;
+use narsor_shared::config::file::value_from_text;
 use narsor_shared::config::local_controller;
-use narsor_shared::config::settings::IMAGE_CHECK_OFF;
-use narsor_shared::config::{Flags, Resolved, Scope, Section, SettingKey, NO_LIMIT};
+use narsor_shared::config::{Flags, Resolved, Scope, Section, SettingKey};
 use narsor_shared::task_image_state::{
     is_due, read_baseline_file, Finding, LastCheck, PendingPublication, TaskImageState,
     TaskImageStateError, TaskImageStateLock, TaskImageStateStore,
 };
-use sha2::{Digest as _, Sha256};
 
-use super::container::docker::{DockerCli, DockerTransport};
+use super::container::docker::{DockerCli, DockerResult, DockerTransport};
 use super::container::image::{controller_id, CONTROLLER_LABEL};
 use super::paths::ControllerStatePaths;
-use super::state_root;
+use super::{current_user, state_root};
 use crate::controller::ControllerError;
 
 /// The repository name of a built task image, below the registry prefix
@@ -63,36 +61,36 @@ const IMAGE_SCOPE: Scope = Scope::new(
 /// What the stderr line says while another program holds the state lock.
 const WAITING: &str = "A task image check is in progress; waiting…";
 
-/// Arguments of `narsor-controller local image check`.
+/// What `local image check` and `local image build` both read.
 #[derive(Debug, Clone, Args)]
-pub struct ImageCheckArgs {
+pub struct ImageSourceArgs {
     /// The state root the task image state lives below. Defaults to
     /// `$XDG_STATE_HOME/narsor`.
     #[arg(long, value_name = "DIRECTORY")]
     pub state_root: Option<PathBuf>,
 
-    /// Refused: replaced by `--state-root`.
-    #[arg(long, hide = true, value_name = "FILE")]
-    pub credential_file: Option<PathBuf>,
-
-    /// Check even when the last check is younger than the interval.
-    #[arg(long)]
-    pub force: bool,
-
-    /// "Check now": run every `version` script, also a changed one of a
-    /// catalog set, and accept it. Implies `--force`.
-    #[arg(long)]
-    pub manual: bool,
-
-    /// The published record to compare against (JSON). Defaults to the
-    /// state's `baseline.json`; a missing default file is "nothing is
-    /// published".
-    #[arg(long, value_name = "FILE")]
-    pub baseline: Option<PathBuf>,
-
-    /// The runtime.yaml to check (default: `{catalog}/runtime/runtime.yaml`).
+    /// The runtime.yaml with the definition (default:
+    /// `{catalog}/runtime/runtime.yaml`).
     #[arg(long, value_name = "FILE")]
     pub runtime: Option<PathBuf>,
+
+    /// The published record to compare against and replace (JSON).
+    /// Defaults to the state's `baseline.json`; a missing default file is
+    /// "nothing is published".
+    #[arg(long, value_name = "FILE")]
+    pub baseline: Option<PathBuf>,
+}
+
+/// Arguments of `narsor-controller local image check`.
+#[derive(Debug, Clone, Args)]
+pub struct ImageCheckArgs {
+    #[command(flatten)]
+    pub source: ImageSourceArgs,
+
+    /// "Check now": run at once, every `version` script, also a changed one
+    /// of a catalog set, and accept it.
+    #[arg(long)]
+    pub manual: bool,
 
     /// How old the last check may be before a new one runs, or `off`
     /// (default: `client.image.check_interval`).
@@ -103,14 +101,8 @@ pub struct ImageCheckArgs {
 /// Arguments of `narsor-controller local image build`.
 #[derive(Debug, Clone, Args)]
 pub struct ImageBuildArgs {
-    /// The state root the task image state lives below. Defaults to
-    /// `$XDG_STATE_HOME/narsor`.
-    #[arg(long, value_name = "DIRECTORY")]
-    pub state_root: Option<PathBuf>,
-
-    /// Refused: replaced by `--state-root`.
-    #[arg(long, hide = true, value_name = "FILE")]
-    pub credential_file: Option<PathBuf>,
+    #[command(flatten)]
+    pub source: ImageSourceArgs,
 
     /// Push the image to this registry prefix (`registry.example/team`)
     /// and record it by digest. Without it the record names the local
@@ -122,38 +114,30 @@ pub struct ImageBuildArgs {
     /// `UID:GID` (default: the current user).
     #[arg(long, value_name = "UID:GID")]
     pub user: Option<String>,
-
-    /// The runtime.yaml to build (default: `{catalog}/runtime/runtime.yaml`).
-    #[arg(long, value_name = "FILE")]
-    pub runtime: Option<PathBuf>,
-
-    /// The published record the build replaces (JSON). Defaults to the
-    /// state's `baseline.json`.
-    #[arg(long, value_name = "FILE")]
-    pub baseline: Option<PathBuf>,
 }
 
 /// `local image check` with the `docker` CLI and the real scripts.
 pub(super) fn image_check(args: &ImageCheckArgs) -> Result<(), ControllerError> {
-    let root = state_root(args.state_root.as_deref(), args.credential_file.as_deref())?;
+    let root = state_root(args.source.state_root.as_deref(), None)?;
     let config = read_config()?;
     let interval = match &args.interval {
-        Some(text) => parse_interval(text)?,
-        None => config.image_check_interval().map(Duration::from_secs),
+        Some(text) => value_from_text(SettingKey::ClientImageCheckInterval, text)
+            .map_err(|problem| ControllerError::usage(format!("--interval: {problem}")))?
+            .as_duration()
+            .flatten(),
+        None => config.image_check_interval(),
     };
-    let sources = Sources::of(&root, &config, args.runtime.clone(), args.baseline.clone());
     let request = CheckRequest {
         mode: if args.manual {
             CheckMode::Manual
         } else {
             CheckMode::Automatic
         },
-        force: args.force || args.manual,
-        interval,
+        interval: interval.map(Duration::from_secs),
         now: Utc::now(),
     };
     let run = run_check(
-        &sources,
+        &Sources::of(&root, &args.source, &config),
         &DockerCli::default(),
         &run_version_script_checked,
         &request,
@@ -168,7 +152,7 @@ pub(super) fn image_check(args: &ImageCheckArgs) -> Result<(), ControllerError> 
 
 /// `local image build` with the `docker` CLI and the real scripts.
 pub(super) fn image_build(args: &ImageBuildArgs) -> Result<(), ControllerError> {
-    let root = state_root(args.state_root.as_deref(), args.credential_file.as_deref())?;
+    let root = state_root(args.source.state_root.as_deref(), None)?;
     let user = match &args.user {
         Some(text) => ImageUser::parse(text).map_err(|problem| {
             ControllerError::usage(format!("--user: {problem}, for example 1000:1000"))
@@ -176,8 +160,7 @@ pub(super) fn image_build(args: &ImageBuildArgs) -> Result<(), ControllerError> 
         None => current_user(),
     };
     let push = args.push.as_deref().map(registry_prefix).transpose()?;
-    let config = read_config()?;
-    let sources = Sources::of(&root, &config, args.runtime.clone(), args.baseline.clone());
+    let sources = Sources::of(&root, &args.source, &read_config()?);
     let request = BuildRequest {
         push,
         user,
@@ -212,19 +195,15 @@ pub(super) struct Sources {
 }
 
 impl Sources {
-    fn of(
-        root: &Path,
-        config: &Resolved,
-        runtime: Option<PathBuf>,
-        baseline: Option<PathBuf>,
-    ) -> Self {
+    fn of(root: &Path, args: &ImageSourceArgs, config: &Resolved) -> Self {
         let catalog = local_controller::catalog(config, Some(config.catalog_dir()))
             .unwrap_or_else(|| config.catalog_dir().to_path_buf());
         Self {
             store: TaskImageStateStore::new(root),
-            runtime: runtime.unwrap_or_else(|| catalog.join("runtime").join("runtime.yaml")),
+            runtime: (args.runtime.clone())
+                .unwrap_or_else(|| CatalogPaths::new(&catalog).runtime_file()),
             catalog,
-            baseline,
+            baseline: args.baseline.clone(),
         }
     }
 
@@ -286,9 +265,8 @@ struct Definition {
 /// One `check`.
 #[derive(Debug, Clone)]
 pub(super) struct CheckRequest {
+    /// [`CheckMode::Manual`] also checks inside the interval.
     pub mode: CheckMode,
-    /// Check even inside the interval.
-    pub force: bool,
     /// `None`: no automatic check at all.
     pub interval: Option<Duration>,
     pub now: DateTime<Utc>,
@@ -303,8 +281,10 @@ pub(super) struct CheckRun {
     pub state: TaskImageState,
 }
 
-/// `check`: under the lock, unless the last check is still fresh, compares
-/// the definition with the baseline and writes the result.
+/// `check`: under the lock, compares the definition with the baseline and
+/// writes the result. It skips the check while the last one is still fresh
+/// and was made against the same published record: a record published
+/// since then makes its proposals stale, so it checks at once.
 pub(super) fn run_check(
     sources: &Sources,
     docker: &dyn DockerTransport,
@@ -314,34 +294,40 @@ pub(super) fn run_check(
 ) -> Result<CheckRun, ControllerError> {
     let lock = lock_state(&sources.store, waiting)?;
     let mut state = sources.store.read().map_err(state_error)?;
-    let last = state.last_check.as_ref().map(|check| check.checked_at);
-    if !request.force && !is_due(request.now, last, request.interval) {
+    let last = state.last_check.as_ref();
+    let due = request.mode == CheckMode::Manual
+        || is_due(
+            request.now,
+            last.map(|check| check.checked_at),
+            request.interval,
+        );
+    let baseline = sources.baseline()?;
+    let baseline_generation = baseline.as_ref().map(|published| published.generation);
+    let record_changed = last.is_some_and(|check| check.baseline_generation != baseline_generation);
+    if !due && !record_changed {
         return Ok(CheckRun {
             checked: false,
             state,
         });
     }
     let definition = sources.definition()?;
-    let baseline = sources.baseline()?;
-    let outcome = check(
-        CheckInput {
-            image: &definition.image,
-            set_scripts: &definition.set_scripts,
-            baseline: baseline.as_ref().map(|published| &published.record),
-            mode: request.mode,
-            accepted_set_scripts: &state.accepted_set_scripts,
-        },
+    let outcome = check_against(
+        &definition,
+        baseline.as_ref(),
+        request.mode,
+        &state,
         docker,
+        &docker.check_available(),
         run_script,
     );
     state.last_check = Some(LastCheck {
         checked_at: request.now,
-        baseline_generation: baseline.as_ref().map(|published| published.generation),
+        baseline_generation,
         findings: outcome.findings,
         warnings: outcome.warnings,
     });
     state.accepted_set_scripts.extend(outcome.newly_accepted);
-    write_state(&sources.store, &lock, &state)?;
+    sources.store.write(&lock, &state).map_err(state_error)?;
     Ok(CheckRun {
         checked: true,
         state,
@@ -389,21 +375,22 @@ pub(super) fn run_build(
     if request.push.is_some() {
         refuse_home(&definition.image)?;
     }
-    docker
-        .check_available()
-        .map_err(|error| ControllerError::failure(format!("Docker is not available: {error}")))?;
+    let available = docker.check_available();
+    if let Err(error) = &available {
+        return Err(ControllerError::failure(format!(
+            "Docker is not available: {error}"
+        )));
+    }
     let lock = lock_state(&sources.store, waiting)?;
     let mut state = sources.store.read().map_err(state_error)?;
     let baseline = sources.baseline()?;
-    let outcome = check(
-        CheckInput {
-            image: &definition.image,
-            set_scripts: &definition.set_scripts,
-            baseline: baseline.as_ref().map(|published| &published.record),
-            mode: CheckMode::Manual,
-            accepted_set_scripts: &state.accepted_set_scripts,
-        },
+    let outcome = check_against(
+        &definition,
+        baseline.as_ref(),
+        CheckMode::Manual,
+        &state,
         docker,
+        &available,
         run_script,
     );
     for warning in &outcome.warnings {
@@ -415,11 +402,7 @@ pub(super) fn run_build(
         build_image(sources, docker, &definition.image, &outcome, request)?
     };
     let summary = BuildSummary {
-        image: match &image {
-            TaskImageReference::Registry { reference } => reference.clone(),
-            TaskImageReference::Local { id, .. } => id.clone(),
-            TaskImageReference::Unrecognized => String::new(),
-        },
+        image: image.as_str().unwrap_or_default().to_string(),
         pushed,
     };
     let record = published_record(
@@ -460,8 +443,33 @@ pub(super) fn run_build(
             .collect(),
         warnings: outcome.warnings,
     });
-    write_state(&sources.store, &lock, &state)?;
+    sources.store.write(&lock, &state).map_err(state_error)?;
     Ok(summary)
+}
+
+/// Compares the sealed definition with `baseline`, with the set scripts the
+/// user accepted in `state`.
+fn check_against(
+    definition: &Definition,
+    baseline: Option<&PublishedTaskImage>,
+    mode: CheckMode,
+    state: &TaskImageState,
+    docker: &dyn DockerTransport,
+    available: &DockerResult<String>,
+    run_script: ScriptRunner<'_>,
+) -> CheckOutcome {
+    check(
+        CheckInput {
+            image: &definition.image,
+            set_scripts: &definition.set_scripts,
+            baseline: baseline.map(|published| &published.record),
+            mode,
+            accepted_set_scripts: &state.accepted_set_scripts,
+        },
+        docker,
+        available,
+        run_script,
+    )
 }
 
 /// A registry image runs on another computer: a component that copies
@@ -555,7 +563,7 @@ fn build_image(
         tag.clone(),
         labels,
     )
-    .map_err(|failure| ControllerError::failure(failure.message))?;
+    .map_err(ControllerError::failure)?;
     match &request.push {
         Some(prefix) => {
             let reference = docker.push_image(&tag).map_err(|error| {
@@ -609,21 +617,14 @@ fn tool_references(
 /// The sha256 (hex) over the base digest and the build arguments: the
 /// content part of the tag.
 fn content_hash(base_digest: Option<&str>, build_args: &[(String, String)]) -> String {
-    let mut content = Sha256::new();
-    content.update(base_digest.unwrap_or_default());
+    let mut content = base_digest.unwrap_or_default().as_bytes().to_vec();
     for (key, value) in build_args {
-        content.update([0]);
-        content.update(key);
-        content.update([0]);
-        content.update(value);
+        for part in [key, value] {
+            content.push(0);
+            content.extend_from_slice(part.as_bytes());
+        }
     }
-    content
-        .finalize()
-        .iter()
-        .fold(String::new(), |mut text, byte| {
-            let _ = write!(text, "{byte:02x}");
-            text
-        })
+    sha256_hex(content)
 }
 
 /// Takes the state lock; when another program holds it, calls `waiting`
@@ -639,14 +640,6 @@ fn lock_state(
     store.lock().map_err(state_error)
 }
 
-fn write_state(
-    store: &TaskImageStateStore,
-    lock: &TaskImageStateLock,
-    state: &TaskImageState,
-) -> Result<(), ControllerError> {
-    store.write(lock, state).map_err(state_error)
-}
-
 fn state_error(error: TaskImageStateError) -> ControllerError {
     ControllerError::failure(format!("task image state: {error}"))
 }
@@ -660,20 +653,6 @@ fn read_config() -> Result<Resolved, ControllerError> {
         return Err(ControllerError::usage(errors.join("\n")));
     }
     Ok(resolved)
-}
-
-/// `--interval`: a duration (`3600`, `24h`), or `off` for no automatic
-/// check.
-fn parse_interval(text: &str) -> Result<Option<Duration>, ControllerError> {
-    let written = text.trim();
-    if written.eq_ignore_ascii_case(IMAGE_CHECK_OFF) || written.eq_ignore_ascii_case(NO_LIMIT) {
-        return Ok(None);
-    }
-    narsor_shared::config::duration::parse_duration(written)
-        .map(|seconds| Some(Duration::from_secs(seconds)))
-        .map_err(|error| {
-            ControllerError::usage(format!("--interval: {error}; or '{IMAGE_CHECK_OFF}'"))
-        })
 }
 
 /// `--push`: a lower-case registry and path without credentials, which
@@ -694,13 +673,6 @@ fn registry_prefix(text: &str) -> Result<String, ControllerError> {
             "--push {prefix:?} is not a registry prefix: {error}"
         ))),
     }
-}
-
-/// The user this command runs as.
-fn current_user() -> ImageUser {
-    // SAFETY: `getuid` and `getgid` take nothing and cannot fail.
-    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-    ImageUser { uid, gid }
 }
 
 #[cfg(test)]

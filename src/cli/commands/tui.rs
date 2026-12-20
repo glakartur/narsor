@@ -22,7 +22,10 @@ pub fn tui(config: &Resolved, flags: &Flags, target: &crate::api::ServerTarget) 
         .tui_refresh_interval()
         .map(std::time::Duration::from_secs);
     let connection_name = target.server.clone().unwrap_or_else(|| "local".to_string());
-    let task_image = Some((state.to_path_buf(), super::image_settings(config)));
+    let task_image = Some((
+        state.to_path_buf(),
+        narsor_api_client::task_image::TaskImageSettings::from_config(config),
+    ));
     tokio::task::block_in_place(move || {
         handle.block_on(async {
             let client = crate::api::connect(target, state, flags)

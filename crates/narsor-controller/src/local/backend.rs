@@ -509,17 +509,13 @@ impl LocalBackend {
                 narsor_shared::config::SettingKey::LocalControllerCatalog
             )
         })?;
-        let image_capability = self.docker_capability(true).ok_or_else(|| {
+        let capability = self.docker_capability(true).ok_or_else(|| {
             "the docker work mode cannot read the id of its Docker daemon, which tells \
              whether a published local image is in it; check that Docker runs"
                 .to_string()
         })?;
-        let config = EnvironmentConfig {
-            image_capability,
-            ..config.clone()
-        };
-        let environment =
-            assemble(spec, &config, task_image).map_err(|problem| problem.to_string())?;
+        let environment = assemble(spec, config, &capability, task_image)
+            .map_err(|problem| problem.to_string())?;
         check_home_sources(
             &environment,
             &config.catalog_dir,
@@ -809,7 +805,6 @@ mod tests {
                 workspace_roots: Vec::new(),
             },
             secret_locator: SecretLocator::ByName,
-            image_capability: narsor_protocol::controller::ImageCapability::None,
         });
         config.stored_secrets_only = Some(store.clone());
         scratch.backend = LocalBackend::new(config);
@@ -917,7 +912,6 @@ mod tests {
                 workspace_roots: Vec::new(),
             },
             secret_locator: SecretLocator::ByName,
-            image_capability: narsor_protocol::controller::ImageCapability::None,
         });
         config.own_environments_only = true;
         scratch.backend = LocalBackend::new(config.clone());

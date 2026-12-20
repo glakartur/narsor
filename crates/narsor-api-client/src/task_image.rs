@@ -28,14 +28,21 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use narsor_protocol::controller::{
     ImageCapability, ImageUser, PublishTaskImageRequest, PublishedTaskImage, TaskActionId,
-    TaskImageReference, TaskImageStatus, TaskSummary, TASK_IMAGE_GENERATION_CONFLICT_CODE,
+    TaskImageStatus, TaskSummary, TASK_IMAGE_GENERATION_CONFLICT_CODE,
 };
 use narsor_shared::api_error::ClientError;
+use narsor_shared::config::Resolved;
 use narsor_shared::task_image_state::{TaskImageState, TaskImageStateError, TaskImageStateStore};
 use serde::Deserialize;
+use tokio::sync::OnceCell;
 
 use crate::api::launch::sibling_executable;
 use crate::api::ApiClient;
+
+pub mod text;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 
 /// The binary that checks and builds the task image.
 pub const CONTROLLER_BINARY: &str = "narsor-controller";
@@ -146,9 +153,6 @@ pub struct CheckCommand {
     /// "Check now": ignores the interval, runs and accepts changed catalog
     /// set scripts.
     pub manual: bool,
-    /// Checks even when the last check is fresh, without the "Check now"
-    /// acceptance of changed set scripts.
-    pub force: bool,
     /// Seconds between automatic checks; `None` is `off`.
     pub interval: Option<u64>,
 }
@@ -175,8 +179,6 @@ impl CheckCommand {
         }
         if self.manual {
             args.push("--manual".into());
-        } else if self.force {
-            args.push("--force".into());
         }
         args
     }
@@ -438,19 +440,24 @@ pub struct CheckOutcome {
 }
 
 /// What a publication did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PublishOutcome {
     /// No build waits for publication.
     NothingWaiting,
-    /// The server stored it.
-    Published(Box<PublishedTaskImage>),
+    /// The server stored `record`. `stale_tasks` are the owner's tasks
+    /// that can refresh their environment now and run another image (R16),
+    /// or why they could not be listed.
+    Published {
+        record: Box<PublishedTaskImage>,
+        stale_tasks: Result<Vec<TaskSummary>>,
+    },
     /// Another record was published after the build's baseline (KTD10):
     /// the build was dropped and a new check is needed.
     Stale,
 }
 
 /// What [`TaskImageFlow::build`] did: the build, then its publication.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BuildOutcome {
     pub report: BuildReport,
     /// A failure here keeps the build waiting for publication.
@@ -469,12 +476,14 @@ pub struct TaskImageSettings {
     pub runtime: Option<PathBuf>,
 }
 
-/// The image a record names, as a task summary writes it.
-pub fn published_reference(record: &PublishedTaskImage) -> Option<&str> {
-    match &record.record.image {
-        TaskImageReference::Registry { reference } => Some(reference),
-        TaskImageReference::Local { id, .. } => Some(id),
-        TaskImageReference::Unrecognized => None,
+impl TaskImageSettings {
+    /// The settings of `client.image` in `config`.
+    pub fn from_config(config: &Resolved) -> Self {
+        Self {
+            check_interval: config.image_check_interval(),
+            registry: config.image_registry().map(str::to_string),
+            runtime: None,
+        }
     }
 }
 
@@ -490,7 +499,7 @@ fn refresh_offered(task: &TaskSummary) -> bool {
 /// The tasks of `tasks` that can refresh their environment now and run
 /// another image than `record`. Tasks without an image are not listed.
 pub fn stale_tasks_of(tasks: Vec<TaskSummary>, record: &PublishedTaskImage) -> Vec<TaskSummary> {
-    let Some(published) = published_reference(record) else {
+    let Some(published) = record.record.image.as_str() else {
         return Vec::new();
     };
     tasks
@@ -530,6 +539,8 @@ pub struct TaskImageFlow {
     server: Arc<dyn TaskImageServer>,
     controller: Arc<dyn ImageController>,
     docker: Arc<dyn DockerDaemon>,
+    /// This computer's Docker daemon id, once it was read.
+    daemon_id: Arc<OnceCell<String>>,
     state_root: PathBuf,
     store: TaskImageStateStore,
     settings: TaskImageSettings,
@@ -550,9 +561,27 @@ impl TaskImageFlow {
             server,
             controller,
             docker,
+            daemon_id: Arc::default(),
             state_root,
             settings,
         }
+    }
+
+    /// The flow of a program on this computer: the `narsor-controller`
+    /// next to it and the local `docker`.
+    pub fn local(
+        server: Arc<dyn TaskImageServer>,
+        state_root: impl Into<PathBuf>,
+        settings: TaskImageSettings,
+    ) -> Result<Self> {
+        let controller = Arc::new(ControllerProcess::sibling()?);
+        Ok(Self::new(
+            server,
+            controller,
+            Arc::new(LocalDocker),
+            state_root,
+            settings,
+        ))
     }
 
     /// The same flow with another `runtime.yaml`.
@@ -571,32 +600,45 @@ impl TaskImageFlow {
         blocking(move || store.read()).await
     }
 
-    async fn server_status(&self) -> Result<TaskImageStatus> {
-        self.server
-            .task_image()
-            .await
-            .map_err(|error| TaskImageError::server("cannot read the published task image", error))
+    /// The published record and the effective target.
+    async fn remote(&self) -> Result<(Option<PublishedTaskImage>, PublicationTarget)> {
+        let status = self.server.task_image().await.map_err(|error| {
+            TaskImageError::server("cannot read the published task image", error)
+        })?;
+        let local = match &status.target {
+            Some(ImageCapability::Docker { .. }) => self.local_daemon().await,
+            _ => None,
+        };
+        let target = PublicationTarget::resolve(status.target.as_ref(), local);
+        Ok((status.record, target))
     }
 
-    async fn target_of(&self, status: &TaskImageStatus) -> PublicationTarget {
-        match &status.target {
-            Some(ImageCapability::Docker { .. }) => {
-                let local = self.docker.daemon_id().await;
-                PublicationTarget::resolve(status.target.as_ref(), local.as_deref())
-            }
-            other => PublicationTarget::resolve(other.as_ref(), None),
-        }
+    /// This computer's Docker daemon id; read once, and again after a
+    /// failure.
+    async fn local_daemon(&self) -> Option<&str> {
+        self.daemon_id
+            .get_or_try_init(|| async { self.docker.daemon_id().await.ok_or(()) })
+            .await
+            .ok()
+            .map(String::as_str)
+    }
+
+    async fn overview(
+        &self,
+        record: Option<PublishedTaskImage>,
+        target: PublicationTarget,
+    ) -> Result<TaskImageOverview> {
+        Ok(TaskImageOverview {
+            record,
+            target,
+            state: self.state().await?,
+        })
     }
 
     /// The published record, the effective target and the local state.
     pub async fn status(&self) -> Result<TaskImageOverview> {
-        let status = self.server_status().await?;
-        let target = self.target_of(&status).await;
-        Ok(TaskImageOverview {
-            record: status.record,
-            target,
-            state: self.state().await?,
-        })
+        let (record, target) = self.remote().await?;
+        self.overview(record, target).await
     }
 
     async fn write_baseline(&self, record: Option<&PublishedTaskImage>) -> Result<PathBuf> {
@@ -608,49 +650,25 @@ impl TaskImageFlow {
 
     /// Checks the task image against the published record. `manual` is
     /// "Check now": it ignores the interval and accepts changed catalog
-    /// set scripts. A record published since the last check (another
-    /// generation) also ignores the interval, so stale proposals go away.
-    /// Nothing runs for the target `none`.
+    /// set scripts. Nothing runs for the target `none`.
     pub async fn check(&self, manual: bool) -> Result<CheckOutcome> {
-        let status = self.server_status().await?;
-        let target = self.target_of(&status).await;
-        if target == PublicationTarget::None {
-            return Ok(CheckOutcome {
-                overview: TaskImageOverview {
-                    record: status.record,
-                    target,
-                    state: self.state().await?,
-                },
-                report: None,
-            });
-        }
-        let published_generation = status.record.as_ref().map(|record| record.generation);
-        let checked_generation = self
-            .state()
-            .await?
-            .last_check
-            .map(|check| check.baseline_generation);
-        let record_changed =
-            checked_generation.is_some_and(|generation| generation != published_generation);
-        let baseline = self.write_baseline(status.record.as_ref()).await?;
-        let report = self
-            .controller
-            .check(&CheckCommand {
+        let (record, target) = self.remote().await?;
+        let report = if target == PublicationTarget::None {
+            None
+        } else {
+            let baseline = self.write_baseline(record.as_ref()).await?;
+            let command = CheckCommand {
                 state_root: self.state_root.clone(),
                 baseline,
                 runtime: self.settings.runtime.clone(),
                 manual,
-                force: record_changed,
                 interval: self.settings.check_interval,
-            })
-            .await?;
+            };
+            Some(self.controller.check(&command).await?)
+        };
         Ok(CheckOutcome {
-            overview: TaskImageOverview {
-                record: status.record,
-                target,
-                state: self.state().await?,
-            },
-            report: Some(report),
+            overview: self.overview(record, target).await?,
+            report,
         })
     }
 
@@ -658,8 +676,7 @@ impl TaskImageFlow {
     /// explicit registry prefix: it pushes even for a local target, and it
     /// wins over the recorded prefix and `client.image.registry`.
     pub async fn build(&self, push: Option<String>) -> Result<BuildOutcome> {
-        let status = self.server_status().await?;
-        let target = self.target_of(&status).await;
+        let (record, target) = self.remote().await?;
         let state = self.state().await?;
         let (push, user) =
             match target {
@@ -685,7 +702,7 @@ impl TaskImageFlow {
                     (Some(prefix), user)
                 }
             };
-        let baseline = self.write_baseline(status.record.as_ref()).await?;
+        let baseline = self.write_baseline(record.as_ref()).await?;
         let report = self
             .controller
             .build(&BuildCommand {
@@ -731,7 +748,11 @@ impl TaskImageFlow {
                 })
                 .await?;
                 self.write_baseline(Some(&published)).await?;
-                Ok(PublishOutcome::Published(Box::new(published)))
+                let stale_tasks = self.stale_tasks(&published).await;
+                Ok(PublishOutcome::Published {
+                    record: Box::new(published),
+                    stale_tasks,
+                })
             }
             Err(ClientError::Refused { code, .. })
                 if code == TASK_IMAGE_GENERATION_CONFLICT_CODE =>
@@ -767,280 +788,15 @@ impl TaskImageFlow {
         }
     }
 
-    /// "Skip these versions".
-    pub async fn skip(&self) -> Result<TaskImageState> {
-        skip(&self.store).await
-    }
-
     /// The owner's tasks that can refresh their environment now and run
     /// another image than `record` (R16).
-    pub async fn stale_tasks(&self, record: &PublishedTaskImage) -> Result<Vec<TaskSummary>> {
+    async fn stale_tasks(&self, record: &PublishedTaskImage) -> Result<Vec<TaskSummary>> {
         let tasks = self
             .server
             .active_tasks()
             .await
             .map_err(|error| TaskImageError::server("cannot list the tasks", error))?;
         Ok(stale_tasks_of(tasks, record))
-    }
-}
-
-/// Doubles of the seams, for this crate's tests and the frontends' tests.
-#[cfg(any(test, feature = "test-support"))]
-pub mod testing {
-    use std::collections::BTreeMap;
-    use std::path::Path;
-    use std::sync::Mutex;
-
-    use chrono::Utc;
-    use narsor_protocol::controller::{
-        TaskImageBase, TaskImageComponentRecord, TaskImageRecord, TASK_IMAGE_RECORD_VERSION,
-    };
-    use narsor_shared::task_image_state::{Finding, LastCheck, PendingPublication};
-
-    use super::*;
-
-    /// A record of `image` with the components and versions of `versions`.
-    pub fn record(image: TaskImageReference, versions: &[(&str, &str)]) -> TaskImageRecord {
-        TaskImageRecord {
-            version: TASK_IMAGE_RECORD_VERSION,
-            image,
-            user: ImageUser {
-                uid: 1000,
-                gid: 1000,
-            },
-            base: TaskImageBase {
-                reference: "debian:trixie-slim".into(),
-                digest: Some(format!("sha256:{}", "b".repeat(64))),
-            },
-            tools: BTreeMap::new(),
-            secrets: Vec::new(),
-            components: versions
-                .iter()
-                .map(|(name, version)| TaskImageComponentRecord {
-                    name: name.to_string(),
-                    version: Some(version.to_string()),
-                    script_hash: format!("sha256:{}", "c".repeat(64)),
-                    secrets: Vec::new(),
-                    home: Vec::new(),
-                })
-                .collect(),
-            definition_hash: "d".repeat(64),
-        }
-    }
-
-    /// A pushed image reference with digest `digit` repeated.
-    pub fn registry_image(digit: char) -> TaskImageReference {
-        TaskImageReference::Registry {
-            reference: format!(
-                "registry.example/team/narsor-task-image@sha256:{}",
-                digit.to_string().repeat(64)
-            ),
-        }
-    }
-
-    /// The owner API in memory: one record with its generation, the
-    /// target, the tasks; publication can be made to fail.
-    pub struct FakeServer {
-        pub status: Mutex<TaskImageStatus>,
-        pub tasks: Mutex<Vec<TaskSummary>>,
-        /// The next publications fail with this error.
-        pub publish_failure: Mutex<Option<ClientError>>,
-        pub publications: Mutex<Vec<PublishTaskImageRequest>>,
-    }
-
-    impl FakeServer {
-        pub fn with_target(target: Option<ImageCapability>) -> Self {
-            Self {
-                status: Mutex::new(TaskImageStatus {
-                    record: None,
-                    target,
-                }),
-                tasks: Mutex::new(Vec::new()),
-                publish_failure: Mutex::new(None),
-                publications: Mutex::new(Vec::new()),
-            }
-        }
-
-        /// Stores `record` as the next generation, as another computer
-        /// would.
-        pub fn publish_directly(&self, record: TaskImageRecord) -> PublishedTaskImage {
-            let mut status = self.status.lock().unwrap();
-            let generation = status.record.as_ref().map_or(1, |old| old.generation + 1);
-            let published = PublishedTaskImage {
-                generation,
-                published_at: Utc::now(),
-                record,
-            };
-            status.record = Some(published.clone());
-            published
-        }
-
-        pub fn record(&self) -> Option<PublishedTaskImage> {
-            self.status.lock().unwrap().record.clone()
-        }
-    }
-
-    impl TaskImageServer for FakeServer {
-        fn task_image(&self) -> BoxFuture<'_, std::result::Result<TaskImageStatus, ClientError>> {
-            let status = self.status.lock().unwrap().clone();
-            Box::pin(async move { Ok(status) })
-        }
-
-        fn publish_task_image<'a>(
-            &'a self,
-            request: &'a PublishTaskImageRequest,
-        ) -> BoxFuture<'a, std::result::Result<PublishedTaskImage, ClientError>> {
-            Box::pin(async move {
-                self.publications.lock().unwrap().push(request.clone());
-                if let Some(error) = self.publish_failure.lock().unwrap().take() {
-                    return Err(error);
-                }
-                let stored = self.record().map(|record| record.generation);
-                if stored != request.expected_generation {
-                    return Err(ClientError::Refused {
-                        code: TASK_IMAGE_GENERATION_CONFLICT_CODE.into(),
-                        message: "another record was published".into(),
-                    });
-                }
-                Ok(self.publish_directly(request.record.clone()))
-            })
-        }
-
-        fn active_tasks(
-            &self,
-        ) -> BoxFuture<'_, std::result::Result<Vec<TaskSummary>, ClientError>> {
-            let tasks = self.tasks.lock().unwrap().clone();
-            Box::pin(async move { Ok(tasks) })
-        }
-    }
-
-    /// The one-shot controller as a double: `check` writes the configured
-    /// findings, `build` a record of `image` waiting for publication, both
-    /// into the real state file, the way the controller does.
-    pub struct FakeController {
-        pub store: TaskImageStateStore,
-        pub findings: Mutex<Vec<Finding>>,
-        /// What a build produces.
-        pub image: Mutex<TaskImageReference>,
-        pub checks: Mutex<Vec<CheckCommand>>,
-        pub builds: Mutex<Vec<BuildCommand>>,
-    }
-
-    impl FakeController {
-        pub fn new(state_root: &Path) -> Self {
-            Self {
-                store: TaskImageStateStore::new(state_root),
-                findings: Mutex::new(Vec::new()),
-                image: Mutex::new(registry_image('a')),
-                checks: Mutex::new(Vec::new()),
-                builds: Mutex::new(Vec::new()),
-            }
-        }
-
-        pub fn builds(&self) -> Vec<BuildCommand> {
-            self.builds.lock().unwrap().clone()
-        }
-
-        fn baseline_generation(command_baseline: &Path) -> Option<u64> {
-            narsor_shared::task_image_state::read_baseline_file(command_baseline)
-                .ok()
-                .flatten()
-                .map(|published| published.generation)
-        }
-    }
-
-    impl ImageController for FakeController {
-        fn check<'a>(&'a self, command: &'a CheckCommand) -> BoxFuture<'a, Result<CheckReport>> {
-            Box::pin(async move {
-                self.checks.lock().unwrap().push(command.clone());
-                let findings = self.findings.lock().unwrap().clone();
-                let generation = Self::baseline_generation(&command.baseline);
-                let state = self
-                    .store
-                    .update(|state| {
-                        state.last_check = Some(LastCheck {
-                            checked_at: Utc::now(),
-                            baseline_generation: generation,
-                            findings,
-                            warnings: Vec::new(),
-                        })
-                    })
-                    .map_err(TaskImageError::state)?;
-                Ok(CheckReport {
-                    checked: true,
-                    proposal: state.needs_proposal(),
-                })
-            })
-        }
-
-        fn build<'a>(&'a self, command: &'a BuildCommand) -> BoxFuture<'a, Result<BuildReport>> {
-            Box::pin(async move {
-                self.builds.lock().unwrap().push(command.clone());
-                let image = self.image.lock().unwrap().clone();
-                let generation = Self::baseline_generation(&command.baseline);
-                let mut record = record(image.clone(), &[("glab", "1.53.0")]);
-                record.user = command.user;
-                self.store
-                    .update(|state| {
-                        state.pending_publication = Some(PendingPublication {
-                            built_at: Utc::now(),
-                            baseline_generation: generation,
-                            record,
-                        });
-                        if command.push.is_some() {
-                            state.registry_prefix = command.push.clone();
-                        }
-                        state.build_user = Some(command.user);
-                        state.last_check = Some(LastCheck {
-                            checked_at: Utc::now(),
-                            baseline_generation: generation,
-                            findings: Vec::new(),
-                            warnings: Vec::new(),
-                        });
-                    })
-                    .map_err(TaskImageError::state)?;
-                Ok(BuildReport {
-                    image: match image {
-                        TaskImageReference::Registry { reference } => reference,
-                        TaskImageReference::Local { id, .. } => id,
-                        TaskImageReference::Unrecognized => String::new(),
-                    },
-                    pushed: command.push.is_some(),
-                })
-            })
-        }
-    }
-
-    /// A Docker daemon with a fixed id (`None`: Docker is not available).
-    pub struct FakeDocker(pub Option<String>);
-
-    impl DockerDaemon for FakeDocker {
-        fn daemon_id(&self) -> BoxFuture<'_, Option<String>> {
-            let id = self.0.clone();
-            Box::pin(async move { id })
-        }
-    }
-
-    /// A task summary for the stale-task listing: `refreshable` is the
-    /// server's offer of "Refresh environment".
-    pub fn task(id: &str, image: Option<&str>, refreshable: bool) -> TaskSummary {
-        serde_json::from_value(serde_json::json!({
-            "task_id": id,
-            "runner_state": if refreshable { "stopped" } else { "running" },
-            "generation": 1,
-            "revision": 1,
-            "rank": 1,
-            "created_at": "2026-12-19T10:00:00Z",
-            "queue_sequence": 1,
-            "workflow_id": "wf",
-            "workflow_version": 1,
-            "launch_digest": "x",
-            "task_image": image,
-            "inputs": [],
-            "actions": [{ "id": "refresh_environment", "available": refreshable }],
-            "as_of": "2026-12-19T10:00:00Z",
-        }))
-        .expect("a task summary")
     }
 }
 
@@ -1051,76 +807,27 @@ mod tests {
     use super::testing::*;
     use super::*;
 
-    struct Fixture {
-        _dir: tempfile_dir::TempDir,
-        server: Arc<FakeServer>,
-        controller: Arc<FakeController>,
-        flow: TaskImageFlow,
-    }
-
-    mod tempfile_dir {
-        use std::path::PathBuf;
-
-        pub struct TempDir(pub PathBuf);
-
-        impl TempDir {
-            pub fn new() -> Self {
-                let path = std::env::temp_dir()
-                    .join(format!("narsor-task-image-flow-{}", uuid::Uuid::new_v4()));
-                std::fs::create_dir_all(&path).unwrap();
-                Self(path)
-            }
-        }
-
-        impl Drop for TempDir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-    }
-
     const USER: ImageUser = ImageUser {
         uid: 1001,
         gid: 1002,
     };
 
-    fn fixture(
+    fn harness(
         target: Option<ImageCapability>,
         local_daemon: Option<&str>,
         registry: Option<&str>,
-    ) -> Fixture {
-        let dir = tempfile_dir::TempDir::new();
-        let server = Arc::new(FakeServer::with_target(target));
-        let controller = Arc::new(FakeController::new(&dir.0));
-        let flow = TaskImageFlow::new(
-            server.clone(),
-            controller.clone(),
-            Arc::new(FakeDocker(local_daemon.map(str::to_string))),
-            &dir.0,
-            TaskImageSettings {
-                check_interval: Some(86_400),
-                registry: registry.map(str::to_string),
-                runtime: None,
-            },
-        );
-        Fixture {
-            _dir: dir,
-            server,
-            controller,
-            flow,
-        }
-    }
-
-    fn docker_target(daemon: &str) -> Option<ImageCapability> {
-        Some(ImageCapability::Docker {
-            daemon_id: daemon.into(),
-            user: USER,
-        })
+    ) -> FlowHarness {
+        let settings = TaskImageSettings {
+            check_interval: Some(86_400),
+            registry: registry.map(str::to_string),
+            runtime: None,
+        };
+        FlowHarness::new(target, local_daemon, settings)
     }
 
     #[test]
     fn the_target_follows_the_controller_and_this_computers_docker() {
-        let docker = docker_target("daemon-a");
+        let docker = Some(docker("daemon-a", USER));
         let cases = [
             (None, Some("daemon-a"), PublicationTarget::Unknown),
             (Some(ImageCapability::None), None, PublicationTarget::None),
@@ -1153,8 +860,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_build_for_another_daemon_is_pushed_with_the_configured_prefix_and_published() {
-        let fx = fixture(
-            docker_target("daemon-a"),
+        let fx = harness(
+            Some(docker("daemon-a", USER)),
             Some("daemon-b"),
             Some("registry.example/team"),
         );
@@ -1164,23 +871,24 @@ mod tests {
         let builds = fx.controller.builds();
         assert_eq!(builds[0].push.as_deref(), Some("registry.example/team"));
         assert_eq!(builds[0].user, USER);
-        let PublishOutcome::Published(published) = outcome.publication.expect("published") else {
+        let PublishOutcome::Published { record, .. } = outcome.publication.expect("published")
+        else {
             panic!("not published");
         };
-        assert_eq!(fx.server.record().as_ref(), Some(&*published));
+        assert_eq!(fx.server.record().as_ref(), Some(&*record));
         let state = fx.flow.state().await.unwrap();
         assert_eq!(state.pending_publication, None);
         // The next check compares against what was just published.
-        let baseline = fx.flow.store().read_baseline().unwrap();
+        let baseline = fx.store().read_baseline().unwrap();
         assert_eq!(
             baseline.map(|record| record.generation),
-            Some(published.generation)
+            Some(record.generation)
         );
     }
 
     #[tokio::test]
     async fn a_registry_build_without_a_prefix_is_refused_before_anything_runs() {
-        let fx = fixture(Some(ImageCapability::Registry { user: USER }), None, None);
+        let fx = harness(Some(ImageCapability::Registry { user: USER }), None, None);
 
         let error = fx.flow.build(None).await.expect_err("no prefix");
 
@@ -1191,7 +899,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_publication_keeps_the_build_and_a_later_publish_sends_it() {
-        let fx = fixture(docker_target("daemon-a"), Some("daemon-a"), None);
+        let fx = harness(Some(docker("daemon-a", USER)), Some("daemon-a"), None);
         *fx.server.publish_failure.lock().unwrap() =
             Some(ClientError::Unavailable("connection refused".into()));
 
@@ -1205,7 +913,7 @@ mod tests {
             .await
             .expect("a build waits");
         assert!(
-            matches!(later, Ok(PublishOutcome::Published(_))),
+            matches!(later, Ok(PublishOutcome::Published { .. })),
             "{later:?}"
         );
         assert_eq!(fx.flow.state().await.unwrap().pending_publication, None);
@@ -1213,7 +921,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_build_based_on_an_older_record_is_dropped_and_a_new_check_is_due() {
-        let fx = fixture(docker_target("daemon-a"), Some("daemon-a"), None);
+        let fx = harness(Some(docker("daemon-a", USER)), Some("daemon-a"), None);
         *fx.server.publish_failure.lock().unwrap() =
             Some(ClientError::Unavailable("offline".into()));
         fx.flow.build(None).await.expect("built");
@@ -1234,31 +942,14 @@ mod tests {
 
     #[tokio::test]
     async fn the_target_none_runs_no_check() {
-        let fx = fixture(Some(ImageCapability::None), None, None);
-        *fx.controller.findings.lock().unwrap() = vec![Finding::NotPublished];
+        let fx = harness(Some(ImageCapability::None), None, None);
+        fx.finds(vec![Finding::NotPublished]);
 
         let outcome = fx.flow.check(false).await.expect("answered");
 
         assert_eq!(outcome.report, None);
         assert!(!outcome.overview.needs_attention());
-        assert!(fx.controller.checks.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_record_published_since_a_fresh_check_forces_an_automatic_check() {
-        let fx = fixture(docker_target("daemon-a"), Some("daemon-a"), None);
-        fx.server.publish_directly(record(registry_image('a'), &[]));
-        fx.flow.check(false).await.expect("first check");
-        // Another computer publishes while the last check is still fresh.
-        fx.server.publish_directly(record(registry_image('e'), &[]));
-
-        fx.flow.check(false).await.expect("second check");
-
-        let checks = fx.controller.checks.lock().unwrap().clone();
-        assert!(!checks[0].force, "same generation: the interval decides");
-        assert!(checks[1].force, "new generation: check now");
-        assert!(!checks[1].manual);
-        assert!(!checks[1].args().contains(&"--manual".into()));
+        assert!(fx.controller.checks().is_empty());
     }
 
     #[test]
@@ -1268,7 +959,7 @@ mod tests {
             published_at: chrono::Utc::now(),
             record: record(registry_image('a'), &[]),
         };
-        let current = published_reference(&published).unwrap().to_string();
+        let current = published.record.image.as_str().unwrap().to_string();
         let old = "registry.example/team/narsor-task-image@sha256:old";
         let tasks = vec![
             task("stopped-old", Some(old), true),

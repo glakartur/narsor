@@ -9,8 +9,8 @@
 //! | runtime bundle (R20, KTD6) | the controller's configuration ([`RUNTIME_BUNDLE_ENV`]) |
 //!
 //! [`assemble`] turns a controller spec, the controller's
-//! [`EnvironmentConfig`] and the published record into the sealed
-//! environment the task runs in.
+//! [`EnvironmentConfig`] and image capability, and the published record
+//! into the sealed environment the task runs in.
 
 pub mod assemble;
 pub mod catalog;

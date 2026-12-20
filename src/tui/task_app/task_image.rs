@@ -26,15 +26,18 @@
 //! | published, stopped tasks on an older image | the tasks and **Refresh environment** |
 //!
 //! Every text that comes from a script, the server or the state file is
-//! made safe ([`without_unsafe_chars`]) before it is drawn.
+//! made safe ([`narsor_api_client::task_image::text`]) before it is drawn.
+
+use std::future::Future;
 
 use crossterm::event::KeyEvent;
+use narsor_api_client::task_image::text::{finding_lines, record_line, STALE_BUILD};
 use narsor_api_client::task_image::{
-    published_reference, BuildOutcome, CheckOutcome, PublicationTarget, PublishOutcome,
-    TaskImageError, TaskImageFlow, TaskImageOverview,
+    self, CheckOutcome, PublicationTarget, PublishOutcome, TaskImageError, TaskImageFlow,
+    TaskImageOverview,
 };
-use narsor_protocol::controller::{PublishedTaskImage, TaskSummary};
-use narsor_protocol::display::without_unsafe_chars;
+use narsor_protocol::controller::TaskSummary;
+use narsor_protocol::display::without_unsafe_chars_multiline;
 use narsor_shared::task_image_state::{Finding, TaskImageState};
 
 use super::super::chooser::{Chooser, ChooserAction, ChooserItem};
@@ -43,7 +46,6 @@ use super::background::{JobKey, Outcome};
 use super::list::title_of;
 use super::notify::Severity;
 use super::{Request, TaskApp};
-use crate::cli::commands::change_line;
 
 /// What the TUI knows about the task image.
 #[derive(Default)]
@@ -205,16 +207,6 @@ impl TaskImageDialog {
     }
 }
 
-/// A finding that "Skip these versions" can hide.
-fn skippable(finding: &Finding) -> bool {
-    matches!(
-        finding,
-        Finding::ComponentChanged { .. }
-            | Finding::BaseNewDigest { .. }
-            | Finding::PublishNewVersion { .. }
-    )
-}
-
 /// The entries for `image`, top to bottom.
 fn choices_of(image: &TaskImage) -> Vec<ImageChoice> {
     let mut choices = Vec::new();
@@ -223,21 +215,17 @@ fn choices_of(image: &TaskImage) -> Vec<ImageChoice> {
     }
     if let Some(overview) = &image.overview {
         let state = &overview.state;
-        let visible = state.visible_findings();
         if state.pending_publication.is_some() {
             choices.push(ImageChoice::Publish);
         } else if state.needs_proposal() && !state.docker_unavailable() {
             // Without Docker nothing can be built here: the dialog says so
             // in place of Build.
-            let ready = visible
-                .iter()
-                .any(|finding| matches!(finding, Finding::PublishNewVersion { .. }));
-            choices.push(if ready {
+            choices.push(if state.publishes_only() {
                 ImageChoice::PublishNewVersion
             } else {
                 ImageChoice::Build
             });
-            if visible.iter().any(|finding| skippable(finding)) {
+            if state.can_skip() {
                 choices.push(ImageChoice::Skip);
             }
         }
@@ -260,79 +248,18 @@ pub enum LineKind {
     Error,
 }
 
-/// A warning line for `finding`; `None` for a finding that is not one.
-fn warning_line(finding: &Finding) -> Option<String> {
-    match finding {
-        Finding::ComponentUnknown { component, warning } => Some(format!(
-            "{}: version unknown ({})",
-            without_unsafe_chars(component),
-            without_unsafe_chars(warning)
-        )),
-        Finding::ScriptNotAccepted { component, .. } => Some(format!(
-            "{}: its version script changed in a catalog set and did not run. Choose Check \
-             now to run and accept it.",
-            without_unsafe_chars(component)
-        )),
-        _ => None,
-    }
-}
-
-fn record_line(record: Option<&PublishedTaskImage>) -> String {
-    match record {
-        None => "No task image is published yet.".to_string(),
-        Some(published) => format!(
-            "Published: {} (generation {})",
-            published_reference(published)
-                .map(without_unsafe_chars)
-                .unwrap_or_else(|| "an image of a kind this client does not know".to_string()),
-            published.generation
-        ),
-    }
-}
-
-/// The changes of `state`, one line each.
-fn change_lines(state: &TaskImageState) -> Vec<String> {
-    state
-        .visible_findings()
-        .into_iter()
-        .filter_map(change_line)
-        .collect()
-}
+/// How the dialog names "Check now" in a warning.
+const CHECK_NOW: &str = "Choose Check now to run and accept it.";
 
 /// A short summary of a proposal for the bar: the first change and how many
 /// more there are.
 fn proposal_summary(state: &TaskImageState) -> Option<String> {
-    let changes = change_lines(state);
+    let (changes, _) = finding_lines(state, CHECK_NOW);
     let first = changes.first()?;
     Some(match changes.len() {
         1 => first.clone(),
         more => format!("{first} and {} more", more - 1),
     })
-}
-
-/// A failure with its causes, as the flow tells it.
-fn failure_text(error: &TaskImageError) -> String {
-    error.message.trim().to_string()
-}
-
-/// What the dialog says when another computer published first (KTD10).
-pub const STALE_BUILD: &str = "Another task image was published after this build started, so \
-     the build was dropped. Choose Check now to compare with the new one.";
-
-/// What a finished build or publication brings.
-pub(super) struct Publication {
-    outcome: Result<PublishOutcome, TaskImageError>,
-    stale: Option<Result<Vec<TaskSummary>, TaskImageError>>,
-}
-
-impl Publication {
-    async fn of(flow: &TaskImageFlow, outcome: Result<PublishOutcome, TaskImageError>) -> Self {
-        let stale = match &outcome {
-            Ok(PublishOutcome::Published(published)) => Some(flow.stale_tasks(published).await),
-            _ => None,
-        };
-        Self { outcome, stale }
-    }
 }
 
 impl TaskApp {
@@ -355,18 +282,32 @@ impl TaskApp {
         }
     }
 
-    /// At start: publishes a build that waits for publication, then checks
-    /// the task image (the interval decides whether the check runs). One job;
-    /// nothing runs without a flow.
-    pub fn start_task_image_check(&mut self) {
+    /// Starts `job` over the flow as `key`, and says `busy` on the bar
+    /// when one runs already. Nothing runs without a flow.
+    fn start_image_job<Job>(
+        &mut self,
+        key: JobKey,
+        busy: Option<&str>,
+        job: impl FnOnce(TaskImageFlow) -> Job,
+    ) where
+        Job: Future<Output = Outcome> + Send + 'static,
+    {
         let Some(flow) = self.task_image.flow.clone() else {
             return;
         };
-        self.background.start(JobKey::ImageCheck, async move {
-            let publication = match flow.publish_pending_at_start().await {
-                Some(outcome) => Some(Publication::of(&flow, outcome).await),
-                None => None,
-            };
+        if !self.background.start(key, job(flow)) {
+            if let Some(busy) = busy {
+                self.notify(Severity::Warning, format!("task image: {busy}"));
+            }
+        }
+        self.rebuild_task_image_dialog();
+    }
+
+    /// At start: publishes a build that waits for publication, then checks
+    /// the task image (the interval decides whether the check runs).
+    pub fn start_task_image_check(&mut self) {
+        self.start_image_job(JobKey::ImageCheck, None, |flow| async move {
+            let publication = flow.publish_pending_at_start().await;
             let checked = flow.check(false).await;
             Outcome::new(move |app: &mut TaskApp| {
                 let told = publication.is_some_and(|publication| app.on_publication(publication));
@@ -377,74 +318,54 @@ impl TaskApp {
 
     /// "Check now": checks at once, whatever the interval says.
     fn start_manual_check(&mut self) {
-        let Some(flow) = self.task_image.flow.clone() else {
-            return;
-        };
-        let started = self.background.start(JobKey::ImageCheck, async move {
+        let busy = Some("a check is already running");
+        self.start_image_job(JobKey::ImageCheck, busy, |flow| async move {
             let checked = flow.check(true).await;
             Outcome::new(move |app: &mut TaskApp| app.on_image_checked(checked, true, false))
         });
-        if !started {
-            self.notify(Severity::Warning, "task image: a check is already running");
-        }
-        self.rebuild_task_image_dialog();
     }
 
     /// **Build** / **Publish new version**: builds and publishes in the
     /// background. A second one while a build runs starts nothing.
     fn start_image_build(&mut self) {
-        let Some(flow) = self.task_image.flow.clone() else {
-            return;
-        };
-        let started = self.background.start(JobKey::ImageBuild, async move {
-            let built = flow.build(None).await;
-            let (report, publication) = match built {
-                Ok(BuildOutcome {
-                    report,
-                    publication,
-                }) => (Ok(report), Some(Publication::of(&flow, publication).await)),
-                Err(error) => (Err(error), None),
-            };
+        let busy = Some("a build is already running");
+        self.start_image_job(JobKey::ImageBuild, busy, |flow| async move {
+            let built = flow.build(None).await.map(|built| built.publication);
             let overview = flow.status().await;
-            Outcome::new(move |app: &mut TaskApp| {
-                app.on_image_built(report.map(|report| report.image), publication, overview)
-            })
+            Outcome::new(move |app: &mut TaskApp| app.on_image_built(built, overview))
         });
-        if !started {
-            self.notify(Severity::Warning, "task image: a build is already running");
-        }
-        self.rebuild_task_image_dialog();
     }
 
     /// **Publish**: sends the build that waits for publication.
     fn start_image_publication(&mut self) {
-        let Some(flow) = self.task_image.flow.clone() else {
-            return;
-        };
-        let started = self.background.start(JobKey::ImageBuild, async move {
-            let outcome = flow.publish_pending().await;
-            let publication = Publication::of(&flow, outcome).await;
+        let busy = Some("a build is already running");
+        self.start_image_job(JobKey::ImageBuild, busy, |flow| async move {
+            let publication = flow.publish_pending().await;
             let overview = flow.status().await;
             Outcome::new(move |app: &mut TaskApp| {
                 app.on_publication(publication);
                 app.take_overview(overview);
             })
         });
-        if !started {
-            self.notify(Severity::Warning, "task image: a build is already running");
-        }
-        self.rebuild_task_image_dialog();
     }
 
     /// **Skip these versions**.
     fn start_image_skip(&mut self) {
-        let Some(flow) = self.task_image.flow.clone() else {
-            return;
-        };
-        self.background.start(JobKey::ImageSkip, async move {
-            let skipped = flow.skip().await;
+        self.start_image_job(JobKey::ImageSkip, None, |flow| async move {
+            let skipped = task_image::skip(flow.store()).await;
             Outcome::new(move |app: &mut TaskApp| app.on_image_skipped(skipped))
         });
+    }
+
+    /// Shows that `what` failed, in the dialog and on the bar.
+    fn image_failed(&mut self, what: &str, error: &TaskImageError) {
+        let text = error.message.trim();
+        let (first, rest) = what.split_at(1);
+        self.task_image.error = Some(format!("{}{rest} failed: {text}", first.to_uppercase()));
+        self.notify(
+            Severity::Error,
+            format!("task image: {what} failed — {text}"),
+        );
     }
 
     fn on_image_checked(
@@ -501,39 +422,30 @@ impl TaskApp {
                     }
                 }
             }
-            Err(error) => {
-                let text = failure_text(&error);
-                self.task_image.error = Some(format!("The check failed: {text}"));
-                self.notify(
-                    Severity::Error,
-                    format!("task image: the check failed — {text}"),
-                );
-            }
+            Err(error) => self.image_failed("the check", &error),
         }
         self.rebuild_task_image_dialog();
     }
 
     /// Takes a publication in. Returns whether it told the bar something.
-    fn on_publication(&mut self, publication: Publication) -> bool {
-        let Publication { outcome, stale } = publication;
-        let (severity, text) = match outcome {
+    fn on_publication(&mut self, publication: Result<PublishOutcome, TaskImageError>) -> bool {
+        let (severity, text) = match publication {
             Ok(PublishOutcome::NothingWaiting) => return false,
-            Ok(PublishOutcome::Published(published)) => {
+            Ok(PublishOutcome::Published {
+                record,
+                stale_tasks,
+            }) => {
                 self.task_image.error = None;
-                self.task_image.stale = match stale {
-                    Some(Ok(stale)) => stale,
-                    Some(Err(error)) => {
-                        self.task_image.error = Some(format!(
-                            "The stopped tasks could not be listed: {}",
-                            failure_text(&error)
-                        ));
-                        Vec::new()
-                    }
-                    None => Vec::new(),
-                };
+                self.task_image.stale = stale_tasks.unwrap_or_else(|error| {
+                    self.task_image.error = Some(format!(
+                        "The stopped tasks could not be listed: {}",
+                        error.message.trim()
+                    ));
+                    Vec::new()
+                });
                 let mut text = format!(
                     "task image published (generation {}); new tasks use it",
-                    published.generation
+                    record.generation
                 );
                 let count = self.task_image.stale.len();
                 if count > 0 {
@@ -543,23 +455,18 @@ impl TaskApp {
                     ));
                 }
                 if let Some(overview) = self.task_image.overview.as_mut() {
-                    overview.record = Some(*published);
+                    overview.record = Some(*record);
                 }
                 (Severity::Success, text)
             }
             Ok(PublishOutcome::Stale) => {
-                self.task_image.error = Some(STALE_BUILD.to_string());
-                (Severity::Warning, format!("task image: {STALE_BUILD}"))
+                let text = format!("{STALE_BUILD} Choose Check now to compare with the new one.");
+                self.task_image.error = Some(text.clone());
+                (Severity::Warning, format!("task image: {text}"))
             }
             Err(error) => {
-                let text = failure_text(&error);
-                self.task_image.error = Some(format!(
-                    "The build waits for publication; sending it failed: {text}"
-                ));
-                (
-                    Severity::Error,
-                    format!("task image: not published — {text}"),
-                )
+                self.image_failed("the publication", &error);
+                return true;
             }
         };
         self.notify(severity, text);
@@ -567,27 +474,18 @@ impl TaskApp {
         true
     }
 
+    /// Takes a finished build in: its publication, or why it failed.
     fn on_image_built(
         &mut self,
-        image: Result<String, TaskImageError>,
-        publication: Option<Publication>,
+        built: Result<Result<PublishOutcome, TaskImageError>, TaskImageError>,
         overview: Result<TaskImageOverview, TaskImageError>,
     ) {
         self.take_overview(overview);
-        match image {
-            Ok(_) => {
-                if let Some(publication) = publication {
-                    self.on_publication(publication);
-                }
+        match built {
+            Ok(publication) => {
+                self.on_publication(publication);
             }
-            Err(error) => {
-                let text = failure_text(&error);
-                self.task_image.error = Some(format!("The build failed: {text}"));
-                self.notify(
-                    Severity::Error,
-                    format!("task image: the build failed — {text}"),
-                );
-            }
+            Err(error) => self.image_failed("the build", &error),
         }
         self.rebuild_task_image_dialog();
     }
@@ -612,14 +510,7 @@ impl TaskApp {
                     "task image: these versions are skipped; any other version is proposed again",
                 );
             }
-            Err(error) => {
-                let text = failure_text(&error);
-                self.task_image.error = Some(format!("Skipping failed: {text}"));
-                self.notify(
-                    Severity::Error,
-                    format!("task image: skipping failed — {text}"),
-                );
-            }
+            Err(error) => self.image_failed("skipping", &error),
         }
         self.rebuild_task_image_dialog();
     }
@@ -666,16 +557,10 @@ impl TaskApp {
             lines.push((LineKind::Warning, self.loading_label("Checking…")));
         }
         if let Some(error) = &image.error {
+            let error = without_unsafe_chars_multiline(error);
             for (index, line) in error.lines().enumerate() {
-                let line = without_unsafe_chars(line);
-                lines.push((
-                    LineKind::Error,
-                    if index == 0 {
-                        line
-                    } else {
-                        format!("  {line}")
-                    },
-                ));
+                let indent = if index == 0 { "" } else { "  " };
+                lines.push((LineKind::Error, format!("{indent}{line}")));
             }
         }
         let Some(overview) = &image.overview else {
@@ -706,34 +591,15 @@ impl TaskApp {
                 "The task image is not built.".to_string(),
             ));
         }
-        let changes = change_lines(state);
-        if !changes.is_empty() {
-            lines.push((LineKind::Heading, "Changes:".to_string()));
-            lines.extend(
-                changes
-                    .into_iter()
-                    .map(|line| (LineKind::Fact, format!("  {line}"))),
-            );
-        }
-        let mut warnings: Vec<String> = state
-            .visible_findings()
-            .into_iter()
-            .filter_map(warning_line)
-            .collect();
-        warnings.extend(
-            state
-                .last_check
-                .iter()
-                .flat_map(|check| &check.warnings)
-                .map(|warning| without_unsafe_chars(warning)),
-        );
-        if !warnings.is_empty() {
-            lines.push((LineKind::Heading, "Warnings:".to_string()));
-            lines.extend(
-                warnings
-                    .into_iter()
-                    .map(|line| (LineKind::Warning, format!("  {line}"))),
-            );
+        let (changes, warnings) = finding_lines(state, CHECK_NOW);
+        for (heading, kind, items) in [
+            ("Changes:", LineKind::Fact, changes),
+            ("Warnings:", LineKind::Warning, warnings),
+        ] {
+            if !items.is_empty() {
+                lines.push((LineKind::Heading, heading.to_string()));
+                lines.extend(items.into_iter().map(|line| (kind, format!("  {line}"))));
+            }
         }
         if state.needs_proposal() && state.docker_unavailable() {
             lines.push((
@@ -843,86 +709,43 @@ impl TaskApp {
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
-    use std::path::PathBuf;
-    use std::sync::Arc;
 
     use narsor_api_client::task_image::testing::{
-        record, registry_image, task, FakeController, FakeDocker, FakeServer,
+        component_changed, docker, record, registry_image, task, FlowHarness,
     };
     use narsor_api_client::task_image::TaskImageSettings;
-    use narsor_protocol::controller::{ImageCapability, ImageUser};
-    use narsor_shared::task_image_state::{PendingPublication, TaskImageStateStore};
+    use narsor_protocol::controller::ImageUser;
+    use narsor_shared::task_image_state::PendingPublication;
 
     use super::*;
     use crate::api::ApiClient;
 
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("narsor-tui-task-image-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    const USER: ImageUser = ImageUser {
-        uid: 1000,
-        gid: 1000,
-    };
-
     struct Fixture {
-        dir: TempDir,
-        server: Arc<FakeServer>,
-        controller: Arc<FakeController>,
+        harness: FlowHarness,
         app: TaskApp,
     }
 
     /// A TUI whose instance runs images from this computer's Docker
     /// (`docker: Some`) — or, with `docker: None`, from a daemon this
     /// computer cannot reach — and whose controller finds `findings`.
-    fn fixture(findings: Vec<Finding>, docker: Option<&str>) -> Fixture {
-        let dir = TempDir::new();
-        let server = Arc::new(FakeServer::with_target(Some(ImageCapability::Docker {
-            daemon_id: "daemon-a".into(),
-            user: USER,
-        })));
-        let controller = Arc::new(FakeController::new(&dir.0));
-        *controller.findings.lock().unwrap() = findings;
-        let flow = TaskImageFlow::new(
-            server.clone(),
-            controller.clone(),
-            Arc::new(FakeDocker(docker.map(str::to_string))),
-            &dir.0,
-            TaskImageSettings {
-                check_interval: Some(86_400),
-                registry: Some("registry.example/team".into()),
-                runtime: None,
-            },
-        );
+    fn fixture(findings: Vec<Finding>, local_daemon: Option<&str>) -> Fixture {
+        let user = ImageUser {
+            uid: 1000,
+            gid: 1000,
+        };
+        let settings = TaskImageSettings {
+            registry: Some("registry.example/team".into()),
+            ..TaskImageSettings::default()
+        };
+        let harness = FlowHarness::new(Some(docker("daemon-a", user)), local_daemon, settings);
+        harness.finds(findings);
         let client = ApiClient::new(SocketAddr::from(([127, 0, 0, 1], 9)), "token");
-        let app = TaskApp::new(client, "local", None).with_task_image(flow);
-        Fixture {
-            dir,
-            server,
-            controller,
-            app,
-        }
+        let app = TaskApp::new(client, "local", None).with_task_image(harness.flow.clone());
+        Fixture { harness, app }
     }
 
     fn glab_change() -> Finding {
-        Finding::ComponentChanged {
-            component: "glab".into(),
-            from: Some("1.52.0".into()),
-            to: "1.53.0".into(),
-        }
+        component_changed("glab", "1.52.0", "1.53.0")
     }
 
     fn text(app: &TaskApp) -> String {
@@ -968,8 +791,11 @@ mod tests {
         fx.app.choose_task_image(ImageChoice::Build);
         fx.app.drain_jobs().await;
 
-        assert_eq!(fx.controller.builds().len(), 1);
-        assert!(fx.server.record().is_some(), "the build is published");
+        assert_eq!(fx.harness.controller.builds().len(), 1);
+        assert!(
+            fx.harness.server.record().is_some(),
+            "the build is published"
+        );
         assert!(!fx.app.task_image().needs_attention());
     }
 
@@ -1000,7 +826,7 @@ mod tests {
         fx.app.drain_jobs().await;
 
         assert!(!fx.app.task_image().needs_attention());
-        let stored = TaskImageStateStore::new(&fx.dir.0).read().unwrap();
+        let stored = fx.harness.store().read().unwrap();
         assert_eq!(
             stored.skipped.components.get("glab").map(String::as_str),
             Some("1.53.0")
@@ -1010,12 +836,9 @@ mod tests {
     #[tokio::test]
     async fn after_a_publication_only_stopped_tasks_on_an_older_image_are_offered() {
         let mut fx = fixture(vec![Finding::NotPublished], Some("daemon-a"));
-        let current = match registry_image('a') {
-            narsor_protocol::controller::TaskImageReference::Registry { reference } => reference,
-            _ => unreachable!(),
-        };
+        let current = registry_image('a').as_str().unwrap().to_string();
         let old = "registry.example/team/narsor-task-image@sha256:old";
-        *fx.server.tasks.lock().unwrap() = vec![
+        *fx.harness.server.tasks.lock().unwrap() = vec![
             task("stopped-old-1", Some(old), true),
             task("stopped-old-2", Some(old), true),
             task("running-old", Some(old), false),
@@ -1053,7 +876,8 @@ mod tests {
     #[tokio::test]
     async fn a_check_that_is_not_due_builds_nothing_and_a_waiting_build_is_published_at_start() {
         let mut fx = fixture(Vec::new(), Some("daemon-a"));
-        TaskImageStateStore::new(&fx.dir.0)
+        fx.harness
+            .store()
             .update(|state| {
                 state.pending_publication = Some(PendingPublication {
                     built_at: chrono::Utc::now(),
@@ -1066,9 +890,9 @@ mod tests {
         fx.app.start_task_image_check();
         fx.app.drain_jobs().await;
 
-        assert!(fx.controller.builds().is_empty());
-        assert_eq!(fx.server.publications.lock().unwrap().len(), 1);
-        assert!(fx.server.record().is_some());
+        assert!(fx.harness.controller.builds().is_empty());
+        assert_eq!(fx.harness.server.publications.lock().unwrap().len(), 1);
+        assert!(fx.harness.server.record().is_some());
         let overview = fx.app.task_image().overview().unwrap();
         assert_eq!(overview.state.pending_publication, None);
     }

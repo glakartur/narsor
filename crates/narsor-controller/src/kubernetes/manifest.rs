@@ -77,8 +77,7 @@ pub fn image_capability(config: &KubernetesBackendConfig) -> ImageCapability {
 
 /// What the Kubernetes controller assembles environments from: the
 /// mounted `narsor-catalog` ConfigMap (flat keys), its task resources, its
-/// runtime bundle, its image capability and the task Secret every declared
-/// secret is a key of.
+/// runtime bundle and the task Secret every declared secret is a key of.
 pub fn environment_config(config: &KubernetesBackendConfig) -> EnvironmentConfig {
     let profile = |settings: narsor_shared::kubernetes_backend::TaskResourceSettings| {
         ResourceProfile::new(settings.cpu_millicores, settings.memory_mib)
@@ -94,7 +93,6 @@ pub fn environment_config(config: &KubernetesBackendConfig) -> EnvironmentConfig
             runtime_bundle: config.runtime_bundle.clone(),
         },
         secret_locator: SecretLocator::InSecret(config.task_secret.clone()),
-        image_capability: image_capability(config),
     }
 }
 
