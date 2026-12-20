@@ -32,6 +32,7 @@ test('the state icon follows the precedence of the TUI', () => {
   assert.equal(icon({ attention: [{ kind: 'entry_limit' }] }), 'running');
   assert.equal(icon({ controller: null }), 'blocked');
   assert.equal(icon({ state: 'queued', queue: { reason: { reason: 'controller_offline' } } }), 'blocked');
+  assert.equal(icon({ state: 'queued', queue: { reason: { reason: 'docker_not_answering' } } }), 'blocked');
   assert.equal(icon({ state: 'finished', controller: null }), 'done');
   assert.equal(icon({ state: 'paused', runner_state: 'pause_requested' }), 'pausing');
   assert.equal(icon({ state: 'queued', runner_state: 'provisioning' }), 'starting');
@@ -99,6 +100,12 @@ test('the activity of a task starts where its state says', () => {
   assert.equal(since({ state: 'human_needed', attention: [{ since: '2' }, { since: '1' }] }), '1');
   assert.equal(since({ state: 'finished', state_since: 'a' }), null);
   assert.equal(since({ state: 'paused', state_since: 'a' }), 'a');
+});
+
+test('the queue text says that a task waits for Docker on the controller', () => {
+  const waiting = task({ state: 'queued', queue: { reason: { reason: 'docker_not_answering' } } });
+
+  assert.equal(model.queueText(waiting), 'waits for Docker on the controller');
 });
 
 test('the slots come from a waiting task, else from the slots held', () => {

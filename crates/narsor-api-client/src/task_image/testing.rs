@@ -107,6 +107,11 @@ impl FakeServer {
         published
     }
 
+    /// Sets what the controller's last heartbeat said about its Docker.
+    pub fn set_docker_answers(&self, answers: Option<bool>) {
+        self.status.lock().unwrap().docker_answers = answers;
+    }
+
     pub fn record(&self) -> Option<PublishedTaskImage> {
         self.status.lock().unwrap().record.clone()
     }

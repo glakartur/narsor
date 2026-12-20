@@ -60,6 +60,13 @@ fn each_queue_reason_has_its_own_badge_and_tone() {
     }));
     assert_eq!(unknown.tone, Tone::Error);
     assert!(unknown.text.contains("gone"));
+    let docker = queue_badge(&queue(QueueReason::DockerNotAnswering));
+    assert_eq!(docker.tone, Tone::Warning);
+    assert!(
+        docker.text.contains("Docker on the controller"),
+        "{}",
+        docker.text
+    );
     let admitted = queue_badge(&queue(QueueReason::Admitted));
     assert_eq!(
         (admitted.text.as_str(), admitted.tone),

@@ -27,8 +27,9 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use narsor_protocol::controller::{
-    ImageCapability, ImageUser, PublishTaskImageRequest, PublishedTaskImage, TaskActionId,
-    TaskImageStatus, TaskSummary, TASK_IMAGE_GENERATION_CONFLICT_CODE,
+    docker_does_not_answer, ImageCapability, ImageUser, PublishTaskImageRequest,
+    PublishedTaskImage, TaskActionId, TaskImageStatus, TaskSummary,
+    TASK_IMAGE_GENERATION_CONFLICT_CODE,
 };
 use narsor_shared::api_error::ClientError;
 use narsor_shared::config::Resolved;
@@ -393,15 +394,25 @@ pub enum PublicationTarget {
     /// The controller runs images from a registry: push and publish a
     /// digest reference.
     Registry { user: ImageUser },
+    /// The controller reports that its Docker daemon does not answer: a
+    /// build is refused until it answers again.
+    DockerNotAnswering,
 }
 
 impl PublicationTarget {
     /// The target of `capability` for a client whose Docker daemon is
-    /// `local_daemon` (`None`: no Docker here).
-    pub fn resolve(capability: Option<&ImageCapability>, local_daemon: Option<&str>) -> Self {
+    /// `local_daemon` (`None`: no Docker here). A controller whose Docker
+    /// does not answer (`docker_answers`, see [`docker_does_not_answer`])
+    /// gives [`Self::DockerNotAnswering`] unless it runs no image.
+    pub fn resolve(
+        capability: Option<&ImageCapability>,
+        docker_answers: Option<bool>,
+        local_daemon: Option<&str>,
+    ) -> Self {
         match capability {
-            None | Some(ImageCapability::Unrecognized) => Self::Unknown,
             Some(ImageCapability::None) => Self::None,
+            _ if docker_does_not_answer(docker_answers) => Self::DockerNotAnswering,
+            None | Some(ImageCapability::Unrecognized) => Self::Unknown,
             Some(ImageCapability::Docker { daemon_id, user }) => {
                 if local_daemon == Some(daemon_id.as_str()) {
                     Self::Local { user: *user }
@@ -609,7 +620,8 @@ impl TaskImageFlow {
             Some(ImageCapability::Docker { .. }) => self.local_daemon().await,
             _ => None,
         };
-        let target = PublicationTarget::resolve(status.target.as_ref(), local);
+        let target =
+            PublicationTarget::resolve(status.target.as_ref(), status.docker_answers, local);
         Ok((status.record, target))
     }
 
@@ -686,6 +698,9 @@ impl TaskImageFlow {
                 PublicationTarget::Unknown => return Err(TaskImageError::failure(
                     "The controller of the instance has not said what image it runs; start it, \
                      wait for it to connect, and try again.",
+                )),
+                PublicationTarget::DockerNotAnswering => return Err(TaskImageError::failure(
+                    "Docker on the controller does not answer; start Docker there and try again.",
                 )),
                 PublicationTarget::Local { user } => (push, user),
                 PublicationTarget::Registry { user } => {
@@ -828,34 +843,94 @@ mod tests {
     #[test]
     fn the_target_follows_the_controller_and_this_computers_docker() {
         let docker = Some(docker("daemon-a", USER));
+        let registry = Some(ImageCapability::Registry { user: USER });
+        let local = PublicationTarget::Local { user: USER };
         let cases = [
-            (None, Some("daemon-a"), PublicationTarget::Unknown),
-            (Some(ImageCapability::None), None, PublicationTarget::None),
+            (None, None, Some("daemon-a"), PublicationTarget::Unknown),
             (
-                docker.clone(),
-                Some("daemon-a"),
-                PublicationTarget::Local { user: USER },
+                Some(ImageCapability::None),
+                None,
+                None,
+                PublicationTarget::None,
             ),
+            (docker.clone(), None, Some("daemon-a"), local.clone()),
+            // A controller whose Docker answers, or that does not say.
+            (docker.clone(), Some(true), Some("daemon-a"), local),
             // Another daemon (a network VM), or no Docker here: push.
             (
                 docker.clone(),
+                None,
                 Some("daemon-b"),
                 PublicationTarget::Registry { user: USER },
             ),
-            (docker, None, PublicationTarget::Registry { user: USER }),
             (
-                Some(ImageCapability::Registry { user: USER }),
+                docker.clone(),
+                None,
+                None,
+                PublicationTarget::Registry { user: USER },
+            ),
+            (
+                registry.clone(),
+                None,
                 Some("daemon-a"),
                 PublicationTarget::Registry { user: USER },
             ),
+            // Docker that does not answer wins over every other target but
+            // the process mode.
+            (
+                docker,
+                Some(false),
+                Some("daemon-a"),
+                PublicationTarget::DockerNotAnswering,
+            ),
+            (
+                registry,
+                Some(false),
+                None,
+                PublicationTarget::DockerNotAnswering,
+            ),
+            (
+                None,
+                Some(false),
+                None,
+                PublicationTarget::DockerNotAnswering,
+            ),
+            (
+                Some(ImageCapability::None),
+                Some(false),
+                None,
+                PublicationTarget::None,
+            ),
         ];
-        for (capability, local, expected) in cases {
+        for (capability, answers, local, expected) in cases {
             assert_eq!(
-                PublicationTarget::resolve(capability.as_ref(), local),
+                PublicationTarget::resolve(capability.as_ref(), answers, local),
                 expected,
-                "{capability:?} with {local:?}"
+                "{capability:?} answering {answers:?} with {local:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_build_is_refused_while_the_controllers_docker_does_not_answer() {
+        let fx = harness(Some(docker("daemon-a", USER)), Some("daemon-a"), None);
+        fx.server.set_docker_answers(Some(false));
+
+        let error = fx
+            .flow
+            .build(None)
+            .await
+            .expect_err("Docker does not answer");
+
+        assert_eq!(error.kind, TaskImageErrorKind::Failure);
+        assert!(
+            error
+                .message
+                .contains("Docker on the controller does not answer"),
+            "{error}"
+        );
+        assert!(fx.controller.builds().is_empty());
+        assert!(fx.server.publications.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

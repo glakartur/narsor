@@ -33,6 +33,7 @@ function queueText(queue) {
   switch (reason?.reason) {
     case 'waiting_for_capacity': return `waiting for a slot: ${reason.running} of ${reason.limit} taken`;
     case 'controller_offline': return 'controller offline: nothing starts';
+    case 'docker_not_answering': return 'waits for Docker on the controller: start Docker there';
     case 'admitted': return 'admitted, waits for the controller to start it';
     case 'task_image_missing': return 'no task image is published: publish one (narsor-cli image build)';
     case 'backend_unknown': return `backend unknown: ${reason.detail ?? ''}`;

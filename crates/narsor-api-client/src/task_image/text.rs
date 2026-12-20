@@ -134,6 +134,9 @@ pub fn target_text(target: &PublicationTarget) -> String {
         PublicationTarget::Registry { user } => {
             format!("a registry the controller pulls from (task user {user})")
         }
+        PublicationTarget::DockerNotAnswering => {
+            "none for now: Docker on the controller does not answer".to_string()
+        }
     }
 }
 

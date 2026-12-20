@@ -359,6 +359,7 @@ impl TargetView {
             PublicationTarget::Unknown => ("unknown", None),
             PublicationTarget::Local { user } => ("local", Some(user.to_string())),
             PublicationTarget::Registry { user } => ("registry", Some(user.to_string())),
+            PublicationTarget::DockerNotAnswering => ("docker_not_answering", None),
         };
         Self {
             kind,
