@@ -1,7 +1,7 @@
 ---
 title: "fix: Retry a failed task image pull for 15 minutes and let the failure expire"
 type: fix
-status: active
+status: completed
 date: 2026-12-20
 origin: docs/brainstorms/2026-12-20-transient-image-pull-failure-requirements.md
 issue: 236
