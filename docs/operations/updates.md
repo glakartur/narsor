@@ -36,8 +36,9 @@ Nothing is migrated.
 
 ### Rollback
 
-Nothing is stored. An older server admits tasks while Docker does not answer,
-and those starts fail as before.
+The controller record keeps one new optional field, `docker_answers`. An
+older server ignores it and drops it at the next save. An older server admits
+tasks while Docker does not answer, and those starts fail as before.
 
 ## Update to the published task image
 
