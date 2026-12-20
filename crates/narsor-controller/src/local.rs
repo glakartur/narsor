@@ -717,6 +717,7 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
     if place == ControlPlanePlace::Remote {
         let report = HeartbeatRequest {
             image_capability: backend.docker_capability(false),
+            docker_answers: None,
         };
         match client.heartbeat_reporting(&report).await {
             Ok(heartbeat) => eprintln!(

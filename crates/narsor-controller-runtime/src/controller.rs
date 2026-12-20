@@ -669,6 +669,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 if now.duration_since(lease.heartbeat_at) >= self.config.heartbeat_interval {
                     let report = HeartbeatRequest {
                         image_capability: self.backend.image_capability(),
+                        docker_answers: None,
                     };
                     self.call(self.link.heartbeat(&report)).await?.ok();
                     lease.heartbeat_at = now;

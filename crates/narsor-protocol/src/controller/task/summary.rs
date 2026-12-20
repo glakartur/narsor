@@ -337,6 +337,9 @@ pub enum QueueReason {
     /// The controller runs task images, and no task image is published
     /// yet: the task starts when one is (`PUT /control/v1/task-image`).
     TaskImageMissing,
+    /// The controller's Docker daemon does not answer: no task can start
+    /// in the local Docker mode until it does.
+    DockerNotAnswering,
     /// No longer produced: the server has one backend. Kept so that a
     /// stored event or record of an older server still reads.
     BackendUnknown {
@@ -359,6 +362,7 @@ impl QueueReason {
             Self::TaskImageMissing => {
                 "waiting for a task image to be published (narsor-cli image build)".into()
             }
+            Self::DockerNotAnswering => "waiting for Docker on the controller".into(),
             Self::BackendUnknown { detail } => format!("cannot be scheduled: {detail}"),
             Self::Unrecognized => "waiting".into(),
         }
@@ -476,6 +480,9 @@ mod tests {
         let missing: QueueReason =
             serde_json::from_str(r#"{"reason":"task_image_missing"}"#).unwrap();
         assert_eq!(missing, QueueReason::TaskImageMissing);
+        let docker: QueueReason =
+            serde_json::from_str(r#"{"reason":"docker_not_answering"}"#).unwrap();
+        assert_eq!(docker, QueueReason::DockerNotAnswering);
         let newer: QueueReason =
             serde_json::from_str(r#"{"reason":"waiting_for_quota","quota":3}"#).unwrap();
         assert_eq!(newer, QueueReason::Unrecognized);

@@ -26,6 +26,7 @@ impl ProtocolService {
         Ok(TaskImageStatus {
             record: self.published_task_image()?,
             target: self.task_image_target()?,
+            docker_answers: None,
         })
     }
 

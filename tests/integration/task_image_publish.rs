@@ -98,6 +98,7 @@ impl Fixture {
         self.controller
             .heartbeat_reporting(&HeartbeatRequest {
                 image_capability: Some(capability),
+                ..HeartbeatRequest::default()
             })
             .await
             .expect("heartbeat");

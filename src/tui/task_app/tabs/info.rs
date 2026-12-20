@@ -201,6 +201,9 @@ pub fn lines(task: &TaskSummary, styles: &Styles, stale: bool) -> Vec<Line<'stat
             QueueReason::TaskImageMissing => {
                 "no task image is published — publish one (narsor-cli image build)".to_string()
             }
+            QueueReason::DockerNotAnswering => {
+                "Docker on the controller does not answer — nothing starts".to_string()
+            }
             QueueReason::BackendUnknown { detail } => format!("backend unknown: {detail}"),
             QueueReason::Unrecognized => "waits for a reason this client does not know".to_string(),
         };

@@ -86,6 +86,7 @@ impl FakeServer {
             status: Mutex::new(TaskImageStatus {
                 record: None,
                 target,
+                docker_answers: None,
             }),
             tasks: Mutex::new(Vec::new()),
             publish_failure: Mutex::new(None),

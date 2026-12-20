@@ -2245,6 +2245,7 @@ pub fn queue_text(task: &TaskSummary) -> String {
             ),
             QueueReason::Admitted => "admitted, waits to start".to_string(),
             QueueReason::TaskImageMissing => "waits for a published task image".to_string(),
+            QueueReason::DockerNotAnswering => "waits for Docker on the controller".to_string(),
             QueueReason::BackendUnknown { .. } => "backend unknown".to_string(),
             QueueReason::Unrecognized => "queued".to_string(),
         },

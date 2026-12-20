@@ -94,6 +94,21 @@ pub struct TaskImageStatus {
     /// controller has reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<ImageCapability>,
+    /// Whether the Docker daemon of that controller answers, as its last
+    /// heartbeat said; `None` when it did not say (see
+    /// [`docker_does_not_answer`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker_answers: Option<bool>,
+}
+
+/// Whether a reported Docker state means that the controller's Docker
+/// daemon does not answer. Only an explicit `false` does: a controller
+/// that reports nothing (an older one, the process mode, Kubernetes)
+/// never makes a task wait for Docker and never refuses a build. The
+/// server's hold and every client's build refusal read the state through
+/// this one rule.
+pub fn docker_does_not_answer(docker_answers: Option<bool>) -> bool {
+    docker_answers == Some(false)
 }
 
 /// The built image: a pushed image by digest, or an image that exists only
