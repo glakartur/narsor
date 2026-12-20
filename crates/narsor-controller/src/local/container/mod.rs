@@ -64,7 +64,7 @@ use super::workload::{
 use docker::{
     ContainerEvent, ContainerState, DockerError, DockerTransport, Mount, RunRequest, UserIds,
 };
-use image::{ImageState, TaskImages, MANAGED_LABEL};
+use image::{ImageRequest, ImageState, TaskImages, MANAGED_LABEL};
 use secrets::{SecretError, SecretStore};
 
 /// Where the runner binary is mounted in a container.
@@ -324,7 +324,7 @@ impl ContainerRunners {
         launch: &WorkloadLaunch,
         image: &str,
     ) -> BackendResult<WorkloadState> {
-        let image_id = match mode.images.prepare(image) {
+        let image_id = match mode.images.prepare(image, ImageRequest::Launch) {
             // A pull runs, or runs again soon; the workload waits for it.
             ImageState::Pending => None,
             ImageState::Ready(id) => Some(id),
@@ -414,7 +414,7 @@ impl ContainerRunners {
                     Err(error) if error.kind == BackendErrorKind::Transient => return Err(error),
                     Err(error) => return Ok(ended(task, record, None, error.message)),
                 };
-                match mode.images.prepare(&image) {
+                match mode.images.prepare(&image, ImageRequest::Waiting) {
                     ImageState::Pending => return Ok(Look::phase(WorkloadPhase::Starting)),
                     ImageState::Failed(problem) => return Ok(ended(task, record, None, problem)),
                     ImageState::Ready(id) => id,

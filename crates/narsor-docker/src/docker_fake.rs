@@ -92,6 +92,7 @@ struct FakeState {
     build_failure: Option<DockerError>,
     /// While set, pushes fail with this error.
     push_failure: Option<DockerError>,
+    pull_failure: Option<DockerError>,
     /// The daemon id; `None` is [`DAEMON_ID`].
     daemon_id: Option<String>,
     /// The digest each tag points to in its registry; a tag without one
@@ -207,6 +208,20 @@ impl FakeDocker {
             command: "docker push".into(),
             message: message.to_string(),
         });
+    }
+
+    /// Pulls fail with `message`, as a registry error (`None` lets them
+    /// succeed again).
+    pub fn fail_pulls(&self, message: Option<&str>) {
+        self.fail_pulls_with(message.map(|message| DockerError::Failed {
+            command: "docker pull".into(),
+            message: message.to_string(),
+        }));
+    }
+
+    /// Pulls fail with `error` (`None` lets them succeed again).
+    pub fn fail_pulls_with(&self, error: Option<DockerError>) {
+        self.lock().pull_failure = error;
     }
 
     /// Runs `hook` inside every build, outside the fake's lock, before the
@@ -472,6 +487,9 @@ impl DockerTransport for FakeDocker {
 
     fn pull_image(&self, reference: &str) -> DockerResult<()> {
         let mut state = self.begin(DockerCall::PullImage(reference.to_string()))?;
+        if let Some(error) = &state.pull_failure {
+            return Err(error.clone());
+        }
         if state.resolve_image(reference).is_none() {
             state.add_image(reference, BTreeMap::new());
         }

@@ -7,7 +7,10 @@
 //! - [`TaskImages::prepare`] with a pinned published image: a local image
 //!   id (`sha256:…`) that must be in this daemon, or a registry reference
 //!   (`repository@sha256:…`) pulled in a background job when it is not
-//!   here yet, so a reconcile step never waits for a pull;
+//!   here yet, so a reconcile step never waits for a pull. A pull that the
+//!   registry refuses runs again with a growing delay for a window of
+//!   about 15 minutes ([`PullSchedule`]); only then do the waiting tasks
+//!   get the failure. A new launch clears a failure and pulls again;
 //! - [`TaskImages::sealed_image`] with the definition hash of a sealed
 //!   definition: the image its cache entry
 //!   (`<controller state>/images/<hash>.json`) names, else the newest image
@@ -52,6 +55,44 @@ pub const CONTROLLER_LABEL: &str = "io.narsor.controller";
 /// again.
 pub const RETRY_DELAY: Duration = Duration::from_secs(60);
 
+/// When a failed pull runs again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PullSchedule {
+    /// The delay after the daemon did not answer; such retries have no
+    /// limit.
+    pub daemon_delay: Duration,
+    /// The delay after the first failure of any other kind (registry,
+    /// auth, unknown manifest); it doubles after each failure.
+    pub first_delay: Duration,
+    /// The longest delay between two registry attempts.
+    pub max_delay: Duration,
+    /// How long after the first registry failure a pull may run again;
+    /// the failure of the last attempt in it reaches the waiting tasks.
+    pub window: Duration,
+}
+
+impl Default for PullSchedule {
+    fn default() -> Self {
+        Self {
+            daemon_delay: RETRY_DELAY,
+            first_delay: Duration::from_secs(15),
+            max_delay: Duration::from_secs(2 * 60),
+            window: Duration::from_secs(15 * 60),
+        }
+    }
+}
+
+/// Who asks [`TaskImages::prepare`] for an image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageRequest {
+    /// A new launch (start, resume, new task): a remembered failure, or a
+    /// retry window that ran out unobserved, gives way to a new pull with
+    /// a new window.
+    Launch,
+    /// A workload that already waits for the image: it gets a failure.
+    Waiting,
+}
+
 /// How long an image nothing else keeps stays: after its build, or after
 /// its definition was last asked for.
 pub const KEEP_TIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -91,6 +132,8 @@ struct Inner {
     controller_id: String,
     /// The task image state of this computer, whose published image stays.
     state: Option<TaskImageStateStore>,
+    /// When a failed pull runs again.
+    schedule: PullSchedule,
     /// What this process knows about each pull, by reference. Never held
     /// across a Docker call.
     pulls: Mutex<HashMap<String, Pull>>,
@@ -98,12 +141,32 @@ struct Inner {
 
 #[derive(Debug, Clone)]
 enum Pull {
+    /// A pull runs (its thread holds the retry window it runs in).
     Running,
-    /// The daemon did not answer: the pull runs again at `retry_at`.
+    /// The pull runs again at `retry_at`: after the daemon did not answer
+    /// (`daemon`), or after the registry refused it within `window`.
     Retrying {
         retry_at: SystemTime,
+        daemon: bool,
+        window: Option<Window>,
     },
+    /// The last attempt of a retry window failed: why.
     Failed(String),
+}
+
+/// The retry window of a pull the registry refused.
+#[derive(Debug, Clone, Copy)]
+struct Window {
+    first_failure: SystemTime,
+    /// The delay before the next attempt after a failure.
+    delay: Duration,
+}
+
+impl Window {
+    /// Whether the window ran out at `now`.
+    fn over(&self, now: SystemTime, schedule: &PullSchedule) -> bool {
+        now >= self.first_failure + schedule.window
+    }
 }
 
 /// The cache entry an older controller wrote for one definition hash; only
@@ -123,12 +186,23 @@ impl TaskImages {
         paths: &ControllerStatePaths,
         state_root: Option<&Path>,
     ) -> Self {
+        Self::with_schedule(docker, paths, state_root, PullSchedule::default())
+    }
+
+    /// [`Self::new`] whose failed pulls run again on `schedule`.
+    pub fn with_schedule(
+        docker: Arc<dyn DockerTransport>,
+        paths: &ControllerStatePaths,
+        state_root: Option<&Path>,
+        schedule: PullSchedule,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 docker,
                 dir: paths.images_dir(),
                 controller_id: controller_id(paths),
                 state: state_root.map(TaskImageStateStore::new),
+                schedule,
                 pulls: Mutex::new(HashMap::new()),
             }),
         }
@@ -136,18 +210,34 @@ impl TaskImages {
 
     /// The pinned published image `reference`: ready when it is in the
     /// daemon; a local image id that is not is a failure that names the
-    /// fix; a registry image is pulled in a background job. Returns at
-    /// once.
-    pub fn prepare(&self, reference: &str) -> ImageState {
+    /// fix; a registry image is pulled in a background job, and a failed
+    /// pull runs again within its retry window. Returns at once.
+    pub fn prepare(&self, reference: &str, request: ImageRequest) -> ImageState {
         let inner = &self.inner;
-        // A running pull, or one that waits to run again, needs no Docker
-        // call. A failed one does: the image may have come in by other means.
-        match inner.lock_pulls().get(reference) {
-            Some(Pull::Running) => return ImageState::Pending,
-            Some(Pull::Retrying { retry_at }) if SystemTime::now() < *retry_at => {
-                return ImageState::Pending
+        let now = SystemTime::now();
+        {
+            let mut pulls = inner.lock_pulls();
+            // A running pull, or one that waits for the daemon, needs no
+            // Docker call. A registry retry or a failure does: the image may
+            // have come in by other means.
+            match pulls.get(reference) {
+                Some(Pull::Running) => return ImageState::Pending,
+                Some(Pull::Retrying {
+                    retry_at,
+                    daemon: true,
+                    ..
+                }) if now < *retry_at => return ImageState::Pending,
+                Some(Pull::Failed(_)) if request == ImageRequest::Launch => {
+                    pulls.remove(reference);
+                }
+                Some(Pull::Retrying {
+                    window: Some(window),
+                    ..
+                }) if request == ImageRequest::Launch && window.over(now, &inner.schedule) => {
+                    pulls.remove(reference);
+                }
+                _ => {}
             }
-            _ => {}
         }
         match inner.docker.inspect_image(reference) {
             Ok(Some(info)) => {
@@ -167,12 +257,20 @@ impl TaskImages {
             ));
         }
         let mut pulls = inner.lock_pulls();
-        match pulls.get(reference) {
+        let window = match pulls.get(reference) {
             // Another call started the pull while this one inspected.
             Some(Pull::Running) => return ImageState::Pending,
             Some(Pull::Failed(message)) => return ImageState::Failed(message.clone()),
-            _ => {}
-        }
+            Some(Pull::Retrying {
+                retry_at, window, ..
+            }) => {
+                if SystemTime::now() < *retry_at {
+                    return ImageState::Pending;
+                }
+                *window
+            }
+            None => None,
+        };
         pulls.insert(reference.to_string(), Pull::Running);
         drop(pulls);
         let inner = Arc::clone(inner);
@@ -182,15 +280,7 @@ impl TaskImages {
             .spawn(move || {
                 let outcome = match inner.docker.pull_image(&reference) {
                     Ok(()) => None,
-                    Err(DockerError::Unreachable(message)) => {
-                        tracing::warn!("task image {reference}: cannot pull: {message}");
-                        Some(Pull::Retrying {
-                            retry_at: SystemTime::now() + RETRY_DELAY,
-                        })
-                    }
-                    Err(error) => Some(Pull::Failed(format!(
-                        "cannot pull the published task image {reference}: {error}"
-                    ))),
+                    Err(error) => Some(inner.after_failure(&reference, window, &error)),
                 };
                 let mut pulls = inner.lock_pulls();
                 match outcome {
@@ -324,6 +414,49 @@ fn younger(now: SystemTime, time: SystemTime) -> bool {
 impl Inner {
     fn lock_pulls(&self) -> MutexGuard<'_, HashMap<String, Pull>> {
         self.pulls.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What follows a failed pull of `reference` that ran in `window`: a
+    /// retry after the daemon delay when the daemon did not answer (the
+    /// window stays as it was), a registry retry while the window lasts
+    /// (the last one when it ends), else the failure.
+    fn after_failure(&self, reference: &str, window: Option<Window>, error: &DockerError) -> Pull {
+        let now = SystemTime::now();
+        let schedule = &self.schedule;
+        if let DockerError::Unreachable(message) = error {
+            tracing::warn!("task image {reference}: cannot pull: {message}");
+            return Pull::Retrying {
+                retry_at: now + schedule.daemon_delay,
+                daemon: true,
+                window,
+            };
+        }
+        let window = window.unwrap_or(Window {
+            first_failure: now,
+            delay: schedule.first_delay,
+        });
+        // The last attempt runs when the window ends, so a refused pull
+        // fails no earlier than the window.
+        let ends = window.first_failure + schedule.window;
+        if now < ends {
+            let retry_at = (now + window.delay).min(ends);
+            tracing::warn!(
+                "task image {reference}: cannot pull, trying again in {}s: {error}",
+                retry_at.duration_since(now).unwrap_or_default().as_secs()
+            );
+            return Pull::Retrying {
+                retry_at,
+                daemon: false,
+                window: Some(Window {
+                    first_failure: window.first_failure,
+                    delay: (window.delay * 2).min(schedule.max_delay),
+                }),
+            };
+        }
+        tracing::warn!("task image {reference}: cannot pull, giving up: {error}");
+        Pull::Failed(format!(
+            "cannot pull the published task image {reference}: {error}"
+        ))
     }
 
     /// The images of the task image state of this computer: the published

@@ -127,7 +127,7 @@ mod containers {
     use super::*;
     use crate::local::container::docker_fake::{DockerCall, FakeDocker};
     use crate::local::container::image::{
-        controller_id, definition_hash, TaskImages, BUILT_AT_LABEL, CONTROLLER_LABEL,
+        controller_id, definition_hash, PullSchedule, TaskImages, BUILT_AT_LABEL, CONTROLLER_LABEL,
         DEFINITION_LABEL,
     };
     use narsor_model::domain::{
@@ -150,7 +150,18 @@ mod containers {
         docker: Arc<FakeDocker>,
         /// The id of the published local image.
         published: String,
+        /// When a failed pull runs again; read by [`Fixture::backend`].
+        schedule: PullSchedule,
     }
+
+    /// A pull schedule short enough for tests: a registry window of half a
+    /// second.
+    const TEST_SCHEDULE: PullSchedule = PullSchedule {
+        daemon_delay: Duration::from_millis(50),
+        first_delay: Duration::from_millis(20),
+        max_delay: Duration::from_millis(80),
+        window: Duration::from_millis(500),
+    };
 
     impl Fixture {
         fn new() -> Self {
@@ -178,6 +189,7 @@ mod containers {
                 scratch,
                 docker,
                 published,
+                schedule: TEST_SCHEDULE,
             };
             fixture.use_backend(true);
             fixture
@@ -202,10 +214,11 @@ mod containers {
             let mut config = (*self.scratch.backend.config).clone();
             config.docker = Some(self.docker.clone());
             config.container_mode = docker_mode.then(|| ContainerMode {
-                images: TaskImages::new(
+                images: TaskImages::with_schedule(
                     self.docker.clone(),
                     &self.state(),
                     Some(&self.root().join("state")),
+                    self.schedule,
                 ),
                 secrets: self.store(),
                 state_root: self.root().join("state"),
@@ -1147,6 +1160,197 @@ mod containers {
             .unwrap()
             .id;
         assert_eq!(fixture.docker.runs()[0].image, pulled);
+    }
+
+    /// The registry reference and digest of a published image that is not
+    /// in the daemon yet.
+    fn registry_image() -> (String, String) {
+        (
+            format!("ghcr.io/acme/task-image@sha256:{}", "b".repeat(64)),
+            format!("sha256:{}", "b".repeat(64)),
+        )
+    }
+
+    impl Fixture {
+        /// Provisions `key` on the registry image `reference`.
+        async fn provision_on(&self, key: &str, reference: &str, digest: &str) -> TaskResources {
+            let task = self.task(key);
+            let provisioned = self
+                .backend_ref()
+                .provision(&task, &self.launch(key, self.pinning(reference, digest)))
+                .await
+                .expect("the launch is not refused");
+            assert_eq!(provisioned.workload.phase, WorkloadPhase::Starting);
+            task
+        }
+
+        /// The pull calls made so far.
+        fn pulls(&self) -> usize {
+            self.docker
+                .calls()
+                .iter()
+                .filter(|call| matches!(call, DockerCall::PullImage(_)))
+                .count()
+        }
+
+        /// Observes `task` for `period`; it stays `Starting` all along.
+        async fn stays_starting(&self, task: &TaskResources, period: Duration) {
+            let until = Instant::now() + period;
+            while Instant::now() < until {
+                let observed = self.backend_ref().observe(task).await.unwrap();
+                assert_eq!(
+                    observed.workload.unwrap().phase,
+                    WorkloadPhase::Starting,
+                    "the task keeps waiting for its image"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+
+        /// The problem the container record of `task` holds.
+        fn problem(&self, task: &TaskResources) -> Option<String> {
+            let record = self
+                .backend_ref()
+                .store
+                .read_record(task, Role::Work)
+                .unwrap()
+                .unwrap();
+            let WorkloadKind::Container { container } = record.kind else {
+                panic!("a container record");
+            };
+            container.problem
+        }
+    }
+
+    /// AE1 (R1, R2): a registry that refuses pulls for a while delays the
+    /// task, which waits in `Starting` while the pull runs again, and
+    /// starts once the registry recovers.
+    #[tokio::test]
+    async fn a_registry_outage_shorter_than_the_window_only_delays_the_task() {
+        let fixture = Fixture::new();
+        fixture.store().set("claude-token", "t").unwrap();
+        let (reference, digest) = registry_image();
+        fixture.docker.fail_pulls(Some(
+            "received unexpected HTTP status: 503 Service Unavailable",
+        ));
+
+        let task = fixture.provision_on("task-1", &reference, &digest).await;
+        fixture
+            .stays_starting(&task, TEST_SCHEDULE.window / 3)
+            .await;
+        assert!(fixture.pulls() >= 2, "the pull ran again");
+        fixture.docker.fail_pulls(None);
+
+        let state = fixture.settled(&task).await.unwrap();
+        assert_eq!(state.phase, WorkloadPhase::Running);
+    }
+
+    /// AE2-AE4 (R3, R5, R6): a pull the registry refuses for the whole
+    /// window ends the waiting task with the registry's error, as a lost
+    /// workload (exited, storage present). The failure is not kept: a new
+    /// launch of the image pulls again once the registry works.
+    #[tokio::test]
+    async fn a_refused_pull_ends_the_task_after_its_window_and_a_new_launch_pulls_again() {
+        let fixture = Fixture::new();
+        fixture.store().set("claude-token", "t").unwrap();
+        let (reference, digest) = registry_image();
+        fixture
+            .docker
+            .fail_pulls(Some("unauthorized: authentication required"));
+        let started = Instant::now();
+        let task = fixture.provision_on("task-1", &reference, &digest).await;
+
+        let state = fixture.settled(&task).await.unwrap();
+
+        assert!(
+            started.elapsed() >= TEST_SCHEDULE.window,
+            "not before the window ran out"
+        );
+        assert!(
+            matches!(state.phase, WorkloadPhase::Exited { .. }),
+            "{state:?}"
+        );
+        let observed = fixture.backend_ref().observe(&task).await.unwrap();
+        assert_eq!(observed.storage, StorageState::Present, "a lost workload");
+        let problem = fixture.problem(&task).expect("why it ended");
+        assert!(problem.contains(&reference), "{problem}");
+        assert!(problem.contains("unauthorized"), "{problem}");
+
+        fixture.docker.fail_pulls(None);
+        let again = fixture.provision_on("task-2", &reference, &digest).await;
+        let state = fixture.settled(&again).await.unwrap();
+        assert_eq!(state.phase, WorkloadPhase::Running);
+    }
+
+    /// AE5 (R8): a daemon that does not answer the pull keeps the task
+    /// waiting past the registry window, and the pull runs again once it
+    /// answers.
+    #[tokio::test]
+    async fn an_unreachable_daemon_keeps_the_task_waiting_past_the_registry_window() {
+        let fixture = Fixture::new();
+        fixture.store().set("claude-token", "t").unwrap();
+        let (reference, digest) = registry_image();
+        fixture.docker.fail_pulls(Some("connection reset by peer"));
+        let task = fixture.provision_on("task-1", &reference, &digest).await;
+        assert!(eventually(PATIENCE, || fixture.pulls() >= 1).await);
+
+        fixture
+            .docker
+            .fail_pulls_with(Some(DockerError::Unreachable("no answer".into())));
+        fixture
+            .stays_starting(&task, TEST_SCHEDULE.window * 2)
+            .await;
+        fixture.docker.fail_pulls(None);
+
+        let state = fixture.settled(&task).await.unwrap();
+        assert_eq!(state.phase, WorkloadPhase::Running);
+    }
+
+    /// R5: a retry window that ran out with no task observing it does not
+    /// end a new launch after one attempt; the launch gets a window of its
+    /// own.
+    #[tokio::test]
+    async fn a_launch_after_an_unobserved_window_gets_a_window_of_its_own() {
+        let fixture = Fixture::new();
+        fixture.store().set("claude-token", "t").unwrap();
+        let (reference, digest) = registry_image();
+        fixture.docker.fail_pulls(Some("connection reset by peer"));
+        fixture.provision_on("task-1", &reference, &digest).await;
+        assert!(eventually(PATIENCE, || fixture.pulls() >= 1).await);
+        tokio::time::sleep(TEST_SCHEDULE.window + Duration::from_millis(100)).await;
+
+        let task = fixture.provision_on("task-2", &reference, &digest).await;
+
+        fixture
+            .stays_starting(&task, TEST_SCHEDULE.window / 3)
+            .await;
+        fixture.docker.fail_pulls(None);
+        let state = fixture.settled(&task).await.unwrap();
+        assert_eq!(state.phase, WorkloadPhase::Running);
+    }
+
+    /// R7: during a retry delay, an image that came into the daemon by
+    /// other means (a manual `docker pull`) is used at once.
+    #[tokio::test]
+    async fn an_image_pulled_by_hand_during_a_retry_delay_is_used_at_once() {
+        let mut fixture = Fixture::new();
+        fixture.schedule.first_delay = Duration::from_secs(60);
+        fixture.schedule.window = Duration::from_secs(600);
+        fixture.use_backend(true);
+        fixture.store().set("claude-token", "t").unwrap();
+        let (reference, digest) = registry_image();
+        fixture.docker.fail_pulls(Some("connection reset by peer"));
+        let task = fixture.provision_on("task-1", &reference, &digest).await;
+        assert!(eventually(PATIENCE, || fixture.pulls() >= 1).await);
+        fixture
+            .stays_starting(&task, Duration::from_millis(50))
+            .await;
+
+        fixture.docker.add_image(&reference, BTreeMap::new());
+
+        let state = fixture.settled(&task).await.unwrap();
+        assert_eq!(state.phase, WorkloadPhase::Running);
+        assert_eq!(fixture.pulls(), 1, "no second pull");
     }
 
     /// A relative storage root (the server's default layout) still gives

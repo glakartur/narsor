@@ -194,8 +194,18 @@ The clients check the definition for updates and propose a build: see
 
 When the published image is a registry image that is not in the local
 Docker daemon, the controller pulls it in the background, and the task
-waits. When the daemon or the registry does not answer, the pull runs again
-after 60 s.
+waits in `Starting`. When the pull fails, the controller tries again:
+
+| The pull fails because… | The controller… | The task… |
+|---|---|---|
+| the Docker daemon does not answer | pulls again after 60 s, without a limit | waits |
+| the registry refuses it (outage, rate limit, `unauthorized`, unknown manifest, …) | pulls again after 15 s, then after a delay that doubles up to 2 minutes, for 15 minutes from the first failure | waits; when the last attempt fails, it ends with a problem that names the image and the registry error |
+
+The controller log shows a warning with the image and the error for every
+failed attempt. A failure is not kept: the next start or resume of a task
+with that image (by the owner or by the automatic resume) and every new task
+with it pull again, with a new 15-minute window. An image that you pull by
+hand (`docker pull`) is used at the next check.
 
 Every `docker` call has a deadline: 15 minutes for a pull or a build, 30 s for
 the other calls. A call that does not end in time is stopped and counts as a
