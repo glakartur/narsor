@@ -1,7 +1,7 @@
-//! A child process that runs for at most a time limit, and that a watch can
-//! stop early. Used for `git` commands whose remote the server does not
-//! control (branch listing, shared catalog set fetches), so a slow or hostile
-//! remote cannot hold a server thread or fill its disk.
+//! A child process that runs for at most a time limit. Used for `git`
+//! commands whose remote the server does not control (branch listing,
+//! shared catalog set fetches), so a slow or hostile remote cannot hold a
+//! server thread.
 
 use std::io::{self, Read};
 use std::process::{Child, Command, Stdio};
@@ -50,31 +50,18 @@ pub(crate) enum Stopped {
     Spawn(io::Error),
     /// The process passed the time limit and was killed.
     TimedOut,
-    /// The watch asked to stop the process, for this reason.
-    Watch(String),
     /// Waiting for the process failed.
     Wait(io::Error),
 }
 
-/// A check that runs every `every` while the process runs. When it returns
-/// a reason, the process is killed.
-pub(crate) struct Watch<'a> {
-    pub every: Duration,
-    pub check: &'a mut dyn FnMut() -> Option<String>,
-}
-
-/// Runs `command` with no input, kills it after `limit` or when `watch` asks,
-/// and returns its exit status and output.
+/// Runs `command` with no input, kills it after `limit`, and returns its
+/// exit status and output.
 ///
 /// On Unix the process runs in its own process group and a stop kills the
 /// whole group: `git fetch` writes through helper processes (`index-pack`,
 /// `remote-https`) that would otherwise go on writing after their parent is
 /// killed.
-pub(crate) fn run_bounded(
-    mut command: Command,
-    limit: Duration,
-    mut watch: Option<Watch<'_>>,
-) -> Result<Finished, Stopped> {
+pub(crate) fn run_bounded(mut command: Command, limit: Duration) -> Result<Finished, Stopped> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command
@@ -88,18 +75,11 @@ pub(crate) fn run_bounded(
 
     let started = Instant::now();
     let deadline = started + limit;
-    let mut next_watch = watch.as_ref().map(|watch| started + watch.every);
     let status = loop {
         let stop = match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() >= deadline => Some(Stopped::TimedOut),
-            Ok(None) => match (&mut watch, next_watch) {
-                (Some(watch), Some(at)) if Instant::now() >= at => {
-                    next_watch = Some(Instant::now() + watch.every);
-                    (watch.check)().map(Stopped::Watch)
-                }
-                _ => None,
-            },
+            Ok(None) => None,
             Err(error) => Some(Stopped::Wait(error)),
         };
         if let Some(stop) = stop {
@@ -180,7 +160,7 @@ mod tests {
         let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
 
         let started = Instant::now();
-        let result = run_bounded(shell(&script), Duration::from_millis(200), None);
+        let result = run_bounded(shell(&script), Duration::from_millis(200));
 
         assert!(matches!(result, Err(Stopped::TimedOut)));
         assert!(started.elapsed() < Duration::from_secs(5));
@@ -203,7 +183,6 @@ mod tests {
         let result = run_bounded(
             Command::new("narsor-no-such-program"),
             Duration::from_secs(5),
-            None,
         );
 
         assert!(matches!(result, Err(Stopped::Spawn(_))));
@@ -213,7 +192,7 @@ mod tests {
     fn output_over_the_limit_is_cut_and_the_process_still_ends() {
         let script = format!("head -c {} /dev/zero", MAX_OUTPUT_BYTES + 100_000);
 
-        let finished = run_bounded(shell(&script), Duration::from_secs(20), None)
+        let finished = run_bounded(shell(&script), Duration::from_secs(20))
             .unwrap_or_else(|_| panic!("the process did not end by itself"));
 
         assert!(finished.success);

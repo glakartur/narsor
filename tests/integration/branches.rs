@@ -13,8 +13,8 @@ use narsor_engine::controller_protocol::ProtocolService;
 use narsor_engine::orchestration::ControlPlane;
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_engine::registry::{
-    ls_remote_command, BranchListError, BranchLister, GitBranchLister, RepositoryEntry,
-    RepositoryRegistry,
+    ls_remote_command, BranchListError, BranchLister, GitBranchLister, ListingAccess,
+    RepositoryEntry, RepositoryRegistry,
 };
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 
@@ -89,7 +89,9 @@ fn only_branches_are_listed_and_a_slash_stays_in_the_name() {
     let root = TempRoot::new();
     let bare = bare_repository(root.path());
 
-    let mut branches = lister().list_branches(bare.to_str().unwrap()).unwrap();
+    let mut branches = lister()
+        .list_branches(bare.to_str().unwrap(), &ListingAccess::User)
+        .unwrap();
     branches.sort();
 
     assert_eq!(branches, ["develop", "feature/x", "main"]);
@@ -101,7 +103,7 @@ fn a_remote_that_cannot_be_reached_is_an_error_with_a_reason_not_an_empty_list()
     let missing = root.path().join("nowhere.git");
 
     let error = lister()
-        .list_branches(missing.to_str().unwrap())
+        .list_branches(missing.to_str().unwrap(), &ListingAccess::User)
         .unwrap_err();
 
     let BranchListError::Failed(reason) = error else {
@@ -117,7 +119,7 @@ fn credentials_in_a_remote_never_reach_the_error_text() {
     let missing = root.path().join("s3cret@nowhere.git");
 
     let error = lister()
-        .list_branches(missing.to_str().unwrap())
+        .list_branches(missing.to_str().unwrap(), &ListingAccess::User)
         .unwrap_err();
     assert!(!error.to_string().contains("s3cret"), "{error}");
 
@@ -126,7 +128,9 @@ fn credentials_in_a_remote_never_reach_the_error_text() {
         "https://s3cret@example.invalid/repo.git",
         "ssh://user:s3cret@example.invalid/repo.git",
     ] {
-        let error = lister().list_branches(remote).unwrap_err();
+        let error = lister()
+            .list_branches(remote, &ListingAccess::User)
+            .unwrap_err();
         assert!(!error.to_string().contains("s3cret"), "{remote}: {error}");
     }
 }
@@ -137,7 +141,7 @@ fn a_remote_git_would_read_as_an_option_or_a_command_is_refused_before_git_runs(
         // A refusal is not what a failed git run looks like.
         assert!(
             matches!(
-                lister().list_branches(remote),
+                lister().list_branches(remote, &ListingAccess::User),
                 Err(BranchListError::Refused(_))
             ),
             "{remote:?} should be refused"
@@ -153,7 +157,7 @@ fn an_ssh_or_plain_http_remote_is_listed_by_git_not_refused() {
         "ssh://git@example.invalid/acme/repo.git",
         "http://example.invalid/acme/repo.git",
     ] {
-        let read = lister().list_branches(remote);
+        let read = lister().list_branches(remote, &ListingAccess::User);
         assert!(
             matches!(read, Err(BranchListError::Failed(_))),
             "{remote:?} should reach git, got {read:?}"
@@ -163,7 +167,7 @@ fn an_ssh_or_plain_http_remote_is_listed_by_git_not_refused() {
 
 #[test]
 fn the_command_uses_the_users_git_setup_and_never_waits_for_input() {
-    let command = ls_remote_command("git@github.com:acme/repo.git");
+    let command = ls_remote_command("git@github.com:acme/repo.git", &ListingAccess::User).unwrap();
 
     assert_eq!(command.get_program(), "git");
     let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
@@ -207,6 +211,41 @@ fn the_command_uses_the_users_git_setup_and_never_waits_for_input() {
     }
 }
 
+#[test]
+fn a_set_remote_is_listed_with_none_of_the_users_git_setup() {
+    let root = TempRoot::new();
+    let home = root.path().join("home");
+    let known_hosts = root.path().join("known_hosts");
+    let access = ListingAccess::Pinned {
+        home: home.clone(),
+        known_hosts: known_hosts.clone(),
+    };
+
+    let command = ls_remote_command("git@github.com:acme/repo.git", &access).unwrap();
+
+    let envs: std::collections::HashMap<String, Option<String>> = command
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.map(|v| v.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    assert_eq!(envs["HOME"].as_deref(), home.to_str());
+    assert_eq!(envs["SSH_AUTH_SOCK"], None, "the agent is removed");
+    let ssh = envs["GIT_SSH_COMMAND"].clone().unwrap();
+    assert!(ssh.contains("-F /dev/null"), "{ssh}");
+    assert!(
+        ssh.contains(&format!("UserKnownHostsFile='{}'", known_hosts.display())),
+        "{ssh}"
+    );
+    assert!(matches!(
+        ls_remote_command("/srv/acme/repo.git", &access),
+        Err(BranchListError::Refused(_))
+    ));
+}
+
 struct Double {
     answer: Result<Vec<String>, BranchListError>,
     asked: Mutex<Vec<String>>,
@@ -222,7 +261,11 @@ impl Double {
 }
 
 impl BranchLister for Double {
-    fn list_branches(&self, remote: &str) -> Result<Vec<String>, BranchListError> {
+    fn list_branches(
+        &self,
+        remote: &str,
+        _access: &ListingAccess,
+    ) -> Result<Vec<String>, BranchListError> {
         self.asked.lock().unwrap().push(remote.to_string());
         match &self.answer {
             Ok(branches) => Ok(branches.clone()),

@@ -41,7 +41,8 @@ pub use narsor_shared::git::remote_policy;
 pub mod store;
 
 pub use branches::{
-    ls_remote_command, BranchListError, BranchLister, GitBranchLister, DEFAULT_LISTING_LIMIT,
+    ls_remote_command, BranchListError, BranchLister, GitBranchLister, ListingAccess,
+    DEFAULT_LISTING_LIMIT,
 };
 pub use remote_policy::{
     check_git_remote, without_credentials, RemoteKind, RemoteWording, DEFAULT_SSH_PORT,

@@ -739,6 +739,7 @@ fn drop_staging(staging: StagingGeneration) {
 mod tests {
     use super::*;
     use crate::catalog_sets::fetch::FetchError;
+    use crate::workspace::git_ssh::HostKeyProblem;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
@@ -767,7 +768,7 @@ mod tests {
 
     /// What the fake answers for one URL: a commit and the files of the
     /// repository (a value starting with `->` is a symbolic link), or an error.
-    type Answer = Result<(String, Vec<(String, String)>), String>;
+    type Answer = Result<(String, Vec<(String, String)>), FetchError>;
 
     #[derive(Default)]
     struct FakeFetcher {
@@ -788,10 +789,14 @@ mod tests {
         }
 
         fn fail(&self, url: &str, reason: &str) {
+            self.fail_with(url, FetchError::Failed(reason.to_string()));
+        }
+
+        fn fail_with(&self, url: &str, error: FetchError) {
             self.answers
                 .lock()
                 .unwrap()
-                .insert(url.to_string(), Err(reason.to_string()));
+                .insert(url.to_string(), Err(error));
         }
     }
 
@@ -805,9 +810,7 @@ mod tests {
         ) -> Result<String, FetchError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let answer = self.answers.lock().unwrap().get(url).cloned();
-            let (commit, files) = answer
-                .expect("no answer for the URL")
-                .map_err(FetchError::Failed)?;
+            let (commit, files) = answer.expect("no answer for the URL")?;
             for (path, text) in files {
                 let path = target.join(path);
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -971,6 +974,40 @@ mod tests {
         assert_eq!(status.last_success_at, Some(now()));
         assert_eq!(status.next_attempt_at, later + Duration::hours(1));
         assert!(fx.fetch_dir_is_empty());
+    }
+
+    #[test]
+    fn a_changed_host_key_keeps_the_previous_copy_and_names_the_forget_command() {
+        let fx = Fixture::new();
+        fx.fetcher.serve(URL, "aaaa1111", &good_files());
+        fx.sync
+            .sync_one(&team(None), now(), SyncTrigger::Start)
+            .unwrap();
+        fx.fetcher.fail_with(
+            URL,
+            FetchError::HostKey(HostKeyProblem::Changed {
+                host: "git.example.com".to_string(),
+                port: 2222,
+            }),
+        );
+
+        let later = now() + Duration::hours(25);
+        let status = fx
+            .sync
+            .sync_one(&team(None), later, SyncTrigger::Schedule)
+            .unwrap();
+
+        assert_eq!(fx.commit("team").as_deref(), Some("aaaa1111"));
+        assert_eq!(
+            fx.copy("team/workflows/review.yaml").unwrap(),
+            "name: review\n"
+        );
+        let problem = status.problems.join("\n");
+        assert!(
+            problem.contains("narsor-cli catalog-set forget-host-key '[git.example.com]:2222'"),
+            "{problem}"
+        );
+        assert!(problem.contains("host key"), "{problem}");
     }
 
     #[test]

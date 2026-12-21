@@ -1,7 +1,8 @@
 //! Integration tests of `narsor-cli catalog-set …`: the commands run
 //! through [`operate`] on the [`CatalogSetApi`] seam with a scripted double
 //! of the owner's routes, and a [`PollClock`] that moves only when the
-//! command pauses, so the waiting `update` runs without sleeping.
+//! command pauses, so the waiting `update` runs without sleeping. The
+//! `forget-host-key` command runs against a real server.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -13,7 +14,9 @@ use futures::future::BoxFuture;
 use narsor::api::ClientError;
 use narsor::cli::catalog_set::{operate, CatalogSetApi, CatalogSetCommand, PollClock};
 use narsor::cli::{Cli, Command};
-use narsor_protocol::controller::{CatalogSetListResponse, CatalogSetView};
+use narsor_protocol::controller::{
+    CatalogSetForgetHostKeyResponse, CatalogSetListResponse, CatalogSetView,
+};
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const NEW_COMMIT: &str = "fedcba9876543210fedcba9876543210fedcba98";
@@ -107,6 +110,13 @@ impl CatalogSetApi for ScriptedApi {
         *self.checks.lock().unwrap() += 1;
         let answer = self.posted.as_ref().cloned().unwrap_or_default();
         Box::pin(async move { Ok(answer) })
+    }
+
+    fn forget_host_key<'a>(
+        &'a self,
+        _host: &'a str,
+    ) -> BoxFuture<'a, Result<CatalogSetForgetHostKeyResponse, ClientError>> {
+        panic!("not scripted: the forget test uses a real server")
     }
 }
 
@@ -354,4 +364,89 @@ async fn update_of_an_unknown_prefix_names_it() {
         error.message,
         "No catalog set is registered with the prefix 'nope'."
     );
+}
+
+#[tokio::test]
+async fn forget_host_key_reaches_the_server_and_says_what_it_forgot() {
+    use std::sync::Arc;
+
+    use narsor_engine::catalog_sets::{GitSetFetcher, SetGitFiles, SetSync};
+    use narsor_engine::controller_protocol::ProtocolService;
+    use narsor_engine::orchestration::ControlPlane;
+    use narsor_engine::persistence::ServerStatePaths;
+    use narsor_server::api::{start_with_services, ApiServices};
+    use narsor_server::catalog_sets::CatalogSets;
+
+    let root = std::env::temp_dir().join(format!("narsor-cli-forget-{}", uuid::Uuid::new_v4()));
+    let (catalog, state, status) = (
+        root.join("catalog"),
+        root.join("state"),
+        root.join("status"),
+    );
+    for dir in [&catalog, &state, &status] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let git = SetGitFiles::under(&status);
+    std::fs::write(
+        &git.known_hosts,
+        "[git.example.com]:2222 ssh-ed25519 AAAA1\nother.example.com ssh-ed25519 AAAA2\n",
+    )
+    .unwrap();
+    let sets = CatalogSets::new(
+        SetSync::new(
+            &catalog,
+            Arc::new(GitSetFetcher::for_local_tests(git.clone())),
+            None,
+            &status,
+        ),
+        git.clone(),
+    );
+    let control = ProtocolService::new(
+        ControlPlane::new(ServerStatePaths::new(&state)),
+        crate::environment_support::seeded_resolver(&state),
+    );
+    let server = start_with_services(
+        catalog,
+        ApiServices {
+            control: Some(Arc::new(control)),
+            catalog_sets: Some(sets),
+            ..ApiServices::default()
+        },
+    )
+    .await
+    .expect("start the server");
+    let client = server.client();
+    let forget = |host: &str| command(&["forget-host-key", host]);
+
+    let forgotten = operate(
+        &client,
+        forget("[git.example.com]:2222"),
+        &PausedClock::new(),
+    )
+    .await
+    .unwrap();
+    let unknown = operate(&client, forget("git.example.com"), &PausedClock::new())
+        .await
+        .unwrap();
+
+    assert!(
+        forgotten
+            .output
+            .contains("forgot the SSH host key of [git.example.com]:2222"),
+        "{}",
+        forgotten.output
+    );
+    assert!(
+        unknown
+            .output
+            .contains("no SSH host key recorded for git.example.com"),
+        "{}",
+        unknown.output
+    );
+    assert_eq!(
+        std::fs::read_to_string(&git.known_hosts).unwrap(),
+        "other.example.com ssh-ed25519 AAAA2\n"
+    );
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
 }

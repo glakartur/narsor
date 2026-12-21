@@ -342,6 +342,12 @@ impl RepositoryEntry {
         Ok(())
     }
 
+    /// Whether a shared catalog set named this entry (its id is qualified
+    /// with the set's prefix), rather than the owner.
+    pub fn is_from_set(&self) -> bool {
+        set_entry_of(&self.id).is_some()
+    }
+
     /// The context-level reference to this repository.
     pub fn to_reference(&self) -> RepositoryReference {
         RepositoryReference {

@@ -23,7 +23,7 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 
 use super::{ApiError, AppState};
-use crate::catalog_sets::{CatalogSets, UpdateRefusal};
+use crate::catalog_sets::{CatalogSets, ForgetHostKeyError, UpdateRefusal};
 use narsor_engine::controller_protocol::{
     CapabilitiesView, CreateRepositoryRequest, ProtocolError, RepositoryBranchesResponse,
     RepositoryListResponse, RepositoryView, ValidateWorkflowRequest, ValidateWorkflowResponse,
@@ -35,11 +35,14 @@ use narsor_engine::domain::display::{
 };
 use narsor_engine::domain::{ParamType, WorkflowDefinition};
 use narsor_engine::registry::{
-    BranchListError, RegistryError, RepositoryEntry, RepositoryRegistry,
+    BranchListError, ListingAccess, RegistryError, RepositoryEntry, RepositoryRegistry,
 };
 use narsor_engine::tasks::{self, TaskError};
 use narsor_engine::workflows::{WorkflowEntry, WorkflowOrigin, WorkflowResolver};
-use narsor_protocol::controller::{CatalogSetListResponse, CatalogSetUpdateRequest};
+use narsor_protocol::controller::{
+    CatalogSetForgetHostKeyRequest, CatalogSetForgetHostKeyResponse, CatalogSetListResponse,
+    CatalogSetUpdateRequest,
+};
 
 /// The largest workflow source validation parses. A definition is a few
 /// kilobytes; anything near this is not one.
@@ -75,6 +78,10 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/control/v1/catalog-sets/check",
             post(post_catalog_sets_check),
+        )
+        .route(
+            "/control/v1/catalog-sets/forget-host-key",
+            post(post_catalog_sets_forget_host_key),
         )
         .route(
             "/control/v1/task-image",
@@ -427,8 +434,15 @@ async fn get_repository_branches(
             other => registry_refusal(other),
         })?
         .ok_or(ProtocolError::NotFound)?;
+    // A remote a set's author wrote never reaches the server user's own
+    // git setup.
+    let access = if entry.is_from_set() {
+        catalog_sets(&state)?.listing_access()
+    } else {
+        ListingAccess::User
+    };
     let lister = Arc::clone(&state.branch_lister);
-    let branches = blocking(move || lister.list_branches(&entry.remote))
+    let branches = blocking(move || lister.list_branches(&entry.remote, &access))
         .await?
         .map_err(branch_listing_refusal)?;
     Ok(Json(RepositoryBranchesResponse {
@@ -613,6 +627,34 @@ async fn post_catalog_sets_check(
     })
     .await?;
     Ok((StatusCode::ACCEPTED, Json(list)))
+}
+
+/// `POST /control/v1/catalog-sets/forget-host-key` — forgets the SSH host
+/// key the server recorded for a host of a set fetch, so the next fetch
+/// records the key the host has now. `200` also when no key was recorded
+/// (`forgotten: false`); a text that names no host is a `400`.
+async fn post_catalog_sets_forget_host_key(
+    State(state): State<AppState>,
+    payload: Result<Json<CatalogSetForgetHostKeyRequest>, JsonRejection>,
+) -> Result<Json<CatalogSetForgetHostKeyResponse>, ApiError> {
+    let sets = catalog_sets(&state)?;
+    let Json(request) = payload.map_err(|rejection| ApiError::Request {
+        code: "invalid_request",
+        message: without_unsafe_chars(&rejection.body_text()),
+    })?;
+    let (host, forgotten) = blocking(move || sets.forget_host_key(&request.host))
+        .await?
+        .map_err(|error| match error {
+            ForgetHostKeyError::InvalidHost(message) => ApiError::Request {
+                code: "invalid_host",
+                message,
+            },
+            ForgetHostKeyError::Store(_) => ApiError::Internal(error.to_string()),
+        })?;
+    Ok(Json(CatalogSetForgetHostKeyResponse {
+        host: without_unsafe_chars(&host),
+        forgotten,
+    }))
 }
 
 mod task_image;

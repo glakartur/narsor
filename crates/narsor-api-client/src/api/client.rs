@@ -91,8 +91,9 @@ use narsor_protocol::controller::{
     WorkflowSourceResponse,
 };
 use narsor_protocol::controller::{
-    CatalogSetListResponse, CatalogSetUpdateRequest, ObserverQueueListResponse, ObserverQueueView,
-    PublishTaskImageRequest, PublishedTaskImage, TaskImageStatus,
+    CatalogSetForgetHostKeyRequest, CatalogSetForgetHostKeyResponse, CatalogSetListResponse,
+    CatalogSetUpdateRequest, ObserverQueueListResponse, ObserverQueueView, PublishTaskImageRequest,
+    PublishedTaskImage, TaskImageStatus,
 };
 
 use super::token::{TokenCell, TokenSource};
@@ -1115,6 +1116,20 @@ impl ApiClient {
     pub async fn check_catalog_sets(&self) -> Result<CatalogSetListResponse, ClientError> {
         let url = format!("{}/control/v1/catalog-sets/check", self.base_url);
         self.post_empty(&url).await
+    }
+
+    /// Asks the server to forget the SSH host key it recorded for `host`
+    /// (`host` or `[host]:port`) — `POST
+    /// /control/v1/catalog-sets/forget-host-key`.
+    pub async fn forget_catalog_set_host_key(
+        &self,
+        host: &str,
+    ) -> Result<CatalogSetForgetHostKeyResponse, ClientError> {
+        let url = format!("{}/control/v1/catalog-sets/forget-host-key", self.base_url);
+        let request = CatalogSetForgetHostKeyRequest {
+            host: host.to_string(),
+        };
+        self.post_json(&url, &request).await
     }
 
     // -----------------------------------------------------------------
