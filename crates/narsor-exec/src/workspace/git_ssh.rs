@@ -110,10 +110,20 @@ pub fn ssh_command(
             "-o StrictHostKeyChecking={}",
             mode.strict_checking()
         ));
+    } else {
+        // Isolated without a Narsor store: trust no host key at all, so the
+        // connection fails closed instead of reading a HOME known_hosts.
+        parts.push("-o UserKnownHostsFile=/dev/null".to_string());
+        parts.push("-o GlobalKnownHostsFile=/dev/null".to_string());
+        parts.push("-o StrictHostKeyChecking=yes".to_string());
     }
     if isolate {
         parts.push("-o IdentitiesOnly=yes".to_string());
         parts.push("-o IdentityAgent=none".to_string());
+        if key.is_none() {
+            // No default identity of the HOME: only a Narsor key is offered.
+            parts.push("-o IdentityFile=none".to_string());
+        }
     }
     if let Some(key) = key {
         parts.push(format!("-i {}", shell_quoted(key)?));
@@ -272,6 +282,20 @@ mod tests {
         ] {
             assert!(server.contains(part), "{part} in {server}");
         }
+
+        // Pinned access with no key and no store offers no HOME identity and
+        // trusts no host key: it fails closed.
+        let bare = ssh_command(&pinned(), &GitSsh::default(), None)
+            .unwrap()
+            .unwrap();
+        for part in [
+            "-o IdentityFile=none",
+            "-o UserKnownHostsFile=/dev/null",
+            "-o StrictHostKeyChecking=yes",
+        ] {
+            assert!(bare.contains(part), "{part} in {bare}");
+        }
+        assert!(!server.contains("IdentityFile=none"), "{server}");
 
         // A Docker or Kubernetes task keeps the HOME's SSH config.
         let task = ssh_command(&GitAccess::User, &strict, None)
