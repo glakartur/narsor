@@ -13,9 +13,10 @@ ARG BUSYBOX=busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd69
 
 # Control plane: narsor-server starts narsor-observer-worker from its own
 # directory; automation scripts call narsor-cli and use curl, jq and git.
+# OpenSSH lets git fetch a catalog set over SSH.
 FROM ${DEBIAN} AS server
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl git jq \
+    && apt-get install -y --no-install-recommends ca-certificates curl git jq openssh-client \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 65532 narsor \
     && useradd --uid 65532 --gid 65532 --create-home --home-dir /home/narsor --shell /usr/sbin/nologin narsor
@@ -26,11 +27,13 @@ USER 65532:65532
 WORKDIR /home/narsor
 ENTRYPOINT ["/opt/narsor/bin/narsor-server"]
 
-# Controller: holds Kubernetes rights, so it carries nothing but itself and
-# a CA bundle — in particular no harness and no shell tools beyond the base.
+# Controller: holds Kubernetes rights, so it carries nothing but itself, a
+# CA bundle and the OpenSSH client (ssh-keyscan records the SSH host keys of
+# task repositories) — in particular no harness and no shell tools beyond
+# the base.
 FROM ${DEBIAN} AS controller
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates openssh-client \
     && rm -rf /var/lib/apt/lists/*
 COPY glibc/narsor-controller /opt/narsor/bin/narsor-controller
 ENV PATH=/opt/narsor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -56,10 +59,11 @@ COPY musl/narsor-runner /narsor/bin/narsor-runner
 USER 65532:65532
 
 # Default task base image: what the runner's base image contract needs
-# (/bin/sh, git, a CA bundle, uid 1000 with a home) and nothing else.
+# (/bin/sh, git, a CA bundle, uid 1000 with a home), and the OpenSSH client
+# for repositories with an SSH remote.
 FROM ${DEBIAN} AS task-base
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates git \
+    && apt-get install -y --no-install-recommends ca-certificates git openssh-client \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 1000 narsor \
     && useradd --uid 1000 --gid 1000 --create-home --shell /bin/sh narsor
