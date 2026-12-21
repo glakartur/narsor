@@ -40,7 +40,7 @@ pub fn parse_host(text: &str) -> Option<(String, u16)> {
         && !host
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || ",[]/@#*?!".contains(c));
-    usable.then(|| (host.to_string(), port))
+    usable.then(|| (host.to_ascii_lowercase(), port))
 }
 
 /// The lines of `file`; none when the file does not exist.
@@ -64,7 +64,10 @@ pub fn line_names(line: &str, host: &str, port: u16) -> bool {
         names = fields.next().unwrap_or("");
     }
     let wanted = host_pattern(host, port);
-    names.split(',').any(|name| name == wanted)
+    // ssh writes and compares host names in lower case.
+    names
+        .split(',')
+        .any(|name| name.eq_ignore_ascii_case(&wanted))
 }
 
 /// The lines of `file` that hold a key for `host` and `port`.
@@ -190,6 +193,16 @@ mod tests {
         assert_eq!(
             lines_for_host(&file, "b", 22).unwrap(),
             vec![b_and_a, b.clone()]
+        );
+
+        // ssh writes names in lower case; a host is found whatever its case.
+        assert_eq!(
+            lines_for_host(&file, "A", 2222).unwrap(),
+            vec![a_2222.clone()]
+        );
+        assert_eq!(
+            parse_host("[Git.Example.com]:2222"),
+            Some(("git.example.com".to_string(), 2222))
         );
 
         assert!(remove_host(&file, "a", 22).unwrap());

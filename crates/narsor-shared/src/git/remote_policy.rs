@@ -203,6 +203,16 @@ fn split_user(text: &str) -> Result<(Option<&str>, &str), &'static str> {
     }
     match text.rsplit_once('@') {
         Some(("", _)) => Err(NOT_ACCEPTED),
+        // Only a plain user name: git reads brackets in the user part as a
+        // host (`[h:port]@other:path` connects to `h`), so a bracket or any
+        // other character would make Narsor and git see different hosts.
+        Some((user, _))
+            if !user
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '+' | '-')) =>
+        {
+            Err(NOT_ACCEPTED)
+        }
         Some((user, host)) => Ok((Some(user), host)),
         None => Ok((None, text)),
     }
@@ -235,7 +245,8 @@ fn plain_host(host: &str) -> Result<String, &'static str> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
     if plain {
-        Ok(host.to_string())
+        // ssh names hosts in lower case (`known_hosts`, its messages).
+        Ok(host.to_ascii_lowercase())
     } else {
         Err(NOT_ACCEPTED)
     }
@@ -292,6 +303,9 @@ mod tests {
             ("ssh://git@host:2222/a.git", ssh("host", 2222)),
             ("ssh://host/a.git", ssh("host", 22)),
             ("git@host:team/a.git", ssh("host", 22)),
+            // ssh names hosts in lower case.
+            ("git@Git.Example.com:a.git", ssh("git.example.com", 22)),
+            ("ssh://deploy+ci@host/a.git", ssh("host", 22)),
             ("host:a.git", ssh("host", 22)),
             ("ssh://git@[::1]:2222/a.git", ssh("::1", 2222)),
             ("ssh://[fd00::1]/a.git", ssh("fd00::1", 22)),
@@ -312,6 +326,11 @@ mod tests {
             "git://host/a",
             "git+ssh://host/a",
             "HTTPS://host/x",
+            // git reads a bracket in the user part as the host to reach.
+            "[127.0.0.1:2222]@github.com:x",
+            "[::1]@github.com:x",
+            "ssh://[evil.example]@github.com/x",
+            "ssh://a:b@github.com/x",
             "/srv/a",
             "../a",
             "./a:b",
