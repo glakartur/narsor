@@ -2165,6 +2165,7 @@ dependencies = [
  "narsor-controller-client",
  "narsor-exec",
  "narsor-protocol",
+ "narsor-shared",
  "rand 0.10.4",
  "serde",
  "serde_json",

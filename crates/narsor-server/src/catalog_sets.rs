@@ -96,25 +96,6 @@ impl std::fmt::Display for ForgetHostKeyError {
     }
 }
 
-/// The host and port of `host` or `[host]:port`, as `ssh` names a host;
-/// `None` for text that cannot be a host name in a known-hosts file.
-fn parse_host(text: &str) -> Option<(String, u16)> {
-    let (host, port) = match text.strip_prefix('[') {
-        Some(rest) => {
-            let (host, port) = rest.split_once("]:")?;
-            (host, port.parse::<u16>().ok().filter(|port| *port > 0)?)
-        }
-        None => (text, narsor_shared::git::DEFAULT_SSH_PORT),
-    };
-    let usable = !host.is_empty()
-        && host.len() <= 255
-        && !host.starts_with('-')
-        && !host
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || ",[]/@#*?!".contains(c));
-    usable.then(|| (host.to_string(), port))
-}
-
 #[derive(Default)]
 struct Requests {
     /// The sequence number the next request gets.
@@ -206,7 +187,7 @@ impl CatalogSets {
     /// the key the host has now. Returns the host as `ssh` names it and
     /// whether a key was recorded; the file is left as it is when none was.
     pub fn forget_host_key(&self, named: &str) -> Result<(String, bool), ForgetHostKeyError> {
-        let (host, port) = parse_host(named).ok_or_else(|| {
+        let (host, port) = known_hosts::parse_host(named).ok_or_else(|| {
             ForgetHostKeyError::InvalidHost(format!(
                 "'{}' is not a host name: give 'host' or '[host]:port'",
                 without_unsafe_chars(named)

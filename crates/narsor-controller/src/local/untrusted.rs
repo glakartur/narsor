@@ -128,14 +128,17 @@ impl UntrustedServer {
             Err(problem) => {
                 return PreLaunch::Wait {
                     detail: format!(
-                        "waiting for the repository address approvals on the controller's                          computer, which cannot be read: {problem}"
+                        "waiting for the repository address approvals on the controller's \
+                         computer, which cannot be read: {problem}"
                     ),
                 }
             }
         };
         for address in &unapproved.new {
             eprintln!(
-                "narsor-controller: a task needs repository address {} ({}), which is not                  approved on this computer; the task waits. Approve it with: narsor-cli                  repository-address approve {}",
+                "narsor-controller: a task needs repository address {} ({}), which is not \
+                 approved on this computer; the task waits. Approve it with: narsor-cli \
+                 repository-address approve {}",
                 shell_quoted(address),
                 describe(address),
                 shell_quoted(address)

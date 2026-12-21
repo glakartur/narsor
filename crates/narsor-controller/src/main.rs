@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
 use clap::{CommandFactory as _, Parser, Subcommand};
-use narsor_controller::controller::{kubernetes_command, KubernetesArgs};
+use narsor_controller::controller::{
+    kubernetes_command, kubernetes_helper_command, KubernetesArgs, KubernetesCommand,
+};
 use narsor_controller::local::{
     check_command, local_command, local_helper_command, LocalArgs, LocalCommand,
 };
@@ -37,7 +39,7 @@ struct Args {
 #[derive(Debug, Subcommand)]
 enum Backend {
     /// One Pod and one PVC per task, in a Kubernetes namespace.
-    Kubernetes(KubernetesArgs),
+    Kubernetes(KubernetesCli),
     /// One `narsor-runner` process per task, on this machine.
     Local(LocalCli),
 }
@@ -55,6 +57,43 @@ enum Backend {
 enum LocalCli {
     Controller(LocalArgs),
     Helper(LocalCommand),
+}
+
+/// `narsor-controller kubernetes`: the controller, or one of its helper
+/// commands (`kubernetes ssh-host-key forget`), which take none of the
+/// controller's arguments. Written by hand for the reason [`LocalCli`] is.
+#[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // parsed once, at start
+enum KubernetesCli {
+    Controller(KubernetesArgs),
+    Helper(KubernetesCommand),
+}
+
+impl clap::FromArgMatches for KubernetesCli {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        if matches.subcommand_name().is_some() {
+            KubernetesCommand::from_arg_matches(matches).map(Self::Helper)
+        } else {
+            KubernetesArgs::from_arg_matches(matches).map(Self::Controller)
+        }
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for KubernetesCli {
+    fn augment_args(command: clap::Command) -> clap::Command {
+        KubernetesCommand::augment_subcommands(KubernetesArgs::augment_args(command))
+            .args_conflicts_with_subcommands(true)
+            .subcommand_negates_reqs(true)
+    }
+
+    fn augment_args_for_update(command: clap::Command) -> clap::Command {
+        Self::augment_args(command)
+    }
 }
 
 impl clap::FromArgMatches for LocalCli {
@@ -100,7 +139,8 @@ async fn main() {
     };
     init_logging();
     let code = match backend {
-        Backend::Kubernetes(args) => kubernetes_command(args).await,
+        Backend::Kubernetes(KubernetesCli::Controller(args)) => kubernetes_command(args).await,
+        Backend::Kubernetes(KubernetesCli::Helper(command)) => kubernetes_helper_command(command),
         Backend::Local(LocalCli::Controller(args)) => local_command(args).await,
         Backend::Local(LocalCli::Helper(command)) => local_helper_command(command),
     };
@@ -133,5 +173,30 @@ mod tests {
         let help = help.to_string();
         assert!(help.contains("--control-plane"), "{help}");
         assert!(help.contains("--kubernetes-config"), "{help}");
+    }
+
+    /// The forget helper runs in the controller Pod, whose environment
+    /// holds the controller's own settings.
+    #[test]
+    fn the_kubernetes_forget_helper_parses_beside_the_controllers_environment() {
+        std::env::set_var("NARSOR_CONTROL_PLANE", "https://narsor.example");
+        let args = Args::try_parse_from([
+            "narsor-controller",
+            "kubernetes",
+            "ssh-host-key",
+            "forget",
+            "--credential-file",
+            "/var/lib/narsor-controller/controller.credential",
+            "[git.example.com]:2222",
+        ])
+        .unwrap();
+        std::env::remove_var("NARSOR_CONTROL_PLANE");
+        assert!(
+            matches!(
+                args.backend,
+                Some(Backend::Kubernetes(KubernetesCli::Helper(_)))
+            ),
+            "{args:?}"
+        );
     }
 }

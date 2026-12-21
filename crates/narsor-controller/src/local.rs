@@ -99,6 +99,7 @@ mod process;
 mod test_support;
 mod untrusted;
 mod workload;
+use crate::ssh_host_keys::SshHostKeys;
 use backend::{LaunchCheck, LocalBackend, LocalBackendConfig};
 use container::docker::{DockerCli, DockerTransport};
 use container::{image, secrets, ContainerMode};
@@ -256,6 +257,34 @@ pub enum LocalCommand {
         #[command(subcommand)]
         command: RepositoryAddressCommand,
     },
+    /// Forgets an SSH host key the controller recorded for its tasks.
+    #[command(hide = true)]
+    SshHostKey {
+        /// What to do with the recorded keys.
+        #[command(subcommand)]
+        command: SshHostKeyCommand,
+    },
+}
+
+/// What `narsor-controller local ssh-host-key` can do.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum SshHostKeyCommand {
+    /// Forgets every recorded key of HOST, so the next launch records the
+    /// key the host has now.
+    Forget(SshHostKeyForgetArgs),
+}
+
+/// Arguments of `narsor-controller local ssh-host-key forget`.
+#[derive(Debug, Clone, Args)]
+pub struct SshHostKeyForgetArgs {
+    /// The host: `host`, or `[host]:port` for another port than 22.
+    #[arg(value_name = "HOST")]
+    pub host: String,
+
+    /// The state root of the controller. Defaults to that of a controller
+    /// started by hand.
+    #[arg(long, value_name = "DIRECTORY")]
+    pub state_root: Option<PathBuf>,
 }
 
 /// What `narsor-controller local repository-address` can do.
@@ -367,6 +396,49 @@ pub fn run_local_helper(
         LocalCommand::RepositoryAddress { command } => {
             repository_address(command, &mut std::io::stdout().lock())
         }
+        LocalCommand::SshHostKey {
+            command: SshHostKeyCommand::Forget(args),
+        } => {
+            let state = ControllerStatePaths::new(state_root(args.state_root.as_deref(), None)?);
+            forget_ssh_host_key(&state.ssh_known_hosts_file(), &args.host)
+        }
+    }
+}
+
+/// `ssh-host-key forget`: forgets the recorded keys of `host` in the store
+/// `file`, and says what it did on stderr.
+pub(crate) fn forget_ssh_host_key(file: &Path, host: &str) -> Result<(), ControllerError> {
+    let (named, forgotten) =
+        crate::ssh_host_keys::forget(file, host).map_err(|error| match error {
+            crate::ssh_host_keys::ForgetError::InvalidHost(_) => {
+                ControllerError::usage(error.to_string())
+            }
+            crate::ssh_host_keys::ForgetError::Store(_) => {
+                ControllerError::failure(error.to_string())
+            }
+        })?;
+    if forgotten {
+        eprintln!(
+            "narsor-controller: the recorded SSH host key of {named} is forgotten; the next \
+             launch of a task that clones from it records the key the host has now"
+        );
+    } else {
+        eprintln!("narsor-controller: no SSH host key of {named} is recorded");
+    }
+    Ok(())
+}
+
+/// The command a person runs, followed by a host, to forget a host key this
+/// controller recorded: `--state-root` only for a root other than the one
+/// of a controller started by hand.
+fn local_forget_command(given_state_root: Option<&Path>) -> String {
+    let base = "narsor-cli ssh-host-key";
+    match given_state_root {
+        Some(root) if Some(root.to_path_buf()) != default_state_root() => format!(
+            "{base} --state-root {} forget",
+            address_approvals::shell_quoted(&root.display().to_string())
+        ),
+        _ => format!("{base} forget"),
     }
 }
 
@@ -842,6 +914,14 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
             config.file().path().map(Path::to_path_buf),
         ));
     }
+    // Narsor owns the host keys of a clone it sets SSH up for: in a
+    // container, and for a control plane beyond this machine.
+    if setup.mode == LocalMode::Docker || place == ControlPlanePlace::Remote {
+        backend_config.ssh_host_keys = Some(SshHostKeys::new(
+            state.ssh_known_hosts_file(),
+            local_forget_command(args.state_root.as_deref()),
+        ));
+    }
     let backend = LocalBackend::new(backend_config);
     if setup.mode == LocalMode::Docker {
         let collector = backend.clone();
@@ -1259,8 +1339,8 @@ mod tests {
     /// otherwise (flag over variable over file), and accepting the host
     /// HOME neither turns the approval gate off nor gives git the user's own
     /// access.
-    #[test]
-    fn a_remote_control_plane_with_the_host_home_accepted_still_needs_approved_addresses() {
+    #[tokio::test]
+    async fn a_remote_control_plane_with_the_host_home_accepted_still_needs_approved_addresses() {
         let trust_env = configuration(
             None,
             &[("NARSOR_CONTROLLER__LOCAL__REMOTE_REPOSITORIES", "trust")],
@@ -1304,10 +1384,12 @@ mod tests {
             .contains(&"--pinned-git-credential-only".into()));
         let backend = LocalBackend::new(config);
         let task = narsor_model::domain::TaskId::parse("task-1").unwrap();
-        let decision = backend.pre_launch(
-            &task,
-            &untrusted::tests::git_spec("https://git.example.com/a.git"),
-        );
+        let decision = backend
+            .pre_launch(
+                &task,
+                &untrusted::tests::git_spec("https://git.example.com/a.git"),
+            )
+            .await;
         let _ = fs::remove_dir_all(&root);
         assert!(
             matches!(

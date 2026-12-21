@@ -227,6 +227,26 @@ pub fn host_key_problem(stderr: &str) -> Option<HostKeyProblem> {
     None
 }
 
+/// The host key problem of a failed step, named by the host and port of
+/// the registered URL. The error text only says which problem it is: a host
+/// it names never reaches the problem (and the forget command), and a text
+/// that names another host is a plain failure.
+pub fn registered_host_key_problem(
+    stderr: &str,
+    registered: Option<(&str, u16)>,
+) -> Option<HostKeyProblem> {
+    let (host, port) = registered?;
+    let problem = host_key_problem(stderr)?;
+    if !problem.host().eq_ignore_ascii_case(host) || problem.port() != port {
+        return None;
+    }
+    let (host, port) = (host.to_string(), port);
+    Some(match problem {
+        HostKeyProblem::Changed { .. } => HostKeyProblem::Changed { host, port },
+        HostKeyProblem::Unknown { .. } => HostKeyProblem::Unknown { host, port },
+    })
+}
+
 /// `[host]:port` or `host` (port 22), as `ssh` names a host.
 fn split_place(place: &str) -> (String, u16) {
     if let Some((host, port)) = place

@@ -546,6 +546,7 @@ mod tests {
             contract: crate::runner::BaseImageContract::default(),
             read_only: true,
             pinned_git_credential_only: false,
+            ssh_host_keys: None,
         }
     }
 

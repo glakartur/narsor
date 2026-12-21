@@ -559,9 +559,9 @@ async fn the_offer_and_the_refresh_refuse_a_running_task_and_allow_it_once_the_w
 #[tokio::test]
 async fn a_refreshed_and_resumed_task_resumes_on_its_storage_with_the_new_spec() {
     use narsor_runner::runner::{
-        initialize, AcceptedReplacement, Initialization, LaunchPin, MountedSecrets, TaskStorage,
+        initialize, AcceptedReplacement, GitClone, Initialization, LaunchPin, MountedSecrets,
+        TaskStorage,
     };
-    use narsor_runner::workspace::GitAccess;
 
     let fx = Fixture::new().await;
     let identity = ControllerIdentity {
@@ -583,7 +583,7 @@ async fn a_refreshed_and_resumed_task_resumes_on_its_storage_with_the_new_spec()
             spec,
             replacement,
             &MountedSecrets::new(None),
-            &GitAccess::User,
+            &GitClone::default(),
         )
     };
 

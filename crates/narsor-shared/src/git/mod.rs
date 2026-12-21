@@ -2,6 +2,7 @@
 //! remotes an untrusted caller may name and the parts of the user's own git
 //! setup such a clone must not see.
 
+pub mod known_hosts;
 pub mod remote_policy;
 
 pub use remote_policy::{

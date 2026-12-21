@@ -39,6 +39,10 @@
 //!         claude-profile/    the Claude profile source as the last start
 //!                            saw it, the base of the next merge (KTD6)
 //!         workspace.partial/ a clone under way, never a workspace
+//!         git-ssh/           the clone's private SSH files: the host keys
+//!                            the controller recorded (`known_hosts`) and,
+//!                            during one clone only, the copy of an SSH key
+//!                            secret (`keys/`)
 //!         materials.partial/ a material delivery under way
 //! ```
 //!
@@ -158,6 +162,12 @@ impl TaskStorage {
     /// `{root}/narsor/workspace.partial`
     pub fn partial_clone_dir(&self) -> PathBuf {
         self.bookkeeping_dir().join("workspace.partial")
+    }
+
+    /// `{root}/narsor/git-ssh`: the private SSH files of a clone, outside
+    /// the workspace and the agent's HOME.
+    pub fn git_ssh_dir(&self) -> PathBuf {
+        self.bookkeeping_dir().join("git-ssh")
     }
 
     fn lock_file(&self) -> PathBuf {

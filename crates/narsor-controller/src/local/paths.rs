@@ -11,6 +11,8 @@
 //!     environments/{task}.json        identities assembled per task (remote)
 //!     repository-addresses.json       approved and pending repository
 //!                                     addresses (remote, `approve` mode)
+//!     ssh/known_hosts                 the SSH host keys of the tasks'
+//!                                     repository hosts (Docker mode, remote)
 //! {work}/narsor-controller-local/     ControllerWorkPaths
 //!     storage/{storage}/              task storage
 //!     workloads/{workload}/           one live workload per task
@@ -101,6 +103,14 @@ impl ControllerStatePaths {
     /// this computer and those waiting for an approval (R15).
     pub fn repository_addresses_file(&self) -> PathBuf {
         self.dir.join("repository-addresses.json")
+    }
+}
+
+impl ControllerStatePaths {
+    /// `ssh/known_hosts`: the SSH host keys this controller recorded for
+    /// its tasks' repository hosts ([`crate::ssh_host_keys`]).
+    pub fn ssh_known_hosts_file(&self) -> PathBuf {
+        self.dir.join("ssh").join("known_hosts")
     }
 }
 

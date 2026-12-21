@@ -147,7 +147,7 @@ use narsor_protocol::launch::unrunnable_launch_spec_version;
 use runner_state::{AttemptModel, RunnerState};
 
 pub use home::{HarnessHome, HomeMode};
-pub use init::{initialize, Initialization};
+pub use init::{initialize, GitClone, Initialization, SshHostKeys};
 pub use preflight::{BaseImageContract, ContractViolation};
 pub use secrets::{MountedSecrets, ProcessEnvironment, SecretGrant};
 pub use storage::{SessionRecord, TaskStorage};
@@ -204,6 +204,10 @@ pub enum RunnerError {
     /// Cloning the workspace failed.
     #[error("could not clone the pinned workspace: {0}")]
     Workspace(#[from] WorkspaceError),
+    /// Cloning the workspace cannot work as the task is set up (a host key
+    /// refused, no `ssh` in the image); the text says what to do.
+    #[error("could not clone the pinned workspace: {0}")]
+    GitClone(String),
     /// Another runner holds the storage.
     #[error("task storage '{0}' is in use by another runner")]
     StorageBusy(PathBuf),
@@ -350,6 +354,10 @@ pub struct RunnerConfig {
     /// Clone a Git workspace with none of the user's own git setup, only
     /// its pinned credential ([`GitAccess::PinnedOnly`]).
     pub pinned_git_credential_only: bool,
+    /// The SSH host keys the controller recorded for the task's repository
+    /// hosts, where Narsor owns them; `None` leaves them to the user's own
+    /// SSH setup.
+    pub ssh_host_keys: Option<init::SshHostKeys>,
 }
 
 /// Runs one runner process to its end.
@@ -502,12 +510,16 @@ async fn work(
     // the `env`-delivered tokens a credential helper reads.
     apply_environment(&environment);
 
-    let git = if config.pinned_git_credential_only {
-        GitAccess::PinnedOnly {
-            home: private_home.clone(),
-        }
-    } else {
-        GitAccess::User
+    let git = init::GitClone {
+        access: if config.pinned_git_credential_only {
+            GitAccess::PinnedOnly {
+                home: private_home.clone(),
+            }
+        } else {
+            GitAccess::User
+        },
+        host_keys: config.ssh_host_keys.clone(),
+        local_remotes_for_tests: false,
     };
     if let Err(error) = initialize(
         &storage,
@@ -548,7 +560,7 @@ async fn work(
     );
     session
         .operations
-        .set_repository_ops(operations::repository_ops(git, &environment.secrets));
+        .set_repository_ops(operations::repository_ops(git.access, &environment.secrets));
     session.begin(&spec).await
 }
 

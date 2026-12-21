@@ -632,6 +632,12 @@ impl ContainerRunners {
             args.push("--home-source".into());
             args.push(format!("{target}={to}").into());
         }
+        if let Some(keys) = &self.config.ssh_host_keys {
+            let ssh = keys
+                .runner_args(spec)
+                .map_err(|error| format!("cannot read the recorded SSH host keys: {error}"))?;
+            args.extend(ssh.into_iter().map(OsString::from));
+        }
         args.extend(mode.runner_args.iter().cloned());
         let args = args
             .into_iter()

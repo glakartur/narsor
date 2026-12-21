@@ -60,6 +60,7 @@ use super::docker_check::{DockerCheck, DockerCheckIntervals};
 use super::paths::{ControllerStatePaths, ControllerWorkPaths};
 use super::process::ProcessRunners;
 use super::workload::{io_error, Look, Role, WorkloadKind, WorkloadRecord, WorkloadStore};
+use crate::ssh_host_keys::SshHostKeys;
 
 /// A check of every launch spec before anything of its task is created:
 /// `Err` refuses the task with that problem. What a controller serving a
@@ -164,6 +165,12 @@ pub struct LocalBackendConfig {
     /// How often the Docker work mode checks its daemon in the background
     /// ([`LocalBackend::check_docker`]).
     pub docker_check: DockerCheckIntervals,
+    /// Where Narsor owns the SSH host keys of a working runner's clone (the
+    /// Docker mode, and a control plane beyond this machine): the store the
+    /// controller records them in before a launch, and gives the runner.
+    /// `None` leaves host keys to the user's own SSH setup (a trusted
+    /// process-mode task).
+    pub ssh_host_keys: Option<SshHostKeys>,
 }
 
 impl LocalBackendConfig {
@@ -202,6 +209,7 @@ impl LocalBackendConfig {
             stored_secrets_only: None,
             own_environments_only: false,
             docker_check: DockerCheckIntervals::default(),
+            ssh_host_keys: None,
         }
     }
 }
@@ -435,7 +443,16 @@ impl LocalBackend {
                     return Err(error);
                 }
             },
-            None => self.process.start_working(task, launch, &storage)?,
+            None => match self.process.start_working(task, launch, &storage, &spec) {
+                Ok(workload) => workload,
+                Err(error) => {
+                    // A refusal leaves no new task storage behind.
+                    if created_storage {
+                        let _ = fs::remove_dir_all(&storage);
+                    }
+                    return Err(error);
+                }
+            },
         };
         Ok(Provisioned {
             workload,
@@ -466,7 +483,9 @@ impl LocalBackend {
             });
         }
         // A host process in both modes (D63).
-        let workload = self.process.spawn(task, Role::Read, launch, &storage)?;
+        let workload = self
+            .process
+            .spawn(task, Role::Read, launch, &storage, None)?;
         Ok(ReaderStart {
             workload,
             created: true,
@@ -764,12 +783,28 @@ impl ExecutionBackend for LocalBackend {
     }
 
     /// With a control plane beyond this machine: the repository address
-    /// rule ([`LaunchCheck::with_addresses`]).
-    fn pre_launch(&self, _task_id: &TaskId, spec: &TaskLaunchSpec) -> PreLaunch {
-        self.config
+    /// rule ([`LaunchCheck::with_addresses`]). Then, where Narsor owns the
+    /// SSH host keys, the keys of the task's hosts not recorded yet: only
+    /// after the address rule let the launch go, so no host the user did
+    /// not approve is ever contacted.
+    async fn pre_launch(&self, _task_id: &TaskId, spec: &TaskLaunchSpec) -> PreLaunch {
+        let addresses = self
+            .config
             .launch_check
             .as_ref()
-            .map_or(PreLaunch::Proceed, |check| check.addresses(spec))
+            .map_or(PreLaunch::Proceed, |check| check.addresses(spec));
+        if addresses != PreLaunch::Proceed {
+            return addresses;
+        }
+        let Some(keys) = self.config.ssh_host_keys.clone() else {
+            return PreLaunch::Proceed;
+        };
+        let spec = spec.clone();
+        tokio::task::spawn_blocking(move || keys.record_missing(&spec))
+            .await
+            .unwrap_or_else(|error| PreLaunch::Wait {
+                detail: format!("the SSH host key scan failed: {error}"),
+            })
     }
 
     fn launch_specs(&self) -> Option<LaunchSpecs> {
@@ -1138,6 +1173,82 @@ mod tests {
         assert!(!scratch.backend.storage_dir(&task).exists(), "no storage");
         assert!(!scratch.root.join("args").exists(), "no runner");
         assert!(scratch.backend.checked_spec(&launch, Role::Read).is_ok());
+    }
+
+    /// A scanner that records the hosts it was asked for.
+    #[derive(Debug, Default)]
+    struct CountingScanner(std::sync::Mutex<Vec<String>>);
+
+    impl crate::ssh_host_keys::HostKeyScanner for CountingScanner {
+        fn scan(
+            &self,
+            host: &str,
+            _port: u16,
+        ) -> Result<Vec<String>, crate::ssh_host_keys::ScanError> {
+            self.0.lock().unwrap().push(host.to_string());
+            Ok(vec![format!("{host} ssh-ed25519 AAAAkey")])
+        }
+    }
+
+    /// The SSH host of a task is scanned only once its address may be
+    /// cloned, and the runner started for it gets the recorded key.
+    #[tokio::test]
+    async fn an_ssh_host_is_scanned_only_after_its_address_is_approved() {
+        let mut scratch = Scratch::new();
+        let approved = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let scanner = Arc::new(CountingScanner::default());
+        let mut config = (*scratch.backend.config).clone();
+        config.launch_check = Some(LaunchCheck::new(|_| Ok(())).with_addresses({
+            let approved = Arc::clone(&approved);
+            move |_| {
+                if approved.load(std::sync::atomic::Ordering::SeqCst) {
+                    PreLaunch::Proceed
+                } else {
+                    PreLaunch::Wait {
+                        detail: "waiting for approval".into(),
+                    }
+                }
+            }
+        }));
+        config.ssh_host_keys = Some(SshHostKeys::with_scanner(
+            config.state.ssh_known_hosts_file(),
+            "narsor-cli ssh-host-key forget",
+            scanner.clone(),
+        ));
+        scratch.backend = LocalBackend::new(config);
+        let task = scratch.task();
+        let spec = crate::local::untrusted::tests::git_spec("git@git.example.com:team/a.git");
+        let mut launch = scratch.launch("task-1-g1");
+        launch.launch_spec = serde_json::to_value(&spec).unwrap();
+
+        let waiting = scratch.backend.pre_launch(&task.task_id, &spec).await;
+        assert!(matches!(waiting, PreLaunch::Wait { .. }), "{waiting:?}");
+        assert!(
+            scanner.0.lock().unwrap().is_empty(),
+            "no unapproved host is contacted"
+        );
+
+        approved.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            scratch.backend.pre_launch(&task.task_id, &spec).await,
+            PreLaunch::Proceed
+        );
+        assert_eq!(*scanner.0.lock().unwrap(), ["git.example.com"]);
+
+        scratch.backend.provision(&task, &launch).await.unwrap();
+        let file = scratch.root.join("args");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !file.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let args = fs::read_to_string(&file).unwrap();
+        assert!(
+            args.contains(
+                "--ssh-forget-command narsor-cli ssh-host-key forget \
+                 --ssh-known-host git.example.com ssh-ed25519 AAAAkey"
+            ),
+            "{args}"
+        );
     }
 
     #[tokio::test]

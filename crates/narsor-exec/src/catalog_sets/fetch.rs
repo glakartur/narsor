@@ -32,7 +32,9 @@ use thiserror::Error;
 
 use crate::workspace::bounded_run::{run_bounded, Stopped};
 use crate::workspace::git_secret::PreparedSecret;
-use crate::workspace::git_ssh::{host_key_problem, GitSsh, HostKeyProblem, KnownHostsMode};
+use crate::workspace::git_ssh::{
+    registered_host_key_problem, GitSsh, HostKeyProblem, KnownHostsMode,
+};
 use crate::workspace::known_hosts::host_pattern;
 use crate::workspace::provisioner::{
     check_ref, check_remote, git_command_with, redact_credentials, redact_remote, GitAccess,
@@ -268,26 +270,6 @@ impl GitSetFetcher {
         }
         Ok(())
     }
-}
-
-/// The host key problem of a failed step, named by the host and port of
-/// the registered URL. The error text only says which problem it is: a host
-/// it names never reaches the problem (and the forget command), and a text
-/// that names another host is a plain failure.
-fn registered_host_key_problem(
-    stderr: &str,
-    registered: Option<(&str, u16)>,
-) -> Option<HostKeyProblem> {
-    let (host, port) = registered?;
-    let problem = host_key_problem(stderr)?;
-    if !problem.host().eq_ignore_ascii_case(host) || problem.port() != port {
-        return None;
-    }
-    let (host, port) = (host.to_string(), port);
-    Some(match problem {
-        HostKeyProblem::Changed { .. } => HostKeyProblem::Changed { host, port },
-        HostKeyProblem::Unknown { .. } => HostKeyProblem::Unknown { host, port },
-    })
 }
 
 /// One git command of a fetch: its arguments, the SSH key it may use and

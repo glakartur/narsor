@@ -38,6 +38,13 @@ impl RemoteWording {
                over https:// or SSH (ssh://host/path or user@host:path)",
     };
 
+    /// A repository a task's runner clones, on any controller.
+    pub const TASK_REPOSITORY: Self = Self {
+        subject: "remote",
+        rule: "a task's repository is cloned over https:// or SSH \
+               (ssh://host/path or user@host:path) only",
+    };
+
     /// A repository entry of a shared catalog set.
     pub const SET_REPOSITORY: Self = Self {
         subject: "remote of a catalog set repository",

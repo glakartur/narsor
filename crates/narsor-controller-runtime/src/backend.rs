@@ -521,9 +521,15 @@ pub trait ExecutionBackend: Send + Sync + 'static {
     /// an environment for it). Called before a runner credential is issued
     /// and before anything is created, on every launch. A backend whose
     /// control plane it does not trust makes a launch wait here for what
-    /// only its own computer can give. [`PreLaunch::Proceed`] by default.
-    fn pre_launch(&self, _task_id: &TaskId, _spec: &TaskLaunchSpec) -> PreLaunch {
-        PreLaunch::Proceed
+    /// only its own computer can give, and a backend that records the SSH
+    /// host keys of the task's repositories records the missing ones here.
+    /// [`PreLaunch::Proceed`] by default.
+    fn pre_launch(
+        &self,
+        _task_id: &TaskId,
+        _spec: &TaskLaunchSpec,
+    ) -> impl Future<Output = PreLaunch> + Send {
+        async { PreLaunch::Proceed }
     }
 
     /// The launch-spec cache of a backend that needs a task's spec after

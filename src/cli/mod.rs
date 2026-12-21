@@ -356,6 +356,18 @@ pub enum Command {
         command: RepositoryAddressCommand,
     },
 
+    /// Forgets an SSH host key the local controller recorded for the
+    /// repository hosts of its tasks (after a host changed its key).
+    SshHostKey {
+        /// The state root of that controller. Default: that of a controller
+        /// started by hand (`$XDG_STATE_HOME/narsor`).
+        #[arg(long, value_name = "DIRECTORY")]
+        state_root: Option<PathBuf>,
+        /// What to do with the recorded keys.
+        #[command(subcommand)]
+        command: SshHostKeyCommand,
+    },
+
     /// Checks, builds and publishes the task image of the instance.
     Image {
         /// What to do with the images.
@@ -428,6 +440,18 @@ pub enum RepositoryAddressCommand {
         /// The repository address, as `list` shows it.
         #[arg(value_name = "ADDRESS")]
         address: String,
+    },
+}
+
+/// What `ssh-host-key` can do.
+#[derive(Debug, Subcommand)]
+pub enum SshHostKeyCommand {
+    /// Forgets every recorded key of HOST: the next launch of a task that
+    /// clones from it records the key the host has now.
+    Forget {
+        /// The host: `host`, or `[host]:port` for another port than 22.
+        #[arg(value_name = "HOST")]
+        host: String,
     },
 }
 
@@ -574,6 +598,8 @@ impl Command {
             // It reads no Narsor configuration: the controller's state root
             // comes from its flag or the controller's own default.
             Command::RepositoryAddress { .. } => true,
+            // The same for the recorded SSH host keys.
+            Command::SshHostKey { .. } => true,
             Command::Validate { .. }
             | Command::Run { .. }
             | Command::List
@@ -753,6 +779,10 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
             };
             commands::repository_address(&action, state_root.as_deref())
         }
+        Command::SshHostKey {
+            state_root,
+            command: SshHostKeyCommand::Forget { host },
+        } => commands::ssh_host_key_forget(&host, state_root.as_deref()),
         Command::Image { command } => {
             commands::image(command, &target, &state, &flags, &config).await
         }

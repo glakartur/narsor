@@ -1606,7 +1606,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             // spec was cached stops this one.
             if pin == Pin::Pin {
                 if let Ok(typed) = serde_json::from_value::<TaskLaunchSpec>(spec.clone()) {
-                    if let Some(missing) = self.pre_launch(task_id, &typed) {
+                    if let Some(missing) = self.pre_launch(task_id, &typed).await {
                         return Ok(Err(missing));
                     }
                 }
@@ -1643,7 +1643,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         }
         // Before anything is assembled, reported, issued or created.
         if pin == Pin::Pin {
-            if let Some(missing) = self.pre_launch(task_id, &spec) {
+            if let Some(missing) = self.pre_launch(task_id, &spec).await {
                 return Ok(Err(missing));
             }
         }
@@ -1661,8 +1661,8 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
 
     /// What the backend's [`ExecutionBackend::pre_launch`] says against the
     /// launch of `task_id` from `spec`, if anything.
-    fn pre_launch(&self, task_id: &TaskId, spec: &TaskLaunchSpec) -> Option<SpecMissing> {
-        match self.backend.pre_launch(task_id, spec) {
+    async fn pre_launch(&self, task_id: &TaskId, spec: &TaskLaunchSpec) -> Option<SpecMissing> {
+        match self.backend.pre_launch(task_id, spec).await {
             PreLaunch::Proceed => None,
             PreLaunch::Wait { detail } => Some(SpecMissing::Waiting(detail)),
             PreLaunch::Refuse { reason } => {
@@ -2067,7 +2067,7 @@ mod tests {
         fn launch_specs(&self) -> Option<LaunchSpecs> {
             Some(self.specs.clone())
         }
-        fn pre_launch(&self, _task_id: &TaskId, _spec: &TaskLaunchSpec) -> PreLaunch {
+        async fn pre_launch(&self, _task_id: &TaskId, _spec: &TaskLaunchSpec) -> PreLaunch {
             self.say("pre_launch");
             self.state()
                 .pre_launch

@@ -36,9 +36,10 @@
 //! work, and lets every failure be reported in git's own words.
 
 use super::git_secret::{GitSecretError, PreparedSecret};
-use super::git_ssh::{apply_ssh, host_key_problem, GitSsh, HostKeyProblem};
+use super::git_ssh::{apply_ssh, registered_host_key_problem, GitSsh, HostKeyProblem};
 use crate::domain::{RefOrigin, RepositoryInfo, Workspace};
 use crate::persistence::paths::WorkPaths;
+use narsor_shared::git::RemoteKind;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -134,6 +135,16 @@ pub enum WorkspaceError {
         /// The rejected remote.
         remote: String,
         /// Why it was rejected.
+        reason: String,
+    },
+
+    /// A remote the shared remote policy refuses: not an `https://` or SSH
+    /// remote. Refused before git runs.
+    #[error("repository '{repository}': {reason}")]
+    RefusedRemote {
+        /// The repository the remote belongs to.
+        repository: String,
+        /// Why, naming the remote without its credentials.
         reason: String,
     },
 
@@ -725,6 +736,20 @@ pub struct GitSetup {
     /// A private folder (not in the workspace or the agent's HOME) where an
     /// SSH key secret is copied for the clone and removed after it.
     pub key_dir: Option<PathBuf>,
+    /// TEST SEAM. Also accepts an absolute local path or a `file://`
+    /// remote, so a test can clone a bare repository on disk. Production
+    /// code must not set it: every other remote must pass the shared remote
+    /// policy.
+    pub local_remotes_for_tests: bool,
+}
+
+impl GitSetup {
+    /// TEST SEAM: this setup, also accepting local remotes
+    /// ([`Self::local_remotes_for_tests`]).
+    pub fn with_local_remotes_for_tests(mut self) -> Self {
+        self.local_remotes_for_tests = true;
+        self
+    }
 }
 
 impl From<GitAccess> for GitSetup {
@@ -781,13 +806,23 @@ fn clone_without_checkout(
         repository: repository.to_string(),
         source,
     };
-    // A remote the shared policy does not know (a local path of a test)
-    // takes no SSH or HTTPS secret check.
-    let remote_kind = narsor_shared::git::check_git_remote(
+    // Only an `https://` or SSH remote, whoever asked for the clone: git
+    // would read a path of this disk or run a command for anything else.
+    // The test seam alone lets a local path through, and its secret takes
+    // no SSH or HTTPS kind check.
+    let remote_kind = match narsor_shared::git::check_git_remote(
         remote,
-        &narsor_shared::git::RemoteWording::UNTRUSTED_SERVER,
-    )
-    .ok();
+        &narsor_shared::git::RemoteWording::TASK_REPOSITORY,
+    ) {
+        Ok(kind) => Some(kind),
+        Err(_) if setup.local_remotes_for_tests && is_local_remote(remote) => None,
+        Err(reason) => {
+            return Err(WorkspaceError::RefusedRemote {
+                repository: repository.to_string(),
+                reason,
+            })
+        }
+    };
     // Dropped when this function returns: the SSH key copy goes with it.
     let secret = PreparedSecret::prepare(
         credential_file,
@@ -817,7 +852,11 @@ fn clone_without_checkout(
         )
     })?;
     if !run.ok {
-        if let Some(problem) = host_key_problem(&run.stderr) {
+        let registered = match &remote_kind {
+            Some(RemoteKind::Ssh { host, port }) => Some((host.as_str(), *port)),
+            _ => None,
+        };
+        if let Some(problem) = registered_host_key_problem(&run.stderr, registered) {
             return Err(WorkspaceError::HostKey {
                 repository: repository.to_string(),
                 problem,
@@ -1149,6 +1188,12 @@ pub(crate) fn redact_credentials(text: &str) -> String {
 /// in a form [`redact_credentials`] alone does not see.
 pub(crate) fn redact_remote(text: &str, url: &str) -> String {
     redact_credentials(&text.replace(url, &narsor_shared::git::without_credentials(url)))
+}
+
+/// An absolute local path or a `file://` remote: what only the test seam
+/// [`GitSetup::local_remotes_for_tests`] accepts.
+fn is_local_remote(remote: &str) -> bool {
+    remote.starts_with('/') || remote.starts_with("file://")
 }
 
 /// Rejects a remote `git` would not read as a plain URL.
@@ -1816,6 +1861,50 @@ mod tests {
     }
 
     #[test]
+    fn a_local_remote_is_refused_before_git_runs_unless_a_test_allows_it() {
+        let root = std::env::temp_dir().join(format!("narsor-git-local-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let secret = root.join("token");
+        fs::write(&secret, "s3cret\n").unwrap();
+        let missing = root.join("no-such-origin.git");
+        let target = root.join("clone");
+
+        for remote in ["file:///x".to_string(), missing.display().to_string()] {
+            let error = clone_resolving_ref_with(
+                "a",
+                &remote,
+                None,
+                None,
+                &target,
+                Some(&secret),
+                &GitSetup::default(),
+            )
+            .expect_err("a local remote is refused");
+            assert!(
+                matches!(error, WorkspaceError::RefusedRemote { .. }),
+                "{remote}: {error}"
+            );
+            assert!(!target.exists(), "git never ran for {remote}");
+        }
+
+        let seam = clone_resolving_ref_with(
+            "a",
+            &missing.display().to_string(),
+            None,
+            None,
+            &target,
+            None,
+            &GitSetup::default().with_local_remotes_for_tests(),
+        )
+        .expect_err("the origin does not exist");
+        assert!(
+            !matches!(seam, WorkspaceError::RefusedRemote { .. }),
+            "{seam}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_failed_ssh_clone_leaves_no_key_copy_and_no_secret_in_its_error() {
         let root = std::env::temp_dir().join(format!("narsor-git-key-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
@@ -1837,6 +1926,7 @@ mod tests {
                 isolate_user_ssh: false,
             },
             key_dir: Some(key_dir.clone()),
+            local_remotes_for_tests: false,
         };
 
         // Port 1 on this machine refuses at once.
