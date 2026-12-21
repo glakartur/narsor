@@ -237,7 +237,7 @@ pub fn approval_problem(address: &str) -> Option<String> {
             "the repository address {} holds characters other than printable ASCII; such an \
              address is never approved or cloned in the approve mode, because a person cannot \
              be sure what they read",
-            address.escape_default()
+            without_credentials(address).escape_default()
         ));
     }
     user_info_problem(address)
@@ -425,6 +425,7 @@ mod tests {
             "https:///u:secret@git.example.com/a.git",
             "https:///github.com@evil.example/a.git",
             "https://git.example.com/\u{202e}tig.a",
+            "https://u:secret@git.example.com/\u{202e}a.git",
             "git@gіt.example.com:a.git",
         ] {
             let error = dir.approvals().approve(address).expect_err(address);
