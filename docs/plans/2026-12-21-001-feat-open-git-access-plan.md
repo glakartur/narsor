@@ -1,7 +1,7 @@
 ---
 title: "feat: Git access to any host for catalog sets and task clones"
 type: feat
-status: active
+status: completed
 date: 2026-12-21
 origin: docs/brainstorms/2026-12-21-open-git-access-requirements.md
 ---
