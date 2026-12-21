@@ -153,9 +153,10 @@ fn a_url_beyond_the_policy_is_refused_before_git_runs() {
     let root = TempRoot::new();
     let fetcher = GitSetFetcher::new(root.path().join("git-home"));
     for url in [
-        "http://git.example.com/team/catalog.git",
-        "https://169.254.169.254/x",
-        "https://bot:s3cr3t@localhost/x",
+        "http://bot:s3cr3t@git.example.com/team/catalog.git",
+        "file:///srv/team/catalog.git",
+        "/srv/team/catalog.git",
+        "git://git.example.com/team/catalog.git",
     ] {
         let target = root.path().join("target");
         fs::create_dir_all(&target).unwrap();

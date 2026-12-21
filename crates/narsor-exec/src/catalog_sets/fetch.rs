@@ -5,8 +5,8 @@
 //! ([`GitAccess::PinnedOnly`]): no global or system configuration, no SSH
 //! agent or askpass helper, `https` only and no redirect. The fetch secret
 //! reaches git only through the one-shot credential helper on a file path,
-//! never as an argument or a variable. The URL must be `https://` and must
-//! not name this machine or its private network.
+//! never as an argument or a variable. The URL must be `https://` or an SSH
+//! remote ([`check_git_remote`]).
 //!
 //! Each git command ends within a time limit, and the size of the temporary
 //! folder is checked every second while git runs: above the size limit git
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use narsor_shared::git::{check_https_remote, RemoteWording};
+use narsor_shared::git::{check_git_remote, RemoteWording};
 use thiserror::Error;
 
 use crate::workspace::bounded_run::{run_bounded, Stopped, Watch};
@@ -80,8 +80,8 @@ pub trait SetFetcher: Send + Sync {
 /// The URLs a [`GitSetFetcher`] fetches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemotePolicy {
-    /// Only an `https://` URL that names a host beyond this machine and its
-    /// private network. The policy of a server.
+    /// Only an `https://` URL or an SSH remote, to any host. The policy of
+    /// a server.
     HttpsOnly,
     /// Also a path on this disk, for tests against a local bare repository.
     /// Git still runs with none of the user's own git setup.
@@ -98,7 +98,7 @@ pub struct GitSetFetcher {
 }
 
 impl GitSetFetcher {
-    /// A fetcher for a server: `https` URLs to external hosts only. `home`
+    /// A fetcher for a server: `https://` and SSH remotes only. `home`
     /// is the HOME git runs with, a folder that holds nothing of the user's;
     /// it is made when missing.
     pub fn new(home: impl Into<PathBuf>) -> Self {
@@ -128,7 +128,7 @@ impl GitSetFetcher {
     fn check(&self, url: &str, git_ref: Option<&str>) -> Result<(), FetchError> {
         check_remote("", url).map_err(refusal)?;
         if self.policy == RemotePolicy::HttpsOnly {
-            check_https_remote(url, &RemoteWording::CATALOG_SET).map_err(FetchError::Refused)?;
+            check_git_remote(url, &RemoteWording::CATALOG_SET).map_err(FetchError::Refused)?;
         }
         if let Some(git_ref) = git_ref {
             check_ref("", git_ref).map_err(refusal)?;

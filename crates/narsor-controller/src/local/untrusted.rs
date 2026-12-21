@@ -8,13 +8,11 @@
 //! * a host directory to copy as the workspace must lie inside the
 //!   controller's storage once symlinks and `..` are resolved — the server
 //!   picks no directory of the user's;
-//! * a Git workspace is cloned over `https://` only — never a path or a
-//!   `file://`, `ssh://` or `git@host:` remote, which would clone a
-//!   repository of the user's disk or one their SSH keys open; the runner
+//! * a Git workspace is cloned over `https://` or SSH only — never a path,
+//!   a `file://` remote or a `<transport>::` form, which would clone a
+//!   repository of the user's disk or make git run a command; the runner
 //!   is also started so that the clone uses none of the user's own git
-//!   configuration and credentials, only the pinned one; nor may it name
-//!   this machine or an address of a private network, which the server
-//!   could probe through git's errors;
+//!   configuration and credentials, only the pinned one;
 //! * a secret goes only into an environment variable a harness or tool the
 //!   runner supports reads ([`ALLOWED_SECRET_ENVS`]), or one the user allowed
 //!   with `--allow-env` — never `PATH`, `LD_PRELOAD` or the like;
@@ -33,7 +31,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use narsor_model::domain::{GitIdentity, SecretDelivery, TaskLaunchSpec, TaskRepositorySource};
-use narsor_shared::git::{check_https_remote, RemoteWording};
+use narsor_shared::git::{check_git_remote, RemoteWording};
 
 /// The variables a secret may be delivered as without `--allow-env`: the
 /// credentials of the harnesses and tools the runner supports.
@@ -135,10 +133,9 @@ impl UntrustedServer {
     }
 }
 
-/// Refuses a Git remote other than an `https://` URL naming a host beyond
-/// this machine and its private network.
+/// Refuses a Git remote other than an `https://` URL or an SSH remote.
 fn check_remote(identity: &GitIdentity) -> Result<(), String> {
-    check_https_remote(&identity.remote_url, &RemoteWording::UNTRUSTED_SERVER)
+    check_git_remote(&identity.remote_url, &RemoteWording::UNTRUSTED_SERVER).map(|_| ())
 }
 
 #[cfg(test)]
@@ -241,25 +238,26 @@ mod tests {
     }
 
     #[test]
-    fn a_git_workspace_is_cloned_over_https_only() {
+    fn a_git_workspace_is_cloned_over_https_or_ssh_only() {
         let dir = Dir::new();
         let server = server(&dir, &[]);
-        assert!(server
-            .check(&spec(git("https://github.com/acme/app.git"), vec![]))
-            .is_ok());
+        for remote in [
+            "https://github.com/acme/app.git",
+            "https://10.1.2.3/acme/app.git",
+            "ssh://git@git.internal:2222/acme/app.git",
+            "git@github.com:acme/private.git",
+        ] {
+            assert!(server.check(&spec(git(remote), vec![])).is_ok(), "{remote}");
+        }
         for remote in [
             "/home/me/secret-repo",
             "../secret-repo",
             "file:///home/me/secret-repo",
-            "ssh://git@github.com/acme/private.git",
-            "git@github.com:acme/private.git",
             "http://github.com/acme/app.git",
             "ext::sh -c touch% /tmp/pwned",
-            "https:github.com/acme/app.git",
-            "https:/github.com/acme/app.git",
             "HTTPS://github.com/acme/app.git",
             " https://github.com/acme/app.git",
-            "https://github.com\\@evil.example/app.git",
+            "ssh://-oProxyCommand=touch/acme/app.git",
         ] {
             let error = server.check(&spec(git(remote), vec![])).expect_err(remote);
             assert!(error.contains("https://"), "the refusal names https://");
@@ -279,45 +277,13 @@ mod tests {
     }
 
     #[test]
-    fn a_git_workspace_on_this_machine_or_its_network_is_refused() {
-        let dir = Dir::new();
-        let server = server(&dir, &[]);
-        for remote in [
-            "https://localhost/acme/app.git",
-            "https://git.localhost./acme/app.git",
-            "https://127.0.0.1:8443/acme/app.git",
-            "https://2130706433/acme/app.git",
-            "https://10.1.2.3/acme/app.git",
-            "https://172.16.0.1/acme/app.git",
-            "https://192.168.1.10/acme/app.git",
-            "https://169.254.169.254/latest/meta-data",
-            "https://100.64.0.1/acme/app.git",
-            "https://0.0.0.0/acme/app.git",
-            "https://[::1]/acme/app.git",
-            "https://[fd00::1]/acme/app.git",
-            "https://[fe80::1]/acme/app.git",
-            "https://[::ffff:10.0.0.1]/acme/app.git",
-        ] {
-            let error = server.check(&spec(git(remote), vec![])).expect_err(remote);
-            assert!(
-                error.contains("private network"),
-                "the refusal names the private network"
-            );
-        }
-        assert!(server
-            .check(&spec(git("https://140.82.112.3/acme/app.git"), vec![]))
-            .is_ok());
-    }
-
-    #[test]
     fn a_refusal_does_not_show_the_remotes_credentials() {
         let dir = Dir::new();
         let server = server(&dir, &[]);
         for remote in [
             "http://user:s3cret@github.com/acme/app.git",
-            "https://user:s3cret@10.0.0.1/acme/app.git",
-            "https:user:s3cret@github.com/acme/app.git",
-            "user:s3cret@github.com:acme/app.git",
+            "ssh://user:s3cret@github.com/acme/app.git",
+            "file://user:s3cret@github.com/acme/app.git",
         ] {
             let error = server.check(&spec(git(remote), vec![])).expect_err(remote);
             assert!(

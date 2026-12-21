@@ -52,7 +52,7 @@ use crate::workspace::provisioner::check_remote;
 use crate::catalog_sets::set_prefixes;
 pub use crate::persistence::paths::REPOSITORIES_DIR;
 use crate::persistence::CatalogPaths;
-use narsor_shared::git::{check_https_remote, RemoteWording};
+use narsor_shared::git::{check_git_remote, RemoteWording};
 
 /// The file extensions a registry entry may use, in lookup order.
 ///
@@ -724,8 +724,8 @@ impl<'a> SetSource<'a> {
 }
 
 /// The rules for an entry that came from a shared catalog set, which
-/// no `repo add` checked: the provisioner's own rules, an `https://`
-/// remote beyond this machine, and a `git_credential` only when the
+/// no `repo add` checked: the provisioner's own rules, an `https://` or
+/// SSH remote, and a `git_credential` only when the
 /// set's registration allows it. Otherwise a set could send an
 /// instance credential to a host of its choice.
 fn check_set_entry(entry: &RepositoryEntry, set: SetSource<'_>) -> std::result::Result<(), String> {
@@ -735,7 +735,7 @@ fn check_set_entry(entry: &RepositoryEntry, set: SetSource<'_>) -> std::result::
         ..entry.clone()
     };
     as_stored.validate().map_err(|error| error.to_string())?;
-    check_https_remote(&entry.remote, &RemoteWording::SET_REPOSITORY)?;
+    check_git_remote(&entry.remote, &RemoteWording::SET_REPOSITORY)?;
     match &entry.git_credential {
         Some(credential) if !set.credentials.contains(credential) => Err(format!(
             "it names git_credential '{credential}', which the registration of catalog \
