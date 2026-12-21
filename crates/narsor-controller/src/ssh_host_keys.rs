@@ -74,21 +74,23 @@ impl Default for Keyscan {
 
 impl HostKeyScanner for Keyscan {
     fn scan(&self, host: &str, port: u16) -> Result<Vec<String>, ScanError> {
-        let output = Command::new(&self.program)
-            .args([
-                "-T",
-                &SCAN_TIMEOUT_SECS.to_string(),
-                "-p",
-                &port.to_string(),
-                "--",
-                host,
-            ])
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::NotFound => ScanError::NoScanner,
-                _ => ScanError::Failed(format!("cannot run ssh-keyscan: {error}")),
-            })?;
+        let mut command = Command::new(&self.program);
+        command.args([
+            "-T",
+            &SCAN_TIMEOUT_SECS.to_string(),
+            "-p",
+            &port.to_string(),
+            "--",
+            host,
+        ]);
+        let output = run_limited(command, SCAN_HARD_LIMIT).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => ScanError::NoScanner,
+            io::ErrorKind::TimedOut => ScanError::Failed(format!(
+                "ssh-keyscan gave no answer within {} s",
+                SCAN_HARD_LIMIT.as_secs()
+            )),
+            _ => ScanError::Failed(format!("cannot run ssh-keyscan: {error}")),
+        })?;
         let lines: Vec<String> = String::from_utf8_lossy(&output.stdout)
             .lines()
             .map(str::to_string)
@@ -104,6 +106,74 @@ impl HostKeyScanner for Keyscan {
         }
         Ok(lines)
     }
+}
+
+/// The hard wall-clock limit of one `ssh-keyscan`: `-T` bounds each read,
+/// not the whole scan.
+const SCAN_HARD_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The most output of one scan that is kept: a host's keys are a few lines.
+const SCAN_OUTPUT_LIMIT: u64 = 64 * 1024;
+
+/// Runs `command` with no stdin, keeps at most [`SCAN_OUTPUT_LIMIT`] bytes
+/// of each output, and kills it after `limit` (an error of kind
+/// `TimedOut`).
+fn run_limited(
+    mut command: Command,
+    limit: std::time::Duration,
+) -> io::Result<std::process::Output> {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            if let Some(pipe) = pipe {
+                let mut pipe = pipe;
+                let _ = (&mut pipe).take(SCAN_OUTPUT_LIMIT).read_to_end(&mut kept);
+                // Drain the rest so the child never blocks on a full pipe.
+                let _ = io::copy(&mut pipe, &mut io::sink());
+            }
+            kept
+        })
+    };
+    let stdout = read(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let stderr = read(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the scan took too long",
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
 }
 
 /// One controller's host key store and how it fills it.
@@ -152,7 +222,6 @@ impl SshHostKeys {
         if hosts.is_empty() {
             return PreLaunch::Proceed;
         }
-        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
         for (host, port) in hosts {
             let place = host_pattern(&host, port);
             let recorded = known_hosts::lines_for_host(&self.file, &host, port);
@@ -194,8 +263,16 @@ impl SshHostKeys {
                     detail: waiting_for(&place, "it gave no host key"),
                 };
             }
-            if let Err(error) = locked(&self.file, || known_hosts::append_lines(&self.file, &lines))
-            {
+            // The scan ran without the lock (it waits on the network); check
+            // again under it, so two launches never record a host twice.
+            let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+            let appended = locked(&self.file, || {
+                if known_hosts::lines_for_host(&self.file, &host, port)?.is_empty() {
+                    known_hosts::append_lines(&self.file, &lines)?;
+                }
+                Ok(())
+            });
+            if let Err(error) = appended {
                 return PreLaunch::Wait {
                     detail: format!(
                         "cannot record the SSH host key of {place} in {}: {error}",
@@ -405,6 +482,18 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn a_scan_that_never_ends_is_killed_at_the_hard_limit() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 5"]);
+        let started = std::time::Instant::now();
+
+        let error = run_limited(command, std::time::Duration::from_millis(200)).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
     }
 
     #[test]
