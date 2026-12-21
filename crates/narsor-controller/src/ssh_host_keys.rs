@@ -9,24 +9,29 @@
 //!
 //! Before a launch ([`SshHostKeys::record_missing`]) the controller scans
 //! every SSH host of the task's repositories that has no recorded key
-//! (`ssh-keyscan`) and appends what it found. The controller is the only
+//! (`ssh-keyscan`) and appends what it found. A scan runs on its own thread,
+//! never in the controller step: the launch waits until it ends and is
+//! tried again (one scan per host at a time, however many tasks wait for
+//! it). The controller is the only
 //! writer of its store; a task never changes it. The runner gets only the
 //! lines of its task's hosts and the forget command text
 //! ([`SshHostKeys::runner_args`]), writes them to a private file and
 //! connects with strict host key checking: a host nobody scanned fails
 //! closed.
 //!
-//! A scan that fails (a host that does not answer) makes the launch wait:
-//! nothing is created and the task is not lost. A controller without
+//! A scan that fails (a host that does not answer) makes the launch wait
+//! with the reason: nothing is created and the task is not lost. The host
+//! is scanned again only after [`RETRY_AFTER`]. A controller without
 //! `ssh-keyscan` refuses the task: it needs OpenSSH installed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use narsor_controller_runtime::backend::PreLaunch;
 use narsor_model::domain::TaskLaunchSpec;
@@ -35,6 +40,9 @@ use narsor_shared::git::{check_git_remote, RemoteKind, RemoteWording};
 
 /// How long `ssh-keyscan` waits for a host, in seconds.
 pub const SCAN_TIMEOUT_SECS: u32 = 10;
+
+/// How long a host whose scan failed is not scanned again.
+pub const RETRY_AFTER: Duration = Duration::from_secs(60);
 
 /// The runner flag that carries one recorded known-hosts line.
 pub const KNOWN_HOST_FLAG: &str = "--ssh-known-host";
@@ -182,9 +190,20 @@ pub struct SshHostKeys {
     file: PathBuf,
     forget_command: String,
     scanner: Arc<dyn HostKeyScanner>,
-    /// One scan and append at a time in this process; the file lock
-    /// ([`locked`]) keeps a forget command of another process apart.
+    /// One append at a time in this process; the file lock ([`locked`])
+    /// keeps a forget command of another process apart.
     turn: Arc<Mutex<()>>,
+    /// The scans that run or failed, by host and port. A host without an
+    /// entry and without a recorded key is scanned at the next launch.
+    scans: Arc<Mutex<HashMap<(String, u16), Scan>>>,
+    retry_after: Duration,
+}
+
+/// The state of the scan of one host.
+#[derive(Debug, Clone)]
+enum Scan {
+    Running,
+    Failed { error: ScanError, retry_at: Instant },
 }
 
 impl SshHostKeys {
@@ -205,7 +224,16 @@ impl SshHostKeys {
             forget_command: forget_command.into(),
             scanner,
             turn: Arc::new(Mutex::new(())),
+            scans: Arc::new(Mutex::new(HashMap::new())),
+            retry_after: RETRY_AFTER,
         }
+    }
+
+    /// This store with another wait after a failed scan than [`RETRY_AFTER`].
+    #[cfg(test)]
+    pub(crate) fn with_retry_after(mut self, retry_after: Duration) -> Self {
+        self.retry_after = retry_after;
+        self
     }
 
     /// The store file.
@@ -213,76 +241,131 @@ impl SshHostKeys {
         &self.file
     }
 
-    /// Records the keys of every SSH host of `spec` that has none yet:
-    /// [`PreLaunch::Wait`] naming the host when a scan fails (nothing is
-    /// written for it), [`PreLaunch::Refuse`] without `ssh-keyscan`.
-    /// Blocks while it scans: run it off the async runtime.
+    /// [`PreLaunch::Proceed`] once every SSH host of `spec` has a recorded
+    /// key. For a host without one it starts a scan on its own thread (none
+    /// while one runs or while a failed one waits [`RETRY_AFTER`]) and
+    /// gives [`PreLaunch::Wait`] naming the host; [`PreLaunch::Refuse`]
+    /// without `ssh-keyscan`. Never waits on the network: it only reads the
+    /// store file.
     pub fn record_missing(&self, spec: &TaskLaunchSpec) -> PreLaunch {
-        let hosts = ssh_hosts(spec);
-        if hosts.is_empty() {
-            return PreLaunch::Proceed;
+        let mut outcome = PreLaunch::Proceed;
+        for (host, port) in ssh_hosts(spec) {
+            let host_outcome = self.record_host(host, port);
+            outcome = match (outcome, host_outcome) {
+                (refused @ PreLaunch::Refuse { .. }, _) => refused,
+                (_, refused @ PreLaunch::Refuse { .. }) => refused,
+                (PreLaunch::Proceed, other) => other,
+                (waiting, _) => waiting,
+            };
         }
-        for (host, port) in hosts {
-            let place = host_pattern(&host, port);
-            let recorded = known_hosts::lines_for_host(&self.file, &host, port);
-            match recorded {
-                Ok(lines) if !lines.is_empty() => continue,
-                Ok(_) => {}
-                Err(error) => {
-                    return PreLaunch::Wait {
-                        detail: format!(
-                            "cannot read the recorded SSH host keys ({}): {error}",
-                            self.file.display()
-                        ),
-                    }
+        outcome
+    }
+
+    fn record_host(&self, host: String, port: u16) -> PreLaunch {
+        let place = host_pattern(&host, port);
+        // The scan state and the store are read under one lock: a scan that
+        // ended appended its key before it gave up its entry.
+        let mut scans = self.scans.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (host, port);
+        match scans.get(&key) {
+            Some(Scan::Running) => {
+                return PreLaunch::Wait {
+                    detail: format!(
+                        "recording the SSH host key of {place}; the launch is tried again"
+                    ),
                 }
             }
-            let lines = match self.scanner.scan(&host, port) {
-                Ok(lines) => lines
+            Some(Scan::Failed { error, retry_at }) if Instant::now() < *retry_at => {
+                return match error {
+                    ScanError::NoScanner => no_scanner(&place),
+                    ScanError::Failed(reason) => PreLaunch::Wait {
+                        detail: waiting_for(&place, reason),
+                    },
+                }
+            }
+            _ => {}
+        }
+        match known_hosts::lines_for_host(&self.file, &key.0, key.1) {
+            Ok(lines) if !lines.is_empty() => return PreLaunch::Proceed,
+            Ok(_) => {}
+            Err(error) => {
+                return PreLaunch::Wait {
+                    detail: format!(
+                        "cannot read the recorded SSH host keys ({}): {error}",
+                        self.file.display()
+                    ),
+                }
+            }
+        }
+        scans.insert(key.clone(), Scan::Running);
+        let keys = self.clone();
+        let (host, port) = key.clone();
+        let started = std::thread::Builder::new()
+            .name("ssh-keyscan".to_string())
+            .spawn(move || keys.scan_host(host, port));
+        if let Err(error) = started {
+            scans.remove(&key);
+            return PreLaunch::Wait {
+                detail: waiting_for(&place, &format!("cannot start the scan: {error}")),
+            };
+        }
+        PreLaunch::Wait {
+            detail: format!("recording the SSH host key of {place}; the launch is tried again"),
+        }
+    }
+
+    /// Scans `host` and appends its keys, then ends its entry: removed
+    /// when the key is recorded, a failure to wait out otherwise.
+    fn scan_host(&self, host: String, port: u16) {
+        let place = host_pattern(&host, port);
+        let recorded = self
+            .scanner
+            .scan(&host, port)
+            .and_then(|lines| {
+                let lines: Vec<String> = lines
                     .into_iter()
                     .map(|line| line.trim().to_string())
                     .filter(|line| known_hosts::line_names(line, &host, port))
-                    .collect::<Vec<_>>(),
-                Err(ScanError::NoScanner) => {
-                    return PreLaunch::Refuse {
-                        reason: format!(
-                            "the repository host {place} is reached over SSH, and this \
-                             controller cannot record its host key: ssh-keyscan is missing; \
-                             install OpenSSH on the controller's computer or image"
-                        ),
+                    .collect();
+                if lines.is_empty() {
+                    return Err(ScanError::Failed("it gave no host key".to_string()));
+                }
+                Ok(lines)
+            })
+            .and_then(|lines| {
+                // The scan ran without the lock (it waits on the network);
+                // check again under it, so a host is never recorded twice.
+                let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+                locked(&self.file, || {
+                    if known_hosts::lines_for_host(&self.file, &host, port)?.is_empty() {
+                        known_hosts::append_lines(&self.file, &lines)?;
                     }
-                }
-                Err(ScanError::Failed(reason)) => {
-                    return PreLaunch::Wait {
-                        detail: waiting_for(&place, &reason),
-                    }
-                }
-            };
-            if lines.is_empty() {
-                return PreLaunch::Wait {
-                    detail: waiting_for(&place, "it gave no host key"),
-                };
-            }
-            // The scan ran without the lock (it waits on the network); check
-            // again under it, so two launches never record a host twice.
-            let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
-            let appended = locked(&self.file, || {
-                if known_hosts::lines_for_host(&self.file, &host, port)?.is_empty() {
-                    known_hosts::append_lines(&self.file, &lines)?;
-                }
-                Ok(())
-            });
-            if let Err(error) = appended {
-                return PreLaunch::Wait {
-                    detail: format!(
-                        "cannot record the SSH host key of {place} in {}: {error}",
+                    Ok(())
+                })
+                .map_err(|error| {
+                    ScanError::Failed(format!(
+                        "cannot record it in {}: {error}",
                         self.file.display()
-                    ),
-                };
+                    ))
+                })
+            });
+        let mut scans = self.scans.lock().unwrap_or_else(PoisonError::into_inner);
+        match recorded {
+            Ok(()) => {
+                scans.remove(&(host, port));
+                tracing::info!(host = %place, "controller: recorded the SSH host key of a repository host");
             }
-            tracing::info!(host = %place, "controller: recorded the SSH host key of a repository host");
+            Err(error) => {
+                tracing::warn!(host = %place, ?error, "controller: cannot record the SSH host key of a repository host");
+                scans.insert(
+                    (host, port),
+                    Scan::Failed {
+                        error,
+                        retry_at: Instant::now() + self.retry_after,
+                    },
+                );
+            }
         }
-        PreLaunch::Proceed
     }
 
     /// The runner arguments for `spec`: the forget command text, and the
@@ -337,6 +420,16 @@ impl fmt::Display for ForgetError {
             Self::InvalidHost(reason) => f.write_str(reason),
             Self::Store(reason) => write!(f, "cannot change the recorded SSH host keys: {reason}"),
         }
+    }
+}
+
+fn no_scanner(place: &str) -> PreLaunch {
+    PreLaunch::Refuse {
+        reason: format!(
+            "the repository host {place} is reached over SSH, and this controller cannot \
+             record its host key: ssh-keyscan is missing; install OpenSSH on the \
+             controller's computer or image"
+        ),
     }
 }
 
@@ -397,16 +490,24 @@ mod tests {
         TaskWorkspace,
     };
 
-    /// A scanner that answers from a table and counts its calls.
+    /// A scanner that answers from a table and counts its calls; with a
+    /// gate it answers only once the gate is opened.
     #[derive(Debug, Default)]
     struct FakeScanner {
         calls: Mutex<Vec<(String, u16)>>,
         missing: bool,
+        gate: Option<(Mutex<bool>, std::sync::Condvar)>,
     }
 
     impl HostKeyScanner for FakeScanner {
         fn scan(&self, host: &str, port: u16) -> Result<Vec<String>, ScanError> {
             self.calls.lock().unwrap().push((host.to_string(), port));
+            if let Some((open, opened)) = &self.gate {
+                let mut open = open.lock().unwrap();
+                while !*open {
+                    open = opened.wait(open).unwrap();
+                }
+            }
             if self.missing {
                 return Err(ScanError::NoScanner);
             }
@@ -423,6 +524,33 @@ mod tests {
     impl FakeScanner {
         fn calls(&self) -> Vec<(String, u16)> {
             self.calls.lock().unwrap().clone()
+        }
+
+        fn gated() -> Self {
+            Self {
+                gate: Some((Mutex::new(false), std::sync::Condvar::new())),
+                ..Self::default()
+            }
+        }
+
+        fn open(&self) {
+            let (open, opened) = self.gate.as_ref().unwrap();
+            *open.lock().unwrap() = true;
+            opened.notify_all();
+        }
+    }
+
+    /// What `record_missing` gives once no scan of `task` runs any more.
+    fn settled(keys: &SshHostKeys, task: &TaskLaunchSpec) -> PreLaunch {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let outcome = keys.record_missing(task);
+            let running =
+                matches!(&outcome, PreLaunch::Wait { detail } if detail.starts_with("recording"));
+            if !running || Instant::now() > deadline {
+                return outcome;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -513,7 +641,11 @@ mod tests {
             "https://forge.example/team/c.git",
         ]);
 
-        assert_eq!(store.keys.record_missing(&task), PreLaunch::Proceed);
+        assert!(matches!(
+            store.keys.record_missing(&task),
+            PreLaunch::Wait { .. }
+        ));
+        assert_eq!(settled(&store.keys, &task), PreLaunch::Proceed);
         assert_eq!(store.keys.record_missing(&task), PreLaunch::Proceed);
 
         assert_eq!(
@@ -550,31 +682,79 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_scan_waits_naming_the_host_and_records_nothing() {
+    fn a_failed_scan_waits_naming_the_host_and_is_not_repeated_before_the_back_off() {
         let store = Store::new(FakeScanner::default());
         let task = spec(&["git@down.example:team/a.git"]);
 
-        let PreLaunch::Wait { detail } = store.keys.record_missing(&task) else {
-            panic!("a scan failure waits");
-        };
-        assert!(detail.contains("down.example"), "{detail}");
+        for _ in 0..3 {
+            let PreLaunch::Wait { detail } = settled(&store.keys, &task) else {
+                panic!("a scan failure waits");
+            };
+            assert!(detail.contains("down.example"), "{detail}");
+            assert!(detail.contains("Connection refused"), "{detail}");
+        }
+        assert_eq!(store.scanner.calls().len(), 1, "one scan in the back-off");
         assert!(store.lines().is_empty());
+
+        let retrying = Store::new(FakeScanner::default());
+        let keys = retrying
+            .keys
+            .clone()
+            .with_retry_after(Duration::from_millis(100));
+        settled(&keys, &task);
+        std::thread::sleep(Duration::from_millis(150));
+        settled(&keys, &task);
+        assert_eq!(retrying.scanner.calls().len(), 2, "scanned again after it");
 
         let missing = Store::new(FakeScanner {
             missing: true,
             ..FakeScanner::default()
         });
-        let PreLaunch::Refuse { reason } = missing.keys.record_missing(&task) else {
+        let PreLaunch::Refuse { reason } = settled(&missing.keys, &task) else {
             panic!("no ssh-keyscan refuses");
         };
         assert!(reason.contains("install OpenSSH"), "{reason}");
     }
 
     #[test]
+    fn a_slow_scan_never_holds_the_launch_and_one_scan_serves_every_waiting_task() {
+        let store = Store::new(FakeScanner::gated());
+        let first = spec(&["git@slow.example:team/a.git"]);
+        let second = spec(&["git@slow.example:team/b.git"]);
+
+        let started = Instant::now();
+        let PreLaunch::Wait { detail } = store.keys.record_missing(&first) else {
+            panic!("the launch waits for the scan");
+        };
+        assert!(detail.contains("slow.example"), "{detail}");
+        assert!(matches!(
+            store.keys.record_missing(&second),
+            PreLaunch::Wait { .. }
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "no wait on the scan"
+        );
+
+        store.scanner.open();
+        assert_eq!(settled(&store.keys, &first), PreLaunch::Proceed);
+        assert_eq!(store.keys.record_missing(&second), PreLaunch::Proceed);
+        assert_eq!(
+            store.scanner.calls(),
+            vec![("slow.example".to_string(), 22)],
+            "one scan for both tasks"
+        );
+        assert_eq!(
+            store.lines(),
+            ["slow.example ssh-ed25519 AAAAkey-of-slow.example"]
+        );
+    }
+
+    #[test]
     fn a_forgotten_host_is_scanned_again_at_the_next_launch() {
         let store = Store::new(FakeScanner::default());
         let task = spec(&["ssh://git@new.example:2222/team/b.git"]);
-        store.keys.record_missing(&task);
+        settled(&store.keys, &task);
 
         assert_eq!(
             store.keys.forget("[new.example]:2222").unwrap(),
@@ -585,7 +765,7 @@ mod tests {
             store.keys.forget("new.example/x"),
             Err(ForgetError::InvalidHost(_))
         ));
-        store.keys.record_missing(&task);
+        settled(&store.keys, &task);
         assert_eq!(store.scanner.calls().len(), 2);
     }
 }

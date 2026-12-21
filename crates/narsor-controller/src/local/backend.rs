@@ -784,9 +784,10 @@ impl ExecutionBackend for LocalBackend {
 
     /// With a control plane beyond this machine: the repository address
     /// rule ([`LaunchCheck::with_addresses`]). Then, where Narsor owns the
-    /// SSH host keys, the keys of the task's hosts not recorded yet: only
-    /// after the address rule let the launch go, so no host the user did
-    /// not approve is ever contacted.
+    /// SSH host keys, the keys of the task's hosts not recorded yet (scanned
+    /// in the background, [`SshHostKeys::record_missing`]): only after the
+    /// address rule let the launch go, so no host the user did not approve
+    /// is ever contacted.
     async fn pre_launch(&self, _task_id: &TaskId, spec: &TaskLaunchSpec) -> PreLaunch {
         let addresses = self
             .config
@@ -1229,10 +1230,14 @@ mod tests {
         );
 
         approved.store(true, std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(
-            scratch.backend.pre_launch(&task.task_id, &spec).await,
-            PreLaunch::Proceed
-        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut outcome = scratch.backend.pre_launch(&task.task_id, &spec).await;
+        while outcome != PreLaunch::Proceed && std::time::Instant::now() < deadline {
+            assert!(matches!(outcome, PreLaunch::Wait { .. }), "{outcome:?}");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            outcome = scratch.backend.pre_launch(&task.task_id, &spec).await;
+        }
+        assert_eq!(outcome, PreLaunch::Proceed);
         assert_eq!(*scanner.0.lock().unwrap(), ["git.example.com"]);
 
         scratch.backend.provision(&task, &launch).await.unwrap();

@@ -376,6 +376,9 @@ the task starts (`ssh-keyscan`), and the task checks them strictly. So:
 
 * the controller must reach the SSH host too; on Kubernetes the controller
   Pod needs that network access, not only the task Pod;
+* the task waits while the controller records a key; if the host does not
+  answer, the task status shows the reason and the controller tries again
+  after one minute;
 * a host that the task reaches but the controller did not record, for
   example the host of a submodule, stops the clone as an unknown host;
 * a `known_hosts` file that a secret delivers into the task's private HOME

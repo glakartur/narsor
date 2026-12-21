@@ -527,8 +527,9 @@ impl ExecutionBackend for KubernetesBackend {
         Some(manifest::image_capability(&self.config))
     }
 
-    /// Records the SSH host keys of the task's repository hosts that have
-    /// none yet, before anything is issued or created.
+    /// Waits until the SSH host keys of the task's repository hosts are
+    /// recorded, before anything is issued or created; the scans run in the
+    /// background ([`SshHostKeys::record_missing`]).
     async fn pre_launch(
         &self,
         _task_id: &TaskId,
