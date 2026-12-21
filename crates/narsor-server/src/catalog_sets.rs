@@ -431,7 +431,14 @@ fn panic_text(panic: &Box<dyn std::any::Any + Send>) -> String {
 pub fn spawn_loop(sets: Arc<CatalogSets>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let sweep = Arc::clone(&sets);
-        match tokio::task::spawn_blocking(move || sweep.sync.store().sweep()).await {
+        match tokio::task::spawn_blocking(move || {
+            if let Err(error) = sweep.git.sweep_key_copies() {
+                tracing::warn!(%error, "catalog sets: could not remove old SSH key copies");
+            }
+            sweep.sync.store().sweep()
+        })
+        .await
+        {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 tracing::warn!(error = %error, "catalog sets: could not sweep old copies")

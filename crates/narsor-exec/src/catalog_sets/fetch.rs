@@ -132,6 +132,15 @@ pub struct SetGitFiles {
 }
 
 impl SetGitFiles {
+    /// Removes SSH key copies that a stopped server left behind. Run it
+    /// before the first fetch, while no fetch runs.
+    pub fn sweep_key_copies(&self) -> std::io::Result<()> {
+        match fs::remove_dir_all(&self.key_dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
     /// The files below `dir`: `git-home/`, `known_hosts` and `ssh-keys/`.
     pub fn under(dir: &Path) -> Self {
         Self {
@@ -226,7 +235,7 @@ impl GitSetFetcher {
             Stopped::Wait(error) => FetchError::Failed(format!("could not wait for git: {error}")),
         })?;
         if !finished.success {
-            if let Some(problem) = host_key_problem(&finished.stderr) {
+            if let Some(problem) = registered_host_key_problem(&finished.stderr, git.ssh_host) {
                 return Err(FetchError::HostKey(problem));
             }
             return Err(FetchError::Failed(redact_remote(
@@ -261,6 +270,26 @@ impl GitSetFetcher {
     }
 }
 
+/// The host key problem of a failed step, named by the host and port of
+/// the registered URL. The error text only says which problem it is: a host
+/// it names never reaches the problem (and the forget command), and a text
+/// that names another host is a plain failure.
+fn registered_host_key_problem(
+    stderr: &str,
+    registered: Option<(&str, u16)>,
+) -> Option<HostKeyProblem> {
+    let (host, port) = registered?;
+    let problem = host_key_problem(stderr)?;
+    if !problem.host().eq_ignore_ascii_case(host) || problem.port() != port {
+        return None;
+    }
+    let (host, port) = (host.to_string(), port);
+    Some(match problem {
+        HostKeyProblem::Changed { .. } => HostKeyProblem::Changed { host, port },
+        HostKeyProblem::Unknown { .. } => HostKeyProblem::Unknown { host, port },
+    })
+}
+
 /// One git command of a fetch: its arguments, the SSH key it may use and
 /// its time limit.
 struct Step<'a> {
@@ -268,6 +297,8 @@ struct Step<'a> {
     url: &'a str,
     key: Option<&'a Path>,
     limit: Duration,
+    /// The host and port of the registered SSH URL, if any.
+    ssh_host: Option<(&'a str, u16)>,
 }
 
 impl<'a> Step<'a> {
@@ -277,6 +308,7 @@ impl<'a> Step<'a> {
             url,
             key: None,
             limit: DEFAULT_COMMAND_LIMIT,
+            ssh_host: None,
         }
     }
 }
@@ -315,6 +347,10 @@ impl SetFetcher for GitSetFetcher {
             url,
             key: secret.key(),
             limit: FETCH_STEP_LIMIT,
+            ssh_host: match &kind {
+                Some(RemoteKind::Ssh { host, port }) => Some((host.as_str(), *port)),
+                _ => None,
+            },
         };
         self.run("fetch", target, fetch_step)
             .map_err(|error| with_commit_advice(error, git_ref))?;
@@ -368,6 +404,45 @@ mod tests {
     use std::process::Stdio;
 
     use super::*;
+
+    #[test]
+    fn a_host_key_problem_names_only_the_registered_host() {
+        let changed =
+            "Host key for git.example.com has changed and you have requested strict checking.\n";
+        let forged = "Host key for evil.example;rm -rf ~ has changed and you have requested strict checking.\n";
+
+        assert_eq!(
+            registered_host_key_problem(changed, Some(("Git.Example.com", 22))),
+            Some(HostKeyProblem::Changed {
+                host: "Git.Example.com".to_string(),
+                port: 22
+            })
+        );
+        // Another host in the text, or no SSH remote at all: a plain failure.
+        assert_eq!(
+            registered_host_key_problem(forged, Some(("git.example.com", 22))),
+            None
+        );
+        assert_eq!(
+            registered_host_key_problem(changed, Some(("git.example.com", 2222))),
+            None
+        );
+        assert_eq!(registered_host_key_problem(changed, None), None);
+    }
+
+    #[test]
+    fn the_sweep_removes_key_copies_a_stopped_server_left() {
+        let dir = std::env::temp_dir().join(format!("narsor-set-sweep-{}", uuid::Uuid::new_v4()));
+        let files = SetGitFiles::under(&dir);
+        fs::create_dir_all(files.key_dir.join("ssh-key-old")).unwrap();
+        fs::write(files.key_dir.join("ssh-key-old/id"), "key").unwrap();
+
+        files.sweep_key_copies().unwrap();
+        files.sweep_key_copies().unwrap();
+
+        assert!(!files.key_dir.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_token_and_a_user_name_and_password_reach_git_through_the_credential_helper() {
