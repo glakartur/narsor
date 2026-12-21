@@ -133,7 +133,7 @@ impl AddressApprovals {
     /// already.
     pub fn approve(&self, address: &str) -> Result<bool, String> {
         check_git_remote(address, &RemoteWording::APPROVED_ADDRESS)?;
-        if let Some(problem) = user_info_problem(address) {
+        if let Some(problem) = approval_problem(address) {
             return Err(problem);
         }
         self.update(|record| {
@@ -213,7 +213,11 @@ pub struct Unapproved {
 pub fn user_info_problem(address: &str) -> Option<String> {
     let rest = address.strip_prefix("https://")?;
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    rest[..authority_end].contains('@').then(|| {
+    // The text and the URL parser must both see no user information.
+    let parsed_user_info = reqwest::Url::parse(address)
+        .map(|url| !url.username().is_empty() || url.password().is_some())
+        .unwrap_or(true);
+    (rest[..authority_end].contains('@') || parsed_user_info).then(|| {
         format!(
             "the repository address '{}' carries user information before its host; an https:// \
              address with a user name or password is never approved or cloned in the approve \
@@ -221,6 +225,22 @@ pub fn user_info_problem(address: &str) -> Option<String> {
             without_credentials(address)
         )
     })
+}
+
+/// Why `address` cannot be approved, if it cannot: a person must read
+/// exactly what they approve, so only printable ASCII is approvable (no
+/// look-alike letters, no bidirectional or other format characters), and an
+/// `https` address carries no user information.
+pub fn approval_problem(address: &str) -> Option<String> {
+    if !address.chars().all(|c| c.is_ascii_graphic()) {
+        return Some(format!(
+            "the repository address {} holds characters other than printable ASCII; such an \
+             address is never approved or cloned in the approve mode, because a person cannot \
+             be sure what they read",
+            address.escape_default()
+        ));
+    }
+    user_info_problem(address)
 }
 
 /// How a person sees where `address` leads: the transport, the host and
@@ -402,6 +422,10 @@ mod tests {
             "https://github.com@evil.example/a.git",
             "file:///home/me/repo",
             "HTTPS://git.example.com/a.git",
+            "https:///u:secret@git.example.com/a.git",
+            "https:///github.com@evil.example/a.git",
+            "https://git.example.com/\u{202e}tig.a",
+            "git@gіt.example.com:a.git",
         ] {
             let error = dir.approvals().approve(address).expect_err(address);
             assert!(!error.contains("secret"), "{error}");

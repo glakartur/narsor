@@ -112,6 +112,11 @@ fn is_scheme_char(first: bool, c: char) -> bool {
 }
 
 fn https_url(remote: &str) -> Result<RemoteKind, &'static str> {
+    // A URL parser skips extra slashes (`https:///host`), git does not: an
+    // empty authority would make the two read different hosts.
+    if remote["https://".len()..].starts_with('/') {
+        return Err(NOT_ACCEPTED);
+    }
     let url = reqwest::Url::parse(remote).map_err(|_| NOT_ACCEPTED)?;
     match url.host_str() {
         Some(host) if !host.is_empty() => Ok(RemoteKind::Https),

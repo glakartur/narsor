@@ -39,7 +39,7 @@ use narsor_controller_runtime::backend::PreLaunch;
 use narsor_model::domain::{GitIdentity, SecretDelivery, TaskLaunchSpec, TaskRepositorySource};
 use narsor_shared::git::{check_git_remote, RemoteWording};
 
-use super::address_approvals::{describe, shell_quoted, user_info_problem, AddressApprovals};
+use super::address_approvals::{approval_problem, describe, shell_quoted, AddressApprovals};
 
 /// The variables a secret may be delivered as without `--allow-env`: the
 /// credentials of the harnesses and tools the runner supports.
@@ -112,7 +112,7 @@ impl UntrustedServer {
             return PreLaunch::Proceed;
         };
         for identity in &remotes {
-            if let Some(reason) = user_info_problem(&identity.remote_url) {
+            if let Some(reason) = approval_problem(&identity.remote_url) {
                 return PreLaunch::Refuse { reason };
             }
         }
