@@ -22,6 +22,7 @@ mod config;
 mod daemon_access;
 mod image;
 mod open_matters;
+mod repository_address;
 mod secret;
 mod task_control;
 mod task_read;
@@ -30,6 +31,7 @@ mod workflow;
 
 pub use config::*;
 pub use image::*;
+pub use repository_address::*;
 pub use secret::*;
 pub use task_control::*;
 pub use task_read::*;

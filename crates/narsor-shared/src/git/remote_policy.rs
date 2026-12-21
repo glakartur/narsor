@@ -45,6 +45,14 @@ impl RemoteWording {
                (ssh://host/path or user@host:path) only",
     };
 
+    /// An address approved on the computer of a local controller that
+    /// serves a control plane beyond this machine.
+    pub const APPROVED_ADDRESS: Self = Self {
+        subject: "repository address",
+        rule: "only an https:// or SSH (ssh://host/path or user@host:path) address can be \
+               approved",
+    };
+
     /// The server fetching a registered shared catalog set.
     pub const CATALOG_SET: Self = Self {
         subject: "catalog set URL",

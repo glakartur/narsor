@@ -80,6 +80,17 @@
 //! runner that may still be working, or a task whose work is gone, is not
 //! something to resume.
 //!
+//! # A launch that waits
+//!
+//! Right after the launch spec of a working runner is fetched, the backend
+//! decides about the launch ([`ExecutionBackend::pre_launch`]). A launch it
+//! makes wait (a repository address not yet approved on the backend's
+//! computer) issues no runner credential and creates nothing; the task is
+//! not lost, its status detail says what it waits for, and the launch is
+//! tried again after [`ControllerConfig::approval_retry_interval`]. A
+//! backend that finds the same at creation ([`BackendErrorKind::Waiting`])
+//! is handled the same way.
+//!
 //! The controller never replaces a lost workload by itself (R13). A
 //! replacement comes only with a new desired generation: an owner's
 //! `start`/`resume`, or the control plane's resume policy, which acts on
@@ -93,8 +104,8 @@ use chrono::Utc;
 use tokio::time::Instant;
 
 use crate::backend::{
-    BackendError, BackendErrorKind, ExecutionBackend, Removal, RunnerCredential, TaskObservation,
-    TaskResources, WorkloadLaunch, WorkloadPhase, WorkloadState,
+    BackendError, BackendErrorKind, ExecutionBackend, PreLaunch, Removal, RunnerCredential,
+    TaskObservation, TaskResources, WorkloadLaunch, WorkloadPhase, WorkloadState,
 };
 use crate::launch_specs::{verify_launch_spec, LaunchSpecs};
 use narsor_model::domain::TaskLaunchSpec;
@@ -236,6 +247,10 @@ pub struct ControllerConfig {
     /// backend's traffic stays near nothing, often enough that a change an
     /// incremental read could ever miss is caught within minutes.
     pub full_read_interval: Duration,
+    /// How long a launch the backend makes wait ([`PreLaunch::Wait`]) waits
+    /// before it is tried again: ten seconds by default, slow enough that a
+    /// task waiting for an approval costs nearly nothing.
+    pub approval_retry_interval: Duration,
 }
 
 impl ControllerConfig {
@@ -251,6 +266,7 @@ impl ControllerConfig {
             observe_failures_before_unknown: 3,
             reader_restart_interval: Duration::from_secs(5),
             full_read_interval: Duration::from_secs(300),
+            approval_retry_interval: Duration::from_secs(10),
         }
     }
 
@@ -270,6 +286,9 @@ pub enum StepOutcome {
     Idle,
     /// Something is in progress; look again soon.
     Settling,
+    /// Nothing is in progress, but a launch waits for the backend's
+    /// computer (see [`ControllerConfig::approval_retry_interval`]).
+    Waiting,
     /// Another controller holds the lease (or this identity cannot act);
     /// nothing was touched.
     Standby,
@@ -354,6 +373,12 @@ enum SpecMissing {
     /// The spec reads, but this build does not run its version (a
     /// stored-only version): why, for the owner. Only [`Pin::Pin`] asks.
     Unrunnable(String),
+    /// The backend makes the launch wait ([`PreLaunch::Wait`]): the status
+    /// detail. Only [`Pin::Pin`] asks.
+    Waiting(String),
+    /// The backend refuses the launch ([`PreLaunch::Refuse`]): why, for the
+    /// owner. Only [`Pin::Pin`] asks.
+    Rejected(String),
 }
 
 /// How one task's reconciliation ended.
@@ -361,6 +386,8 @@ enum SpecMissing {
 enum Progress {
     Settled,
     Settling,
+    /// A launch waits for the backend's computer.
+    Waiting,
 }
 
 /// The lease this controller holds.
@@ -397,6 +424,9 @@ pub struct Controller<B, L> {
     /// When a task's reader may be started again (see
     /// [`ControllerConfig::reader_restart_interval`]).
     reader_retry_at: HashMap<TaskId, Instant>,
+    /// When a task whose launch the backend made wait is tried again (see
+    /// [`ControllerConfig::approval_retry_interval`]).
+    launch_retry_at: HashMap<TaskId, Instant>,
     /// The launch specs fetched and verified, shared with a backend that
     /// needs them after creation (KTD4). A verified spec of a generation
     /// never changes, so a lease change keeps them.
@@ -479,6 +509,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             loss_confirmation_refused: OncePerTask::default(),
             readers_clear: HashSet::new(),
             reader_retry_at: HashMap::new(),
+            launch_retry_at: HashMap::new(),
             launch_specs,
             desired: DesiredCache::default(),
             last_report: None,
@@ -525,6 +556,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         match self.try_step().await {
             Ok(Progress::Settled) => StepOutcome::Idle,
             Ok(Progress::Settling) => StepOutcome::Settling,
+            Ok(Progress::Waiting) => StepOutcome::Waiting,
             Err(Interrupt::Disconnected(reason)) => {
                 tracing::warn!(%reason, "controller: control plane unreachable; holding still");
                 StepOutcome::Disconnected
@@ -559,13 +591,17 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 tokio::time::sleep(self.config.retry_interval).await;
                 return;
             }
-            StepOutcome::Idle => {
-                // Never wait past the next renewal.
+            StepOutcome::Idle | StepOutcome::Waiting => {
+                // Never wait past the next renewal, nor past the next try of
+                // a waiting launch.
                 let until_renewal = self.lease.map_or(Duration::ZERO, |lease| {
                     (lease.renewed_at + self.config.renew_after())
                         .saturating_duration_since(Instant::now())
                 });
-                let wait = self.config.poll_wait.min(until_renewal);
+                let mut wait = self.config.poll_wait.min(until_renewal);
+                if outcome == StepOutcome::Waiting {
+                    wait = wait.min(self.config.approval_retry_interval);
+                }
                 let wait_secs = wait.as_secs();
                 if wait_secs == 0 || !listening {
                     self.sleep_or_wake(wait.max(self.config.settle_interval), listening)
@@ -638,8 +674,12 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         self.acknowledge(&commands).await?;
         let mut progress = Progress::Settled;
         for command in &commands {
-            if self.reconcile(epoch, command).await? == Progress::Settling {
-                progress = Progress::Settling;
+            match self.reconcile(epoch, command).await? {
+                Progress::Settling => progress = Progress::Settling,
+                Progress::Waiting if progress == Progress::Settled => {
+                    progress = Progress::Waiting;
+                }
+                _ => {}
             }
         }
         Ok(progress)
@@ -661,6 +701,8 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             .retain(|task| live.contains_key(task));
         self.readers_clear.retain(|task| live.contains_key(task));
         self.reader_retry_at
+            .retain(|task, _| live.contains_key(task));
+        self.launch_retry_at
             .retain(|task, _| live.contains_key(task));
         self.launch_specs.retain(|task| live.contains_key(task));
     }
@@ -931,11 +973,26 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             }
             _ => {}
         }
+        if self
+            .launch_retry_at
+            .get(&command.task_id)
+            .is_some_and(|at| Instant::now() < *at)
+        {
+            return Ok(Progress::Waiting);
+        }
         // Fetched only now that a workload is to be created; a refusal or a
         // spec that is not the command's creates nothing.
         let launch_spec = match self.launch_spec(context, Pin::Pin).await? {
             Ok(spec) => spec,
             Err(SpecMissing::Refused) => return Ok(Progress::Settling),
+            // Nothing is issued or created, and the task is not lost.
+            Err(SpecMissing::Waiting(detail)) => {
+                return self.launch_waits(context, observed, &detail).await;
+            }
+            Err(SpecMissing::Rejected(reason)) => {
+                let detail = format!("the backend refused the workload: {reason}");
+                return self.lost(context, observed, true, detail).await;
+            }
             Err(SpecMissing::Invalid) => return Ok(Progress::Settled),
             // Nothing is created: the task stops with the problem.
             Err(SpecMissing::Environment(problem)) => {
@@ -946,6 +1003,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 return self.lost(context, observed, true, problem).await;
             }
         };
+        self.launch_retry_at.remove(&command.task_id);
 
         let incarnation = new_incarnation(&context.task.workload, command.generation);
         let issued = self
@@ -1009,7 +1067,25 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             BackendErrorKind::StorageMissing => {
                 self.lost(context, observed, false, error.message).await
             }
+            BackendErrorKind::Waiting => self.launch_waits(context, observed, &error.message).await,
         }
+    }
+
+    /// A launch the backend makes wait: the status says what for, and the
+    /// launch is tried again after the approval retry interval.
+    async fn launch_waits(
+        &mut self,
+        context: &TaskContext<'_>,
+        observed: &TaskObservation,
+        detail: &str,
+    ) -> Result<Progress, Interrupt> {
+        tracing::debug!(task = %context.command.task_id, %detail, "controller: the launch waits");
+        self.launch_retry_at.insert(
+            context.command.task_id.clone(),
+            Instant::now() + self.config.approval_retry_interval,
+        );
+        self.report_status(context, observed, detail).await?;
+        Ok(Progress::Waiting)
     }
 
     /// Running: observe; a workload that is gone or dead is reported lost.
@@ -1269,8 +1345,14 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 self.hold_reader_back(task_id);
                 return Ok(Progress::Settling);
             }
-            // A reader never asks whether the spec runs.
-            Err(SpecMissing::Invalid | SpecMissing::Unrunnable(_)) => {
+            // A reader never asks whether the spec runs, nor the backend's
+            // pre-launch decision.
+            Err(
+                SpecMissing::Invalid
+                | SpecMissing::Unrunnable(_)
+                | SpecMissing::Waiting(_)
+                | SpecMissing::Rejected(_),
+            ) => {
                 self.hold_reader_back(task_id);
                 return Ok(Progress::Settling);
             }
@@ -1517,7 +1599,19 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         };
         if let Some(spec) = self.launch_specs.get(task_id, command.generation) {
             let version = spec.get("version").and_then(Value::as_u64);
-            return Ok(unrunnable(version).map_or(Ok(spec), Err));
+            if let Some(missing) = unrunnable(version) {
+                return Ok(Err(missing));
+            }
+            // Asked again on every launch: an approval withdrawn since the
+            // spec was cached stops this one.
+            if pin == Pin::Pin {
+                if let Ok(typed) = serde_json::from_value::<TaskLaunchSpec>(spec.clone()) {
+                    if let Some(missing) = self.pre_launch(task_id, &typed) {
+                        return Ok(Err(missing));
+                    }
+                }
+            }
+            return Ok(Ok(spec));
         }
         let fetched = self
             .call(
@@ -1547,6 +1641,12 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         if let Some(missing) = unrunnable(Some(u64::from(spec.version))) {
             return Ok(Err(missing));
         }
+        // Before anything is assembled, reported, issued or created.
+        if pin == Pin::Pin {
+            if let Some(missing) = self.pre_launch(task_id, &spec) {
+                return Ok(Err(missing));
+            }
+        }
         let (spec, pinned) = match self.assemble_if_missing(context, spec, pin).await? {
             Ok(assembled) => assembled,
             Err(missing) => return Ok(Err(missing)),
@@ -1557,6 +1657,19 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 .insert(task_id, command.generation, spec.clone());
         }
         Ok(Ok(spec))
+    }
+
+    /// What the backend's [`ExecutionBackend::pre_launch`] says against the
+    /// launch of `task_id` from `spec`, if anything.
+    fn pre_launch(&self, task_id: &TaskId, spec: &TaskLaunchSpec) -> Option<SpecMissing> {
+        match self.backend.pre_launch(task_id, spec) {
+            PreLaunch::Proceed => None,
+            PreLaunch::Wait { detail } => Some(SpecMissing::Waiting(detail)),
+            PreLaunch::Refuse { reason } => {
+                tracing::warn!(task = %task_id, %reason, "controller: the backend refuses the launch; nothing is created");
+                Some(SpecMissing::Rejected(reason))
+            }
+        }
     }
 
     /// The verified `spec` with the environment the backend assembles for
@@ -1759,6 +1872,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         self.loss_confirmation_refused.clear();
         self.readers_clear.clear();
         self.reader_retry_at.clear();
+        self.launch_retry_at.clear();
     }
 }
 
@@ -1895,6 +2009,10 @@ mod tests {
         assembled_with: Vec<Option<TaskImageRecord>>,
         /// Whether the stub's Docker answers, as it reports it.
         docker_answers: Option<bool>,
+        /// What the pre-launch decision says; `None` proceeds.
+        pre_launch: Option<PreLaunch>,
+        /// What the next provision fails with, once.
+        provision_error: Option<BackendError>,
     }
 
     impl StubBackend {
@@ -1914,6 +2032,8 @@ mod tests {
                     assembly_problem: None,
                     assembled_with: Vec::new(),
                     docker_answers: None,
+                    pre_launch: None,
+                    provision_error: None,
                 })),
                 specs: LaunchSpecs::default(),
             }
@@ -1947,6 +2067,13 @@ mod tests {
         fn launch_specs(&self) -> Option<LaunchSpecs> {
             Some(self.specs.clone())
         }
+        fn pre_launch(&self, _task_id: &TaskId, _spec: &TaskLaunchSpec) -> PreLaunch {
+            self.say("pre_launch");
+            self.state()
+                .pre_launch
+                .clone()
+                .unwrap_or(PreLaunch::Proceed)
+        }
         fn image_capability(&self) -> Option<ImageCapability> {
             Some(stub_capability())
         }
@@ -1975,6 +2102,9 @@ mod tests {
             launch: &WorkloadLaunch,
         ) -> BackendResult<Provisioned> {
             self.say("provision");
+            if let Some(error) = self.state().provision_error.take() {
+                return Err(error);
+            }
             let created = workload(launch.generation, WorkloadPhase::Running);
             self.state().work = Some(created.clone());
             self.state().launched_spec = Some(launch.launch_spec.clone());
@@ -2894,6 +3024,71 @@ mod tests {
             said(&rig.log)
         );
         assert_eq!(count(&rig.log, "provision"), 1);
+    }
+
+    /// Covers AE5 at the loop: a launch the backend makes wait issues no
+    /// runner credential, assembles and creates nothing and does not lose
+    /// the task; its status names what it waits for. Once the backend lets
+    /// it go on, the next try launches. A backend that finds the same at
+    /// creation is waited on the same way.
+    #[tokio::test]
+    async fn a_waiting_launch_issues_nothing_loses_nothing_and_launches_once_let_go() {
+        let mut rig = controller_spec_rig();
+        rig.controller.config.approval_retry_interval = Duration::ZERO;
+        let detail =
+            "waiting for approval of 'https://git.example.com/a.git' on the controller's computer";
+        rig.backend.state().pre_launch = Some(PreLaunch::Wait {
+            detail: detail.into(),
+        });
+
+        assert_eq!(rig.controller.step().await, StepOutcome::Waiting);
+        assert_eq!(rig.controller.step().await, StepOutcome::Waiting);
+
+        for nothing in [
+            "issue_runner_credential",
+            "assemble_environment",
+            "report_environment",
+            "provision",
+            "report WorkloadLost { state_known: true }",
+        ] {
+            assert_eq!(
+                count(&rig.log, nothing),
+                0,
+                "{nothing}: {:?}",
+                said(&rig.log)
+            );
+        }
+        assert_eq!(count(&rig.log, "pre_launch"), 2, "asked again on every try");
+        assert_eq!(
+            count(&rig.log, &format!("detail {detail}")),
+            1,
+            "an unchanged status is reported once"
+        );
+
+        rig.backend.state().pre_launch = None;
+        rig.backend.state().provision_error = Some(BackendError::waiting(detail));
+        assert_eq!(rig.controller.step().await, StepOutcome::Waiting);
+        assert_eq!(
+            count(&rig.log, "report WorkloadLost { state_known: true }"),
+            0
+        );
+
+        rig.controller.step().await;
+        assert!(rig.backend.state().work.is_some(), "{:?}", said(&rig.log));
+    }
+
+    #[tokio::test]
+    async fn a_launch_the_backend_refuses_before_it_stops_the_task_and_issues_nothing() {
+        let mut rig = controller_spec_rig();
+        rig.backend.state().pre_launch = Some(PreLaunch::Refuse {
+            reason: "the remote carries user information".into(),
+        });
+
+        rig.controller.step().await;
+
+        assert_eq!(count(&rig.log, "issue_runner_credential"), 0);
+        assert_eq!(count(&rig.log, "provision"), 0);
+        assert!(said(&rig.log).contains(&"report WorkloadLost { state_known: true }".to_string()));
     }
 
     #[tokio::test]

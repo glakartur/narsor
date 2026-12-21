@@ -117,6 +117,15 @@ pub const DEFAULT_LOCAL_MODE: &str = "process";
 /// The local work modes: a host process, or a Docker container.
 pub const LOCAL_MODES: [&str; 2] = ["process", "docker"];
 
+/// What a local controller serving a control plane beyond this machine
+/// does with a repository address that server sends when nothing says
+/// otherwise: it waits for an approval on this computer.
+pub const DEFAULT_REMOTE_REPOSITORIES: &str = "approve";
+
+/// The ways a local controller serving a control plane beyond this machine
+/// treats the repository addresses that server sends.
+pub const REMOTE_REPOSITORY_MODES: [&str; 2] = ["approve", "trust"];
+
 /// How often the task image is checked for updates when nothing says
 /// otherwise (`client.image.check_interval`): one day.
 pub const DEFAULT_IMAGE_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
@@ -463,6 +472,11 @@ pub enum SettingKey {
     /// `profiles/` from when it assembles a task's environment; empty: the
     /// catalogue of the server that starts it (`server.catalog`).
     LocalControllerCatalog,
+    /// What a local controller serving a control plane beyond this machine
+    /// does with a repository address that server sends: `approve` (a new
+    /// address waits for an approval on this computer) or `trust` (every
+    /// address is cloned). Read when the controller starts.
+    LocalRemoteRepositories,
     /// Extra command-line arguments of the harness runs, listed by harness
     /// (`claude: [--flag]`). They win over the same arguments Narsor works
     /// out itself.
@@ -501,7 +515,7 @@ pub enum SettingKey {
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 58] = [
+    pub const ALL: [SettingKey; 59] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
         SettingKey::CatalogDir,
@@ -549,6 +563,7 @@ impl SettingKey {
         SettingKey::LocalInsecureProcessMode,
         SettingKey::LocalControllerWorkspaceRoots,
         SettingKey::LocalControllerCatalog,
+        SettingKey::LocalRemoteRepositories,
         SettingKey::AgentArgs,
         SettingKey::ConductorModel,
         SettingKey::ConductorEffort,
@@ -623,6 +638,7 @@ impl SettingKey {
             SettingKey::LocalInsecureProcessMode => "controller.local.insecure_process_mode",
             SettingKey::LocalControllerWorkspaceRoots => "controller.local.workspace_roots",
             SettingKey::LocalControllerCatalog => "controller.local.catalog",
+            SettingKey::LocalRemoteRepositories => "controller.local.remote_repositories",
             SettingKey::AgentArgs => "runner.agent_args",
             SettingKey::ConductorModel => "runner.conductor.model",
             SettingKey::ConductorEffort => "runner.conductor.effort",
@@ -662,6 +678,7 @@ impl SettingKey {
             | SettingKey::LocalInsecureProcessMode
             | SettingKey::LocalControllerWorkspaceRoots
             | SettingKey::LocalControllerCatalog
+            | SettingKey::LocalRemoteRepositories
             | SettingKey::SlotReleaseGrace
             | SettingKey::SlotReleaseReadExtension
             | SettingKey::SlotReaderIdle
@@ -797,6 +814,7 @@ impl SettingKey {
             | SettingKey::LocalInsecureProcessMode
             | SettingKey::LocalControllerWorkspaceRoots
             | SettingKey::LocalControllerCatalog
+            | SettingKey::LocalRemoteRepositories
             | SettingKey::AgentArgs
             | SettingKey::ConductorModel
             | SettingKey::ConductorEffort
@@ -842,6 +860,9 @@ impl SettingKey {
             SettingKey::OwnerMatch => SettingValue::Text(OWNER_MATCH_FIRST_BINDING.to_string()),
             SettingKey::LocalHome => SettingValue::Text(DEFAULT_LOCAL_HOME.to_string()),
             SettingKey::LocalMode => SettingValue::Text(DEFAULT_LOCAL_MODE.to_string()),
+            SettingKey::LocalRemoteRepositories => {
+                SettingValue::Text(DEFAULT_REMOTE_REPOSITORIES.to_string())
+            }
             SettingKey::SlotReleaseGrace => {
                 SettingValue::Duration(Some(DEFAULT_SLOT_RELEASE_GRACE_SECS))
             }

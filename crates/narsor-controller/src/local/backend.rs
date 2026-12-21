@@ -43,8 +43,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Once};
 
 use narsor_controller_runtime::backend::{
-    ArchiveProgress, BackendError, BackendResult, ExecutionBackend, Provisioned, ReaderStart,
-    Removal, StorageState, TaskObservation, TaskResources, WakeListener, WakeSignal,
+    ArchiveProgress, BackendError, BackendResult, ExecutionBackend, PreLaunch, Provisioned,
+    ReaderStart, Removal, StorageState, TaskObservation, TaskResources, WakeListener, WakeSignal,
     WorkloadLaunch, WorkloadState,
 };
 use narsor_controller_runtime::environment::{assemble, EnvironmentConfig};
@@ -64,18 +64,49 @@ use super::workload::{io_error, Look, Role, WorkloadKind, WorkloadRecord, Worklo
 /// A check of every launch spec before anything of its task is created:
 /// `Err` refuses the task with that problem. What a controller serving a
 /// control plane it does not trust sets (R17).
+///
+/// It may also carry the repository address rule, which can make a launch
+/// wait rather than fail ([`PreLaunch`]): the backend's
+/// [`ExecutionBackend::pre_launch`] applies it before the runner credential
+/// is issued, and the creation of a working runner applies it again.
 #[derive(Clone)]
-pub struct LaunchCheck(Arc<LaunchCheckFn>);
+pub struct LaunchCheck {
+    check: Arc<LaunchCheckFn>,
+    addresses: Option<Arc<AddressCheckFn>>,
+}
 
 /// The function of a [`LaunchCheck`].
 type LaunchCheckFn = dyn Fn(&TaskLaunchSpec) -> Result<(), String> + Send + Sync;
+
+/// The repository address rule of a [`LaunchCheck`].
+type AddressCheckFn = dyn Fn(&TaskLaunchSpec) -> PreLaunch + Send + Sync;
 
 impl LaunchCheck {
     /// A check running `check`.
     pub fn new(
         check: impl Fn(&TaskLaunchSpec) -> Result<(), String> + Send + Sync + 'static,
     ) -> Self {
-        Self(Arc::new(check))
+        Self {
+            check: Arc::new(check),
+            addresses: None,
+        }
+    }
+
+    /// The same check, with `addresses` deciding whether a working runner
+    /// may clone the spec's repositories.
+    pub fn with_addresses(
+        mut self,
+        addresses: impl Fn(&TaskLaunchSpec) -> PreLaunch + Send + Sync + 'static,
+    ) -> Self {
+        self.addresses = Some(Arc::new(addresses));
+        self
+    }
+
+    /// The address rule's decision; [`PreLaunch::Proceed`] without one.
+    fn addresses(&self, spec: &TaskLaunchSpec) -> PreLaunch {
+        self.addresses
+            .as_ref()
+            .map_or(PreLaunch::Proceed, |addresses| addresses(spec))
     }
 }
 
@@ -365,7 +396,7 @@ impl LocalBackend {
         launch: &WorkloadLaunch,
         create_storage: bool,
     ) -> BackendResult<Provisioned> {
-        let spec = self.checked_spec(launch)?;
+        let spec = self.checked_spec(launch, Role::Work)?;
         let storage = self.storage_dir(task);
         let created_storage = !storage.is_dir();
         if created_storage && !create_storage {
@@ -419,7 +450,7 @@ impl LocalBackend {
         task: &TaskResources,
         launch: &WorkloadLaunch,
     ) -> BackendResult<ReaderStart> {
-        self.checked_spec(launch)?;
+        self.checked_spec(launch, Role::Read)?;
         let storage = self.storage_dir(task);
         if !storage.is_dir() {
             // A reader never creates storage: there would be nothing to read.
@@ -444,12 +475,25 @@ impl LocalBackend {
 
     /// The launch spec, refused when it is malformed or fails the
     /// configured [`LaunchCheck`].
-    fn checked_spec(&self, launch: &WorkloadLaunch) -> BackendResult<TaskLaunchSpec> {
+    ///
+    /// For a working runner the address rule applies again, behind
+    /// [`ExecutionBackend::pre_launch`]: an address not approved (an
+    /// approval withdrawn in between) makes the launch wait
+    /// ([`BackendError::waiting`]), never fail the task. A reader clones
+    /// nothing, so the rule does not hold it back.
+    fn checked_spec(&self, launch: &WorkloadLaunch, role: Role) -> BackendResult<TaskLaunchSpec> {
         let spec = serde_json::from_value::<TaskLaunchSpec>(launch.launch_spec.clone()).map_err(
             |error| BackendError::rejected(format!("the launch spec is malformed: {error}")),
         )?;
-        if let Some(LaunchCheck(check)) = &self.config.launch_check {
-            check(&spec).map_err(BackendError::rejected)?;
+        if let Some(launch_check) = &self.config.launch_check {
+            (launch_check.check)(&spec).map_err(BackendError::rejected)?;
+            if role == Role::Work {
+                match launch_check.addresses(&spec) {
+                    PreLaunch::Proceed => {}
+                    PreLaunch::Wait { detail } => return Err(BackendError::waiting(detail)),
+                    PreLaunch::Refuse { reason } => return Err(BackendError::rejected(reason)),
+                }
+            }
         }
         Ok(spec)
     }
@@ -568,9 +612,11 @@ impl LocalBackend {
                 }
             }
         }
-        // The checks of every launch run on the spec as it will start.
-        if let Some(LaunchCheck(check)) = &self.config.launch_check {
-            check(&spec.clone().with_environment(environment.clone()))?;
+        // The checks of every launch run on the spec as it will start. The
+        // address rule is not one of them: it decided before the assembly
+        // (`pre_launch`) and decides again at creation.
+        if let Some(launch_check) = &self.config.launch_check {
+            (launch_check.check)(&spec.clone().with_environment(environment.clone()))?;
         }
         Ok(environment)
     }
@@ -715,6 +761,15 @@ impl ExecutionBackend for LocalBackend {
              (narsor-cli task refresh-env {task_id})",
             environment.identity
         ))
+    }
+
+    /// With a control plane beyond this machine: the repository address
+    /// rule ([`LaunchCheck::with_addresses`]).
+    fn pre_launch(&self, _task_id: &TaskId, spec: &TaskLaunchSpec) -> PreLaunch {
+        self.config
+            .launch_check
+            .as_ref()
+            .map_or(PreLaunch::Proceed, |check| check.addresses(spec))
     }
 
     fn launch_specs(&self) -> Option<LaunchSpecs> {
@@ -1051,6 +1106,38 @@ mod tests {
             "no workload"
         );
         assert!(!scratch.root.join("args").exists(), "no runner");
+    }
+
+    /// The second layer of the address rule: an address that waits at
+    /// creation (an approval withdrawn after the pre-launch decision) makes
+    /// the launch wait, creates nothing and leaves a reader alone.
+    #[tokio::test]
+    async fn an_address_waiting_at_creation_waits_and_creates_nothing() {
+        let mut scratch = Scratch::new();
+        let mut config = (*scratch.backend.config).clone();
+        config.launch_check =
+            Some(
+                LaunchCheck::new(|_| Ok(())).with_addresses(|_| PreLaunch::Wait {
+                    detail: "waiting for approval".into(),
+                }),
+            );
+        scratch.backend = LocalBackend::new(config);
+        let task = scratch.task();
+        let launch = scratch.launch("task-1-g1");
+
+        let waiting = scratch
+            .backend
+            .provision(&task, &launch)
+            .await
+            .expect_err("the launch waits");
+
+        assert_eq!(
+            waiting.kind,
+            narsor_controller_runtime::backend::BackendErrorKind::Waiting
+        );
+        assert!(!scratch.backend.storage_dir(&task).exists(), "no storage");
+        assert!(!scratch.root.join("args").exists(), "no runner");
+        assert!(scratch.backend.checked_spec(&launch, Role::Read).is_ok());
     }
 
     #[tokio::test]
