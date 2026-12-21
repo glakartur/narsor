@@ -4,6 +4,56 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to Git access to any host
+
+Catalog sets and task clones accept `https://` and SSH remotes to any host,
+with a token, a user name and password, or an SSH key (see
+[Git access](../user/catalogue.md#git-access)). A local controller that
+serves a server on another machine makes a task wait for your approval of
+each repository address (see
+[Repository addresses](server.md#repository-addresses)). Nothing is
+migrated: a token secret keeps working as it is.
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| Set `url` and set repository `remote` | `https://` to a public host only | `https://` or SSH to any host |
+| Set fetch | Stopped past 100 MiB; 120 s for every git command | One commit, no size limit; 10 min for the fetch step, 120 s for the other steps |
+| Fetch `secret`, `git_credential` | A token | A token, a user name and password, or an SSH key |
+| SSH host keys | — | Recorded at the first connection: by the server for sets, by the controller for tasks. A changed key stops the fetch or the clone. New commands: `narsor-cli catalog-set forget-host-key`, `narsor-cli ssh-host-key forget`, `narsor-controller kubernetes ssh-host-key forget`. |
+| A task clone from a disk path, `file://`, `http://` or `git://` remote | Cloned on a trusted controller | Refused on every controller |
+| A local controller for a server on another machine | `https://` to a public host only; `--accept-host-home` turned the address and git rules off | `controller.local.remote_repositories`: `approve` (default) or `trust`. `--accept-host-home` affects only the HOME and the harness logins. |
+| Process work mode | No `git_credential` | `git_credential` from the token store |
+| Docker and Kubernetes task clones | A `known_hosts` file in the private HOME was used | Only the controller's recorded host keys are used |
+| Images | No OpenSSH | `openssh-client` in the server, controller and task base images |
+
+### Update order
+
+1. Rebuild a task image of your own with `ssh` (Debian:
+   `openssh-client`) if its tasks clone over SSH, and publish it.
+2. Update the server. An older `narsor-cli` has no
+   `catalog-set forget-host-key`.
+3. Update the controllers, and `narsor-cli` next to each local
+   controller. On a computer whose controller serves a server on another
+   machine, choose the mode before you start it: with `approve`, the first
+   task of each address waits until you run
+   `narsor-cli repository-address approve '<address>'`.
+4. Change a repository whose `remote` is a disk path or a `file://` URL to
+   an `https://` or SSH remote, or to a `path:` workspace.
+
+### Rollback
+
+An older version ignores the new files: `known_hosts` and `ssh-keys/` in
+`{state}/narsor-server/catalog-sets/`, and `ssh/known_hosts` and
+`repository-addresses.json` in `{state_root}/narsor-controller-local/`.
+Before you roll back, change the sets with an SSH `url`, a host on a
+private network or a secret that is not a token back to `https://` and a
+token: an older server cannot fetch them, and the set keeps its previous
+copy.
+An older hand-started controller for a server on another machine clones
+again only `https://` addresses to public hosts, with no approval.
+
 ## Update to the wait for Docker on the controller
 
 A local Docker-mode controller checks its Docker daemon in the background and

@@ -189,6 +189,11 @@ prints the server's address and a warning. Check that it holds the lease:
 narsor-cli controller list
 ```
 
+By default a task waits until you approve, on that computer, each
+repository address it clones (`narsor-cli repository-address approve
+'<address>'`). See
+[Repository addresses](../operations/server.md#repository-addresses).
+
 ## 6. Optional: run automations
 
 Automations of the catalogue need the observer worker, which is off by

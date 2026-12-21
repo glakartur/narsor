@@ -200,10 +200,12 @@ restart.
 **Catalog sets.** The registration of the
 [catalog sets](../user/catalogue.md#catalog-sets) is the key
 `catalog-sets.yaml` of `narsor-catalog`. A change applies at the next start
-of the server Pod. The fetch token of a set is a key of
+of the server Pod. The fetch secret of a set is a key of
 `narsor-observer-secrets`: the server reads it from its secrets directory.
 The copies of the sets are in `catalog/sets/` on the server's volume. They
-survive a restart: the init container never empties `sets/`.
+survive a restart: the init container never empties `sets/`. The SSH host
+keys that the server records for set fetches are on the same volume (see
+[SSH host keys](../user/catalogue.md#ssh-host-keys)).
 
 **The task StorageClass.** `storage_class` in `backend.yaml` names the
 class of every task PVC. It must have `reclaimPolicy: Delete`, because

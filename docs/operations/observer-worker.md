@@ -84,7 +84,7 @@ starts, and its error names the secret. Earlier versions had one
 subdirectory per owner (`{secrets dir}/{owner}/{name}`): move the files up
 into the directory itself.
 
-The server reads one more kind of file from this directory: the fetch token
+The server reads one more kind of file from this directory: the fetch secret
 of a [catalog set](../user/catalogue.md#secrets-and-credentials). It reads
 it even when the worker is off.
 

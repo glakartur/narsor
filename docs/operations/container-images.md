@@ -29,10 +29,10 @@ images by digest only, so the release also has an asset `images.json`:
 
 | Image | Holds | Runs as |
 | --- | --- | --- |
-| `narsor-server` | `narsor-server`, `narsor-observer-worker`, `narsor-cli` on `PATH`, and `curl`, `jq`, `git` for automation scripts | 65532 |
-| `narsor-controller` | `narsor-controller` and a CA bundle, nothing else | 65532 |
+| `narsor-server` | `narsor-server`, `narsor-observer-worker`, `narsor-cli` on `PATH`, `curl`, `jq`, `git` for automation scripts, and `ssh` for catalog sets over SSH | 65532 |
+| `narsor-controller` | `narsor-controller`, a CA bundle and `ssh-keyscan` (records the SSH host keys of task clones) | 65532 |
 | `narsor-runtime` | the runtime bundle: a statically linked `narsor-runner` at `/narsor/bin/` (see [The runtime bundle image](#the-runtime-bundle-image)) | the task Pod's user |
-| `narsor-task-base` | optional: a minimal base for your task image (`/bin/sh`, `git`, a CA bundle, user 1000 with a home). No chart and no Narsor program uses it. | 1000 |
+| `narsor-task-base` | optional: a minimal base for your task image (`/bin/sh`, `git`, `ssh`, a CA bundle, user 1000 with a home). No chart and no Narsor program uses it. | 1000 |
 | `narsor-gateway` | `narsor-gateway` and a CA bundle, nothing else | 65532 |
 
 **Visibility.** GHCR makes a new package private. The owner of the
@@ -118,6 +118,8 @@ work and reports a readable `base_image_contract` problem otherwise:
 
 * supported platform and architecture, `/bin/sh` and basic tools;
 * `git` and a CA bundle (`/etc/ssl/certs/ca-certificates.crt` or equivalent);
+  `ssh` too when a task clones a repository over SSH (see
+  [Git access](../user/catalogue.md#git-access));
 * runs as **non-root** — by default uid/gid 1000 (`run_as_user`,
   `run_as_group`, `fs_group`). The published image must be built for
   `run_as_user:run_as_group`: a build takes the user from the controller,

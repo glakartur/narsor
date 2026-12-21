@@ -13,17 +13,26 @@
 # your automation secrets. Protect the ref, or pin a tag or a commit.
 sets:
   - prefix: team                 # 1-32 characters of [a-z0-9-]; unique
-    url: https://git.example.com/team/narsor-catalog.git   # https only
+    url: https://git.example.com/team/narsor-catalog.git   # https:// or SSH, any host
     ref: v1.4.0                  # optional: a branch, a tag or a full commit id;
                                  # the default branch when unset
     file: narsor-set.yaml        # the set file, a path in the repository
     # A file of the server's secrets directory (server.observer.secrets_dir;
     # on Kubernetes a key of the Secret narsor-observer-secrets). Its content
-    # is the HTTPS token for the fetch. Leave it out for a public repository.
+    # is the secret for the fetch: a token (one line), a user name and
+    # password (the two lines username=... and password=...) for https://,
+    # or an SSH private key without a passphrase for SSH. Leave it out for a
+    # public repository. See docs/user/catalogue.md#git-secrets.
     secret: team-catalog-token
     # The task secrets that the set's repositories may name as
     # git_credential. A set repository that names another one is not usable.
     credentials: [gitlab-token]
+
+  # The same over SSH: the server records the host key at the first fetch.
+  # - prefix: ops
+  #   url: git@git.internal.example:ops/narsor-catalog.git
+  #   file: narsor-set.yaml
+  #   secret: ops-catalog-deploy-key
 
 # The set file, in the set repository (narsor-set.yaml above). Paths are
 # relative to the repository root. The item name is the file stem of a file,

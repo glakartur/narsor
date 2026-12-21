@@ -369,15 +369,16 @@ task is created:
   variable;
 * a local workspace directory must lie inside the controller's work
   directory, `<work root>/narsor-controller-local/`;
-* a Git workspace is cloned over `https://` only — never a path, a
-  `file://`, `ssh://` or `git@host:` remote, nor a host on this computer or
-  a private network (`localhost`, a loopback, private, link-local or
-  carrier-grade NAT address; a name is not resolved). With a private HOME
-  the clone also uses none of your own git setup: no `~/.gitconfig` or
-  system configuration, no credential helper, SSH key or agent, no askpass
-  helper. Only the credential the repository is pinned to is used, and git
-  follows no HTTP redirect, so a public host cannot send the clone on to a
-  private network;
+* a Git workspace is cloned only from an `https://` or SSH remote (see
+  [Remotes](../user/catalogue.md#remotes)), and only from an address that
+  [Repository addresses](#repository-addresses) allows. The clone uses none
+  of your own git setup, also with `--accept-host-home`: no `~/.gitconfig`
+  or system configuration, no credential helper, SSH key, SSH config or
+  agent, no askpass helper. Only the `git_credential` of the repository,
+  from the controller's token store, is used. SSH checks the host keys that
+  the controller records (see
+  [SSH host keys](../user/catalogue.md#ssh-host-keys)), and git follows no
+  HTTP redirect;
 * a secret goes only into a variable a supported harness or tool reads
   (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `CODEX_API_KEY`,
   `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`); allow another one
@@ -391,7 +392,8 @@ files.
 **Configuration.** Started by hand, the controller reads the `global` and
 `controller` sections of the Narsor configuration file (`--config`, else the
 usual search) for its own settings (the HOME settings,
-`controller.local.catalog`, `controller.local.workspace_roots`): a flag wins over a
+`controller.local.catalog`, `controller.local.workspace_roots`,
+`controller.local.remote_repositories`): a flag wins over a
 `NARSOR_CONTROLLER__LOCAL__*` variable, which wins over the file.
 `--no-config` reads no file; the `NARSOR_GLOBAL__*` and
 `NARSOR_CONTROLLER__*` variables still apply. The local controller that a
@@ -410,3 +412,71 @@ external`: start the controller as above, check `narsor-cli controller list`
 
 Before this mode is released, a security specialist reviews these
 checks (R16, R17).
+
+### Repository addresses
+
+A controller that serves a control plane beyond this machine clones a
+repository only from an address that you allow on this computer. The
+setting `controller.local.remote_repositories` chooses how. Set it on this
+computer: the flag `--remote-repositories` wins over
+`NARSOR_CONTROLLER__LOCAL__REMOTE_REPOSITORIES`, which wins over the
+configuration file. The server cannot change it. The controller prints the
+mode at start.
+
+| Mode | What a task does |
+| --- | --- |
+| `approve` (default) | Waits until each repository address it clones is approved on this computer. |
+| `trust` | Clones every address that the server sends, from any host this computer can reach. |
+
+Both modes keep the other checks of this section: the clone uses none of
+your git setup, the task inherits none of your logins, and your HOME and
+harness logins need `--accept-host-home`.
+
+```mermaid
+flowchart LR
+    spec["launch spec<br/>from the server"] --> form{"https:// or SSH?"}
+    form -- no --> refused["the task stops"]
+    form -- yes --> mode{"mode"}
+    mode -- trust --> clone["host keys, clone"]
+    mode -- approve --> ok{"address<br/>approved?"}
+    ok -- yes --> clone
+    ok -- no --> wait["the task waits;<br/>address listed as waiting"]
+    wait -- "you approve it" --> clone
+    class clone focal
+    class form,mode,ok,wait narsor
+    class spec,refused ext
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
+
+Approve, list and withdraw the addresses on this computer:
+
+```console
+$ narsor-cli repository-address list
+$ narsor-cli repository-address approve 'https://git.example.com/team/api.git'
+$ narsor-cli repository-address withdraw 'https://git.example.com/team/api.git'
+```
+
+| Where | What you see when a task waits |
+| --- | --- |
+| The controller's standard error, once for each new address | `narsor-controller: a task needs repository address '<address>' (<host and port>), which is not approved on this computer; the task waits. Approve it with: narsor-cli repository-address approve '<address>'` |
+| The task's status detail | `waiting for approval of '<address>' on the controller's computer` |
+| `narsor-cli repository-address list` | The approved addresses and the waiting ones, each with its host and port. |
+
+* An address is the exact text that git gets. Any other text is another
+  address: a trailing `/`, another case, or `ssh://` for an approved
+  `https://` address. Approve the address as the controller prints it.
+* In the `approve` mode, an `https://` address with a user name or a
+  password in it (`https://user@host/…`) is refused, and the task stops.
+* A waiting task is not lost: the controller checks again every 10 s and
+  starts the task within seconds of the approval. Every launch checks again,
+  so after `withdraw` the next launch of that address waits.
+* The controller records the SSH host key of an address only after the
+  address is approved.
+* The approvals are in
+  `{state_root}/narsor-controller-local/repository-addresses.json` (`0600`).
+  It keeps the newest 100 waiting addresses. No server or API call writes
+  it. `narsor-cli repository-address --state-root DIRECTORY …` names the
+  controller's state root (default: that of a controller started by hand,
+  `$XDG_STATE_HOME/narsor`).
