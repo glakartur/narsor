@@ -1021,7 +1021,7 @@ fn no_task_pod_mounts_the_automations_secrets_or_a_worker_credential() {
             assert!(
                 secret != "narsor-observer-secrets"
                     && !secret.starts_with("narsor-automation-worker"),
-                "{secret}"
+                "a task Pod mounts a Secret of the automation worker"
             );
         }
     }
