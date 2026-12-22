@@ -146,7 +146,7 @@ confirmation (`y` / `n`).
 | *Choose exit* | Ends the current step with a declared exit of the workflow. | `task transition` |
 | *Change step* | Moves a stopped task to any step. For an agent step, you can add a comment for the agent. | `task select-step` |
 | *Start again* | Starts again a script step, an interrupted task, a failed provisioning or a waiting `human` gate. | `task start` |
-| *Refresh environment* | Reads the images, profile, secrets and tools from the current catalogue for the next start. | `task refresh-env` |
+| *Refresh environment* | Reads the published image, its secrets and host files, and the profile again for the next start. | `task refresh-env` |
 | *Clone* | Opens the new-task form filled from this task. | — |
 | *Archive* `!` | Deletes the workload and storage. The task goes to *History*. Only for a task in a terminal state. | `task archive` |
 | *Open the link* | Opens a pull request in the browser (also `o`). | — |
@@ -173,28 +173,32 @@ list as `↻ sending…` until the server lists it.
 - **Limit** (view menu): raise or lower the number of tasks that run at the
   same time. The change stays until the server restarts.
 
-## The task image
+## The runtime images
 
-At start the TUI publishes a build that waits for publication, then checks
-the task image in the background (at most once per
+At start the TUI publishes builds that wait for publication, then checks the
+image of each [runtime](task-image.md) in the background (at most once per
 `client.image.check_interval`). It needs `narsor-controller` next to
-`narsor`, and a controller that runs tasks in images. A proposal shows as a
-notification, and *Task image* in the view menu gets a marker.
+`narsor`, and a controller that runs images. A proposal shows as a
+notification that names the image, and its item in the view menu gets a
+marker.
 
-*Task image* (view menu) opens a dialog with the published image, the last
-check, the changes and the warnings, and these choices:
+*Runner image* and *Automation image* (view menu) each open a dialog with the
+published image, the last check, the changes and the warnings, and these
+choices:
 
 | Choice | Shown when | What it does |
 | --- | --- | --- |
-| **Build** (**Publish new version** for an image without components) | a proposal waits and Docker is available | Builds, pushes when needed, and publishes. |
-| **Skip these versions** | a proposal waits | Hides these values. Any other value shows the proposal again. |
-| **Later** | a proposal or warnings | Closes the dialog. The proposal stays. |
-| **Check now** | always | Checks at once, whatever the interval says, and runs a changed `version` script of a catalog set. |
+| **Build** | a proposal waits and can be built | Builds, pushes when needed, and publishes. |
+| **Publish new version** | a proposal waits that [needs no image build](task-image.md#changes-without-an-image-build), or the image is a ready one | Publishes the change. |
+| **Skip these versions** | a proposal waits that has only new versions or a new base | Hides these values. Any other value shows the proposal again. |
+| **Later** | always | Closes the dialog. The proposal stays. |
+| **Check now** | always; first in the list when a set waits for your consent | Checks at once, whatever the interval says, and [accepts what catalog sets changed](task-image.md#changes-of-catalog-sets). |
 | **Publish** | a build waits for publication | Sends the build to the server. |
-| **Refresh environment** | after a publication, stopped tasks run an older image | Refreshes the environment of each of these tasks. |
+| **Refresh environment** | *Runner image* only: stopped tasks use the older runtime | Refreshes the environment of each of these tasks. |
 
-Without Docker the dialog says "Docker is not available" and offers no
-**Build**. See [The task image: check, build and publish](task-image.md).
+When a build would be refused, for example without Docker, the dialog gives
+the reason and offers no **Build**. See
+[The runtime images: check, build and publish](task-image.md).
 
 ## Connection
 

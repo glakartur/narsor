@@ -1,15 +1,16 @@
 # The catalogue: profiles, task images and secrets
 
 The catalogue is the directory (`server.catalog`) where the owner of a
-control plane defines what tasks run with: profiles, the task image,
+control plane defines what tasks run with: profiles, the runtimes,
 repositories, workflows, automations and queues. On your own computer it is
 a directory; on a Kubernetes instance it is the ConfigMap `narsor-catalog`
 (see [below](#the-catalogue-in-a-configmap)).
 
 Workflows are described in [Workflows](workflows.md), automations and
-queues in [Automations and queues](automations.md). The task image is defined
-on your own computer and published to the server: see
-[The task image: check, build and publish](task-image.md).
+queues in [Automations and queues](automations.md). The images of the tasks
+and of the automation scripts are defined on your own computer and published
+to the server: see
+[The runtime images: check, build and publish](task-image.md).
 
 ## Who reads what
 
@@ -80,8 +81,8 @@ flowchart LR
 | Workflows | `{catalog}/workflows/{name}.yaml` | the server, at creation |
 | Repositories | `{catalog}/repositories/{id}.yaml` | the server, at creation |
 | Profiles | `{catalog}/profiles/{id}.yaml` | the controller, at the first start |
-| Task image and tool images: the definition | `{catalog}/runtime/runtime.yaml` on your computer; its scripts in `{catalog}/runtime/components/` | the clients, when they check and build (see [The task image](task-image.md)) |
-| Task image and tool images: what tasks run | the published record on the server | the controller, at the first start |
+| The two runtimes (images of tasks and of automation scripts): the definitions | `{catalog}/runtime/runtime-runner.yaml`, `{catalog}/runtime/runtime-automation.yaml` and `{catalog}/runtime/components/{name}/` on your computer | the clients, when they check and build (see [The runtime images](task-image.md)); a local controller, only to confirm [host files](local-docker.md#host-files) |
+| The two runtimes: what runs | one published record for each on the server | the controller: `runtime-runner` at the first start of a task, `runtime-automation` for the automation worker |
 | Runtime bundle | not in the catalogue: `NARSOR_RUNTIME_BUNDLE` of the Kubernetes controller, set from the Narsor release; a local controller mounts the runner of its host | the controller, at the first start |
 | Default profile | setting `server.defaults.profile` (default `default`) | the server, at creation |
 | Automations and queues | `{catalog}/automations/{name}/` (`automation.yaml`, `check.sh`, optional `in.sh`, `out.sh`), `{catalog}/queues/{name}.yaml` | the server, at every run; not sealed into a task (see [Automations and queues](automations.md#2-the-catalogue-files)) |
@@ -107,33 +108,23 @@ version: 3                 # bump on every change: it is part of the environment
 harness: claude-code       # optional
 settings: {}               # allowed settings
 skills: []
-tools: [gh]                # tool images of the published task image
 secrets:                   # each with its delivery: env or file (exactly one)
-  - { name: github-token, env: GH_TOKEN, tool: gh }   # tool is optional
+  - { name: github-token, env: GH_TOKEN, tool: gh }   # tool is an optional label
 ```
 
-## Runtime catalogue
-
-```yaml
-# {catalog}/runtime/runtime.yaml, on your computer
-tools:
-  gh: registry.example/tools/gh@sha256:<64 hex>        # tool images are your own
-task_image: …                                          # see local-docker.md
-```
-
-The tool images are published together with the task image. The runtime
-bundle is not in this file: it comes from the Narsor release of the
-instance (see
-[The runtime bundle image](../operations/container-images.md#the-runtime-bundle-image)).
+A profile cannot add tools: the key `tools` is refused. Add each tool as a
+component of `runtime-runner` (see
+[The component file](local-docker.md#the-component-file)).
 
 ## Task image and digests
 
 Every task that runs in an image (Kubernetes, local Docker mode) runs in the
 **published task image** of the server. A workflow and a repository do not
 choose an image, and a workflow state cannot set its own `image`. You
-define the image in `runtime/runtime.yaml` on your computer, and a client
-builds and publishes it after you confirm (see
-[The task image: check, build and publish](task-image.md)).
+define the image in `runtime/runtime-runner.yaml` on your computer, and a
+client builds and publishes it after you confirm (see
+[The runtime images: check, build and publish](task-image.md)). Automation
+scripts run in the published image of `runtime-automation`.
 
 ```mermaid
 flowchart TD
@@ -148,8 +139,7 @@ flowchart TD
     classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
 ```
 
-Every secret of the task image (`task_image.secrets` and each component's
-`secrets`) is a task secret, see [Secrets](#secrets). The problems a task
+Every secret of a component of `runtime-runner` is a task secret, see [Secrets](#secrets). The problems a task
 can stop with at its start are in
 [Problems at task start](task-image.md#problems-at-task-start).
 
@@ -163,13 +153,12 @@ A repository file refuses a key that it does not know, for example
 `base_image`.
 
 **Images by digest.** The published record names the task image by digest
-(or, for the local Docker mode, by the local image id), and each tool image
-by digest. On Kubernetes the runtime bundle must be pinned by digest too.
+(or, for the local Docker mode, by the local image id). On Kubernetes the runtime bundle must be pinned by digest too.
 
 Digests are recorded in the task's pinned environment
 (`ResolvedEnvironment`); a later change of any component affects only tasks
 that start for the first time afterwards and tasks whose environment the
-owner refreshes. Two tasks with the same images, bundle, tools, profile and
+owner refreshes. Two tasks with the same image, bundle, profile, secrets and
 harness have the same `environment_identity`. The harness recorded there is
 the task's fallback, not a pin: a running task follows the installation's
 default harness (see
@@ -212,10 +201,9 @@ removed from the ConfigMap is gone after the next start. It never touches
 `repositories/`: the repository registry that `narsor-cli repo add` writes
 stays on the server's volume. It never touches `sets/` either: the copies of
 the [catalog sets](#catalog-sets) stay on the server's volume and survive a
-restart. The ConfigMap has no `runtime.yaml` and no component scripts: the
-task image definition stays on your computer, and the instance reads only
-the published record. A `runtime.yaml` key in an older ConfigMap is
-ignored. A queue is used
+restart. The ConfigMap has no runtime file and no component: the
+definitions stay on your computer, and the instance reads only the published
+records. A `runtime.yaml` key in an older ConfigMap is ignored. A queue is used
 only when every automation it names is complete; the problems are shown in
 the queue views (`narsor-cli queue list`). To add the example catalogue
 ([`examples/catalog/`](../../examples/catalog/)), add one key per file
@@ -232,8 +220,8 @@ A task secret is declared **by name** in the catalogue, with how the runner
 receives it:
 
 * in a profile (`secrets` of `profiles/{id}.yaml`);
-* in the task image (`task_image.secrets` and each component's `secrets`
-  of `runtime.yaml`), which the published record carries;
+* in a component of `runtime-runner` (`secrets` of its `component.yaml`),
+  which the published record carries; not used in the process mode;
 * as a repository's `git_credential` (delivered to git only, for the clone;
   see [Git access](#git-access)).
 
@@ -242,7 +230,7 @@ finds it by its name:
 
 | Controller | Where the values are |
 | --- | --- |
-| local | its **token store**, written with `narsor-cli secret set <name>` (see [Tokens](local-docker.md#tokens)). The Docker work mode mounts the values a task needs into the container; the process mode copies them into the runner's private workload folder, which goes with the workload. A secret that is not in the token store stops the launch with a message that names `narsor-cli secret set`. |
+| local | its **token store**, written with `narsor-cli secret set <name> --runtime runner` (see [Tokens](local-docker.md#tokens)). The Docker work mode mounts the values a task needs into the container; the process mode copies them into the runner's private workload folder, which goes with the workload. A secret that is not in the token store stops the launch with a message that names `narsor-cli secret set <name> --runtime runner`. |
 | Kubernetes | one Secret of the task namespace, `task_secret` of `backend.yaml` (default `narsor-task-secrets`): each key is a secret name. |
 
 Rules:
@@ -255,9 +243,9 @@ Rules:
   secrets cannot have the same delivery target.
 * A missing value stops the task at its start with a problem that names the
   secret. On a local controller the message gives the
-  `narsor-cli secret set <name>` command to run.
+  `narsor-cli secret set <name> --runtime runner` command to run.
 * On Kubernetes the chart does not create the task Secret. Create it with
-  one key for each secret name that the task image or a profile declares:
+  one key for each secret name that `runtime-runner` or a profile declares:
 
   ```bash
   kubectl -n narsor-u-alice create secret generic narsor-task-secrets \
@@ -287,16 +275,16 @@ Rules:
 
 Automation secrets are a separate scope. The secrets of the catalogue's
 [automations](automations.md) are not task secrets: a task or a profile
-cannot use them, and an automation cannot use a task secret. An automation names its secrets in `automation.yaml`
-(`secrets: [{name, env}]`). The values are files in the secrets directory
-of the observer worker (`server.observer.secrets_dir`), one flat directory with
-one file for each name, readable by the server's user only (see
-[The observer worker](../operations/observer-worker.md#secrets)). For each run the
-worker gives the script only the secrets its automation declares, as
-environment variables, and masks their values in the logs it reports.
+cannot use them, and an automation cannot use a task secret. Both may use the
+same name, for example `gitlab-token`: the values are separate.
 
-The fetch secret of a catalog set is a file of the same directory. Only the
-server reads it, for the fetch (see
+A secret of the automations is declared in the `automation.yaml` of one
+automation, or in a component of `runtime-automation`. Where the values are
+and which script gets them is in
+[Secrets of the observer worker](../operations/observer-worker.md#secrets).
+
+The fetch secret of a catalog set is a file of the same directory. The
+server reads it for the fetch (see
 [Secrets and credentials](#secrets-and-credentials)).
 
 ## Git access
@@ -488,7 +476,7 @@ holds `/`, so a set item never replaces a local item.
 | Repository | `team/api` | `--repository code=team/api` |
 | Automation | `team/ci-green` | the queue lists, the run input `automation` |
 | Queue | `team/merge-requests` | `watch.queue`, `narsor-cli queue list` |
-| Component | `team/glab` | `install: { set: team/glab/install.sh }` in `runtime.yaml` |
+| Component | `team/glab` | the `components` list of `runtime-runner.yaml` or `runtime-automation.yaml` |
 
 A reference to a workflow, repository, automation or queue is either
 qualified (`team/api`) or plain (`api`). The server looks it up by where it
@@ -552,12 +540,18 @@ already uses a set workflow keeps the definition it sealed at creation.
 
 | Secret | Where the value is | Who uses it |
 | --- | --- | --- |
-| The fetch secret (`secret`) | A file of the server's secrets directory, `server.observer.secrets_dir`. On Kubernetes, a key of the Secret `narsor-observer-secrets`. | The server, for the fetch only. |
+| The fetch secret (`secret`) | A file of the automations' secrets directory (`narsor-cli secret set <name> --runtime automation`, see [Tokens](local-docker.md#tokens)). On Kubernetes, a key of the Secret `narsor-observer-secrets`. | The server, for the fetch. |
 | The secrets of a set automation | The same directory, as for a local automation (see [Secrets of automations](#secrets-of-automations)). | The observer worker. |
 | A set repository's `git_credential` | The task secrets (see [Secrets](#secrets)). | The task, for the clone. |
 
 * A set automation that declares the fetch secret of any registered set is
-  refused. A set cannot read the secret that fetches a set.
+  refused. A publication of `runtime-automation` in which a set component
+  names a fetch secret is refused too.
+* These refusals prevent a mistake, not an attack. In the Docker mode and on
+  Kubernetes the automation worker has a copy of the whole secrets directory,
+  and every automation script can read it (see
+  [Where the worker runs](../operations/observer-worker.md#where-the-worker-runs)).
+  Give a fetch secret read access to the set repository only.
 * A set repository can name only the credentials of its `credentials` list.
   A repository that names another credential is not usable.
 
@@ -570,23 +564,31 @@ a change arrives, pin a tag or a commit in `ref`.
 
 ### Components
 
-A set component is a folder of scripts for the task image. Name a script in
-the local `runtime/runtime.yaml`, for `install` or for `version`:
+A set component is a folder with a `component.yaml` and its scripts, in the
+form of [a component of your own](local-docker.md#the-component-file). Name
+it in one or both runtime files:
 
 ```yaml
-task_image:
-  components:
-    - { name: glab, install: { set: team/glab/install.sh } }
+# {catalog}/runtime/runtime-automation.yaml
+base: debian:trixie-slim
+components:
+  - base-tools
+  - team/glab
 ```
 
-The script is read from `{catalog}/sets/team/components/glab/` of the
+| Rule | Why |
+| --- | --- |
+| The folder must have a `component.yaml`. Without it, the check and the build stop with an error that names the set. | The set says how the component is installed and which secrets it needs. |
+| `home` is refused. | A set may not copy files of your computer. |
+| A new secret, or a new variable or file for it, needs your consent. | A set may not ask for a value without your knowledge. |
+
+Only a manual check gives the consent, and accepts a changed `version` script:
+`narsor-cli image check --runtime <runtime> --force` or **Check now**. An
+automatic check only warns (see
+[Changes of catalog sets](task-image.md#changes-of-catalog-sets)).
+
+The component is read from `{catalog}/sets/team/components/glab/` of the
 catalogue on your computer (`controller.local.catalog`, else
 `server.catalog`), when a client checks or builds the image. Only a local
 server writes copies of the sets there: on a computer without a local
-server that fetches the set, the script is not found.
-
-The check compares the text of every script with the published one and
-reports a changed script (`glab: its scripts changed`). An automatic check
-does not run a changed `version` script of a set: it warns, and
-`narsor-cli image check --force` or **Check now** runs the script and
-accepts its text (see [What the check finds](task-image.md#what-the-check-finds)).
+server that fetches the set, the component is not found.

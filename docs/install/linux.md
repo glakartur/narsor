@@ -44,8 +44,8 @@ names the installed version.
 | Role | Installed programs | Use |
 | --- | --- | --- |
 | `local` | `narsor`, `narsor-cli`, `narsor-web`, `narsor-server`, `narsor-controller`, `narsor-runner`, `narsor-observer-worker` | Run the TUI, CLI and browser interface with the local server and controller. |
-| `frontend` | `narsor`, `narsor-cli`, `narsor-web`, `narsor-controller` | Connect the TUI, CLI or browser interface to a separately operated server. `narsor-controller` checks and builds the task image that the frontends publish. |
-| `server` | `narsor-server`, `narsor-controller`, `narsor-runner`, `narsor-observer-worker` | Run a network control plane. Add `--with-frontend` to install the TUI, CLI and `narsor-web` too. See [Install a network server](server.md). |
+| `frontend` | `narsor`, `narsor-cli`, `narsor-web`, `narsor-controller` | Connect the TUI, CLI or browser interface to a separately operated server. `narsor-controller` checks and builds the runtime images that the frontends publish. |
+| `server` | `narsor-server`, `narsor-controller`, `narsor-runner`, `narsor-observer-worker`, `narsor-cli` | Run a network control plane. Automation scripts need `narsor-cli`. Add `--with-frontend` to install the TUI and `narsor-web` too. See [Install a network server](server.md). |
 | `admin` | `narsor-admin` | Administer a multi-user Kubernetes platform. Writes no configuration; see [Install on Kubernetes](kubernetes.md). |
 
 ### Local tasks: process or Docker
@@ -60,19 +60,21 @@ Pass `--local-mode process|docker` to answer without the question. On an
 update, the mode of the existing configuration is the default answer; in
 non-interactive mode without the option, `init` uses that mode, or
 `process` when there is no configuration yet. When you choose `docker`, `init` checks the Docker daemon, writes
-`controller.local.mode: docker` and, when the catalogue has no runtime
-catalogue yet, creates `{catalog}/runtime/runtime.yaml` with the example
-task image (Debian with `base-tools` and `claude-code`) and its component
-scripts in `{catalog}/runtime/components/`. On an update it takes the
-catalogue from the existing configuration. An existing
-`{catalog}/runtime/runtime.yaml` is never changed. If Docker is not ready,
+`controller.local.mode: docker`. When the catalogue has no runtime file yet,
+it also creates the example
+[runtime definitions](../user/local-docker.md#the-runtime-definitions) in
+`{catalog}/runtime/`: `runtime-runner.yaml` (Debian with `base-tools` and
+`claude-code`), `runtime-automation.yaml` (Debian with `base-tools`) and
+`components/`. On an update it takes the catalogue from the existing
+configuration. Existing runtime files are never changed. If Docker is not ready,
 the question asks whether to write the docker mode anyway (default: no, use
 `process`); an explicit `--local-mode docker` is written with a warning.
 The `server` role refuses `--local-mode docker`.
 
 After the installation, store the Claude Code token, then build and
 publish the task image as [Local tasks in Docker](../user/local-docker.md#setup)
-describes. Until you publish it, a new task waits in the queue.
+describes. Until you publish it, a new task waits in the queue. Automation
+scripts wait in the same way for their own image.
 
 ## 3. What the installer writes
 

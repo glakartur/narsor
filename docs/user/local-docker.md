@@ -39,21 +39,22 @@ If you chose the `docker` work mode when you installed Narsor (see
 [Local tasks: process or Docker](../install/linux.md#local-tasks-process-or-docker),
 or `narsor-cli init --role local --local-mode docker`), steps 1 and 3 are
 done: the configuration has `controller.local.mode: docker` and the
-catalogue has the example task image. Store the Claude Code token (step 2)
+catalogue has example [runtime definitions](#the-runtime-definitions). Store the Claude Code token (step 2)
 and go on with step 4. Until you publish an image, a new task waits in the
 queue.
 
 The steps:
 
-1. Define the task image in the catalogue, `{catalog}/runtime/runtime.yaml`
-   (see [The task image](#the-task-image)). The example catalogue has one:
-   `examples/catalog/runtime/runtime.yaml` with scripts in
-   `examples/catalog/runtime/components/`.
+1. Define the runtime of the tasks in the catalogue,
+   `{catalog}/runtime/runtime-runner.yaml` (see
+   [The runtime definitions](#the-runtime-definitions)). The example
+   catalogue has one: copy `examples/catalog/runtime/` with its
+   `components/`.
 2. Store the tokens the components need (see [Tokens](#tokens)):
 
    ```console
-   $ claude setup-token                     # prints a long-lived token
-   $ narsor-cli secret set claude-token     # paste it, then Ctrl-D
+   $ claude setup-token                                      # prints a long-lived token
+   $ narsor-cli secret set claude-token --runtime runner     # paste it, then Ctrl-D
    ```
 
 3. Turn the mode on in the configuration file and restart the daemon
@@ -66,11 +67,14 @@ The steps:
    ```
 
 4. Build and publish the task image (see
-   [The task image: check, build and publish](task-image.md)):
+   [The runtime images: check, build and publish](task-image.md)):
 
    ```console
-   $ narsor-cli image build
+   $ narsor-cli image build --runtime runner
    ```
+
+   If you use [automations](automations.md), build and publish
+   `--runtime automation` too.
 
 5. Create a task as usual. Check the settings with
    `narsor-cli config show`.
@@ -80,104 +84,127 @@ storage. When `controller.local.home` is not set, Docker mode uses
 `private`; an explicit `controller.local.home: host` together with
 `mode: docker` is an error, and the daemon does not start.
 
-## The task image
+## The runtime definitions
 
-The task image is defined once, on your computer, in
-`{catalog}/runtime/runtime.yaml` under `task_image`: a base image, a list of
-components installed on it, in order, and optionally secrets for every task
-of the image. The scripts it names sit beside it, in
-`{catalog}/runtime/components/`. `{catalog}` is `controller.local.catalog`,
-else `server.catalog`. No controller reads this file: the clients check and
-build the image from it and publish the result (see
-[The task image: check, build and publish](task-image.md)). The same
-definition serves the local Docker mode and Kubernetes.
+An instance has two runtimes, each with its own file on your computer:
 
-The keys `bundle` and `task_image.built` are refused with a message that
-says to delete them: the runtime bundle comes from the controller, and a
-built image is published through the server.
+| File in `{catalog}/runtime/` | Runtime of |
+| --- | --- |
+| `runtime-runner.yaml` | the tasks: the task image |
+| `runtime-automation.yaml` | the scripts of the [automations](automations.md); not necessary without automations |
+| `components/<name>/component.yaml` | nothing by itself: a component that one or both files name |
 
-```yaml
-# {catalog}/runtime/runtime.yaml
-task_image:
-  base: debian:trixie-slim
-  secrets:                                   # for every task, no component
-    - { name: db-password, env: DATABASE_PASSWORD }
-  components:
-    - name: base-tools                       # [a-z0-9][a-z0-9-]*, unique
-      install: components/base-tools.sh      # relative to the runtime/ directory
-    - name: claude-code
-      install: components/claude-code/install.sh
-      version: components/claude-code/version.sh
-      secrets:
-        - { name: claude-token, env: CLAUDE_CODE_OAUTH_TOKEN }
-      home:
-        - { from: ~/.claude/skills, to: .claude/skills }
-    - name: hello
-      install: { inline: "echo hello > /usr/local/share/hello" }
-```
+`{catalog}` is `controller.local.catalog`, else `server.catalog`. The
+clients check and build the images from these files and publish the result
+(see [The runtime images: check, build and publish](task-image.md)). The
+same definitions serve the local Docker mode and Kubernetes. A controller
+runs only what is published. A local controller reads the files for one
+purpose: to confirm the `home` entries.
 
-- **`base`** — any image reference. The check reads the digest of a tag
-  and proposes a build when the tag moves; a base pinned by digest
-  (`debian:trixie-slim@sha256:…`) is not checked. A task image without
-  components is a ready image: the build only resolves its digest.
-- **`install`** — necessary for every component except
-  [`narsor-cli`](#the-narsor-cli-component): a shell script, run with `sh` as root during the build, one
-  image layer per component. A bare string is a path relative to the
-  directory of `runtime.yaml`, `{catalog}/runtime/` (it must stay inside
-  it, also through symbolic links); `{ inline: "…" }` is the
-  script text itself; `{ set: <prefix>/<component>/<file> }` is a script of a
-  [catalog set](catalogue.md#components). A changed script is a change that
-  the check reports. A new build affects only new tasks and tasks whose
-  environment you refresh (see "Refresh the environment of a task").
-- **`version`** (optional) — a script that prints the version to install. It
-  runs **on the host**, not in the image, with only `PATH`, `HOME` and
-  `LANG`, for at most 60 s; its output (up to 1 KiB) becomes the build
-  argument `NARSOR_<NAME>_VERSION` of the component's layer and the
-  `NARSOR_COMPONENT_VERSION` variable of its `install` script. A new version
-  is a change that the check reports; the build then rebuilds that layer
-  and the ones after it. A component without a `version` script is rebuilt
-  only when the base or an earlier layer changes.
-- **`secrets`** (optional) — token store entries the component needs, each
-  delivered as an environment variable (`env: NAME`) or as a file under the
-  private HOME (`file: relative/path`). Names such as `PATH`, `LD_*`,
-  `NARSOR_*` and the harness API key variables are refused.
-- **`task_image.secrets`** (optional) — token store entries that every
-  task of the image receives, independent of the components. Use it for a
-  value that no installed tool owns, for example a database password for the
-  tests a task runs. The entries have the same form and the same rules as the
-  secrets of a component. Two entries may not deliver the same environment
-  variable or the same file, at the image level or in a component.
-- **`home`** (optional) — host files or directories (`from`, absolute or
-  starting with `~`) copied into the private HOME (`to`, relative) at every
-  start of the runner. They are mounted read-only; a target is replaced as a
-  whole each time. A source that does not exist on the host refuses the
-  task. `/` and the Docker socket are refused as sources. The local
-  controller accepts a `home` source of the published image only when the
-  `runtime.yaml` of its own computer names it, and never for a control
-  plane beyond this machine. Kubernetes refuses `home`.
-
-### The narsor-cli component
-
-The scripts of [automations](automations.md) call `narsor-cli`. In the local
-Docker mode it must be in the task image. Add a component with this name and
-without `install`:
+Both runtime files have the same two keys:
 
 ```yaml
-  components:
-    - name: narsor-cli
+# {catalog}/runtime/runtime-runner.yaml
+base: debian:trixie-slim
+components:            # names only, installed in this order
+  - base-tools         # components/base-tools/component.yaml
+  - claude-code
+  - glab
+  - team/lint          # a component of the catalog set "team"
 ```
 
-The build copies `narsor-cli` from the directory of the `narsor-controller`
-that builds the image to `/usr/local/bin/`. After an update of Narsor on your
-computer, the check shows the new version (`narsor-cli 1.4.0 → 1.5.0`). Until
-you build again, the image keeps the old one. The program needs glibc 2.39 or
-newer. On Kubernetes the component is not necessary: the runtime bundle has
-`narsor-cli`, and tasks and scripts use that one.
+- **`base`**: any image reference. The check reads the digest of a tag
+  and proposes a build when the tag moves. A base pinned by digest
+  (`debian:trixie-slim@sha256:…`) is not checked.
+- **`components`**: the names of the components. A runtime in which no
+  component has an `install` script is a ready image: its base runs as it is.
+
+### The component file
+
+A component is a folder with a `component.yaml`. The name of the folder is
+the name of the component. Both runtimes can use the same component.
+
+```yaml
+# {catalog}/runtime/components/glab/component.yaml
+install: install.sh
+version: version.sh
+secrets:
+  - { name: gitlab-token, env: GITLAB_TOKEN }
+home:
+  - { from: ~/.config/glab-cli, to: .config/glab-cli }
+```
+
+A component must have `install` or at least one secret.
+
+| Key | What it is |
+| --- | --- |
+| `install` | A shell script. It runs with `sh` as root during the build, one image layer for each component. |
+| `version` | A script that prints the version to install. It needs `install`. It runs **on the host**, not in the image, with only `PATH`, `HOME` and `LANG`, for at most 60 s. Its output (up to 1 KiB) is `NARSOR_COMPONENT_VERSION` in the `install` script. A new version is a change that the check reports. |
+| `secrets` | The secrets that the component needs. `name` is the stored entry. Each has exactly one delivery: `env: NAME` (an environment variable) or `file: relative/path` (a file under the private HOME). |
+| `home` | Host files or directories (`from`: absolute or starting with `~`) that are copied into the private HOME (`to`: relative). See [Host files](#host-files). |
+
+The rules:
+
+- A script is a path relative to the folder of the component. It must stay
+  inside the folder, also through symbolic links. `{ inline: "…" }` is the
+  script text itself.
+- Two components of one runtime may not deliver the same variable or the
+  same file.
+- Names such as `PATH`, `LD_*`, `NARSOR_*` and the harness API key variables
+  are refused as `env`. In `runtime-automation`, `env` must also match
+  `[A-Z_][A-Z0-9_]*`.
+- `narsor-cli` is not a component: Narsor supplies the program to
+  automation scripts.
+- A component without a `version` script is rebuilt only when its script,
+  the base or an earlier layer changes.
+- A component of a [catalog set](catalogue.md#components) has the name
+  `<prefix>/<name>` and may not have `home`.
+
+### A component with only a secret
+
+A value that no installed tool owns is a component without `install`. For
+example, a database password for the integration tests of your tasks:
+
+```yaml
+# {catalog}/runtime/components/test-database/component.yaml
+secrets:
+  - { name: db-password, env: DATABASE_PASSWORD }
+```
+
+Add `test-database` to `runtime-runner.yaml`, store the value and publish.
+Such a change needs [no image build](task-image.md#changes-without-an-image-build):
+
+```console
+$ narsor-cli secret set db-password --runtime runner     # paste it, then Ctrl-D
+$ narsor-cli image build --runtime runner
+```
+
+Every task that runs in an image then has the variable, in all workflows
+and all steps. Process-mode tasks do not get it. Secrets for selected
+workflows or steps only are a follow-up
+(`docs/follow-ups/2026-11-21-per-workflow-secrets.md`).
+
+### Host files
+
+`home` works only in the local Docker mode, with a controller on your own
+computer. A build for a registry target, Kubernetes and a control plane
+beyond this machine refuse it.
+
+- The files are copied at every start of a task's runner, and before every
+  automation script. A target is replaced as a whole each time.
+- The controller accepts an entry only when the same runtime file on its own
+  computer names it for the same component.
+- A source that does not exist stops the task, or holds the automation
+  scripts. `/`, the Docker socket and Narsor's own directories are refused.
+
+> **Warning:** do not deliver a credential through `home`. Narsor does not
+> mask the content of host files in the output of automation scripts.
+> Deliver it as a secret with `file` instead.
 
 ### The image contract
 
-**The runner's contract.** The runner checks the image before any work, as
-on Kubernetes: `/bin/sh`, **`git`** and a **CA bundle** must be present (on
+**The runner's contract.** It applies to the image of `runtime-runner`. The
+runner checks the image before any work, as on Kubernetes: `/bin/sh`, **`git`** and a **CA bundle** must be present (on
 Debian: `apt-get install git ca-certificates`). An image without them fails
 the task with a `base_image_contract` problem. A task that clones a
 repository over SSH also needs **`ssh`** (Debian: `openssh-client`; see
@@ -197,6 +224,8 @@ distribution:
   `/etc/claude-code/managed-settings.json`): the image decides the version.
 - `runtime/components/glab/` installs the GitLab CLI from its release
   package.
+- `runtime/components/base-tools/` installs Git, certificates, OpenSSH, curl
+  and jq.
 
 ### Updates
 
@@ -213,7 +242,7 @@ published image. Only a refresh of the task's environment gives an
 existing task the new image (see "Refresh the environment of a task").
 
 The clients check the definition for updates and propose a build: see
-[The task image: check, build and publish](task-image.md).
+[The runtime images: check, build and publish](task-image.md).
 
 When the published image is a registry image that is not in the local
 Docker daemon, the controller pulls it in the background, and the task
@@ -244,8 +273,8 @@ Docker mode:
 
 ```text
 the docker work mode needs a task image, and this task has none: publish a
-task image (`narsor-cli image build`), then run `narsor-cli task
-refresh-env <task>`, or set controller.local.mode to 'process'
+task image (`narsor-cli image build --runtime runner`), then run
+`narsor-cli task refresh-env <task>`, or set controller.local.mode to 'process'
 ```
 
 To fix it, publish a task image, stop the task if it runs, and refresh its
@@ -258,15 +287,15 @@ $ narsor-cli task resume <task>
 ```
 
 The TUI and the web offer the same action as *Refresh environment*. After a
-publication they list the stopped tasks on an older image and offer it for
-them. Use it also when you publish a new component or secret and want an
+publication they list the stopped tasks with an older image, other component
+secrets or other host files, and offer it for them. Use it also when you publish a new component or secret and want an
 existing task to get it.
 
 **What a refresh changes.** The control plane marks the task's pinned
 environment for re-assembly and answers that the refresh is requested. At
 the next start the controller assembles the environment again from its
 current configuration, with the rules of a first start: the published task
-image (with its components, tools and secrets), the runtime bundle, the
+image (with its components and secrets), the runtime bundle, the
 profile (by the id the task has) and the secret names. The task's
 events then record "environment refreshed", with the old and new
 environment identity and the difference, or "environment unchanged" when
@@ -289,66 +318,48 @@ A problem of the environment (for example, no published image, or a profile
 that no longer exists), or a secret that is not in the token store, does not
 refuse the refresh: the next start of the task stops with
 the problem, which names it. For a missing secret the message gives the
-`narsor-cli secret set <name>` command to run (see "Tokens").
+`narsor-cli secret set <name> --runtime runner` command to run (see "Tokens").
 
 ## Tokens
 
-The container never sees your host logins. A component, and a repository's
-`git_credential`, gets its secret from the **token store** of the local
-controller:
+A container never sees your host logins. The components of a runtime, and a
+repository's `git_credential`, get their secrets from a store on the
+computer of the local controller. Each runtime has **its own values**:
+
+| `--runtime` | Who gets the values | Directory |
+| --- | --- | --- |
+| `runner` | the tasks: components of `runtime-runner`, profiles, `git_credential` | the **token store**, `<server.state>/narsor-controller-local/secrets/` |
+| `automation` | the automation scripts: components of `runtime-automation`, `automation.yaml`; also the fetch secrets of catalog sets | `server.observer.secrets_dir`, else `<server.state>/narsor-automation-secrets/` |
 
 ```console
-$ narsor-cli secret set gitlab-token < token.txt
-$ printf '%s' "$TOKEN" | narsor-cli secret set gitlab-token
+$ narsor-cli secret set gitlab-token --runtime runner < token.txt
+$ printf '%s' "$TOKEN" | narsor-cli secret set gitlab-token --runtime automation
 ```
 
-The value comes from standard input, never from the command line. The store
-is `<server.state>/narsor-controller-local/secrets/` (directory `0700`,
-files `0600`; `server.state` is the state root, see
-[the on-disk layout](configuration.md#the-on-disk-layout)). At each start the controller copies the tokens a task needs into the
-task's workload directory and mounts them read-only; the runner delivers each
-one as the component asks. A task whose token is missing stops before
-anything starts, with the name of the missing entry.
+A name that both runtimes use needs two values. Use two different tokens,
+each with only the rights that its runtime needs.
 
-A token delivered as `env` is in the environment of every step of the task,
-agent and script steps alike.
+The value comes from standard input, never from the command line. The
+directories have the mode `0700` and the files `0600` (`server.state` is the
+state root, see [the on-disk layout](configuration.md#the-on-disk-layout)).
+A directory that belongs to another user is refused: run the command as that
+user.
 
-### Secrets for every task
+At each start the controller copies the tokens a task needs into the task's
+workload directory and mounts them read-only. The runner delivers each one as
+the component asks. A task whose token is missing stops before anything
+starts, with the name of the missing entry. A token delivered as `env` is in
+the environment of every step of the task, agent and script steps alike.
 
-A secret that no component owns goes in `task_image.secrets`. For example, a
-database password for the integration tests of your tasks:
-
-```console
-$ narsor-cli secret set db-password          # paste it, then Ctrl-D
-```
-
-```yaml
-# {catalog}/runtime/runtime.yaml
-task_image:
-  base: debian:trixie-slim
-  secrets:
-    - { name: db-password, env: DATABASE_PASSWORD }
-  components:
-    - …
-```
-
-Each Docker-mode task then has `DATABASE_PASSWORD` in its environment; a
-`{ name: …, file: relative/path }` entry puts the value in a file under the
-private HOME instead. Like a component secret, the entry must be in the token
-store before a task starts, or the task is refused with the name of the
-entry and `narsor-cli secret set <name>`.
-
-The scope is **every Docker-mode task**: all workflows and all steps of each
-task receive the value. Process-mode tasks do not receive it. Secrets for
-selected workflows or steps only are a follow-up
-(`docs/follow-ups/2026-11-21-per-workflow-secrets.md`).
+How automation scripts get their values is in
+[Secrets of the observer worker](../operations/observer-worker.md#secrets).
 
 ### Claude Code
 
 Claude Code in the container logs in with a long-lived OAuth token:
 
 1. On the host, run `claude setup-token` and follow the login.
-2. Store the token: `narsor-cli secret set claude-token`.
+2. Store the token: `narsor-cli secret set claude-token --runtime runner`.
 3. Deliver it in the component: `{ name: claude-token, env:
    CLAUDE_CODE_OAUTH_TOKEN }`.
 
@@ -439,7 +450,7 @@ no task fails:
 | A task that was admitted or is starting | Waits in `Starting`. |
 
 When Docker answers again, the next heartbeat reports it and every waiting
-task starts without an action. **Build** of the task image is refused while
+task starts without an action. An image build is refused while
 the controller reports that Docker does not answer (see
 [Where a build goes](task-image.md#where-a-build-goes)).
 
@@ -480,8 +491,8 @@ new image is first used, it removes the images that it or
 `narsor-controller local image build` built (label `io.narsor.controller`, whose value is the controller id
 in `<server.state>/narsor-controller-local/controller-id`; an updated
 installation keeps the id of its old directory, so the images it built
-before stay its own) that nothing keeps. It keeps the published task image of this computer,
-every image a task runs on or last ran on, the images of a definition an
+before stay its own) that nothing keeps. It keeps, for both runtimes, the published image and a
+build that waits for publication on this computer. It also keeps every image a task runs on or last ran on, the images of a definition an
 older task asked for within one week, and every image built within one week.
 Images of another controller on the same Docker daemon are never removed.
 

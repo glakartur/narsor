@@ -83,8 +83,9 @@ the server's state, other tasks and the automation secrets. The installer
 then writes `controller.local.mode: process` and the consent
 `controller.local.insecure_process_mode: true`.
 
-`--with-frontend` also installs `narsor-cli`, which you need on the VM for
-the owner commands below. The other options are
+The role installs `narsor-cli`, which you need on the VM for the owner
+commands below. `--with-frontend` adds the TUI and `narsor-web`. The other
+options are
 in [Install on Linux](linux.md#unattended-installation). Without
 `--non-interactive` the installer asks for these values.
 
@@ -136,12 +137,12 @@ that the VM's Docker can pull from. On your computer, with the frontend
 `docker login` to that registry:
 
 ```bash
-narsor-cli image build --push registry.example.com/team
+narsor-cli image build --runtime runner --push registry.example.com/team
 ```
 
 `client.image.registry` saves the prefix for later builds. The definition,
 the check and the proposal are described in
-[The task image](../user/task-image.md).
+[The runtime images](../user/task-image.md).
 
 ## 5. Optional: run the tasks on another computer
 
@@ -164,7 +165,7 @@ first: there tasks run as the computer's user, without a container.
 3. On the computer, set `controller.local.catalog` in its Narsor
    configuration file to a catalogue directory with `profiles/`, and store
    each secret that the profiles and the task image declare with
-   `narsor-controller local secret set <name>` (the value comes from
+   `narsor-controller local secret set <name> --runtime runner` (the value comes from
    standard input; `--state-root` as for the controller below). The
    controller assembles each task's environment from these and from the
    task image that the owner published.
@@ -199,7 +200,15 @@ repository address it clones (`narsor-cli repository-address approve
 
 Automations of the catalogue need the observer worker, which is off by
 default. Turn it on as [The observer worker](../operations/observer-worker.md)
-describes.
+describes. Then build and publish the image of their scripts, on your computer
+as in step 4:
+
+```bash
+narsor-cli image build --runtime automation --push registry.example.com/team
+```
+
+The scripts wait until this image is published and every secret of its
+components has a value on the VM.
 
 ## 7. Connect your other computers
 

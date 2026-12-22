@@ -11,13 +11,19 @@ and a queue is in [Automations and queues](../user/automations.md).
 
 ## Where the worker runs
 
-The worker runs where the tasks run, so a script has the tools of a task:
+Automation scripts have a [runtime](../user/task-image.md) of their own,
+`runtime-automation`. Its published image, secrets and host files are
+separate from those of the tasks:
 
 | Work mode | Who runs the worker | The tools of a script |
 | --- | --- | --- |
 | Local, process mode | the server, as its child process | the tools of the host |
-| Local, Docker mode | the local controller, in one container from the published [task image](../user/task-image.md) | the tools of the task image |
-| Kubernetes | the controller, in the Pod `narsor-automation-worker` from the published task image | the tools of the task image |
+| Local, Docker mode | the local controller, in one container from the published image of `runtime-automation` | the tools of that image |
+| Kubernetes | the controller, in the Pod `narsor-automation-worker` from the published image of `runtime-automation` | the tools of that image |
+
+A worker of the server's own (the process mode, or
+`server.observer.placement: server`) uses nothing of `runtime-automation`.
+Its scripts get only the secrets of their `automation.yaml`.
 
 The controller reports to the server that it can run the worker. Until a
 controller reports it (an older controller, or none yet) the server runs the
@@ -32,25 +38,37 @@ the internal port. A worker that finds no routes stops, and the queue views
 show this reason.
 
 The instance has one worker at most. The controller starts a new one, with a
-new credential, when you publish a task image, when the controller restarts,
-and when the worker ends. After a failure it waits 5 seconds, then twice as
-long after each further failure, up to 5 minutes. Runs that were in progress
-are recorded as lost (see
-[Runs lost with their worker](../user/automations.md#8-states-failures-and-changes)).
+new credential:
 
-The queue views show why scripts wait:
+- when you publish `runtime-automation`, also when only secrets or host files
+  changed;
+- when the controller restarts;
+- when the worker ends. After a failure the controller waits 5 seconds, then
+  twice as long after each further failure, up to 5 minutes.
+
+Runs that were in progress are recorded as lost, not as failed (see
+[Runs lost with their worker](../user/automations.md#8-states-failures-and-changes)).
+A publication of `runtime-runner` does not touch the worker.
+
+While scripts wait, no run is due and nothing counts as a failure. The queue
+views show the reason:
 
 | Reason | What to do |
 | --- | --- |
-| `publish a task image before automation scripts can run in task-image mode` | Publish a [task image](../user/task-image.md). Until then no run is due and nothing counts as a failure. |
-| `server.observer.placement is 'task_image', but the controller cannot run the automation worker…` | Remove the setting, or use a controller that runs task images. |
-| `the automation worker does not run: …` | Correct the cause in the text, for example an image without `/bin/sh`, or a Pod that has no node. |
+| `runtime-automation is not published: automation scripts wait. …` | [Build and publish it](../user/task-image.md): `narsor-cli image build --runtime automation`. |
+| `automation scripts wait: the secret 'X' of runtime-automation has no value: …` | Store the value as the text says (see [Secrets](#secrets)). |
+| `the secrets or host files of runtime-automation cannot be prepared: …` | Correct the cause in the text, for example a host file that does not exist. |
+| `the automation worker is older than this server and cannot get the secrets and host files of runtime-automation: …` | Update the controller to the version of the server. |
+| `server.observer.placement is 'task_image', but the controller cannot run the automation worker…` | Remove the setting, or use a controller that runs images. |
+| `the automation worker does not run: …` | Correct the cause in the text, for example an image without `/bin/sh`, a component with `home` on Kubernetes, or a Pod that has no node. |
 
-> **Everything in the task image can read the automation secrets.** In the
-> container or the Pod, scripts run as the user of the worker. A program of
-> the image, components from catalog sets included, that runs in a script can
-> read every automation secret and the worker's credential. Publish only an
-> image whose whole content you trust. Tasks never get these secrets.
+> **Warning: every automation script can read all secrets of the worker.** In
+> the container or the Pod, scripts run as the user of the worker. Each
+> script, those of catalog sets included, and each program of the image can
+> read all component secrets and host files of `runtime-automation`, the
+> secrets of all other automations, the fetch secrets of the catalog sets,
+> and the worker's credential. Use only automations and components that you
+> trust. Tasks never get these secrets.
 
 ## Enable the worker
 
@@ -64,7 +82,7 @@ The worker is off by default. Set the
 | `server.observer.enabled` | `true` runs the automations; `false` (default) does not |
 | `server.observer.placement` | who runs the worker: `server` or `task_image`; empty (default): see [Where the worker runs](#where-the-worker-runs) |
 | `server.observer.script_user` | the server's own worker only: the system user that runs the scripts; not the server's user, not `root` |
-| `server.observer.secrets_dir` | the absolute path of the secrets directory; empty: no secrets |
+| `server.observer.secrets_dir` | the absolute path of the secrets directory; empty (default): `{state}/narsor-automation-secrets` |
 | `server.observer.server_url` | the server's own worker only: the URL the worker and its scripts use for the API; empty: the server's own address (trusted mode only) |
 | `server.observer.insecure_same_user` | the server's own worker only: `true` runs the scripts as the server's own user, with the server's environment (as a runner runs its agent); for a trial or a single-user machine only |
 
@@ -73,7 +91,6 @@ server:
   observer:
     enabled: true
     script_user: narsor-observer-script
-    secrets_dir: /etc/narsor/observer-secrets
     # Network mode only: the URL of the TLS proxy.
     server_url: https://narsor.example.com
 ```
@@ -89,15 +106,17 @@ Docker mode. The server always refuses a script user together with
 anything, and `narsor-cli config show` reports them too.
 
 The server, or the local controller in the Docker mode, finds
-`narsor-observer-worker` in its own directory. In a container both
+`narsor-observer-worker` in its own directory, and the controller also
+`narsor-cli`. In a container both
 programs need glibc 2.39 or newer, as the runner does, and in every image
 they need a CA bundle (`ca-certificates`). Scripts call `narsor-cli` for their
-effects (`task create`, `task decide`):
+effects (`task create`, `task decide`). Narsor supplies it, in the version of
+the instance. It is not a part of the image:
 
 | Worker | Where `narsor-cli` comes from |
 | --- | --- |
-| The server's own | The directory of `narsor-server`: on a `server` install add `--with-frontend`, or copy `narsor-cli` there |
-| Local, Docker mode | The component [`narsor-cli`](../user/local-docker.md#the-narsor-cli-component) of the task image |
+| The server's own | The directory of `narsor-server`; the install roles `local` and `server` put it there |
+| Local, Docker mode | The directory of `narsor-controller`, mounted read-only at `/opt/narsor/bin` |
 | Kubernetes | The runtime bundle of the controller |
 
 The server's own worker runs as the server's user. When it stops,
@@ -124,13 +143,32 @@ the server makes the old key invalid.
 
 ## Secrets
 
-An automation names the secrets it needs in its
-`automation.yaml` (a name and an environment variable); their values never
-reach the control plane or the catalogue. The installation has one owner,
-so the secrets directory is flat: one file for each secret name. A script
-gets only the secrets its automation declares. The directory must be
-accessible to the server's user only (`0700`); the worker refuses to start
-otherwise. In this example the server runs as the user `narsor`:
+A script gets secrets from two places:
+
+| Declared in | Who gets the value | When the value is missing |
+| --- | --- | --- |
+| a component of `runtime-automation` (`env` or `file`) | every script; not with a worker of the server's own | all scripts wait, and the queue views show the reason |
+| `automation.yaml` (a name and an environment variable) | the scripts of this automation | the run fails before its script starts, and the error names the secret |
+
+When both set the same variable, the secret of `automation.yaml` wins. Put a
+secret in `automation.yaml` when only one automation uses it. This keeps it
+out of the environment of the other scripts, but in a container or a Pod they
+can still read it (see the warning in
+[Where the worker runs](#where-the-worker-runs)).
+
+All values are in one flat directory, one file for each name. They are
+separate from the [token store](../user/local-docker.md#tokens) of the tasks,
+and never reach the control plane's API or the catalogue. Store a value with:
+
+```console
+$ narsor-cli secret set jira-token --runtime automation < token.txt
+```
+
+The directory is `server.observer.secrets_dir`, else
+`{state}/narsor-automation-secrets`. It must be accessible to the server's
+user only (`0700`): the worker refuses to start otherwise. Run the command as
+that user, or write the files yourself. In this example the server runs as
+the user `narsor` with `secrets_dir: /etc/narsor/observer-secrets`:
 
 ```bash
 install -d -m 0700 -o narsor /etc/narsor/observer-secrets
@@ -138,14 +176,13 @@ install -m 0600 -o narsor /dev/stdin \
   /etc/narsor/observer-secrets/jira-token <<<"$JIRA_TOKEN"
 ```
 
-When a declared secret file is missing, the run fails before its script
-starts, and its error names the secret. Earlier versions had one
-subdirectory per owner (`{secrets dir}/{owner}/{name}`): move the files up
-into the directory itself.
+In the Docker mode the controller keeps a private copy of the whole directory
+for the worker's container. A changed value or host file reaches the next
+script without a restart.
 
-In the Docker mode the controller keeps a private copy of the directory for
-the worker's container. The copy follows your changes. It is separate from
-the [token store](../user/local-docker.md#tokens) of the tasks.
+A controller that you start by hand, or that serves a control plane on
+another machine, has no secrets directory. Its worker then has no secrets,
+unless you start it with `--automation-secrets-dir DIRECTORY`.
 
 The server reads one more kind of file from this directory: the fetch secret
 of a [catalog set](../user/catalogue.md#secrets-and-credentials). It reads
@@ -162,15 +199,11 @@ kubectl create secret generic narsor-observer-secrets \
 ```
 
 Only the worker's Pod and the server's Pod mount it. The worker copies the
-files to a private directory in memory when it starts. A change of the Secret
-applies to the next Pod. To get one, delete the Pod: the controller makes a
-new one.
+files to a private directory in memory, and copies changed ones again before
+it asks for the next run. A change of the Secret reaches the scripts when
+the kubelet has updated the mounted files. No restart is necessary.
 
-```bash
-kubectl delete pod narsor-automation-worker
-```
-
-Restart the server too (`kubectl rollout restart deploy/narsor-server`) when
+Restart the server (`kubectl rollout restart deploy/narsor-server`) when
 you changed the fetch secret of a catalog set.
 
 A server Pod that runs the worker itself must not use the Secret volume as
@@ -238,19 +271,21 @@ exactly these variables:
 
 | variable | value |
 | --- | --- |
-| `PATH` | the directory of `narsor-observer-worker` (for the server's own worker also of `narsor-cli`), then `/usr/local/bin:/usr/bin:/bin` |
+| `PATH` | the directory of `narsor-observer-worker` and `narsor-cli`, then `/usr/local/bin:/usr/bin:/bin` |
 | `HOME` | the run directory |
 | `NARSOR_SERVER` | the control plane's URL |
 | `NARSOR_TOKEN` | the run's token: valid on this run's effect routes only, until its result or deadline |
 | `NARSOR_OBSERVER_RUN` | the run's id |
-| one per secret | the value of a secret that the automation declares |
+| one per secret with `env` | the value of a secret that the automation or a component of `runtime-automation` declares |
 
 In a container or a Pod, a script also gets the environment of the image,
 `NARSOR_*` variables excepted. Its `PATH` is the directory of the worker, the
-system directories, then the `PATH` of the image. Its `HOME` is an empty
+system directories, then the `PATH` of the image. Its `HOME` is a
 directory in memory that all scripts share until the worker is replaced, so a
-tool can write its configuration there. Write a tool's login from a declared
-secret; the logins of the host are not there.
+tool can write its configuration there. Before each script the worker writes
+the `file` secrets (`0600`) and the host files (`home`) of the components
+there again, over what an earlier script left. Other logins of the host are
+not there.
 
 With a script user, nothing of the worker's own environment is passed on,
 the worker key included (for `server.observer.insecure_same_user: true`, see
@@ -267,5 +302,14 @@ dedicated script user that runs nothing else. stdout may hold at most 1 MiB (mor
 error that leaves the state of the pair unchanged); the first 64 KiB of stderr
 are kept. Before the result leaves the worker, control characters are
 removed and every occurrence of a secret value or of the run's token is
-replaced by `[masked]`, error messages included. Masking is a second line of
+replaced by `[masked]`, error messages included:
+
+| What a script prints | Masked |
+| --- | --- |
+| The value of a secret | yes |
+| Of a `file` secret: a line of 8 or more characters, or a word of 12 or more characters that has a digit | yes |
+| Of a `file` secret: another part of a line, for example a credential of letters only | only when the script prints the whole line |
+| The content of host files (`home`) | **no**: deliver a credential as a `file` secret |
+
+Masking is a second line of
 defence: scripts should not print secrets in the first place.

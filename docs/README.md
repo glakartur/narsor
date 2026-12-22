@@ -8,7 +8,7 @@ follow the part that matches what you want to do.
 | try Narsor on my computer | [Install on Linux](install/linux.md), then the [quick start](../README.md#quick-start) |
 | choose how to deploy Narsor | [Install Narsor: choose a setup](install/README.md) |
 | connect to an instance I was given | [Connect to a server](user/connecting.md) |
-| update the image my tasks run in | [The task image](user/task-image.md) |
+| update the image my tasks or automation scripts run in | [The runtime images](user/task-image.md) |
 | write or run a workflow | [Workflows](user/workflows.md), [Running AI agents](user/agents.md) |
 | give each developer an instance on Kubernetes | [Install on Kubernetes](install/kubernetes.md) |
 | give a user their instance | [Hand the instance over](install/kubernetes.md#10-hand-the-instance-over) |
@@ -53,12 +53,13 @@ Configuring:
 
 - [Configuration](user/configuration.md) — the configuration file and the
   on-disk layout.
-- [The catalogue](user/catalogue.md) — profiles, task images, secrets,
+- [The catalogue](user/catalogue.md) — profiles, runtimes, secrets,
   shared catalog sets from git; what the server and the controller read.
-- [The task image](user/task-image.md) — check the task image for updates,
-  build it and publish it to your instance.
-- [Local tasks in Docker](user/local-docker.md) — the Docker work mode: task
-  image definition, tokens, limits.
+- [The runtime images](user/task-image.md) — check the images of the tasks
+  and of the automation scripts for updates, build them and publish them to
+  your instance.
+- [Local tasks in Docker](user/local-docker.md) — the Docker work mode: the
+  runtime definitions, tokens, limits.
 - [Your instance on Kubernetes](user/kubernetes.md) — what you configure in
   your own namespace, the Claude Code profile.
 

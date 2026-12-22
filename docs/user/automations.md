@@ -286,12 +286,13 @@ error and next attempt) and the held exit; `--json` has it in
 
 ## 5. The script contract
 
-Each script is a POSIX `sh` script. It can use `narsor-cli` and the tools of
-the place [where the worker runs](../operations/observer-worker.md#where-the-worker-runs):
-on Kubernetes and in the local Docker mode those of your
-[task image](task-image.md), so install there what your scripts call (`curl`,
-`jq`, `glab`, …). In the local Docker mode add the component
-[`narsor-cli`](local-docker.md#the-narsor-cli-component) too. A missing tool fails the run as any other error. The worker runs it with `sh`, so it does
+Each script is a POSIX `sh` script. It can use `narsor-cli`, which Narsor
+supplies, and the tools of the place
+[where the worker runs](../operations/observer-worker.md#where-the-worker-runs).
+On Kubernetes and in the local Docker mode these are the tools of the image of
+[`runtime-automation`](task-image.md). Add what your scripts call (`curl`,
+`jq`, `glab`, …) as components of that runtime. The tools of the task image are
+not there. A missing tool fails the run as any other error. The worker runs it with `sh`, so it does
 not have to be executable, and it cannot read the other files of its
 automation: each script must be complete in itself.
 
@@ -573,10 +574,12 @@ scripts are not part of the schedule.
   further loss is a failed attempt, because the script itself can end the
   worker, for example when it uses all the memory. The task's history shows
   each loss.
-- **No task image.** On Kubernetes and in the local Docker mode, no script
-  runs before you publish a [task image](task-image.md). The queue views and
-  the details of a task at a watched gate show the reason. Nothing counts as a
-  failure.
+- **Runtime not ready.** On Kubernetes and in the local Docker mode, no script
+  runs before you publish [`runtime-automation`](task-image.md), or while a
+  secret of its components has no value. The queue views and the details of a
+  task at a watched gate show the reason. Nothing counts as a failure.
+- **A publication of `runtime-automation`** replaces the worker, also when
+  only secrets changed. The run in progress is lost with it (see above).
 - **No worker.** When a due run waits for a worker for longer than one tick
   of the schedule, the queue views show `no worker`.
 - **A queue removed from the catalogue** stops running. Its gates wait for
@@ -607,24 +610,33 @@ and `out` in *Progress*.
 
 ## 10. Secrets
 
-An automation names its secrets in `automation.yaml`
-(`secrets: [{name, env}]`). The control plane keeps only these names. The
-values are files in the secrets directory of the worker (the setting
-`server.observer.secrets_dir`), one file for each name, in one flat directory:
-`{secrets directory}/{name}` (see
-[installation](../operations/observer-worker.md)).
+A script gets its secrets from two places:
 
-- The script gets a secret only as the variable `env`, and only the
-  secrets that its automation declares. What else is in its environment, and
-  whether it can use a login of the host instead of a secret, depends on
+| Declared in | For |
+| --- | --- |
+| `secrets: [{name, env}]` in `automation.yaml` | the scripts of this automation |
+| the `secrets` of a component of [`runtime-automation`](local-docker.md#the-component-file) | every automation script (the Docker mode and Kubernetes) |
+
+The control plane keeps only the names. Store the values with
+`narsor-cli secret set <name> --runtime automation`; on Kubernetes they are
+keys of the Secret `narsor-observer-secrets`. The rules for the values, a
+missing value and the precedence are in
+[Secrets of the observer worker](../operations/observer-worker.md#secrets).
+
+- **All scripts share one runtime.** In a container or a Pod, each script,
+  those of catalog sets included, can read all secrets and host files of
+  `runtime-automation` and the secrets of the other automations. Use only
+  automations that you trust with all of them.
+- What else is in the environment of a script, and whether it can use a login
+  of the host instead of a secret, depends on
   [where the worker runs](../operations/observer-worker.md#what-a-script-gets).
-- When a declared secret file is missing, the run fails before its script
-  starts. The queue view shows the error.
 - The worker refuses to start when the secrets directory is open to other
   users than its owner (`chmod 700`).
 - The worker replaces each secret value and the run token in stdout and
   stderr with `[masked]` before it reports them. This is a second line of
-  defence: a script must not print a secret.
+  defence: a script must not print a secret. The content of host files
+  (`home`) is not masked (see
+  [What a script gets](../operations/observer-worker.md#what-a-script-gets)).
 - Do not put a secret on a command line, because other users can read it.
   The examples give the token to `curl` on stdin (`--config -`).
 - **Params are not trusted.** The params of an entry come from a workflow.
