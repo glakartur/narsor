@@ -26,7 +26,8 @@ use crate::observers::{
     QueueEntry, RunFailure, RunId, RunStatus, SCRIPT_CONTRACT_VERSION,
 };
 use crate::orchestration::{
-    Clock, ControlPlane, ExecutionCursor, NewTask, OwnerRef, PendingInputRef, RunnerSnapshot,
+    Clock, ControlPlane, ExecutionCursor, GateAutomationPhase, NewTask, OwnerRef, PendingInputRef,
+    RunnerSnapshot, GATE_HOOK_FREE_WORKER_LOSSES, GATE_HOOK_MAX_ATTEMPTS,
 };
 use crate::persistence::ServerStatePaths;
 use narsor_protocol::controller::{
@@ -929,6 +930,30 @@ fn a_replaced_worker_hook_retries_without_consuming_an_attempt() {
     assert!(fx
         .service
         .authenticate_observer_worker(&credential.credential));
+}
+
+#[test]
+fn a_hook_that_keeps_losing_its_worker_fails_after_its_free_losses_and_attempts() {
+    let fx = Fixture::new();
+    fx.queue("mr-review", "gitlab-mr-label", ObserverMode::OnEpisodes);
+    fx.write("automations/gitlab-mr-label/in.sh", "true\n");
+    let task = fx.task("task-hook-ends-its-worker");
+    fx.entry(&task, "input-1");
+    fx.service.observer_pass();
+    let controller = fx.worker_controller();
+    let limit = GATE_HOOK_FREE_WORKER_LOSSES + GATE_HOOK_MAX_ATTEMPTS;
+
+    let mut runs = 0;
+    while runs <= limit && fx.claim().is_some_and(|run| run.phase == HookPhase::In) {
+        runs += 1;
+        worker_credential(&fx, &controller, &format!("worker-{runs}")).unwrap();
+        fx.advance(60);
+    }
+
+    assert_eq!(runs, limit);
+    let record = fx.service.control.task(&task).unwrap();
+    let gate = record.watched_gate.unwrap().automation.unwrap();
+    assert_eq!(gate.phase, GateAutomationPhase::EntryFailed);
 }
 
 #[test]
