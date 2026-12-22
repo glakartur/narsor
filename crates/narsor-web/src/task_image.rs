@@ -643,7 +643,7 @@ mod tests {
         let builds = harness.flow.controller.builds();
         assert_eq!(builds.len(), 1);
         assert_eq!(builds[0].push, None);
-        assert_eq!(builds[0].runtime, None);
+        assert_eq!(builds[0].definition, None);
         assert_eq!(builds[0].user, USER);
     }
 
@@ -720,6 +720,7 @@ mod tests {
                     baseline_generation: None,
                     findings: vec![component_changed("glab", "1.52.0", "1.53.0")],
                     warnings: vec!["claude: the script ran longer than 60 s".into()],
+                    needs_no_image_build: false,
                 })
             })
             .unwrap();

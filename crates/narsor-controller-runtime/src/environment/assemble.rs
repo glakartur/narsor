@@ -3,8 +3,8 @@
 //! The server seals the task definition; the controller that runs the task
 //! assembles the environment from its own configuration and the task image
 //! the owner published, at the first start and at a refresh, and reports
-//! it. No controller reads `runtime.yaml`: it is the definition a client
-//! checks, builds and publishes.
+//! it. It does not read `runtime-runner.yaml`: that is the definition a
+//! client checks, builds and publishes.
 //!
 //! * **Base image** — on a controller that runs images, the published task
 //!   image (KTD4), pinned with its components; none in the local process

@@ -479,8 +479,8 @@ pub enum SettingKey {
     /// Host directories a task of this local controller may use as its
     /// workspace; not set: `server.local_workspace_roots`.
     LocalControllerWorkspaceRoots,
-    /// The catalogue this local controller reads `runtime/runtime.yaml` and
-    /// `profiles/` from when it assembles a task's environment; empty: the
+    /// The catalogue this local controller reads `runtime/runtime-runner.yaml`
+    /// and `profiles/` from when it assembles a task's environment; empty: the
     /// catalogue of the server that starts it (`server.catalog`).
     LocalControllerCatalog,
     /// What a local controller serving a control plane beyond this machine

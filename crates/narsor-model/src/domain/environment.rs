@@ -327,7 +327,7 @@ fn validate_tag(tag: &str) -> Result<(), String> {
 /// An image as configuration writes it: a reference pinned to a digest.
 ///
 /// ```yaml
-/// base: ghcr.io/acme/api-dev@sha256:…   # task_image.base in runtime.yaml
+/// base: ghcr.io/acme/api-dev@sha256:…   # base in runtime-runner.yaml
 /// ```
 ///
 /// The reference stays text here; [`ImageSpec::check`] parses it, so a
@@ -842,12 +842,9 @@ pub struct ResolvedProfile {
     pub tools: Vec<String>,
 }
 
-/// The global task image as it was sealed into a task (KTD8).
-///
-/// The control plane reads `task_image` from `runtime.yaml` at task creation
-/// and seals it here with the script *text*, never a path, so a later edit
-/// of the catalogue changes only tasks created after it (R18). The local
-/// controller builds an image from it in Docker mode.
+/// The definition of a runtime's image, with the script *text*, never a
+/// path: what a build installs. A task of an older version carries the one
+/// it was created with (KTD8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskImage {
     /// The base image the components are installed on, as configured.
@@ -855,8 +852,9 @@ pub struct TaskImage {
     /// The components, in installation order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<TaskImageComponent>,
-    /// Secrets from the controller's token store every task of the image
-    /// receives, independent of any component. Absent from the serialized
+    /// Secrets every task of the image receives, independent of any
+    /// component. Only read from tasks of an older version, empty in a new
+    /// definition. Absent from the serialized
     /// form when empty, so an image without them keeps its identity.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<ComponentSecret>,
@@ -874,17 +872,14 @@ impl TaskImage {
     }
 }
 
-/// The component Narsor itself supplies: `narsor-cli` of the build's own
-/// release. It is the only one without an install script.
-pub const NARSOR_CLI_COMPONENT: &str = "narsor-cli";
-
 /// One component of a [`TaskImage`]: one layer of the built image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskImageComponent {
-    /// Name, unique in the definition (`[a-z0-9][a-z0-9-]*`).
+    /// Name, unique in the definition: `[a-z0-9][a-z0-9-]*`, or
+    /// `<prefix>/<name>` for a component of a catalog set.
     pub name: String,
-    /// The text of the install script; `None` for
-    /// [`NARSOR_CLI_COMPONENT`], a program the build copies into the image.
+    /// The text of the install script; `None` for a component with only
+    /// secrets, which adds nothing to the image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<String>,
     /// The text of the script that prints the version to install, if any.

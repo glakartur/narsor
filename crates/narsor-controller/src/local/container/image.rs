@@ -20,8 +20,9 @@
 //! label marks ([`CONTROLLER_LABEL`], see [`controller_id`]; the one-shot
 //! `local image build` sets it) that no root keeps:
 //! - the images per-task and live workload records name;
-//! - the published image of the task image state of this computer (the
-//!   baseline of the last check and a build waiting for publication);
+//! - the published images of the image states of this computer, one state
+//!   for each runtime (the baseline of the last check and a build waiting
+//!   for publication);
 //! - the image the cache entry of a definition names while the definition
 //!   is in use (an image the records name was built from it), and every
 //!   image of a definition a task asked for within the keep time (KTD5);
@@ -38,6 +39,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use narsor_model::domain::TaskImage;
+use narsor_protocol::controller::RuntimeKind;
 use narsor_shared::task_image_state::TaskImageStateStore;
 use serde::Deserialize;
 
@@ -130,8 +132,9 @@ struct Inner {
     /// The value of [`CONTROLLER_LABEL`] on the images this controller's
     /// one-shot builds made.
     controller_id: String,
-    /// The task image state of this computer, whose published image stays.
-    state: Option<TaskImageStateStore>,
+    /// The image states of this computer, whose published images stay: one
+    /// for each runtime.
+    states: Vec<TaskImageStateStore>,
     /// When a failed pull runs again.
     schedule: PullSchedule,
     /// What this process knows about each pull, by reference. Never held
@@ -180,7 +183,7 @@ struct CacheEntry {
 
 impl TaskImages {
     /// The images of the controller whose state is `paths`; `state_root`
-    /// holds the task image state of this computer (`None`: none is read).
+    /// holds the image states of this computer (`None`: none is read).
     pub fn new(
         docker: Arc<dyn DockerTransport>,
         paths: &ControllerStatePaths,
@@ -201,7 +204,12 @@ impl TaskImages {
                 docker,
                 dir: paths.images_dir(),
                 controller_id: controller_id(paths),
-                state: state_root.map(TaskImageStateStore::new),
+                states: state_root
+                    .iter()
+                    .flat_map(|root| {
+                        RuntimeKind::ALL.map(|kind| TaskImageStateStore::new(root, kind))
+                    })
+                    .collect(),
                 schedule,
                 pulls: Mutex::new(HashMap::new()),
             }),
@@ -459,22 +467,23 @@ impl Inner {
         ))
     }
 
-    /// The images of the task image state of this computer: the published
-    /// record its last check compared against and a build waiting for
-    /// publication. An unreadable state keeps nothing.
+    /// The images of the image states of this computer: for each runtime
+    /// the published record its last check compared against and a build
+    /// waiting for publication. An unreadable state keeps nothing.
     fn published_images(&self) -> Vec<String> {
-        let Some(store) = &self.state else {
-            return Vec::new();
-        };
-        let baseline = store.read_baseline().ok().flatten();
-        let pending = store
-            .read()
-            .ok()
-            .and_then(|state| state.pending_publication);
-        baseline
-            .map(|published| published.record)
-            .into_iter()
-            .chain(pending.map(|pending| pending.record))
+        self.states
+            .iter()
+            .flat_map(|store| {
+                let baseline = store.read_baseline().ok().flatten();
+                let pending = store
+                    .read()
+                    .ok()
+                    .and_then(|state| state.pending_publication);
+                baseline
+                    .map(|published| published.record)
+                    .into_iter()
+                    .chain(pending.map(|pending| pending.record))
+            })
             .filter_map(|record| record.image.as_str().map(str::to_owned))
             .collect()
     }

@@ -5,26 +5,27 @@
 //! The Dockerfile starts from the base, adds a passwd and group entry for
 //! the user the task runs as, then one layer per component: its install
 //! script, run with the component's `version` output as a build argument,
-//! so a new version rebuilds that layer and the ones after it. The component
-//! `narsor-cli` has no script: its layer is a copy of the program.
+//! so a new version rebuilds that layer and the ones after it. A component
+//! without an install script has only secrets and adds nothing to the image.
 //!
-//! [`check`] compares a definition with the published record (KTD9) and
-//! [`published_record`] makes the record of a build.
+//! [`check`] compares a definition with the published record (KTD9),
+//! [`reusable_record`] decides whether a build can keep the published image,
+//! and [`published_record`] makes the record of a build.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read as _};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt as _};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use narsor_model::domain::runtime_catalog::component_name_problem;
 use narsor_model::domain::{
     ComponentSecret, ImageReference, SecretDelivery, TaskImage, TaskImageComponent,
-    NARSOR_CLI_COMPONENT,
 };
 use narsor_protocol::controller::{
     ImageUser, TaskImageBase, TaskImageComponentRecord, TaskImageHomeSource, TaskImageRecord,
@@ -39,9 +40,7 @@ use crate::docker::{
 
 /// Builds `image` for `user` in the fresh directory `context` as `tag`,
 /// with `versions` as the components' build arguments and `labels` on the
-/// image; removes `context` when done. `narsor_cli` is the program of the
-/// component [`NARSOR_CLI_COMPONENT`].
-#[allow(clippy::too_many_arguments)]
+/// image; removes `context` when done.
 pub fn build(
     docker: &dyn DockerTransport,
     context: &Path,
@@ -50,9 +49,8 @@ pub fn build(
     versions: &BTreeMap<String, String>,
     tag: String,
     labels: BTreeMap<String, String>,
-    narsor_cli: &Path,
 ) -> Result<ImageInfo, String> {
-    let result = write_context(context, image, user, narsor_cli)
+    let result = write_context(context, image, user)
         .and_then(|()| build_in(docker, context, image, versions, tag, labels));
     let _ = fs::remove_dir_all(context);
     result
@@ -87,10 +85,6 @@ pub const DEFINITION_LABEL: &str = "io.narsor.definition";
 /// The label with the build time (RFC 3339).
 pub const BUILT_AT_LABEL: &str = "io.narsor.built-at";
 
-/// Where the component [`NARSOR_CLI_COMPONENT`] puts its program: a
-/// directory every task and automation script has on its `PATH`.
-const NARSOR_CLI_IN_IMAGE: &str = "/usr/local/bin/narsor-cli";
-
 /// Where the component scripts are in the image.
 pub const SCRIPTS_IN_IMAGE: &str = "/opt/narsor/components";
 
@@ -123,8 +117,27 @@ fn build_failure(components: &[TaskImageComponent], error: &DockerError) -> Stri
     }
 }
 
+/// The components that add a layer to the image: those with an install
+/// script.
+pub fn installed(components: &[TaskImageComponent]) -> impl Iterator<Item = &TaskImageComponent> {
+    components
+        .iter()
+        .filter(|component| component.install.is_some())
+}
+
+/// Whether `image` is a ready image: its base runs as it is, by digest.
+/// Host files keep a definition from being one, because only an image that
+/// is local to this Docker daemon may have them.
+pub fn is_ready_image(image: &TaskImage) -> bool {
+    installed(&image.components).next().is_none()
+        && image
+            .components
+            .iter()
+            .all(|component| component.home.is_empty())
+}
+
 /// Refuses what would change the Dockerfile's structure: a base with
-/// whitespace, a component name outside `[a-z0-9][a-z0-9-]*`. The catalogue
+/// whitespace, a name that is not one of a component. The catalogue
 /// validates both; this keeps the builder safe on its own.
 pub fn check_definition(image: &TaskImage) -> Result<(), String> {
     let base = &image.base.reference;
@@ -134,45 +147,43 @@ pub fn check_definition(image: &TaskImage) -> Result<(), String> {
         ));
     }
     for component in &image.components {
-        let name = &component.name;
-        let valid = name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-            && name
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-        if !valid {
-            return Err(format!("{name:?} is not a task image component name"));
-        }
-        if component.install.is_none() && name != NARSOR_CLI_COMPONENT {
-            return Err(format!("component '{name}' has no install script"));
+        if let Some(problem) = component_name_problem(&component.name) {
+            return Err(format!("component name {problem}"));
         }
     }
     Ok(())
 }
 
-/// The build argument of a component's layer.
+/// The build argument of a component's layer. The lower-case `_slash_` keeps
+/// `team/glab` apart from every plain name.
 pub fn version_arg(component: &TaskImageComponent) -> String {
     format!(
         "NARSOR_{}_VERSION",
-        component.name.to_uppercase().replace('-', "_")
+        component
+            .name
+            .to_uppercase()
+            .replace('-', "_")
+            .replace('/', "_slash_")
     )
 }
 
+/// The file of a component's install script in the build context: a flat
+/// name, and no component name has a `.`.
 pub fn script_file(component: &TaskImageComponent) -> String {
-    format!("{}.sh", component.name)
+    format!("{}.sh", component.name.replace('/', "."))
 }
 
 pub fn script_in_image(component: &TaskImageComponent) -> String {
     format!("{SCRIPTS_IN_IMAGE}/{}", script_file(component))
 }
 
-/// One build argument per component, in order: its `version` output, empty
-/// without one.
+/// One build argument per installed component, in order: its `version`
+/// output, empty without one.
 pub fn build_args(
     components: &[TaskImageComponent],
     versions: &BTreeMap<String, String>,
 ) -> Vec<(String, String)> {
-    components
-        .iter()
+    installed(components)
         .map(|component| {
             let value = versions.get(&component.name).cloned().unwrap_or_default();
             (version_arg(component), value)
@@ -181,7 +192,7 @@ pub fn build_args(
 }
 
 /// The Dockerfile of `image`: the base, a passwd and group entry for
-/// `user`, then one layer per component.
+/// `user`, then one layer per installed component.
 pub fn dockerfile(image: &TaskImage, user: UserIds) -> String {
     let UserIds { uid, gid } = user;
     let mut file = format!("FROM {}\nUSER root\n", image.base.reference);
@@ -195,13 +206,8 @@ pub fn dockerfile(image: &TaskImage, user: UserIds) -> String {
         "RUN grep -q -E '^[^:]*:[^:]*:{uid}:' /etc/passwd || \
          echo '{IMAGE_USER}:x:{uid}:{gid}:{IMAGE_USER}:/nonexistent:/bin/sh' >> /etc/passwd"
     );
-    for component in &image.components {
+    for component in installed(&image.components) {
         let arg = version_arg(component);
-        if component.install.is_none() {
-            let _ = writeln!(file, "ARG {arg}");
-            let _ = writeln!(file, "COPY {NARSOR_CLI_COMPONENT} {NARSOR_CLI_IN_IMAGE}");
-            continue;
-        }
         let script = script_in_image(component);
         let _ = writeln!(file, "COPY {} {script}", script_file(component));
         let _ = writeln!(file, "ARG {arg}");
@@ -210,40 +216,17 @@ pub fn dockerfile(image: &TaskImage, user: UserIds) -> String {
     file
 }
 
-/// Writes the Dockerfile and what each component installs from into
-/// `context`: its script, or a copy of `narsor_cli`.
-fn write_context(
-    context: &Path,
-    image: &TaskImage,
-    user: UserIds,
-    narsor_cli: &Path,
-) -> Result<(), String> {
+/// Writes the Dockerfile and the install scripts into `context`.
+fn write_context(context: &Path, image: &TaskImage, user: UserIds) -> Result<(), String> {
     check_definition(image)?;
     let written = |error: io::Error| format!("cannot write the build context: {error}");
     create_private_dir(context).map_err(written)?;
     for component in &image.components {
-        match &component.install {
-            Some(script) => {
-                fs::write(context.join(script_file(component)), script).map_err(written)?;
-            }
-            None => {
-                copy_program(narsor_cli, &context.join(NARSOR_CLI_COMPONENT)).map_err(|error| {
-                    format!(
-                        "cannot copy {} for the component '{NARSOR_CLI_COMPONENT}': {error}. \
-                         Install narsor-cli next to narsor-controller",
-                        narsor_cli.display()
-                    )
-                })?
-            }
+        if let Some(script) = &component.install {
+            fs::write(context.join(script_file(component)), script).map_err(written)?;
         }
     }
     fs::write(context.join("Dockerfile"), dockerfile(image, user)).map_err(written)
-}
-
-/// Copies a program so that every user of the image can run it.
-fn copy_program(source: &Path, target: &Path) -> io::Result<()> {
-    fs::copy(source, target)?;
-    fs::set_permissions(target, fs::Permissions::from_mode(0o755))
 }
 
 /// Why a `version` script gave no output.
@@ -355,9 +338,9 @@ pub enum CheckMode {
 pub struct CheckInput<'a> {
     /// The sealed definition.
     pub image: &'a TaskImage,
-    /// The components whose `version` script comes from a catalog set
-    /// (`TaskImageConfig::set_version_scripts`).
-    pub set_scripts: &'a BTreeSet<String>,
+    /// The components that come from a catalog set
+    /// (`RuntimeDefinition::set_components`).
+    pub set_components: &'a BTreeSet<String>,
     /// The published record (KTD8); `None` before the first publication.
     pub baseline: Option<&'a TaskImageRecord>,
     pub mode: CheckMode,
@@ -369,7 +352,7 @@ pub struct CheckInput<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CheckOutcome {
     /// The definition and base findings first, then the component
-    /// findings in installation order.
+    /// findings in installation order, then the changed secrets.
     pub findings: Vec<Finding>,
     /// Problems that did not stop the check, for the user to read.
     pub warnings: Vec<String>,
@@ -397,12 +380,14 @@ pub struct CheckOutcome {
 ///   [`Finding::ScriptNotAccepted`] in place of `ScriptChanged`. The hash is
 ///   compared before the script could run.
 /// - Base: only a base named by a tag is checked, by its registry digest
-///   (R8). A ready image (no components) whose tag moved gives
+///   (R8). A [ready image](is_ready_image) whose tag moved gives
 ///   [`Finding::PublishNewVersion`] (R14). Without Docker the base is not
 ///   checked ([`Finding::BaseSkipped`]); the versions still are (R11).
+/// - Secrets: a component that gets other secrets than the published one
+///   gives [`Finding::SecretsChanged`].
 /// - Definition: [`Finding::DefinitionChanged`] when the definition hash
-///   differs and the script findings do not already explain it (the
-///   component names and the base reference are unchanged).
+///   differs and the script and secret findings do not already explain it
+///   (the component names and the base reference are unchanged).
 /// - No record: [`Finding::NotPublished`], and every version is a change.
 ///
 /// `available` is what [`DockerTransport::check_available`] answered.
@@ -415,7 +400,8 @@ pub fn check(
     let image = input.image;
     let mut outcome = CheckOutcome::default();
     let mut component_findings = Vec::new();
-    let mut script_findings = false;
+    let secret_findings = secret_findings(image, input.baseline);
+    let mut explained = !secret_findings.is_empty();
     for component in &image.components {
         let published = input.baseline.and_then(|record| {
             record
@@ -426,7 +412,7 @@ pub fn check(
         match not_accepted(&input, component) {
             Some(finding) => {
                 component_findings.push(finding);
-                script_findings = true;
+                explained = true;
                 continue;
             }
             None => {
@@ -436,7 +422,7 @@ pub fn check(
                     component_findings.push(Finding::ScriptChanged {
                         component: component.name.clone(),
                     });
-                    script_findings = true;
+                    explained = true;
                 }
             }
         }
@@ -450,27 +436,66 @@ pub fn check(
         None => outcome.findings.push(Finding::NotPublished),
         Some(record) => {
             let same_shape = record.base.reference == image.base.reference
+                && record.secrets.is_empty()
                 && record
                     .components
                     .iter()
                     .map(|published| &published.name)
                     .eq(image.components.iter().map(|component| &component.name));
-            if record.definition_hash != definition_hash(image) && !(script_findings && same_shape)
-            {
+            if record.definition_hash != definition_hash(image) && !(explained && same_shape) {
                 outcome.findings.push(Finding::DefinitionChanged);
             }
         }
     }
     check_base(image, input.baseline, docker, available, &mut outcome);
     outcome.findings.extend(component_findings);
+    outcome.findings.extend(secret_findings);
     outcome
+}
+
+/// The components of `image` or `baseline` whose secrets differ between the
+/// two; everything is new without a baseline.
+fn secret_findings(image: &TaskImage, baseline: Option<&TaskImageRecord>) -> Vec<Finding> {
+    let published = baseline.map_or(&[][..], |record| &record.components);
+    let finding = |component: &str, now: &[TaskImageSecret], before: &[TaskImageSecret]| {
+        let only_in = |these: &[TaskImageSecret], others: &[TaskImageSecret]| -> Vec<_> {
+            these
+                .iter()
+                .filter(|secret| !others.contains(secret))
+                .cloned()
+                .collect()
+        };
+        let (added, removed) = (only_in(now, before), only_in(before, now));
+        (!added.is_empty() || !removed.is_empty()).then(|| Finding::SecretsChanged {
+            component: component.to_string(),
+            added,
+            removed,
+        })
+    };
+    let current = image.components.iter().filter_map(|component| {
+        let before = published
+            .iter()
+            .find(|published| published.name == component.name)
+            .map_or(&[][..], |published| &published.secrets);
+        finding(&component.name, &record_secrets(component), before)
+    });
+    let gone = published
+        .iter()
+        .filter(|published| {
+            !image
+                .components
+                .iter()
+                .any(|component| component.name == published.name)
+        })
+        .filter_map(|published| finding(&published.name, &[], &published.secrets));
+    current.chain(gone).collect()
 }
 
 /// The [`Finding::ScriptNotAccepted`] of a set `version` script that an
 /// automatic check must not run. A manual check runs it, so it gives none.
 fn not_accepted(input: &CheckInput<'_>, component: &TaskImageComponent) -> Option<Finding> {
     let script = component.version.as_ref()?;
-    if input.mode == CheckMode::Manual || !input.set_scripts.contains(&component.name) {
+    if input.mode == CheckMode::Manual || !input.set_components.contains(&component.name) {
         return None;
     }
     let hash = version_script_hash(script);
@@ -482,7 +507,7 @@ fn not_accepted(input: &CheckInput<'_>, component: &TaskImageComponent) -> Optio
 
 /// Reads the version of `component`, if it has one, and returns its
 /// finding: a changed or an unknown version. The version is the output of its
-/// `version` script; a program Narsor supplies has this release's.
+/// `version` script.
 fn check_version(
     input: &CheckInput<'_>,
     component: &TaskImageComponent,
@@ -491,17 +516,9 @@ fn check_version(
     outcome: &mut CheckOutcome,
 ) -> Option<Finding> {
     let from = published.and_then(|published| published.version.clone());
-    if component.install.is_none() {
-        return version_finding(
-            component,
-            from,
-            narsor_protocol::VERSION.to_string(),
-            outcome,
-        );
-    }
     let script = component.version.as_ref()?;
     let name = &component.name;
-    if input.mode == CheckMode::Manual && input.set_scripts.contains(name) {
+    if input.mode == CheckMode::Manual && input.set_components.contains(name) {
         let hash = version_script_hash(script);
         if !input.accepted_set_scripts.contains(&hash) {
             outcome.newly_accepted.insert(hash);
@@ -574,6 +591,9 @@ fn check_base(
         return;
     }
     if available.is_err() {
+        outcome
+            .warnings
+            .push(format!("the base image {reference} was not checked"));
         return;
     }
     let digest = match docker.registry_digest(reference) {
@@ -594,7 +614,7 @@ fn check_base(
     }
     let from = record.base.digest.clone();
     let reference = reference.clone();
-    outcome.findings.push(if image.components.is_empty() {
+    outcome.findings.push(if is_ready_image(image) {
         Finding::PublishNewVersion {
             reference,
             from,
@@ -609,11 +629,122 @@ fn check_base(
     });
 }
 
+/// Where a build puts its image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BuildPlace {
+    /// This computer's Docker daemon.
+    Local,
+    /// A registry, below `prefix` (`registry.example/team`) when one is
+    /// known.
+    Registry { prefix: Option<String> },
+}
+
+/// What a build is for, as far as it is known: a check can run without.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuildTarget {
+    /// `None`: where the published image is.
+    pub place: Option<BuildPlace>,
+    /// The user the image is for; `None`: the published one.
+    pub user: Option<ImageUser>,
+}
+
+/// The published record when a build of `image` for `target` would make the
+/// same image again, so the build keeps the published one (R15). `outcome`
+/// is what [`check`] read for `image` against `baseline`, and `available`
+/// what [`DockerTransport::check_available`] answered.
+///
+/// - Content: the base reference and digest, the user, and name, scripts and
+///   version of every installed component, in order. A base digest or a
+///   version that could not be read is not a change.
+/// - Place: a registry image serves only a registry target (below its
+///   prefix), a local image only a local target on the same daemon that
+///   still has it. Without Docker a local image is taken as there. A
+///   [ready image](is_ready_image) is in the registry of its base for every
+///   target.
+pub fn reusable_record<'a>(
+    image: &TaskImage,
+    baseline: Option<&'a TaskImageRecord>,
+    outcome: &CheckOutcome,
+    target: &BuildTarget,
+    docker: &dyn DockerTransport,
+    available: &DockerResult<String>,
+) -> Option<&'a TaskImageRecord> {
+    let record = baseline?;
+    let same_base = record.base.reference == image.base.reference
+        && (outcome.base_digest.is_none() || outcome.base_digest == record.base.digest);
+    let same_user = target.user.is_none_or(|user| user == record.user);
+    let mut published = record
+        .components
+        .iter()
+        .filter(|component| is_installed_record(component));
+    let same_components = installed(&image.components).all(|component| {
+        published.next().is_some_and(|published| {
+            published.name == component.name
+                && published.script_hash == script_hash(component)
+                && outcome.versions.get(&component.name).is_none_or(|version| {
+                    published.version.as_deref().map(str::trim) == Some(version.trim())
+                })
+        })
+    }) && published.next().is_none();
+    let same = same_base && same_user && same_components;
+    (same
+        && is_in_place(
+            image,
+            &record.image,
+            target.place.as_ref(),
+            docker,
+            available,
+        ))
+    .then_some(record)
+}
+
+/// Whether the published `reference` of the content of `image` serves a
+/// build for `place`.
+fn is_in_place(
+    image: &TaskImage,
+    reference: &TaskImageReference,
+    place: Option<&BuildPlace>,
+    docker: &dyn DockerTransport,
+    available: &DockerResult<String>,
+) -> bool {
+    let copies_host_files = image
+        .components
+        .iter()
+        .any(|component| !component.home.is_empty());
+    match (reference, place) {
+        // A record with host files is refused for a registry image.
+        (TaskImageReference::Registry { .. }, _) if copies_host_files => false,
+        (TaskImageReference::Registry { .. }, _) if is_ready_image(image) => true,
+        (TaskImageReference::Registry { reference }, Some(BuildPlace::Registry { prefix })) => {
+            prefix
+                .as_ref()
+                .is_none_or(|prefix| reference.starts_with(&format!("{prefix}/")))
+        }
+        (TaskImageReference::Registry { .. }, None) => true,
+        (TaskImageReference::Local { id, daemon_id }, None | Some(BuildPlace::Local)) => {
+            available.is_err()
+                || (docker.daemon_id().as_ref() == Ok(daemon_id)
+                    && matches!(docker.inspect_image(id), Ok(Some(_))))
+        }
+        _ => false,
+    }
+}
+
+/// Whether a published component has a layer in the image. The
+/// `narsor-cli` of an older version has one without a script; it is the only
+/// such component with a version.
+fn is_installed_record(component: &TaskImageComponentRecord) -> bool {
+    component.version.is_some() || component.script_hash != hash_of_scripts(None, None)
+}
+
 /// `sha256:<64 hex>` of the install and version script texts of
 /// `component`: the `script_hash` of its published record.
 pub fn script_hash(component: &TaskImageComponent) -> String {
-    let texts =
-        serde_json::to_vec(&(&component.install, &component.version)).expect("strings serialize");
+    hash_of_scripts(component.install.as_deref(), component.version.as_deref())
+}
+
+fn hash_of_scripts(install: Option<&str>, version: Option<&str>) -> String {
+    let texts = serde_json::to_vec(&(install, version)).expect("strings serialize");
     format!("sha256:{}", sha256_hex(texts))
 }
 
@@ -653,12 +784,11 @@ pub struct BuiltTaskImage {
     pub base_digest: Option<String>,
     /// The `version` outputs the build used, by component.
     pub versions: BTreeMap<String, String>,
-    /// Tool package images by tool name, each by digest.
-    pub tools: BTreeMap<String, String>,
 }
 
 /// The record to publish for `built`, an image of the sealed `definition`.
-/// A version that is empty after trimming is left out.
+/// A version that is empty after trimming is left out. It never has `tools`
+/// or image-level `secrets`: only records of older versions do.
 pub fn published_record(definition: &TaskImage, built: BuiltTaskImage) -> TaskImageRecord {
     let components = definition
         .components
@@ -671,7 +801,7 @@ pub fn published_record(definition: &TaskImage, built: BuiltTaskImage) -> TaskIm
                 .map(|version| version.trim().to_string())
                 .filter(|version| !version.is_empty()),
             script_hash: script_hash(component),
-            secrets: component.secrets.iter().map(record_secret).collect(),
+            secrets: record_secrets(component),
             home: component
                 .home
                 .iter()
@@ -690,11 +820,16 @@ pub fn published_record(definition: &TaskImage, built: BuiltTaskImage) -> TaskIm
             reference: definition.base.reference.clone(),
             digest: built.base_digest,
         },
-        tools: built.tools,
-        secrets: definition.secrets.iter().map(record_secret).collect(),
+        tools: BTreeMap::new(),
+        secrets: Vec::new(),
         components,
         definition_hash: definition_hash(definition),
     }
+}
+
+/// The secrets of `component` as its published record names them.
+pub fn record_secrets(component: &TaskImageComponent) -> Vec<TaskImageSecret> {
+    component.secrets.iter().map(record_secret).collect()
 }
 
 fn record_secret(secret: &ComponentSecret) -> TaskImageSecret {
@@ -748,15 +883,17 @@ mod tests {
     }
 
     #[test]
-    fn the_dockerfile_adds_the_host_user_then_one_layer_per_component() {
+    fn the_dockerfile_adds_the_host_user_then_one_layer_per_installed_component() {
         let image = TaskImage {
             base: ImageSpec::pinned(BASE),
             components: vec![
                 component("node-js", Some("echo 22")),
                 component("uv", None),
+                component("team-glab", None),
+                component("team/glab", None),
                 TaskImageComponent {
                     install: None,
-                    ..component(NARSOR_CLI_COMPONENT, None)
+                    ..component("jira-api", None)
                 },
             ],
             secrets: Vec::new(),
@@ -787,8 +924,14 @@ mod tests {
                 "COPY uv.sh /opt/narsor/components/uv.sh",
                 "ARG NARSOR_UV_VERSION",
                 "RUN NARSOR_COMPONENT_VERSION=\"$NARSOR_UV_VERSION\" sh /opt/narsor/components/uv.sh",
-                "ARG NARSOR_NARSOR_CLI_VERSION",
-                "COPY narsor-cli /usr/local/bin/narsor-cli",
+                "COPY team-glab.sh /opt/narsor/components/team-glab.sh",
+                "ARG NARSOR_TEAM_GLAB_VERSION",
+                "RUN NARSOR_COMPONENT_VERSION=\"$NARSOR_TEAM_GLAB_VERSION\" \
+                 sh /opt/narsor/components/team-glab.sh",
+                "COPY team.glab.sh /opt/narsor/components/team.glab.sh",
+                "ARG NARSOR_TEAM_slash_GLAB_VERSION",
+                "RUN NARSOR_COMPONENT_VERSION=\"$NARSOR_TEAM_slash_GLAB_VERSION\" \
+                 sh /opt/narsor/components/team.glab.sh",
             ]
         );
     }

@@ -140,6 +140,7 @@ mod containers {
         ResolvedEnvironment, ResolvedImage, ResourceProfile, SecretDelivery, SecretReference,
         TaskImageComponent, TaskRepository, TaskWorkspace,
     };
+    use narsor_protocol::controller::RuntimeKind;
 
     const USER: UserIds = UserIds {
         uid: 1000,
@@ -1112,11 +1113,11 @@ mod containers {
     }
 
     /// KTD12: garbage collection keeps every root (the images the records
-    /// name, the published image of this computer's task image state, the
+    /// name, the published image of each runtime on this computer, the
     /// image of a definition a task asked for, a recent build) and removes
     /// only an old image of this controller that none of them names.
     #[tokio::test]
-    async fn garbage_collection_never_removes_the_published_image_or_a_pinned_tasks_image() {
+    async fn garbage_collection_never_removes_a_published_image_or_a_pinned_tasks_image() {
         let fixture = Fixture::new();
         fixture.store().set("claude-token", "t").unwrap();
         let ours = |built_at: &str, definition: Option<&str>| {
@@ -1148,22 +1149,33 @@ mod containers {
             "stranger:1",
             BTreeMap::from([(MANAGED_LABEL.to_string(), "true".to_string())]),
         );
-        let published: narsor_protocol::controller::PublishedTaskImage =
-            serde_json::from_value(serde_json::json!({
-                "generation": 1,
-                "published_at": "2020-01-02T00:00:00Z",
-                "record": {
-                    "version": 1,
-                    "image": {"kind": "local", "id": fixture.published, "daemon_id": "d"},
-                    "user": "1000:100",
-                    "base": {"reference": "debian:trixie-slim"},
-                    "definition_hash": "e".repeat(64),
-                },
-            }))
-            .unwrap();
-        narsor_shared::task_image_state::TaskImageStateStore::new(fixture.root().join("state"))
+        let automation = fixture
+            .docker
+            .add_image("automation:1", ours("2020-01-01T00:00:00Z", None));
+        for (kind, image) in [
+            (RuntimeKind::Runner, &fixture.published),
+            (RuntimeKind::Automation, &automation),
+        ] {
+            let published: narsor_protocol::controller::PublishedTaskImage =
+                serde_json::from_value(serde_json::json!({
+                    "generation": 1,
+                    "published_at": "2020-01-02T00:00:00Z",
+                    "record": {
+                        "version": 1,
+                        "image": {"kind": "local", "id": image, "daemon_id": "d"},
+                        "user": "1000:100",
+                        "base": {"reference": "debian:trixie-slim"},
+                        "definition_hash": "e".repeat(64),
+                    },
+                }))
+                .unwrap();
+            narsor_shared::task_image_state::TaskImageStateStore::new(
+                fixture.root().join("state"),
+                kind,
+            )
             .write_baseline(Some(&published))
             .unwrap();
+        }
         // A task pinned to the sealed definition asked for its image.
         let mut environment = ResolvedEnvironment::harness_only("claude-code");
         environment.task_image = Some(sealed);
@@ -1177,7 +1189,7 @@ mod containers {
         fixture.backend_ref().collect_image_garbage();
 
         let left = fixture.docker.image_ids();
-        for kept in [&fixture.published, &pinned, &recent, &stranger] {
+        for kept in [&fixture.published, &automation, &pinned, &recent, &stranger] {
             assert!(left.contains(kept), "{kept} stays: {left:?}");
         }
         assert!(!left.contains(&old), "only the old unnamed image goes");

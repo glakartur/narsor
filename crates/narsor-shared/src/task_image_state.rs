@@ -3,10 +3,13 @@
 //! share on the user's computer.
 //!
 //! ```text
-//! {state}/narsor-image/      0700, never a symbolic link
+//! {state}/narsor-image/      the state of `runtime-runner`
+//!                            0700, never a symbolic link
 //!     state.json             0600, written atomically under the lock
 //!     state.lock             flock, held for a whole check or build
 //!     baseline.json          the published record a check compares against
+//!     automation/            the state of `runtime-automation`, the same
+//!                            files
 //! ```
 //!
 //! A program that checks or builds holds the lock for the whole run, so a
@@ -23,7 +26,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use narsor_protocol::controller::{ImageUser, PublishedTaskImage, TaskImageRecord};
+use narsor_protocol::controller::{
+    ImageUser, PublishedTaskImage, RuntimeKind, TaskImageRecord, TaskImageSecret,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -32,26 +37,41 @@ use crate::run_paths::{prepare_private_dir, RunDirError};
 /// The state directory's name below the state root.
 pub const TASK_IMAGE_STATE_DIR: &str = "narsor-image";
 
+/// The directory of the automations' state, inside [`TASK_IMAGE_STATE_DIR`].
+const AUTOMATION_DIR: &str = "automation";
+
 /// The permissions of `state.json`, `state.lock` and `baseline.json`.
 const FILE_MODE: u32 = 0o600;
 
-/// Every path of the task image state, built from the state root.
+/// Every path of the image state of one runtime, built from the state root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskImageStatePaths {
+    /// The runner's directory, around the automations' one.
+    outer: PathBuf,
     dir: PathBuf,
 }
 
 impl TaskImageStatePaths {
-    /// The state directory below the state root `state_root`.
-    pub fn new(state_root: impl AsRef<Path>) -> Self {
-        Self {
-            dir: state_root.as_ref().join(TASK_IMAGE_STATE_DIR),
-        }
+    /// The state directory of the runtime `kind` below the state root
+    /// `state_root`.
+    pub fn new(state_root: impl AsRef<Path>, kind: RuntimeKind) -> Self {
+        let outer = state_root.as_ref().join(TASK_IMAGE_STATE_DIR);
+        let dir = match kind {
+            RuntimeKind::Runner => outer.clone(),
+            RuntimeKind::Automation => outer.join(AUTOMATION_DIR),
+        };
+        Self { outer, dir }
     }
 
-    /// `{state}/narsor-image`.
+    /// `{state}/narsor-image`, or `{state}/narsor-image/automation`.
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Makes the directory, and the one around it, private.
+    fn prepare(&self) -> Result<(), RunDirError> {
+        prepare_private_dir(&self.outer)?;
+        prepare_private_dir(&self.dir)
     }
 
     /// `state.json`: the [`TaskImageState`].
@@ -113,6 +133,12 @@ pub struct LastCheck {
     /// Problems that do not stop the check, for the user to read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Whether a build of the checked definition needs no image build: it
+    /// reuses the published image, or the definition is a ready image
+    /// whose digest is known. Such a build needs neither Docker nor a
+    /// registry prefix, so a frontend does not refuse it for them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_no_image_build: bool,
 }
 
 /// One thing a check found.
@@ -149,6 +175,15 @@ pub enum Finding {
     /// The definition differs from the one the published image was built
     /// from.
     DefinitionChanged,
+    /// The secrets the component gets differ from the published ones; a
+    /// changed delivery is a removed and an added secret.
+    SecretsChanged {
+        component: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        added: Vec<TaskImageSecret>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        removed: Vec<TaskImageSecret>,
+    },
     /// Nothing is published yet.
     NotPublished,
     /// A ready image (no components) points to a new digest: "Publish new
@@ -172,6 +207,7 @@ impl Finding {
             | Finding::ScriptChanged { .. }
             | Finding::BaseNewDigest { .. }
             | Finding::DefinitionChanged
+            | Finding::SecretsChanged { .. }
             | Finding::NotPublished
             | Finding::PublishNewVersion { .. } => true,
             Finding::ComponentUnknown { .. }
@@ -269,6 +305,14 @@ impl TaskImageState {
             .iter()
             .flat_map(|check| &check.findings)
             .any(|finding| matches!(finding, Finding::BaseSkipped))
+    }
+
+    /// Whether the last check says that a build needs neither Docker nor a
+    /// registry prefix ([`LastCheck::needs_no_image_build`]).
+    pub fn needs_no_image_build(&self) -> bool {
+        self.last_check
+            .as_ref()
+            .is_some_and(|check| check.needs_no_image_build)
     }
 
     /// Whether "Skip these versions" has something to hide.
@@ -374,10 +418,10 @@ pub struct TaskImageStateStore {
 }
 
 impl TaskImageStateStore {
-    /// The state below the state root `state_root`.
-    pub fn new(state_root: impl AsRef<Path>) -> Self {
+    /// The state of the runtime `kind` below the state root `state_root`.
+    pub fn new(state_root: impl AsRef<Path>, kind: RuntimeKind) -> Self {
         Self {
-            paths: TaskImageStatePaths::new(state_root),
+            paths: TaskImageStatePaths::new(state_root, kind),
         }
     }
 
@@ -445,7 +489,7 @@ impl TaskImageStateStore {
         if !self.paths.dir.exists() {
             return Ok(T::default());
         }
-        prepare_private_dir(&self.paths.dir)?;
+        self.paths.prepare()?;
         match read_json(path) {
             Err(TaskImageStateError::Io { source, .. })
                 if source.kind() == std::io::ErrorKind::NotFound =>
@@ -470,7 +514,7 @@ impl TaskImageStateStore {
     }
 
     fn acquire(&self, operation: i32) -> Result<Option<TaskImageStateLock>, TaskImageStateError> {
-        prepare_private_dir(&self.paths.dir)?;
+        self.paths.prepare()?;
         let path = self.paths.lock_file();
         let file = open_no_follow(
             &path,
@@ -496,7 +540,7 @@ impl TaskImageStateStore {
     }
 
     fn write_file(&self, path: &Path, bytes: &[u8]) -> Result<(), TaskImageStateError> {
-        prepare_private_dir(&self.paths.dir)?;
+        self.paths.prepare()?;
         if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
             return Err(TaskImageStateError::Symlink(path.to_path_buf()));
         }
@@ -628,6 +672,7 @@ mod tests {
                 baseline_generation: Some(4),
                 findings,
                 warnings: Vec::new(),
+                needs_no_image_build: false,
             }),
             ..TaskImageState::default()
         }
@@ -640,7 +685,7 @@ mod tests {
     #[test]
     fn the_state_round_trips_in_private_files() {
         let root = TempRoot::new("round-trip");
-        let store = TaskImageStateStore::new(&root.0);
+        let store = TaskImageStateStore::new(&root.0, RuntimeKind::Runner);
         assert_eq!(store.read().unwrap(), TaskImageState::default());
 
         let mut state = checked(vec![
@@ -674,9 +719,26 @@ mod tests {
     }
 
     #[test]
+    fn each_runtime_has_its_own_state_and_lock() {
+        let root = TempRoot::new("kinds");
+        let runner = TaskImageStateStore::new(&root.0, RuntimeKind::Runner);
+        let automation = TaskImageStateStore::new(&root.0, RuntimeKind::Automation);
+
+        let running_check = automation.lock().unwrap();
+        automation
+            .write(&running_check, &checked(vec![Finding::NotPublished]))
+            .unwrap();
+
+        assert!(runner.try_lock().unwrap().is_some());
+        assert_eq!(runner.read().unwrap(), TaskImageState::default());
+        assert_eq!(mode_of(runner.paths().dir()), 0o700);
+        assert_eq!(mode_of(automation.paths().dir()), 0o700);
+    }
+
+    #[test]
     fn the_baseline_reads_back_as_written_and_a_missing_one_is_no_record() {
         let root = TempRoot::new("baseline");
-        let store = TaskImageStateStore::new(&root.0);
+        let store = TaskImageStateStore::new(&root.0, RuntimeKind::Runner);
         assert_eq!(store.read_baseline().unwrap(), None);
 
         let digest = format!("sha256:{}", "0a".repeat(32));
@@ -754,6 +816,14 @@ mod tests {
                 false,
             ),
             (vec![unknown, Finding::NotPublished], true),
+            (
+                vec![Finding::SecretsChanged {
+                    component: "jira-api".into(),
+                    added: Vec::new(),
+                    removed: Vec::new(),
+                }],
+                true,
+            ),
             (vec![Finding::Unrecognized], false),
         ] {
             assert_eq!(
@@ -786,11 +856,13 @@ mod tests {
         let linked_dir = root.0.join("linked-dir");
         fs::create_dir(&linked_dir).unwrap();
         std::os::unix::fs::symlink(&elsewhere, linked_dir.join(TASK_IMAGE_STATE_DIR)).unwrap();
-        let error = TaskImageStateStore::new(&linked_dir).lock().unwrap_err();
+        let error = TaskImageStateStore::new(&linked_dir, RuntimeKind::Runner)
+            .lock()
+            .unwrap_err();
         assert!(error.to_string().contains("symbolic link"), "{error}");
 
         let linked_file = root.0.join("linked-file");
-        let store = TaskImageStateStore::new(&linked_file);
+        let store = TaskImageStateStore::new(&linked_file, RuntimeKind::Runner);
         let lock = store.lock().unwrap();
         std::os::unix::fs::symlink(elsewhere.join("x"), store.paths().state_file()).unwrap();
         for error in [

@@ -45,5 +45,7 @@ sets:
 #   automations: [automations/ci-green]        # folders -> team/ci-green
 #   queues: [queues/merge-requests.yaml]       # files  -> team/merge-requests
 #   repositories: [repositories/api.yaml]      # files  -> team/api
-#   components: [components/glab]              # folders, for runtime.yaml:
-#                                              #   install: { set: team/glab/install.sh }
+#   components: [components/glab]              # folders with a component.yaml
+#                                              # -> team/glab, a name for `components`
+#                                              # of runtime-runner.yaml and
+#                                              # runtime-automation.yaml

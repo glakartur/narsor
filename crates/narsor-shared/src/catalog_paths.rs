@@ -7,6 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
+use narsor_protocol::controller::RuntimeKind;
+
 /// Directory holding workflow definitions, under the catalogue root.
 pub const WORKFLOWS_DIR: &str = "workflows";
 
@@ -23,17 +25,20 @@ pub const AUTOMATIONS_DIR: &str = "automations";
 /// Directory holding queue definitions, under the catalogue root.
 pub const QUEUES_DIR: &str = "queues";
 
-/// Directory holding the runtime catalogue and the component scripts of
-/// the task image, under the catalogue root.
+/// Directory holding the two runtime definitions and the components, under
+/// the catalogue root.
 pub const RUNTIME_DIR: &str = "runtime";
 
-/// The runtime catalogue (runtime bundle, tool packages, task image), inside
-/// [`RUNTIME_DIR`]. Older catalogues keep it at the catalogue root.
-pub const RUNTIME_FILE: &str = "runtime.yaml";
+/// The one definition file of older versions, inside [`RUNTIME_DIR`]. It is
+/// refused with the steps of the migration.
+pub const OLD_RUNTIME_FILES: [&str; 2] = ["runtime.yaml", "runtime.yml"];
 
-/// Directory holding the component scripts of the task image, inside
-/// [`RUNTIME_DIR`]. Older catalogues keep it at the catalogue root.
+/// Directory holding the components (one subdirectory each: definition and
+/// scripts), inside [`RUNTIME_DIR`] and inside the copy of a catalog set.
 pub const COMPONENTS_DIR: &str = "components";
+
+/// The definition of a component, inside its own directory.
+pub const COMPONENT_FILE: &str = "component.yaml";
 
 /// Directory holding the local copies of the shared catalog sets (one
 /// entry per registered prefix), under the catalogue root.
@@ -89,14 +94,16 @@ impl CatalogPaths {
         self.root.join(QUEUES_DIR)
     }
 
-    /// `{root}/runtime`: the runtime catalogue and its scripts.
+    /// `{root}/runtime`: the runtime definitions and the components.
     pub fn runtime_dir(&self) -> PathBuf {
         self.root.join(RUNTIME_DIR)
     }
 
-    /// `{root}/runtime/runtime.yaml`
-    pub fn runtime_file(&self) -> PathBuf {
-        self.runtime_dir().join(RUNTIME_FILE)
+    /// `{root}/runtime/runtime-runner.yaml` or
+    /// `{root}/runtime/runtime-automation.yaml`
+    pub fn runtime_file(&self, kind: RuntimeKind) -> PathBuf {
+        self.runtime_dir()
+            .join(format!("{}.yaml", kind.definition_name()))
     }
 
     /// `{root}/runtime/components`

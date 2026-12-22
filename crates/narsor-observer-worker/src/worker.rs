@@ -94,8 +94,8 @@ use futures::future::BoxFuture;
 #[cfg(doc)]
 use narsor_protocol::controller::OBSERVER_WORKER_KEY_ENV;
 use narsor_protocol::controller::{
-    ObserverRunOutcome, ObserverRunReport, ObserverRunResultResponse, ObserverSecretRef,
-    ObserverWorkerRun,
+    is_automation_secret_env, ObserverRunOutcome, ObserverRunReport, ObserverRunResultResponse,
+    ObserverSecretRef, ObserverWorkerRun,
 };
 use narsor_protocol::display::without_unsafe_chars_multiline;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
@@ -152,9 +152,6 @@ pub const SCRIPT_FILE: &str = "script.sh";
 /// `PATH` of the script after the directory of the worker program, where
 /// `narsor-cli` is installed too.
 pub const SYSTEM_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
-
-/// Variables the worker sets itself; a secret may not take their name.
-const RESERVED_ENVS: [&str; 2] = ["PATH", "HOME"];
 
 // ---------------------------------------------------------------------------
 // Seams
@@ -546,7 +543,7 @@ impl<A: WorkerApi, R: ScriptRunner> Worker<A, R> {
                     without_unsafe_chars_multiline(name)
                 ));
             }
-            if !is_valid_env(&reference.env) {
+            if !is_automation_secret_env(&reference.env) {
                 return Err(format!(
                     "the secret reference '{name}' names the variable '{}', which the worker \
                      does not hand to a script",
@@ -806,18 +803,6 @@ fn is_plain_name(name: &str) -> bool {
         && !name.contains('/')
         && !name.contains('\0')
         && name.len() <= 255
-}
-
-/// `[A-Z_][A-Z0-9_]*`, and none the worker sets itself.
-fn is_valid_env(env: &str) -> bool {
-    let bytes = env.as_bytes();
-    !bytes.is_empty()
-        && (bytes[0].is_ascii_uppercase() || bytes[0] == b'_')
-        && bytes
-            .iter()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || *byte == b'_')
-        && !RESERVED_ENVS.contains(&env)
-        && !env.starts_with("NARSOR_")
 }
 
 /// The run's working directory and `HOME`, mode `0700`, owned by the

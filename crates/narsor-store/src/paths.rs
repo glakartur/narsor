@@ -15,8 +15,8 @@
 //! {catalog}/workflows/{name}.yaml                     mountable read-only
 //! {catalog}/automations/{name}/…     -- automation definition and scripts
 //! {catalog}/queues/{name}.yaml       -- queues served by automations
-//! {catalog}/runtime/runtime.yaml     -- runtime catalogue: bundle, tools,
-//! {catalog}/runtime/components/…        task image and the scripts it names
+//! {catalog}/runtime/runtime-{runner,automation}.yaml -- runtime definitions
+//! {catalog}/runtime/components/{name}/… -- components: definition and scripts
 //! {catalog}/catalog-sets.yaml        -- registered shared catalog sets
 //! {catalog}/sets/{prefix}/…          -- local copies of the shared sets
 //!
@@ -61,7 +61,7 @@ pub const DEFAULT_ROOT: &str = "./.narsor";
 
 pub use narsor_shared::catalog_paths::{
     CatalogPaths, AUTOMATIONS_DIR, CATALOG_SETS_FILE, COMPONENTS_DIR, PROFILES_DIR, QUEUES_DIR,
-    REPOSITORIES_DIR, RUNTIME_DIR, RUNTIME_FILE, SETS_DIR, WORKFLOWS_DIR,
+    REPOSITORIES_DIR, RUNTIME_DIR, SETS_DIR, WORKFLOWS_DIR,
 };
 
 /// Directory holding every execution workspace, under the work root.

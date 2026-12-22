@@ -21,7 +21,7 @@ use narsor_api_client::task_image::{
     self, CheckReport, ControllerProcess, LocalDocker, PublicationTarget, PublishOutcome,
     TaskImageError, TaskImageErrorKind, TaskImageFlow, TaskImageOverview, TaskImageSettings,
 };
-use narsor_protocol::controller::{PublishedTaskImage, TaskSummary};
+use narsor_protocol::controller::{PublishedTaskImage, RuntimeKind, TaskSummary};
 use narsor_protocol::display::without_unsafe_chars;
 use narsor_shared::task_image_state::{TaskImageState, TaskImageStateStore};
 
@@ -67,7 +67,7 @@ pub async fn image(
 ) -> Result<()> {
     let outcome = if matches!(command, ImageCommand::Skip) {
         // Local only: no server to connect to.
-        skip(&TaskImageStateStore::new(state)).await?
+        skip(&TaskImageStateStore::new(state, RuntimeKind::Runner)).await?
     } else {
         let client = crate::api::connect(target, state, flags)
             .await
@@ -106,7 +106,7 @@ fn cli_error(error: TaskImageError) -> CliError {
 pub async fn operate(flow: &TaskImageFlow, command: ImageCommand) -> Result<ImageOutcome> {
     match command {
         ImageCommand::Check { force, runtime } => {
-            let flow = with_runtime(flow, runtime);
+            let flow = with_definition(flow, runtime);
             let checked = flow.check(force).await.map_err(cli_error)?;
             let output = check_output(&checked.overview, checked.report.as_ref());
             Ok(ImageOutcome {
@@ -120,7 +120,7 @@ pub async fn operate(flow: &TaskImageFlow, command: ImageCommand) -> Result<Imag
             })
         }
         ImageCommand::Build { push, runtime } => {
-            let flow = with_runtime(flow, runtime);
+            let flow = with_definition(flow, runtime);
             let built = flow.build(push).await.map_err(cli_error)?;
             let mut output = format!("Built {}\n", without_unsafe_chars(&built.report.image));
             Ok(match built.publication {
@@ -158,9 +158,9 @@ async fn skip(store: &TaskImageStateStore) -> Result<ImageOutcome> {
     Ok(ImageOutcome::done(skip_output(&skipped)))
 }
 
-fn with_runtime(flow: &TaskImageFlow, runtime: Option<std::path::PathBuf>) -> TaskImageFlow {
-    match runtime {
-        Some(runtime) => flow.clone().with_runtime(runtime),
+fn with_definition(flow: &TaskImageFlow, file: Option<std::path::PathBuf>) -> TaskImageFlow {
+    match file {
+        Some(file) => flow.clone().with_definition(file),
         None => flow.clone(),
     }
 }
@@ -329,6 +329,7 @@ mod tests {
                     baseline_generation: Some(1),
                     findings,
                     warnings: Vec::new(),
+                    needs_no_image_build: false,
                 }),
                 ..TaskImageState::default()
             },

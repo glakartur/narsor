@@ -4,7 +4,7 @@
 //! ([`without_unsafe_chars`]) here, so a frontend only lays the lines out.
 //! Each frontend passes its own way to run "Check now" (`check_now_hint`).
 
-use narsor_protocol::controller::PublishedTaskImage;
+use narsor_protocol::controller::{PublishedTaskImage, TaskImageSecret};
 use narsor_protocol::display::without_unsafe_chars;
 use narsor_shared::task_image_state::{Finding, TaskImageState};
 
@@ -58,6 +58,25 @@ pub fn change_line(finding: &Finding) -> Option<String> {
             from.as_deref().map_or("?".to_string(), short_digest),
             short_digest(to)
         ),
+        Finding::SecretsChanged {
+            component,
+            added,
+            removed,
+        } => {
+            let list = |verb: &str, secrets: &[TaskImageSecret]| {
+                let names: Vec<String> = secrets.iter().map(|s| text(&s.to_string())).collect();
+                (!names.is_empty()).then(|| format!("{verb} {}", names.join(", ")))
+            };
+            let changes: Vec<String> = [list("new", added), list("removed", removed)]
+                .into_iter()
+                .flatten()
+                .collect();
+            format!(
+                "{}: secrets changed: {}",
+                text(component),
+                changes.join("; ")
+            )
+        }
         Finding::DefinitionChanged => "the task image definition changed".to_string(),
         Finding::NotPublished => "no task image is published yet".to_string(),
         Finding::ComponentUnknown { .. }
@@ -156,6 +175,26 @@ mod tests {
         assert_eq!(
             change_line(&finding).unwrap(),
             "base debian:trixie[2J ? → sha256:aaaaaaaaaaaa…"
+        );
+    }
+
+    #[test]
+    fn a_change_of_secrets_names_each_secret_and_where_it_goes() {
+        let secret = |name: &str, env: Option<&str>, file: Option<&str>| TaskImageSecret {
+            name: name.into(),
+            env: env.map(str::to_string),
+            file: file.map(str::to_string),
+        };
+        let finding = Finding::SecretsChanged {
+            component: "team/glab".into(),
+            added: vec![secret("gitlab-token", Some("GITLAB_TOKEN"), None)],
+            removed: vec![secret("netrc", None, Some(".netrc"))],
+        };
+
+        assert_eq!(
+            change_line(&finding).unwrap(),
+            "team/glab: secrets changed: new gitlab-token (env GITLAB_TOKEN); \
+             removed netrc (file ~/.netrc)"
         );
     }
 }

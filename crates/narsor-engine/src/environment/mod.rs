@@ -12,19 +12,19 @@
 //! | --- | --- |
 //! | owner default profile (R16) | setting `server.defaults.profile` |
 //! | profiles (R16) | `{catalog}/profiles/{id}.yaml` — [`ProfileRecord`] |
-//! | runtime bundle, tools, task image (R20) — the only source of a task's base image | `{catalog}/runtime/runtime.yaml` — [`RuntimeCatalog`]; its scripts beside it in `{catalog}/runtime/components/` |
+//! | the runtimes of tasks and of automation scripts, which a client builds and publishes | `{catalog}/runtime/runtime-{runner,automation}.yaml` and `{catalog}/runtime/components/<name>/component.yaml` — [`crate::domain::runtime_catalog`] |
 //!
 //! Profiles and repositories name secrets; the controller finds each by its
 //! name, and the control plane never sees a value.
 //!
-//! * [`profile`] — profiles and the runtime catalogue;
+//! * [`profile`] — profiles;
 //! * [`resolver`] — the launch resolver contract: request + configuration →
 //!   launch spec. The implementation is `crate::launch`.
 
 pub mod profile;
 pub mod resolver;
 
-pub use profile::{ProfileRecord, ProfileSecret, RuntimeCatalog, DEFAULT_PROFILE};
+pub use profile::{ProfileRecord, ProfileSecret, DEFAULT_PROFILE};
 pub use resolver::{
     LaunchError, LaunchIntent, LaunchResolver, TaskDefaultHarness, WorkspaceRequest,
 };

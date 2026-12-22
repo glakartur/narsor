@@ -263,7 +263,7 @@ Narsor $RELEASE_VERSION runs in kind (context $CONTEXT, namespace $NAMESPACE).
 
 The token is valid for 12 h; deploy/kind/server.sh token makes a new one.
 Tasks wait until the owner publishes a task image: narsor-cli image build
---push $REGISTRY/narsor, with a runtime.yaml whose task_image.base is,
+--push $REGISTRY/narsor, with a runtime-runner.yaml whose base is,
 for example, $BASE_IMAGE.
 EOF
 }

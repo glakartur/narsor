@@ -1,0 +1,7 @@
+# The GitLab CLI with its token. A component can also have only `secrets`,
+# without `install`: for example a token that a script sends with curl.
+install: install.sh
+version: version.sh
+secrets:
+  # A personal access token. Tasks and automations have separate values.
+  - { name: gitlab-token, env: GITLAB_TOKEN }

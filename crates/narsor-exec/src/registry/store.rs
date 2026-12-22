@@ -179,7 +179,7 @@ pub enum RegistryError {
 ///
 /// An unknown key is refused like a misspelled one: a file with a removed
 /// field (such as the old `base_image`; a task's base image comes only from
-/// `task_image` in `runtime.yaml`) does not load.
+/// the published image of `runtime-runner`) does not load.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepositoryEntry {

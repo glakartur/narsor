@@ -6,13 +6,65 @@
 //! The record is input from a remote party for whoever reads it (the server
 //! on `PUT`, a controller before it runs the image). Its syntax rules live
 //! in one function, `narsor_model::domain::task_image_record::record_problems`,
-//! which reuses the image and secret rules of `runtime.yaml`.
+//! which reuses the image and secret rules of the runtime files.
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+
+/// One of the two runtimes of an instance: who runs in its image, gets its
+/// secrets and its host files. Each has its own definition file, local
+/// state and published record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeKind {
+    /// Tasks: the agents and the scripts of workflow steps.
+    Runner,
+    /// The automation worker: every automation script.
+    Automation,
+}
+
+impl RuntimeKind {
+    pub const ALL: [Self; 2] = [Self::Runner, Self::Automation];
+
+    /// The stable text form, `runner` or `automation`: the wire value and
+    /// the value of `--runtime`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Runner => "runner",
+            Self::Automation => "automation",
+        }
+    }
+
+    /// The name of the runtime for a person and the stem of its definition
+    /// file: `runtime-runner` or `runtime-automation`.
+    pub fn definition_name(self) -> &'static str {
+        match self {
+            Self::Runner => "runtime-runner",
+            Self::Automation => "runtime-automation",
+        }
+    }
+}
+
+impl fmt::Display for RuntimeKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for RuntimeKind {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == text)
+            .ok_or_else(|| format!("'{text}' is not a runtime: use 'runner' or 'automation'"))
+    }
+}
 
 /// The only format of [`TaskImageRecord`] this build reads and writes.
 pub const TASK_IMAGE_RECORD_VERSION: u32 = 1;
@@ -159,7 +211,7 @@ pub struct TaskImageBase {
 }
 
 /// One token store entry and how the runner receives it: exactly one of
-/// `env` and `file`, as `runtime.yaml` writes it.
+/// `env` and `file`, as `component.yaml` writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskImageSecret {
@@ -173,11 +225,27 @@ pub struct TaskImageSecret {
     pub file: Option<String>,
 }
 
+/// `gitlab-token (env GITLAB_TOKEN)`: the name and the delivery, for a
+/// person.
+impl fmt::Display for TaskImageSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.name)?;
+        if let Some(env) = &self.env {
+            write!(f, " (env {env})")?;
+        }
+        if let Some(file) = &self.file {
+            write!(f, " (file ~/{file})")?;
+        }
+        Ok(())
+    }
+}
+
 /// One installed component of the published image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskImageComponentRecord {
-    /// The component name, `[a-z0-9][a-z0-9-]*`.
+    /// The component name, `[a-z0-9][a-z0-9-]*`, or `<prefix>/<name>` for a
+    /// component of a catalog set.
     pub name: String,
     /// What the `version` script printed at the build, trimmed; `None`
     /// without a script or when it gave no version.

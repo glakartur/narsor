@@ -339,13 +339,14 @@ pub enum DockerCommand {
 /// What `narsor-controller local image` can do.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum ImageCommand {
-    /// Compares the task image definition with the published record and
-    /// writes the findings to the task image state; does nothing while the
+    /// Compares the definition of a runtime with its published record and
+    /// writes the findings to the state of its image; does nothing while the
     /// last check is younger than the interval, unless forced. Prints
     /// `{"checked": bool, "proposal": bool}`.
     Check(ImageCheckArgs),
-    /// Builds the task image (pushes it with `--push`) and stores the
-    /// record waiting for publication in the task image state. Prints
+    /// Builds the image of a runtime (pushes it with `--push`) and stores
+    /// the record waiting for publication in the state of its image. Keeps
+    /// the published image when nothing in it changes. Prints
     /// `{"image": "...", "pushed": bool}`.
     Build(ImageBuildArgs),
 }

@@ -396,8 +396,8 @@ pub enum ImageCommand {
         /// changed in a catalog set.
         #[arg(long)]
         force: bool,
-        /// The runtime.yaml to check (default:
-        /// `{catalog}/runtime/runtime.yaml`).
+        /// The definition file to check (default:
+        /// `{catalog}/runtime/runtime-runner.yaml`).
         #[arg(long, value_name = "FILE")]
         runtime: Option<PathBuf>,
     },
@@ -410,8 +410,8 @@ pub enum ImageCommand {
         /// images from a registry.
         #[arg(long, value_name = "PREFIX")]
         push: Option<String>,
-        /// The runtime.yaml to build (default:
-        /// `{catalog}/runtime/runtime.yaml`).
+        /// The definition file to build (default:
+        /// `{catalog}/runtime/runtime-runner.yaml`).
         #[arg(long, value_name = "FILE")]
         runtime: Option<PathBuf>,
     },

@@ -1,0 +1,23 @@
+# The runtime of tasks: copy this directory, with components/, to
+# {catalog}/runtime/.
+#
+# Tasks run in this image in the Docker work mode (controller.local.mode:
+# docker) and on Kubernetes, and get the secrets of its components. Automation
+# scripts have their own runtime: runtime-automation.yaml.
+#
+# `narsor-cli image check` compares this file with the image the owner
+# published; `narsor-cli image build` builds and publishes it. See
+# docs/user/local-docker.md.
+
+# Pin a digest (debian:trixie-slim@sha256:…) for repeatable builds; a tag is
+# read again at every check.
+base: debian:trixie-slim
+
+# Names only, installed in order. A component is the folder
+# components/<name>/ with a component.yaml; <prefix>/<name> is a component of
+# a catalog set. Every secret a component names must be in the token store
+# before a task starts: remove the components you do not use.
+components:
+  - base-tools
+  - claude-code
+  - glab

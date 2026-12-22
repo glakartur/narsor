@@ -49,9 +49,9 @@ use narsor_controller_runtime::backend::{
 };
 use narsor_controller_runtime::environment::{assemble, EnvironmentConfig};
 use narsor_controller_runtime::LaunchSpecs;
-use narsor_model::domain::runtime_catalog::RuntimeCatalog;
+use narsor_model::domain::runtime_catalog::load_runtime;
 use narsor_model::domain::{ResolvedEnvironment, TaskId, TaskLaunchSpec};
-use narsor_protocol::controller::{ImageCapability, ImageUser, TaskImageRecord};
+use narsor_protocol::controller::{ImageCapability, ImageUser, RuntimeKind, TaskImageRecord};
 
 use super::container::docker::DockerTransport;
 use super::container::secrets::SecretStore;
@@ -645,9 +645,9 @@ impl LocalBackend {
 /// HOME unless this controller's own definition asks for them: the record
 /// comes from the server, and a `home` source is a path on this computer.
 /// Each `home` entry of a component must be one of the same component in
-/// `{catalog_dir}/runtime/runtime.yaml`, the definition the one-shot build
-/// of this computer reads. With a control plane beyond this machine
-/// (`remote`) no `home` source is accepted at all.
+/// `runtime-runner` in the catalogue at `catalog_dir`, the definition the
+/// one-shot build of this computer reads. With a control plane beyond this
+/// machine (`remote`) no `home` source is accepted at all.
 fn check_home_sources(
     environment: &ResolvedEnvironment,
     catalog_dir: &std::path::Path,
@@ -667,18 +667,15 @@ fn check_home_sources(
             first.name
         ));
     }
-    let file = catalog_dir.join("runtime").join("runtime.yaml");
-    let local = fs::read_to_string(&file)
-        .ok()
-        .and_then(|text| serde_yaml::from_str::<RuntimeCatalog>(&text).ok())
-        .and_then(|runtime| runtime.task_image);
+    let local = load_runtime(catalog_dir, RuntimeKind::Runner).map_err(|error| {
+        format!(
+            "the published task image copies host files into HOME (component '{}'), and this \
+             computer's own definition cannot confirm it: {error}",
+            first.name
+        )
+    })?;
     for component in &environment.image_components {
-        let own = local.as_ref().and_then(|image| {
-            image
-                .components
-                .iter()
-                .find(|own| own.name == component.name)
-        });
+        let own = (local.image.components.iter()).find(|own| own.name == component.name);
         let unknown = component.home.iter().find(|home| {
             !own.is_some_and(|own| {
                 own.home
@@ -689,11 +686,12 @@ fn check_home_sources(
         if let Some(home) = unknown {
             return Err(format!(
                 "the published task image copies '{}' into HOME for component '{}', which \
-                 this computer's task image definition ({}) does not ask for: publish an \
-                 image built from it, then run `narsor-cli task refresh-env`",
+                 this computer's {} in {} does not ask for: publish an image built from it, then \
+                 run `narsor-cli task refresh-env`",
                 home.from,
                 component.name,
-                file.display()
+                RuntimeKind::Runner.definition_name(),
+                catalog_dir.display()
             ));
         }
     }
@@ -1011,11 +1009,15 @@ mod tests {
         use narsor_model::domain::{HomeSource, PinnedImageComponent};
         let scratch = Scratch::new();
         let catalog = scratch.root.join("catalog");
-        fs::create_dir_all(catalog.join("runtime")).unwrap();
+        fs::create_dir_all(catalog.join("runtime/components/glab")).unwrap();
         fs::write(
-            catalog.join("runtime/runtime.yaml"),
-            "task_image:\n  base: debian:trixie-slim\n  components:\n    - name: glab\n      \
-             install: { inline: \"true\" }\n      \
+            catalog.join("runtime/runtime-runner.yaml"),
+            "base: debian:trixie-slim\ncomponents: [glab]\n",
+        )
+        .unwrap();
+        fs::write(
+            catalog.join("runtime/components/glab/component.yaml"),
+            "install: { inline: \"true\" }\n\
              home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }]\n",
         )
         .unwrap();

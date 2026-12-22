@@ -28,7 +28,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use narsor_protocol::controller::{
     docker_does_not_answer, ImageCapability, ImageUser, PublishTaskImageRequest,
-    PublishedTaskImage, TaskActionId, TaskImageStatus, TaskSummary,
+    PublishedTaskImage, RuntimeKind, TaskActionId, TaskImageStatus, TaskSummary,
     TASK_IMAGE_GENERATION_CONFLICT_CODE,
 };
 use narsor_shared::api_error::ClientError;
@@ -149,8 +149,9 @@ pub struct CheckCommand {
     pub state_root: PathBuf,
     /// The published record to compare against.
     pub baseline: PathBuf,
-    /// `None`: the controller's default `runtime.yaml`.
-    pub runtime: Option<PathBuf>,
+    pub runtime: RuntimeKind,
+    /// The definition file; `None`: the controller's default.
+    pub definition: Option<PathBuf>,
     /// "Check now": ignores the interval, runs and accepts changed catalog
     /// set scripts.
     pub manual: bool,
@@ -165,6 +166,8 @@ impl CheckCommand {
             "local".into(),
             "image".into(),
             "check".into(),
+            "--runtime".into(),
+            self.runtime.as_str().into(),
             "--state-root".into(),
             self.state_root.clone().into(),
             "--baseline".into(),
@@ -175,8 +178,8 @@ impl CheckCommand {
                 None => "off".into(),
             },
         ];
-        if let Some(runtime) = &self.runtime {
-            args.extend(["--runtime".into(), runtime.clone().into()]);
+        if let Some(definition) = &self.definition {
+            args.extend(["--definition".into(), definition.clone().into()]);
         }
         if self.manual {
             args.push("--manual".into());
@@ -191,7 +194,9 @@ pub struct BuildCommand {
     pub state_root: PathBuf,
     /// The published record the build replaces.
     pub baseline: PathBuf,
-    pub runtime: Option<PathBuf>,
+    pub runtime: RuntimeKind,
+    /// The definition file; `None`: the controller's default.
+    pub definition: Option<PathBuf>,
     /// The registry prefix to push to; `None` keeps the image local.
     pub push: Option<String>,
     /// The task user the image gets a passwd entry for.
@@ -205,6 +210,8 @@ impl BuildCommand {
             "local".into(),
             "image".into(),
             "build".into(),
+            "--runtime".into(),
+            self.runtime.as_str().into(),
             "--state-root".into(),
             self.state_root.clone().into(),
             "--baseline".into(),
@@ -212,8 +219,8 @@ impl BuildCommand {
             "--user".into(),
             self.user.to_string().into(),
         ];
-        if let Some(runtime) = &self.runtime {
-            args.extend(["--runtime".into(), runtime.clone().into()]);
+        if let Some(definition) = &self.definition {
+            args.extend(["--definition".into(), definition.clone().into()]);
         }
         if let Some(prefix) = &self.push {
             args.extend(["--push".into(), prefix.into()]);
@@ -483,8 +490,8 @@ pub struct TaskImageSettings {
     pub check_interval: Option<u64>,
     /// The registry prefix (`client.image.registry`).
     pub registry: Option<String>,
-    /// The `runtime.yaml` to use; `None`: the controller's default.
-    pub runtime: Option<PathBuf>,
+    /// The definition file to use; `None`: the controller's default.
+    pub definition: Option<PathBuf>,
 }
 
 impl TaskImageSettings {
@@ -493,7 +500,7 @@ impl TaskImageSettings {
         Self {
             check_interval: config.image_check_interval(),
             registry: config.image_registry().map(str::to_string),
-            runtime: None,
+            definition: None,
         }
     }
 }
@@ -553,6 +560,8 @@ pub struct TaskImageFlow {
     /// This computer's Docker daemon id, once it was read.
     daemon_id: Arc<OnceCell<String>>,
     state_root: PathBuf,
+    /// The runtime whose image the flow checks, builds and publishes.
+    runtime: RuntimeKind,
     store: TaskImageStateStore,
     settings: TaskImageSettings,
 }
@@ -567,8 +576,10 @@ impl TaskImageFlow {
         settings: TaskImageSettings,
     ) -> Self {
         let state_root = state_root.into();
+        let runtime = RuntimeKind::Runner;
         Self {
-            store: TaskImageStateStore::new(&state_root),
+            store: TaskImageStateStore::new(&state_root, runtime),
+            runtime,
             server,
             controller,
             docker,
@@ -595,9 +606,9 @@ impl TaskImageFlow {
         ))
     }
 
-    /// The same flow with another `runtime.yaml`.
-    pub fn with_runtime(mut self, runtime: PathBuf) -> Self {
-        self.settings.runtime = Some(runtime);
+    /// The same flow with another definition file.
+    pub fn with_definition(mut self, definition: PathBuf) -> Self {
+        self.settings.definition = Some(definition);
         self
     }
 
@@ -672,7 +683,8 @@ impl TaskImageFlow {
             let command = CheckCommand {
                 state_root: self.state_root.clone(),
                 baseline,
-                runtime: self.settings.runtime.clone(),
+                runtime: self.runtime,
+                definition: self.settings.definition.clone(),
                 manual,
                 interval: self.settings.check_interval,
             };
@@ -723,7 +735,8 @@ impl TaskImageFlow {
             .build(&BuildCommand {
                 state_root: self.state_root.clone(),
                 baseline,
-                runtime: self.settings.runtime.clone(),
+                runtime: self.runtime,
+                definition: self.settings.definition.clone(),
                 push,
                 user,
             })
@@ -835,7 +848,7 @@ mod tests {
         let settings = TaskImageSettings {
             check_interval: Some(86_400),
             registry: registry.map(str::to_string),
-            runtime: None,
+            definition: None,
         };
         FlowHarness::new(target, local_daemon, settings)
     }

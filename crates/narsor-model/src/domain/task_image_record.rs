@@ -4,7 +4,7 @@
 //! A record comes from a remote party for everyone who reads it: the server
 //! checks it on `PUT /control/v1/task-image`, and a controller checks it
 //! again before it runs the image. Both call [`record_problems`], which
-//! applies the image, secret and `home` rules of `runtime.yaml`
+//! applies the image, secret and `home` rules of the runtime files
 //! ([`crate::domain::runtime_catalog`]).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,7 +15,8 @@ use narsor_protocol::controller::{
 };
 
 use crate::domain::runtime_catalog::{
-    home_from_problem, is_component_name, is_fingerprint, is_relative_inside, ComponentSecretConfig,
+    component_name_problem, home_from_problem, is_fingerprint, is_relative_inside,
+    ComponentSecretConfig,
 };
 use crate::domain::{is_reference_name, ImageDigest, ImageReference, ImageSpec};
 
@@ -92,11 +93,8 @@ pub fn record_problems(record: &TaskImageRecord) -> Vec<String> {
     let mut names = BTreeSet::new();
     for (index, component) in record.components.iter().enumerate() {
         let field = format!("components[{index}]");
-        if !is_component_name(&component.name) {
-            problems.push(format!(
-                "{field}.name: '{}' must match [a-z0-9][a-z0-9-]*",
-                component.name
-            ));
+        if let Some(problem) = component_name_problem(&component.name) {
+            problems.push(format!("{field}.name: {problem}"));
         } else if !names.insert(component.name.as_str()) {
             problems.push(format!(
                 "{field}.name: '{}' is listed twice",
@@ -184,7 +182,7 @@ fn text_problem(text: &str, spaces_allowed: bool) -> Option<String> {
     }
 }
 
-/// The secret rules of `runtime.yaml`: a usable name, exactly one delivery,
+/// The secret rules of `component.yaml`: a usable name, exactly one delivery,
 /// no reserved target, and no target delivered twice in the record.
 fn check_secret(
     secret: &TaskImageSecret,
@@ -215,7 +213,7 @@ mod tests {
             "tools": { "gh": format!("ghcr.io/narsor/tools/gh@{DIGEST}") },
             "secrets": [{ "name": "db", "env": "DB_PASSWORD" }],
             "components": [{
-                "name": "glab",
+                "name": "team/glab",
                 "version": "glab 1.52.0 (2026-11-01)",
                 "script_hash": DIGEST,
                 "secrets": [{ "name": "netrc", "file": ".netrc" }],
@@ -288,6 +286,10 @@ mod tests {
             (
                 registry_with_home,
                 "components[0].home: only an image published as a local",
+            ),
+            (
+                serde_json::json!({ "components": [{ "name": "a/b/c", "script_hash": DIGEST }] }),
+                "components[0].name: 'a/b/c' must match",
             ),
             (
                 serde_json::json!({ "definition_hash": "x" }),

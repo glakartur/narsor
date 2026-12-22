@@ -18,8 +18,8 @@ use narsor_controller_runtime::environment::{
     assemble, CatalogLayout, ControllerKind, EnvironmentConfig, EnvironmentProblem, ResourceLimits,
     SecretLocator,
 };
-use narsor_engine::domain::{ImageSpec, ResourceProfile, TaskLaunchSpec};
-use narsor_engine::environment::{LaunchResolver, ProfileRecord, RuntimeCatalog};
+use narsor_engine::domain::{ResourceProfile, TaskLaunchSpec};
+use narsor_engine::environment::{LaunchResolver, ProfileRecord};
 use narsor_engine::launch::{
     CatalogLaunchResolver, HarnessDefaults, OwnerDefaults, StaticHarnessDefaults,
 };
@@ -116,25 +116,8 @@ pub fn write_profile(root: &Path, profile: &ProfileRecord) {
     write_yaml(root, &format!("profiles/{}.yaml", profile.id), profile);
 }
 
-/// Writes `runtime` to `{root}/runtime/runtime.yaml`.
-pub fn write_runtime(root: &Path, runtime: &RuntimeCatalog) {
-    write_yaml(root, "runtime/runtime.yaml", runtime);
-}
-
-/// Writes the runtime catalogue and the workflows under `root`.
+/// Writes the workflows under `root`.
 pub fn seed_catalog(root: &Path) {
-    write_runtime(
-        root,
-        &RuntimeCatalog {
-            tools: [(
-                "gh".to_string(),
-                ImageSpec::pinned(format!("ghcr.io/narsor/tools/gh@{}", digest('c'))),
-            )]
-            .into_iter()
-            .collect(),
-            task_image: None,
-        },
-    );
     let workflows = root.join("workflows");
     std::fs::create_dir_all(&workflows).expect("workflows dir");
     for name in WORKFLOWS {

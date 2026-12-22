@@ -517,3 +517,18 @@ pub struct ObserverQueueView {
     #[serde(default)]
     pub problems: Vec<CatalogProblemView>,
 }
+
+/// Whether the automation worker hands a secret to a script as the
+/// environment variable `env`: `[A-Z_][A-Z0-9_]*`, not a variable the worker
+/// sets itself (`PATH`, `HOME`, `NARSOR_*`). The worker and the definition
+/// of `runtime-automation` share this rule.
+pub fn is_automation_secret_env(env: &str) -> bool {
+    env.bytes()
+        .next()
+        .is_some_and(|first| first.is_ascii_uppercase() || first == b'_')
+        && env
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+        && !["PATH", "HOME"].contains(&env)
+        && !env.starts_with("NARSOR_")
+}

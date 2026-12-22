@@ -6,7 +6,9 @@ use std::process::ExitStatus;
 use std::time::Duration;
 
 use narsor_model::domain::task_image_record::record_problems;
-use narsor_model::domain::{ImageSpec, TaskImage, TaskImageComponent};
+use narsor_model::domain::{
+    ComponentSecret, ImageSpec, SecretDelivery, TaskImage, TaskImageComponent,
+};
 use narsor_protocol::controller::{ImageUser, TaskImageRecord, TaskImageReference};
 use narsor_shared::task_image_state::{Finding, LastCheck, TaskImageState};
 
@@ -56,7 +58,6 @@ fn published(image: &TaskImage, versions: &[(&str, &str)]) -> TaskImageRecord {
                 .iter()
                 .map(|(name, version)| (name.to_string(), version.to_string()))
                 .collect(),
-            tools: BTreeMap::new(),
         },
     )
 }
@@ -86,7 +87,7 @@ fn scripts(versions: &[(&str, &str)]) -> impl Fn(&str) -> Result<String, ScriptE
 struct Check<'a> {
     image: &'a TaskImage,
     baseline: Option<&'a TaskImageRecord>,
-    set_scripts: BTreeSet<String>,
+    set_components: BTreeSet<String>,
     accepted: BTreeSet<String>,
     mode: CheckMode,
 }
@@ -96,7 +97,7 @@ impl<'a> Check<'a> {
         Self {
             image,
             baseline,
-            set_scripts: BTreeSet::new(),
+            set_components: BTreeSet::new(),
             accepted: BTreeSet::new(),
             mode: CheckMode::Automatic,
         }
@@ -106,7 +107,7 @@ impl<'a> Check<'a> {
         check(
             CheckInput {
                 image: self.image,
-                set_scripts: &self.set_scripts,
+                set_components: &self.set_components,
                 baseline: self.baseline,
                 mode: self.mode,
                 accepted_set_scripts: &self.accepted,
@@ -154,26 +155,6 @@ fn a_new_version_output_is_a_component_change() {
 /// AE3 and R10: a script that fails, runs too long or prints more than one
 /// line makes the version unknown, which proposes nothing.
 #[test]
-fn a_new_narsor_release_is_a_component_change_of_its_cli() {
-    let image = image(vec![TaskImageComponent {
-        install: None,
-        ..component("narsor-cli")
-    }]);
-    let record = published(&image, &[("narsor-cli", "0.0.1")]);
-
-    let outcome = Check::new(&image, Some(&record)).run(&docker(), &scripts(&[]));
-
-    assert_eq!(
-        outcome.findings,
-        [Finding::ComponentChanged {
-            component: "narsor-cli".into(),
-            from: Some("0.0.1".into()),
-            to: narsor_protocol::VERSION.into(),
-        }]
-    );
-}
-
-#[test]
 fn a_failing_or_slow_version_script_makes_the_version_unknown_without_a_proposal() {
     let image = image(vec![component("claude-code")]);
     let record = published(&image, &[("claude-code", "2.1.0")]);
@@ -203,6 +184,7 @@ fn a_failing_or_slow_version_script_makes_the_version_unknown_without_a_proposal
                 baseline_generation: Some(1),
                 findings: outcome.findings,
                 warnings: outcome.warnings,
+                needs_no_image_build: false,
             }),
             ..TaskImageState::default()
         };
@@ -338,8 +320,8 @@ fn an_added_component_is_a_definition_change_with_its_version() {
 /// manual check runs it and accepts its hash.
 #[test]
 fn an_automatic_check_does_not_run_an_unaccepted_set_script_and_a_manual_one_accepts_it() {
-    let published_image = image(vec![component("glab")]);
-    let record = published(&published_image, &[("glab", "1.52.0")]);
+    let published_image = image(vec![component("team/glab")]);
+    let record = published(&published_image, &[("team/glab", "1.52.0")]);
     let mut current = published_image.clone();
     current.components[0].version = Some("version glab --from-set".into());
     let hash = version_script_hash("version glab --from-set");
@@ -349,14 +331,14 @@ fn an_automatic_check_does_not_run_an_unaccepted_set_script_and_a_manual_one_acc
         Ok("1.53.0".to_string())
     };
     let mut automatic = Check::new(&current, Some(&record));
-    automatic.set_scripts = BTreeSet::from(["glab".to_string()]);
+    automatic.set_components = BTreeSet::from(["team/glab".to_string()]);
 
     let outcome = automatic.run(&docker(), &runner);
 
     assert_eq!(
         outcome.findings,
         [Finding::ScriptNotAccepted {
-            component: "glab".into(),
+            component: "team/glab".into(),
             script_hash: hash.clone(),
         }]
     );
@@ -373,10 +355,10 @@ fn an_automatic_check_does_not_run_an_unaccepted_set_script_and_a_manual_one_acc
         outcome.findings,
         [
             Finding::ScriptChanged {
-                component: "glab".into()
+                component: "team/glab".into()
             },
             Finding::ComponentChanged {
-                component: "glab".into(),
+                component: "team/glab".into(),
                 from: Some("1.52.0".into()),
                 to: "1.53.0".into(),
             },
@@ -422,4 +404,270 @@ fn without_a_published_record_everything_is_new() {
         ]
     );
     assert_eq!(outcome.base_digest, Some(digest('a')));
+}
+
+/// A component with only the secret `name`, delivered as `env`.
+fn secret_only(component: &str, name: &str, env: &str) -> TaskImageComponent {
+    TaskImageComponent {
+        name: component.into(),
+        install: None,
+        version: None,
+        secrets: vec![ComponentSecret {
+            name: name.into(),
+            delivery: SecretDelivery::Env(env.into()),
+        }],
+        home: Vec::new(),
+    }
+}
+
+fn env_secret(name: &str, env: &str) -> TaskImageSecret {
+    TaskImageSecret {
+        name: name.into(),
+        env: Some(env.into()),
+        file: None,
+    }
+}
+
+/// The owner reads from the check which secrets a publication gives and
+/// takes away.
+#[test]
+fn changed_secrets_are_reported_by_component() {
+    let before = image(vec![
+        component("glab"),
+        secret_only("jira", "jira-token", "JIRA_TOKEN"),
+        secret_only("gone", "old-token", "OLD_TOKEN"),
+    ]);
+    let record = published(&before, &[("glab", "1.52.0")]);
+    let now = image(vec![
+        component("glab"),
+        secret_only("jira", "jira-token", "JIRA_API_TOKEN"),
+    ]);
+
+    let outcome = Check::new(&now, Some(&record)).run(&docker(), &scripts(&[("glab", "1.52.0")]));
+
+    assert_eq!(
+        outcome.findings,
+        [
+            Finding::DefinitionChanged,
+            Finding::SecretsChanged {
+                component: "jira".into(),
+                added: vec![env_secret("jira-token", "JIRA_API_TOKEN")],
+                removed: vec![env_secret("jira-token", "JIRA_TOKEN")],
+            },
+            Finding::SecretsChanged {
+                component: "gone".into(),
+                added: Vec::new(),
+                removed: vec![env_secret("old-token", "OLD_TOKEN")],
+            },
+        ]
+    );
+}
+
+/// R15: a build keeps the published image exactly when it would make the
+/// same image for the same place.
+#[test]
+fn the_published_image_is_kept_only_for_the_same_content_and_place() {
+    let base = image(vec![component("glab"), component("uv")]);
+    let registry = |prefix: &str| {
+        Some(BuildPlace::Registry {
+            prefix: Some(prefix.into()),
+        })
+    };
+    let docker = docker();
+    let local_id = docker.add_image("task:1", BTreeMap::new());
+    let local = TaskImageReference::Local {
+        id: local_id,
+        daemon_id: DAEMON_ID.into(),
+    };
+    let missing = TaskImageReference::Local {
+        id: digest('e'),
+        daemon_id: DAEMON_ID.into(),
+    };
+    let mut other_daemon = local.clone();
+    if let TaskImageReference::Local { daemon_id, .. } = &mut other_daemon {
+        *daemon_id = "OTHER".into();
+    }
+    let pushed = TaskImageReference::Registry {
+        reference: format!("r.example/team/narsor-task-image@{}", digest('f')),
+    };
+    let mut with_secret = base.clone();
+    with_secret
+        .components
+        .insert(1, secret_only("jira", "jira-token", "JIRA_TOKEN"));
+    let mut reordered = base.clone();
+    reordered.components.reverse();
+    let mut script = base.clone();
+    script.components[0].install = Some("other\n".into());
+    let mut fewer = base.clone();
+    fewer.components.pop();
+    let same = ("1.52.0", 'a', 1000);
+    let cases = [
+        ("same", &base, same, &local, Some(BuildPlace::Local), true),
+        ("no target", &base, same, &local, None, true),
+        (
+            "only a secret",
+            &with_secret,
+            same,
+            &local,
+            Some(BuildPlace::Local),
+            true,
+        ),
+        (
+            "order",
+            &reordered,
+            same,
+            &local,
+            Some(BuildPlace::Local),
+            false,
+        ),
+        (
+            "script",
+            &script,
+            same,
+            &local,
+            Some(BuildPlace::Local),
+            false,
+        ),
+        (
+            "component gone",
+            &fewer,
+            same,
+            &local,
+            Some(BuildPlace::Local),
+            false,
+        ),
+        (
+            "version",
+            &base,
+            ("1.53.0", 'a', 1000),
+            &local,
+            Some(BuildPlace::Local),
+            false,
+        ),
+        (
+            "base digest",
+            &base,
+            ("1.52.0", 'b', 1000),
+            &local,
+            Some(BuildPlace::Local),
+            false,
+        ),
+        (
+            "user",
+            &base,
+            ("1.52.0", 'a', 1001),
+            &local,
+            Some(BuildPlace::Local),
+            false,
+        ),
+        (
+            "removed from Docker",
+            &base,
+            same,
+            &missing,
+            Some(BuildPlace::Local),
+            false,
+        ),
+        (
+            "other daemon",
+            &base,
+            same,
+            &other_daemon,
+            Some(BuildPlace::Local),
+            false,
+        ),
+        (
+            "local for a registry",
+            &base,
+            same,
+            &local,
+            registry("r.example/team"),
+            false,
+        ),
+        (
+            "same prefix",
+            &base,
+            same,
+            &pushed,
+            registry("r.example/team"),
+            true,
+        ),
+        (
+            "other prefix",
+            &base,
+            same,
+            &pushed,
+            registry("r.example/te"),
+            false,
+        ),
+        (
+            "registry for local",
+            &base,
+            same,
+            &pushed,
+            Some(BuildPlace::Local),
+            false,
+        ),
+        (
+            "unknown prefix",
+            &base,
+            same,
+            &pushed,
+            Some(BuildPlace::Registry { prefix: None }),
+            true,
+        ),
+    ];
+    for (case, definition, (glab, base_digest, uid), reference, place, kept) in cases {
+        let mut record = published(&base, &[("glab", "1.52.0"), ("uv", "0.9")]);
+        record.image = reference.clone();
+        let outcome = CheckOutcome {
+            base_digest: Some(digest(base_digest)),
+            versions: BTreeMap::from([
+                ("glab".to_string(), glab.to_string()),
+                ("uv".to_string(), "0.9".to_string()),
+            ]),
+            ..CheckOutcome::default()
+        };
+        let target = BuildTarget {
+            place,
+            user: Some(ImageUser { uid, gid: 1000 }),
+        };
+
+        let reused = reusable_record(
+            definition,
+            Some(&record),
+            &outcome,
+            &target,
+            &docker,
+            &docker.check_available(),
+        );
+
+        assert_eq!(reused.is_some(), kept, "{case}");
+    }
+}
+
+/// An image of an older version still holds the `narsor-cli` that its build
+/// copied, so a definition without it is a new image.
+#[test]
+fn an_image_with_the_removed_narsor_cli_component_is_built_again() {
+    let image = image(vec![component("glab")]);
+    let mut record = published(&image, &[("glab", "1.52.0")]);
+    let mut narsor_cli = record.components[0].clone();
+    narsor_cli.name = "narsor-cli".into();
+    narsor_cli.version = Some("0.9.0".into());
+    narsor_cli.script_hash = hash_of_scripts(None, None);
+    record.components.push(narsor_cli);
+
+    let docker = docker();
+    docker.set_unreachable(true);
+    let reused = reusable_record(
+        &image,
+        Some(&record),
+        &CheckOutcome::default(),
+        &BuildTarget::default(),
+        &docker,
+        &docker.check_available(),
+    );
+
+    assert_eq!(reused, None);
 }

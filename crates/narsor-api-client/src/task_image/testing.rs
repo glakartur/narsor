@@ -164,7 +164,7 @@ pub struct FakeController {
 impl FakeController {
     pub fn new(state_root: &Path) -> Self {
         Self {
-            store: TaskImageStateStore::new(state_root),
+            store: TaskImageStateStore::new(state_root, RuntimeKind::Runner),
             findings: Mutex::new(Vec::new()),
             image: Mutex::new(registry_image('a')),
             checks: Mutex::new(Vec::new()),
@@ -202,6 +202,7 @@ impl ImageController for FakeController {
                         baseline_generation: generation,
                         findings,
                         warnings: Vec::new(),
+                        needs_no_image_build: false,
                     })
                 })
                 .map_err(TaskImageError::state)?;
@@ -235,6 +236,7 @@ impl ImageController for FakeController {
                         baseline_generation: generation,
                         findings: Vec::new(),
                         warnings: Vec::new(),
+                        needs_no_image_build: false,
                     });
                 })
                 .map_err(TaskImageError::state)?;

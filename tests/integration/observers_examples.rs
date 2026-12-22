@@ -24,6 +24,8 @@ use narsor_engine::observers::{
     parse_script_output, ScriptChoice, ScriptEntry, ScriptOutput, ScriptVariable,
     SCRIPT_CONTRACT_VERSION,
 };
+use narsor_model::domain::runtime_catalog::load_runtime;
+use narsor_protocol::controller::RuntimeKind;
 use serde_json::{json, Value};
 
 /// The example catalogue of the repository.
@@ -54,31 +56,28 @@ fn the_example_catalog_loads_with_no_problems() {
     assert!(!load.automations["jira-new-issues"].has(HookPhase::In));
 }
 
-/// The example `runtime/runtime.yaml` defines a task image for the Docker work mode
-/// whose scripts are files of the catalogue: it has no problem and seals
-/// with every script's text, in the order the image installs them.
+/// The example runtimes load with the scripts of their components, in the
+/// order the images install them.
 #[test]
-fn the_example_task_image_seals_with_its_scripts() {
-    let runtime_dir = example_catalog().join("runtime");
-    let runtime: narsor_engine::environment::RuntimeCatalog = serde_yaml::from_str(
-        &std::fs::read_to_string(runtime_dir.join("runtime.yaml")).expect("runtime.yaml exists"),
-    )
-    .expect("runtime.yaml parses");
-    assert_eq!(runtime.problems(), Vec::<String>::new());
+fn the_example_catalogue_defines_both_runtimes() {
+    for (kind, expected) in [
+        (
+            RuntimeKind::Runner,
+            &["base-tools", "claude-code", "glab"][..],
+        ),
+        (RuntimeKind::Automation, &["base-tools", "glab"][..]),
+    ] {
+        let runtime = load_runtime(&example_catalog(), kind)
+            .unwrap_or_else(|error| panic!("{kind}: {error}"));
 
-    let sealed = runtime
-        .task_image
-        .expect("a task image")
-        .seal(&runtime_dir, Some(&example_catalog().join("sets")))
-        .expect("every script loads");
-
-    let names: Vec<&str> = sealed.components.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["base-tools", "narsor-cli", "claude-code", "glab"]);
-    assert!(sealed.components[2]
-        .install
-        .as_ref()
-        .is_some_and(|script| script.contains("/usr/local/bin/claude")));
-    assert!(sealed.components[2].version.is_some());
+        let names: Vec<&str> = runtime
+            .image
+            .components
+            .iter()
+            .map(|component| component.name.as_str())
+            .collect();
+        assert_eq!(names, expected, "{kind}");
+    }
 }
 
 /// A temporary directory with a fake source and a stand-in `narsor-cli`.

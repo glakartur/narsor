@@ -9,6 +9,7 @@ use std::{
 };
 
 use clap::{Args, ValueEnum};
+use narsor_shared::catalog_paths::OLD_RUNTIME_FILES;
 use serde_yaml::{Mapping, Value};
 
 use crate::{
@@ -45,15 +46,36 @@ type DockerCheck<'a> = &'a dyn Fn() -> std::result::Result<String, String>;
 /// The secret the example task image gives Claude Code its token from.
 const CLAUDE_TOKEN_SECRET: &str = "claude-token";
 
-/// The example catalogue's task image (docs/user/local-docker.md).
-const EXAMPLE_RUNTIME: &str = include_str!("../../examples/catalog/runtime/runtime.yaml");
-
-/// The scripts of the components `init` keeps from the example task image,
-/// by their path in the catalogue.
-const TASK_IMAGE_SCRIPTS: &[(&str, &str)] = &[
+/// The example catalogue's runtime files (docs/user/local-docker.md), by
+/// their name in the runtime directory.
+const EXAMPLE_RUNTIMES: [(&str, &str); 2] = [
     (
-        "components/base-tools.sh",
-        include_str!("../../examples/catalog/runtime/components/base-tools.sh"),
+        RUNNER_FILE,
+        include_str!("../../examples/catalog/runtime/runtime-runner.yaml"),
+    ),
+    (
+        "runtime-automation.yaml",
+        include_str!("../../examples/catalog/runtime/runtime-automation.yaml"),
+    ),
+];
+
+/// The file of the runtime of tasks.
+const RUNNER_FILE: &str = "runtime-runner.yaml";
+
+/// The files of the example's components, by their path in the runtime
+/// directory.
+const EXAMPLE_COMPONENTS: &[(&str, &str)] = &[
+    (
+        "components/base-tools/component.yaml",
+        include_str!("../../examples/catalog/runtime/components/base-tools/component.yaml"),
+    ),
+    (
+        "components/base-tools/install.sh",
+        include_str!("../../examples/catalog/runtime/components/base-tools/install.sh"),
+    ),
+    (
+        "components/claude-code/component.yaml",
+        include_str!("../../examples/catalog/runtime/components/claude-code/component.yaml"),
     ),
     (
         "components/claude-code/install.sh",
@@ -63,12 +85,23 @@ const TASK_IMAGE_SCRIPTS: &[(&str, &str)] = &[
         "components/claude-code/version.sh",
         include_str!("../../examples/catalog/runtime/components/claude-code/version.sh"),
     ),
+    (
+        "components/glab/component.yaml",
+        include_str!("../../examples/catalog/runtime/components/glab/component.yaml"),
+    ),
+    (
+        "components/glab/install.sh",
+        include_str!("../../examples/catalog/runtime/components/glab/install.sh"),
+    ),
+    (
+        "components/glab/version.sh",
+        include_str!("../../examples/catalog/runtime/components/glab/version.sh"),
+    ),
 ];
 
-/// Where the example's components `init` leaves out begin: they need tokens
-/// a new installation does not have, and a task refuses to start without
-/// them.
-const EXAMPLE_OPTIONAL_COMPONENTS: &str = "    - name: glab\n";
+/// The component `init` writes but does not list: it needs a token a new
+/// installation does not have, and a task refuses to start without it.
+const EXAMPLE_OPTIONAL_COMPONENT: &str = "  - glab\n";
 
 fn role_name(role: InitRole) -> &'static str {
     match role {
@@ -226,10 +259,7 @@ fn run_with(
     } else {
         write_new_atomic(&target, contents.as_bytes(), 0o600)?;
     }
-    let task_image = docker_catalog
-        .as_deref()
-        .map(write_task_image)
-        .transpose()?;
+    let task_image = docker_catalog.as_deref().map(write_runtimes).transpose()?;
 
     println!("Configured the {} role.", role_name(role));
     if keep_existing {
@@ -416,17 +446,12 @@ fn controller_docker_check() -> std::result::Result<String, String> {
     }
 }
 
-/// The task image `init` writes: the example's, without the components
-/// that need tokens beyond Claude Code's.
-fn initial_runtime() -> String {
-    let kept = EXAMPLE_RUNTIME
-        .split_once(EXAMPLE_OPTIONAL_COMPONENTS)
-        .map_or(EXAMPLE_RUNTIME, |(kept, _)| kept);
-    kept.replacen(
-        "# The runtime catalogue: copy this directory, with components/, to\n\
-         # {catalog}/runtime/. Script paths are relative to this directory.",
-        "# The runtime catalogue, written by `narsor-cli init` from the example catalogue.\n\
-         # Script paths are relative to this directory.",
+/// The runtime file `init` writes from `example`: without the component
+/// that needs a token beyond Claude Code's.
+fn initial_runtime(example: &str) -> String {
+    example.replace(EXAMPLE_OPTIONAL_COMPONENT, "").replacen(
+        ": copy this directory, with components/, to\n# {catalog}/runtime/.",
+        ", written by `narsor-cli init` from the example\n# catalogue.",
         1,
     )
 }
@@ -438,14 +463,12 @@ fn runtime_dir(catalog: &Path) -> PathBuf {
     catalog.join("runtime")
 }
 
-/// The runtime catalogue file `catalog` already has in the runtime
-/// directory.
+/// A runtime file `catalog` already has, also one of an older version.
 fn existing_runtime_file(catalog: &Path) -> Result<Option<PathBuf>> {
-    let candidates = [
-        runtime_dir(catalog).join("runtime.yaml"),
-        runtime_dir(catalog).join("runtime.yml"),
-    ];
-    for file in candidates {
+    let names = OLD_RUNTIME_FILES
+        .into_iter()
+        .chain(EXAMPLE_RUNTIMES.iter().map(|(name, _)| *name));
+    for file in names.map(|name| runtime_dir(catalog).join(name)) {
         if path_exists(&file)? {
             return Ok(Some(file));
         }
@@ -453,39 +476,54 @@ fn existing_runtime_file(catalog: &Path) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
-/// Writes the task image into `catalog/runtime/` when the catalogue has
-/// no runtime catalogue. Returns the runtime catalogue file and whether it
-/// was written now. An existing file is never replaced.
-fn write_task_image(catalog: &Path) -> Result<(PathBuf, bool)> {
+/// Writes both runtime files and the example's components into
+/// `catalog/runtime/` when the catalogue has no runtime file. Returns the
+/// file of the tasks' runtime, or the existing file, and whether it was
+/// written now. An existing file is never replaced.
+fn write_runtimes(catalog: &Path) -> Result<(PathBuf, bool)> {
     if let Some(existing) = existing_runtime_file(catalog)? {
         return Ok((existing, false));
     }
     let runtime_dir = runtime_dir(catalog);
-    for (path, script) in TASK_IMAGE_SCRIPTS {
+    for (path, text) in EXAMPLE_COMPONENTS {
         let target = runtime_dir.join(path);
         if path_exists(&target)? {
             println!("Left unchanged: {}", target.display());
         } else {
-            write_new_atomic(&target, script.as_bytes(), 0o644)?;
+            write_new_atomic(&target, text.as_bytes(), 0o644)?;
         }
     }
-    let runtime = runtime_dir.join("runtime.yaml");
-    write_new_atomic(&runtime, initial_runtime().as_bytes(), 0o644)?;
-    Ok((runtime, true))
+    for (name, example) in EXAMPLE_RUNTIMES {
+        write_new_atomic(
+            &runtime_dir.join(name),
+            initial_runtime(example).as_bytes(),
+            0o644,
+        )?;
+    }
+    Ok((runtime_dir.join(RUNNER_FILE), true))
 }
 
 fn print_docker_steps(runtime: &Path, runtime_written: bool) {
     if runtime_written {
-        println!("Task image: {}", runtime.display());
+        println!("Runtime of tasks: {}", runtime.display());
     } else {
-        println!("Existing task image left unchanged: {}", runtime.display());
+        println!(
+            "Existing runtime file left unchanged: {}",
+            runtime.display()
+        );
+    }
+    if OLD_RUNTIME_FILES.iter().any(|name| runtime.ends_with(name)) {
+        println!(
+            "It has the format of an older Narsor, which is not read any more: \
+             `narsor-cli image check` says how to move it."
+        );
     }
     println!("\nNext steps for the docker work mode:");
     println!("  1. claude setup-token   (prints a long-lived token; save it to a file)");
     println!("  2. narsor-cli secret set {CLAUDE_TOKEN_SECRET} < token-file");
     println!(
-        "  3. Add the tools your tasks need to {}",
-        runtime.display()
+        "  3. Add the components your tasks need to {RUNNER_FILE}, and those of your automations \
+         to runtime-automation.yaml"
     );
     println!("See docs/user/local-docker.md.");
 }
@@ -806,7 +844,7 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
     (
         SettingKey::LocalControllerCatalog,
         "\"\"",
-        "Catalogue this local controller reads runtime.yaml and profiles from; empty: the \
+        "Catalogue this local controller reads runtime files and profiles from; empty: the \
          server's catalogue.",
     ),
     (
@@ -1873,6 +1911,9 @@ fn directories_outside(config_path: &Path, data_dir: &Path) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use narsor_model::domain::runtime_catalog::load_runtime;
+    use narsor_protocol::controller::RuntimeKind;
+
     use super::*;
 
     const PATH: &str = "/etc/narsor/config.yaml";
@@ -2184,7 +2225,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_docker_mode_writes_the_setting_and_a_task_image_the_controller_can_seal() {
+    fn explicit_docker_mode_writes_the_setting_and_two_runtimes_the_controller_can_load() {
         for (case, check) in [
             ("ready", docker_ready as fn() -> _),
             ("unavailable", docker_missing),
@@ -2208,27 +2249,32 @@ mod tests {
             assert!(all_on.contains("home: private"), "{case}: {all_on}");
 
             let catalog = install.catalog();
-            assert!(!catalog.join("runtime.yaml").exists(), "{case}");
-            let runtime: narsor_engine::environment::RuntimeCatalog = serde_yaml::from_str(
-                &fs::read_to_string(catalog.join("runtime/runtime.yaml")).unwrap(),
-            )
-            .unwrap();
-            assert_eq!(runtime.problems(), Vec::<String>::new(), "{case}");
-            let task_image = runtime.task_image.expect("task image written");
-            let names: Vec<&str> = task_image
-                .components
-                .iter()
-                .map(|component| component.name.as_str())
-                .collect();
-            assert_eq!(names, ["base-tools", "narsor-cli", "claude-code"], "{case}");
+            for (kind, expected) in [
+                (RuntimeKind::Runner, &["base-tools", "claude-code"][..]),
+                (RuntimeKind::Automation, &["base-tools"][..]),
+            ] {
+                let runtime = load_runtime(&catalog, kind)
+                    .unwrap_or_else(|error| panic!("{case}, {kind}: {error}"));
+                let names: Vec<&str> = runtime
+                    .image
+                    .components
+                    .iter()
+                    .map(|component| component.name.as_str())
+                    .collect();
+                assert_eq!(names, expected, "{case}, {kind}");
+                let text = fs::read_to_string(
+                    narsor_engine::persistence::paths::CatalogPaths::new(&catalog)
+                        .runtime_file(kind),
+                )
+                .unwrap();
+                assert!(text.contains("written by `narsor-cli init`"), "{text}");
+            }
             assert!(
-                task_image
-                    .seal(&catalog.join("runtime"), Some(&catalog.join("sets")))
-                    .is_ok(),
-                "{case}: the component scripts are in the runtime directory"
+                catalog
+                    .join("runtime/components/glab/component.yaml")
+                    .is_file(),
+                "{case}: the owner only adds the name"
             );
-            assert!(initial_runtime().contains(&format!("name: {CLAUDE_TOKEN_SECRET}")));
-            assert!(initial_runtime().starts_with("# The runtime catalogue, written by"));
         }
     }
 
@@ -2236,11 +2282,7 @@ mod tests {
     fn rerun_keeps_the_configuration_and_an_existing_task_image() {
         let layout = narsor_engine::persistence::paths::CatalogPaths::new("/c");
         assert_eq!(runtime_dir(Path::new("/c")), layout.runtime_dir());
-        assert_eq!(
-            layout.runtime_file(),
-            runtime_dir(Path::new("/c")).join("runtime.yaml")
-        );
-        for existing in ["runtime/runtime.yaml", "runtime/runtime.yml"] {
+        for existing in ["runtime/runtime-runner.yaml", "runtime/runtime.yml"] {
             let install = Installation::new("rerun");
             // The catalogue the existing file names, not the default one.
             let catalog = install.root.join("elsewhere");
@@ -2248,7 +2290,7 @@ mod tests {
             fs::write(install.config(), &config).unwrap();
             let file = catalog.join(existing);
             fs::create_dir_all(file.parent().unwrap()).unwrap();
-            let custom = b"task_image:\n  base: alpine:3\n  components: []\n";
+            let custom = b"base: alpine:3\n";
             fs::write(&file, custom).unwrap();
 
             install
@@ -2299,7 +2341,7 @@ mod tests {
                 "{flag:?}"
             );
             assert_eq!(
-                catalog.join("runtime/runtime.yaml").is_file(),
+                catalog.join("runtime/runtime-runner.yaml").is_file(),
                 flag.is_none(),
                 "{flag:?}"
             );
