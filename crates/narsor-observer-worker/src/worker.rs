@@ -388,6 +388,10 @@ pub enum WorkerStop {
     /// The control plane refused the worker's key: one of an earlier start,
     /// or no worker key at all. Polling on would not change that.
     CredentialRefused(ClientError),
+    /// The server at this URL has no worker routes: its public listener does
+    /// not serve them when it has an internal one. Polling on would not
+    /// change that.
+    NoWorkerRoutes(String),
     /// A claim failed (with `--once`).
     Claim(ClientError),
 }
@@ -399,6 +403,13 @@ impl std::fmt::Display for WorkerStop {
                 f,
                 "the control plane refused the worker key (one of an earlier start of the \
                  worker?): {error}"
+            ),
+            // One line: a controller shows the last line of the output.
+            WorkerStop::NoWorkerRoutes(server) => write!(
+                f,
+                "{server} does not serve the automation worker (404): use the URL of the \
+                 server's internal listener (server.internal.bind), or set \
+                 server.observer.placement: server"
             ),
             WorkerStop::Claim(error) => write!(f, "could not claim a run: {error}"),
         }
@@ -473,6 +484,9 @@ impl<A: WorkerApi, R: ScriptRunner> Worker<A, R> {
                 Ok(None) => pause.saturating_sub(started.elapsed()),
                 Err(error @ (ClientError::Unauthorized | ClientError::Forbidden)) => {
                     return Err(WorkerStop::CredentialRefused(error));
+                }
+                Err(ClientError::NotFound) => {
+                    return Err(WorkerStop::NoWorkerRoutes(self.options.server.clone()));
                 }
                 Err(error) if once => return Err(WorkerStop::Claim(error)),
                 Err(error) => {

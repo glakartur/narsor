@@ -252,9 +252,9 @@ passes the API to (`local` = the local daemon, or the server's URL), and
 whose token goes to that server (`server` = its own, `passthrough` = the
 browser's). `web.token` is this choice of mode, not a token.
 
-The `server.observer` group tells the server whether to start the observer
-worker, which runs the scripts of the catalogue's automations, and how; see
-[The observer worker](../operations/observer-worker.md).
+The `server.observer` group enables the observer worker, which runs the
+scripts of the catalogue's automations. The server or a controller runs it; see
+[Where the worker runs](../operations/observer-worker.md#where-the-worker-runs).
 `server.observer.secrets_dir` is one flat directory with one file per secret
 name (`{secrets_dir}/{name}`), accessible to its owner only (`0700`). A
 script gets only the secrets its automation declares in `automation.yaml`
