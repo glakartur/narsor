@@ -33,6 +33,7 @@ pub mod claude_profile;
 pub mod config;
 pub mod dns_name;
 pub mod git;
+pub mod home_files;
 pub mod kube_access;
 pub mod kubernetes_backend;
 pub mod pkce;

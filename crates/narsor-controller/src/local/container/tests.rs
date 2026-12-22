@@ -126,7 +126,13 @@ fn only_a_loader_failure_reads_as_a_runner_that_cannot_run_in_the_image() {
 
 /// The Docker work mode against the in-memory Docker.
 mod containers {
-    use narsor_controller_runtime::backend::{RunnerCredential, WorkerLaunch, WorkerPhase};
+    use crate::local::backend::LocalBackendConfig;
+    use narsor_controller_runtime::backend::{
+        RunnerCredential, WorkerLaunch, WorkerPhase, WorkerSpec,
+    };
+    use narsor_controller_runtime::environment::{
+        CatalogLayout, ControllerKind, EnvironmentConfig, SecretLocator,
+    };
     use std::sync::mpsc;
 
     use super::*;
@@ -235,6 +241,13 @@ mod containers {
                 automation_secrets: Some(self.root().join("automation-secrets")),
                 start_window: DEFAULT_START_WINDOW,
             });
+            LocalBackend::new(config)
+        }
+
+        /// The Docker mode's backend with its configuration changed.
+        fn backend_with(&self, change: impl FnOnce(&mut LocalBackendConfig)) -> LocalBackend {
+            let mut config = (*self.backend(true).config).clone();
+            change(&mut config);
             LocalBackend::new(config)
         }
 
@@ -423,6 +436,18 @@ mod containers {
         }
     }
 
+    /// What a controller assembles environments from, with `catalog_dir`.
+    fn catalog_at(catalog_dir: &Path) -> EnvironmentConfig {
+        EnvironmentConfig {
+            catalog_dir: catalog_dir.to_path_buf(),
+            catalog_layout: CatalogLayout::Tree,
+            kind: ControllerKind::Local {
+                workspace_roots: Vec::new(),
+            },
+            secret_locator: SecretLocator::ByName,
+        }
+    }
+
     /// The last automation worker that ran.
     fn worker_run(fixture: &Fixture) -> Option<RunRequest> {
         fixture
@@ -432,10 +457,19 @@ mod containers {
             .rfind(|run| run.program.ends_with("narsor-observer-worker"))
     }
 
+    /// The published image of the automations with `components`.
+    fn worker_spec(fixture: &Fixture, components: serde_json::Value) -> WorkerSpec {
+        WorkerSpec {
+            image: fixture.published.clone(),
+            secrets: vec!["gitlab-token=env:GITLAB_TOKEN".parse().unwrap()],
+            home: serde_json::from_value(components).unwrap(),
+        }
+    }
+
     fn worker_launch(fixture: &Fixture, incarnation: &str) -> WorkerLaunch {
         WorkerLaunch {
             incarnation: incarnation.into(),
-            image: fixture.published.clone(),
+            worker: worker_spec(fixture, serde_json::json!([])),
             control_plane_url: "http://127.0.0.1:4100".into(),
             credential: RunnerCredential::new("nsw.worker-secret"),
         }
@@ -476,9 +510,20 @@ mod containers {
             .iter()
             .filter(|mount| mount.target.starts_with("/opt/narsor/bin"))
             .collect();
-        assert_eq!(programs.len(), 1, "narsor-cli comes from the image");
-        assert!(programs[0].read_only);
-        assert!(programs[0].source.ends_with("narsor-observer-worker"));
+        let sources: Vec<_> = programs.iter().map(|mount| mount.source.clone()).collect();
+        assert_eq!(
+            sources,
+            [
+                fixture.root().join("narsor-observer-worker"),
+                fixture.root().join("narsor-cli")
+            ],
+            "both programs are the host's"
+        );
+        assert!(programs.iter().all(|mount| mount.read_only));
+        assert_eq!(
+            arg_after(&worker, "--deliver-secret"),
+            ["gitlab-token=env:GITLAB_TOKEN"]
+        );
         let given = worker
             .mounts
             .iter()
@@ -555,6 +600,104 @@ mod containers {
             .is_complete());
         assert_eq!(backend.observe_automation_worker().await.unwrap(), None);
         assert!(!given.exists());
+    }
+
+    /// Covers AE2: the scripts follow the owner's file, also when a tool
+    /// replaces it, and lose it once the owner or the definition drops it.
+    #[tokio::test]
+    async fn host_files_of_the_automations_follow_the_owners_and_this_computers_definition() {
+        let mut fixture = Fixture::new();
+        automation_secrets(&fixture, &[]);
+        let host = fixture.root().join("home/.config/glab-cli");
+        fs::create_dir_all(&host).unwrap();
+        fs::write(host.join("config.yml"), "token: one").unwrap();
+        let runtime = fixture.root().join("catalog/runtime");
+        fs::create_dir_all(runtime.join("components/glab")).unwrap();
+        fs::write(
+            runtime.join("runtime-automation.yaml"),
+            "base: debian:trixie-slim\ncomponents: [glab]\n",
+        )
+        .unwrap();
+        let define = |home: &str| {
+            let text = format!("install: {{ inline: \"true\" }}\n{home}");
+            fs::write(runtime.join("components/glab/component.yaml"), text).unwrap();
+        };
+        define("home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }]\n");
+        fixture.scratch.backend = fixture.backend_with(|config| {
+            config.environment = Some(catalog_at(&fixture.root().join("catalog")));
+        });
+        let glab = |from: &str| {
+            serde_json::json!([{
+                "name": "glab", "home": [{ "from": from, "to": ".config/glab-cli" }],
+            }])
+        };
+        let backend = fixture.backend_ref();
+        let mut launch = worker_launch(&fixture, "worker-1");
+        launch.worker = worker_spec(&fixture, glab("~/.config/glab-cli"));
+
+        backend
+            .prepare_automation_worker(&launch.worker)
+            .await
+            .unwrap();
+        backend.create_automation_worker(&launch).await.unwrap();
+
+        let worker = worker_run(&fixture).unwrap();
+        let given = arg_after(&worker, "--home-source")[0];
+        let (inside, target) = given.split_once('=').unwrap();
+        assert_eq!(target, ".config/glab-cli");
+        let mount = worker
+            .mounts
+            .iter()
+            .find(|mount| inside.starts_with(mount.target.to_str().unwrap()))
+            .expect("a mount");
+        assert!(mount.read_only);
+        let copy = mount
+            .source
+            .join(Path::new(inside).strip_prefix(&mount.target).unwrap());
+        let seen = || fs::read_to_string(copy.join("config.yml")).unwrap();
+        assert_eq!(seen(), "token: one");
+
+        fs::write(host.join("new"), "token: two").unwrap();
+        fs::rename(host.join("new"), host.join("config.yml")).unwrap();
+        let worker = backend.observe_automation_worker().await.unwrap().unwrap();
+        assert_eq!(seen(), "token: two");
+        assert_eq!(worker.identity, launch.worker.identity());
+
+        define("");
+        backend.observe_automation_worker().await.unwrap();
+        assert!(!copy.exists(), "the definition no longer asks for it");
+        define("home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }]\n");
+        backend.observe_automation_worker().await.unwrap();
+        assert_eq!(seen(), "token: two");
+        fs::remove_dir_all(&host).unwrap();
+        backend.observe_automation_worker().await.unwrap();
+        assert!(!copy.exists(), "the owner removed it");
+
+        // A path the server made up starts no worker.
+        let foreign = worker_spec(&fixture, glab("~/.ssh"));
+        let refused = backend.prepare_automation_worker(&foreign).await;
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("~/.ssh"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_worker_without_narsor_cli_on_the_host_is_refused_with_the_file_and_the_fix() {
+        let fixture = Fixture::new();
+        let cli = fixture.root().join("narsor-cli");
+        fs::remove_file(&cli).unwrap();
+
+        let refused = fixture
+            .backend_ref()
+            .prepare_automation_worker(&worker_launch(&fixture, "worker-1").worker)
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            refused.contains(&cli.display().to_string()) && refused.contains("install"),
+            "{refused}"
+        );
+        assert!(worker_run(&fixture).is_none());
     }
 
     #[tokio::test]

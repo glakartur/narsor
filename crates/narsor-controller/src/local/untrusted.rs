@@ -24,7 +24,9 @@
 //! * a secret file must be a relative path without `..`, inside the private
 //!   HOME (the runner refuses the others too);
 //! * the same holds for the task image: its secrets and those of its
-//!   components, and the HOME target of every component's `home` copy.
+//!   components, and the HOME target of every component's `home` copy;
+//! * a component of a published image copies no host file into HOME at all:
+//!   the server picks no file of the user's.
 //!
 //! The runner program is fixed (`narsor-runner` beside the controller) and
 //! the spec has no unknown fields (the runner reads it with
@@ -36,7 +38,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use narsor_controller_runtime::backend::PreLaunch;
-use narsor_model::domain::{GitIdentity, SecretDelivery, TaskLaunchSpec, TaskRepositorySource};
+use narsor_model::domain::{
+    GitIdentity, PinnedImageComponent, SecretDelivery, TaskLaunchSpec, TaskRepositorySource,
+};
 use narsor_shared::git::{check_git_remote, RemoteWording};
 
 use super::address_approvals::{approval_problem, describe, shell_quoted, AddressApprovals};
@@ -173,6 +177,14 @@ impl UntrustedServer {
         };
         for secret in &environment.secrets {
             self.check_delivery(&secret.name, &secret.delivery)?;
+        }
+        let copies = |component: &&PinnedImageComponent| !component.home.is_empty();
+        if let Some(component) = environment.image_components.iter().find(copies) {
+            return Err(format!(
+                "component '{}' copies host files into HOME, which a control plane beyond this \
+                 machine may not ask for",
+                component.name
+            ));
         }
         let Some(image) = &environment.task_image else {
             return Ok(());
@@ -383,6 +395,34 @@ pub(super) mod tests {
             "{detail}"
         );
         assert_eq!(approvals(&dir).list().unwrap().pending.len(), 2);
+    }
+
+    #[test]
+    fn a_published_image_that_copies_host_files_into_home_is_refused() {
+        use narsor_model::domain::HomeSource;
+        let dir = Dir::new();
+        let with_home = |home: Vec<HomeSource>| {
+            let mut spec = git_spec("https://git.example.com/a.git");
+            let component = PinnedImageComponent {
+                name: "glab".into(),
+                version: None,
+                home,
+            };
+            let environment = spec.pinned_environment().unwrap().clone();
+            spec = spec.with_environment(environment.with_image_components(vec![component]));
+            server(&dir, &[]).check(&spec)
+        };
+
+        assert_eq!(with_home(Vec::new()), Ok(()));
+        let refused = with_home(vec![HomeSource {
+            from: "~/.ssh".into(),
+            to: ".ssh".into(),
+        }])
+        .unwrap_err();
+        assert!(
+            refused.contains("'glab'") && refused.contains("host files"),
+            "{refused}"
+        );
     }
 
     #[test]

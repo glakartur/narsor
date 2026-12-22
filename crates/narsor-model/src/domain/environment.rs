@@ -29,6 +29,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -575,6 +576,55 @@ impl fmt::Display for SecretDelivery {
             SecretDelivery::Env(name) => write!(f, "env {name}"),
             SecretDelivery::File(path) => write!(f, "file ~/{path}"),
         }
+    }
+}
+
+/// A mounted secret a backend asks a program to deliver by name: the runner
+/// beside the secrets of the task's environment, the automation worker to
+/// every script (`--deliver-secret`). Never a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretGrant {
+    /// The file name in the secrets directory.
+    pub name: String,
+    /// How its tool expects it.
+    pub delivery: SecretDelivery,
+}
+
+impl fmt::Display for SecretGrant {
+    /// The form [`FromStr`] reads.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.delivery {
+            SecretDelivery::Env(variable) => write!(f, "{}=env:{variable}", self.name),
+            SecretDelivery::File(path) => write!(f, "{}=file:{path}", self.name),
+        }
+    }
+}
+
+impl FromStr for SecretGrant {
+    type Err = String;
+
+    /// Parses `<name>=env:<VARIABLE>` or `<name>=file:<path relative to
+    /// HOME>`. The name is before the first `=`, so a path may hold one.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let malformed = || format!("'{value}' is not <name>=env:<VARIABLE> or <name>=file:<path>");
+        let (name, delivery) = value.split_once('=').ok_or_else(malformed)?;
+        let delivery = match delivery.split_once(':') {
+            Some(("env", variable)) => SecretDelivery::Env(variable.to_string()),
+            Some(("file", path)) => SecretDelivery::File(path.to_string()),
+            _ => return Err(malformed()),
+        };
+        if !is_reference_name(name) {
+            return Err(format!(
+                "'{value}': the secret name must be one plain path component"
+            ));
+        }
+        if let Some(problem) = delivery.problem() {
+            return Err(format!("'{value}': {problem}"));
+        }
+        Ok(Self {
+            name: name.to_string(),
+            delivery,
+        })
     }
 }
 

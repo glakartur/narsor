@@ -1,9 +1,10 @@
 //! The automation worker in the Docker work mode: one container that runs
-//! the automations' scripts from the published task image.
+//! the automations' scripts from the published image of
+//! `runtime-automation`.
 //!
-//! The worker is the host's, installed next to the controller and mounted
-//! read-only, as the runner is for a task. `narsor-cli` is part of the image
-//! (its component `narsor-cli`). The container reaches the server at the controller's own loopback URL: it
+//! The worker and `narsor-cli` are the host's, installed next to the
+//! controller and mounted read-only, as the runner is for a task. The
+//! container reaches the server at the controller's own loopback URL: it
 //! uses the host network, like a task's.
 //!
 //! What it needs is one directory of the controller's state
@@ -12,40 +13,55 @@
 //!
 //! ```text
 //! automation-worker/
-//!     worker.json         the incarnation and the image of the container
+//!     worker.json         the incarnation, the image, the identity and the
+//!                         host files of the container
 //!     mount/credential    its credential (0600)
 //!     mount/secrets/      a copy of the server's secrets directory (0700)
+//!     mount/home/<index>  a copy of each host file or directory that the
+//!                         components put into HOME (0700, files 0600)
 //! ```
 //!
-//! The copy follows the original while the worker runs, so a changed secret
-//! reaches the next script. When to create, replace and remove the worker is
+//! The copies follow the originals while the worker runs, so a changed
+//! secret or host file reaches the next script. A bind mount would not: a
+//! program that replaces a file leaves the mount with the old one. A host
+//! file is copied only when this computer's own `runtime-automation` asks
+//! for it ([`check_home_sources`]), checked again before every copy; one
+//! that may not or cannot be copied any more is taken away, and the worker
+//! reports that it is gone. When to create, replace and remove the worker is
 //! the generic controller's ([`narsor_controller_runtime::Controller`]).
 //!
 //! [`ControllerStatePaths::automation_worker_dir`]: crate::local::paths::ControllerStatePaths::automation_worker_dir
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{MutexGuard, PoisonError};
 
 use narsor_controller_runtime::backend::{
-    BackendError, BackendResult, Removal, WorkerInstance, WorkerLaunch, WorkerPhase,
+    BackendError, BackendResult, Removal, WorkerInstance, WorkerLaunch, WorkerPhase, WorkerSpec,
 };
+use narsor_model::domain::PinnedImageComponent;
+use narsor_protocol::controller::RuntimeKind;
+use narsor_shared::home_files::{mirror_home_source, mirror_secrets, remove_any};
 use serde::{Deserialize, Serialize};
 
 use super::docker::{ContainerState, Mount, RunRequest};
 use super::image::{controller_id, ImageRequest, ImageState, MANAGED_LABEL};
-use super::secrets::{create_private_dir, write_atomically};
+use super::secrets::create_private_dir;
 use super::{
-    docker_error, loader_problem, passed_env, unreachable, ContainerMode, ContainerRunners,
-    LOG_TAIL,
+    docker_error, home_source, loader_problem, passed_env, unreachable, ContainerMode,
+    ContainerRunners, LOG_TAIL,
 };
 use crate::automation_worker as worker_end;
+use crate::local::backend::check_home_sources;
 use crate::local::workload::{io_error, write_credential};
 
 /// The program of the worker, next to the runner on the host.
 const WORKER: &str = "narsor-observer-worker";
+
+/// The program scripts talk to Narsor with, next to the worker.
+const CLI: &str = "narsor-cli";
 
 /// Where it is mounted.
 const PROGRAMS_IN_CONTAINER: &str = "/opt/narsor/bin";
@@ -65,6 +81,19 @@ struct WorkerRecord {
     incarnation: String,
     /// The pinned reference the worker was created from.
     image: String,
+    /// [`WorkerSpec::identity`]; empty from an older controller.
+    #[serde(default)]
+    identity: String,
+    /// The components whose host files the worker gets.
+    #[serde(default)]
+    home: Vec<PinnedImageComponent>,
+}
+
+/// One host file or directory for the scripts' HOME.
+struct HostFiles {
+    source: PathBuf,
+    /// Where the scripts expect it, below HOME.
+    target: String,
 }
 
 /// The files of the worker below its directory.
@@ -83,6 +112,11 @@ impl WorkerFiles {
 
     fn secrets(&self) -> PathBuf {
         self.mount().join("secrets")
+    }
+
+    /// The copies of the host files, each named by its index.
+    fn home(&self) -> PathBuf {
+        self.mount().join("home")
     }
 
     fn read_record(&self) -> Option<WorkerRecord> {
@@ -133,17 +167,73 @@ impl ContainerRunners {
         self.worker_files().read_record().map(|record| record.image)
     }
 
-    pub(in crate::local) fn prepare_worker(&self, image: &str) -> BackendResult<()> {
-        let images = &self.worker_mode()?.images;
+    pub(in crate::local) fn prepare_worker(&self, worker: &WorkerSpec) -> BackendResult<()> {
+        let mode = self.worker_mode()?;
+        self.check_programs()?;
+        self.host_files(mode, &worker.home)
+            .map_err(BackendError::rejected)?;
+        let images = &mode.images;
+        let image = &worker.image;
         match images.prepare(image, ImageRequest::Waiting) {
             ImageState::Ready(_) => Ok(()),
-            ImageState::Pending => Err(BackendError::waiting("the task image is being pulled")),
+            ImageState::Pending => Err(BackendError::waiting(
+                "the image of runtime-automation is being pulled",
+            )),
             ImageState::Failed(problem) => {
                 // A failed pull is remembered until somebody asks anew.
                 images.prepare(image, ImageRequest::Launch);
                 Err(BackendError::transient(problem))
             }
         }
+    }
+
+    /// Refuses to start without a program the container gets from the host:
+    /// Docker would put an empty directory in the place of a missing file.
+    fn check_programs(&self) -> BackendResult<()> {
+        for name in [WORKER, CLI] {
+            let program = self.config.program.with_file_name(name);
+            if !program.is_file() {
+                return Err(BackendError::rejected(format!(
+                    "the automation worker needs {}, which does not exist: install {name} of this \
+                     version next to narsor-controller (dist/install.sh does)",
+                    program.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The host files that `components` put into HOME, in order; an error
+    /// when this computer does not agree to one of them.
+    fn host_files(
+        &self,
+        mode: &ContainerMode,
+        components: &[PinnedImageComponent],
+    ) -> Result<Vec<HostFiles>, String> {
+        if components.is_empty() {
+            return Ok(Vec::new());
+        }
+        let config = self.config.environment.as_ref().ok_or(
+            "runtime-automation copies host files into HOME, and this controller has no \
+             catalogue to confirm them with",
+        )?;
+        check_home_sources(
+            components,
+            &config.catalog_dir,
+            RuntimeKind::Automation,
+            self.config.own_environments_only,
+        )?;
+        let protected = self.protected(mode);
+        components
+            .iter()
+            .flat_map(|component| component.home.iter().map(move |home| (component, home)))
+            .map(|(component, home)| {
+                Ok(HostFiles {
+                    source: home_source(mode, &protected, &component.name, home)?,
+                    target: home.to.clone(),
+                })
+            })
+            .collect()
     }
 
     pub(in crate::local) fn observe_worker(&self) -> BackendResult<Option<WorkerInstance>> {
@@ -158,6 +248,8 @@ impl ContainerRunners {
         let state = docker
             .inspect_container(&name)
             .map_err(|error| docker_error(&error))?;
+        // Without a record the container is nobody's, and gets replaced.
+        let record = files.read_record().unwrap_or_default();
         let phase = match state {
             ContainerState::Missing => {
                 files.remove()?;
@@ -167,17 +259,17 @@ impl ContainerRunners {
             ContainerState::Starting => WorkerPhase::Starting,
             ContainerState::Running => {
                 self.follow_secrets(&files);
+                self.follow_host_files(&files, &record.home);
                 WorkerPhase::Running
             }
             ContainerState::Exited(code) => WorkerPhase::Ended {
                 problem: end_of(code, docker.container_logs(&name, LOG_TAIL).ok()),
             },
         };
-        // Without a record the container is nobody's, and gets replaced.
-        let record = files.read_record().unwrap_or_default();
         Ok(Some(WorkerInstance {
             incarnation: record.incarnation,
             image: record.image,
+            identity: record.identity,
             phase,
         }))
     }
@@ -185,10 +277,17 @@ impl ContainerRunners {
     pub(in crate::local) fn create_worker(&self, launch: &WorkerLaunch) -> BackendResult<()> {
         let _changes = self.lock_worker();
         let mode = self.worker_mode()?;
-        let image = match mode.images.prepare(&launch.image, ImageRequest::Waiting) {
+        let worker = &launch.worker;
+        self.check_programs()?;
+        let host_files = self
+            .host_files(mode, &worker.home)
+            .map_err(BackendError::rejected)?;
+        let image = match mode.images.prepare(&worker.image, ImageRequest::Waiting) {
             ImageState::Ready(id) => id,
             ImageState::Pending | ImageState::Failed(_) => {
-                return Err(BackendError::transient("the task image is gone again"))
+                return Err(BackendError::transient(
+                    "the image of runtime-automation is gone again",
+                ))
             }
         };
         let files = self.worker_files();
@@ -199,20 +298,37 @@ impl ContainerRunners {
         }
         write_credential(&files.mount(), &launch.credential).map_err(written)?;
         if let Some(source) = &mode.automation_secrets {
-            mirror_secrets(source, &files.secrets()).map_err(|error| {
+            let unreadable = mirror_secrets(source, &files.secrets()).map_err(|error| {
                 BackendError::transient(format!(
                     "cannot copy the automations' secrets of {}: {error}",
                     source.display()
                 ))
             })?;
+            warn_unreadable(&unreadable);
+        }
+        if !host_files.is_empty() {
+            create_private_dir(&files.home())
+                .map_err(|error| BackendError::transient(error.to_string()))?;
+        }
+        for (index, host) in host_files.iter().enumerate() {
+            mirror_home_source(&host.source, &files.home().join(index.to_string())).map_err(
+                |error| {
+                    BackendError::rejected(format!(
+                        "cannot copy {} for the automations: {error}",
+                        host.source.display()
+                    ))
+                },
+            )?;
         }
         let record = WorkerRecord {
             incarnation: launch.incarnation.clone(),
-            image: launch.image.clone(),
+            image: worker.image.clone(),
+            identity: worker.identity(),
+            home: worker.home.clone(),
         };
         let text = serde_json::to_vec(&record).map_err(|error| written(error.into()))?;
         fs::write(files.record(), text).map_err(written)?;
-        let request = self.worker_request(mode, launch, &files, image);
+        let request = self.worker_request(mode, launch, &files, &host_files, image);
         self.docker()?
             .run_container(&request)
             .map_err(|error| BackendError::transient(format!("cannot start it: {error}")))?;
@@ -233,6 +349,7 @@ impl ContainerRunners {
         mode: &ContainerMode,
         launch: &WorkerLaunch,
         files: &WorkerFiles,
+        host_files: &[HostFiles],
         image: String,
     ) -> RunRequest {
         let mut args = vec![
@@ -246,6 +363,19 @@ impl ContainerRunners {
             args.push("--secrets-dir".to_string());
             args.push(format!("{DIR_IN_CONTAINER}/secrets"));
         }
+        for secret in &launch.worker.secrets {
+            args.push("--deliver-secret".to_string());
+            args.push(secret.to_string());
+        }
+        for (index, host) in host_files.iter().enumerate() {
+            args.push("--home-source".to_string());
+            args.push(format!("{DIR_IN_CONTAINER}/home/{index}={}", host.target));
+        }
+        let program = |name: &str| Mount {
+            source: self.config.program.with_file_name(name),
+            target: Path::new(PROGRAMS_IN_CONTAINER).join(name),
+            read_only: true,
+        };
         let mut env = passed_env(std::env::vars_os(), &self.config.env);
         env.push(("HOME".to_string(), HOME_IN_CONTAINER.to_string()));
         RunRequest {
@@ -257,11 +387,8 @@ impl ContainerRunners {
             ]),
             user: mode.user,
             mounts: vec![
-                Mount {
-                    source: self.config.program.with_file_name(WORKER),
-                    target: Path::new(PROGRAMS_IN_CONTAINER).join(WORKER),
-                    read_only: true,
-                },
+                program(WORKER),
+                program(CLI),
                 Mount {
                     source: files.mount(),
                     target: DIR_IN_CONTAINER.into(),
@@ -287,60 +414,57 @@ impl ContainerRunners {
         else {
             return;
         };
-        if let Err(error) = mirror_secrets(source, &files.secrets()) {
-            tracing::warn!(%error, dir = %source.display(), "local backend: cannot copy the automations' secrets");
+        match mirror_secrets(source, &files.secrets()) {
+            Ok(unreadable) => warn_unreadable(&unreadable),
+            Err(error) => {
+                tracing::warn!(%error, dir = %source.display(), "local backend: cannot copy the automations' secrets");
+            }
+        }
+    }
+
+    /// Brings the running worker's copies of the host files of `components`
+    /// up to date. One that may not or cannot be copied is taken away: the
+    /// worker then runs no script and says so.
+    fn follow_host_files(&self, files: &WorkerFiles, components: &[PinnedImageComponent]) {
+        let Some(mode) = self.config.container_mode.as_ref() else {
+            return;
+        };
+        for (index, home) in components.iter().flat_map(split_home).enumerate() {
+            let copy = files.home().join(index.to_string());
+            let copied = self
+                .host_files(mode, std::slice::from_ref(&home))
+                .and_then(|hosts| {
+                    hosts.iter().try_for_each(|host| {
+                        mirror_home_source(&host.source, &copy).map_err(|error| error.to_string())
+                    })
+                });
+            let Err(problem) = copied else {
+                continue;
+            };
+            // Said once, when the copy goes away, not at every look.
+            if fs::symlink_metadata(&copy).is_err() {
+                continue;
+            }
+            tracing::warn!(%problem, "local backend: cannot copy a host file for the automations");
+            if let Err(error) = remove_any(&copy) {
+                tracing::warn!(%error, "local backend: cannot remove a copied host file");
+            }
         }
     }
 }
 
-/// Makes the files of `copy` (0700, each file 0600) those of `source`:
-/// changed ones are replaced whole, and one that is gone or cannot be read
-/// any more is removed, so a secret the owner took away never stays. A
-/// `source` that does not exist has no files.
-fn mirror_secrets(source: &Path, copy: &Path) -> io::Result<()> {
-    create_private_dir(copy).map_err(io::Error::other)?;
-    let entries = match fs::read_dir(source) {
-        Ok(entries) => entries.collect::<io::Result<Vec<_>>>()?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(error),
-    };
-    let mut names = BTreeSet::new();
-    for entry in entries {
-        // A hidden entry is no secret: an editor's file, a mount's versions.
-        let Some(name) = entry
-            .file_name()
-            .to_str()
-            .filter(|name| !name.starts_with('.'))
-            .map(str::to_string)
-        else {
-            continue;
-        };
-        if !fs::metadata(entry.path()).is_ok_and(|metadata| metadata.is_file()) {
-            continue;
-        }
-        let value = match fs::read(entry.path()) {
-            Ok(value) => value,
-            Err(error) => {
-                tracing::warn!(%error, secret = %name, "local backend: cannot read a secret of the automations");
-                continue;
-            }
-        };
-        if fs::read(copy.join(&name)).ok().as_ref() != Some(&value) {
-            write_atomically(copy, &name, &value).map_err(io::Error::other)?;
-        }
-        names.insert(name);
+/// `component` once per host file, so that one of them can fail alone.
+fn split_home(component: &PinnedImageComponent) -> impl Iterator<Item = PinnedImageComponent> + '_ {
+    component.home.iter().map(|home| PinnedImageComponent {
+        home: vec![home.clone()],
+        ..component.clone()
+    })
+}
+
+fn warn_unreadable(secrets: &[(String, io::Error)]) {
+    for (secret, error) in secrets {
+        tracing::warn!(%error, %secret, "local backend: cannot read a secret of the automations");
     }
-    for entry in fs::read_dir(copy)? {
-        let entry = entry?;
-        if !entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| names.contains(name))
-        {
-            fs::remove_file(entry.path())?;
-        }
-    }
-    Ok(())
 }
 
 /// Why the worker's container ended with `code`, from what it wrote.

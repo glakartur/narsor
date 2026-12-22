@@ -83,12 +83,12 @@ use narsor_protocol::controller::{
     CapabilitiesView, ConcurrencyLimitView, ConductorReadQuery, ControllerListResponse,
     ControllerView, ConversationPageQuery, CreateEnrollmentRequest, CreateRepositoryRequest,
     CreateTaskRequest, EnrollmentResponse, ExecutionDetailsResponse, ExecutionEventsQuery,
-    ExecutionEventsResponse, ExecutionStateResponse, HarnessUsageResponse, ObserverClaimResponse,
-    ObserverDecideRequest, ObserverEffectResponse, ObserverRunReport, ObserverRunResultResponse,
-    ObserverWorkerRun, OwnerCommandRequest, RepositoryBranchesResponse, RepositoryListResponse,
-    RepositoryView, SetConcurrencyLimitRequest, SubmitInputRequest, SubmitOperatorCommandRequest,
-    ValidateWorkflowRequest, ValidateWorkflowResponse, WorkflowListResponse, WorkflowSourceRequest,
-    WorkflowSourceResponse,
+    ExecutionEventsResponse, ExecutionStateResponse, HarnessUsageResponse, ObserverClaimRequest,
+    ObserverClaimResponse, ObserverDecideRequest, ObserverEffectResponse, ObserverRunReport,
+    ObserverRunResultResponse, ObserverWorkerRun, OwnerCommandRequest, RepositoryBranchesResponse,
+    RepositoryListResponse, RepositoryView, SetConcurrencyLimitRequest, SubmitInputRequest,
+    SubmitOperatorCommandRequest, ValidateWorkflowRequest, ValidateWorkflowResponse,
+    WorkflowListResponse, WorkflowSourceRequest, WorkflowSourceResponse,
 };
 use narsor_protocol::controller::{
     CatalogSetForgetHostKeyRequest, CatalogSetForgetHostKeyResponse, CatalogSetListResponse,
@@ -1055,8 +1055,12 @@ impl ApiClient {
 
     /// Claims the next due observer run, for a client holding the worker
     /// key — `POST /observer/v1/worker/claim`. `None` when no run became
-    /// due while the control plane held the request.
-    pub async fn claim_observer_run(&self) -> Result<Option<ObserverWorkerRun>, ClientError> {
+    /// due while the control plane held the request. `request` says whether
+    /// the worker can run scripts at all.
+    pub async fn claim_observer_run(
+        &self,
+        request: &ObserverClaimRequest,
+    ) -> Result<Option<ObserverWorkerRun>, ClientError> {
         let url = format!("{}/observer/v1/worker/claim", self.base_url);
         let response: ObserverClaimResponse = self
             .observed("POST", &url, async {
@@ -1064,6 +1068,7 @@ impl ApiClient {
                     .send(&self.stream_http, |http, token| {
                         http.post(url.as_str())
                             .bearer_auth(token)
+                            .json(request)
                             .timeout(OBSERVER_CLAIM_TIMEOUT)
                     })
                     .await?;

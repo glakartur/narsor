@@ -31,7 +31,7 @@ use narsor_controller::kubernetes::{
 };
 use narsor_controller_runtime::backend::{
     BackendErrorKind, ExecutionBackend, Removal, RunnerCredential, StorageState, TaskResources,
-    WorkerLaunch, WorkerPhase, WorkloadLaunch, WorkloadPhase,
+    WorkerLaunch, WorkerPhase, WorkerSpec, WorkloadLaunch, WorkloadPhase,
 };
 use narsor_engine::domain::{
     GitIdentity, ImageDigest, ImageSource, ResolvedEnvironment, ResolvedImage, ResourceProfile,
@@ -925,7 +925,11 @@ fn in_pod(quiet: &Quiet, uid: &str) -> KubernetesBackend {
 fn worker_launch(incarnation: &str) -> WorkerLaunch {
     WorkerLaunch {
         incarnation: incarnation.into(),
-        image: format!("registry.test/task@sha256:{}", "c".repeat(64)),
+        worker: WorkerSpec {
+            image: format!("registry.test/task@sha256:{}", "c".repeat(64)),
+            secrets: vec!["gitlab-token=env:GITLAB_TOKEN".parse().unwrap()],
+            home: Vec::new(),
+        },
         control_plane_url: "http://narsor-server:8081".into(),
         credential: RunnerCredential::new("nsw.worker-credential"),
     }
@@ -968,10 +972,18 @@ async fn the_automation_worker_is_one_pod_of_the_published_image_owned_by_the_co
         .pod("narsor-automation-worker")
         .expect("a Pod");
     let container = &pod["spec"]["containers"][0];
-    assert_eq!(container["image"], launch.image.as_str());
+    assert_eq!(container["image"], launch.worker.image.as_str());
     assert_eq!(
         container["command"],
         serde_json::json!(["/opt/narsor/bin/narsor-observer-worker"])
+    );
+    let args = container["args"].as_array().unwrap();
+    assert!(
+        args.ends_with(&[
+            "--deliver-secret".into(),
+            "gitlab-token=env:GITLAB_TOKEN".into()
+        ]),
+        "{args:?}"
     );
     assert_eq!(pod["spec"]["initContainers"][0]["name"], "runtime-bundle");
     let owner = &pod["metadata"]["ownerReferences"][0];
@@ -991,7 +1003,8 @@ async fn the_automation_worker_is_one_pod_of_the_published_image_owned_by_the_co
     assert_eq!(quiet.cluster.secret_names(), [credential]);
     let seen = backend.observe_automation_worker().await.unwrap().unwrap();
     assert_eq!(seen.incarnation, "worker-1");
-    assert_eq!(seen.image, launch.image);
+    assert_eq!(seen.image, launch.worker.image);
+    assert_eq!(seen.identity, launch.worker.identity());
     assert_eq!(seen.phase, WorkerPhase::Starting);
 
     // A second one cannot exist, and removal waits for the Pod to go.
@@ -1004,6 +1017,29 @@ async fn the_automation_worker_is_one_pod_of_the_published_image_owned_by_the_co
     assert!(!removal.is_complete());
     let going = backend.observe_automation_worker().await.unwrap().unwrap();
     assert_eq!(going.phase, WorkerPhase::Removing);
+}
+
+/// R8: a Pod has no host of the owner, so a component with host files gets a
+/// reason instead of a Pod.
+#[tokio::test]
+async fn a_worker_whose_runtime_copies_host_files_is_refused_and_gets_no_pod() {
+    let quiet = Quiet::with(worker_config());
+    let backend = in_pod(&quiet, "uid-1");
+    let mut launch = worker_launch("worker-1");
+    launch.worker.home = serde_json::from_value(serde_json::json!([{
+        "name": "glab",
+        "home": [{ "from": "~/.config/glab-cli", "to": ".config/glab-cli" }],
+    }]))
+    .unwrap();
+
+    for refused in [
+        backend.prepare_automation_worker(&launch.worker).await,
+        backend.create_automation_worker(&launch).await,
+    ] {
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("'glab'"), "{refused}");
+    }
+    assert!(quiet.cluster.pod("narsor-automation-worker").is_none());
 }
 
 #[test]

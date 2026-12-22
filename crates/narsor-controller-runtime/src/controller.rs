@@ -2019,8 +2019,8 @@ mod tests {
         WakeSignal, WorkerInstance, WorkerLaunch, WorkerPhase,
     };
     use narsor_protocol::controller::{
-        AutomationWorkerReport, ImageCapability, ReportResponse, RunnerProgress, TaskImageRecord,
-        TaskImageReference, WantedAutomationWorker,
+        AutomationWorkerComponent, AutomationWorkerReport, ImageCapability, ReportResponse,
+        RunnerProgress, TaskImageRecord, TaskImageReference, WantedAutomationWorker,
     };
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
@@ -2181,8 +2181,9 @@ mod tests {
             let mut state = self.state();
             assert_eq!(state.worker, None, "never two workers");
             state.worker = Some(WorkerInstance {
+                identity: launch.worker.identity(),
                 incarnation: launch.incarnation.clone(),
-                image: launch.image.clone(),
+                image: launch.worker.image.clone(),
                 phase: WorkerPhase::Starting,
             });
             state.worker_error.clone().map_or(Ok(()), Err)
@@ -2696,6 +2697,10 @@ mod tests {
 
     impl Rig {
         fn want_worker(&self, digit: char) {
+            self.want_worker_with(digit, Vec::new());
+        }
+
+        fn want_worker_with(&self, digit: char, components: Vec<AutomationWorkerComponent>) {
             *self.link.wanted_worker.lock().unwrap() = Some(WantedAutomationWorker {
                 image: TaskImageReference::Registry {
                     reference: format!(
@@ -2703,6 +2708,7 @@ mod tests {
                         digit.to_string().repeat(64)
                     ),
                 },
+                components,
             });
         }
 
@@ -2790,11 +2796,44 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_publication_that_changes_only_the_secrets_or_host_files_replaces_the_worker() {
+        let glab = |secrets: serde_json::Value, home: serde_json::Value| {
+            let component = serde_json::json!({ "name": "glab", "secrets": secrets, "home": home });
+            vec![serde_json::from_value::<AutomationWorkerComponent>(component).unwrap()]
+        };
+        let token = serde_json::json!([{ "name": "gitlab-token", "env": "GITLAB_TOKEN" }]);
+        let files = serde_json::json!([{ "from": "~/.config/glab-cli", "to": ".config/glab-cli" }]);
+        let mut rig = worker_rig('a');
+        rig.steps_for(Duration::from_secs(2)).await;
+        let mut created = 1;
+        for components in [
+            glab(token.clone(), serde_json::json!([])),
+            glab(token, files),
+        ] {
+            rig.worker_phase(WorkerPhase::Running);
+            rig.want_worker_with('a', components);
+            rig.steps_for(Duration::from_secs(30)).await;
+            assert_eq!(count(&rig.log, "remove_worker"), created);
+            rig.backend.state().worker = None;
+            rig.steps_for(Duration::from_secs(2)).await;
+            created += 1;
+            assert_eq!(count(&rig.log, "create_worker"), created);
+        }
+
+        // The same publication again changes nothing.
+        rig.worker_phase(WorkerPhase::Running);
+        rig.steps_for(Duration::from_secs(30)).await;
+        assert_eq!(count(&rig.log, "create_worker"), created);
+        assert!(rig.worker_image().unwrap().contains("aaa"));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_worker_of_an_earlier_controller_is_removed_before_a_new_one_is_created() {
         let mut rig = worker_rig('a');
         rig.backend.state().worker = Some(WorkerInstance {
             incarnation: "left-behind".into(),
             image: format!("registry.test/task@sha256:{}", "a".repeat(64)),
+            identity: String::new(),
             phase: WorkerPhase::Running,
         });
 

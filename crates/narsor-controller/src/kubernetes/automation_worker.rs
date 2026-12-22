@@ -1,5 +1,5 @@
 //! The automation worker of the instance: one Pod that runs the
-//! automations' scripts from the published task image.
+//! automations' scripts from the published image of `runtime-automation`.
 //!
 //! It has the shape of a task Pod (non-root, no capabilities, no
 //! service-account token, the runtime bundle from an init container) but
@@ -10,6 +10,9 @@
 //!   owner without such secrets has none;
 //! * a Secret with its credential, owned by the Pod like a task's launch
 //!   Secret.
+//!
+//! A component that copies host files into HOME cannot run here: a Pod has
+//! no host of the owner. No Pod is created for it, and the owner sees why.
 //!
 //! The Pod is owned by the controller's own Pod. When the gateway scales
 //! the controller to zero, Kubernetes removes the worker with it. The
@@ -29,7 +32,8 @@ use super::manifest::{
 use super::objects::Pod;
 use super::{names, parse, KubernetesBackend, KubernetesBackendConfig};
 use narsor_controller_runtime::backend::{
-    BackendError, BackendResult, Removal, WorkerInstance, WorkerLaunch, WorkerPhase, WorkloadPhase,
+    BackendError, BackendResult, Removal, WorkerInstance, WorkerLaunch, WorkerPhase, WorkerSpec,
+    WorkloadPhase,
 };
 use narsor_model::domain::ImageSpec;
 
@@ -46,8 +50,11 @@ pub const COMPONENT: &str = "automation-worker";
 /// owner creates it; the server reads its fetch secrets from it too.
 pub const SECRETS: &str = "narsor-observer-secrets";
 
-/// Annotation: the pinned task image the Pod was created from.
+/// Annotation: the pinned image the Pod was created from.
 const IMAGE_ANNOTATION: &str = "narsor.dev/task-image";
+
+/// Annotation: the [`WorkerSpec::identity`] the Pod was created for.
+const IDENTITY_ANNOTATION: &str = "narsor.dev/automation-worker-identity";
 
 /// The worker's writable HOME, in memory: scripts keep tool logins there.
 const HOME_MOUNT: &str = "/var/run/narsor/home";
@@ -80,6 +87,21 @@ pub fn pod(
     });
     let resources = json!({ "requests": amounts, "limits": amounts });
     let credential = names::launch_secret(POD, &launch.incarnation);
+    let mut args = vec![
+        "--server".to_string(),
+        launch.control_plane_url.clone(),
+        "--credential-file".to_string(),
+        format!("{LAUNCH_MOUNT}/{CREDENTIAL_KEY}"),
+        "--secrets-source".to_string(),
+        SECRETS_MOUNT.to_string(),
+        "--secrets-dir".to_string(),
+        format!("{PRIVATE_MOUNT}/secrets"),
+        "--insecure-same-user".to_string(),
+    ];
+    for secret in &launch.worker.secrets {
+        args.push("--deliver-secret".to_string());
+        args.push(secret.to_string());
+    }
     json!({
         "apiVersion": "v1",
         "kind": "Pod",
@@ -89,7 +111,8 @@ pub fn pod(
             "labels": labels(),
             "annotations": {
                 INCARNATION_ANNOTATION: launch.incarnation,
-                IMAGE_ANNOTATION: launch.image,
+                IMAGE_ANNOTATION: launch.worker.image,
+                IDENTITY_ANNOTATION: launch.worker.identity(),
             },
             "ownerReferences": [owner_reference(&owner.name, &owner.uid)],
         },
@@ -112,15 +135,9 @@ pub fn pod(
             }],
             "containers": [{
                 "name": COMPONENT,
-                "image": launch.image,
+                "image": launch.worker.image,
                 "command": [format!("{RUNTIME_MOUNT}/bin/narsor-observer-worker")],
-                "args": [
-                    "--server", launch.control_plane_url,
-                    "--credential-file", format!("{LAUNCH_MOUNT}/{CREDENTIAL_KEY}"),
-                    "--secrets-source", SECRETS_MOUNT,
-                    "--secrets-dir", format!("{PRIVATE_MOUNT}/secrets"),
-                    "--insecure-same-user",
-                ],
+                "args": args,
                 // No PATH: scripts get the bundle's directory, then the
                 // image's own PATH.
                 "env": [{ "name": "HOME", "value": HOME_MOUNT }],
@@ -187,6 +204,18 @@ fn pinned<'a>(what: &str, reference: &'a str) -> BackendResult<&'a str> {
     }
 }
 
+/// Refuses a worker whose components copy host files into HOME.
+pub(super) fn check_home(worker: &WorkerSpec) -> BackendResult<()> {
+    match worker.home.first() {
+        None => Ok(()),
+        Some(component) => Err(BackendError::rejected(format!(
+            "the component '{}' of runtime-automation copies host files into HOME, which a Pod \
+             cannot get: remove its 'home' from the definition and publish the runtime again",
+            component.name
+        ))),
+    }
+}
+
 impl KubernetesBackend {
     /// What owns the worker Pod and the runtime bundle it starts from;
     /// `None` when this controller cannot run the worker.
@@ -230,6 +259,7 @@ impl KubernetesBackend {
         Ok(Some(WorkerInstance {
             incarnation: annotation(INCARNATION_ANNOTATION),
             image: annotation(IMAGE_ANNOTATION),
+            identity: annotation(IDENTITY_ANNOTATION),
             phase,
         }))
     }
@@ -241,7 +271,8 @@ impl KubernetesBackend {
                  run the automation worker",
             )
         })?;
-        pinned("the published task image", &launch.image)?;
+        check_home(&launch.worker)?;
+        pinned("the image of runtime-automation", &launch.worker.image)?;
         let bundle = pinned("the runtime bundle", bundle)?;
         let namespace = self.client.namespace();
         let manifest = pod(&self.config, namespace, owner, bundle, launch);

@@ -73,12 +73,12 @@ pub use narsor_protocol::controller::{
     UsageStatus, MAX_USAGE_LIMITS, USAGE_STATE_LIFETIME,
 };
 pub use narsor_protocol::controller::{
-    CatalogProblemView, ObserverClaimResponse, ObserverLastRunView, ObserverMode,
-    ObserverQueueListResponse, ObserverQueueSummary, ObserverQueueView, ObserverRunErrorView,
-    ObserverRunOutcome, ObserverRunReport, ObserverRunResultResponse, ObserverSecretRef,
-    ObserverWorkerCredentialRequest, ObserverWorkerCredentialResponse, ObserverWorkerRun,
-    QueueAutomationView, QueueEntryAutomationView, QueueEntryErrorView, QueueEntryView,
-    OBSERVER_WORKER_KEY_ENV,
+    CatalogProblemView, ObserverClaimRequest, ObserverClaimResponse, ObserverLastRunView,
+    ObserverMode, ObserverQueueListResponse, ObserverQueueSummary, ObserverQueueView,
+    ObserverRunErrorView, ObserverRunOutcome, ObserverRunReport, ObserverRunResultResponse,
+    ObserverSecretRef, ObserverWorkerCredentialRequest, ObserverWorkerCredentialResponse,
+    ObserverWorkerRun, QueueAutomationView, QueueEntryAutomationView, QueueEntryErrorView,
+    QueueEntryView, OBSERVER_WORKER_KEY_ENV,
 };
 pub use narsor_protocol::controller::{
     HeartbeatRequest, ImageCapability, ImageUser, PublishTaskImageRequest, PublishedTaskImage,

@@ -25,7 +25,7 @@
 //!
 //! | route | body | answer |
 //! | --- | --- | --- |
-//! | `POST /observer/v1/worker/claim` | none | `200` [`ObserverClaimResponse`], held up to 25 s while no run is due |
+//! | `POST /observer/v1/worker/claim` | [`ObserverClaimRequest`], none from an older worker | `200` [`ObserverClaimResponse`], held up to 25 s while no run is due |
 //! | `POST /observer/v1/worker/runs/{run}/result` | [`ObserverRunReport`] | `200` [`ObserverRunResultResponse`], `404` no such run, `409` ended |
 //!
 //! The owner's read-only queue views (R21), behind the owner gate
@@ -66,8 +66,9 @@ use narsor_engine::controller_protocol::service::{
     ProtocolService, MAX_EFFECT_DATA_BYTES, MAX_STORED_LOG_BYTES,
 };
 use narsor_engine::controller_protocol::wire::{
-    CreateTaskRequest, ObserverClaimResponse, ObserverDecideRequest, ObserverEffectResponse,
-    ObserverQueueListResponse, ObserverQueueView, ObserverRunReport, ObserverRunResultResponse,
+    CreateTaskRequest, ObserverClaimRequest, ObserverClaimResponse, ObserverDecideRequest,
+    ObserverEffectResponse, ObserverQueueListResponse, ObserverQueueView, ObserverRunReport,
+    ObserverRunResultResponse,
 };
 use narsor_engine::observers::{RunId, MAX_SCRIPT_OUTPUT_BYTES};
 use narsor_engine::orchestration::OwnerRef;
@@ -77,6 +78,9 @@ type Service = Arc<ProtocolService>;
 /// Largest effect request body: the data's own limit plus room for the key
 /// and the type. Anything larger is refused before it is read.
 const MAX_EFFECT_BODY: usize = MAX_EFFECT_DATA_BYTES + 16 * 1024;
+
+/// Largest claim body: the names of missing secrets and one line of text.
+const MAX_CLAIM_BODY: usize = 64 * 1024;
 
 /// Largest result body a worker may send: the contract's stdout, the
 /// stored stderr, each of which JSON escaping may double, and room for the
@@ -212,13 +216,19 @@ async fn post_claim(
     State(service): State<Service>,
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> ProtocolResult<Json<ObserverClaimResponse>> {
     require_worker(&principal)?;
+    let request: Option<ObserverClaimRequest> = if body.is_empty() {
+        None
+    } else {
+        parse_json(&body, MAX_CLAIM_BODY, "claim")?
+    };
     let bearer = bearer_of(&headers).unwrap_or_default().to_string();
     // A long-poll: answers as soon as a run is due, or "nothing" at the
     // service's limit or the server's shutdown.
     let claimed = Arc::clone(&service)
-        .claim_observer_run_waiting(bearer)
+        .claim_observer_run_waiting(bearer, request)
         .await?;
     Ok(Json(ObserverClaimResponse {
         run: claimed.map(|claimed| claimed.into_wire()),
@@ -490,7 +500,7 @@ mod tests {
     }
 
     /// The heartbeat of a controller that runs the automation worker, with
-    /// a task image published for it.
+    /// an image of the automations published for it.
     fn report_worker(fx: &Fixture, controller: &ControllerIdentity) {
         let digest = format!("sha256:{}", "a".repeat(64));
         let publication = json!({"record": {
@@ -502,7 +512,7 @@ mod tests {
         }});
         fx.service
             .publish_task_image(
-                RuntimeKind::Runner,
+                RuntimeKind::Automation,
                 serde_json::from_value(publication).unwrap(),
             )
             .unwrap();

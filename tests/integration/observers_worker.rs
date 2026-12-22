@@ -36,8 +36,8 @@ use narsor_observer_worker::worker::{
     WorkerApi, WorkerOptions, WorkerStop, MASK, MAX_STDERR_BYTES, MAX_STDOUT_BYTES, SCRIPT_FILE,
 };
 use narsor_protocol::controller::{
-    ObserverRunOutcome, ObserverRunReport, ObserverRunResultResponse, ObserverWorkerRun,
-    OBSERVER_WORKER_KEY_ENV,
+    ObserverClaimRequest, ObserverRunOutcome, ObserverRunReport, ObserverRunResultResponse,
+    ObserverWorkerRun, OBSERVER_WORKER_KEY_ENV,
 };
 use serde_json::json;
 
@@ -221,7 +221,10 @@ fn client_error(error: ProtocolError) -> ClientError {
 }
 
 impl WorkerApi for ServiceApi {
-    fn claim(&self) -> BoxFuture<'_, Result<Option<ObserverWorkerRun>, ClientError>> {
+    fn claim<'a>(
+        &'a self,
+        _request: &'a ObserverClaimRequest,
+    ) -> BoxFuture<'a, Result<Option<ObserverWorkerRun>, ClientError>> {
         let claimed = self
             .service
             .claim_observer_run()
@@ -260,7 +263,10 @@ struct NoRunApi {
 }
 
 impl WorkerApi for NoRunApi {
-    fn claim(&self) -> BoxFuture<'_, Result<Option<ObserverWorkerRun>, ClientError>> {
+    fn claim<'a>(
+        &'a self,
+        _request: &'a ObserverClaimRequest,
+    ) -> BoxFuture<'a, Result<Option<ObserverWorkerRun>, ClientError>> {
         self.claims.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             tokio::time::sleep(self.hold).await;
@@ -277,11 +283,75 @@ impl WorkerApi for NoRunApi {
     }
 }
 
+/// A control plane that always has a run due, which it hands only to a
+/// worker that lacks nothing, and keeps what the worker says.
+struct DueApi {
+    /// The script of every run and the secrets its automation declares.
+    script: Mutex<(String, Vec<(&'static str, &'static str)>)>,
+    claims: Mutex<Vec<ObserverClaimRequest>>,
+}
+
+impl DueApi {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            script: Mutex::default(),
+            claims: Mutex::default(),
+        })
+    }
+
+    fn next(&self, script: &str, secrets: &[(&'static str, &'static str)]) {
+        *self.script.lock().unwrap() = (script.to_string(), secrets.to_vec());
+    }
+
+    fn last_claim(&self) -> ObserverClaimRequest {
+        self.claims.lock().unwrap().last().unwrap().clone()
+    }
+}
+
+impl WorkerApi for DueApi {
+    fn claim<'a>(
+        &'a self,
+        request: &'a ObserverClaimRequest,
+    ) -> BoxFuture<'a, Result<Option<ObserverWorkerRun>, ClientError>> {
+        self.claims.lock().unwrap().push(request.clone());
+        let (script, secrets) = self.script.lock().unwrap().clone();
+        let secrets: Vec<_> = secrets
+            .iter()
+            .map(|(name, env)| json!({ "name": name, "env": env }))
+            .collect();
+        let run = request.is_ready().then(|| {
+            serde_json::from_value(json!({
+                "run_id": "intake~jira~1",
+                "token": "run-token-1",
+                "script": script,
+                "input": {},
+                "secrets": secrets,
+                "timeout_secs": 10,
+                "deadline": Utc::now() + chrono::Duration::minutes(5),
+            }))
+            .unwrap()
+        });
+        Box::pin(async move { Ok(run) })
+    }
+
+    fn report<'a>(
+        &'a self,
+        run_id: &'a str,
+        _report: &'a ObserverRunReport,
+    ) -> BoxFuture<'a, Result<ObserverRunResultResponse, ClientError>> {
+        let answer = json!({ "run_id": run_id, "status": "succeeded" });
+        Box::pin(async move { Ok(serde_json::from_value(answer).unwrap()) })
+    }
+}
+
 /// A control plane that refuses the worker's key.
 struct RefusingApi(fn() -> ClientError);
 
 impl WorkerApi for RefusingApi {
-    fn claim(&self) -> BoxFuture<'_, Result<Option<ObserverWorkerRun>, ClientError>> {
+    fn claim<'a>(
+        &'a self,
+        _request: &'a ObserverClaimRequest,
+    ) -> BoxFuture<'a, Result<Option<ObserverWorkerRun>, ClientError>> {
         Box::pin(async { Err((self.0)()) })
     }
 
@@ -353,6 +423,154 @@ fn env_value<'a>(spec: &'a ScriptSpec, name: &str) -> Option<&'a str> {
         .iter()
         .find(|(key, _)| key == name)
         .map(|(_, value)| value.as_str())
+}
+
+// ---------------------------------------------------------------------------
+// What the components of the runtime deliver
+// ---------------------------------------------------------------------------
+
+/// Worker options with a HOME of the scripts, `deliver` as component
+/// secrets and the files of `secrets_dir`.
+fn delivering(fx: &Fixture, secrets_dir: PathBuf, deliver: &[&str]) -> (WorkerOptions, PathBuf) {
+    let home = fx.root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let mut options = fx.options();
+    options.secrets_dir = Some(secrets_dir);
+    options.component_secrets = deliver.iter().map(|grant| grant.parse().unwrap()).collect();
+    options.inherited_env = vec![("HOME".to_string(), home.display().to_string())];
+    (options, home)
+}
+
+/// The stdout and stderr of the next run, which must succeed.
+async fn output_of(worker: &Worker<Arc<DueApi>, ProcessRunner>) -> (String, String) {
+    let report = worker.run_once().await.unwrap().expect("a run").report;
+    let done = ObserverRunOutcome::Exited { exit_code: 0 };
+    assert_eq!(report.outcome, done, "{}", report.stderr);
+    (report.stdout, report.stderr)
+}
+
+/// Covers AE1 and AE3: every script gets the secret of the component, one
+/// automation can replace it for itself, and no value leaves the worker.
+#[tokio::test]
+async fn an_automations_own_secret_replaces_the_components_for_that_automation_only() {
+    let fx = Fixture::new();
+    let secrets = fx.secrets_dir(&[("gitlab-token", "glpat-shared"), ("bot-token", "glpat-bot")]);
+    let (options, home) = delivering(&fx, secrets, &["gitlab-token=env:GITLAB_TOKEN"]);
+    let api = DueApi::new();
+    let worker = Worker::new(Arc::clone(&api), ProcessRunner, options);
+    let script = "printf %s \"$GITLAB_TOKEN\" > \"$HOME/seen\"; echo glpat-shared glpat-bot\n";
+
+    for (own, expected) in [
+        (&[("bot-token", "GITLAB_TOKEN")][..], "glpat-bot"),
+        (&[][..], "glpat-shared"),
+    ] {
+        api.next(script, own);
+        let (stdout, _) = output_of(&worker).await;
+        assert_eq!(fs::read_to_string(home.join("seen")).unwrap(), expected);
+        assert!(!stdout.contains(expected), "{stdout}");
+        if !own.is_empty() {
+            assert_eq!(stdout, format!("{MASK} {MASK}\n"));
+        }
+    }
+}
+
+/// Covers R9: whatever one script does to a file in HOME, the next one
+/// finds it as published, and nothing outside HOME is written.
+#[tokio::test]
+async fn a_file_secret_and_a_host_file_are_whole_again_for_every_script() {
+    let fx = Fixture::new();
+    let content = "host: gitlab.example.com\ntoken: glpat-one-long-line";
+    let secrets = fx.secrets_dir(&[("glab-login", content)]);
+    let (mut options, home) = delivering(
+        &fx,
+        secrets,
+        &["glab-login=file:.config/glab-cli/hosts.yml"],
+    );
+    let host = fx.root.join("host");
+    fs::create_dir_all(&host).unwrap();
+    fs::write(host.join("aliases.yml"), "co: mr checkout\n").unwrap();
+    options.home_sources = vec![format!("{}=.config/glab-cli", host.display())
+        .parse()
+        .unwrap()];
+    let outside = fx.root.join("outside");
+    fs::write(&outside, "untouched").unwrap();
+    let api = DueApi::new();
+    let worker = Worker::new(Arc::clone(&api), ProcessRunner, options);
+    let check = "cd \"$HOME/.config/glab-cli\"; cat aliases.yml hosts.yml > \"$HOME/seen\"\n\
+                 [ \"$(stat -c %a hosts.yml)\" = 600 ] || exit 4\n\
+                 grep token hosts.yml >&2\n";
+
+    for leave in [
+        "rm -r ../glab-cli",
+        "echo other > hosts.yml; rm aliases.yml",
+        "rm hosts.yml; mkdir -p hosts.yml/x",
+        &format!("rm hosts.yml; ln -s '{}' hosts.yml", outside.display()),
+        &format!(
+            "cd \"$HOME\"; rm -r .config; ln -s '{}' .config",
+            fx.root.display()
+        ),
+        "true",
+    ] {
+        api.next(&format!("set -e\n{check}{leave}\n"), &[]);
+        let (_, stderr) = output_of(&worker).await;
+        assert_eq!(
+            fs::read_to_string(home.join("seen")).unwrap(),
+            format!("co: mr checkout\n{content}\n"),
+            "before: {leave}"
+        );
+        assert_eq!(stderr, format!("{MASK}\n"), "one line of the file");
+    }
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "untouched");
+}
+
+/// Covers AE4 and R10: what the worker lacks is said in the claim, never as
+/// a failed run, and the next claim after the owner's fix gets the run.
+#[tokio::test]
+async fn what_is_missing_is_told_in_the_claim_until_the_owner_adds_it() {
+    let fx = Fixture::new();
+    let source = fx.root.join("mounted");
+    fs::create_dir_all(&source).unwrap();
+    let (mut options, _) = delivering(
+        &fx,
+        fx.root.join("private"),
+        &["gitlab-token=env:GITLAB_TOKEN", "gitlab-token=file:.token"],
+    );
+    options.secrets_source = Some(source.clone());
+    let host = fx.root.join("glab-cli");
+    options.home_sources = vec![format!("{}=.config/glab-cli", host.display())
+        .parse()
+        .unwrap()];
+    let api = DueApi::new();
+    api.next("[ \"$GITLAB_TOKEN\" = \"$(cat \"$HOME/.token\")\" ]\n", &[]);
+    let worker = Worker::new(Arc::clone(&api), ProcessRunner, options);
+
+    assert!(worker.run_once().await.unwrap().is_none());
+    let claim = api.last_claim();
+    assert_eq!(claim.missing_secrets, ["gitlab-token"]);
+    let problem = claim.problem.expect("the host files");
+    assert!(problem.contains("~/.config/glab-cli"), "{problem}");
+
+    fs::create_dir_all(&host).unwrap();
+    fs::write(source.join("gitlab-token"), b"glpat-\0\n").unwrap();
+    assert!(worker.run_once().await.unwrap().is_none());
+    let claim = api.last_claim();
+    assert!(claim.missing_secrets.is_empty());
+    let problem = claim.problem.expect("a value no variable can hold");
+    assert!(
+        problem.contains("'gitlab-token'") && !problem.contains("glpat"),
+        "{problem}"
+    );
+
+    fs::write(source.join("gitlab-token"), "glpat-1").unwrap();
+    output_of(&worker).await;
+    assert_eq!(api.last_claim(), ObserverClaimRequest::default());
+
+    // Taken away again, it is gone from the worker too.
+    fs::remove_file(source.join("gitlab-token")).unwrap();
+    assert!(worker.run_once().await.unwrap().is_none());
+    assert_eq!(api.last_claim().missing_secrets, ["gitlab-token"]);
+    assert!(!fx.root.join("private/gitlab-token").exists());
+    assert!(!fx.root.join("home/.token").exists());
 }
 
 // ---------------------------------------------------------------------------
@@ -875,7 +1093,12 @@ async fn a_script_past_its_time_limit_is_killed_with_its_children() {
     let fx = Fixture::new();
     let id = fx.observer("sleep 30 &\necho \"child $!\" >&2\nsleep 30\n", &[]);
     let worker = Worker::new(fx.api(), ProcessRunner, fx.options());
-    let mut run = fx.api().claim().await.unwrap().unwrap();
+    let mut run = fx
+        .api()
+        .claim(&ObserverClaimRequest::default())
+        .await
+        .unwrap()
+        .unwrap();
     run.timeout_secs = 1;
 
     let started = Instant::now();
@@ -935,7 +1158,12 @@ async fn a_background_process_holding_stdout_past_the_limit_ends_with_it() {
     // The script's own shell waits for a child that never ends.
     fx.observer("( sleep 30; echo late ) &\nwait\n", &[]);
     let worker = Worker::new(fx.api(), ProcessRunner, fx.options());
-    let mut run = fx.api().claim().await.unwrap().unwrap();
+    let mut run = fx
+        .api()
+        .claim(&ObserverClaimRequest::default())
+        .await
+        .unwrap()
+        .unwrap();
     run.timeout_secs = 1;
 
     let started = Instant::now();

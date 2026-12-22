@@ -6,4 +6,5 @@
 //! flags and the key and starts it.
 
 pub mod cli;
+mod deliveries;
 pub mod worker;

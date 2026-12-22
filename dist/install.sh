@@ -156,7 +156,9 @@ binaries_for_role() {
             if ((with_frontend)); then
                 printf '%s\n' "${instance_binaries[@]}"
             else
-                printf '%s\n' narsor-server narsor-controller narsor-runner narsor-observer-worker
+                # narsor-cli: automation scripts call it, also in a container,
+                # where the controller mounts it next to the worker.
+                printf '%s\n' narsor-server narsor-controller narsor-runner narsor-observer-worker narsor-cli
             fi
             ;;
         admin) printf '%s\n' narsor-admin ;;

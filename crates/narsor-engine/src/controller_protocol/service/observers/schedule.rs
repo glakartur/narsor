@@ -92,8 +92,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
 use narsor_protocol::controller::{
-    ObserverSecretRef, ObserverWorkerCredentialRequest, ObserverWorkerCredentialResponse,
-    ObserverWorkerRun,
+    ObserverClaimRequest, ObserverSecretRef, ObserverWorkerCredentialRequest,
+    ObserverWorkerCredentialResponse, ObserverWorkerRun,
 };
 use serde::Serialize;
 
@@ -596,6 +596,15 @@ impl ProtocolService {
     /// does not block the rest. Only pairs the catalogue has now are
     /// claimed.
     pub fn claim_observer_run(&self) -> ProtocolResult<Option<ClaimedObserverRun>> {
+        self.claim_unless_held(self.automation_hold())
+    }
+
+    /// [`Self::claim_observer_run`]; with `hold`, the reason no script may
+    /// run, only lost runs are recorded.
+    fn claim_unless_held(
+        &self,
+        hold: Option<String>,
+    ) -> ProtocolResult<Option<ClaimedObserverRun>> {
         let now = self.control.now();
         let catalog = self.automation_catalog();
         let pairs = catalog_pairs(&catalog);
@@ -612,7 +621,7 @@ impl ProtocolService {
                 candidates.push((since, record.key.clone()));
             }
         }
-        if self.automation_hold().is_some() {
+        if hold.is_some() {
             return Ok(None);
         }
         // Entry scripts first: a gate waits on them (R8).
@@ -640,16 +649,18 @@ impl ProtocolService {
 
     /// [`Self::claim_observer_run`] for the worker that holds `bearer`,
     /// refused once another worker or none took its place: the check and the
-    /// claim are one step.
+    /// claim are one step. `body` says whether that worker can run scripts;
+    /// it alone decides, not what an earlier claim said.
     pub(super) fn claim_observer_run_as(
         &self,
         bearer: &str,
+        body: Option<&ObserverClaimRequest>,
     ) -> ProtocolResult<Option<ClaimedObserverRun>> {
         let _gate = self.lock_worker_gate();
         if !self.authenticate_observer_worker(bearer) {
             return Err(ProtocolError::Unauthorized);
         }
-        self.claim_observer_run()
+        self.claim_unless_held(self.hold_of_claim(body))
     }
 
     /// Clears a queued run while scripts may not run

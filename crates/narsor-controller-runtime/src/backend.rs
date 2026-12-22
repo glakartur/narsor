@@ -5,10 +5,15 @@ use std::sync::Arc;
 
 use std::fmt;
 
+use crate::environment::published_image;
 use crate::launch_specs::LaunchSpecs;
-use narsor_model::domain::{ResolvedEnvironment, TaskLaunchSpec};
+use narsor_model::domain::{
+    canonical_sha256, HomeSource, PinnedImageComponent, ResolvedEnvironment, SecretDelivery,
+    SecretGrant, TaskLaunchSpec,
+};
 use narsor_protocol::controller::{
-    AutomationWorkerReport, HeartbeatRequest, ImageCapability, TaskImageRecord,
+    is_automation_secret_env, AutomationWorkerReport, HeartbeatRequest, ImageCapability,
+    TaskImageRecord, WantedAutomationWorker,
 };
 use narsor_protocol::identifier::TaskId;
 use narsor_protocol::launch::{unsupported_launch_spec_version, LaunchSpecEnvelope};
@@ -212,13 +217,93 @@ impl WorkloadLaunch {
     }
 }
 
+/// The automation worker the server wants, as `runtime-automation` is
+/// published: its image and what it hands to every script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerSpec {
+    /// The published image of the automations, pinned.
+    pub image: String,
+    /// The secrets of the components, by name; never a value.
+    pub secrets: Vec<SecretGrant>,
+    /// The components that copy host files into the scripts' HOME.
+    pub home: Vec<PinnedImageComponent>,
+}
+
+impl WorkerSpec {
+    /// `wanted`, checked: it comes from the server. The error names what
+    /// cannot be used.
+    pub fn of(wanted: &WantedAutomationWorker) -> Result<Self, String> {
+        let image = published_image(&wanted.image).map_err(|problem| problem.to_string())?;
+        let mut secrets = Vec::new();
+        let mut home = Vec::new();
+        for component in &wanted.components {
+            let refused = |problem: String| {
+                format!(
+                    "the component '{}' of runtime-automation cannot be used: {problem}",
+                    component.name
+                )
+            };
+            for secret in &component.secrets {
+                let grant = match (&secret.env, &secret.file) {
+                    (Some(env), None) if is_automation_secret_env(env) => {
+                        format!("{}=env:{env}", secret.name)
+                    }
+                    (None, Some(file)) => format!("{}=file:{file}", secret.name),
+                    _ => {
+                        return Err(refused(format!(
+                            "the secret '{}' has no delivery that a script can get",
+                            secret.name
+                        )))
+                    }
+                };
+                secrets.push(grant.parse().map_err(refused)?);
+            }
+            for source in &component.home {
+                if let Some(problem) = SecretDelivery::File(source.to.clone()).problem() {
+                    return Err(refused(problem));
+                }
+            }
+            if !component.home.is_empty() {
+                home.push(PinnedImageComponent {
+                    name: component.name.clone(),
+                    version: None,
+                    home: component
+                        .home
+                        .iter()
+                        .map(|source| HomeSource {
+                            from: source.from.clone(),
+                            to: source.to.clone(),
+                        })
+                        .collect(),
+                });
+            }
+        }
+        Ok(Self {
+            image: image.pinned,
+            secrets,
+            home,
+        })
+    }
+
+    /// Tells two wanted workers apart: a digest of the image, the secrets
+    /// and the host files. A worker with another identity is replaced.
+    pub fn identity(&self) -> String {
+        let secrets: Vec<String> = self.secrets.iter().map(SecretGrant::to_string).collect();
+        canonical_sha256(&serde_json::json!({
+            "image": self.image,
+            "secrets": secrets,
+            "home": self.home,
+        }))
+    }
+}
+
 /// What a new automation worker needs to start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerLaunch {
     /// The incarnation the credential is bound to.
     pub incarnation: String,
-    /// The published task image, pinned.
-    pub image: String,
+    /// What it runs from and hands to the scripts.
+    pub worker: WorkerSpec,
     /// Base URL the worker and its scripts reach the control plane at.
     pub control_plane_url: String,
     /// The incarnation's credential.
@@ -230,8 +315,11 @@ pub struct WorkerLaunch {
 pub struct WorkerInstance {
     /// The incarnation it was created for.
     pub incarnation: String,
-    /// The pinned image it was created from ([`WorkerLaunch::image`]).
+    /// The pinned image it was created from ([`WorkerSpec::image`]).
     pub image: String,
+    /// [`WorkerSpec::identity`] of what it was created from; empty when it
+    /// is not known (a worker of an older controller).
+    pub identity: String,
     /// Where it stands.
     pub phase: WorkerPhase,
 }
@@ -544,12 +632,13 @@ pub trait ExecutionBackend: Send + Sync + 'static {
         false
     }
 
-    /// Makes sure `image` (pinned) is at hand before a credential is issued
-    /// for a worker; [`BackendErrorKind::Waiting`] while it is fetched. A
-    /// platform that fetches images itself has nothing to do (the default).
+    /// Checks that `worker` can run here and makes sure its image is at
+    /// hand, before a credential is issued for it;
+    /// [`BackendErrorKind::Waiting`] while the image is fetched. Nothing to
+    /// do by default.
     fn prepare_automation_worker(
         &self,
-        _image: &str,
+        _worker: &WorkerSpec,
     ) -> impl Future<Output = BackendResult<()>> + Send {
         async { Ok(()) }
     }

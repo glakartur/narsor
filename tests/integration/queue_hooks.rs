@@ -595,8 +595,9 @@ async fn a_waiting_claim_returns_the_entry_script_run_once_the_gate_is_entered()
     let fx = Fixture::new(&[(LABEL, &[HookPhase::In])]);
     let task = queued_task(&fx.service, "task-1", &owner());
     running(&fx.service, &task);
-    let mut claim =
-        tokio::spawn(Arc::clone(&fx.service).claim_observer_run_waiting(fx.worker_key.clone()));
+    let mut claim = tokio::spawn(
+        Arc::clone(&fx.service).claim_observer_run_waiting(fx.worker_key.clone(), None),
+    );
     let waits = tokio::time::timeout(StdDuration::from_millis(200), &mut claim).await;
     assert!(waits.is_err(), "nothing is due before the gate");
 
@@ -1137,8 +1138,9 @@ async fn a_waiting_claim_returns_a_run_as_soon_as_it_becomes_due() {
     ];
     for (trigger, expected) in cases {
         let (fx, fire) = trigger_setup(trigger);
-        let mut claim =
-            tokio::spawn(Arc::clone(&fx.service).claim_observer_run_waiting(fx.worker_key.clone()));
+        let mut claim = tokio::spawn(
+            Arc::clone(&fx.service).claim_observer_run_waiting(fx.worker_key.clone(), None),
+        );
         let waits = tokio::time::timeout(StdDuration::from_millis(200), &mut claim).await;
         assert!(
             waits.is_err(),

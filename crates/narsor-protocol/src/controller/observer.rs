@@ -176,6 +176,28 @@ impl std::fmt::Debug for ObserverWorkerRun {
     }
 }
 
+/// The body of `POST /observer/v1/worker/claim`: whether the worker can hand
+/// every script what `runtime-automation` declares. While it cannot, the
+/// server gives it no run and shows the reason on the queues. A worker older
+/// than the body sends none.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ObserverClaimRequest {
+    /// The component secrets without a value, by name; never a value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_secrets: Vec<String>,
+    /// Why the secrets or the host files cannot be handed over otherwise;
+    /// holds no secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+impl ObserverClaimRequest {
+    /// Whether the worker has all that a script needs.
+    pub fn is_ready(&self) -> bool {
+        self.missing_secrets.is_empty() && self.problem.is_none()
+    }
+}
+
 /// The answer of `POST /observer/v1/worker/claim`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct ObserverClaimResponse {

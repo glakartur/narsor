@@ -106,7 +106,7 @@ use crate::ssh_host_keys::SshHostKeys;
 use narsor_controller_runtime::backend::{
     ArchiveProgress, BackendError, BackendResult, ExecutionBackend, PreLaunch, Provisioned,
     ReaderStart, Removal, StorageState, TaskObservation, TaskResources, WakeListener, WakeSignal,
-    WorkerInstance, WorkerLaunch, WorkloadLaunch, WorkloadPhase, WorkloadState,
+    WorkerInstance, WorkerLaunch, WorkerSpec, WorkloadLaunch, WorkloadPhase, WorkloadState,
 };
 use narsor_model::domain::TaskId;
 
@@ -650,6 +650,11 @@ impl ExecutionBackend for KubernetesBackend {
 
     fn runs_automation_worker(&self) -> bool {
         self.worker_parts().is_some()
+    }
+
+    /// The node pulls the image; only what a Pod cannot run is refused.
+    async fn prepare_automation_worker(&self, worker: &WorkerSpec) -> BackendResult<()> {
+        automation_worker::check_home(worker)
     }
 
     async fn observe_automation_worker(&self) -> BackendResult<Option<WorkerInstance>> {

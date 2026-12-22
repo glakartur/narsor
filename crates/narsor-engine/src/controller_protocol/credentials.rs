@@ -759,6 +759,14 @@ impl CredentialStore {
             .map(|session| session.controller_id))
     }
 
+    /// The incarnation the persisted worker credential is bound to, if one
+    /// exists.
+    pub fn observer_worker_session_incarnation(&self) -> Result<Option<String>> {
+        Ok(self
+            .observer_worker_session()?
+            .map(|session| session.incarnation))
+    }
+
     fn observer_worker_session(&self) -> Result<Option<ObserverWorkerSession>> {
         let path = self.paths().observer_worker_session_file();
         match read_json::<ObserverWorkerSession>(&path) {

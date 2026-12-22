@@ -57,7 +57,7 @@ use narsor_controller_runtime::backend::{
 };
 use narsor_controller_runtime::LaunchSpecs;
 use narsor_model::domain::{
-    HomeSource, SecretDelivery, TaskImage, TaskLaunchSpec, TaskRepositorySource,
+    HomeSource, SecretGrant, TaskImage, TaskLaunchSpec, TaskRepositorySource,
 };
 
 use super::backend::LocalBackendConfig;
@@ -175,6 +175,11 @@ pub(super) struct ContainerRunners {
 }
 
 impl ContainerRunners {
+    /// [`protected_dirs`] of this controller.
+    fn protected(&self, mode: &ContainerMode) -> Vec<PathBuf> {
+        protected_dirs(mode, self.store.work_dir())
+    }
+
     /// Containers run as `config` says, recorded in `store`, started from
     /// the launch specs in `specs`; what a start learns of the daemon goes
     /// to `docker_check`.
@@ -778,46 +783,20 @@ fn container_inputs(
     };
     for (component, sources) in components {
         for (index, source) in sources.iter().enumerate() {
-            let host = expand_home(&source.from, mode.host_home.as_deref()).ok_or_else(|| {
-                format!(
-                    "the home source '{}' of component '{component}' must be an absolute path \
-                     or start with '~/' (with HOME set)",
-                    source.from
-                )
-            })?;
-            if !host.exists() {
-                return Err(format!(
-                    "the home source '{}' of component '{component}' does not exist on this \
-                     host ({})",
-                    source.from,
-                    host.display()
-                ));
-            }
-            if let Some(protected) = overlapping(&protected, &host) {
-                return Err(format!(
-                    "the home source '{}' of component '{component}' overlaps Narsor's \
-                     protected directory {}, so it cannot be mounted into a task's container",
-                    source.from,
-                    protected.display()
-                ));
-            }
-            if source.to.contains('=') {
-                return Err(format!(
-                    "the home source target '{}' of component '{component}' must not contain \
-                     '='",
-                    source.to
-                ));
-            }
+            let host = home_source(mode, &protected, component, source)?;
             let target = format!("{HOME_SOURCES_IN_CONTAINER}/{component}-{index}");
             home_sources.push((host, target, source.to.clone()));
         }
     }
     for secret in task_image.into_iter().flat_map(TaskImage::all_secrets) {
         secret_names.insert(secret.name.clone());
-        secret_grants.push(match &secret.delivery {
-            SecretDelivery::Env(variable) => format!("{}=env:{variable}", secret.name),
-            SecretDelivery::File(path) => format!("{}=file:{path}", secret.name),
-        });
+        secret_grants.push(
+            SecretGrant {
+                name: secret.name.clone(),
+                delivery: secret.delivery.clone(),
+            }
+            .to_string(),
+        );
     }
     secret_names.extend(
         spec.pinned_environment()
@@ -839,6 +818,46 @@ fn container_inputs(
         secret_names: secret_names.into_iter().collect(),
         secret_grants,
     })
+}
+
+/// The path on this host of the home source `source` of `component`; an
+/// error when it does not exist or may not reach a container.
+fn home_source(
+    mode: &ContainerMode,
+    protected: &[PathBuf],
+    component: &str,
+    source: &HomeSource,
+) -> Result<PathBuf, String> {
+    let host = expand_home(&source.from, mode.host_home.as_deref()).ok_or_else(|| {
+        format!(
+            "the home source '{}' of component '{component}' must be an absolute path \
+             or start with '~/' (with HOME set)",
+            source.from
+        )
+    })?;
+    if !host.exists() {
+        return Err(format!(
+            "the home source '{}' of component '{component}' does not exist on this \
+             host ({})",
+            source.from,
+            host.display()
+        ));
+    }
+    if let Some(protected) = overlapping(protected, &host) {
+        return Err(format!(
+            "the home source '{}' of component '{component}' overlaps Narsor's \
+             protected directory {}, so no container can get it",
+            source.from,
+            protected.display()
+        ));
+    }
+    if source.to.contains('=') {
+        return Err(format!(
+            "the home source target '{}' of component '{component}' must not contain '='",
+            source.to
+        ));
+    }
+    Ok(host)
 }
 
 /// The directories no host path mounted into a container may overlap: the

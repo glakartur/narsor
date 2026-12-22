@@ -26,10 +26,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write as _;
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
+use narsor_shared::home_files::{create_private_dir, read_tree, replace_tree, write_private};
 use serde_json::{Map, Value};
 
 use super::{HarnessHome, HomeMode, RunnerError};
@@ -39,10 +38,6 @@ const STANDARD_DIR: &str = ".claude";
 
 /// The file holding Claude Code's login.
 const CREDENTIALS_FILE: &str = ".credentials.json";
-
-/// Prefix of the entries a Secret volume keeps for itself (`..data`,
-/// `..2026_10_18_…`): its machinery, not part of the profile.
-const VOLUME_INTERNAL_PREFIX: &str = "..";
 
 /// Prepares the Claude Code work directory of this start.
 ///
@@ -119,7 +114,6 @@ pub fn merge_profile(source: &Path, work: &Path, base: &Path) -> Result<(), Runn
         };
         match merged {
             Some(bytes) => write_private(
-                work,
                 &target,
                 &bytes,
                 incoming.is_some_and(|file| file.executable),
@@ -128,7 +122,7 @@ pub fn merge_profile(source: &Path, work: &Path, base: &Path) -> Result<(), Runn
         }
     }
 
-    replace_tree(base, &source_files)
+    Ok(replace_tree(base, &source_files)?)
 }
 
 /// The version of a file changed both by the harness and in the source.
@@ -210,53 +204,6 @@ pub fn merge_json(
     }
 }
 
-/// One file of a profile tree.
-pub(super) struct ProfileFile {
-    pub(super) bytes: Vec<u8>,
-    pub(super) executable: bool,
-}
-
-/// Every regular file under `root`, by its path relative to `root`,
-/// following symbolic links (a Secret volume is made of them) and skipping
-/// the volume's own entries.
-pub(super) fn read_tree(root: &Path) -> Result<BTreeMap<PathBuf, ProfileFile>, RunnerError> {
-    fn walk(
-        root: &Path,
-        dir: &Path,
-        files: &mut BTreeMap<PathBuf, ProfileFile>,
-    ) -> Result<(), RunnerError> {
-        let entries = fs::read_dir(dir).map_err(|source| RunnerError::io(dir, source))?;
-        for entry in entries {
-            let entry = entry.map_err(|source| RunnerError::io(dir, source))?;
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(VOLUME_INTERNAL_PREFIX)
-            {
-                continue;
-            }
-            let path = entry.path();
-            let metadata = fs::metadata(&path).map_err(|source| RunnerError::io(&path, source))?;
-            if metadata.is_dir() {
-                walk(root, &path, files)?;
-            } else if metadata.is_file() {
-                let bytes = fs::read(&path).map_err(|source| RunnerError::io(&path, source))?;
-                let relative = path
-                    .strip_prefix(root)
-                    .expect("a walked path lies under its root")
-                    .to_path_buf();
-                let executable = metadata.permissions().mode() & 0o111 != 0;
-                files.insert(relative, ProfileFile { bytes, executable });
-            }
-        }
-        Ok(())
-    }
-
-    let mut files = BTreeMap::new();
-    walk(root, root, &mut files)?;
-    Ok(files)
-}
-
 fn read_local(path: &Path) -> Result<Option<Vec<u8>>, RunnerError> {
     match fs::metadata(path) {
         Ok(metadata) if metadata.is_file() => fs::read(path)
@@ -268,35 +215,6 @@ fn read_local(path: &Path) -> Result<Option<Vec<u8>>, RunnerError> {
     }
 }
 
-/// Writes a profile file readable by its owner only — it may hold a login —
-/// through a sibling temporary file, so the harness never reads half of it.
-pub(super) fn write_private(
-    root: &Path,
-    path: &Path,
-    bytes: &[u8],
-    executable: bool,
-) -> Result<(), RunnerError> {
-    let parent = path.parent().unwrap_or(root);
-    create_private_dir(parent)?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let temporary = parent.join(format!(".{name}.narsor-partial"));
-    let mode = if executable { 0o700 } else { 0o600 };
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(mode)
-        .open(&temporary)
-        .map_err(|source| RunnerError::io(&temporary, source))?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|source| RunnerError::io(&temporary, source))?;
-    // `mode` applies only to a file the open created.
-    fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))
-        .map_err(|source| RunnerError::io(&temporary, source))?;
-    fs::rename(&temporary, path).map_err(|source| RunnerError::io(path, source))
-}
-
 fn remove_file(path: &Path) -> Result<(), RunnerError> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -306,48 +224,10 @@ fn remove_file(path: &Path) -> Result<(), RunnerError> {
     }
 }
 
-pub(super) fn create_private_dir(path: &Path) -> Result<(), RunnerError> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-        .map_err(|source| RunnerError::io(path, source))
-}
-
-/// Replaces the directory `target` with exactly `files` (for the merge, the
-/// source recorded as the base of the next start): written aside, then
-/// swapped in, so a crash leaves either the old tree or the new one.
-pub(super) fn replace_tree(
-    target: &Path,
-    files: &BTreeMap<PathBuf, ProfileFile>,
-) -> Result<(), RunnerError> {
-    let name = target.file_name().unwrap_or_default().to_string_lossy();
-    let partial = target.with_file_name(format!("{name}.partial"));
-    remove_tree(&partial)?;
-    create_private_dir(&partial)?;
-    for (relative, file) in files {
-        write_private(
-            &partial,
-            &partial.join(relative),
-            &file.bytes,
-            file.executable,
-        )?;
-    }
-    remove_tree(target)?;
-    fs::rename(&partial, target).map_err(|source| RunnerError::io(target, source))
-}
-
-pub(super) fn remove_tree(path: &Path) -> Result<(), RunnerError> {
-    match fs::remove_dir_all(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(RunnerError::io(path, error))
-        }
-        _ => Ok(()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
     use serde_json::json;
 

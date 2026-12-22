@@ -15,58 +15,12 @@
 //! this path; they stay links to their mounted files ([`super::secrets`]).
 
 use std::fs;
-use std::path::{Component, Path, PathBuf};
-use std::str::FromStr;
+use std::path::Path;
 
-use super::profile::{create_private_dir, read_tree, remove_tree, replace_tree, write_private};
+pub use narsor_shared::home_files::HomeSource;
+use narsor_shared::home_files::{check_target, copy_home_source, link_on_the_way};
+
 use super::{HomeMode, RunnerError};
-
-/// One read-only source and where it goes under the private HOME.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HomeSource {
-    /// The read-only file or directory.
-    pub source: PathBuf,
-    /// The target, relative to the private HOME.
-    pub target: PathBuf,
-}
-
-impl FromStr for HomeSource {
-    type Err = String;
-
-    /// Parses `<source>=<target>`. The target is after the last `=`, so a
-    /// source path may itself hold one.
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let Some((source, target)) = value.rsplit_once('=') else {
-            return Err(format!(
-                "'{value}' is not <source>=<target relative to HOME>"
-            ));
-        };
-        if source.is_empty() {
-            return Err(format!("'{value}' names no source"));
-        }
-        let target = PathBuf::from(target);
-        check_target(&target)?;
-        Ok(Self {
-            source: source.into(),
-            target,
-        })
-    }
-}
-
-/// A target is a non-empty relative path made of plain names: no root, no
-/// `..`, so it cannot leave HOME by its spelling.
-fn check_target(target: &Path) -> Result<(), String> {
-    let plain = target
-        .components()
-        .all(|component| matches!(component, Component::Normal(_)));
-    if target.as_os_str().is_empty() || !plain {
-        return Err(format!(
-            "the home source target '{}' must be a relative path inside HOME, without '..'",
-            target.display()
-        ));
-    }
-    Ok(())
-}
 
 /// Overwrites the target of every source under `private_home` from its
 /// source. Checks every source before it writes anything.
@@ -87,7 +41,7 @@ pub fn prepare_home_sources(
         check(source, private_home)?;
     }
     for source in sources {
-        copy(source, &private_home.join(&source.target))?;
+        copy_home_source(&source.source, &private_home.join(&source.target))?;
     }
     Ok(())
 }
@@ -106,56 +60,20 @@ fn check(source: &HomeSource, home: &Path) -> Result<(), RunnerError> {
             )))
         }
     }
-    let mut ancestor = home.to_path_buf();
-    let parents = source
-        .target
-        .parent()
-        .into_iter()
-        .flat_map(Path::components);
-    for component in parents {
-        ancestor.push(component);
-        let is_link =
-            fs::symlink_metadata(&ancestor).is_ok_and(|metadata| metadata.file_type().is_symlink());
-        if is_link {
-            return Err(RunnerError::HomeSource(format!(
-                "the home source target '{}' passes through the symbolic link '{}'",
-                source.target.display(),
-                ancestor.display()
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// Replaces `target` with the source's current content.
-fn copy(source: &HomeSource, target: &Path) -> Result<(), RunnerError> {
-    let metadata =
-        fs::metadata(&source.source).map_err(|error| RunnerError::io(&source.source, error))?;
-    let existing = fs::symlink_metadata(target).ok();
-    if metadata.is_dir() {
-        let files = read_tree(&source.source)?;
-        if existing.is_some_and(|existing| !existing.is_dir()) {
-            fs::remove_file(target).map_err(|error| RunnerError::io(target, error))?;
-        }
-        if let Some(parent) = target.parent() {
-            create_private_dir(parent)?;
-        }
-        replace_tree(target, &files)
-    } else {
-        let bytes =
-            fs::read(&source.source).map_err(|error| RunnerError::io(&source.source, error))?;
-        if existing.is_some_and(|existing| existing.is_dir()) {
-            remove_tree(target)?;
-        }
-        let executable =
-            std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111 != 0;
-        let root = target.parent().unwrap_or(target);
-        write_private(root, target, &bytes, executable)
+    match link_on_the_way(home, &source.target) {
+        Some(link) => Err(RunnerError::HomeSource(format!(
+            "the home source target '{}' passes through the symbolic link '{}'",
+            source.target.display(),
+            link.display()
+        ))),
+        None => Ok(()),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     struct Fixture {
@@ -284,20 +202,6 @@ mod tests {
                 fs::read_dir(&outside).map_or(true, |mut dir| dir.next().is_none()),
                 "{case}: nothing was written outside HOME"
             );
-        }
-    }
-
-    #[test]
-    fn the_argument_names_a_source_and_a_target() {
-        assert_eq!(
-            "/mnt/a=b/skills=.claude/skills".parse::<HomeSource>(),
-            Ok(HomeSource {
-                source: "/mnt/a=b/skills".into(),
-                target: ".claude/skills".into(),
-            })
-        );
-        for invalid in ["/mnt/skills", "=.gitconfig", "/mnt/x=", "/mnt/x=../y"] {
-            assert!(invalid.parse::<HomeSource>().is_err(), "{invalid}");
         }
     }
 }

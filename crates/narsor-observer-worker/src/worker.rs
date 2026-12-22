@@ -10,7 +10,8 @@
 //! only takes what is due and runs it:
 //!
 //! ```text
-//! claim (worker key), held by the server up to 25 s until a run is due
+//! make ready what the components of the runtime deliver
+//! claim (worker key, what is not ready), held by the server up to 25 s until a run is due
 //!                                                 → nothing due: claim again
 //!                                                   at once (at most one
 //!                                                   claim per CLAIM_PAUSE)
@@ -43,6 +44,12 @@
 //! secrets its automation declares (`secrets: [{name, env}]`), and no
 //! other. A declared secret the directory lacks fails the run before the
 //! script starts.
+//!
+//! In a container of `runtime-automation` every script also gets what the
+//! components of the runtime deliver ([`WorkerOptions::component_secrets`],
+//! [`WorkerOptions::home_sources`]). That is made ready before each claim,
+//! and the claim says what is not: the run then waits instead of failing.
+//! For the same variable the automation's own secret wins.
 //!
 //! With `--script-user` the script runs as that system user, which must
 //! not be able to read the worker's secrets directory or its environment
@@ -94,13 +101,17 @@ use futures::future::BoxFuture;
 #[cfg(doc)]
 use narsor_protocol::controller::OBSERVER_WORKER_KEY_ENV;
 use narsor_protocol::controller::{
-    is_automation_secret_env, ObserverRunOutcome, ObserverRunReport, ObserverRunResultResponse,
-    ObserverSecretRef, ObserverWorkerRun,
+    is_automation_secret_env, ObserverClaimRequest, ObserverRunOutcome, ObserverRunReport,
+    ObserverRunResultResponse, ObserverSecretRef, ObserverWorkerRun,
 };
 use narsor_protocol::display::without_unsafe_chars_multiline;
+use narsor_shared::home_files::HomeSource;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 
 use narsor_api_client::api::{ApiClient, ClientError};
+use narsor_model::domain::SecretGrant;
+
+use crate::deliveries::Deliveries;
 
 /// The shortest time between the starts of two claims that found no run,
 /// and the pause after a failed claim. A claim the server held (its
@@ -119,6 +130,10 @@ pub const MAX_STDERR_BYTES: usize = 64 * 1024;
 
 /// Largest secret file the worker reads.
 pub const MAX_SECRET_BYTES: u64 = 64 * 1024;
+
+/// Shortest line of a secret file that is masked on its own; a shorter one
+/// (`{`, `host:`) is no secret and would mask ordinary text.
+pub const MIN_MASKED_LINE: usize = 8;
 
 /// What replaces a secret value or the run's token in the script's output.
 pub const MASK: &str = "[masked]";
@@ -159,8 +174,12 @@ pub const SYSTEM_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 
 /// The worker's side of the control plane: claim a run, report its result.
 pub trait WorkerApi: Send + Sync {
-    /// The next due run, `None` when none is due.
-    fn claim(&self) -> BoxFuture<'_, Result<Option<ObserverWorkerRun>, ClientError>>;
+    /// The next due run, `None` when none is due or when `request` names
+    /// something this worker lacks.
+    fn claim<'a>(
+        &'a self,
+        request: &'a ObserverClaimRequest,
+    ) -> BoxFuture<'a, Result<Option<ObserverWorkerRun>, ClientError>>;
 
     /// Reports the result of a claimed run.
     fn report<'a>(
@@ -171,8 +190,11 @@ pub trait WorkerApi: Send + Sync {
 }
 
 impl WorkerApi for ApiClient {
-    fn claim(&self) -> BoxFuture<'_, Result<Option<ObserverWorkerRun>, ClientError>> {
-        Box::pin(self.claim_observer_run())
+    fn claim<'a>(
+        &'a self,
+        request: &'a ObserverClaimRequest,
+    ) -> BoxFuture<'a, Result<Option<ObserverWorkerRun>, ClientError>> {
+        Box::pin(self.claim_observer_run(request))
     }
 
     fn report<'a>(
@@ -185,8 +207,11 @@ impl WorkerApi for ApiClient {
 }
 
 impl<T: WorkerApi + ?Sized> WorkerApi for Arc<T> {
-    fn claim(&self) -> BoxFuture<'_, Result<Option<ObserverWorkerRun>, ClientError>> {
-        (**self).claim()
+    fn claim<'a>(
+        &'a self,
+        request: &'a ObserverClaimRequest,
+    ) -> BoxFuture<'a, Result<Option<ObserverWorkerRun>, ClientError>> {
+        (**self).claim(request)
     }
 
     fn report<'a>(
@@ -311,6 +336,13 @@ pub struct WorkerOptions {
     pub server: String,
     /// One file per secret reference name; `None`: no secrets available.
     pub secrets_dir: Option<PathBuf>,
+    /// Mirrored into [`Self::secrets_dir`] before each claim.
+    pub secrets_source: Option<PathBuf>,
+    /// The secrets every script gets, declared by the components of the
+    /// runtime. File secrets need a `HOME` in [`Self::inherited_env`].
+    pub component_secrets: Vec<SecretGrant>,
+    /// The host files every script finds in that `HOME`.
+    pub home_sources: Vec<HomeSource>,
     /// The user scripts run as; `None` for the worker's own.
     pub script_user: Option<ScriptUser>,
     /// The worker's variables the script gets too (see
@@ -333,6 +365,9 @@ impl WorkerOptions {
         Self {
             server: server.into(),
             secrets_dir: None,
+            secrets_source: None,
+            component_secrets: Vec::new(),
+            home_sources: Vec::new(),
             script_user: None,
             inherited_env: Vec::new(),
             work_dir: std::env::temp_dir(),
@@ -340,6 +375,20 @@ impl WorkerOptions {
             shell: PathBuf::from(SHELL),
             kill_grace: KILL_GRACE,
         }
+    }
+
+    fn inherited(&self, name: &str) -> Option<&str> {
+        self.inherited_env
+            .iter()
+            .find(|(inherited, _)| inherited == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// The HOME all scripts share; `None` when each has its run directory.
+    pub(crate) fn home(&self) -> Option<&Path> {
+        self.inherited("HOME")
+            .filter(|home| !home.is_empty())
+            .map(Path::new)
     }
 }
 
@@ -442,11 +491,12 @@ impl<A: WorkerApi, R: ScriptRunner> Worker<A, R> {
                 return Ok(None);
             }
         }
-        let Some(run) = self.api.claim().await? else {
+        let deliveries = Deliveries::prepare(&self.options);
+        let Some(run) = self.api.claim(&deliveries.claim).await? else {
             return Ok(None);
         };
         tracing::info!(run = %run.run_id, phase = %run.phase, script = %run.script_digest, "observer worker: claimed a run");
-        let report = self.execute(&run).await;
+        let report = self.execute_with(&run, &deliveries).await;
         let accepted = self.send_report(&run.run_id, &report).await;
         Ok(Some(HandledRun {
             run_id: run.run_id,
@@ -501,7 +551,22 @@ impl<A: WorkerApi, R: ScriptRunner> Worker<A, R> {
     /// Runs the script of `run` and builds the result to send: never
     /// fails, a problem of the worker is a [`ObserverRunOutcome::WorkerError`].
     pub async fn execute(&self, run: &ObserverWorkerRun) -> ObserverRunReport {
-        let mut masker = Masker::new([run.token.as_str()]);
+        self.execute_with(run, &Deliveries::prepare(&self.options))
+            .await
+    }
+
+    /// [`Self::execute`] with what was made ready before the claim.
+    async fn execute_with(
+        &self,
+        run: &ObserverWorkerRun,
+        deliveries: &Deliveries,
+    ) -> ObserverRunReport {
+        let mut masker = deliveries.masker.clone();
+        masker.add(&run.token);
+        // A server that knows the claim's body hands out no such run.
+        if let Some(problem) = deliveries.lacks() {
+            return worker_error(&masker, &problem);
+        }
         let secrets = match self.read_secrets(&run.secrets) {
             Ok(secrets) => secrets,
             Err(message) => return worker_error(&masker, &message),
@@ -518,7 +583,7 @@ impl<A: WorkerApi, R: ScriptRunner> Worker<A, R> {
                 )
             }
         };
-        let spec = self.spec(run, &run_dir, secrets, &masker);
+        let spec = self.spec(run, &run_dir, secrets, deliveries, &masker);
         let exit = self.runner.run(spec).await;
         drop(run_dir);
         match exit {
@@ -556,8 +621,15 @@ impl<A: WorkerApi, R: ScriptRunner> Worker<A, R> {
                      directory (--secrets-dir)"
                 ));
             };
-            let value = read_secret(&dir.join(name))
-                .map_err(|problem| format!("the secret '{name}' cannot be used: {problem}"))?;
+            let value = read_secret_bytes(&dir.join(name))
+                .and_then(secret_text)
+                .map_err(|problem| {
+                    let problem = match problem {
+                        SecretProblem::Missing => "it is not in the secrets directory",
+                        SecretProblem::Unusable(ref problem) => problem,
+                    };
+                    format!("the secret '{name}' cannot be used: {problem}")
+                })?;
             secrets.push((reference.env.clone(), value));
         }
         Ok(secrets)
@@ -570,15 +642,10 @@ impl<A: WorkerApi, R: ScriptRunner> Worker<A, R> {
         run: &ObserverWorkerRun,
         run_dir: &RunDir,
         secrets: Vec<(String, String)>,
+        deliveries: &Deliveries,
         masker: &Masker,
     ) -> ScriptSpec {
-        let inherited = |name: &str| {
-            self.options
-                .inherited_env
-                .iter()
-                .find(|(inherited, _)| inherited == name)
-                .map(|(_, value)| value.as_str())
-        };
+        let inherited = |name: &str| self.options.inherited(name);
         let path = match inherited("PATH") {
             Some(user_path) if !user_path.is_empty() => {
                 format!("{}:{user_path}", self.options.path)
@@ -597,15 +664,17 @@ impl<A: WorkerApi, R: ScriptRunner> Worker<A, R> {
             ("NARSOR_OBSERVER_RUN".to_string(), run.run_id.clone()),
         ];
         env.extend(secrets);
-        // The worker's own variables fill in only what the run does not set.
-        let taken: Vec<String> = env.iter().map(|(name, _)| name.clone()).collect();
-        env.extend(
-            self.options
-                .inherited_env
-                .iter()
-                .filter(|(name, _)| !taken.contains(name))
-                .cloned(),
-        );
+        // The secrets of the components, then the worker's own variables,
+        // fill in only what the run does not set.
+        for others in [&deliveries.env, &self.options.inherited_env] {
+            let taken: Vec<String> = env.iter().map(|(name, _)| name.clone()).collect();
+            env.extend(
+                others
+                    .iter()
+                    .filter(|(name, _)| !taken.contains(name))
+                    .cloned(),
+            );
+        }
         // A secret cut in two by the limit is still masked whole: keep
         // enough beyond it to see the rest.
         let slack = masker.longest();
@@ -744,13 +813,29 @@ impl Masker {
     /// Masks `value` too, as given and as it reads once its control
     /// characters are gone (text is cleaned before it is masked).
     pub fn add(&mut self, value: &str) {
-        for needle in [value.to_string(), without_unsafe_chars_multiline(value)] {
-            if !needle.is_empty() && !self.needles.contains(&needle) {
-                self.needles.push(needle);
-            }
+        self.add_all([value]);
+    }
+
+    /// Masks the file `content` too, and each of its lines long enough to be
+    /// a secret of its own ([`MIN_MASKED_LINE`]): a tool prints the line
+    /// with the token, not the file.
+    pub fn add_lines(&mut self, content: &str) {
+        let lines = content
+            .lines()
+            .flat_map(|line| [line, line.trim()])
+            .filter(|line| line.trim().len() >= MIN_MASKED_LINE);
+        self.add_all([content, content.trim_end()].into_iter().chain(lines));
+    }
+
+    fn add_all<'a>(&mut self, values: impl IntoIterator<Item = &'a str>) {
+        for value in values {
+            self.needles.push(value.to_string());
+            self.needles.push(without_unsafe_chars_multiline(value));
         }
+        self.needles.retain(|needle| !needle.is_empty());
         self.needles
             .sort_by(|left, right| right.len().cmp(&left.len()).then(left.cmp(right)));
+        self.needles.dedup();
     }
 
     /// The length of the longest value, in bytes.
@@ -775,25 +860,46 @@ impl Masker {
 // Secrets and the run directory
 // ---------------------------------------------------------------------------
 
-/// A secret's value: the file's text without one trailing line feed.
-fn read_secret(path: &Path) -> Result<String, String> {
-    let metadata = fs::metadata(path).map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => "it is not in the secrets directory".to_string(),
-        _ => format!("it cannot be read ({})", error.kind()),
-    })?;
+/// Why a secret cannot be delivered.
+pub(crate) enum SecretProblem {
+    /// It has no file.
+    Missing,
+    /// It has one that cannot be used; never holds the value.
+    Unusable(String),
+}
+
+/// The content of the secret file `path`.
+pub(crate) fn read_secret_bytes(path: &Path) -> Result<Vec<u8>, SecretProblem> {
+    let unreadable = |error: io::Error| match error.kind() {
+        io::ErrorKind::NotFound => SecretProblem::Missing,
+        kind => SecretProblem::Unusable(format!("it cannot be read ({kind})")),
+    };
+    let metadata = fs::metadata(path).map_err(unreadable)?;
     if !metadata.is_file() {
-        return Err("it is not a file in the secrets directory".to_string());
+        return Err(SecretProblem::Unusable(
+            "it is not a file in the secrets directory".to_string(),
+        ));
     }
     if metadata.len() > MAX_SECRET_BYTES {
-        return Err(format!("it is larger than {MAX_SECRET_BYTES} bytes"));
+        return Err(SecretProblem::Unusable(format!(
+            "it is larger than {MAX_SECRET_BYTES} bytes"
+        )));
     }
-    let bytes = fs::read(path).map_err(|error| format!("it cannot be read ({})", error.kind()))?;
-    let value = String::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".to_string())?;
-    let value = value.strip_suffix('\n').unwrap_or(&value);
+    fs::read(path).map_err(unreadable)
+}
+
+/// The value of a variable from a secret file: its text without one
+/// trailing line feed.
+pub(crate) fn secret_text(bytes: Vec<u8>) -> Result<String, SecretProblem> {
+    let mut value = String::from_utf8(bytes)
+        .map_err(|_| SecretProblem::Unusable("it is not UTF-8 text".to_string()))?;
+    if value.ends_with('\n') {
+        value.pop();
+    }
     if value.contains('\0') {
-        return Err("it holds a NUL byte".to_string());
+        return Err(SecretProblem::Unusable("it holds a NUL byte".to_string()));
     }
-    Ok(value.to_string())
+    Ok(value)
 }
 
 /// One path component, not hidden, no separator.
@@ -925,33 +1031,6 @@ pub fn check_secrets_dir(path: &Path) -> Result<(), String> {
              only (chmod 700)",
             path.display()
         ));
-    }
-    Ok(())
-}
-
-/// Copies every secret file of `source` into `dir`, which is made (or
-/// narrowed to be) accessible to its owner only. Hidden entries are not
-/// secrets: a mounted Secret keeps its versions in them.
-pub fn copy_secrets(source: &Path, dir: &Path) -> io::Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        // The key of a mounted Secret is a link to its file.
-        if name.as_encoded_bytes().starts_with(b".") || !fs::metadata(entry.path())?.is_file() {
-            continue;
-        }
-        let mut copy = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(dir.join(name))?;
-        io::copy(&mut fs::File::open(entry.path())?, &mut copy)?;
     }
     Ok(())
 }
