@@ -102,11 +102,13 @@ pub struct TaskImageRecord {
     pub user: ImageUser,
     /// The base image the build started from.
     pub base: TaskImageBase,
-    /// Tool package images by tool name, each a `repository@sha256:…`
-    /// digest reference.
+    /// Tool images by tool name, each a `repository@sha256:…` digest
+    /// reference. Only in a record that an older version stored: a
+    /// publication with it is refused, and no new task uses it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tools: BTreeMap<String, String>,
-    /// Token store entries every task of the image receives.
+    /// Token store entries every task of the image receives. Only in a record
+    /// that an older version stored: a publication with it is refused.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<TaskImageSecret>,
     /// The installed components, in installation order.

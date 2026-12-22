@@ -336,10 +336,10 @@ pub enum Command {
     /// Manages controller identities through the control plane.
     Controller(ControllerCli),
 
-    /// Manages the token store of the local controller, which Docker-mode
-    /// tasks take their secrets from.
+    /// Stores secrets on this computer for the tasks and for the automations
+    /// of the local server.
     Secret {
-        /// What to do with the store.
+        /// What to do with the secret.
         #[command(subcommand)]
         command: SecretCommand,
     },
@@ -480,19 +480,25 @@ pub enum SshHostKeyCommand {
 /// What `secret` can do.
 #[derive(Debug, Subcommand)]
 pub enum SecretCommand {
-    /// Stores a secret for Docker-mode tasks of the local daemon, replacing
-    /// an earlier value.
+    /// Stores a secret for the tasks or for the automations of the local
+    /// server, replacing an earlier value. The two values of one name are
+    /// separate.
     ///
     /// The value is read from stdin, never from the command line; one
     /// trailing newline is dropped. Give it from a file or a pipe:
     ///
-    ///   narsor-cli secret set gitlab-token < token.txt
+    ///   narsor-cli secret set gitlab-token --runtime runner < token.txt
     ///
-    ///   pass show gitlab | narsor-cli secret set gitlab-token
+    ///   pass show gitlab | narsor-cli secret set gitlab-token --runtime automation
     Set {
-        /// The secret's name, as a component of the task image names it.
+        /// The secret's name, as a component, a profile, a repository or an
+        /// automation names it.
         #[arg(value_name = "NAME")]
         name: String,
+        /// Who gets the value: `runner` (tasks) or `automation` (automation
+        /// scripts).
+        #[arg(long, value_name = RUNTIMES)]
+        runtime: RuntimeKind,
     },
 }
 
@@ -784,8 +790,8 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
             )),
         },
         Command::Secret {
-            command: SecretCommand::Set { name },
-        } => commands::secret_set(&state, &name),
+            command: SecretCommand::Set { name, runtime },
+        } => commands::secret_set(&state, config.secrets_dir().as_deref(), runtime, &name),
         Command::RepositoryAddress {
             state_root,
             command,

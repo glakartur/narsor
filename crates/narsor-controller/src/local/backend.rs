@@ -626,8 +626,9 @@ impl LocalBackend {
                 if !stored {
                     return Err(format!(
                         "secret '{}' is not in this controller's token store; a control plane \
-                         beyond this machine gets only the secrets stored here",
-                        secret.name
+                         beyond this machine gets only the secrets stored here. Store it with \
+                         `narsor-cli secret set {} --runtime runner`",
+                        secret.name, secret.name
                     ));
                 }
             }

@@ -388,7 +388,8 @@ pub enum ImageSource {
     },
     /// The Narsor runtime bundle (R20).
     RuntimeBundle,
-    /// A tool package of the runtime catalogue.
+    /// Historic, read from stored records, never written: a tool image that
+    /// a profile named in an older version.
     Tool {
         /// Tool name.
         tool: String,
@@ -904,7 +905,8 @@ pub struct ResolvedProfile {
     pub settings: BTreeMap<String, String>,
     /// Skills, materialized from the runtime bundle.
     pub skills: Vec<String>,
-    /// Tool packages.
+    /// The tools a profile of an older version named. Only read now, empty in
+    /// a new environment; always serialized, so stored digests still verify.
     pub tools: Vec<String>,
 }
 
@@ -1024,7 +1026,9 @@ pub struct ResolvedEnvironment {
     pub base_image: Option<ResolvedImage>,
     /// The Narsor runtime bundle the init container materializes (R20).
     pub runtime_bundle: Option<ResolvedImage>,
-    /// Tool packages, by tool name.
+    /// The tool images of a task of an older version, by tool name. Only read
+    /// now (Kubernetes still materializes them), empty in a new environment;
+    /// always serialized, so stored digests still verify.
     #[serde(default)]
     pub tools: BTreeMap<String, ResolvedImage>,
     /// The user profile.

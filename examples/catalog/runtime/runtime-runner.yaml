@@ -15,8 +15,9 @@ base: debian:trixie-slim
 
 # Names only, installed in order. A component is the folder
 # components/<name>/ with a component.yaml; <prefix>/<name> is a component of
-# a catalog set. Every secret a component names must be in the token store
-# before a task starts: remove the components you do not use.
+# a catalog set. Every secret a component names must have a value for the
+# runner before a task starts (`narsor-cli secret set <name> --runtime runner`):
+# remove the components you do not use.
 components:
   - base-tools
   - claude-code

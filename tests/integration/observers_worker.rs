@@ -977,6 +977,25 @@ fn the_masker_masks_longest_first_and_strips_control_characters() {
     assert_eq!(masker.longest(), 6);
 }
 
+#[test]
+fn a_token_printed_without_its_line_of_a_secret_file_is_masked() {
+    let token = "glpat-4x7Qm2Zk9";
+    for content in [
+        format!("hosts:\n  gitlab.example.com:\n    token: {token}\n"),
+        format!("machine gitlab.example.com login ci password {token}"),
+        format!(r#"{{"host":"gitlab.example.com","token":"{token}"}}"#),
+        format!("//gitlab.example.com/:_authToken={token}"),
+    ] {
+        let mut masker = Masker::default();
+        masker.add_lines(&content);
+        assert_eq!(
+            masker.mask(&format!("{token} at gitlab.example.com")),
+            format!("{MASK} at gitlab.example.com"),
+            "{content}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_secret_cut_by_the_stderr_limit_is_masked_whole() {
     let fx = Fixture::new();

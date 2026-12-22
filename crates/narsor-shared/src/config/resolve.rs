@@ -296,7 +296,6 @@ impl Resolved {
         }
         Some(ObserverWorkerConfig {
             server: self.text(SettingKey::ObserverServerUrl).map(str::to_string),
-            secrets_dir: self.secrets_dir(),
             placement: self.text(SettingKey::ObserverPlacement).map(str::to_string),
             script_user: self
                 .text(SettingKey::ObserverScriptUser)
@@ -305,9 +304,13 @@ impl Resolved {
         })
     }
 
-    /// The server's secrets directory (`server.observer.secrets_dir`),
-    /// `None` when it is not set. Read whether the observer worker is on or
-    /// not: the fetch secrets of catalog sets are files of it too.
+    /// The directory with the automations' secrets as configured
+    /// (`server.observer.secrets_dir`), `None` when it is not set: the
+    /// default is then [`AutomationSecretsDir`]'s. Read whether the observer
+    /// worker is on or not: the fetch secrets of catalog sets are files of
+    /// it too.
+    ///
+    /// [`AutomationSecretsDir`]: crate::automation_secrets::AutomationSecretsDir
     pub fn secrets_dir(&self) -> Option<PathBuf> {
         self.text(SettingKey::ObserverSecretsDir).map(PathBuf::from)
     }
@@ -386,8 +389,6 @@ pub struct ObserverWorkerConfig {
     /// The API's URL for the worker and its scripts; `None`: the server's
     /// own listening address.
     pub server: Option<String>,
-    /// The secrets directory, `None` for none.
-    pub secrets_dir: Option<PathBuf>,
     /// Where to run scripts, `None` to derive from the controller capability.
     pub placement: Option<String>,
     /// The system user scripts run as.

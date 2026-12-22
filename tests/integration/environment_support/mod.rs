@@ -54,14 +54,13 @@ pub const TASK_USER: ImageUser = ImageUser {
 pub const KUBERNETES_CAPABILITY: ImageCapability = ImageCapability::Registry { user: TASK_USER };
 
 /// A published record of the registry image [`task_image_base`], built for
-/// [`TASK_USER`], with the tool `gh` and no component.
+/// [`TASK_USER`], with no component.
 pub fn published_record() -> TaskImageRecord {
     serde_json::from_value(serde_json::json!({
         "version": 1,
         "image": {"kind": "registry", "reference": task_image_base()},
         "user": TASK_USER,
         "base": {"reference": "debian:trixie-slim"},
-        "tools": {"gh": format!("ghcr.io/narsor/tools/gh@{}", digest('c'))},
         "definition_hash": "e".repeat(64),
     }))
     .expect("a record")

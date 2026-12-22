@@ -525,11 +525,14 @@ fn the_observer_worker_is_off_unless_the_observer_group_enables_it() {
         resolved.observer_worker(),
         Some(ObserverWorkerConfig {
             server: Some("https://narsor.example.com".to_string()),
-            secrets_dir: Some(PathBuf::from("/etc/narsor/observer-secrets")),
             placement: None,
             script_user: Some("narsor-observer-script".to_string()),
             insecure_same_user: false,
         })
+    );
+    assert_eq!(
+        resolved.secrets_dir(),
+        Some(PathBuf::from("/etc/narsor/observer-secrets"))
     );
 
     root.user_config(

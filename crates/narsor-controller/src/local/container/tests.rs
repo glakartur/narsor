@@ -1000,7 +1000,7 @@ mod containers {
                 "a secret missing from the store",
                 |_| {},
                 default(),
-                "narsor-cli secret set claude-token",
+                "narsor-cli secret set claude-token --runtime runner",
                 Rejected,
             ),
             (

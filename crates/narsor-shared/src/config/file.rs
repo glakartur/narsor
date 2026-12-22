@@ -912,7 +912,7 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
             if !dir.is_empty() && !std::path::Path::new(&dir).is_absolute() {
                 return Err(format!(
                     "'{written}' is not an absolute path; name the directory absolutely, or \
-                     leave it empty for no secrets"
+                     leave it empty for the default directory below server.state"
                 ));
             }
             Ok(SettingValue::Text(dir))

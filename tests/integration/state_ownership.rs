@@ -30,6 +30,12 @@ const CONSTRUCTORS: &[(&str, &[&str])] = &[
     ("ServerStatePaths", &["narsor-server"]),
     ("ControllerStatePaths", &["narsor-controller"]),
     ("ControllerWorkPaths", &["narsor-controller"]),
+    // The server hands the directory to its worker and controller; the
+    // controller's `local secret set` writes there for `narsor-cli`.
+    (
+        "AutomationSecretsDir",
+        &["narsor-server", "narsor-controller"],
+    ),
     ("WebStatePaths", &["narsor-web"]),
     ("TuiStatePaths", &["narsor"]),
 ];

@@ -143,7 +143,6 @@ version: 1
 harness: claude-code
 settings: {}
 skills: []
-tools: []
 secrets: []
 EOF
     local workflow
@@ -215,7 +214,7 @@ deploy_controller() {
        \"value\": [\"/opt/narsor/bin/narsor-controller\", \"kubernetes\"]}
     ]" >/dev/null
     # The runtime bundle comes from the controller's environment; the task
-    # image from the record the owner publishes (no runtime.yaml).
+    # image from the record the owner publishes (no runtime file in the cluster).
     kube set env deployment/narsor-controller NARSOR_CONTROL_PLANE="$CONTROL_PLANE" \
         NARSOR_RUNTIME_BUNDLE="$RUNTIME_IMAGE" >/dev/null
     kube rollout status deployment/narsor-controller --timeout=180s

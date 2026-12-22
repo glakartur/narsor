@@ -191,7 +191,7 @@ fn on_app() -> LaunchIntent {
 }
 
 // ---------------------------------------------------------------------------
-// Base image: only `task_image` in runtime.yaml (R8, AE3)
+// Base image: only the published image of runtime-runner (R8, AE3)
 // ---------------------------------------------------------------------------
 
 /// Asserts that `error` is the controller's refusal of a task without a base
@@ -511,7 +511,7 @@ fn resources_default_to_the_controller_and_never_exceed_its_maximum() {
 // ---------------------------------------------------------------------------
 
 /// A profile `default` declaring `secrets` as `(name, environment variable)`.
-fn profile(secrets: &[(&str, &str)], tools: &[&str]) -> ProfileRecord {
+fn profile(secrets: &[(&str, &str)]) -> ProfileRecord {
     ProfileRecord {
         id: "default".to_string(),
         version: 2,
@@ -519,27 +519,22 @@ fn profile(secrets: &[(&str, &str)], tools: &[&str]) -> ProfileRecord {
             .iter()
             .map(|(name, variable)| ProfileSecret::env(*name, *variable))
             .collect(),
-        tools: tools.iter().map(ToString::to_string).collect(),
         skills: vec!["code-review".to_string()],
         ..ProfileRecord::default()
     }
 }
 
 #[test]
-fn a_profile_adds_tools_and_secret_references_keyed_in_the_task_secret() {
+fn a_profile_adds_secret_references_keyed_in_the_task_secret() {
     let root = TempRoot::new();
     seed_task_image(root.path());
-    root.save_profile(&profile(&[("github-token", "GH_TOKEN")], &["gh"]));
+    root.save_profile(&profile(&[("github-token", "GH_TOKEN")]));
 
     let environment = root.resolve(&intent("wf")).unwrap().environment;
     assert_eq!(environment.as_ref().unwrap().profile.version, 2);
     assert_eq!(
         environment.as_ref().unwrap().profile.skills,
         vec!["code-review"]
-    );
-    assert_eq!(
-        environment.as_ref().unwrap().tools["gh"].digest.as_str(),
-        digest('c')
     );
     assert_eq!(
         environment
@@ -605,13 +600,9 @@ fn a_repository_git_credential_is_a_name_delivered_for_git_only() {
 }
 
 #[test]
-fn an_unknown_tool_or_profile_is_refused() {
+fn an_unknown_profile_is_refused() {
     let root = TempRoot::new();
     seed_task_image(root.path());
-    root.save_profile(&profile(&[], &["kubectl"]));
-    let error = root.resolve(&intent("wf")).unwrap_err();
-    assert_eq!(error.code(), "environment_problem");
-    assert!(error.to_string().contains("kubectl"), "{error}");
     let error = root
         .resolve(&LaunchIntent {
             profile: Some("someone".to_string()),
@@ -936,10 +927,10 @@ fn the_environment_identity_changes_with_every_pinned_component() {
 
     // Through the catalogue, too: a profile edit that forgets to bump the
     // version still changes the identity, through the profile digest.
-    root.save_profile(&profile(&[], &[]));
+    root.save_profile(&profile(&[]));
     let edited = root.resolve(&intent("wf")).unwrap();
     assert_ne!(edited.pinned_environment().unwrap().identity, base.identity);
-    let mut same_version = profile(&[], &[]);
+    let mut same_version = profile(&[]);
     same_version.skills.push("another".to_string());
     root.save_profile(&same_version);
     assert_ne!(
@@ -1501,12 +1492,12 @@ fn refresh_on_local(
     )
 }
 
-/// A profile `dev` with the seeded tool and no secret, so a task's only
+/// A profile `dev` with no secret, so a task's only
 /// secret reference can come from its workspace.
 fn dev_profile() -> ProfileRecord {
     ProfileRecord {
         id: "dev".to_string(),
-        ..profile(&[], &["gh"])
+        ..profile(&[])
     }
 }
 
@@ -1641,7 +1632,7 @@ fn a_refresh_against_a_broken_catalogue_is_refused_like_a_create() {
 fn two_secrets_delivered_to_one_target_are_refused() {
     let root = two_repository_root(RepositoryEntry::new("app", "https://example.com/app.git"));
     // The profile delivers its github-token as GH_TOKEN.
-    root.save_profile(&profile(&[("github-token", "GH_TOKEN")], &[]));
+    root.save_profile(&profile(&[("github-token", "GH_TOKEN")]));
     publish(root.path(), &record_with_component_secret("GH_TOKEN"));
 
     let error = root

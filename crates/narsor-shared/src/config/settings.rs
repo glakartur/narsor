@@ -443,9 +443,9 @@ pub enum SettingKey {
     /// server's own listening address, which network mode cannot use (its
     /// requests must come through the TLS proxy).
     ObserverServerUrl,
-    /// The observer worker's secrets directory: one file per secret name,
-    /// flat; an automation's script gets only the secrets the automation
-    /// declares. Empty: no secrets.
+    /// The directory with the automations' secrets: one file per secret name,
+    /// flat. Empty: the default directory below `server.state`
+    /// ([`crate::automation_secrets::AutomationSecretsDir`]).
     ObserverSecretsDir,
     /// Where automation scripts run: `server` on the host/server worker, or
     /// `task_image` in the controller's published task image. Empty selects

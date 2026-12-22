@@ -520,7 +520,7 @@ fn print_docker_steps(runtime: &Path, runtime_written: bool) {
     }
     println!("\nNext steps for the docker work mode:");
     println!("  1. claude setup-token   (prints a long-lived token; save it to a file)");
-    println!("  2. narsor-cli secret set {CLAUDE_TOKEN_SECRET} < token-file");
+    println!("  2. narsor-cli secret set {CLAUDE_TOKEN_SECRET} --runtime runner < token-file");
     println!(
         "  3. Add the components your tasks need to {RUNNER_FILE}, and those of your automations \
          to runtime-automation.yaml"
@@ -947,7 +947,7 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
     (
         SettingKey::ObserverSecretsDir,
         "\"\"",
-        "Observer secrets: one file per secret name; a script gets only the secrets its automation declares; empty: no secrets.",
+        "Directory with the secrets of the automations: one file per secret name (narsor-cli secret set <name> --runtime automation); empty: a directory of its own below server.state.",
     ),
     (
         SettingKey::ObserverScriptUser,

@@ -135,6 +135,9 @@ pub const MAX_SECRET_BYTES: u64 = 64 * 1024;
 /// (`{`, `host:`) is no secret and would mask ordinary text.
 pub const MIN_MASKED_LINE: usize = 8;
 
+/// Shortest word of a secret file that is masked on its own.
+pub const MIN_MASKED_WORD: usize = 12;
+
 /// What replaces a secret value or the run's token in the script's output.
 pub const MASK: &str = "[masked]";
 
@@ -816,15 +819,24 @@ impl Masker {
         self.add_all([value]);
     }
 
-    /// Masks the file `content` too, and each of its lines long enough to be
-    /// a secret of its own ([`MIN_MASKED_LINE`]): a tool prints the line
-    /// with the token, not the file.
+    /// Masks the file `content` too, each of its lines long enough to be a
+    /// secret of its own ([`MIN_MASKED_LINE`]), and the words in them that
+    /// look like a token ([`looks_like_token`]): a tool prints the line with
+    /// the token or only the token, not the file.
     pub fn add_lines(&mut self, content: &str) {
         let lines = content
             .lines()
             .flat_map(|line| [line, line.trim()])
             .filter(|line| line.trim().len() >= MIN_MASKED_LINE);
-        self.add_all([content, content.trim_end()].into_iter().chain(lines));
+        let words = content
+            .split(|ch: char| ch.is_whitespace() || "\"'`,;:=@{}[]()<>".contains(ch))
+            .filter(|word| looks_like_token(word));
+        self.add_all(
+            [content, content.trim_end()]
+                .into_iter()
+                .chain(lines)
+                .chain(words),
+        );
     }
 
     fn add_all<'a>(&mut self, values: impl IntoIterator<Item = &'a str>) {
@@ -854,6 +866,13 @@ impl Masker {
         }
         text
     }
+}
+
+/// Whether a word of a secret file is taken for a credential: long enough
+/// ([`MIN_MASKED_WORD`]) and with a digit. Host names, user names and keys
+/// mostly have none, and masking them would damage a script's output.
+fn looks_like_token(word: &str) -> bool {
+    word.len() >= MIN_MASKED_WORD && word.bytes().any(|byte| byte.is_ascii_digit())
 }
 
 // ---------------------------------------------------------------------------
