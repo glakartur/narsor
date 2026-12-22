@@ -79,7 +79,7 @@ use crate::controller_protocol::service::ProtocolService;
 use crate::domain::TaskId;
 use crate::observers::{
     ActiveRun, AutomationKey, AutomationLock, AutomationRecord, LastRun, ObserverError,
-    ObserverMode, QueueEntry, RunFailure, RunStatus, ScriptExit,
+    ObserverMode, QueueEntry, RunEntry, RunFailure, RunStatus, ScriptExit,
 };
 use crate::orchestration::{
     GateAutomationPhase, GateExit, GateExitAuthor, GateHookOutcome, GateHookStatus,
@@ -352,6 +352,64 @@ impl ProtocolService {
             LOST_MESSAGE,
         );
         self.end_hook(lock, record, active, Some(failure), now)
+    }
+
+    /// Ends a hook lost because the worker was replaced. Unlike a deadline
+    /// loss, the first losses of a script use no attempt and leave it
+    /// immediately retryable; later ones are failed attempts, because the
+    /// script may be what ends the worker.
+    pub(super) fn lose_replaced_hook(
+        &self,
+        lock: &AutomationLock,
+        record: &mut AutomationRecord,
+        active: &ActiveRun,
+        now: DateTime<Utc>,
+    ) -> Result<(), ObserverError> {
+        let failure = RunFailure::for_run(
+            &record.key,
+            active,
+            now,
+            RunStatus::Lost,
+            None,
+            super::schedule::REPLACED_MESSAGE,
+        );
+        self.observers.record_failure(lock, &failure)?;
+        record.active_hook = None;
+        if let Some(entry) = &active.entry {
+            record.entry_last_runs.insert(entry.entry_id.clone(), now);
+        }
+        super::schedule::round_waits_from(record, now);
+        self.observers.save(lock, record, now)?;
+        if let Some(entry) = &active.entry {
+            self.settle_worker_loss(entry, &record.key.automation, active);
+        }
+        self.wake_observer_claims();
+        Ok(())
+    }
+
+    /// Writes a run lost with its worker to the task: a free loss while the
+    /// script has some left, else a failed attempt.
+    fn settle_worker_loss(&self, entry: &RunEntry, automation: &str, active: &ActiveRun) {
+        match self.control.record_free_worker_loss(
+            &entry.task_id,
+            &entry.episode,
+            automation,
+            active.phase,
+            active.exit_generation,
+        ) {
+            Ok(true) => self.notify(&entry.task_id),
+            Ok(false) => self.settle_hook(
+                &entry.task_id,
+                &entry.episode,
+                automation,
+                active.phase,
+                &GateHookOutcome::Failed(super::schedule::REPLACED_MESSAGE.to_string()),
+                active.exit_generation,
+            ),
+            Err(error) => {
+                tracing::warn!(task = %entry.task_id, episode = %entry.episode, %automation, %error, "automations: cannot record that an entry or exit script lost its worker");
+            }
+        }
     }
 
     /// Ends the hook run `active` of `record` (its lock held): its error

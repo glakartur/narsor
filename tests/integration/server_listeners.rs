@@ -213,7 +213,8 @@ async fn the_local_controller_gets_a_loopback_listener_of_its_own_with_machine_r
         // No proxy check: the controller and its runners connect directly.
         (own, "POST", "/controller/v1/heartbeat", false, Served),
         (own, "GET", "/runner/v1/poll", false, Served),
-        (own, "POST", "/observer/v1/worker/claim", false, Status(404)),
+        // The automation worker of a controller that runs it in Docker.
+        (own, "POST", "/observer/v1/worker/claim", false, Served),
         (own, "GET", "/internal/v1/ready", false, Status(404)),
         (own, "GET", "/control/v1/tasks", false, Status(404)),
         (own, "GET", "/auth/v1/whoami", false, Status(404)),

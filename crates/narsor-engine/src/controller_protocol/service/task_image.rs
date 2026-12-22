@@ -101,7 +101,7 @@ impl ProtocolService {
     }
 
     /// The controller whose report gives [`Self::task_image_target`].
-    fn target_controller(&self) -> ProtocolResult<Option<ControllerRecord>> {
+    pub(super) fn target_controller(&self) -> ProtocolResult<Option<ControllerRecord>> {
         let holder = self.control.lease()?.map(|lease| lease.controller_id);
         let controllers = self.credentials.controllers()?;
         if let Some(holder) = holder {
@@ -145,6 +145,11 @@ impl ProtocolService {
         }
     }
 
+    /// Whether a record is published; it is not read.
+    pub(super) fn task_image_published(&self) -> bool {
+        self.control.store().paths().task_image_file().exists()
+    }
+
     /// Whether new tasks wait for a published task image
     /// ([`QueueReason::TaskImageMissing`]): the controller runs images
     /// (`docker` or `registry`) and no record is published. A controller
@@ -158,7 +163,7 @@ impl ProtocolService {
     ///
     /// [`QueueReason::TaskImageMissing`]: crate::orchestration::QueueReason::TaskImageMissing
     pub(crate) fn task_image_missing(&self) -> bool {
-        if self.control.store().paths().task_image_file().exists() {
+        if self.task_image_published() {
             return false;
         }
         match self.task_image_target() {
@@ -192,7 +197,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use chrono::{DateTime, Duration, Utc};
-    use narsor_protocol::controller::{ImageCapability, ImageUser, TaskImageStatus};
+    use narsor_protocol::controller::{
+        HeartbeatRequest, ImageCapability, ImageUser, TaskImageStatus,
+    };
 
     use crate::auth::pop;
     use crate::controller_protocol::service::test_launches::NoLaunches;
@@ -265,7 +272,14 @@ mod tests {
                 .controller_id;
             *clock.0.lock().unwrap() += Duration::minutes(1);
             credentials
-                .record_heartbeat_reporting(&id, reporter.capability, reporter.docker_answers)
+                .record_heartbeat_reporting(
+                    &id,
+                    HeartbeatRequest {
+                        image_capability: reporter.capability,
+                        docker_answers: reporter.docker_answers,
+                        automation_worker: None,
+                    },
+                )
                 .unwrap();
             if reporter.revoked {
                 credentials.revoke_controller(&id).unwrap();

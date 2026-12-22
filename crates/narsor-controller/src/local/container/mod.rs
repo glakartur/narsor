@@ -28,12 +28,16 @@
 //! followed again after a pause, and meanwhile the periodic observation
 //! notices what it would have.
 //!
+//! The instance's automation worker is one more container of this mode
+//! ([`automation_worker`]).
+//!
 //! - [`docker`]: the `docker` CLI behind the [`DockerTransport`] trait.
 //! - [`docker_fake`]: an in-memory Docker for tests.
 //! - [`image`]: the task images, their pulls and their garbage collection.
 //! - [`secrets`]: the controller's token store (KTD10).
 
 pub use narsor_docker::{docker, docker_fake};
+mod automation_worker;
 pub mod image;
 pub mod secrets;
 
@@ -44,7 +48,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use narsor_controller_runtime::backend::{
@@ -129,6 +133,9 @@ pub struct ContainerMode {
     /// Extra arguments of every container runner (timing knobs, for
     /// instance).
     pub runner_args: Vec<OsString>,
+    /// The secrets of the automations (`server.observer.secrets_dir`), one
+    /// file per name: only the automation worker gets a copy.
+    pub automation_secrets: Option<PathBuf>,
     /// How long after its start a failing container is checked for a runner
     /// that cannot execute in its image.
     pub start_window: Duration,
@@ -162,6 +169,9 @@ pub(super) struct ContainerRunners {
     /// What the availability check at a task start tells about the daemon
     /// is recorded here (R3).
     docker_check: DockerCheck,
+    /// Held while the automation worker's container is created or removed:
+    /// a removal waits for a creation nobody listens to any more.
+    worker_changes: Arc<Mutex<()>>,
 }
 
 impl ContainerRunners {
@@ -179,6 +189,7 @@ impl ContainerRunners {
             store,
             specs,
             docker_check,
+            worker_changes: Arc::default(),
         }
     }
 
@@ -221,11 +232,8 @@ impl ContainerRunners {
     /// workload that has not exited was given (it may not have started yet,
     /// so no per-task record names it): what garbage collection keeps.
     fn referenced_images(&self) -> HashSet<String> {
-        let mut images: HashSet<String> = self
-            .store
-            .task_records()
-            .filter_map(|record| record.image)
-            .collect();
+        let mut images: HashSet<String> = self.worker_image().into_iter().collect();
+        images.extend(self.store.task_records().filter_map(|record| record.image));
         for record in self.store.work_records() {
             if let (WorkloadKind::Container { container }, None) = (record.kind, record.exited) {
                 images.extend(container.image);
@@ -554,7 +562,7 @@ impl ContainerRunners {
                 let problem = (code != 0 && early)
                     .then(|| docker.container_logs(&container.name, LOG_TAIL).ok())
                     .flatten()
-                    .and_then(|logs| loader_problem(&logs));
+                    .and_then(|logs| loader_problem(&logs, "runner", RUNNER_IN_CONTAINER));
                 match problem {
                     Some(problem) => Ok(ended(task, record, Some(code), problem)),
                     None => Ok(Look {
@@ -656,6 +664,7 @@ impl ContainerRunners {
             ]),
             user: mode.user,
             mounts,
+            memory_dirs: Vec::new(),
             env: container_env(std::env::vars_os(), &self.config.env, &record.uid),
             workdir: Some(storage),
             program: RUNNER_IN_CONTAINER.to_string(),
@@ -836,10 +845,15 @@ fn container_inputs(
 /// whole state root the controller was given (its own credential and token
 /// store, the daemon's records and discovery file with the owner token of
 /// the local API, every other binary's state) and the controller's work
-/// directory (the storage and credentials of other tasks). Both canonical.
+/// directory (the storage and credentials of other tasks), and the automations' secrets,
+/// which no task gets. All canonical.
 fn protected_dirs(mode: &ContainerMode, work_dir: &Path) -> Vec<PathBuf> {
     let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    vec![canonical(&mode.state_root), canonical(work_dir)]
+    [mode.state_root.as_path(), work_dir]
+        .into_iter()
+        .chain(mode.automation_secrets.as_deref())
+        .map(canonical)
+        .collect()
 }
 
 /// The protected directory `path` (canonicalized) is in or holds, if any.
@@ -871,14 +885,22 @@ fn container_env(
     configured: &[(OsString, OsString)],
     uid: &str,
 ) -> Vec<(String, String)> {
-    let mut env: Vec<(String, String)> = process
+    let mut env = passed_env(process, configured);
+    env.push((WORKLOAD_MARK_ENV.to_string(), uid.to_string()));
+    env
+}
+
+/// The pass-through variables of `process`, then the configured ones.
+fn passed_env(
+    process: impl IntoIterator<Item = (OsString, OsString)>,
+    configured: &[(OsString, OsString)],
+) -> Vec<(String, String)> {
+    process
         .into_iter()
         .filter(|(name, _)| passes_through(name))
         .chain(configured.iter().cloned())
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-        .collect();
-    env.push((WORKLOAD_MARK_ENV.to_string(), uid.to_string()));
-    env
+        .collect()
 }
 
 /// Whether the controller's variable `name` reaches a container.
@@ -890,9 +912,10 @@ fn passes_through(name: &OsStr) -> bool {
             .any(|known| name == known.as_bytes())
 }
 
-/// The problem of a runner that cannot execute in its image, from what the
-/// container wrote; `None` when the output says nothing of the kind.
-fn loader_problem(logs: &str) -> Option<String> {
+/// The problem of a `what` (mounted at `program`) that cannot execute in its
+/// image, from what the container wrote; `None` when the output says nothing
+/// of the kind.
+fn loader_problem(logs: &str, what: &str, program: &str) -> Option<String> {
     const LOADER: [&str; 3] = [
         "glibc_",
         "exec format error",
@@ -901,10 +924,10 @@ fn loader_problem(logs: &str) -> Option<String> {
     let line = logs.lines().find(|line| {
         let lower = line.to_lowercase();
         LOADER.iter().any(|marker| lower.contains(marker))
-            || (lower.contains("no such file or directory") && line.contains(RUNNER_IN_CONTAINER))
+            || (lower.contains("no such file or directory") && line.contains(program))
     })?;
     Some(format!(
-        "the runner cannot run in this image (needs glibc 2.39 or newer on the host's \
+        "the {what} cannot run in this image (needs glibc 2.39 or newer on the host's \
          architecture; use another task_image base): {}",
         line.trim()
     ))

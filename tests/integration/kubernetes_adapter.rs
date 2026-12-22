@@ -26,10 +26,12 @@ use std::time::Duration;
 use backend_contract_support::{stub_runner, ContractTarget, Harness};
 use kubernetes_support::{MockCluster, DELETE_CLASS, NAMESPACE};
 use narsor_controller::kubernetes::manifest::{self, KubernetesBackendConfig};
-use narsor_controller::kubernetes::{launched_under_epoch, names, KubernetesBackend};
+use narsor_controller::kubernetes::{
+    automation_worker, launched_under_epoch, names, KubernetesBackend, OwnerPod,
+};
 use narsor_controller_runtime::backend::{
     BackendErrorKind, ExecutionBackend, Removal, RunnerCredential, StorageState, TaskResources,
-    WorkloadLaunch, WorkloadPhase,
+    WorkerLaunch, WorkerPhase, WorkloadLaunch, WorkloadPhase,
 };
 use narsor_engine::domain::{
     GitIdentity, ImageDigest, ImageSource, ResolvedEnvironment, ResolvedImage, ResourceProfile,
@@ -892,6 +894,198 @@ fn the_admission_policy_admits_a_read_only_reader_pod() {
         .find(|p| p["metadata"]["name"] == "narsor-controller-delete-guard")
         .expect("the delete guard");
     assert!(guard["spec"]["validations"].to_string().contains("reader"));
+}
+
+// ---------------------------------------------------------------------------
+// The automation worker
+// ---------------------------------------------------------------------------
+
+fn worker_config() -> KubernetesBackendConfig {
+    KubernetesBackendConfig {
+        runtime_bundle: Some(
+            image(
+                "registry.test/narsor/runtime",
+                'b',
+                ImageSource::RuntimeBundle,
+            )
+            .pinned,
+        ),
+        ..config()
+    }
+}
+
+/// `quiet`'s adapter in the controller Pod with the UID `uid`.
+fn in_pod(quiet: &Quiet, uid: &str) -> KubernetesBackend {
+    quiet.backend.clone().with_own_pod(OwnerPod {
+        name: "narsor-controller-x".into(),
+        uid: uid.into(),
+    })
+}
+
+fn worker_launch(incarnation: &str) -> WorkerLaunch {
+    WorkerLaunch {
+        incarnation: incarnation.into(),
+        image: format!("registry.test/task@sha256:{}", "c".repeat(64)),
+        control_plane_url: "http://narsor-server:8081".into(),
+        credential: RunnerCredential::new("nsw.worker-credential"),
+    }
+}
+
+/// The names of every Secret a Pod's volumes mount.
+fn mounted_secrets(pod: &Value) -> Vec<String> {
+    pod["spec"]["volumes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|volume| {
+            let sources = volume["projected"]["sources"].as_array();
+            std::iter::once(&volume["secret"]["secretName"]).chain(
+                sources
+                    .into_iter()
+                    .flatten()
+                    .map(|source| &source["secret"]["name"]),
+            )
+        })
+        .filter_map(|name| name.as_str().map(str::to_string))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_automation_worker_is_one_pod_of_the_published_image_owned_by_the_controllers() {
+    let quiet = Quiet::with(worker_config());
+    assert!(
+        !quiet.backend.runs_automation_worker(),
+        "a controller outside the cluster has no Pod to own the worker"
+    );
+    let backend = in_pod(&quiet, "uid-1");
+    assert!(backend.runs_automation_worker());
+    let launch = worker_launch("worker-1");
+
+    backend.create_automation_worker(&launch).await.unwrap();
+
+    let pod = quiet
+        .cluster
+        .pod("narsor-automation-worker")
+        .expect("a Pod");
+    let container = &pod["spec"]["containers"][0];
+    assert_eq!(container["image"], launch.image.as_str());
+    assert_eq!(
+        container["command"],
+        serde_json::json!(["/opt/narsor/bin/narsor-observer-worker"])
+    );
+    assert_eq!(pod["spec"]["initContainers"][0]["name"], "runtime-bundle");
+    let owner = &pod["metadata"]["ownerReferences"][0];
+    assert_eq!(
+        (&owner["kind"], &owner["uid"]),
+        (&"Pod".into(), &"uid-1".into())
+    );
+    let credential = names::launch_secret("narsor-automation-worker", "worker-1");
+    assert_eq!(
+        mounted_secrets(&pod),
+        [credential.clone(), "narsor-observer-secrets".into()]
+    );
+    assert!(
+        !pod.to_string().contains("nsw.worker-credential"),
+        "only the Secret holds the credential"
+    );
+    assert_eq!(quiet.cluster.secret_names(), [credential]);
+    let seen = backend.observe_automation_worker().await.unwrap().unwrap();
+    assert_eq!(seen.incarnation, "worker-1");
+    assert_eq!(seen.image, launch.image);
+    assert_eq!(seen.phase, WorkerPhase::Starting);
+
+    // A second one cannot exist, and removal waits for the Pod to go.
+    assert!(backend
+        .create_automation_worker(&worker_launch("worker-2"))
+        .await
+        .is_err());
+    quiet.cluster.hold_pod_deletion(true);
+    let removal = backend.remove_automation_worker().await.unwrap();
+    assert!(!removal.is_complete());
+    let going = backend.observe_automation_worker().await.unwrap().unwrap();
+    assert_eq!(going.phase, WorkerPhase::Removing);
+}
+
+#[test]
+fn no_task_pod_mounts_the_automations_secrets_or_a_worker_credential() {
+    let mut environment = environment();
+    environment.secrets.push(github_secret());
+    let (work, task, launch) = generated_pod(spec_with(
+        environment.sealed(),
+        ResourceProfile::new(1500, 3072),
+    ));
+    let plan = manifest::plan(&launch, &config()).unwrap();
+    let reader = manifest::reader_pod(&config(), NAMESPACE, &task, &launch, &plan);
+    for pod in [work, reader] {
+        for secret in mounted_secrets(&pod) {
+            assert!(
+                secret != "narsor-observer-secrets"
+                    && !secret.starts_with("narsor-automation-worker"),
+                "a task Pod mounts a Secret of the automation worker"
+            );
+        }
+    }
+}
+
+/// Why a worker does not run reaches the owner in Kubernetes' own words.
+#[test]
+fn the_end_of_a_worker_pod_is_told_by_the_most_specific_reason() {
+    let ended = |code: i32, message: &str| {
+        serde_json::json!({"phase": "Failed", "containerStatuses": [{
+            "name": "automation-worker",
+            "state": {"terminated": {"exitCode": code, "message": message, "reason": "Error"}},
+        }]})
+    };
+    let cases = [
+        (ended(3, "Error: 401"), "refused its credential"),
+        (ended(1, "starting\nno /bin/sh\n"), "no /bin/sh"),
+        (
+            serde_json::json!({"phase": "Failed", "reason": "Evicted", "message": "low on memory"}),
+            "low on memory",
+        ),
+        (
+            serde_json::json!({"phase": "Pending", "initContainerStatuses": [{
+                "name": "runtime-bundle",
+                "state": {"waiting": {"reason": "ImagePullBackOff", "message": "no such image"}},
+            }], "containerStatuses": [{
+                "name": "automation-worker",
+                "state": {"waiting": {"reason": "PodInitializing"}},
+            }]}),
+            "no such image",
+        ),
+        (
+            serde_json::json!({"phase": "Pending", "conditions": [{
+                "type": "PodScheduled", "status": "False", "message": "Insufficient memory",
+            }]}),
+            "Insufficient memory",
+        ),
+        (serde_json::json!({"phase": "Pending"}), "within 60 s"),
+    ];
+    for (status, expected) in cases {
+        let pod = serde_json::from_value(serde_json::json!({"status": status})).unwrap();
+        let problem = automation_worker::end_of(&pod, 60);
+        assert!(problem.contains(expected), "{expected}: {problem}");
+    }
+}
+
+/// Admission is the second barrier: only the Pod of that exact name is the
+/// automation worker, mounts its Secrets and may be deleted as one.
+#[test]
+fn the_admission_policy_knows_the_automation_worker_by_its_exact_name() {
+    let documents = kind_policy_documents();
+    let policies = of_kind(&documents, "ValidatingAdmissionPolicy");
+    for name in ["narsor-task-pods", "narsor-controller-delete-guard"] {
+        let policy = policies
+            .iter()
+            .find(|p| p["metadata"]["name"] == name)
+            .unwrap_or_else(|| panic!("the {name} policy"));
+        let rules = policy["spec"]["validations"].to_string();
+        assert!(rules.contains(automation_worker::COMPONENT), "{name}");
+        assert!(rules.contains(automation_worker::POD), "{name}");
+        if name == "narsor-task-pods" {
+            assert!(rules.contains(automation_worker::SECRETS), "{name}");
+        }
+    }
 }
 
 /// The adapter starts, observes and stops the reader as a Pod of its own:

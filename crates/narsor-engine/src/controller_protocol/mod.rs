@@ -58,6 +58,9 @@
 //!    * issue each new runner incarnation its own credential
 //!      (`POST /controller/v1/tasks/:id/runner-credentials`) and mount it
 //!      read-only; never use exec or port-forward into the workload.
+//!    * issue each automation worker incarnation its own credential
+//!      (`POST /controller/v1/observer-worker-credentials`), and revoke it
+//!      when that worker is torn down.
 //!
 //! # Runner contract
 //!
@@ -107,8 +110,8 @@ pub use credentials::{
 };
 pub use error::{ProtocolError, ProtocolResult};
 pub use service::{
-    task_actions, task_panel, AutoResumePass, BootstrapOutcome, BusyReason, ClaimedObserverRun,
-    ObserverPass, ProtocolConfig, ProtocolService, RunOutcome, RunReport, SleepVerdict,
-    SlotReleasePass, SlotReleaseTimings, LOCAL_OWNER,
+    task_actions, task_panel, AutoResumePass, AutomationWorkerPolicy, BootstrapOutcome, BusyReason,
+    ClaimedObserverRun, ObserverPass, ProtocolConfig, ProtocolService, RunOutcome, RunReport,
+    SleepVerdict, SlotReleasePass, SlotReleaseTimings, WorkerPlacement, LOCAL_OWNER,
 };
 pub use wire::*;

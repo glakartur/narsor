@@ -560,10 +560,9 @@ $ narsor-cli run pipeline --input repository=https://git.example.com/team/other.
 
 Automations and queues are files of the catalogue (`{catalog}/automations/`
 and `{catalog}/queues/`). They create tasks, or serve the decision gates
-that wait on their queue. The control plane keeps the schedule;
-`narsor-observer-worker`, which the server starts when its configuration
-enables it, runs the scripts (see
-[installation](../operations/observer-worker.md)). How
+that wait on their queue. The control plane keeps the schedule; a worker
+runs the scripts (see
+[Where the worker runs](../operations/observer-worker.md#where-the-worker-runs)). How
 to write an automation and a queue is in [Automations and queues](automations.md).
 
 The `queue` commands are read-only: no command creates, changes, approves,

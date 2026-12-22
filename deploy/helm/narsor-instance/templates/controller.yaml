@@ -102,6 +102,16 @@ spec:
             # image, rendered at every upgrade (the seeded ConfigMaps are not).
             - name: NARSOR_RUNTIME_BUNDLE
               value: {{ .Values.images.runtime | quote }}
+            # The controller's own Pod owns the automation worker's Pod, so
+            # Kubernetes removes the worker when this Pod goes.
+            - name: NARSOR_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: NARSOR_POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
             - name: NARSOR_ENROLLMENT_CODE
               valueFrom:
                 secretKeyRef:

@@ -3,8 +3,8 @@
 //!
 //! It runs right after resolution, before the daemon touches anything: the
 //! rules that span several settings — network mode needs an issuer, an
-//! audience and a TLS policy; the observer worker needs a script user or
-//! the waiver, and in network mode a URL — are checked here together with
+//! audience and a TLS policy; the server's own observer worker needs a
+//! script user or the waiver, and in network mode a URL — are checked here together with
 //! the resolution errors, and so is the configuration of the local
 //! controller the server starts (R21).
 
@@ -47,6 +47,9 @@ pub struct LocalControllerPlan {
     /// A network server's controller runs tasks as processes with the
     /// consent: the daemon warns at start.
     pub process_mode: bool,
+    /// Tasks run in Docker, so this controller can run the automation
+    /// worker from the task image.
+    pub docker_mode: bool,
 }
 
 /// `server.controller`: whether the server starts its own local controller
@@ -99,6 +102,7 @@ fn local_controller_plan(
     let mut plan = LocalControllerPlan {
         network_server: network,
         process_mode: false,
+        docker_mode: false,
     };
     if !controller.is_ok() {
         return plan;
@@ -115,6 +119,7 @@ fn local_controller_plan(
         local_controller::work_mode(&controller, LocalMode::Process)
     };
     plan.process_mode = network && mode == LocalMode::Process;
+    plan.docker_mode = mode == LocalMode::Docker;
     problems.extend(
         local_controller::problems(&controller, mode)
             .into_iter()
@@ -138,9 +143,6 @@ pub fn configure(
         .map_err(|error| problems.extend(error.problems))
         .ok();
     let needs_url = network && security_settings.internal_bind.is_none();
-    let observer = observer_plan(config, needs_url)
-        .map_err(|found| problems.extend(found))
-        .ok();
     let bootstrap = bootstrap_plan(config, network)
         .map_err(|found| problems.extend(found))
         .ok();
@@ -149,6 +151,12 @@ pub fn configure(
         .ok();
     let local_controller = (starts_local == Some(true))
         .then(|| local_controller_plan(config, environment, network, &mut problems));
+    let controller_runs_worker = local_controller
+        .as_ref()
+        .is_some_and(|plan| plan.docker_mode);
+    let observer = observer_plan(config, needs_url, controller_runs_worker)
+        .map_err(|found| problems.extend(found))
+        .ok();
 
     match (security, observer, bootstrap, starts_local) {
         (Some(security), Some(observer), Some(bootstrap), Some(_)) if problems.is_empty() => {

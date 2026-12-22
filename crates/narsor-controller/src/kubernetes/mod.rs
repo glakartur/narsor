@@ -85,6 +85,7 @@
 //! The controller decides everything else — when a Pod may go, when a new
 //! one may come (KTD2); see [`narsor_controller_runtime::Controller`].
 
+pub mod automation_worker;
 pub mod client;
 pub mod manifest;
 pub mod names;
@@ -96,6 +97,7 @@ use std::sync::{Arc, Once};
 use chrono::Utc;
 use serde_json::Value;
 
+pub use self::automation_worker::OwnerPod;
 use self::client::{ClusterAccess, Created, KubeClient, KubeTransport};
 pub use self::manifest::KubernetesBackendConfig;
 use self::manifest::{EPOCH_KEY, GENERATION_KEY, INCARNATION_ANNOTATION, RESOURCE_KEY_ANNOTATION};
@@ -104,7 +106,7 @@ use crate::ssh_host_keys::SshHostKeys;
 use narsor_controller_runtime::backend::{
     ArchiveProgress, BackendError, BackendResult, ExecutionBackend, PreLaunch, Provisioned,
     ReaderStart, Removal, StorageState, TaskObservation, TaskResources, WakeListener, WakeSignal,
-    WorkloadLaunch, WorkloadPhase, WorkloadState,
+    WorkerInstance, WorkerLaunch, WorkloadLaunch, WorkloadPhase, WorkloadState,
 };
 use narsor_model::domain::TaskId;
 
@@ -123,6 +125,9 @@ pub struct KubernetesBackend {
     /// launch and given to the runner ([`crate::ssh_host_keys`]). `None`
     /// gives a runner no host key and records none.
     ssh_host_keys: Option<SshHostKeys>,
+    /// The controller's own Pod, which owns the automation worker. `None`
+    /// for a controller outside the cluster, which runs no worker.
+    own_pod: Option<OwnerPod>,
 }
 
 impl Clone for KubernetesBackend {
@@ -134,6 +139,7 @@ impl Clone for KubernetesBackend {
             wake: self.wake.clone(),
             following: Arc::clone(&self.following),
             ssh_host_keys: self.ssh_host_keys.clone(),
+            own_pod: self.own_pod.clone(),
         }
     }
 }
@@ -175,6 +181,7 @@ impl KubernetesBackend {
             wake,
             following: Arc::new(Once::new()),
             ssh_host_keys: None,
+            own_pod: None,
         })
     }
 
@@ -182,6 +189,13 @@ impl KubernetesBackend {
     /// hosts in `keys` before a launch.
     pub fn with_ssh_host_keys(mut self, keys: SshHostKeys) -> Self {
         self.ssh_host_keys = Some(keys);
+        self
+    }
+
+    /// This adapter of a controller running in the Pod `own_pod`: it runs
+    /// the instance's automation worker too ([`automation_worker`]).
+    pub fn with_own_pod(mut self, own_pod: OwnerPod) -> Self {
+        self.own_pod = Some(own_pod);
         self
     }
 
@@ -632,6 +646,22 @@ impl ExecutionBackend for KubernetesBackend {
 
     async fn stop_reader(&self, task: &TaskResources) -> BackendResult<Removal> {
         self.remove_named_pod(task, &task.reader).await
+    }
+
+    fn runs_automation_worker(&self) -> bool {
+        self.worker_parts().is_some()
+    }
+
+    async fn observe_automation_worker(&self) -> BackendResult<Option<WorkerInstance>> {
+        self.observe_worker().await
+    }
+
+    async fn create_automation_worker(&self, launch: &WorkerLaunch) -> BackendResult<()> {
+        self.create_worker(launch).await
+    }
+
+    async fn remove_automation_worker(&self) -> BackendResult<Removal> {
+        self.remove_worker().await
     }
 }
 

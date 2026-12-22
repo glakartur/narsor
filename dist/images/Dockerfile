@@ -3,7 +3,7 @@
 # context from the two release archives:
 #
 #   glibc/  narsor-linux-x86_64-gnu.tar.gz unpacked (server, controller, CLI)
-#   musl/   narsor-runner-linux-x86_64-musl.tar.gz unpacked (static runner)
+#   musl/   narsor-runtime-linux-x86_64-musl.tar.gz unpacked (static runtime bundle)
 #
 # No image contains a harness (Claude Code, Codex, ...): a harness reaches a
 # task as a tool image chosen by its profile.
@@ -52,10 +52,12 @@ USER 65532:65532
 ENTRYPOINT ["/opt/narsor/bin/narsor-gateway"]
 
 # Runtime bundle: never run itself. The task Pod's init container runs
-# `cp -a /narsor/. /opt/narsor/` (busybox provides cp); the runner is
-# statically linked, so it starts in any task base image.
+# `cp -a /narsor/. /opt/narsor/` (busybox provides cp); these binaries are
+# statically linked, so they start in any task base image.
 FROM ${BUSYBOX} AS runtime
 COPY musl/narsor-runner /narsor/bin/narsor-runner
+COPY musl/narsor-observer-worker /narsor/bin/narsor-observer-worker
+COPY musl/narsor-cli /narsor/bin/narsor-cli
 USER 65532:65532
 
 # Default task base image: what the runner's base image contract needs

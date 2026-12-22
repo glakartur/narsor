@@ -7,7 +7,9 @@ use std::fmt;
 
 use crate::launch_specs::LaunchSpecs;
 use narsor_model::domain::{ResolvedEnvironment, TaskLaunchSpec};
-use narsor_protocol::controller::{HeartbeatRequest, ImageCapability, TaskImageRecord};
+use narsor_protocol::controller::{
+    AutomationWorkerReport, HeartbeatRequest, ImageCapability, TaskImageRecord,
+};
 use narsor_protocol::identifier::TaskId;
 use narsor_protocol::launch::{unsupported_launch_spec_version, LaunchSpecEnvelope};
 use serde_json::Value;
@@ -208,6 +210,46 @@ impl WorkloadLaunch {
             BackendError::rejected(format!("the launch spec is malformed: {error}"))
         })
     }
+}
+
+/// What a new automation worker needs to start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerLaunch {
+    /// The incarnation the credential is bound to.
+    pub incarnation: String,
+    /// The published task image, pinned.
+    pub image: String,
+    /// Base URL the worker and its scripts reach the control plane at.
+    pub control_plane_url: String,
+    /// The incarnation's credential.
+    pub credential: RunnerCredential,
+}
+
+/// The automation worker as the platform shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerInstance {
+    /// The incarnation it was created for.
+    pub incarnation: String,
+    /// The pinned image it was created from ([`WorkerLaunch::image`]).
+    pub image: String,
+    /// Where it stands.
+    pub phase: WorkerPhase,
+}
+
+/// Where the automation worker stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerPhase {
+    /// Created; not running yet.
+    Starting,
+    /// Its program runs.
+    Running,
+    /// Its program ended, or did not start in time.
+    Ended {
+        /// Why, for the owner; holds no secret.
+        problem: String,
+    },
+    /// Being deleted.
+    Removing,
 }
 
 /// Validates the versioned top-level launch contract without importing the
@@ -490,7 +532,53 @@ pub trait ExecutionBackend: Send + Sync + 'static {
         HeartbeatRequest {
             image_capability: self.image_capability(),
             docker_answers: self.docker_answers(),
+            automation_worker: self
+                .runs_automation_worker()
+                .then(AutomationWorkerReport::default),
         }
+    }
+
+    /// Whether the backend can run the instance's automation worker from
+    /// the published task image. False by default.
+    fn runs_automation_worker(&self) -> bool {
+        false
+    }
+
+    /// Makes sure `image` (pinned) is at hand before a credential is issued
+    /// for a worker; [`BackendErrorKind::Waiting`] while it is fetched. A
+    /// platform that fetches images itself has nothing to do (the default).
+    fn prepare_automation_worker(
+        &self,
+        _image: &str,
+    ) -> impl Future<Output = BackendResult<()>> + Send {
+        async { Ok(()) }
+    }
+
+    /// This instance's automation worker on the platform, one that an
+    /// earlier run of the controller left included.
+    fn observe_automation_worker(
+        &self,
+    ) -> impl Future<Output = BackendResult<Option<WorkerInstance>>> + Send {
+        async { Ok(None) }
+    }
+
+    /// Creates the automation worker. Called only after
+    /// [`Self::observe_automation_worker`] found none.
+    fn create_automation_worker(
+        &self,
+        _launch: &WorkerLaunch,
+    ) -> impl Future<Output = BackendResult<()>> + Send {
+        async {
+            Err(BackendError::rejected(
+                "this backend runs no automation worker",
+            ))
+        }
+    }
+
+    /// Removes the automation worker with everything only it had, its
+    /// credential included. Idempotent.
+    fn remove_automation_worker(&self) -> impl Future<Output = BackendResult<Removal>> + Send {
+        async { Ok(Removal::AlreadyAbsent) }
     }
 
     /// Called with the identity of an environment this controller assembled

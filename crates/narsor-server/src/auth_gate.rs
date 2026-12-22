@@ -163,8 +163,12 @@ impl OwnerAuth {
 }
 
 fn bearer(request: &Request) -> Option<&str> {
-    request
-        .headers()
+    bearer_of(request.headers())
+}
+
+/// The bearer token of a request with `headers`.
+pub fn bearer_of(headers: &header::HeaderMap) -> Option<&str> {
+    headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))

@@ -14,6 +14,8 @@ use std::time::Duration as StdDuration;
 use chrono::Duration;
 use tokio::sync::{broadcast, watch};
 
+mod automation_worker;
+pub use automation_worker::{AutomationWorkerPolicy, WorkerPlacement};
 mod enrollment;
 pub use enrollment::BootstrapOutcome;
 mod lease;
@@ -204,6 +206,11 @@ pub struct ProtocolService {
     state_reads: Mutex<StateRelay>,
     materials: MaterialStore,
     observers: ObserverStore,
+    /// Where the automation worker runs, as the configuration asks.
+    automation_worker: AutomationWorkerPolicy,
+    /// Held while the worker's credential changes hands and while a claim is
+    /// checked and recorded.
+    worker_gate: Mutex<automation_worker::WorkerGate>,
     /// The digest of the observer worker's key, in memory only (D5).
     observer_worker_key: ObserverWorkerKey,
     /// The owner of the tasks the automations of `always` queues create.
@@ -267,6 +274,8 @@ impl ProtocolService {
         Self {
             materials,
             observers,
+            automation_worker: AutomationWorkerPolicy::default(),
+            worker_gate: Mutex::default(),
             observer_worker_key: ObserverWorkerKey::default(),
             installation_owner: Arc::new(|| Some(OwnerRef::new(LOCAL_OWNER))),
             logged_catalog_problems: Mutex::new(Vec::new()),

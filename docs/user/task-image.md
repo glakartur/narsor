@@ -1,7 +1,8 @@
 # The task image: check, build and publish
 
 Every task that runs in an image (the local Docker mode, Kubernetes) runs in
-the **published task image** of its server. You define the image on your
+the **published task image** of its server, and so do the scripts of the
+[automations](automations.md). You define the image on your
 own computer, in `{catalog}/runtime/runtime.yaml` (see
 [The task image](local-docker.md#the-task-image) for its keys). Narsor
 checks on your computer whether the image is current, shows what changed,
@@ -142,6 +143,8 @@ The options and exit codes of the commands are in
 ## After a publication
 
 - New tasks run on the new image. Tasks that waited for an image start.
+- The scripts of the automations run on the new image. A script that runs at
+  that moment is stopped and runs again later.
 - A running task keeps its image. A stopped task keeps its image until you
   refresh its environment. The CLI lists the stopped tasks on an older
   image with their `narsor-cli task refresh-env` commands. The TUI and the

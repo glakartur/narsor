@@ -29,9 +29,9 @@ images by digest only, so the release also has an asset `images.json`:
 
 | Image | Holds | Runs as |
 | --- | --- | --- |
-| `narsor-server` | `narsor-server`, `narsor-observer-worker`, `narsor-cli` on `PATH`, `curl`, `jq`, `git` for automation scripts, and `ssh` for catalog sets over SSH | 65532 |
+| `narsor-server` | `narsor-server`, `narsor-observer-worker`, `narsor-cli` on `PATH`, `git` and `ssh` for catalog sets, and `curl` and `jq` for automation scripts when the server runs the [observer worker](observer-worker.md#where-the-worker-runs) itself | 65532 |
 | `narsor-controller` | `narsor-controller`, a CA bundle and `ssh-keyscan` (records the SSH host keys of task clones) | 65532 |
-| `narsor-runtime` | the runtime bundle: a statically linked `narsor-runner` at `/narsor/bin/` (see [The runtime bundle image](#the-runtime-bundle-image)) | the task Pod's user |
+| `narsor-runtime` | the runtime bundle: statically linked `narsor-runner`, `narsor-observer-worker` and `narsor-cli` at `/narsor/bin/` (see [The runtime bundle image](#the-runtime-bundle-image)) | the task Pod's user |
 | `narsor-task-base` | optional: a minimal base for your task image (`/bin/sh`, `git`, `ssh`, a CA bundle, user 1000 with a home). No chart and no Narsor program uses it. | 1000 |
 | `narsor-gateway` | `narsor-gateway` and a CA bundle, nothing else | 65532 |
 
@@ -72,7 +72,7 @@ allowlist.
 
 **Build your own.** The images copy release binaries; nothing is compiled.
 From a checkout of the release's tag, with the two release archives
-(`narsor-linux-x86_64-gnu.tar.gz`, `narsor-runner-linux-x86_64-musl.tar.gz`)
+(`narsor-linux-x86_64-gnu.tar.gz`, `narsor-runtime-linux-x86_64-musl.tar.gz`)
 and their `.sha256` files in one directory:
 
 ```bash
@@ -88,12 +88,13 @@ requires its own.
 
 ## The runtime bundle image
 
-The bundle image (`runtime` in `images.json`) carries what Narsor runs in a
-task under `/narsor`: at least `/narsor/bin/narsor-runner`. The init container
-runs `cp -a /narsor/. /opt/narsor/` as `run_as_user` of the controller's `backend.yaml`, so the
-image needs `cp` and the payload must be self-contained (statically linked or
-carrying its own loader and libraries). Tool images are copied the same way
-under `/opt/narsor-tools`.
+The bundle image (`runtime` in `images.json`) carries the Narsor programs
+that run in a task environment under `/narsor`: `narsor-runner`,
+`narsor-observer-worker` and `narsor-cli`. The init container runs
+`cp -a /narsor/. /opt/narsor/` as `run_as_user` of the controller's
+`backend.yaml`, so the image needs `cp` and the payload must be
+self-contained (statically linked or carrying its own loader and libraries).
+Tool images are copied the same way under `/opt/narsor-tools`.
 
 The Kubernetes controller takes the bundle from `NARSOR_RUNTIME_BUNDLE` (or
 `--runtime-bundle`), else from `runtime_bundle` of `backend.yaml`. The
@@ -103,12 +104,12 @@ the instance (see [The instance chart](instance-chart.md#upgrade-by-hand)).
 The user never sets it. A local controller mounts the runner of its host
 instead.
 
-The published bundle (`narsor-runtime`) holds a **statically linked** runner
-(musl) and nothing else — no harness. Because the runner brings no libc
-dependency, any task base image that meets the contract below works, whether
-it uses glibc of any version or musl (Alpine). A harness (Claude Code, Codex,
-…) is not part of any published image; bring it in the task base image or as
-a tool image of your own.
+The published bundle (`narsor-runtime`) holds **statically linked** Narsor
+binaries (musl) and no harness. Because they bring no libc dependency, any
+task base image that meets the contract below works, whether it uses glibc
+of any version or musl (Alpine). A harness (Claude Code, Codex, …) is not
+part of any published image; bring it in the task base image or as a tool
+image of your own.
 
 ## The task base image
 

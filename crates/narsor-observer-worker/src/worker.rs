@@ -1,9 +1,10 @@
 //! The observer worker's loop: claim, run the script, report (U6).
 //!
-//! `narsor-server` starts `narsor-observer-worker` and supervises it when its configuration enables
-//! the worker, and hands it a key it makes at every start of the worker in
-//! [`OBSERVER_WORKER_KEY_ENV`] (D5). The key claims the runs of every
-//! (queue, automation) pair and reports their results, nothing else.
+//! `narsor-server` starts `narsor-observer-worker` and supervises it when its
+//! configuration enables the worker, and hands it a key in
+//! [`OBSERVER_WORKER_KEY_ENV`] or through `--credential-file`. The key claims
+//! the runs of every (queue, automation) pair and reports their results,
+//! nothing else.
 //!
 //! The control plane decides when an automation's script runs; the worker
 //! only takes what is due and runs it:
@@ -387,6 +388,10 @@ pub enum WorkerStop {
     /// The control plane refused the worker's key: one of an earlier start,
     /// or no worker key at all. Polling on would not change that.
     CredentialRefused(ClientError),
+    /// The server at this URL has no worker routes: its public listener does
+    /// not serve them when it has an internal one. Polling on would not
+    /// change that.
+    NoWorkerRoutes(String),
     /// A claim failed (with `--once`).
     Claim(ClientError),
 }
@@ -398,6 +403,13 @@ impl std::fmt::Display for WorkerStop {
                 f,
                 "the control plane refused the worker key (one of an earlier start of the \
                  worker?): {error}"
+            ),
+            // One line: a controller shows the last line of the output.
+            WorkerStop::NoWorkerRoutes(server) => write!(
+                f,
+                "{server} does not serve the automation worker (404): use the URL of the \
+                 server's internal listener (server.internal.bind), or set \
+                 server.observer.placement: server"
             ),
             WorkerStop::Claim(error) => write!(f, "could not claim a run: {error}"),
         }
@@ -472,6 +484,9 @@ impl<A: WorkerApi, R: ScriptRunner> Worker<A, R> {
                 Ok(None) => pause.saturating_sub(started.elapsed()),
                 Err(error @ (ClientError::Unauthorized | ClientError::Forbidden)) => {
                     return Err(WorkerStop::CredentialRefused(error));
+                }
+                Err(ClientError::NotFound) => {
+                    return Err(WorkerStop::NoWorkerRoutes(self.options.server.clone()));
                 }
                 Err(error) if once => return Err(WorkerStop::Claim(error)),
                 Err(error) => {
@@ -925,6 +940,33 @@ pub fn check_secrets_dir(path: &Path) -> Result<(), String> {
              only (chmod 700)",
             path.display()
         ));
+    }
+    Ok(())
+}
+
+/// Copies every secret file of `source` into `dir`, which is made (or
+/// narrowed to be) accessible to its owner only. Hidden entries are not
+/// secrets: a mounted Secret keeps its versions in them.
+pub fn copy_secrets(source: &Path, dir: &Path) -> io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        // The key of a mounted Secret is a link to its file.
+        if name.as_encoded_bytes().starts_with(b".") || !fs::metadata(entry.path())?.is_file() {
+            continue;
+        }
+        let mut copy = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(dir.join(name))?;
+        io::copy(&mut fs::File::open(entry.path())?, &mut copy)?;
     }
     Ok(())
 }

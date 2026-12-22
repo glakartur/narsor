@@ -22,7 +22,7 @@ fn digest(fill: char) -> String {
 fn component(name: &str) -> TaskImageComponent {
     TaskImageComponent {
         name: name.into(),
-        install: format!("install {name}\n"),
+        install: Some(format!("install {name}\n")),
         version: Some(format!("version {name}")),
         secrets: Vec::new(),
         home: Vec::new(),
@@ -154,6 +154,26 @@ fn a_new_version_output_is_a_component_change() {
 /// AE3 and R10: a script that fails, runs too long or prints more than one
 /// line makes the version unknown, which proposes nothing.
 #[test]
+fn a_new_narsor_release_is_a_component_change_of_its_cli() {
+    let image = image(vec![TaskImageComponent {
+        install: None,
+        ..component("narsor-cli")
+    }]);
+    let record = published(&image, &[("narsor-cli", "0.0.1")]);
+
+    let outcome = Check::new(&image, Some(&record)).run(&docker(), &scripts(&[]));
+
+    assert_eq!(
+        outcome.findings,
+        [Finding::ComponentChanged {
+            component: "narsor-cli".into(),
+            from: Some("0.0.1".into()),
+            to: narsor_protocol::VERSION.into(),
+        }]
+    );
+}
+
+#[test]
 fn a_failing_or_slow_version_script_makes_the_version_unknown_without_a_proposal() {
     let image = image(vec![component("claude-code")]);
     let record = published(&image, &[("claude-code", "2.1.0")]);
@@ -279,7 +299,7 @@ fn a_changed_install_script_with_the_same_version_is_a_script_change() {
     let published_image = image(vec![component("glab")]);
     let record = published(&published_image, &[("glab", "1.52.0")]);
     let mut current = published_image.clone();
-    current.components[0].install = "install glab --with-extras\n".into();
+    current.components[0].install = Some("install glab --with-extras\n".into());
 
     let outcome =
         Check::new(&current, Some(&record)).run(&docker(), &scripts(&[("glab", "1.52.0")]));

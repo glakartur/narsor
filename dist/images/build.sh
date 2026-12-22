@@ -5,7 +5,7 @@
 #   dist/images/build.sh <release-dir> <registry-prefix> <tag> [--push]
 #
 #   <release-dir>      holds narsor-linux-x86_64-gnu.tar.gz and
-#                      narsor-runner-linux-x86_64-musl.tar.gz with their .sha256
+#                      narsor-runtime-linux-x86_64-musl.tar.gz with their .sha256
 #   <registry-prefix>  e.g. ghcr.io/acme or registry.example.com/narsor;
 #                      images are named <registry-prefix>/narsor-<component>
 #   <tag>              image tag, e.g. the release version 1.4.0
@@ -36,7 +36,7 @@ fi
 
 dockerfile="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/Dockerfile"
 gnu_archive="$release_dir/narsor-linux-x86_64-gnu.tar.gz"
-musl_archive="$release_dir/narsor-runner-linux-x86_64-musl.tar.gz"
+musl_archive="$release_dir/narsor-runtime-linux-x86_64-musl.tar.gz"
 
 context="$(mktemp -d)"
 trap 'rm -rf "$context"' EXIT

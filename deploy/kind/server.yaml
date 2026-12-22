@@ -7,8 +7,9 @@
 #   * oidc    - deploy/kind/dev-oidc.py on 127.0.0.1:5556, signing key from
 #               the Secret narsor-dev-oidc (the same key mints tokens on the
 #               workstation).
-# The server starts the observer worker (narsor-observer-worker) as its own
-# child process; it runs the scripts of the catalogue's automations.
+# The scripts of the catalogue's automations run in the controller's Pod
+# narsor-automation-worker; the server runs them itself, as its child
+# process, only until a controller reports that it can.
 #
 # Expects in the namespace: Secret narsor-dev-oidc (oidc-key.pem), ConfigMaps
 # narsor-server-proxy (Caddyfile) and narsor-catalog (catalogue files), the
@@ -65,9 +66,10 @@ data:
         termination: proxy
         trusted_proxies:
           - 127.0.0.1
-      # Observer worker. All containers of this Pod run as one user, so the
-      # scripts cannot run as a user of their own: insecure_same_user is for
-      # this test only. The worker reaches the API through the proxy.
+      # The server's own observer worker, until a controller runs it. All
+      # containers of this Pod run as one user, so the scripts cannot run as a
+      # user of their own: insecure_same_user is for this test only. The
+      # worker reaches the API through the proxy.
       observer:
         enabled: true
         insecure_same_user: true

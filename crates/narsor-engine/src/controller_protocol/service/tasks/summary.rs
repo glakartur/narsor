@@ -45,6 +45,9 @@ impl ProtocolService {
                 episode: entry.episode,
                 since: entry.created_at,
             });
+        if let Some(gate) = &mut summary.gate_automation {
+            gate.problem = self.automation_worker_problem();
+        }
         // Last: the offer reads the rest of the summary.
         let mut actions = super::actions::offer(&summary);
         // One comment waits on a pause at a time: another is refused until a

@@ -11,13 +11,11 @@
 //!
 //! # The observer worker
 //!
-//! With `server.observer.enabled: true` the daemon starts
-//! `narsor-observer-worker` once its API listens, after the local
-//! controller, and stops it first at shutdown, while the API still takes
-//! its results ([`crate::observer_worker`]). A configuration that cannot
-//! start it (no script user and no waiver, network mode without
-//! `server.observer.server_url`) is refused by the configuration step
-//! ([`crate::settings::configure`]), before anything starts.
+//! With `server.observer.enabled: true` the daemon runs
+//! `narsor-observer-worker` as its child while no controller runs the
+//! worker from the task image ([`crate::observer_worker`]). It starts once
+//! the API listens, after the local controller, and stops first at
+//! shutdown, while the API still takes its results.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
@@ -31,13 +29,13 @@ use crate::api::{ApiHandle, ApiServices, ServerSecurity};
 use crate::auth_gate::NetworkAuth;
 use crate::local_controller::{controller_program, LocalController, LocalControllerSettings};
 use crate::observer_worker::{
-    worker_program, ObserverPlan, ObserverWorker, ObserverWorkerSettings,
+    follow_placement, worker_program, ObserverPlan, ObserverWorker, ObserverWorkerSettings,
 };
 use crate::settings::{LocalControllerPlan, ServerSettings};
 use narsor_engine::auth::{OidcVerifier, OwnerStore, SecurityPlan, StartupOwnership};
 use narsor_engine::config::{local_controller, Resolved, SettingKey};
 use narsor_engine::controller_protocol::{
-    AutoResumePass, ProtocolConfig, ProtocolService, SlotReleaseTimings,
+    AutoResumePass, ProtocolConfig, ProtocolService, SlotReleaseTimings, WorkerPlacement,
 };
 use narsor_engine::engine::HarnessRegistry;
 use narsor_engine::launch::{CatalogLaunchResolver, HarnessDefaults};
@@ -161,7 +159,8 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         ..ProtocolConfig::default()
     };
     let mut service = ProtocolService::with_config(control_plane, launch.clone(), protocol)
-        .with_max_concurrent_tasks(config.max_concurrent_tasks());
+        .with_max_concurrent_tasks(config.max_concurrent_tasks())
+        .with_automation_worker(ObserverPlan::policy(observer.as_ref()));
     // The tasks an `always` queue creates belong to the installation owner
     // (A4): the trusted mode's local owner, or the network owner claimed or
     // configured, read at each use.
@@ -229,10 +228,6 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         CliError::failure(format!("could not start the daemon's API server: {error}"))
     })?;
 
-    let observer_worker = observer
-        .map(|plan| observer_worker_settings(plan, config, &api_handle))
-        .transpose()?;
-
     let info = DaemonInfo {
         pid: std::process::id(),
         addr: api_handle.addr(),
@@ -265,20 +260,17 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         );
         None
     };
-    let observer_worker = match observer_worker {
-        Some(settings) => {
-            let control = Arc::clone(&control);
-            match ObserverWorker::start(settings, move || control.issue_observer_worker_key()) {
-                Ok(worker) => Some(worker),
-                Err(message) => {
-                    if let Some(local_controller) = local_controller {
-                        local_controller.stop().await;
-                    }
-                    return Err(CliError::failure(message));
-                }
+    let observer_worker = match observer
+        .map(|plan| server_worker(plan, config, &api_handle, &control))
+        .transpose()
+    {
+        Ok(worker) => worker.flatten(),
+        Err(error) => {
+            if let Some(local_controller) = local_controller {
+                local_controller.stop().await;
             }
+            return Err(error);
         }
-        None => None,
     };
     if let Err(error) = info.write(&daemon_file) {
         if let Some(observer_worker) = observer_worker {
@@ -353,6 +345,7 @@ fn local_controller_settings(
         plan.network_server,
         &config.list(SettingKey::LocalWorkspaceRoots),
         config.catalog_dir(),
+        config.secrets_dir().as_deref(),
     ));
     Ok(LocalControllerSettings {
         program,
@@ -371,23 +364,6 @@ fn local_controller_settings(
 /// listener when there is one, else the API's (loopback) address.
 fn local_controller_url(public: SocketAddr, own: Option<SocketAddr>) -> String {
     format!("http://{}", own.unwrap_or(public))
-}
-
-/// What the daemon starts its observer worker with: the checked `plan`,
-/// with the URL [`worker_url`] picks.
-fn observer_worker_settings(
-    plan: ObserverPlan,
-    config: &Resolved,
-    api: &ApiHandle,
-) -> Result<ObserverWorkerSettings> {
-    Ok(ObserverWorkerSettings {
-        program: worker_program().map_err(CliError::failure)?,
-        server: worker_url(plan.server, api.addr(), api.internal_addr()),
-        secrets_dir: plan.secrets_dir,
-        isolation: plan.isolation,
-        log_directive: config.log_directive(),
-        supervision: narsor_controller_runtime::Supervision::default(),
-    })
 }
 
 /// The URL the observer worker reaches the API at: the configured one, else
@@ -411,6 +387,84 @@ fn worker_url(
         });
     }
     format!("http://{addr}")
+}
+
+/// How often the daemon looks who must run the observer worker.
+const PLACEMENT_INTERVAL: Duration = Duration::from_secs(2);
+
+/// The daemon's own observer worker, running whenever no controller runs
+/// one ([`follow_placement`]).
+struct ServerWorker {
+    stop: tokio::sync::oneshot::Sender<()>,
+    following: tokio::task::JoinHandle<()>,
+}
+
+impl ServerWorker {
+    async fn stop(self) {
+        let _ = self.stop.send(());
+        if let Err(error) = self.following.await {
+            tracing::warn!(%error, "daemon: could not wait for the observer worker to stop");
+        }
+    }
+}
+
+/// Follows the placement of the observer worker `plan` asks for; `None`
+/// when the server never runs it itself.
+fn server_worker(
+    plan: ObserverPlan,
+    config: &Resolved,
+    api: &ApiHandle,
+    control: &Arc<ProtocolService>,
+) -> Result<Option<ServerWorker>> {
+    let Ok(isolation) = plan.isolation else {
+        return Ok(None);
+    };
+    if plan.placement == Some(WorkerPlacement::TaskImage) {
+        return Ok(None);
+    }
+    let settings = ObserverWorkerSettings {
+        program: worker_program().map_err(CliError::failure)?,
+        server: worker_url(plan.server, api.addr(), api.internal_addr()),
+        secrets_dir: plan.secrets_dir,
+        isolation,
+        log_directive: config.log_directive(),
+        supervision: narsor_controller_runtime::Supervision::default(),
+    };
+    let wanted = {
+        let control = Arc::clone(control);
+        move || {
+            control
+                .server_runs_automation_worker()
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "daemon: cannot tell who runs the observer worker");
+                })
+                .ok()
+        }
+    };
+    let start = {
+        let control = Arc::clone(control);
+        move || {
+            let control = Arc::clone(&control);
+            ObserverWorker::start(settings.clone(), move || {
+                control.issue_observer_worker_key()
+            })
+        }
+    };
+    let gone = {
+        let control = Arc::clone(control);
+        move || control.retire_observer_worker_key()
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let following = tokio::spawn(follow_placement(
+        wanted,
+        start,
+        gone,
+        PLACEMENT_INTERVAL,
+        async move {
+            let _ = stopped.await;
+        },
+    ));
+    Ok(Some(ServerWorker { stop, following }))
 }
 
 /// How often the daemon re-evaluates queue admission on its own (U10).

@@ -19,15 +19,16 @@ flowchart TB
         srv["narsor-server<br/>mode: network"]
         ctl["narsor-controller local<br/>started by the server"]
         run["narsor-runner<br/>one container per task"]
-        obs["narsor-observer-worker<br/>(optional)"]
-        srv -- starts --> obs
+        obs["narsor-observer-worker<br/>one container (optional)"]
         ctl -- starts --> run
+        ctl -- starts --> obs
     end
     pc -- "HTTPS + token" --> proxy -- "HTTP, X-Forwarded-Proto" --> srv
     pc -. "auth login" .-> idp
     srv -. "checks tokens (JWKS)" .-> idp
     ctl -. "loopback listener" .-> srv
     run -. "loopback listener" .-> srv
+    obs -. "loopback listener" .-> srv
     class srv focal
     class ctl,run,obs narsor
     class pc,idp,proxy ext
@@ -83,7 +84,7 @@ then writes `controller.local.mode: process` and the consent
 `controller.local.insecure_process_mode: true`.
 
 `--with-frontend` also installs `narsor-cli`, which you need on the VM for
-the owner commands below and for automation scripts. The other options are
+the owner commands below. The other options are
 in [Install on Linux](linux.md#unattended-installation). Without
 `--non-interactive` the installer asks for these values.
 

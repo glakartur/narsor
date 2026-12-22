@@ -24,14 +24,15 @@ task and each answer came from.
 
 The words *observer* and *observer worker* are still in the names of the
 settings and of the program that runs the scripts
-(`narsor-observer-worker`). How the server starts the worker is in
-[installation](../operations/observer-worker.md). The
+(`narsor-observer-worker`). Who starts the worker, and where, is in
+[Where the worker runs](../operations/observer-worker.md#where-the-worker-runs). The
 `watch` block of a `decision` gate is in
 [the workflow schema](../dev/workflow-schema.md) (§3.3.D).
 
 > **Run only scripts that you trust.** The worker runs the scripts of the
-> catalogue as a separate system user on the server's host, with the
-> secrets that their automations name. Review every script before it goes
+> catalogue with the secrets that their automations name (see
+> [Where the worker runs](../operations/observer-worker.md#where-the-worker-runs)
+> for what else they can reach). Review every script before it goes
 > into the catalogue, also a script that an agent wrote.
 
 ## 1. How it works
@@ -56,13 +57,14 @@ sequenceDiagram
 1. The control plane decides when a script runs. The unit of scheduling is
    one **pair**: a queue and one of its automations. Each pair has at most
    one run at a time.
-2. The worker (`narsor-observer-worker`, which the server starts) claims a
-   run that is due. It waits for one up to 25 seconds, so a script starts
+2. The worker (`narsor-observer-worker`) claims a run that is due. It runs
+   where your tasks run (see
+   [Where the worker runs](../operations/observer-worker.md#where-the-worker-runs)). It waits for one up to 25 seconds, so a script starts
    soon after it is due. The run gets a token that is valid only for this
    run and only until the run's deadline.
-3. The worker starts the script with a clean environment (with
-   `server.observer.insecure_same_user: true`, with the server's environment, as
-   a runner's agent). The script reads
+3. The worker starts the script (see
+   [What a script gets](../operations/observer-worker.md#what-a-script-gets)).
+   The script reads
    its input on stdin (section 5).
 4. A `check` script makes its effects with `narsor-cli task create` and
    `narsor-cli task decide` (section 6).
@@ -284,8 +286,12 @@ error and next attempt) and the held exit; `--json` has it in
 
 ## 5. The script contract
 
-Each script is a POSIX `sh` script. It can use `curl`, `jq`, `narsor-cli`
-and the tools of a base system. The worker runs it with `sh`, so it does
+Each script is a POSIX `sh` script. It can use `narsor-cli` and the tools of
+the place [where the worker runs](../operations/observer-worker.md#where-the-worker-runs):
+on Kubernetes and in the local Docker mode those of your
+[task image](task-image.md), so install there what your scripts call (`curl`,
+`jq`, `glab`, …). In the local Docker mode add the component
+[`narsor-cli`](local-docker.md#the-narsor-cli-component) too. A missing tool fails the run as any other error. The worker runs it with `sh`, so it does
 not have to be executable, and it cannot read the other files of its
 automation: each script must be complete in itself.
 
@@ -561,6 +567,16 @@ scripts are not part of the schedule.
   (the time limit plus 1 minute), the run is lost. Its token stops working.
   A lost `check` run keeps the state and is not a failure of the script; a
   lost `in` or `out` run is a failed attempt.
+- **Runs lost with their worker.** When the worker ends or is replaced, a lost
+  `check` is not a failure. A lost `in` or `out` script runs again at once and
+  uses no attempt, at most 3 times for each script and gate episode. Each
+  further loss is a failed attempt, because the script itself can end the
+  worker, for example when it uses all the memory. The task's history shows
+  each loss.
+- **No task image.** On Kubernetes and in the local Docker mode, no script
+  runs before you publish a [task image](task-image.md). The queue views and
+  the details of a task at a watched gate show the reason. Nothing counts as a
+  failure.
 - **No worker.** When a due run waits for a worker for longer than one tick
   of the schedule, the queue views show `no worker`.
 - **A queue removed from the catalogue** stops running. Its gates wait for
@@ -599,12 +615,9 @@ values are files in the secrets directory of the worker (the setting
 [installation](../operations/observer-worker.md)).
 
 - The script gets a secret only as the variable `env`, and only the
-  secrets that its automation declares. It does not get the environment of
-  the worker, and not the worker key. Exception: with
-  `server.observer.insecure_same_user: true` the script also gets the server's
-  environment (`HOME`, `PATH`, the tools' logins), but never a `NARSOR_*`
-  variable; then an automation may use, for example, the login of `glab`
-  instead of a secret.
+  secrets that its automation declares. What else is in its environment, and
+  whether it can use a login of the host instead of a secret, depends on
+  [where the worker runs](../operations/observer-worker.md#what-a-script-gets).
 - When a declared secret file is missing, the run fails before its script
   starts. The queue view shows the error.
 - The worker refuses to start when the secrets directory is open to other

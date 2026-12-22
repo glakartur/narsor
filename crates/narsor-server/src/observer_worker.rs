@@ -1,6 +1,8 @@
 //! The daemon's observer worker: `narsor-observer-worker` as a child
-//! process the daemon starts and supervises when its configuration enables
-//! it (`server.observer.enabled: true`; D5, PO5, U6).
+//! process, while no controller runs the worker from the task image
+//! ([`ProtocolService::server_runs_automation_worker`]). Which of the two
+//! runs it can change while the daemon runs; [`follow_placement`] starts
+//! and stops the child with it.
 //!
 //! # The key
 //!
@@ -33,18 +35,21 @@
 //! worker that cannot reach the control plane only claims nothing, and
 //! `observer list` then warns that no worker claims due runs.
 
+use std::future::Future;
 use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use narsor_controller_runtime::Supervision;
+use narsor_engine::config::settings::PLACEMENT_TASK_IMAGE;
 use narsor_engine::config::{Problem, Resolved, SettingKey};
 use narsor_engine::controller_protocol::credentials::BearerToken;
 use narsor_engine::controller_protocol::wire::OBSERVER_WORKER_KEY_ENV;
 #[cfg(doc)]
 use narsor_engine::controller_protocol::ProtocolService;
+use narsor_engine::controller_protocol::{AutomationWorkerPolicy, WorkerPlacement};
 
 use crate::capabilities;
 use crate::child_process::{self, Ended, RestartDelay};
@@ -91,8 +96,22 @@ pub struct ObserverPlan {
     pub server: Option<String>,
     /// The secrets directory, `None` for none.
     pub secrets_dir: Option<PathBuf>,
-    /// How scripts are isolated from the worker.
-    pub isolation: ScriptIsolation,
+    /// Who must run the worker, `None` to follow the controller.
+    pub placement: Option<WorkerPlacement>,
+    /// How the server's own worker isolates scripts, or why the server can
+    /// run none.
+    pub isolation: Result<ScriptIsolation, String>,
+}
+
+impl ObserverPlan {
+    /// What the control plane must know of `plan` to place the worker.
+    pub fn policy(plan: Option<&Self>) -> AutomationWorkerPolicy {
+        AutomationWorkerPolicy {
+            enabled: plan.is_some(),
+            placement: plan.and_then(|plan| plan.placement),
+            server_problem: plan.and_then(|plan| plan.isolation.as_ref().err().cloned()),
+        }
+    }
 }
 
 /// The observer worker the configuration enables (`server.observer.*`),
@@ -102,9 +121,16 @@ pub struct ObserverPlan {
 /// its own address is not one the worker may use, its requests must come
 /// through the TLS proxy. With an internal listener the worker uses that
 /// one, which has no proxy check.
+///
+/// The script user and the URL are only for a worker of the server's own.
+/// With the task-image placement, or with none set and
+/// `controller_runs_worker` (the local controller runs tasks in Docker), a
+/// missing one is no reason to refuse
+/// the start: it is kept in [`ObserverPlan::isolation`].
 pub fn observer_plan(
     config: &Resolved,
     needs_url: bool,
+    controller_runs_worker: bool,
 ) -> Result<Option<ObserverPlan>, Vec<Problem>> {
     let Some(worker) = config.observer_worker() else {
         return Ok(None);
@@ -112,34 +138,39 @@ pub fn observer_plan(
     let enabled = SettingKey::ObserverEnabled.key();
     let script_user = SettingKey::ObserverScriptUser.key();
     let same_user = SettingKey::ObserverInsecureSameUser.key();
-    let server_url = SettingKey::ObserverServerUrl.key();
-    let internal = SettingKey::ServerInternalBind.key();
-    let mut problems = Vec::new();
-    let isolation = match (worker.script_user, worker.insecure_same_user) {
-        (Some(user), false) => Some(ScriptIsolation::User(user)),
-        (None, true) => Some(ScriptIsolation::SameUser),
-        (None, false) => {
-            problems.push(Problem::at(
-                SettingKey::ObserverScriptUser,
-                format!(
-                    "{enabled}: true needs {script_user}, the system user scripts run as (or \
-                     {same_user}: true, for a trial only)"
-                ),
-            ));
-            None
-        }
-        (Some(_), true) => {
-            problems.push(Problem::at(
-                SettingKey::ObserverInsecureSameUser,
-                format!(
-                    "{script_user} and {same_user}: true contradict each other; set one of them"
-                ),
-            ));
-            None
+    let placement = worker
+        .placement
+        .as_deref()
+        .map(|placement| match placement {
+            PLACEMENT_TASK_IMAGE => WorkerPlacement::TaskImage,
+            _ => WorkerPlacement::Server,
+        });
+    if worker.script_user.is_some() && worker.insecure_same_user {
+        return Err(vec![Problem::at(
+            SettingKey::ObserverInsecureSameUser,
+            format!("{script_user} and {same_user}: true contradict each other; set one of them"),
+        )]);
+    }
+    let mut missing = Vec::new();
+    let isolation = match worker.script_user {
+        Some(user) => ScriptIsolation::User(user),
+        None => {
+            if !worker.insecure_same_user {
+                missing.push(Problem::at(
+                    SettingKey::ObserverScriptUser,
+                    format!(
+                        "{enabled}: true needs {script_user}, the system user scripts run as (or \
+                         {same_user}: true, for a trial only)"
+                    ),
+                ));
+            }
+            ScriptIsolation::SameUser
         }
     };
     if needs_url && worker.server.is_none() {
-        problems.push(Problem::at(
+        let server_url = SettingKey::ObserverServerUrl.key();
+        let internal = SettingKey::ServerInternalBind.key();
+        missing.push(Problem::at(
             SettingKey::ObserverServerUrl,
             format!(
                 "{enabled}: true in network mode needs {server_url}: the URL clients reach the \
@@ -147,14 +178,24 @@ pub fn observer_plan(
             ),
         ));
     }
-    match isolation {
-        Some(isolation) if problems.is_empty() => Ok(Some(ObserverPlan {
-            server: worker.server,
-            secrets_dir: worker.secrets_dir,
-            isolation,
-        })),
-        _ => Err(problems),
-    }
+    let controllers = match placement {
+        Some(placement) => placement == WorkerPlacement::TaskImage,
+        None => controller_runs_worker,
+    };
+    let isolation = if missing.is_empty() {
+        Ok(isolation)
+    } else if controllers {
+        let reasons: Vec<String> = missing.iter().map(ToString::to_string).collect();
+        Err(reasons.join("; "))
+    } else {
+        return Err(missing);
+    };
+    Ok(Some(ObserverPlan {
+        server: worker.server,
+        secrets_dir: worker.secrets_dir,
+        placement,
+        isolation,
+    }))
 }
 
 impl ObserverWorkerSettings {
@@ -199,10 +240,11 @@ pub struct ObserverWorker {
 impl ObserverWorker {
     /// Starts the supervising thread, which starts the child at once with
     /// a key from `issue_key` — one new key for every start
-    /// ([`ProtocolService::issue_observer_worker_key`]).
+    /// ([`ProtocolService::issue_observer_worker_key`]). Without a key the
+    /// supervision ends: the worker is not the server's to run any more.
     pub fn start(
         settings: ObserverWorkerSettings,
-        issue_key: impl Fn() -> BearerToken + Send + 'static,
+        issue_key: impl Fn() -> Option<BearerToken> + Send + 'static,
     ) -> Result<Self, String> {
         let (stop, stopped) = mpsc::channel();
         let thread = std::thread::Builder::new()
@@ -212,10 +254,68 @@ impl ObserverWorker {
         tracing::info!("daemon: the observer worker is started");
         Ok(Self { stop, thread })
     }
+}
+
+/// A worker [`follow_placement`] starts and stops.
+pub trait FollowedWorker {
+    /// Whether it ended by itself and is not coming back.
+    fn has_ended(&self) -> bool;
+    /// Ends it; resolves once it is gone.
+    fn stop(self) -> impl Future<Output = ()> + Send;
+}
+
+/// Runs a worker of `start` exactly while `wanted` says the server must run
+/// one, asking every `interval`, until `shutdown`; the worker is gone when
+/// this returns. `gone` is called each time a worker is gone. `None` from `wanted` (it cannot tell) changes nothing.
+pub async fn follow_placement<W: FollowedWorker>(
+    wanted: impl Fn() -> Option<bool>,
+    start: impl Fn() -> Result<W, String>,
+    gone: impl Fn(),
+    interval: Duration,
+    shutdown: impl Future<Output = ()>,
+) {
+    tokio::pin!(shutdown);
+    let mut running: Option<W> = None;
+    loop {
+        if running.as_ref().is_some_and(FollowedWorker::has_ended) {
+            running = None;
+            gone();
+        }
+        match (wanted(), running.take()) {
+            (Some(true), None) => match start() {
+                Ok(worker) => running = Some(worker),
+                Err(error) => {
+                    tracing::error!(%error, "daemon: the observer worker could not be started");
+                }
+            },
+            (Some(false), Some(worker)) => {
+                tracing::info!(
+                    "daemon: the controller runs the automation worker; stopping the server's own"
+                );
+                worker.stop().await;
+                gone();
+            }
+            (_, unchanged) => running = unchanged,
+        }
+        tokio::select! {
+            () = &mut shutdown => break,
+            () = tokio::time::sleep(interval) => {}
+        }
+    }
+    if let Some(worker) = running {
+        worker.stop().await;
+        gone();
+    }
+}
+
+impl FollowedWorker for ObserverWorker {
+    fn has_ended(&self) -> bool {
+        self.thread.is_finished()
+    }
 
     /// Stops the child — `SIGTERM`, a bounded wait, then `SIGKILL` — and
     /// the supervision with it.
-    pub async fn stop(self) {
+    async fn stop(self) {
         let _ = self.stop.send(());
         let thread = self.thread;
         if let Err(error) = tokio::task::spawn_blocking(move || thread.join()).await {
@@ -228,14 +328,16 @@ impl ObserverWorker {
 /// again when it ends, stops it on request.
 fn supervise(
     settings: &ObserverWorkerSettings,
-    issue_key: &dyn Fn() -> BearerToken,
+    issue_key: &dyn Fn() -> Option<BearerToken>,
     stopped: &mpsc::Receiver<()>,
 ) {
     let mut delays = RestartDelay::new(settings.supervision.restart_after);
     loop {
         let started = Instant::now();
         // The key of the incarnation before stops working here.
-        let key = issue_key();
+        let Some(key) = issue_key() else {
+            return;
+        };
         let outcome = match settings.command(key.expose()).spawn() {
             Ok(mut child) => match child_process::copy_stderr(
                 &mut child,
@@ -282,8 +384,8 @@ fn supervise(
 mod tests {
     use std::ffi::OsStr;
     use std::os::unix::fs::PermissionsExt as _;
-    use std::sync::Arc;
-    use std::time::Duration;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use narsor_engine::controller_protocol::credentials::ObserverWorkerKey;
 
@@ -304,6 +406,81 @@ mod tests {
                 stop_timeout: Duration::from_secs(2),
             },
         }
+    }
+
+    /// A worker of the test: what happens to it goes to a log.
+    struct Logged {
+        log: Arc<Mutex<Vec<&'static str>>>,
+        ended: Arc<AtomicBool>,
+    }
+
+    impl FollowedWorker for Logged {
+        fn has_ended(&self) -> bool {
+            self.ended.load(Ordering::SeqCst)
+        }
+        async fn stop(self) {
+            self.log.lock().unwrap().push("stop");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_servers_worker_starts_and_stops_with_the_controllers_report() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let ended = Arc::new(AtomicBool::new(false));
+        let wanted = Arc::new(Mutex::new(Some(true)));
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let interval = Duration::from_secs(1);
+        let following = tokio::spawn(follow_placement(
+            {
+                let wanted = Arc::clone(&wanted);
+                move || *wanted.lock().unwrap()
+            },
+            {
+                let (log, ended) = (Arc::clone(&log), Arc::clone(&ended));
+                move || {
+                    log.lock().unwrap().push("start");
+                    ended.store(false, Ordering::SeqCst);
+                    Ok(Logged {
+                        log: Arc::clone(&log),
+                        ended: Arc::clone(&ended),
+                    })
+                }
+            },
+            {
+                let log = Arc::clone(&log);
+                move || log.lock().unwrap().push("gone")
+            },
+            interval,
+            async {
+                let _ = stopped.await;
+            },
+        ));
+        let mut expected = Vec::new();
+        let steps: [(&str, Option<bool>, bool, &[&str]); 6] = [
+            ("no controller runs it", Some(true), false, &["start"]),
+            ("nothing changed", Some(true), false, &[]),
+            ("the placement cannot be read", None, false, &[]),
+            (
+                "a controller took it over",
+                Some(false),
+                false,
+                &["stop", "gone"],
+            ),
+            ("the controller gave it back", Some(true), false, &["start"]),
+            ("it ended by itself", Some(true), true, &["gone", "start"]),
+        ];
+        for (step, now_wanted, ends, happens) in steps {
+            *wanted.lock().unwrap() = now_wanted;
+            ended.store(ends, Ordering::SeqCst);
+            tokio::time::sleep(interval * 2).await;
+            expected.extend_from_slice(happens);
+            assert_eq!(*log.lock().unwrap(), expected, "{step}");
+        }
+
+        stop.send(()).unwrap();
+        following.await.unwrap();
+        expected.extend(["stop", "gone"]);
+        assert_eq!(*log.lock().unwrap(), expected, "the shutdown ends it");
     }
 
     #[test]
@@ -379,7 +556,7 @@ mod tests {
         let keys = Arc::new(ObserverWorkerKey::default());
         let worker = ObserverWorker::start(settings(recording_program(&dir)), {
             let keys = Arc::clone(&keys);
-            move || keys.issue()
+            move || Some(keys.issue())
         })
         .unwrap();
 

@@ -58,8 +58,8 @@ in_image "$controller" 'test -s /etc/ssl/certs/ca-certificates.crt' \
 # The task Pod's init container runs `cp -a /narsor/. /opt/narsor/` as the
 # backend's run_as_user (default 1000), not as the image's user.
 docker run --rm --user 1000:1000 --entrypoint /bin/sh "${images[runtime]}" \
-    -c 'mkdir /tmp/x && cp -a /narsor/. /tmp/x/ 2>/dev/null && /tmp/x/bin/narsor-runner --version' >/dev/null \
-    || fail "runtime image: the bundle cannot be copied and started as uid 1000"
+    -c 'mkdir /tmp/x && cp -a /narsor/. /tmp/x/ 2>/dev/null && for bin in narsor-runner narsor-observer-worker narsor-cli; do /tmp/x/bin/$bin --version || exit; done' >/dev/null \
+    || fail "runtime image: the bundle cannot be copied and its binaries started as uid 1000"
 
 base="${images[task-base]}"
 in_image "$base" 'git --version && test -s /etc/ssl/certs/ca-certificates.crt && test -w "$HOME"' >/dev/null \

@@ -152,11 +152,11 @@ server:
     termination: proxy
     trusted_proxies:
       {{- toYaml .Values.server.trustedProxies | nindent 6 }}
-  # All containers of the Pod run as one user, so the scripts cannot run as
-  # a user of their own (a known limitation). The worker uses the internal
-  # listener: no server_url.
+  # The controller runs the automations' scripts in a Pod of its own, from
+  # the published task image. The server reads the fetch secrets of catalog
+  # sets from the secrets directory.
   observer:
     enabled: true
-    insecure_same_user: true
+    placement: task_image
     secrets_dir: /run/narsor/observer-secrets
 {{- end -}}

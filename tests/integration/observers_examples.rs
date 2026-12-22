@@ -73,11 +73,12 @@ fn the_example_task_image_seals_with_its_scripts() {
         .expect("every script loads");
 
     let names: Vec<&str> = sealed.components.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["base-tools", "claude-code", "glab"]);
-    assert!(sealed.components[1]
+    assert_eq!(names, ["base-tools", "narsor-cli", "claude-code", "glab"]);
+    assert!(sealed.components[2]
         .install
-        .contains("/usr/local/bin/claude"));
-    assert!(sealed.components[1].version.is_some());
+        .as_ref()
+        .is_some_and(|script| script.contains("/usr/local/bin/claude")));
+    assert!(sealed.components[2].version.is_some());
 }
 
 /// A temporary directory with a fake source and a stand-in `narsor-cli`.

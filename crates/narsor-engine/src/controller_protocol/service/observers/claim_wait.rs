@@ -43,11 +43,15 @@ impl ProtocolService {
     /// waiting for one up to [`ProtocolConfig::observer_claim_wait`]; `None`
     /// when none became due by then, or when waiting claims were released.
     ///
+    /// `bearer` is the worker's credential, checked again at every look: one
+    /// that ended while the claim waited gets no run.
+    ///
     /// Each look runs off the async workers: it reads files under locks.
     ///
     /// [`ProtocolConfig::observer_claim_wait`]: crate::controller_protocol::service::ProtocolConfig::observer_claim_wait
     pub async fn claim_observer_run_waiting(
         self: Arc<Self>,
+        bearer: String,
     ) -> ProtocolResult<Option<ClaimedObserverRun>> {
         // Before the first look: a wake during a look is seen after it.
         let mut wakes = self.observer_claims.subscribe();
@@ -56,10 +60,11 @@ impl ProtocolService {
             if *wakes.borrow_and_update() {
                 return Ok(None);
             }
-            let service = Arc::clone(&self);
-            let claimed = tokio::task::spawn_blocking(move || service.claim_observer_run())
-                .await
-                .map_err(|error| ProtocolError::Internal(error.to_string()))??;
+            let (service, bearer) = (Arc::clone(&self), bearer.clone());
+            let claimed =
+                tokio::task::spawn_blocking(move || service.claim_observer_run_as(&bearer))
+                    .await
+                    .map_err(|error| ProtocolError::Internal(error.to_string()))??;
             if claimed.is_some() || tokio::time::Instant::now() >= deadline {
                 return Ok(claimed);
             }

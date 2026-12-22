@@ -1,6 +1,7 @@
 //! Lifecycle helpers shared by the local controller and the standalone
 //! `narsor-controller` process.
 
+mod automation_worker;
 pub mod backend;
 pub mod controller;
 pub mod environment;

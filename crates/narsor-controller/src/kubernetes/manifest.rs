@@ -375,7 +375,7 @@ pub fn plan(
     })
 }
 
-fn pod_security(config: &KubernetesBackendConfig) -> Value {
+pub(super) fn pod_security(config: &KubernetesBackendConfig) -> Value {
     json!({
         "runAsNonRoot": true,
         "runAsUser": config.run_as_user,
@@ -386,7 +386,7 @@ fn pod_security(config: &KubernetesBackendConfig) -> Value {
     })
 }
 
-fn container_security() -> Value {
+pub(super) fn container_security() -> Value {
     json!({
         "privileged": false,
         "allowPrivilegeEscalation": false,
@@ -787,16 +787,22 @@ pub fn launch_secret_of(
             "namespace": namespace,
             "labels": labels(task, "launch"),
             "annotations": { INCARNATION_ANNOTATION: launch.incarnation },
-            "ownerReferences": [{
-                "apiVersion": "v1",
-                "kind": "Pod",
-                "name": pod_name,
-                "uid": pod_uid,
-                "blockOwnerDeletion": false,
-            }],
+            "ownerReferences": [owner_reference(pod_name, pod_uid)],
         },
         "stringData": {
             CREDENTIAL_KEY: launch.credential.expose(),
         },
     }))
+}
+
+/// The owner reference to the Pod `name`: Kubernetes deletes what carries
+/// it together with that Pod.
+pub(super) fn owner_reference(name: &str, uid: &str) -> Value {
+    json!({
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "name": name,
+        "uid": uid,
+        "blockOwnerDeletion": false,
+    })
 }

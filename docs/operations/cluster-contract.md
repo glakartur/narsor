@@ -196,7 +196,8 @@ The controller deletes task Pods and task PVCs when it archives a task. An
 admission rule must keep that right away from every other Pod and PVC, in
 particular the controller's own Pod and state PVC. The rule checks the
 old object's `narsor.dev/component` label: `workload` or `reader` for Pods,
-`storage` for PVCs. The controller has no `update` or `patch` right, so it
+`storage` for PVCs, and `automation-worker` only for the Pod
+`narsor-automation-worker`. The controller has no `update` or `patch` right, so it
 cannot relabel an object before deleting it.
 
 `doctor` proves the rule through the state PVC `narsor-controller-state`:
@@ -349,8 +350,29 @@ spec:
         'app.kubernetes.io/managed-by' in object.metadata.labels &&
         object.metadata.labels['app.kubernetes.io/managed-by'] == 'narsor' &&
         'narsor.dev/component' in object.metadata.labels &&
-        object.metadata.labels['narsor.dev/component'] in ['workload', 'reader']
-      message: "task Pods carry app.kubernetes.io/managed-by: narsor and narsor.dev/component workload or reader (the egress NetworkPolicy selects them by these labels)"
+        object.metadata.labels['narsor.dev/component'] in ['workload', 'reader', 'automation-worker']
+      message: "the controller's Pods carry app.kubernetes.io/managed-by: narsor and narsor.dev/component workload, reader or automation-worker (the egress NetworkPolicy selects task Pods by these labels)"
+    - expression: >-
+        (object.metadata.labels['narsor.dev/component'] == 'automation-worker') ==
+        (object.metadata.name == 'narsor-automation-worker')
+      message: "only the Pod narsor-automation-worker is the automation worker"
+    # Its own storage, or a reader of one, would carry the secrets on.
+    - expression: >-
+        object.metadata.name != 'narsor-automation-worker-reader' &&
+        (object.metadata.name != 'narsor-automation-worker' ||
+        variables.volumes.all(v, !has(v.persistentVolumeClaim)))
+      message: "the automation worker has no task storage and no reader"
+    - expression: >-
+        object.metadata.name == 'narsor-automation-worker' ||
+        variables.volumes.all(v,
+        (!has(v.secret) || !has(v.secret.secretName) ||
+        (v.secret.secretName != 'narsor-observer-secrets' &&
+        !v.secret.secretName.startsWith('narsor-automation-worker-launch-'))) &&
+        (!has(v.projected) || !has(v.projected.sources) ||
+        v.projected.sources.all(s, !has(s.secret) || !has(s.secret.name) ||
+        (s.secret.name != 'narsor-observer-secrets' &&
+        !s.secret.name.startsWith('narsor-automation-worker-launch-')))))
+      message: "only the automation worker mounts the automations' secrets and its own credential"
     - expression: >-
         has(object.spec.securityContext) &&
         has(object.spec.securityContext.runAsNonRoot) &&
@@ -484,12 +506,14 @@ spec:
         (request.resource.resource == 'pods' &&
         has(oldObject.metadata.labels) &&
         'narsor.dev/component' in oldObject.metadata.labels &&
-        oldObject.metadata.labels['narsor.dev/component'] in ['workload', 'reader']) ||
+        (oldObject.metadata.labels['narsor.dev/component'] in ['workload', 'reader'] ||
+        (oldObject.metadata.labels['narsor.dev/component'] == 'automation-worker' &&
+        oldObject.metadata.name == 'narsor-automation-worker'))) ||
         (request.resource.resource == 'persistentvolumeclaims' &&
         has(oldObject.metadata.labels) &&
         'narsor.dev/component' in oldObject.metadata.labels &&
         oldObject.metadata.labels['narsor.dev/component'] == 'storage')
-      message: "the controller may delete only Narsor task Pods and task PVCs"
+      message: "the controller may delete only Narsor task Pods, the automation worker and task PVCs"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -504,6 +528,11 @@ spec:
         narsor.dev/policy: enforce
 ```
 
-On a Rancher cluster with Kyverno, a project owner can apply the same
-rules as a namespaced Kyverno `Policy`; see the
+The rules keep the automations' secrets away from task Pods. They do not
+limit the image or the command of the automation worker's Pod: whoever takes
+the controller over can read these secrets through that Pod.
+
+On a Rancher cluster with Kyverno, a project owner can apply a part of these
+rules (no host access, the task StorageClass, the automation worker, the
+delete guard) as a namespaced Kyverno `Policy`; see the
 [rancher-kyverno site profile](../../deploy/site-profiles/rancher-kyverno/manifests/kyverno-policy.yaml).

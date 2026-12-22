@@ -42,7 +42,7 @@ use std::time::Duration;
 use clap::Args;
 
 use crate::kubernetes::client::{ClusterAccess, TokenSource};
-use crate::kubernetes::{KubernetesBackend, KubernetesBackendConfig};
+use crate::kubernetes::{KubernetesBackend, KubernetesBackendConfig, OwnerPod};
 use crate::ssh_host_keys::SshHostKeys;
 use narsor_controller_client::controller_runtime::load_or_enroll as load_controller_identity;
 use narsor_controller_client::ControllerClient;
@@ -208,6 +208,26 @@ pub struct KubernetesArgs {
     #[arg(long, env = "NARSOR_RUNTIME_BUNDLE", value_name = "IMAGE")]
     pub runtime_bundle: Option<String>,
 
+    /// The name of the Pod this controller runs in. With it and
+    /// `--pod-uid` the controller runs the automation worker, in a Pod
+    /// that Kubernetes removes together with this one.
+    #[arg(
+        long,
+        env = "NARSOR_POD_NAME",
+        value_name = "NAME",
+        requires = "pod_uid"
+    )]
+    pub pod_name: Option<String>,
+
+    /// The UID of the Pod this controller runs in.
+    #[arg(
+        long,
+        env = "NARSOR_POD_UID",
+        value_name = "UID",
+        requires = "pod_name"
+    )]
+    pub pod_uid: Option<String>,
+
     /// How the cluster is reached.
     #[command(flatten)]
     pub cluster: ClusterArgs,
@@ -364,12 +384,15 @@ async fn run_kubernetes(args: KubernetesArgs) -> Result<(), ControllerError> {
         config.runtime_bundle = Some(bundle);
     }
     let access = cluster_access(&args.cluster, config.namespace.clone())?;
-    let backend = KubernetesBackend::new(&access, config)
+    let mut backend = KubernetesBackend::new(&access, config)
         .map_err(ControllerError::usage)?
         .with_ssh_host_keys(SshHostKeys::new(
             kubernetes_known_hosts_file(&connection.credential_file),
             KUBERNETES_FORGET_COMMAND,
         ));
+    if let (Some(name), Some(uid)) = (args.pod_name, args.pod_uid) {
+        backend = backend.with_own_pod(OwnerPod { name, uid });
+    }
 
     let client = load_or_enroll(
         &connection.control_plane,

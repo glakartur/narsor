@@ -112,7 +112,11 @@ fn only_a_loader_failure_reads_as_a_runner_that_cannot_run_in_the_image() {
         ),
     ];
     for (logs, expected) in cases {
-        let problem = loader_problem(&format!("starting\n{logs}\n"));
+        let problem = loader_problem(
+            &format!("starting\n{logs}\n"),
+            "runner",
+            RUNNER_IN_CONTAINER,
+        );
         assert_eq!(problem.is_some(), expected, "{logs}");
         if let Some(problem) = problem {
             assert!(problem.contains("glibc 2.39"), "{problem}");
@@ -122,6 +126,7 @@ fn only_a_loader_failure_reads_as_a_runner_that_cannot_run_in_the_image() {
 
 /// The Docker work mode against the in-memory Docker.
 mod containers {
+    use narsor_controller_runtime::backend::{RunnerCredential, WorkerLaunch, WorkerPhase};
     use std::sync::mpsc;
 
     use super::*;
@@ -226,6 +231,7 @@ mod containers {
                 host_home: Some(self.root().join("home")),
                 config_file: Some(self.root().join("config.yaml")),
                 runner_args: Vec::new(),
+                automation_secrets: Some(self.root().join("automation-secrets")),
                 start_window: DEFAULT_START_WINDOW,
             });
             LocalBackend::new(config)
@@ -250,7 +256,7 @@ mod containers {
                 base: ImageSpec::pinned("debian:trixie-slim"),
                 components: vec![TaskImageComponent {
                     name: "claude-code".into(),
-                    install: "echo claude\n".into(),
+                    install: Some("echo claude\n".into()),
                     version: None,
                     secrets: vec![ComponentSecret {
                         name: "claude-token".into(),
@@ -413,6 +419,208 @@ mod containers {
             // A home source names its mount before the last '='.
             let path = arg.rsplit_once('=').map_or(arg.as_str(), |(path, _)| path);
             assert!(mounted(Path::new(path)), "{arg} is not mounted");
+        }
+    }
+
+    /// The last automation worker that ran.
+    fn worker_run(fixture: &Fixture) -> Option<RunRequest> {
+        fixture
+            .docker
+            .runs()
+            .into_iter()
+            .rfind(|run| run.program.ends_with("narsor-observer-worker"))
+    }
+
+    fn worker_launch(fixture: &Fixture, incarnation: &str) -> WorkerLaunch {
+        WorkerLaunch {
+            incarnation: incarnation.into(),
+            image: fixture.published.clone(),
+            control_plane_url: "http://127.0.0.1:4100".into(),
+            credential: RunnerCredential::new("nsw.worker-secret"),
+        }
+    }
+
+    /// The server's secrets directory, holding `secrets`.
+    fn automation_secrets(fixture: &Fixture, secrets: &[(&str, &str)]) {
+        let dir = fixture.root().join("automation-secrets");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for (name, value) in secrets {
+            fs::write(dir.join(name), value).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_automation_worker_gets_the_automations_secrets_and_its_credential() {
+        let fixture = Fixture::new();
+        fixture.store().set("claude-token", "oauth-secret").unwrap();
+        automation_secrets(&fixture, &[("jira-token", "jira-1"), (".hidden", "no")]);
+        let backend = fixture.backend_ref();
+        assert!(backend.runs_automation_worker());
+
+        backend
+            .create_automation_worker(&worker_launch(&fixture, "worker-1"))
+            .await
+            .unwrap();
+
+        let seen = backend.observe_automation_worker().await.unwrap().unwrap();
+        assert_eq!(seen.incarnation, "worker-1");
+        assert_eq!(seen.image, fixture.published);
+        assert_eq!(seen.phase, WorkerPhase::Running);
+        let worker = worker_run(&fixture).expect("the worker's container");
+        assert_eq!(worker.image, fixture.published);
+        assert_eq!(arg_after(&worker, "--server"), ["http://127.0.0.1:4100"]);
+        let programs: Vec<_> = worker
+            .mounts
+            .iter()
+            .filter(|mount| mount.target.starts_with("/opt/narsor/bin"))
+            .collect();
+        assert_eq!(programs.len(), 1, "narsor-cli comes from the image");
+        assert!(programs[0].read_only);
+        assert!(programs[0].source.ends_with("narsor-observer-worker"));
+        let given = worker
+            .mounts
+            .iter()
+            .find(|mount| {
+                mount.target.join("credential")
+                    == Path::new(arg_after(&worker, "--credential-file")[0])
+            })
+            .expect("the credential's mount")
+            .source
+            .clone();
+        assert_eq!(
+            fs::read_to_string(given.join("credential")).unwrap(),
+            "nsw.worker-secret"
+        );
+        let copied = || -> BTreeMap<String, String> {
+            fs::read_dir(given.join("secrets"))
+                .unwrap()
+                .map(|entry| entry.unwrap())
+                .map(|entry| {
+                    (
+                        entry.file_name().into_string().unwrap(),
+                        fs::read_to_string(entry.path()).unwrap(),
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            copied(),
+            BTreeMap::from([("jira-token".into(), "jira-1".into())]),
+            "no task secret, nothing hidden"
+        );
+
+        // A task's container mounts nothing of it.
+        let (_, task) = fixture.running("task-1").await;
+        for mount in &task.mounts {
+            assert!(
+                !given.starts_with(&mount.source) && !mount.source.starts_with(&given),
+                "{mount:?}"
+            );
+        }
+
+        // Changed secrets reach the running worker.
+        automation_secrets(
+            &fixture,
+            &[("jira-token", "jira-2"), ("git-token", "git-1")],
+        );
+        backend.observe_automation_worker().await.unwrap();
+        assert_eq!(
+            copied(),
+            BTreeMap::from([
+                ("git-token".into(), "git-1".into()),
+                ("jira-token".into(), "jira-2".into()),
+            ])
+        );
+
+        // A secret taken away leaves, whatever else is wrong there.
+        automation_secrets(&fixture, &[("git-token", "git-1")]);
+        std::os::unix::fs::symlink(
+            "nowhere",
+            fixture.root().join("automation-secrets/dangling"),
+        )
+        .unwrap();
+        backend.observe_automation_worker().await.unwrap();
+        assert_eq!(
+            copied(),
+            BTreeMap::from([("git-token".into(), "git-1".into())])
+        );
+
+        // Its credential and secrets go with it.
+        assert!(backend
+            .remove_automation_worker()
+            .await
+            .unwrap()
+            .is_complete());
+        assert_eq!(backend.observe_automation_worker().await.unwrap(), None);
+        assert!(!given.exists());
+    }
+
+    #[tokio::test]
+    async fn a_process_mode_controller_removes_the_worker_the_docker_mode_left() {
+        let mut fixture = Fixture::new();
+        automation_secrets(&fixture, &[("jira-token", "jira-1")]);
+        fixture
+            .backend_ref()
+            .create_automation_worker(&worker_launch(&fixture, "left-behind"))
+            .await
+            .unwrap();
+        fixture.use_backend(false);
+        let backend = fixture.backend_ref();
+        assert!(!backend.runs_automation_worker());
+
+        let left = backend.observe_automation_worker().await.unwrap();
+        assert_eq!(left.unwrap().incarnation, "left-behind");
+        backend.remove_automation_worker().await.unwrap();
+
+        assert!(!fixture.state().automation_worker_dir().exists());
+        // Later it asks Docker, which may be gone, nothing.
+        fixture.docker.set_unreachable(true);
+        assert_eq!(backend.observe_automation_worker().await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_worker_left_by_a_killed_controller_is_found_again_and_one_that_ended_says_why() {
+        let mut fixture = Fixture::new();
+        automation_secrets(&fixture, &[]);
+        fixture
+            .backend_ref()
+            .create_automation_worker(&worker_launch(&fixture, "left-behind"))
+            .await
+            .unwrap();
+        let name = worker_run(&fixture).unwrap().name;
+        for (code, logs, expected) in [
+            (
+                1,
+                "/opt/narsor/bin/narsor-observer-worker: version `GLIBC_2.39' not found",
+                "glibc 2.39",
+            ),
+            (3, "Error: refused", "credential"),
+            (
+                101,
+                "No CA certificates were loaded\nnote: run with `RUST_BACKTRACE=1`\n",
+                "No CA certificates",
+            ),
+        ] {
+            // A new controller process over the same state.
+            fixture.use_backend(true);
+            fixture
+                .docker
+                .set_container_state(&name, ContainerState::Exited(code));
+            fixture.docker.set_container_logs(&name, logs);
+
+            let seen = fixture
+                .backend_ref()
+                .observe_automation_worker()
+                .await
+                .unwrap()
+                .unwrap();
+
+            assert_eq!(seen.incarnation, "left-behind");
+            let WorkerPhase::Ended { problem } = seen.phase else {
+                panic!("{:?}", seen.phase);
+            };
+            assert!(problem.contains(expected), "{problem}");
         }
     }
 
@@ -665,6 +873,16 @@ mod containers {
                     fs::create_dir_all(fixture.root().join("state/run")).unwrap();
                 },
                 home_source(|fixture| fixture.root().join("state/run")),
+                "overlaps Narsor's protected directory",
+                Rejected,
+            ),
+            (
+                "a home source that holds the automations' secrets",
+                |fixture| {
+                    fixture.store().set("claude-token", "t").unwrap();
+                    fs::create_dir_all(fixture.root().join("automation-secrets/more")).unwrap();
+                },
+                home_source(|fixture| fixture.root().join("automation-secrets/more")),
                 "overlaps Narsor's protected directory",
                 Rejected,
             ),

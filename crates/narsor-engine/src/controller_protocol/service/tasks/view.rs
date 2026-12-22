@@ -59,6 +59,7 @@ pub(super) fn gate_automation(record: &TaskRecord) -> Option<TaskGateAutomationV
         queue: gate.watch.queue.clone(),
         episode: gate.episode.clone(),
         phase: automation.phase,
+        problem: None,
         hooks,
         exit: automation.exit.as_ref().map(|exit| GateExitView {
             choice: exit.choice.clone(),

@@ -83,6 +83,34 @@ pub struct ObserverEffectResponse {
 /// it. The worker passes it on to no script.
 pub const OBSERVER_WORKER_KEY_ENV: &str = "NARSOR_OBSERVER_WORKER_KEY";
 
+/// The exit code of `narsor-observer-worker` when its credential was
+/// revoked or replaced: a supervisor should replace this worker incarnation
+/// rather than restart it unchanged.
+pub const EXIT_CREDENTIAL_REFUSED: i32 = 3;
+
+/// Request a fresh credential for one automation worker incarnation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ObserverWorkerCredentialRequest {
+    pub incarnation: String,
+}
+
+/// A credential returned only to the controller creating the worker.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ObserverWorkerCredentialResponse {
+    pub incarnation: String,
+    pub credential: String,
+}
+
+impl std::fmt::Debug for ObserverWorkerCredentialResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ObserverWorkerCredentialResponse")
+            .field("incarnation", &self.incarnation)
+            .field("credential", &"<redacted>")
+            .finish()
+    }
+}
+
 /// One secret the worker hands to a run's script as an environment
 /// variable, as the automation declares it. The value comes from the
 /// worker's secrets directory, one file per `name`; the control plane never

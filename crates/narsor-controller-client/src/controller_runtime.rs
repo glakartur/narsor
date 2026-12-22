@@ -7,8 +7,9 @@ use narsor_controller_runtime::{
 };
 use narsor_protocol::controller::{
     AckResponse, CommandAck, CommandsResponse, EnvironmentReport, EnvironmentReportResponse,
-    HeartbeatRequest, HeartbeatResponse, LeaseView, PublishedTaskImage, ReportRequest,
-    ReportResponse, RunnerCredentialRequest, RunnerCredentialResponse,
+    HeartbeatRequest, HeartbeatResponse, LeaseView, ObserverWorkerCredentialRequest,
+    ObserverWorkerCredentialResponse, PublishedTaskImage, ReportRequest, ReportResponse,
+    RunnerCredentialRequest, RunnerCredentialResponse,
 };
 use narsor_shared::api_error::ClientError;
 
@@ -71,6 +72,18 @@ impl ControllerLink for ControllerClient {
         report: &EnvironmentReport,
     ) -> Result<EnvironmentReportResponse, ClientError> {
         ControllerClient::report_environment(self, task, report).await
+    }
+    async fn issue_observer_worker_credential(
+        &self,
+        request: &ObserverWorkerCredentialRequest,
+    ) -> Result<ObserverWorkerCredentialResponse, ClientError> {
+        ControllerClient::issue_observer_worker_credential(self, request).await
+    }
+    async fn revoke_observer_worker_credential(
+        &self,
+        request: &ObserverWorkerCredentialRequest,
+    ) -> Result<(), ClientError> {
+        ControllerClient::revoke_observer_worker_credential(self, request).await
     }
 }
 

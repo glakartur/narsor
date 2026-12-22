@@ -91,14 +91,17 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
-use narsor_protocol::controller::{ObserverSecretRef, ObserverWorkerRun};
+use narsor_protocol::controller::{
+    ObserverSecretRef, ObserverWorkerCredentialRequest, ObserverWorkerCredentialResponse,
+    ObserverWorkerRun,
+};
 use serde::Serialize;
 
 use crate::automations::{
     pair_definition_digest, Automation, AutomationCatalogLoad, AutomationScript, HookPhase, Queue,
 };
 use crate::controller_protocol::credentials::{
-    observer_run_token_id, token_matches_digest, BearerToken,
+    observer_run_token_id, token_matches_digest, BearerToken, ControllerIdentity,
 };
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
@@ -139,6 +142,7 @@ pub const MAX_STORED_LOG_BYTES: usize = 64 * 1024;
 
 /// Why a lost run ended, as its error file and the queue view say.
 pub(super) const LOST_MESSAGE: &str = "lost by the worker: no result before the run's deadline";
+pub(super) const REPLACED_MESSAGE: &str = "lost by the worker: its incarnation was replaced";
 
 /// Seconds until the next run after `failures` failed runs in a row:
 /// `interval × 2^failures`, at most [`MAX_RETRY_DELAY_SECS`], never less
@@ -467,7 +471,7 @@ pub(super) struct RunPlan<'a> {
 
 /// The round's next entry waits for a claim from `now`, not from the claim
 /// of the run that just ended (R30).
-fn round_waits_from(record: &mut AutomationRecord, now: DateTime<Utc>) {
+pub(super) fn round_waits_from(record: &mut AutomationRecord, now: DateTime<Utc>) {
     if record.run_due_since.is_some() {
         record.run_due_since = Some(now);
     }
@@ -510,12 +514,14 @@ impl ProtocolService {
             };
         let now = self.control.now();
         let mut pass = ObserverPass::default();
+        let held = self.automation_hold().is_some();
         // The entries of the `on_episodes` queues whose tick came are tidied
         // once per queue, before any pair's lock.
         let ticking: BTreeSet<String> = pairs
             .iter()
             .filter(|(key, queue)| {
-                queue.mode == ObserverMode::OnEpisodes
+                !held
+                    && queue.mode == ObserverMode::OnEpisodes
                     && records.get(*key).is_none_or(|record| {
                         !has_lost_run(record, now) && scheduled_run_due(record, now)
                     })
@@ -533,6 +539,7 @@ impl ProtocolService {
         };
         for (key, queue) in &pairs {
             let result = match records.get(key) {
+                None if held => Ok(()),
                 None => self.mark_run_due(key, queue, &tidied, now, &mut pass),
                 Some(record) => {
                     if has_lost_run(record, now) {
@@ -545,6 +552,8 @@ impl ProtocolService {
                             ),
                             None => Ok(()),
                         }
+                    } else if held {
+                        self.clear_held_run_due(key)
                     } else if tick_while_busy(record, now) {
                         self.skip_busy_tick(key, &queue.schedule, now, &mut pass)
                     } else if scheduled_run_due(record, now) {
@@ -603,6 +612,9 @@ impl ProtocolService {
                 candidates.push((since, record.key.clone()));
             }
         }
+        if self.automation_hold().is_some() {
+            return Ok(None);
+        }
         // Entry scripts first: a gate waits on them (R8).
         if let Some(claimed) = self.claim_hook_run(&catalog, &pairs, &records, now)? {
             return Ok(Some(claimed));
@@ -624,6 +636,36 @@ impl ProtocolService {
             }
         }
         Ok(None)
+    }
+
+    /// [`Self::claim_observer_run`] for the worker that holds `bearer`,
+    /// refused once another worker or none took its place: the check and the
+    /// claim are one step.
+    pub(super) fn claim_observer_run_as(
+        &self,
+        bearer: &str,
+    ) -> ProtocolResult<Option<ClaimedObserverRun>> {
+        let _gate = self.lock_worker_gate();
+        if !self.authenticate_observer_worker(bearer) {
+            return Err(ProtocolError::Unauthorized);
+        }
+        self.claim_observer_run()
+    }
+
+    /// Clears a queued run while scripts may not run
+    /// ([`Self::automation_hold`]). The schedule remains due and is marked
+    /// again as soon as they may; this is not a failed run.
+    fn clear_held_run_due(&self, key: &AutomationKey) -> Result<(), ObserverError> {
+        let lock = self.observers.lock(key)?;
+        let Some(mut record) = self.observers.load(key)? else {
+            return Ok(());
+        };
+        if record.active_run.is_none() && record.run_due_since.take().is_some() {
+            record.next_run_at = Some(self.control.now());
+            self.observers
+                .save(&lock, &mut record, self.control.now())?;
+        }
+        Ok(())
     }
 
     /// Records the worker's result of a run and applies it to the pair.
@@ -734,18 +776,127 @@ impl ProtocolService {
         Ok(last_run)
     }
 
-    /// A new key for the server's observer worker, shown this once (D5).
-    /// The key issued before stops working: the server calls this at every
-    /// start of the worker, so a key outlives neither its worker nor the
-    /// server.
-    pub fn issue_observer_worker_key(&self) -> BearerToken {
-        self.observer_worker_key.issue()
-    }
-
     /// Whether `bearer` is the observer worker's current key: it may claim
     /// runs of every pair and report their results, nothing else.
     pub fn authenticate_observer_worker(&self, bearer: &str) -> bool {
-        self.observer_worker_key.matches(bearer)
+        if self.observer_worker_key.is_active() {
+            return self.observer_worker_key.matches(bearer);
+        }
+        // The credential outlives neither its controller nor that
+        // controller's right to run the worker.
+        let current = || -> ProtocolResult<bool> {
+            if !self.credentials.authenticate_observer_worker(bearer)? {
+                return Ok(false);
+            }
+            match self.credentials.observer_worker_session_controller()? {
+                Some(controller) => self.controller_runs_automation_worker(&controller),
+                None => Ok(false),
+            }
+        };
+        current().unwrap_or_else(|error| {
+            tracing::warn!(%error, "automations: cannot check the worker credential");
+            false
+        })
+    }
+
+    /// Issues a persistent credential for one worker incarnation to the
+    /// controller that must run the worker; any other is refused.
+    pub fn issue_controller_observer_worker_credential(
+        &self,
+        identity: &ControllerIdentity,
+        request: ObserverWorkerCredentialRequest,
+    ) -> ProtocolResult<ObserverWorkerCredentialResponse> {
+        let incarnation = request.incarnation.trim();
+        if incarnation.is_empty() || incarnation.len() > 256 {
+            return Err(ProtocolError::bad_request(
+                "invalid_incarnation",
+                "an incarnation is a non-empty identifier of at most 256 characters",
+            ));
+        }
+        // Until the credential is written: a revocation waits, and then ends
+        // it too.
+        let mut gate = self.lock_worker_gate();
+        self.credentials
+            .controller(&identity.controller_id)?
+            .filter(|controller| controller.revoked_at.is_none())
+            .ok_or(ProtocolError::Unauthorized)?;
+        if self.observer_worker_key.is_active()
+            || !self.controller_runs_automation_worker(&identity.controller_id)?
+        {
+            return Err(ProtocolError::conflict(
+                "automation_worker_not_wanted",
+                "this controller must not run the automation worker",
+            ));
+        }
+        // The new credential first: the runs lost below may fall due at
+        // once, and the old one must not claim them.
+        let credential = self
+            .credentials
+            .issue_observer_worker_session(&identity.controller_id, incarnation)?;
+        gate.left_at = None;
+        self.lose_worker_runs()?;
+        Ok(ObserverWorkerCredentialResponse {
+            incarnation: incarnation.to_string(),
+            credential: credential.expose().to_string(),
+        })
+    }
+
+    /// Revokes this controller's worker credential. A stale teardown cannot
+    /// revoke a newer incarnation.
+    pub fn revoke_controller_observer_worker_credential(
+        &self,
+        identity: &ControllerIdentity,
+        request: ObserverWorkerCredentialRequest,
+    ) -> ProtocolResult<()> {
+        let mut gate = self.lock_worker_gate();
+        let revoked = self
+            .credentials
+            .revoke_observer_worker_session(&identity.controller_id, request.incarnation.trim())?;
+        if revoked {
+            gate.left_at = None;
+            self.lose_worker_runs()?;
+        }
+        Ok(())
+    }
+
+    /// Ends all active runs as infrastructure losses after the previous
+    /// worker is known to be gone.
+    pub(crate) fn lose_worker_runs(&self) -> ProtocolResult<()> {
+        let records = self.observers.list_readable()?;
+        let catalog = self.automation_catalog();
+        let now = self.control.now();
+        for seen in records {
+            let active_runs: Vec<_> = seen.runs_in_progress().cloned().collect();
+            if active_runs.is_empty() {
+                continue;
+            }
+            let lock = self.observers.lock(&seen.key)?;
+            let Some(mut record) = self.observers.load(&seen.key)? else {
+                continue;
+            };
+            for active in active_runs {
+                if record.run_in_progress(active.sequence).is_none() {
+                    continue;
+                }
+                if active.phase == HookPhase::Check {
+                    let schedule = catalog
+                        .queues
+                        .get(&seen.key.queue)
+                        .map(|queue| &queue.schedule);
+                    self.lose_run_with_message(
+                        &lock,
+                        &mut record,
+                        &active,
+                        schedule,
+                        now,
+                        REPLACED_MESSAGE,
+                    )?;
+                } else {
+                    self.lose_replaced_hook(&lock, &mut record, &active, now)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The run a run token proves, `None` for anything that is not the
@@ -972,16 +1123,21 @@ impl ProtocolService {
         schedule: Option<&ScheduleConfig>,
         now: DateTime<Utc>,
     ) -> Result<(), ObserverError> {
+        self.lose_run_with_message(lock, record, active, schedule, now, LOST_MESSAGE)
+    }
+
+    fn lose_run_with_message(
+        &self,
+        lock: &AutomationLock,
+        record: &mut AutomationRecord,
+        active: &ActiveRun,
+        schedule: Option<&ScheduleConfig>,
+        now: DateTime<Utc>,
+        message: &str,
+    ) -> Result<(), ObserverError> {
         self.observers.record_failure(
             lock,
-            &RunFailure::for_run(
-                &record.key,
-                active,
-                now,
-                RunStatus::Lost,
-                None,
-                LOST_MESSAGE,
-            ),
+            &RunFailure::for_run(&record.key, active, now, RunStatus::Lost, None, message),
         )?;
         record.active_run = None;
         if let Some(entry) = &active.entry {
@@ -991,7 +1147,7 @@ impl ProtocolService {
             sequence: active.sequence,
             status: RunStatus::Lost,
             finished_at: now,
-            error: Some(LOST_MESSAGE.to_string()),
+            error: Some(message.to_string()),
         });
         skip_passed_tick(record, schedule, now);
         round_waits_from(record, now);

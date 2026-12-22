@@ -278,11 +278,11 @@ impl WorkerApi for NoRunApi {
 }
 
 /// A control plane that refuses the worker's key.
-struct RefusingApi;
+struct RefusingApi(fn() -> ClientError);
 
 impl WorkerApi for RefusingApi {
     fn claim(&self) -> BoxFuture<'_, Result<Option<ObserverWorkerRun>, ClientError>> {
-        Box::pin(async { Err(ClientError::Unauthorized) })
+        Box::pin(async { Err((self.0)()) })
     }
 
     fn report<'a>(
@@ -290,7 +290,7 @@ impl WorkerApi for RefusingApi {
         _run_id: &'a str,
         _report: &'a ObserverRunReport,
     ) -> BoxFuture<'a, Result<ObserverRunResultResponse, ClientError>> {
-        Box::pin(async { Err(ClientError::Unauthorized) })
+        Box::pin(async { Err((self.0)()) })
     }
 }
 
@@ -996,13 +996,38 @@ async fn after_a_held_empty_claim_the_worker_claims_again_at_once() {
 #[tokio::test]
 async fn a_refused_key_stops_the_worker() {
     let fx = Fixture::new();
-    let worker = Worker::new(RefusingApi, FakeRunner::exiting(0, "", ""), fx.options());
+    let worker = Worker::new(
+        RefusingApi(|| ClientError::Unauthorized),
+        FakeRunner::exiting(0, "", ""),
+        fx.options(),
+    );
 
     let stopped = worker
         .serve(false, StdDuration::from_millis(10), std::future::pending())
         .await;
 
     assert!(matches!(stopped, Err(WorkerStop::CredentialRefused(_))));
+}
+
+#[tokio::test]
+async fn a_server_without_worker_routes_stops_the_worker_and_names_the_fix() {
+    let fx = Fixture::new();
+    let worker = Worker::new(
+        RefusingApi(|| ClientError::NotFound),
+        FakeRunner::exiting(0, "", ""),
+        fx.options(),
+    );
+
+    let stopped = worker
+        .serve(false, StdDuration::from_millis(10), std::future::pending())
+        .await;
+
+    let reason = stopped.unwrap_err().to_string();
+    assert!(reason.contains("server.internal.bind"), "{reason}");
+    assert!(
+        reason.contains("server.observer.placement: server"),
+        "{reason}"
+    );
 }
 
 /// The name of this test, as the test harness filters it.

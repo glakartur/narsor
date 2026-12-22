@@ -126,6 +126,13 @@ pub const DEFAULT_REMOTE_REPOSITORIES: &str = "approve";
 /// treats the repository addresses that server sends.
 pub const REMOTE_REPOSITORY_MODES: [&str; 2] = ["approve", "trust"];
 
+/// The observer worker placements that may be explicitly selected.
+pub const OBSERVER_PLACEMENTS: [&str; 2] = ["server", PLACEMENT_TASK_IMAGE];
+
+/// The placement in which a controller runs the observer worker from the
+/// published task image.
+pub const PLACEMENT_TASK_IMAGE: &str = "task_image";
+
 /// How often the task image is checked for updates when nothing says
 /// otherwise (`client.image.check_interval`): one day.
 pub const DEFAULT_IMAGE_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
@@ -440,6 +447,10 @@ pub enum SettingKey {
     /// flat; an automation's script gets only the secrets the automation
     /// declares. Empty: no secrets.
     ObserverSecretsDir,
+    /// Where automation scripts run: `server` on the host/server worker, or
+    /// `task_image` in the controller's published task image. Empty selects
+    /// automatically from the controller's image capability.
+    ObserverPlacement,
     /// The system user observer scripts run as; must not be the server's.
     ObserverScriptUser,
     /// `true` runs observer scripts as the server's own user, without
@@ -515,7 +526,7 @@ pub enum SettingKey {
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 59] = [
+    pub const ALL: [SettingKey; 60] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
         SettingKey::CatalogDir,
@@ -553,6 +564,7 @@ impl SettingKey {
         SettingKey::ObserverEnabled,
         SettingKey::ObserverServerUrl,
         SettingKey::ObserverSecretsDir,
+        SettingKey::ObserverPlacement,
         SettingKey::ObserverScriptUser,
         SettingKey::ObserverInsecureSameUser,
         SettingKey::LocalHome,
@@ -628,6 +640,7 @@ impl SettingKey {
             SettingKey::ObserverEnabled => "server.observer.enabled",
             SettingKey::ObserverServerUrl => "server.observer.server_url",
             SettingKey::ObserverSecretsDir => "server.observer.secrets_dir",
+            SettingKey::ObserverPlacement => "server.observer.placement",
             SettingKey::ObserverScriptUser => "server.observer.script_user",
             SettingKey::ObserverInsecureSameUser => "server.observer.insecure_same_user",
             SettingKey::LocalHome => "controller.local.home",
@@ -707,6 +720,7 @@ impl SettingKey {
             SettingKey::ObserverEnabled => "observer_worker",
             SettingKey::ObserverServerUrl => "observer_worker_server",
             SettingKey::ObserverSecretsDir => "observer_secrets_dir",
+            SettingKey::ObserverPlacement => return None,
             SettingKey::ObserverScriptUser => "observer_script_user",
             SettingKey::ObserverInsecureSameUser => "observer_insecure_same_user",
             SettingKey::LocalHome => "local_home",
@@ -804,6 +818,7 @@ impl SettingKey {
             | SettingKey::ObserverEnabled
             | SettingKey::ObserverServerUrl
             | SettingKey::ObserverSecretsDir
+            | SettingKey::ObserverPlacement
             | SettingKey::ObserverScriptUser
             | SettingKey::ObserverInsecureSameUser
             | SettingKey::LocalHome
@@ -916,6 +931,7 @@ impl SettingKey {
             | SettingKey::LocalClaudeProfileSource
             | SettingKey::ObserverServerUrl
             | SettingKey::ObserverSecretsDir
+            | SettingKey::ObserverPlacement
             | SettingKey::ObserverScriptUser
             | SettingKey::ClientServer
             | SettingKey::ClientImageRegistry => SettingValue::Text(String::new()),

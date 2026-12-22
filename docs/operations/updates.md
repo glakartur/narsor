@@ -4,6 +4,56 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to automations in the task image
+
+On Kubernetes and in the local Docker mode, automation scripts run in the
+published task image, in a Pod or a container of their own (see
+[Where the worker runs](observer-worker.md#where-the-worker-runs)). In the
+local process mode nothing changes. Nothing is migrated: the Secret
+`narsor-observer-secrets`, `server.observer.secrets_dir` and the scripts stay.
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| Where scripts run | In the server's process tree, on Kubernetes in the server's container | On Kubernetes and in the Docker mode: in the Pod `narsor-automation-worker` or one container, from the published task image |
+| Tools of a script | The server image (`curl`, `jq`, `git`), or the host | The task image |
+| `narsor-cli` for scripts in the Docker mode | Next to the server | The component [`narsor-cli`](../user/local-docker.md#the-narsor-cli-component) of the task image |
+| No published task image | Scripts ran | Scripts wait; the queue views show the reason |
+| Instance chart | `server.observer.insecure_same_user: true` | `server.observer.placement: task_image` |
+| Controller Deployment | — | `NARSOR_POD_NAME` and `NARSOR_POD_UID` from the downward API |
+| Server URL of a Kubernetes controller, when `server.internal.bind` is set | The public or the internal URL | The internal URL, or `server.observer.placement: server` |
+| Release archive of the static programs | `narsor-runner-linux-x86_64-musl.tar.gz`, with `narsor-runner` | `narsor-runtime-linux-x86_64-musl.tar.gz`, also with `narsor-observer-worker` and `narsor-cli` |
+| Admission rules of the cluster | `narsor.dev/component`: `workload`, `reader` | Also `automation-worker`, for the exact Pod name (see [the cluster contract](cluster-contract.md)) |
+
+### Update order
+
+1. Make sure that the task image has the tools that your scripts call
+   (`curl`, `jq`, `glab`, …), and publish it. In the Docker mode the scripts
+   also need the component `narsor-cli`: update the programs on the computer
+   that builds the image first, because an older `narsor-controller` refuses a
+   component without `install`. Without the component, a script that calls
+   `narsor-cli` fails.
+2. On a cluster with admission rules for the controller's Pods, add the rules
+   for `narsor-automation-worker` from [the cluster contract](cluster-contract.md).
+3. If `server.internal.bind` is set and a Kubernetes controller uses the
+   public URL of the server, give it the internal URL, or set
+   `server.observer.placement: server`. If you download the archive of the
+   static programs yourself, use its new name.
+4. Update the server.
+5. Update the controllers. `narsor-admin upgrade` and `helm upgrade` update
+   both. With the plain manifests, add the two variables of
+   `deploy/kubernetes/controller.yaml`. While the server is newer than its
+   controller, the server runs the scripts itself, but not with the chart's
+   `placement: task_image`: then they wait.
+
+### Rollback
+
+An older server runs the scripts itself again. It refuses a configuration with
+`server.observer.placement`: remove the setting, and set
+`server.observer.script_user` or `insecure_same_user`. Delete a Pod
+`narsor-automation-worker` that is left; an older controller does not know it.
+
 ## Update to Git access to any host
 
 Catalog sets and task clones accept `https://` and SSH remotes to any host,

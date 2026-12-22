@@ -142,13 +142,13 @@ flowchart LR
         end
         ctl["narsor-controller"]
         pods["task Pods"]
-        obs["observer worker<br/>(in the server Pod)"]
+        obs["Pod narsor-automation-worker<br/>(observer worker)"]
     end
     gw -- "trusted proxy,<br/>X-Forwarded-Proto: https" --> pub
     ext -. "/controller/v1, /runner/v1" .-> pub
     ctl --> int
     pods --> int
-    obs -- "127.0.0.1" --> int
+    obs --> int
     class pub,int focal
     class ctl,pods,obs narsor
     class gw,ext ext
@@ -160,12 +160,12 @@ flowchart LR
 | Port | Serves | Checks |
 | --- | --- | --- |
 | `public` (8080) | owner routes, `/auth/v1`, and `/controller/v1`, `/runner/v1` for a controller outside the cluster ([an external local controller](server.md#an-external-local-controller)) | the trusted-proxy check (`X-Forwarded-Proto: https` from `server.tls.trusted_proxies`), then each route's own credential |
-| `internal` (8081) | `/controller/v1`, `/runner/v1`, `/observer/v1`, `GET /internal/v1/ready` | no proxy check; each route checks its own credential (signed controller requests, per-task runner credentials, the observer worker key and run tokens) |
+| `internal` (8081) | `/controller/v1`, `/runner/v1`, `/observer/v1`, `GET /internal/v1/ready` | no proxy check; each route checks its own credential (signed controller requests, per-task runner credentials, the observer worker's credential and run tokens) |
 
-The Service `narsor-server` has both ports. The controller and the task Pods
+The Service `narsor-server` has both ports. The controller, the task Pods and
+the [observer worker](observer-worker.md#where-the-worker-runs)
 use `http://narsor-server.<namespace>.svc:8081`; the readiness probe is
-`GET /internal/v1/ready`. The observer worker uses
-`http://127.0.0.1:8081` (no `server.observer.server_url`). Set
+`GET /internal/v1/ready`. Set
 `server.trustedProxies` to the pod CIDR of the gateway or, until the gateway
 exists, of the ingress controller. On a multi-user platform owner traffic
 reaches the server only through the gateway
@@ -191,7 +191,7 @@ from the record that the owner publishes (see
 [The task image](../user/task-image.md)), and the runtime bundle from the
 controller Deployment. The user edits them with `kubectl`,
 together with their Secrets (the task Secret, the Claude profile, observer
-secrets in `narsor-observer-secrets`), and restarts the Deployment that
+secrets in [`narsor-observer-secrets`](observer-worker.md#secrets-on-kubernetes)), and restarts the Deployment that
 reads them (`kubectl rollout restart deploy/narsor-server` for the
 catalogue's workflows, automations and queues, `deploy/narsor-controller`
 for `backend.yaml`). An edit of a profile reaches the controller without a

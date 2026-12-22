@@ -21,13 +21,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::backend::{
     ArchiveProgress, BackendError, BackendErrorKind, BackendResult, ExecutionBackend, Provisioned,
-    ReaderStart, Removal, TaskObservation, TaskResources, WorkloadLaunch, WorkloadPhase,
-    WorkloadState,
+    ReaderStart, Removal, TaskObservation, TaskResources, WorkerInstance, WorkerLaunch,
+    WorkloadLaunch, WorkloadPhase, WorkloadState,
 };
 use crate::controller::ControllerLink;
 use narsor_protocol::controller::{
     AckResponse, CommandAck, CommandsResponse, EnvironmentReport, EnvironmentReportResponse,
-    HeartbeatResponse, LeaseView, ReportRequest, ReportResponse, RunnerCredentialRequest,
+    HeartbeatResponse, LeaseView, ObserverWorkerCredentialRequest,
+    ObserverWorkerCredentialResponse, ReportRequest, ReportResponse, RunnerCredentialRequest,
     RunnerCredentialResponse,
 };
 use narsor_protocol::identifier::TaskId;
@@ -331,6 +332,26 @@ impl<B: ExecutionBackend> ExecutionBackend for Probed<B> {
         self.inner.docker_answers()
     }
 
+    fn runs_automation_worker(&self) -> bool {
+        self.inner.runs_automation_worker()
+    }
+
+    async fn prepare_automation_worker(&self, image: &str) -> BackendResult<()> {
+        self.inner.prepare_automation_worker(image).await
+    }
+
+    async fn observe_automation_worker(&self) -> BackendResult<Option<WorkerInstance>> {
+        self.inner.observe_automation_worker().await
+    }
+
+    async fn create_automation_worker(&self, launch: &WorkerLaunch) -> BackendResult<()> {
+        self.inner.create_automation_worker(launch).await
+    }
+
+    async fn remove_automation_worker(&self) -> BackendResult<Removal> {
+        self.inner.remove_automation_worker().await
+    }
+
     fn environment_pinned(&self, task_id: &TaskId, identity: &str) -> Result<(), String> {
         self.inner.environment_pinned(task_id, identity)
     }
@@ -617,5 +638,21 @@ impl<L: ControllerLink> ControllerLink for SeverableLink<L> {
     ) -> Result<EnvironmentReportResponse, ClientError> {
         self.check()?;
         self.inner.report_environment(task_id, report).await
+    }
+
+    async fn issue_observer_worker_credential(
+        &self,
+        request: &ObserverWorkerCredentialRequest,
+    ) -> Result<ObserverWorkerCredentialResponse, ClientError> {
+        self.check()?;
+        self.inner.issue_observer_worker_credential(request).await
+    }
+
+    async fn revoke_observer_worker_credential(
+        &self,
+        request: &ObserverWorkerCredentialRequest,
+    ) -> Result<(), ClientError> {
+        self.check()?;
+        self.inner.revoke_observer_worker_credential(request).await
     }
 }

@@ -33,6 +33,8 @@ use crate::automations::{problem_names_queue, problem_queue_name, queue_file};
 
 /// Why a queue name that only waiting gates name does not run.
 const NOT_IN_CATALOGUE: &str = "the catalogue has no such queue; its gates wait for a person";
+/// What stands for a file in a problem that is the worker's, not a file's.
+const AUTOMATION_WORKER: &str = "automation worker";
 
 /// What the views know of one automation of a queue: the catalogue's
 /// definition (absent when it went meanwhile), the pair's runtime record
@@ -60,6 +62,7 @@ impl ProtocolService {
             .chain(problem_queues(&catalog))
             .chain(entries.iter().map(|entry| entry.queue.clone()))
             .collect();
+        let worker_problem = self.automation_worker_problem();
         let queues = names
             .into_iter()
             .map(|name| {
@@ -74,7 +77,7 @@ impl ProtocolService {
                         .map(|queue| queue.automations.clone())
                         .unwrap_or_default(),
                     problem: match queue {
-                        Some(_) => None,
+                        Some(_) => worker_problem.clone(),
                         None => Some(queue_problems(&catalog, &name).first().map_or_else(
                             || NOT_IN_CATALOGUE.to_string(),
                             |problem| problem.reason.clone(),
@@ -106,6 +109,12 @@ impl ProtocolService {
             .into_iter()
             .map(problem_view)
             .collect();
+        if let Some(reason) = self.automation_worker_problem() {
+            problems.push(CatalogProblemView {
+                file: AUTOMATION_WORKER.to_string(),
+                reason,
+            });
+        }
         let entries = self.observers.queue_entries(owner, queue)?;
         if found.is_none() && problems.is_empty() {
             if entries.is_empty() {
